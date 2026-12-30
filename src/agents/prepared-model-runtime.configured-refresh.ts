@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createRuntimeConfigReader, readRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -11,8 +12,21 @@ import {
   type ActiveRemoteModelCatalog,
   type RemoteCatalogPublicationResult,
 } from "../model-catalog/remote-overlay.js";
+import {
+  listRuntimePluginIdsFromRegistry,
+  registryContainsRuntimePluginIds,
+} from "../plugins/active-runtime-registry.js";
+import { hasConfiguredActivationPath } from "../plugins/gateway-startup-plugin-config.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
-import { customContextProviderIds } from "./prepared-model-runtime.configured.js";
+import {
+  resolveAgentRuntimePluginLoadPlan,
+  resolveAgentRuntimePluginSelections,
+} from "./harness/runtime-plugin-load-plan.js";
+import { configuredOwnersAreRequestVisible } from "./prepared-model-runtime-materializations.js";
+import {
+  collectPreparedModelRuntimeConfiguredRefs,
+  customContextProviderIds,
+} from "./prepared-model-runtime.configured.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   recordPreparedModelCatalogReplacement,
@@ -31,9 +45,10 @@ import {
 import { notifyPreparedModelRuntimePublication } from "./prepared-model-runtime.publication-events.js";
 import type { PreparedModelRuntimePublicationQueue } from "./prepared-model-runtime.publication-queue.js";
 import {
-  collectPreparedModelRuntimeInventories,
+  collectConfiguredRefreshOwners,
   isPreparedModelRuntimeOwnerInRefreshScope,
   listConfiguredRefreshInputs,
+  refreshCommittedProviderCatalogs,
   shouldDeferPreparedModelCatalogInventory,
   updateOwnersForScopedRefresh,
 } from "./prepared-model-runtime.refresh-scope.js";
@@ -61,7 +76,33 @@ export function createRemoteCatalogPublication(host: PreparedModelRuntimeCatalog
   return {
     applyRemoteModelCatalogUpdate: applyRemoteModelCatalogUpdateNow.bind(null, host),
     advancePreparedModelRuntimeConfig: advancePreparedModelRuntimeConfigNow.bind(null, host),
+    replaceOwnersAfterOAuthRenewal: replaceOwnersAfterOAuthRenewalNow.bind(null, host),
   };
+}
+
+async function replaceOwnersAfterOAuthRenewalNow(
+  host: PreparedModelRuntimeCatalogPublicationHost,
+  affected: ReadonlySet<PreparedModelRuntimeOwner>,
+): Promise<boolean> {
+  if (
+    host.getPendingReplacement() ||
+    [...affected].some(
+      ({ pending, provenance }) =>
+        pending !== undefined || provenance === "explicit" || provenance === "standalone",
+    )
+  ) {
+    return false;
+  }
+  const replaced = await runOutsideRemoteModelCatalogSnapshot(() =>
+    publishPreparedModelRuntimeReplacement(host, { affected }),
+  );
+  if (replaced && configuredOwnersAreRequestVisible(host.owners)) {
+    notifyPreparedModelRuntimePublication({ phase: "published", modelFactsChanged: false });
+    refreshCommittedProviderCatalogs(
+      [...affected].flatMap(({ input }) => host.owners.get(ownerKey(input)) ?? []),
+    );
+  }
+  return replaced;
 }
 
 function advancePreparedModelRuntimeConfigNow(
@@ -112,7 +153,7 @@ function applyRemoteModelCatalogUpdateNow(
       try {
         if (
           !(await withRemoteModelCatalogSnapshot(catalog, () =>
-            publishPreparedModelRuntimeCatalogReplacement(host, catalog, previous),
+            publishPreparedModelRuntimeReplacement(host, { remote: { catalog, previous } }),
           ))
         ) {
           return "superseded";
@@ -136,6 +177,63 @@ function applyRemoteModelCatalogUpdateNow(
   return racePromiseWithAbortSignal(completion, signal);
 }
 
+function canTransferPluginGeneration(
+  owner: PreparedModelRuntimeOwner,
+  input: PreparedModelRuntimeInput,
+  options: PreparedModelRuntimeRefreshOptions,
+): boolean {
+  const generation = owner.pluginGeneration;
+  const metadataSnapshot = options.pluginMetadataSnapshot;
+  const workspaceDir = metadataSnapshot?.workspaceDir ?? input.workspaceDir;
+  if (
+    !metadataSnapshot ||
+    generation?.pluginMetadataSnapshot !== metadataSnapshot ||
+    !generation.pluginRegistry ||
+    !generation.inboundPluginRegistry ||
+    !owner.snapshot ||
+    owner.pending ||
+    owner.catalogMode !== options.catalogMode ||
+    !workspaceDir ||
+    !input.runtimePluginSelections?.length ||
+    !owner.input.runtimePluginSelections?.length
+  ) {
+    return false;
+  }
+  // A provider enabled for another workspace does not prove this workspace prepared the model.
+  const prepared = new Set(
+    collectPreparedModelRuntimeConfiguredRefs(owner.input.config, input.agentId).map(
+      (ref) => ref.value,
+    ),
+  );
+  if (
+    !input.runtimePluginSelections.every(({ provider, modelId }) =>
+      prepared.has(`${provider}/${modelId}`),
+    )
+  ) {
+    return false;
+  }
+  const basePluginIds = listRuntimePluginIdsFromRegistry(generation.inboundPluginRegistry);
+  const plan = (
+    config: OpenClawConfig,
+    selections: NonNullable<PreparedModelRuntimeInput["runtimePluginSelections"]>,
+  ) =>
+    resolveAgentRuntimePluginLoadPlan({
+      config,
+      workspaceDir,
+      basePluginIds,
+      selections: resolveAgentRuntimePluginSelections(config, selections),
+      metadataSnapshot,
+    });
+  const previous = plan(owner.input.config, owner.input.runtimePluginSelections);
+  const next = plan(input.config, input.runtimePluginSelections);
+  return (
+    next.pluginIds !== undefined &&
+    isDeepStrictEqual(previous.pluginIds, next.pluginIds) &&
+    isDeepStrictEqual(previous.config?.plugins, next.config?.plugins) &&
+    registryContainsRuntimePluginIds(generation.pluginRegistry, next.pluginIds)
+  );
+}
+
 export async function refreshPreparedModelRuntimeSnapshotsNow(
   config: OpenClawConfig,
   options: PreparedModelRuntimeRefreshOptions,
@@ -149,7 +247,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     onPluginGenerationRetired: (owner: PreparedModelRuntimeOwner) => void;
     progress?: Parameters<typeof publishPreparedModelRuntimeOwnerBatch>[0]["progress"];
   },
-): Promise<void> {
+): Promise<PreparedModelRuntimeOwner[]> {
   const readPolicyConfig = context.gatewayLifecycleActive
     ? readRuntimeConfig
     : createRuntimeConfigReader(config);
@@ -158,7 +256,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     context;
   const catalogMode = options.catalogMode ?? "live";
   const staleError = new Error("prepared model runtime owner is stale after config publication");
-  const inventories = collectPreparedModelRuntimeInventories(owners.values());
+  const configured = collectConfiguredRefreshOwners(owners.values(), options.agentIds);
   updateOwnersForScopedRefresh(owners, options.agentIds, staleError, {
     retainedConfig: config,
   });
@@ -174,7 +272,16 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
       continue;
     }
     knownKeys.add(key);
-    const owner = owners.get(key);
+    let owner = owners.get(key);
+    if (!owner && options.preservePluginGenerations && options.agentIds?.size === 1) {
+      const previous = configured.get(ownerKey({ ...input, runtimePluginSelections: undefined }));
+      if (previous && canTransferPluginGeneration(previous, input, options)) {
+        // Keep the full selection key for readers, including during replacement.
+        owners.delete(ownerKey(previous.input));
+        owners.set(key, previous);
+        owner = previous;
+      }
+    }
     entries.push({ owner, input: { ...input, readPolicyConfig } });
   }
   for (const [key, owner] of owners) {
@@ -188,16 +295,35 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     }
   }
   const candidates = entries.map(({ owner: existing, input }) => {
+    const previousEnvironment = existing?.environmentFingerprint;
     const owner = prepareModelRuntimeOwner(
       input,
       "configured",
       catalogMode,
       existing?.provenance === "configured" ? existing : undefined,
     );
+    if (options.preservePluginGenerations && owner.pluginGeneration) {
+      const metadata = owner.pluginGeneration.pluginMetadataSnapshot;
+      const previous = owner.snapshot?.config;
+      if (
+        !previous ||
+        previousEnvironment !== owner.environmentFingerprint ||
+        (options.pluginMetadataSnapshot && metadata !== options.pluginMetadataSnapshot) ||
+        metadata.plugins.some(
+          (manifest) =>
+            manifest.activation?.onConfigPaths?.length &&
+            hasConfiguredActivationPath({ manifest, config: previous }) !==
+              hasConfiguredActivationPath({ manifest, config }),
+        )
+      ) {
+        owner.pluginGeneration = undefined;
+        releasePreparedPluginPublication(owner);
+      }
+    }
     owner.onPluginGenerationRetired = context.onPluginGenerationRetired.bind(undefined, owner);
-    owner.catalogInventory ??= inventories.get(
+    owner.catalogInventory ??= configured.get(
       ownerKey({ ...input, runtimePluginSelections: undefined }),
-    );
+    )?.catalogInventory;
     return owner;
   });
   await publishPreparedModelRuntimeOwnerBatch({
@@ -217,6 +343,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     progress,
     acquisitionSignal: context.acquisitionSignal,
   });
+  return candidates;
 }
 
 function createCatalogReplacementCallbacks(
@@ -240,13 +367,66 @@ function createCatalogReplacementCallbacks(
   };
 }
 
-async function publishPreparedModelRuntimeCatalogReplacement(
+function inheritCatalogInventory(
+  replacement: PreparedModelRuntimeOwner,
+  { catalogInventory, catalogAttempt, catalogStale }: PreparedModelRuntimeOwner,
+): void {
+  Object.assign(replacement, { catalogInventory, catalogAttempt, catalogStale });
+}
+
+async function prepareReplacementCatalogs(
+  claims: readonly { owner: PreparedModelRuntimeOwner }[],
+  candidates: readonly PreparedModelRuntimeOwner[],
+  signal: AbortSignal,
+  buildTimeoutMs: number,
+): Promise<void> {
+  const pricingDeadline = new AbortController();
+  const pricingTimer = setTimeout(
+    () =>
+      pricingDeadline.abort(
+        new DOMException("The operation was aborted due to timeout", "TimeoutError"),
+      ),
+    buildTimeoutMs,
+  );
+  pricingTimer.unref();
+  try {
+    const pricingSignal = AbortSignal.any([signal, pricingDeadline.signal]);
+    for (const config of new Set(candidates.map((owner) => owner.input.config))) {
+      await racePromiseWithAbortSignal(() => prepareModelPricingContext(config), pricingSignal);
+    }
+  } finally {
+    clearTimeout(pricingTimer);
+  }
+  await racePromiseWithAbortSignal(
+    Promise.allSettled(
+      candidates.map(async (owner, index) => {
+        if (shouldDeferPreparedModelCatalogInventory(claims[index]!.owner)) {
+          return;
+        }
+        await owner.snapshot?.loadFullModelCatalog?.({
+          refresh: true,
+          changedOnly: true,
+          wait: true,
+        });
+      }),
+    ),
+    signal,
+  );
+}
+
+async function publishPreparedModelRuntimeReplacement(
   host: PreparedModelRuntimeCatalogPublicationHost,
-  catalog: ActiveRemoteModelCatalog,
-  previous: ActiveRemoteModelCatalog | null,
+  {
+    remote,
+    affected,
+  }: {
+    remote?: { catalog: ActiveRemoteModelCatalog; previous: ActiveRemoteModelCatalog | null };
+    affected?: ReadonlySet<PreparedModelRuntimeOwner>;
+  },
 ): Promise<boolean> {
+  const includesOwner = (owner: PreparedModelRuntimeOwner) => affected?.has(owner) ?? true;
   const claims = [...host.owners.values()]
-    .filter((owner) => owner.provenance === "configured")
+    .filter((owner) => owner.provenance === "configured" && includesOwner(owner))
     .map((owner) => ({ owner, generation: owner.generation, input: owner.input }));
   if (
     !claims.length ||
@@ -262,9 +442,16 @@ async function publishPreparedModelRuntimeCatalogReplacement(
     host.onPluginGenerationRetired,
   );
   const candidates = claims.map(({ owner, input, generation }) => {
-    const candidate = prepareModelRuntimeOwner(input, "configured", "static");
+    const candidate = prepareModelRuntimeOwner(
+      input,
+      "configured",
+      remote ? "static" : owner.catalogMode,
+    );
     const inventory = owner.catalogInventory;
-    if (inventory) {
+    if (!remote) {
+      candidate.pluginGeneration = owner.pluginGeneration;
+      inheritCatalogInventory(candidate, owner);
+    } else if (inventory) {
       const custom = customContextProviderIds(
         input.config,
         owner.pluginGeneration?.pluginMetadataSnapshot,
@@ -297,39 +484,11 @@ async function publishPreparedModelRuntimeCatalogReplacement(
       acquisitionSignal: signal,
       isPublicationCurrent: publication.isPublicationCurrent,
       isOwnerRegistered: publication.isOwnerRegistered,
+      selectPluginGeneration: (candidate) => candidate.pluginGeneration,
     });
-    const pricingDeadline = new AbortController();
-    const pricingTimer = setTimeout(
-      () =>
-        pricingDeadline.abort(
-          new DOMException("The operation was aborted due to timeout", "TimeoutError"),
-        ),
-      buildTimeoutMs,
-    );
-    pricingTimer.unref();
-    try {
-      const pricingSignal = AbortSignal.any([signal, pricingDeadline.signal]);
-      for (const config of new Set(candidates.map((owner) => owner.input.config))) {
-        await racePromiseWithAbortSignal(() => prepareModelPricingContext(config), pricingSignal);
-      }
-    } finally {
-      clearTimeout(pricingTimer);
+    if (remote) {
+      await prepareReplacementCatalogs(claims, candidates, signal, buildTimeoutMs);
     }
-    await racePromiseWithAbortSignal(
-      Promise.allSettled(
-        candidates.map(async (owner, index) => {
-          if (shouldDeferPreparedModelCatalogInventory(claims[index]!.owner)) {
-            return;
-          }
-          await owner.snapshot?.loadFullModelCatalog?.({
-            refresh: true,
-            changedOnly: true,
-            wait: true,
-          });
-        }),
-      ),
-      signal,
-    );
     await host.publicationQueue.enqueue(async () => {
       signal.throwIfAborted();
       if (
@@ -343,14 +502,19 @@ async function publishPreparedModelRuntimeCatalogReplacement(
         candidates.some((owner) => owner.needsRefresh || !owner.pluginGeneration)
       ) {
         throw new PreparedModelRuntimePublicationSupersededError(
-          "A remote catalog owner retired before publication",
+          "A replaced model runtime owner retired before publication",
         );
       }
       for (const [index, candidate] of candidates.entries()) {
         advancePreparedModelRuntimeOwnerConfig(candidate, claims[index]!.owner.input.config);
+        if (!remote) {
+          inheritCatalogInventory(candidate, claims[index]!.owner);
+        }
       }
-      const commitDispatch = host.replyDispatchPublication.stage(candidates);
-      if (!publishRemoteModelCatalogSnapshot(catalog, previous)) {
+      const commitDispatch = remote
+        ? host.replyDispatchPublication.stage(candidates)
+        : () => host.replyDispatchPublication.replace(candidates);
+      if (remote && !publishRemoteModelCatalogSnapshot(remote.catalog, remote.previous)) {
         throw new PreparedModelRuntimePublicationSupersededError(
           "Remote catalog publication lost its accepted predecessor",
         );
@@ -362,7 +526,7 @@ async function publishPreparedModelRuntimeCatalogReplacement(
       publication.state.committed = true;
       signal.removeEventListener("abort", retireCandidates);
       for (const owner of host.owners.values()) {
-        if (owner.provenance !== "configured") {
+        if (owner.provenance !== "configured" && includesOwner(owner)) {
           owner.needsRefresh = true;
         }
       }

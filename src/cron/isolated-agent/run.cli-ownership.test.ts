@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   abortEmbeddedAgentRun,
@@ -7,6 +7,7 @@ import {
 } from "../../agents/embedded-agent-runner/runs.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
 import type { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { onAgentRuntimeEvent } from "../../infra/agent-events.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -190,8 +191,25 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
     },
   );
 
-  it("preserves handle cancellation as a terminal abort when the CLI rejects", async () => {
+  it.each([false, true])("preserves CLI cancellation start state (started=%s)", async (started) => {
+    let runId: string | undefined;
+    const terminalMetadata: Array<Record<string, unknown>> = [];
+    onTestFinished(
+      onAgentRuntimeEvent((event) => {
+        if (
+          event.runId === runId &&
+          event.stream === "lifecycle" &&
+          (event.data.phase === "end" || event.data.phase === "error")
+        ) {
+          terminalMetadata.push(event.data);
+        }
+      }),
+    );
     harness.runCliAgentMock.mockImplementationOnce(async (params) => {
+      runId = params.runId;
+      if (started) {
+        await params.onExecutionStarted?.();
+      }
       expect(params.abortSignal.aborted).toBe(false);
       expect(abortEmbeddedAgentRun(sessionId)).toBe(true);
       expect(params.abortSignal.aborted).toBe(true);
@@ -204,6 +222,7 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
       status: "error",
       error: "agent run aborted | OPENCLAW_DIRECT_ABORT",
     });
+    expect(terminalMetadata).toEqual([expect.objectContaining({ executionStarted: started })]);
     expect(isEmbeddedAgentRunHandleActive(sessionId)).toBe(false);
   });
 });

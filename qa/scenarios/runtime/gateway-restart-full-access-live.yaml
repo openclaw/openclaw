@@ -27,7 +27,7 @@ scenario:
     - The prior shell side effect occurs exactly once and recovery delivers one final response without another user turn.
   docsRefs:
     - docs/tools/code-mode.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/gateway/session-restart-resume.ts
     - extensions/qa-lab/src/suite-runtime-gateway.ts

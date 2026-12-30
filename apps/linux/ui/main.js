@@ -90,12 +90,14 @@ function render({
   description,
   dot = "working",
   eyebrow = "DESKTOP COMPANION",
+  keepLineBreaks = false,
   showInstall = false,
   title,
 }) {
   elements.eyebrow.textContent = eyebrow;
   elements.title.textContent = title;
   elements.description.textContent = description;
+  elements.description.classList.toggle("keep-line-breaks", keepLineBreaks);
   elements.statusDot.className = `status-dot ${dot}`;
   show(elements.activity, Boolean(activity));
   if (activity) {
@@ -256,7 +258,8 @@ function renderGateways(gateways) {
         const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
         selectRemoteTransport("direct");
         elements.remoteUrl.value = `${gateway.tls ? "https" : "http"}://${urlHost}:${gateway.port}`;
-        void connectRemoteGateway();
+        elements.remoteUrl.removeAttribute("aria-invalid");
+        elements.remoteUrl.focus();
         return;
       }
       button.disabled = true;
@@ -358,6 +361,7 @@ function renderConnectionChoices(error = null) {
       : "Most people choose this computer. OpenClaw installs everything and keeps your assistant running in the background."),
     dot: error ? "error" : "idle",
     eyebrow: "CHOOSE YOUR GATEWAY",
+    keepLineBreaks: Boolean(error) && firstRunBuild?.platform === "linux",
     title: "Where should your assistant live?",
   });
   show(elements.connectionChoices, true);
@@ -634,6 +638,7 @@ async function install() {
       description: message,
       dot: "error",
       eyebrow: "SETUP ISSUE",
+      keepLineBreaks: firstRunBuild?.platform === "linux",
       showInstall: true,
       title: "OpenClaw needs attention",
     });

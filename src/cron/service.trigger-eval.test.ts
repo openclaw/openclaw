@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import type { CronEvent } from "./service.js";
 import { CronService } from "./service.js";
@@ -14,8 +15,6 @@ import {
   setupCronServiceSuite,
   writeCronStoreSnapshot,
 } from "./service.test-harness.js";
-import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
-import { mergeCronPayload } from "./service/payload-merge.js";
 import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
 import { waitForCronRunQueue } from "./service/run-queue.js";
 import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
@@ -31,6 +30,25 @@ import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-supp
 import type { CronJobCreate, CronJobPatch, CronRunOutcome } from "./types.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-trigger-eval-" });
+
+const profileCleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const cleanup of profileCleanups.splice(0)) {
+    await cleanup();
+  }
+});
+
+async function createSaver(limited: boolean) {
+  const profiles = await createOpenClawTestState({
+    scenario: "minimal",
+    prepareProfileCatalog: true,
+  });
+  profileCleanups.push(() => profiles.cleanup());
+  return {
+    profileId: ensureProfileForEmail("owner@example.test").id,
+    ...(limited ? { scopeLimit: ["operator.write"] } : {}),
+  };
+}
 
 type Evaluator = NonNullable<CronServiceDeps["evaluateCronTrigger"]>;
 type CronEventContext = Parameters<NonNullable<CronServiceDeps["onEvent"]>>[1];
@@ -82,6 +100,7 @@ async function createHarness(
     runCommandJob?: CronServiceDeps["runCommandJob"];
     runScriptJob?: CronServiceDeps["runScriptJob"];
     sendCronWebhook?: CronServiceDeps["sendCronWebhook"];
+    sendCronFailureAlert?: CronServiceDeps["sendCronFailureAlert"];
     cronConfig?: CronServiceDeps["cronConfig"];
     storePath?: string;
   } = {},
@@ -364,19 +383,21 @@ describe("cron trigger evaluation", () => {
       }
       resolve(evaluated(true, { state: { owner: "late result" } }));
       await run;
+      await vi.waitFor(() =>
+        expect(h.events.filter((event) => event.action === "finished")).toEqual([
+          expect.objectContaining({
+            status: "error",
+            error:
+              mutation === "remove"
+                ? "Cron job removed by operator."
+                : "Cron job disabled by operator.",
+          }),
+        ]),
+      );
       expect(signal.aborted).toBe(true);
       expect(h.runSessionEvent).not.toHaveBeenCalled();
       expect(h.enqueueSystemEvent).not.toHaveBeenCalled();
       expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
-      expect(h.events.filter((event) => event.action === "finished")).toEqual([
-        expect.objectContaining({
-          status: "error",
-          error:
-            mutation === "remove"
-              ? "Cron job removed by operator."
-              : "Cron job disabled by operator.",
-        }),
-      ]);
       if (mutation === "disable") {
         expect(h.cron.getJob(jobId)).toMatchObject({
           enabled: false,
@@ -504,8 +525,10 @@ describe("cron trigger evaluation", () => {
     });
   });
 
-  it("backs off evaluator errors without reporting webhook delivery or publishing private failure details", async () => {
+  it("backs off evaluator errors and alerts a shared webhook once without a report or private failure details", async () => {
     const sendCronWebhook = vi.fn();
+    const sendCronFailureAlert = vi.fn(async () => undefined);
+    const webhook = { mode: "webhook", to: "https://example.invalid/hook" } as const;
     const h = await createHarness({
       evaluateCronTrigger: async () => ({
         kind: "error",
@@ -513,9 +536,10 @@ describe("cron trigger evaluation", () => {
         error: "deadline exceeded",
       }),
       sendCronWebhook,
+      sendCronFailureAlert,
     });
     const job = await h.cron.add(
-      watcher({ delivery: { mode: "webhook", to: "https://example.invalid/hook" } }),
+      watcher({ delivery: { ...webhook, failureDestination: webhook } }),
     );
     const dueAt = job.state.nextRunAtMs!;
     h.events.length = 0;
@@ -550,43 +574,26 @@ describe("cron trigger evaluation", () => {
     }
     const persisted = await readStoredJob(h.storePath, job.id);
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
+    expect(sendCronWebhook).not.toHaveBeenCalled();
+    expect(sendCronFailureAlert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(webhook));
   });
 
   it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
-    const operatorSource = {
-      version: 1,
-      kind: "gateway",
-      agentId: "main",
-      sourceRunId: "create",
-      snapshot: operatorRecoverySnapshotFixture("owner", "device", {
-        sourceIngress: "control-ui",
-      }),
-    } as const;
+    const saver = await createSaver(false);
     const pending = await pendingWatcher(
       { schedule: { kind: "every", everyMs: 30_000 } },
-      source === "renew" ? { operatorSource } : undefined,
+      source === "renew" ? { saver } : undefined,
     );
     const labels = { displayName: "Build ready", description: "Notify once" };
     for (const everyMs of source === "renew" ? [45_000, 60_000] : [45_000]) {
       const schedule = { kind: "every", everyMs } as const;
-      const current = pending.h.cron.getJob(pending.jobId)!;
-      const sourceRunId = `browser-save-${everyMs}`;
-      const updated = await pending.h.cron.update(
+      await pending.h.cron.update(
         pending.jobId,
         { enabled: true, delivery: { mode: "none" }, schedule, ...labels },
-        {
-          operatorSource: {
-            ...operatorSource,
-            sourceRunId,
-            snapshot: { ...operatorSource.snapshot, modelPolicy: undefined },
-          },
-          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-            ...current,
-            schedule,
-          }),
-        },
+        { saver },
       );
-      expect(updated.operatorSource?.source.sourceRunId).toBe(sourceRunId);
     }
     await finishWatcherRun({ ...pending, recover: false });
     const job = pending.h.cron.getJob(pending.jobId);
@@ -693,6 +700,7 @@ describe("cron trigger evaluation", () => {
       const started = createDeferred();
       const completed = createDeferred();
       const models: Array<string | undefined> = [];
+      const saver = await createSaver(true);
       const h = await createHarness({
         evaluateCronTrigger: async () => evaluated(true),
         runIsolatedAgentJob: async ({ job }) => {
@@ -714,7 +722,7 @@ describe("cron trigger evaluation", () => {
           payload: { kind: "agentTurn", message: "base message", model: "fixture/old" },
           delivery: futureCheck ? { mode: "none" } : delivery,
         }),
-        { operatorSource: writeSource, directGatewayCapture: true },
+        { saver },
       );
       const initialDue = job.state.nextRunAtMs!;
       expect(initialDue).toBeGreaterThan(Date.now());
@@ -732,16 +740,7 @@ describe("cron trigger evaluation", () => {
         payload: { kind: "agentTurn", model: "fixture/new" },
         ...(futureCheck ? { state: { nextRunAtMs: nextCheck } } : retarget),
       } satisfies CronJobPatch;
-      const current = h.cron.getJob(job.id)!;
-      const edited = await h.cron.update(job.id, patch, {
-        operatorSource: { ...writeSource, sourceRunId: "save" },
-        directGatewayCapture: true,
-        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-          ...current,
-          ...patch,
-          payload: mergeCronPayload(current.payload, patch.payload),
-        }),
-      });
+      const edited = await h.cron.update(job.id, patch, { saver });
       expect(edited).toMatchObject(patch);
       expect(edited.state.nextRunAtMs).toBe(nextCheck);
       completed.resolve();
@@ -822,14 +821,6 @@ describe("cron trigger evaluation", () => {
     },
   );
 
-  const writeSource = {
-    version: 1,
-    kind: "gateway",
-    agentId: "main",
-    sourceRunId: "create",
-    snapshot: operatorRecoverySnapshotFixture("owner", "device", { scopes: ["operator.write"] }),
-  } as const;
-
   async function finishAfterEdit(
     pending: Awaited<ReturnType<typeof pendingWatcher>>,
     patch:
@@ -837,20 +828,10 @@ describe("cron trigger evaluation", () => {
       | Pick<CronJobCreate, "delivery">
       | Pick<CronJobCreate, "payload">
       | Pick<CronJobCreate, "pacing">,
-    renewed = writeSource,
+    saver: Awaited<ReturnType<typeof createSaver>>,
   ) {
     const { h, jobId } = pending;
-    const current = h.cron.getJob(jobId)!;
-    await h.cron.update(jobId, patch, {
-      operatorSource: { ...renewed, sourceRunId: "save" },
-      directGatewayCapture: true,
-      operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-        ...current,
-        ...patch,
-        payload:
-          "payload" in patch ? mergeCronPayload(current.payload, patch.payload) : current.payload,
-      }),
-    });
+    await h.cron.update(jobId, patch, { saver });
     await finishWatcherRun({ ...pending, recover: false });
     expect(readHistory(h.storePath, jobId)[0]?.completionStatus).toBe("succeeded");
     const saved = (await h.cron.readJob(jobId))!;
@@ -858,65 +839,16 @@ describe("cron trigger evaluation", () => {
     return saved;
   }
 
-  it.each(["interval", "anchored interval", "repeated interval", "pacing"] as const)(
-    "keeps legacy scoped-source attachment limited to one interval-only edit (%s)",
-    async (edit) => {
-      const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 60_000 } });
-      if (edit === "repeated interval") {
-        await pending.h.cron.update(pending.jobId, {
-          schedule: { kind: "every", everyMs: 75_000 },
-        });
-      }
-      const patch =
-        edit === "pacing"
-          ? { pacing: { min: "30s", max: "5m" } }
-          : {
-              schedule: {
-                kind: "every" as const,
-                everyMs: 90_000,
-                ...(edit === "anchored interval" ? { anchorMs: 0 } : {}),
-              },
-            };
-      const scoped = {
-        ...writeSource,
-        snapshot: {
-          ...writeSource.snapshot,
-          grant: { pluginId: "fixture", grantId: "new-scope" },
-        },
-      };
-      const saved = await finishAfterEdit(pending, patch, scoped);
-      expect(saved.enabled).toBe(edit !== "interval");
-      if (edit !== "interval") {
-        expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
-      } else {
-        expect(saved.state.nextRunAtMs).toBeUndefined();
-      }
-    },
-  );
-
-  async function expectOneCommandAfterScheduleEdit(
-    options: CronAddOptions,
-    schedule: CronJobCreate["schedule"] = {
-      kind: "cron",
-      expr: "*/2 * * * * *",
-      staggerMs: 0,
-    },
-  ) {
+  async function expectOneCommandAfterScheduleEdit(schedule: CronJobCreate["schedule"]) {
+    const saver = await createSaver(true);
     const pending = await pendingWatcher(
       {
         schedule: { kind: "cron", expr: "* * * * *" },
         payload: { kind: "command", argv: ["check"] },
       },
-      options,
+      { saver },
     );
-    const renewed = {
-      ...writeSource,
-      snapshot: {
-        ...writeSource.snapshot,
-        scopes: ["operator.write", "operator.cron"],
-      },
-    };
-    const saved = await finishAfterEdit(pending, { schedule, state: {} }, renewed);
+    const saved = await finishAfterEdit(pending, { schedule, state: {} }, saver);
     expect(saved.enabled).toBe(false);
     expect(saved.state.nextRunAtMs).toBeUndefined();
     vi.setSystemTime(Date.now() + 30_000);
@@ -932,64 +864,32 @@ describe("cron trigger evaluation", () => {
     ],
     ["anchored interval", { kind: "every", everyMs: 120_000, anchorMs: 0 }],
   ])("does not repeat a successful once command after a %s edit", async (_name, schedule) => {
-    await expectOneCommandAfterScheduleEdit(
-      { operatorSource: writeSource, directGatewayCapture: true },
-      schedule,
-    );
-  });
-
-  it("disarms a pre-upgrade watcher after the same client edits its cron expression", async () => {
-    await expectOneCommandAfterScheduleEdit({ operatorSource: writeSource });
+    await expectOneCommandAfterScheduleEdit(schedule);
   });
 
   const delivery = { mode: "announce", channel: "matrix", to: "old-room" } as const;
   const retarget = { delivery: { ...delivery, to: "new-room" } };
 
-  it("disarms an older scoped watcher after a destination-only save", async () => {
-    const scoped = {
-      ...writeSource,
-      snapshot: { ...writeSource.snapshot, grant: { pluginId: "fixture", grantId: "unchanged" } },
-    };
-    const pending = await pendingWatcher({ delivery }, { operatorSource: scoped });
-    const saved = await finishAfterEdit(pending, retarget, scoped);
+  it("disarms after a destination-only save", async () => {
+    const saver = await createSaver(true);
+    const pending = await pendingWatcher({ delivery }, { saver });
+    const saved = await finishAfterEdit(pending, retarget, saver);
     expect(saved.enabled).toBe(false);
     expect(saved.state.nextRunAtMs).toBeUndefined();
   });
 
-  it.each(["destination", "settings"] as const)(
-    "keeps the watcher armed when a %s edit reduces permissions",
-    async (edit) => {
-      const pending = await pendingWatcher(
-        { delivery, schedule: { kind: "every", everyMs: 60_000 } },
-        {
-          operatorSource: {
-            ...writeSource,
-            snapshot: { ...writeSource.snapshot, scopes: ["operator.admin"] },
-          },
-          directGatewayCapture: true,
-        },
-      );
-      const patch =
-        edit === "destination"
-          ? retarget
-          : {
-              payload: { kind: "agentTurn" as const, message: "base message", timeoutSeconds: 240 },
-            };
-      const saved = await finishAfterEdit(pending, patch);
-      expect(saved.enabled).toBe(true);
-      expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
-    },
-  );
-
-  it("keeps the watcher armed when a destination edit replaces an inherited source", async () => {
+  it("keeps the watcher armed when a settings edit limits its rights", async () => {
+    const saver = await createSaver(false);
     const pending = await pendingWatcher(
-      { delivery },
-      {
-        operatorSource: writeSource,
-        directGatewayCapture: false,
-      },
+      { delivery, schedule: { kind: "every", everyMs: 60_000 } },
+      { saver },
     );
-    const saved = await finishAfterEdit(pending, retarget);
+    const saved = await finishAfterEdit(
+      pending,
+      { payload: { kind: "agentTurn", message: "base message", timeoutSeconds: 240 } },
+      { ...saver, scopeLimit: ["operator.write"] },
+    );
+    expect(saved.scopeLimit).toEqual(["operator.write"]);
     expect(saved.enabled).toBe(true);
     expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
   });
@@ -1370,7 +1270,12 @@ describe("cron trigger save checks", () => {
     [
       "calls a tool the job cannot reach",
       "const page = await fetch_page({ url: 'https://example.com' }); return { fire: !page };",
-      "calls fetch_page(), which is not a built-in tool or a tool in this job's payload.toolsAllow",
+      "calls fetch_page(), which is not in this job's payload.toolsAllow",
+    ],
+    [
+      "calls a built-in tool outside its tool cap",
+      "const page = await web_fetch({ url: 'https://example.com' }); return { fire: !page };",
+      "calls web_fetch(), which is not in this job's payload.toolsAllow",
     ],
     [
       "returns a fire value that is not a boolean",
@@ -1398,6 +1303,62 @@ describe("cron trigger save checks", () => {
       ),
     ).rejects.toThrow(`cron trigger script would fail on every run: it ${reason}`);
     expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
+  });
+
+  it.each<[string, Partial<CronJobCreate>]>([
+    [
+      "trigger script",
+      {
+        trigger: { script: "await exec({ command: 'true' }); return { fire: false };" },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: [] },
+      },
+    ],
+    [
+      "script payload",
+      {
+        trigger: undefined,
+        payload: {
+          kind: "script",
+          script: "await exec({ command: 'true' }); return {};",
+          toolsAllow: [],
+        },
+      },
+    ],
+  ])("refuses creating or editing a %s to exclude a tool it calls", async (subject, overrides) => {
+    const h = await createHarness();
+    const input = watcher(overrides);
+    const error = `cron ${subject} would fail on every run: it calls exec(), which is not in this job's payload.toolsAllow`;
+    await expect(h.cron.add(input)).rejects.toThrow(error);
+    expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
+
+    const job = await h.cron.add({
+      ...input,
+      payload: { ...input.payload, toolsAllow: ["exec"] },
+    });
+    await expect(
+      h.cron.update(job.id, { payload: { kind: job.payload.kind, toolsAllow: [] } }),
+    ).rejects.toThrow(error);
+    expect(h.cron.getJob(job.id)?.payload.toolsAllow).toEqual(["exec"]);
+    expect((await readStoredJob(h.storePath, job.id))?.payload.toolsAllow).toEqual(["exec"]);
+  });
+
+  it("allows compatible tool cap edits while triggers are disabled", async () => {
+    const cronConfig = { triggers: { enabled: true } };
+    const h = await createHarness({ cronConfig });
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script: "await exec({ command: 'true' }); return { fire: false };" },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: ["exec", "read"] },
+      }),
+    );
+
+    cronConfig.triggers.enabled = false;
+    const updated = await h.cron.update(job.id, {
+      payload: { kind: "agentTurn", toolsAllow: ["exec"] },
+    });
+
+    expect(updated.payload.toolsAllow).toEqual(["exec"]);
+    expect((await readStoredJob(h.storePath, job.id))?.payload.toolsAllow).toEqual(["exec"]);
   });
 
   it("saves a trigger whose calls and reads resolve to its own bindings, globals, builtins and tool cap", async () => {
@@ -1461,6 +1422,8 @@ describe("cron trigger save checks", () => {
       "await github__whoami({}); await acme_file_read({});",
     ],
     ["a mixed-case entry", ["exec", "GitHub__List_PRs"], "await github__list_prs({});"],
+    ["a tool group", ["group:web"], "await web_fetch({ url: 'https://example.com' });"],
+    ["the write grant", ["write"], "await apply_patch({ input: '' });"],
   ])(
     "saves a trigger whose tool cap names its tool through %s",
     async (_name, toolsAllow, call) => {

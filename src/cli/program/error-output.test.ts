@@ -259,6 +259,21 @@ describe("formatCliParseErrorOutput", () => {
     );
   });
 
+  it.each([
+    ["-- -nope", "commander.unknownCommand", 'OpenClaw sessions has no command "-nope".'],
+    [
+      "--no-such-option",
+      "commander.unknownOption",
+      'OpenClaw does not recognize option "--no-such-option".',
+    ],
+  ])("reports the correct lazy group error for sessions %s", async (args, code, message) => {
+    const { error, output, stdout } = await parseLazyGroupError(["sessions", ...args.split(" ")]);
+
+    expect(error).toMatchObject({ code, exitCode: 1 });
+    expect(stdout).toBe("");
+    expect(output.split("\n")[0]).toBe(message);
+  });
+
   it("keeps excess arguments on a matched lazy subcommand", async () => {
     const { error, output } = await parseLazyGroupError(
       ["sessions", "list", "extra1", "extra2"],

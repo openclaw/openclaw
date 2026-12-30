@@ -1,8 +1,9 @@
-import { rm, unlink } from "node:fs/promises";
+import { rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import {
   prepareSqliteDatabaseScopedWriteRevisionForPath,
   sqliteSessionIdWriteScope,
@@ -10,11 +11,22 @@ import {
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
-import type { AgentDatabaseExecutionScope } from "../state/openclaw-agent-execution-contract.js";
+import type {
+  AgentDatabaseExecutionFileIdentity,
+  AgentDatabaseExecutionScope,
+  OpenClawAgentDatabaseExecution,
+} from "../state/openclaw-agent-execution-contract.js";
+import { toAgentExecutionConstraints } from "../state/openclaw-agent-execution-scope.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
 import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
-import { ARCHIVE_REGISTER_BATCH, TRAJECTORY_SETTLE_MS } from "./runtime-archive.sqlite.js";
+import {
+  ARCHIVE_REGISTER_BATCH,
+  type readTrajectoryArchiveStatusInDatabase,
+  TRAJECTORY_SETTLE_MS,
+} from "./runtime-archive.sqlite.js";
 import {
   appendLogBatch,
+  compactedTrajectoryLogBytes,
   encodeLogRecord,
   publishTrajectoryLog,
   readLogRecord,
@@ -29,22 +41,45 @@ import {
   type LogRecord,
   type TrajectoryLog,
   type TrajectoryLogRange,
+  type TrajectoryLogPrefix,
 } from "./runtime-log.js";
 import {
   GLOBAL_MAX_BYTES,
   RETENTION_MAX_AGE_MS,
   type TrajectoryRuntimeRetentionPolicy,
 } from "./runtime-retention.contract.js";
-import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js";
+import type {
+  SqliteTrajectoryRuntimeAppend,
+  TrajectoryRuntimeWindowFacts,
+} from "./runtime-store.contract.js";
+import { clearTrajectoryRuntimeExpiry, trajectoryWindowOwner } from "./runtime-window-facts.js";
 
 const MAX_BATCHES_PER_SWEEP = 128;
 const DELETE_RUN_BATCH_SIZE = 16;
 const BATCH_PAUSE_MS = 100;
-const currentBudgetScans = new Map<string, { encoding: string; changed: Set<string> }>();
+/**
+ * `changed` holds the net stored UTF-8 bytes each session gained since the sweep last read its log.
+ * `stale` stops budget deletions after something else freed bytes; growth is still counted.
+ */
+type BudgetScan = { encoding: string; changed: Map<string, number>; stale: boolean };
+const currentBudgetScans = new Map<string, BudgetScan>();
+
+function recordBudgetGrowth(database: string, sessionId: string, bytes: number) {
+  const changed = currentBudgetScans.get(database)?.changed;
+  changed?.set(sessionId, (changed.get(sessionId) ?? 0) + bytes);
+}
+
+function invalidateBudgetScan(database: string) {
+  const scan = currentBudgetScans.get(database);
+  if (scan) {
+    scan.stale = true;
+  }
+}
+const archiveSessions = new WeakMap<AgentDatabaseExecutionFileIdentity, Map<number, string>>();
 
 sessionChanges.subscribeFacts((change) => {
   if ("sessionKey" in change && change.facts?.kind === "removed" && change.storePath) {
-    currentBudgetScans.delete(change.storePath);
+    invalidateBudgetScan(change.storePath);
   }
 });
 
@@ -122,7 +157,7 @@ export function trajectoryLogRuns(log: TrajectoryLog, encoding = "UTF-8") {
   return [...runs.values()];
 }
 
-export async function scanTrajectoryLog(file: string, encoding = "UTF-8") {
+async function scanTrajectoryLog(file: string, encoding = "UTF-8") {
   const runs = new Map<string | null, Run>();
   await visitTrajectoryLog(file, (sessionId, record, range) =>
     collectRun(runs, sessionId, record, encoding, range),
@@ -130,11 +165,20 @@ export async function scanTrajectoryLog(file: string, encoding = "UTF-8") {
   return [...runs.values()];
 }
 
-export async function scanTrajectoryLogs(database: string, encoding = "UTF-8") {
+export async function scanTrajectoryLogs(
+  database: string,
+  encoding = "UTF-8",
+  archive?: { after: number; through: number },
+) {
   const runs: Run[] = [];
   for (const file of await trajectoryLogFiles(database)) {
     for (const run of await scanTrajectoryLog(file, encoding)) {
-      runs.push(run);
+      if (
+        !archive ||
+        (run.cursor !== undefined && run.cursor > archive.after && run.cursor <= archive.through)
+      ) {
+        runs.push(run);
+      }
     }
   }
   return runs;
@@ -247,20 +291,55 @@ export async function appendTrajectoryLog(
   const limit = input.maxRuntimeBytes;
   const known = input.windowFacts;
   const now = Date.now();
-  const guard = Boolean(readPolicy().trajectoryArchiveGuard);
   const encode = (seq: number) =>
     Promise.all(input.events.map((event, index) => encodeLogRecord(event, seq + index, now)));
+  const budget = Math.min(limit, TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES) / 8;
+  const withMarker = (range: TrajectoryRuntimeWindowFacts["expired"]) => {
+    if (range) {
+      const bytes = range.bytes + `,"expired":[${range.from},${range.through}]`.length;
+      if (bytes <= budget) {
+        return { ...range, bytes };
+      }
+    }
+    return undefined;
+  };
+  const previous = known?.expired;
+  let expired = previous && withMarker(previous);
+  const canAppend = !previous || Boolean(expired);
+  const incoming =
+    known && !input.discardPrevious && canAppend
+      ? input.events.reduce((sum, event) => sum + Buffer.byteLength(event.line) + 1, 0)
+      : undefined;
+  if (known && incoming !== undefined && known.retainedBytes + incoming <= limit) {
+    const additions = await encode(known.nextSeq);
+    await appendLogBatch(file, additions, assertCurrent, expired);
+    recordBudgetGrowth(database, input.sessionId, incoming);
+    return {
+      nextSeq: known.nextSeq + additions.length,
+      retainedBytes: known.retainedBytes + incoming,
+      expired,
+    };
+  }
+  const guard = Boolean(readPolicy().trajectoryArchiveGuard);
   const assertPolicy = () => {
     assertCurrent();
     if (Boolean(readPolicy().trajectoryArchiveGuard) !== guard) {
       throw new Error("Trajectory archive policy changed during append");
     }
   };
+  const readArchive = async () => {
+    const status = await readSource(options);
+    if (status.kind !== "inventory") {
+      throw new Error("Missing archive watermark");
+    }
+    return status;
+  };
   const publish = async (
     log: TrajectoryLog,
     retainedBytes: number,
     trimmed: boolean,
-    retained?: Awaited<ReturnType<typeof readRollingSuffix>>,
+    retained?: Parameters<typeof publishTrajectoryLog>[3],
+    marker?: TrajectoryRuntimeWindowFacts["expired"],
   ) => {
     const invalidateBudget = () => {
       if (
@@ -268,32 +347,49 @@ export async function appendTrajectoryLog(
         (currentBudgetScans.get(database)?.encoding !== "UTF-8" ||
           retainedBytes < (known?.retainedBytes ?? Infinity))
       ) {
-        currentBudgetScans.delete(database);
+        invalidateBudgetScan(database);
       }
     };
-    await publishTrajectoryLog(
-      file,
-      log,
-      () => {
-        assertPolicy();
-        invalidateBudget();
-      },
-      retained,
-    );
+    const check = () => {
+      assertPolicy();
+      invalidateBudget();
+    };
+    if (marker) {
+      await appendLogBatch(file, log.records, check, marker);
+    } else {
+      await publishTrajectoryLog(file, log, check, retained);
+    }
     invalidateBudget();
   };
   let prepared: LogRecord[] | undefined;
-  if (known && !input.discardPrevious) {
-    const incoming = input.events.reduce(
-      (sum, event) => sum + Buffer.byteLength(event.line) + 1,
-      0,
-    );
+  let archive: Awaited<ReturnType<typeof readArchive>> | undefined;
+  if (known && incoming !== undefined) {
     const total = known.retainedBytes + incoming;
-    if (total <= limit) {
-      const additions = await encode(known.nextSeq);
-      await appendLogBatch(file, additions, assertCurrent);
-      currentBudgetScans.get(database)?.changed.add(input.sessionId);
-      return { nextSeq: known.nextSeq + additions.length, retainedBytes: total };
+    const hold = guard && known.archiveHold;
+    if (hold && hold.limit === limit) {
+      // Only an acknowledgement, a row without a run, or a run outgrowing the limit frees rows.
+      const grown = new Map<string | null, number>();
+      for (const { runId = null, line } of input.events) {
+        const bytes = grown.get(runId) ?? hold.runBytes.get(runId) ?? 0;
+        grown.set(runId, bytes + Buffer.byteLength(line) + 1);
+      }
+      if (!grown.has(null) && [...grown.values()].every((bytes) => bytes <= limit)) {
+        archive = await readArchive();
+        if (archive.acknowledgedThrough === hold.acknowledgedThrough) {
+          const additions = await encode(known.nextSeq);
+          await appendLogBatch(file, additions, assertPolicy, expired);
+          for (const [runId, bytes] of grown) {
+            hold.runBytes.set(runId, bytes);
+          }
+          recordBudgetGrowth(database, input.sessionId, incoming);
+          return {
+            nextSeq: known.nextSeq + additions.length,
+            retainedBytes: total,
+            archiveHold: hold,
+            expired,
+          };
+        }
+      }
     }
     if (
       !guard &&
@@ -301,19 +397,39 @@ export async function appendTrajectoryLog(
       known.retainedBytes <= TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES
     ) {
       const [retained, records] = await Promise.all([
-        readRollingSuffix(file, total - limit),
+        readRollingSuffix(file, total - limit, previous, budget),
         encode(known.nextSeq),
       ]);
-      if (retained) {
+      const next = withMarker(retained?.expired);
+      if (retained && (retained.replacement || next)) {
         const retainedBytes = total - retained.removed;
-        await publish({ sessionId: input.sessionId, records }, retainedBytes, true, retained);
-        currentBudgetScans.get(database)?.changed.add(input.sessionId);
-        return { nextSeq: known.nextSeq + records.length, retainedBytes };
+        await publish(
+          { sessionId: input.sessionId, records },
+          retainedBytes,
+          true,
+          retained.replacement,
+          next,
+        );
+        recordBudgetGrowth(database, input.sessionId, retainedBytes - known.retainedBytes);
+        return { nextSeq: known.nextSeq + records.length, retainedBytes, expired: next };
       }
       prepared = records;
     }
   }
-  const existing = await readTrajectoryLog(file);
+  const active = new Set(input.events.map((event) => event.runId ?? null));
+  let prefix: TrajectoryLogPrefix | undefined;
+  const sizes: number[] = [];
+  const existing = await readTrajectoryLog(file, (row, range, index) => {
+    if (guard) {
+      if (known) {
+        sizes.push(range.end - range.start);
+      }
+      const gap = range.expired?.start;
+      if (!prefix && process.platform !== "win32" && (gap !== undefined || active.has(row.runId))) {
+        prefix = { records: index, bytes: gap ?? range.start, revision: range.revision };
+      }
+    }
+  });
   let log = existing;
   if (!log) {
     const source = await readSource(options, input.sessionId);
@@ -323,32 +439,77 @@ export async function appendTrajectoryLog(
     log = source.log;
   }
   const seq = (log.records.at(-1)?.seq ?? -1) + 1;
+  const previousBytes = log.records.reduce((sum, row) => sum + row.bytes, 0);
   const additions = prepared && known?.nextSeq === seq ? prepared : await encode(seq);
   if (input.discardPrevious && !guard) {
     log.records = [];
   }
   log.records.push(...additions);
-  let archive;
   if (guard && log.records.reduce((sum, row) => sum + row.bytes, 0) > limit) {
-    const status = await readSource(options);
-    if (status.kind !== "inventory") {
-      throw new Error("Missing archive watermark");
-    }
-    archive = status;
-  }
-  const count = log.records.length;
-  roll(log, limit, archive, new Set(additions.map((row) => row.runId)));
-  const trimmed = log.records.length !== count || (input.discardPrevious === true && !guard);
-  const retainedBytes = log.records.reduce((sum, row) => sum + row.bytes, 0);
-  if (archive && existing && known?.nextSeq === seq && !trimmed) {
-    await appendLogBatch(file, additions, assertPolicy);
+    archive ??= await readArchive();
   } else {
-    await publish(log, retainedBytes, trimmed);
+    archive = undefined;
   }
-  currentBudgetScans.get(database)?.changed.add(input.sessionId);
+  const original = log.records;
+  roll(log, limit, archive, active);
+  const trimmed =
+    log.records.length !== original.length || (input.discardPrevious === true && !guard);
+  const retainedBytes = log.records.reduce((sum, row) => sum + row.bytes, 0);
+  const warm = archive && existing && known?.nextSeq === seq && canAppend;
+  if (warm && trimmed) {
+    const start = original.findIndex((row, index) => log.records[index] !== row);
+    const end = start + original.length - log.records.length;
+    const first = original[start]!;
+    const last = original[end - 1]!;
+    const bytes = sizes.slice(start, end).reduce((sum, size) => sum + size, previous?.bytes ?? 0);
+    expired =
+      end <= sizes.length &&
+      log.records[start] === original[end] &&
+      (!previous ||
+        (first.seq > previous.through && (original[start - 1]?.seq ?? -1) < previous.from))
+        ? withMarker({ from: previous?.from ?? first.seq, through: last.seq, bytes })
+        : undefined;
+  }
+  if (warm && !trimmed) {
+    await appendLogBatch(file, additions, assertPolicy, expired);
+  } else if (warm && expired) {
+    await publish(
+      { sessionId: input.sessionId, records: additions },
+      retainedBytes,
+      true,
+      undefined,
+      expired,
+    );
+  } else {
+    expired = undefined;
+    // Rolling only removes rows. The previous runs still form a complete prefix if the
+    // last row before this turn kept its position. The active run can change in place.
+    const retain =
+      archive &&
+      trimmed &&
+      prefix &&
+      prefix.bytes >= limit &&
+      prefix.records > 0 &&
+      prefix.records < log.records.length &&
+      log.records[prefix.records - 1] === original[prefix.records - 1]
+        ? prefix
+        : undefined;
+    await publish(log, retainedBytes, trimmed, retain);
+  }
+  recordBudgetGrowth(database, input.sessionId, retainedBytes - previousBytes);
+  let archiveHold: TrajectoryRuntimeWindowFacts["archiveHold"];
+  if (archive?.encoding === "UTF-8" && retainedBytes > limit) {
+    const runBytes = new Map<string | null, number>();
+    for (const row of log.records) {
+      runBytes.set(row.runId, (runBytes.get(row.runId) ?? 0) + row.bytes);
+    }
+    archiveHold = { acknowledgedThrough: archive.acknowledgedThrough, limit, runBytes };
+  }
   return {
     nextSeq: (log.records.at(-1)?.seq ?? -1) + 1,
     retainedBytes,
+    archiveHold,
+    expired,
   };
 }
 
@@ -361,12 +522,7 @@ export function maintainTrajectoryLogs(...args: Parameters<typeof maintainLogs>)
   );
 }
 
-export function oldestLoggedArchiveAge(
-  runs: Run[],
-  acknowledged: number,
-  through: number,
-  now: number,
-) {
+function oldestLoggedArchiveAge(runs: Run[], acknowledged: number, through: number, now: number) {
   let oldest: Run | undefined;
   for (const run of runs) {
     if (
@@ -381,6 +537,122 @@ export function oldestLoggedArchiveAge(
   return oldest?.completedAtMs === undefined ? null : Math.max(0, now - oldest.completedAtMs);
 }
 
+type ArchiveStatus = ReturnType<typeof readTrajectoryArchiveStatusInDatabase>;
+
+export async function acknowledgeTrajectoryLogs(
+  database: string,
+  identity: AgentDatabaseExecutionFileIdentity | undefined,
+  cursor: number,
+  now: number,
+  commit: (logged: boolean) => Promise<ArchiveStatus>,
+) {
+  const sessions = identity && archiveSessions.get(identity);
+  const target = sessions?.get(cursor);
+  const next = sessions?.get(cursor + 1);
+  const acknowledge = (sessionId: string, requireNext = false) => {
+    const file = trajectoryLogPath(database, sessionId);
+    return trajectoryLogQueue.enqueue(file, async () => {
+      const current = await scanTrajectoryLog(file);
+      if (
+        !current.some((run) => run.cursor === cursor) ||
+        (requireNext && !current.some((run) => run.cursor === cursor + 1))
+      ) {
+        return undefined;
+      }
+      return { status: await commit(true), current };
+    });
+  };
+  let runs: Run[] | undefined;
+  let status: ArchiveStatus | undefined;
+  if (target && next) {
+    const following =
+      target === next ? undefined : await scanTrajectoryLog(trajectoryLogPath(database, next));
+    if (!following || following.some((run) => run.cursor === cursor + 1)) {
+      const result = await acknowledge(target, target === next);
+      if (result) {
+        status = result.status;
+        if (status.acknowledgedThrough === cursor) {
+          runs = following ?? result.current;
+        }
+      }
+    }
+  }
+  if (!status) {
+    runs = await scanTrajectoryLogs(database);
+    const candidate = runs.find((run) => run.cursor === cursor);
+    status = candidate ? (await acknowledge(candidate.sessionId))?.status : await commit(false);
+    if (!status) {
+      throw new Error("Trajectory archive cursor is not current");
+    }
+  }
+  if (
+    status.oldestUnacknowledgedAgeMs === null &&
+    status.acknowledgedThrough < status.registeredThrough
+  ) {
+    status.oldestUnacknowledgedAgeMs = oldestLoggedArchiveAge(
+      runs ?? (await scanTrajectoryLogs(database)),
+      status.acknowledgedThrough,
+      status.registeredThrough,
+      now,
+    );
+  }
+  return status;
+}
+
+async function compactLog(
+  file: string,
+  log: TrajectoryLog,
+  check: () => void,
+  identity: AgentDatabaseExecutionFileIdentity | undefined,
+) {
+  await publishTrajectoryLog(file, log, check);
+  if (identity) {
+    clearTrajectoryRuntimeExpiry(identity, log.sessionId);
+  }
+}
+
+export function reclaimExpiredTrajectoryLog(
+  options: OpenClawAgentDatabaseOptions,
+  file: string,
+  assertCurrent: () => void,
+) {
+  return trajectoryLogQueue.enqueue(file, async () => {
+    const header = await visitTrajectoryLog(file, "expired-header");
+    if (!header) {
+      return undefined;
+    }
+    const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+    try {
+      using session = retainTrajectorySession(execution.path, header.sessionId, () => {
+        execution.assertCurrent();
+        assertCurrent();
+      });
+      const log = await readTrajectoryLog(file);
+      if (!log) {
+        return undefined;
+      }
+      const identity = trajectoryWindowOwner(
+        execution.fileIdentity,
+        toAgentExecutionConstraints(execution.capturedIdentity).expectedIdentity,
+      );
+      const before = await stat(file);
+      try {
+        await compactLog(file, log, session.assertCurrent, identity);
+      } catch (error) {
+        session.assertCurrent();
+        const diskFull = error instanceof Error && error.message.startsWith("ENOSPC:");
+        if (!hasErrnoCode(error, "ENOSPC") && !diskFull) {
+          throw error;
+        }
+        return { saved: 0, deferred: Math.max(0, before.size - compactedTrajectoryLogBytes(log)) };
+      }
+      return { saved: before.size - (await stat(file)).size, deferred: 0 };
+    } finally {
+      await execution.release();
+    }
+  });
+}
+
 async function maintainLogs(
   options: OpenClawAgentDatabaseOptions,
   execute: Execute,
@@ -388,6 +660,7 @@ async function maintainLogs(
   now: number,
   policy: TrajectoryRuntimeRetentionPolicy,
   cleanup?: { sessionId: string; invalidate: () => void },
+  owner?: Pick<OpenClawAgentDatabaseExecution, "fileIdentity">,
 ) {
   const database = resolveOpenClawAgentSqlitePath(options);
   assertCurrent();
@@ -448,9 +721,10 @@ async function maintainLogs(
     };
   }
   const { encoding } = source;
-  const changed = new Set<string>();
+  const changed: BudgetScan["changed"] = new Map();
+  const budgetScan: BudgetScan = { encoding, changed, stale: false };
   if (cleanup) {
-    currentBudgetScans.set(database, { encoding, changed });
+    currentBudgetScans.set(database, budgetScan);
   }
   const runs = await scanTrajectoryLogs(database, encoding);
   const acknowledged = source.acknowledgedThrough;
@@ -502,7 +776,7 @@ async function maintainLogs(
             run.cursor = undefined;
           }
         }
-        await publishTrajectoryLog(file, log, session.assertCurrent);
+        await compactLog(file, log, session.assertCurrent, owner?.fileIdentity);
       });
     }
     if (cursor > registeredThrough) {
@@ -531,11 +805,22 @@ async function maintainLogs(
     }
   }
   const pending = new Map(
-    [...changed].map((id) => [id, new Map<string | null, number>()] as const),
+    [...changed.keys()].map((id) => [id, new Map<string | null, number>()] as const),
   );
   changed.clear();
   let totalBytes = 0;
+  const identity = policy.trajectoryArchiveGuard && owner?.fileIdentity;
+  const locations = identity ? new Map<number, string>() : undefined;
   for (const [index, run] of runs.entries()) {
+    if (
+      locations &&
+      run.cursor !== undefined &&
+      run.cursor > acknowledged &&
+      run.cursor <= registeredThrough &&
+      run.cursor - acknowledged <= MAX_BATCHES_PER_SWEEP * ARCHIVE_REGISTER_BATCH
+    ) {
+      locations.set(run.cursor, run.sessionId);
+    }
     const seen = pending.get(run.sessionId);
     if (seen) {
       seen.set(run.runId, index);
@@ -545,7 +830,13 @@ async function maintainLogs(
   }
   for (const [id, seen] of pending) {
     assertCurrent();
-    const current = await scanTrajectoryLog(trajectoryLogPath(database, id), encoding);
+    const file = trajectoryLogPath(database, id);
+    // In the log's queue, so each write is either in this read or counted as growth after it.
+    const current = await trajectoryLogQueue.enqueue(file, async () => {
+      const scanned = await scanTrajectoryLog(file, encoding);
+      changed.delete(id);
+      return scanned;
+    });
     for (const run of current) {
       totalBytes += run.logicalBytes;
       const index = seen.get(run.runId);
@@ -560,16 +851,24 @@ async function maintainLogs(
   let deleted = 0;
   let deletedBytes = 0;
   let refresh = false;
+  let heldOverBudget = false;
+  const grownBytes = () => [...changed.values()].reduce((sum, bytes) => sum + bytes, 0);
   if (cleanup) {
     const protectedSessions = new Set([cleanup.sessionId]);
     const staleBudget = new Error("Trajectory window rolled during budget eviction");
     const expired = new Map<string, Map<string | null, number>>();
+    const compact = new Map<string, number>();
+    const overdue = (range: TrajectoryLogRange) =>
+      (range.expired?.oldest ?? Infinity) < now - RETENTION_MAX_AGE_MS;
     const applyBatch = async () => {
       for (const [id, selected] of expired) {
         const file = trajectoryLogPath(database, id);
         await trajectoryLogQueue.enqueue(file, async () => {
           using session = retainTrajectorySession(database, id, assertCurrent);
-          const log = await readTrajectoryLog(file);
+          let reclaim = false;
+          const log = await readTrajectoryLog(file, (_, range) => {
+            reclaim ||= overdue(range);
+          });
           if (!log) {
             refresh = true;
             return;
@@ -580,7 +879,7 @@ async function maintainLogs(
           for (const run of trajectoryLogRuns(log, encoding)) {
             if (selected.get(run.runId) === run.lastSeq) {
               if (run.newest >= now - RETENTION_MAX_AGE_MS) {
-                if (!currentBudgetScans.has(database)) {
+                if (budgetScan.stale) {
                   continue;
                 }
                 needsBudget = true;
@@ -591,12 +890,15 @@ async function maintainLogs(
           }
           refresh ||= matched.size !== selected.size;
           if (!matched.size) {
+            if (reclaim) {
+              await compactLog(file, log, session.assertCurrent, owner?.fileIdentity);
+            }
             return;
           }
           log.records = log.records.filter((row) => !matched.has(row.runId));
           const assertDeletion = () => {
             session.assertCurrent();
-            if (needsBudget && !currentBudgetScans.has(database)) {
+            if (needsBudget && budgetScan.stale) {
               throw staleBudget;
             }
           };
@@ -625,6 +927,32 @@ async function maintainLogs(
     let batches = 0;
     let count = 0;
     let bytes = 0;
+    let heldBack = false;
+    const reserve = async (size: number) => {
+      if (
+        count === DELETE_RUN_BATCH_SIZE ||
+        (count > 0 && bytes + size > TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES)
+      ) {
+        await applyBatch();
+        batches++;
+        refresh ||= batches === MAX_BATCHES_PER_SWEEP;
+        if (refresh) {
+          return false;
+        }
+        await pause(BATCH_PAUSE_MS);
+        assertCurrent();
+        count = 0;
+        bytes = 0;
+      }
+      bytes += size;
+      count++;
+      return true;
+    };
+    for (const { sessionId, logRange } of runs) {
+      if (logRange && overdue(logRange)) {
+        compact.set(sessionId, Math.max(compact.get(sessionId) ?? 0, logRange.end));
+      }
+    }
     for (const run of runs.toSorted((a, b) => {
       const order =
         a.newest - b.newest ||
@@ -641,42 +969,49 @@ async function maintainLogs(
         break;
       }
       if (
-        protectedSessions.has(run.sessionId) ||
-        (policy.trajectoryArchiveGuard &&
-          run.runId !== null &&
-          (run.cursor ?? Infinity) > acknowledged)
+        policy.trajectoryArchiveGuard &&
+        run.runId !== null &&
+        (run.cursor ?? Infinity) > acknowledged
       ) {
         continue;
       }
-      if (
-        count === DELETE_RUN_BATCH_SIZE ||
-        (count > 0 && bytes + run.logicalBytes > TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES)
-      ) {
-        await applyBatch();
-        batches++;
-        if (refresh || batches === MAX_BATCHES_PER_SWEEP) {
-          break;
-        }
-        await pause(BATCH_PAUSE_MS);
-        assertCurrent();
-        count = 0;
-        bytes = 0;
+      if (protectedSessions.has(run.sessionId)) {
+        heldBack = true;
+        continue;
       }
+      if (!(await reserve(run.logicalBytes))) {
+        break;
+      }
+      compact.delete(run.sessionId);
       const group = expired.get(run.sessionId) ?? new Map<string | null, number>();
       group.set(run.runId, run.lastSeq);
       expired.set(run.sessionId, group);
       totalBytes -= run.logicalBytes;
-      bytes += run.logicalBytes;
-      count++;
+    }
+    for (const [id, size] of compact) {
+      if (refresh || !(await reserve(size))) {
+        break;
+      }
+      expired.set(id, new Map());
     }
     await applyBatch();
-    refresh ||= changed.size > 0;
+    // Writes during the sweep alone free nothing. Look again only when more can go: growth passed
+    // a budget this sweep had met, or it missed the budget and spared the writing session's runs.
+    // Growth is only measured in UTF-8, so other encodings look again after any write.
+    const overBudget = totalBytes + grownBytes() > maxBytes;
+    refresh ||=
+      (encoding !== "UTF-8" && changed.size > 0) || (totalBytes <= maxBytes && overBudget);
+    // The shortfall is known here, so report it along with the retry.
+    heldOverBudget = overBudget && heldBack;
+  }
+  if (identity && locations) {
+    archiveSessions.set(identity, locations);
   }
   return {
     deleted,
     deletedBytes,
-    refresh,
-    headroom: refresh ? undefined : maxBytes - totalBytes,
+    refresh: refresh || heldOverBudget,
+    headroom: refresh ? undefined : maxBytes - totalBytes - grownBytes(),
     status: {
       registeredThrough,
       acknowledgedThrough: acknowledged,

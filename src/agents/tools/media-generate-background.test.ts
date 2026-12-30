@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 vi.mock("../media-generation-activity.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../media-generation-activity.js")>();
   const { observeMediaActivity } =
@@ -17,7 +18,6 @@ import { resetAgentEventsForTest } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveGeneratedMediaSessionDeliveryRoute } from "../subagents/announce/subagent-announce-origin.js";
 import {
@@ -351,11 +351,9 @@ it.each(["admission", "generation"] as const)(
   async (phase) => {
     const error = new Error(phase);
     const cleanupError = new Error("cleanup failed");
-    const cleanupStarted = createDeferredCore();
-    const finishCleanup = createDeferredCore();
+    const cleanupGate = createEnteredGate();
     const release = vi.fn(async () => {
-      cleanupStarted.resolve();
-      await finishCleanup.promise;
+      await cleanupGate.hold();
       throw cleanupError;
     });
     const lifecycle = {
@@ -388,10 +386,10 @@ it.each(["admission", "generation"] as const)(
       },
       run,
     }).catch(observed);
-    await cleanupStarted.promise;
+    await cleanupGate.entered;
     expect(observed).not.toHaveBeenCalled();
     expect(lifecycle.failTaskRun).not.toHaveBeenCalled();
-    finishCleanup.resolve();
+    cleanupGate.release();
     await outcome;
     expect(release).toHaveBeenCalledOnce();
     expect(observed).toHaveBeenCalledExactlyOnceWith(

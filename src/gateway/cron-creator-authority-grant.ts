@@ -28,13 +28,17 @@ export function isCronModelManagementAllowed(
   return config?.tools?.gatewayPolicy?.automations?.scope !== "caller";
 }
 
-export const CRON_MANAGEMENT_METHODS = [
+export const CRON_MANAGEMENT_ONLY_METHODS = [
   "cron.list",
   "cron.get",
   "cron.update",
   "cron.run",
   "cron.remove",
   "cron.bind",
+] as const;
+export const CRON_MANAGEMENT_GRANT_METHODS = [
+  ...CRON_MANAGEMENT_ONLY_METHODS,
+  "cron.runs",
 ] as const;
 type CronManagementBinding = { method: string; authority: AgentRunDelegatedAuthority };
 type CronManagementCaller = {
@@ -62,9 +66,12 @@ type CronCreatorAuthorityGrantEntry = {
 };
 
 const grantsByToken = new Map<string, CronCreatorAuthorityGrantEntry>();
-const dashboardReadCreators = new WeakSet<CronCreatorAuthorityRunScope>();
-export function recordCronDashboardReadOrigin(scope: CronCreatorAuthorityRunScope): void {
-  dashboardReadCreators.add(scope);
+const dashboardReadCreators = new WeakMap<CronCreatorAuthorityRunScope, "control-ui" | "cli">();
+export function recordCronDashboardReadOrigin(
+  scope: CronCreatorAuthorityRunScope,
+  source: "control-ui" | "cli" = "control-ui",
+): void {
+  dashboardReadCreators.set(scope, source);
 }
 function storedCallerOrigin(scope: CronCreatorAuthorityRunScope): CronScheduledToolCallerOrigin {
   return scope.callerOrigin.kind === "unknown" && dashboardReadCreators.has(scope)
@@ -92,7 +99,10 @@ export function createCronCreatorAuthorityRunScope(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  personal?: Pick<
+    CronCreatorAuthorityRunScope,
+    "personalProfileId" | "personalScopes" | "personalEditsOnly"
+  >,
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
   const requester = normalizeCronAuthenticatedChannelRequester(channelRequester);
@@ -105,6 +115,7 @@ export function createCronCreatorAuthorityRunScope(
     ...(managementEntitlement ? { managementEntitlement } : {}),
     ...(callerScopedCreation ? { callerScopedCreation } : {}),
     ...(personal?.personalProfileId ? { personalProfileId: personal.personalProfileId } : {}),
+    ...(personal?.personalScopes ? { personalScopes: personal.personalScopes } : {}),
     ...(personal?.personalEditsOnly ? { personalEditsOnly: true } : {}),
     ...(isCurrent ? { isCurrent } : {}),
     active: true,
@@ -175,7 +186,7 @@ export function mintCronCreatorAuthorityGrant(
   if (
     management &&
     (!scope.managementEntitlement ||
-      !CRON_MANAGEMENT_METHODS.some((method) => method === management.method) ||
+      !CRON_MANAGEMENT_GRANT_METHODS.some((method) => method === management.method) ||
       management.authority.operationalRunInstance.runId !== scope.runId ||
       !validateAgentRunDelegatedAuthority(management.authority))
   ) {
@@ -216,6 +227,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
       capturesRuntimeAuthority: boolean;
       callerScopedCreation?: true;
       personalProfileId?: string;
+      personalScopes?: readonly string[];
       personalEditsOnly?: true;
       creatorProfileId?: string;
       callerOrigin?: CronScheduledToolCallerOrigin;
@@ -243,6 +255,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
     capturesRuntimeAuthority: entry.capturesRuntimeAuthority,
     ...(scope.callerScopedCreation ? { callerScopedCreation: true as const } : {}),
     ...(scope.personalProfileId ? { personalProfileId: scope.personalProfileId } : {}),
+    ...(scope.personalScopes ? { personalScopes: scope.personalScopes } : {}),
     ...(scope.personalEditsOnly ? { personalEditsOnly: true as const } : {}),
     ...(entry.creatorProfileId ? { creatorProfileId: entry.creatorProfileId } : {}),
     ...(dashboardReadCreators.has(scope) ||
@@ -464,7 +477,8 @@ export async function withCronManagementGrant<T>(
     {
       identity,
       assertActive,
-      ...(dashboardReadCreators.has(entry.scope) || entry.scope.callerOrigin.kind !== "unknown"
+      ...(dashboardReadCreators.get(entry.scope) === "control-ui" ||
+      entry.scope.callerOrigin.kind !== "unknown"
         ? { callerOrigin: { ...storedCallerOrigin(entry.scope) } }
         : {}),
       channelRequester: channelRequestersByScope.get(entry.scope),

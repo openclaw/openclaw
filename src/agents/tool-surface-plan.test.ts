@@ -33,6 +33,34 @@ const basePlanParams: AgentToolSurfacePlanParams = {
 };
 
 describe("resolveAgentToolSurfacePlan", () => {
+  it.each([
+    { global: true, local: false },
+    { global: false, local: true },
+    { global: false, local: undefined },
+  ])("resolves Tool Search per agent (global=$global, local=$local)", ({ global, local }) => {
+    const config: OpenClawConfig = {
+      tools: { toolSearch: global, codeMode: false },
+      agents: {
+        ownership: "explicit",
+        entries: { main: {}, desk: { tools: { toolSearch: local } } },
+      },
+    };
+    for (const agentId of ["desk", "main"]) {
+      const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+        config,
+        agentId,
+        modelToolsEnabled: true,
+      });
+      onTestFinished(() => runtime.cleanup());
+      const { tools } = runtime.compactTools([createStubTool("sessions_send")]);
+      expect(tools.map((tool) => tool.name)).toEqual(
+        (agentId === "desk" ? (local ?? global) : global)
+          ? ["tool_search", "tool_describe", "dispatch_action"]
+          : ["sessions_send"],
+      );
+    }
+  });
+
   it("keeps the participant pin separate when the selected profile enables Code Mode", () => {
     const base = modelProfiles.resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
     const codeMode = { defaults: { enabled: true }, origins: {} };
@@ -363,6 +391,66 @@ describe("resolveAgentToolSurfacePlan", () => {
     },
   );
 
+  it("keeps declared sibling Code Mode separate and preserves omitted activation", () => {
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          custom: {
+            baseUrl: "https://proxy.example/v1",
+            models: ["model", "custom/model"].map((id) => ({
+              id,
+              name: id,
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128000,
+              maxTokens: 4096,
+            })),
+          },
+        },
+      },
+      agents: {
+        defaults: {
+          models: {
+            "custom/model": { codeMode: true },
+            "custom/custom/model": { codeMode: false },
+          },
+        },
+      },
+    };
+    const plan = (modelId: string) =>
+      resolveAgentToolSurfacePlan({
+        ...basePlanParams,
+        config,
+        modelProvider: "custom",
+        modelId,
+        agentId: "local",
+        model: { id: "wire-current", compat: { codeMode: "preferred" } },
+      });
+    expect(plan("model").codeModeControlsEnabled).toBe(true);
+    expect(plan("custom/model").codeModeControlsEnabled).toBe(false);
+    expect(plan("custom/model").toolSearchControlsEnabled).toBe(true);
+    config.agents = {
+      defaults: config.agents?.defaults,
+      entries: {
+        local: {
+          models: {
+            "custom/custom/model": { codeMode: true },
+            "custom/model": { codeMode: false },
+          },
+        },
+      },
+    };
+    expect(plan("model").codeModeControlsEnabled).toBe(false);
+    expect(plan("custom/model").codeModeControlsEnabled).toBe(true);
+    config.agents = { defaults: { models: { "custom/model": { codeMode: false } } } };
+    expect(plan("custom/model").codeModeConfig.enabled).toBe("auto");
+    expect(plan("custom/model").codeModeControlsEnabled).toBe(true);
+    expect(plan("model").codeModeControlsEnabled).toBe(false);
+    delete config.models;
+    expect(plan("custom/model").codeModeControlsEnabled).toBe(false);
+  });
+
   it("uses automatic activation by default while honoring model policy and fallback capability", () => {
     const config: OpenClawConfig = {
       agents: { defaults: { models: { "test/family": { codeMode: false } } } },
@@ -576,48 +664,76 @@ describe("applyAgentToolSurfaceCatalog", () => {
     expect(config.tools).toBeUndefined();
   });
 
-  it("splits the always-loaded budget fairly across plugins and keeps the rest searchable", () => {
-    const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
-      const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
-      setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
-      return tool;
-    };
-    const config: OpenClawConfig = {};
-    const plan = resolveAgentToolSurfacePlan({
-      ...basePlanParams,
-      config,
-      codeModeOverride: false,
-    });
-    const catalogRef = createToolSearchCatalogRef();
-    const result = applyAgentToolSurfaceCatalog({
-      tools: [
-        ...createToolSearchTools({ config, catalogRef, executeTool }),
-        pluginTool("zeta", "zeta_second", 500, 1),
-        pluginTool("zeta", "zeta_first", 500, 0),
-        pluginTool("alpha", "alpha_third", 5_000, 2),
-        pluginTool("alpha", "alpha_second", 2_600, 1),
-        pluginTool("alpha", "alpha_first", 6_500, 0),
-        pluginTool("beta", "beta_big", 6_200),
-        createStubTool("plugin_default"),
-      ],
-      config,
-      ...plan,
-      catalogRef,
-    });
+  const budgeted = ["zeta_second", "zeta_first", "alpha_second", "alpha_first"];
+  const overflow = ["alpha_third", "beta_big", "plugin_default"];
+  const without = (name: string) => overflow.filter((entry) => entry !== name);
+  it.each([
+    { toolSearch: undefined, direct: budgeted, deferred: overflow },
+    { toolSearch: { exclude: [] }, direct: budgeted, deferred: overflow },
+    {
+      toolSearch: { exclude: [{ name: "plugin_default" }] },
+      direct: [...budgeted, "plugin_default"],
+      deferred: without("plugin_default"),
+    },
+    {
+      toolSearch: { exclude: [{ name: "beta_big" }] },
+      direct: [...budgeted, "beta_big"],
+      deferred: without("beta_big"),
+    },
+    {
+      toolSearch: { include: [{ name: "*" }] },
+      direct: [],
+      deferred: [...budgeted, ...overflow],
+    },
+    {
+      toolSearch: { include: [{ name: "*" }], exclude: [{ name: "plugin_default" }] },
+      dispatchDenied: true,
+      direct: ["plugin_default"],
+      deferred: [...budgeted, ...without("plugin_default")],
+    },
+  ])(
+    "splits the always-loaded budget fairly across plugins with %j",
+    ({ toolSearch, dispatchDenied, direct, deferred }) => {
+      const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
+        const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
+        setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
+        return tool;
+      };
+      const config: OpenClawConfig = toolSearch ? { tools: { toolSearch } } : {};
+      const plan = resolveAgentToolSurfacePlan({
+        ...basePlanParams,
+        config,
+        codeModeOverride: false,
+      });
+      const catalogRef = createToolSearchCatalogRef();
+      const controls = createToolSearchTools({ config, catalogRef, executeTool }).filter(
+        (tool) => !dispatchDenied || tool.name !== "dispatch_action",
+      );
+      const result = applyAgentToolSurfaceCatalog({
+        tools: [
+          ...controls,
+          pluginTool("zeta", "zeta_second", 500, 1),
+          pluginTool("zeta", "zeta_first", 500, 0),
+          pluginTool("alpha", "alpha_third", 5_000, 2),
+          pluginTool("alpha", "alpha_second", 2_600, 1),
+          pluginTool("alpha", "alpha_first", 6_500, 0),
+          pluginTool("beta", "beta_big", 6_200),
+          createStubTool("plugin_default"),
+        ],
+        config,
+        ...plan,
+        catalogRef,
+      });
 
-    expect(result.tools.map((tool) => tool.name)).toEqual([
-      "tool_search",
-      "tool_describe",
-      "dispatch_action",
-      "zeta_second",
-      "zeta_first",
-      "alpha_second",
-      "alpha_first",
-    ]);
-    expect(catalogRef.current?.entries.map((entry) => entry.name)).toEqual(
-      expect.arrayContaining(["alpha_third", "beta_big", "plugin_default"]),
-    );
-  });
+      expect(result.tools.map((tool) => tool.name)).toEqual([
+        ...controls.map((tool) => tool.name),
+        ...direct,
+      ]);
+      expect(catalogRef.current?.entries.map((entry) => entry.name).toSorted()).toEqual(
+        expect.arrayContaining(deferred.toSorted()),
+      );
+    },
+  );
 
   it("keeps progress_card inside Code Mode so work cells can update the card", () => {
     const harness = createCodeModeHarness();

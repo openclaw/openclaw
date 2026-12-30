@@ -69,9 +69,7 @@ it("holds a one-shot run for its running job, delivers the result once and ignor
   const job = runningSession(started.details);
   const notice = started.content.map((part) => (part.type === "text" ? part.text : "")).join("");
   expect(notice).toContain(`Also running in this conversation: ${service.sessionId} (`);
-  expect(notice).toContain(
-    "Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove)",
-  );
+  expect(notice).toContain("Use process (list/poll/log/write/send-keys/submit/paste/kill/clear)");
   expect(notice).toContain("Automatic completion wake is unavailable");
 
   const delivered = await awaitRunJob(scopeKey);

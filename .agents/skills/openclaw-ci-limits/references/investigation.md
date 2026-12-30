@@ -27,7 +27,7 @@ Read:
 
 - `.github/workflows/ci.yml`
 - `.github/workflows/codeql-critical-quality.yml`
-- `docs/ci.md`
+- `contributing/ci.md`
 - `test/scripts/ci-workflow-guards.test.ts`
 - `test/scripts/ci-workflow-planning*.test.ts`
 - `test/scripts/ci-workflow-evidence.test.ts`

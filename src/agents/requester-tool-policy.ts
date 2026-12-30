@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
@@ -22,9 +23,10 @@ import {
   resolveDelegatedExecutionToolPolicy,
   type DelegatedToolPolicy,
 } from "./delegated-tool-policy.js";
-import type { RequesterOrigin } from "./requester-origin.js";
+import { NO_REQUESTER_SENDER, type RequesterOrigin } from "./requester-origin.js";
 import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
+import type { ScheduledOwnerSender } from "./scheduled-tool-policy.js";
 import { resolveSenderToolPolicy } from "./sender-tool-policy.js";
 import {
   isTrustedSubagentCompletionHandoffForRun,
@@ -43,6 +45,7 @@ import {
   isUnpreparedSessionCapabilityRead,
   type SessionCapabilityEntry,
 } from "./subagents/spawn/subagent-session-store.js";
+import { isToolExecutionAllowlist } from "./tool-policy-shared.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
@@ -65,6 +68,7 @@ type RequesterToolPolicyResolution = {
   inheritedToolPolicyForSpawn?: SandboxToolPolicy;
   delegatedToolPolicy?: DelegatedToolPolicy;
   inheritedToolPolicySource?: "sender";
+  inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
 };
 
 type SenderPolicyMode = "always" | "when-sender-id" | "never";
@@ -90,6 +94,7 @@ export function isInternalOwnerRequester(params: {
 type RequesterToolPolicyParams = {
   runId?: string;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   conversationId?: string | null;
   chatType?: string;
   config?: OpenClawConfig;
@@ -114,6 +119,7 @@ type RequesterToolPolicyParams = {
   modelProvider?: string;
   modelId?: string;
   senderPolicyMode?: SenderPolicyMode;
+  scheduledOwnerSender?: ScheduledOwnerSender;
   groupPolicySessionKey?: string;
   requireConfiguredGroupAccount?: boolean;
   conversationPolicy?: SandboxToolPolicy;
@@ -173,6 +179,7 @@ function resolveDelegatedPolicy(
       policyForSpawn?: SandboxToolPolicy;
       delegatedToolPolicy?: DelegatedToolPolicy;
       inheritedToolPolicySource?: "sender";
+      inheritedToolPolicyScope?: "conversation" | "restricted-conversation";
     } {
   const provenance = normalizeInputProvenance(params.inputProvenance);
   const hasExternalRequester =
@@ -287,6 +294,13 @@ function resolveDelegatedPolicy(
               }
             : {}),
           inheritedToolPolicySource: envelope.inheritedToolPolicySource,
+          inheritedToolPolicyScope: envelopes.every(
+            (entry) => entry?.inheritedToolPolicyScope === "conversation",
+          )
+            ? "conversation"
+            : envelopes.every((entry) => entry?.inheritedToolPolicyScope)
+              ? "restricted-conversation"
+              : undefined,
         }
       : { delegated: false };
   }
@@ -313,7 +327,48 @@ function resolveDelegatedPolicy(
   return { delegated: false };
 }
 
+function intersectToolPolicies(
+  policy: SandboxToolPolicy | undefined,
+  ceiling: SandboxToolPolicy | undefined,
+): SandboxToolPolicy | undefined {
+  if (!policy || !ceiling) {
+    return policy ?? ceiling;
+  }
+  // A plain empty allowlist means "no allowlist", so it adds no limit; stored
+  // intersection members and execution allowlists keep their meaning.
+  const limits = [policy.allow, ceiling.allow].flatMap((allow) => {
+    if (!allow) {
+      return [];
+    }
+    return (
+      readToolAllowlistIntersection(allow) ??
+      (allow.length > 0 || isToolExecutionAllowlist(allow) ? [allow] : [])
+    );
+  });
+  const deny = [...(policy.deny ?? []), ...(ceiling.deny ?? [])];
+  return {
+    ...(limits.length > 0 ? { allow: attachToolAllowlistIntersection(limits.flat(), limits) } : {}),
+    ...(deny.length > 0 ? { deny } : {}),
+  };
+}
+
 export function resolveRequesterConversationToolPolicy(
+  params: RequesterToolPolicyParams,
+): SandboxToolPolicy | undefined {
+  const policy = resolveConversationToolPolicy(params);
+  const ceiling = params.toolPolicyCeilingOrigin;
+  return ceiling
+    ? intersectToolPolicies(
+        policy,
+        resolveConversationToolPolicy({
+          config: params.config,
+          requesterOrigin: { ...ceiling, ...NO_REQUESTER_SENDER },
+        }),
+      )
+    : policy;
+}
+
+function resolveConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
   const requester = params.requesterOrigin ?? params;
@@ -413,6 +468,40 @@ export function hasVerifiedRequesterCompletionHandoff(
   return delegatedPolicy.delegated && delegatedPolicy.source === "completion-handoff";
 }
 
+function narrowingOnly(policy: SandboxToolPolicy | undefined): SandboxToolPolicy | undefined {
+  if (!policy || toolPolicyRestrictsTools({ allow: policy.allow })) {
+    return policy;
+  }
+  return policy.deny?.length ? { deny: policy.deny } : undefined;
+}
+
+function resolveScheduledOwnerToolPolicy(
+  params: RequesterToolPolicyParams,
+  groupPolicy: SandboxToolPolicy | undefined,
+): SandboxToolPolicy | undefined {
+  const owner = params.scheduledOwnerSender;
+  if (!owner) {
+    return undefined;
+  }
+  const sender = {
+    ...NO_REQUESTER_SENDER,
+    senderId: owner.senderId,
+    senderAliases: owner.senderAliases,
+  };
+  const ownerGroupPolicy = resolveRequesterConversationToolPolicy({
+    ...params,
+    ...sender,
+    requesterOrigin: params.requesterOrigin && { ...params.requesterOrigin, ...sender },
+    senderPolicyMode: "always",
+  });
+  return [
+    resolveSenderToolPolicy({ config: params.config, agentId: params.agentId, ...owner }),
+    isDeepStrictEqual(ownerGroupPolicy, groupPolicy) ? undefined : ownerGroupPolicy,
+  ]
+    .map(narrowingOnly)
+    .reduce<SandboxToolPolicy | undefined>(intersectToolPolicies, undefined);
+}
+
 export function resolveRequesterToolPolicies(
   params: RequesterToolPolicyParams,
 ): RequesterToolPolicyResolution {
@@ -442,13 +531,14 @@ export function resolveRequesterToolPolicies(
   const shouldResolveSenderPolicy =
     senderPolicyMode === "always" ||
     (senderPolicyMode === "when-sender-id" && Boolean(requester.senderId));
+  const conversationParams = {
+    ...params,
+    conversationScope: params.conversationScope ?? readScheduledOwnerConversationScope(params),
+  };
   const groupPolicy = resolveCurrentRequesterPolicy
-    ? resolveRequesterConversationToolPolicy({
-        ...params,
-        conversationScope: params.conversationScope ?? readScheduledOwnerConversationScope(params),
-      })
+    ? resolveRequesterConversationToolPolicy(conversationParams)
     : undefined;
-  const senderPolicy =
+  const ownSenderPolicy =
     resolveCurrentRequesterPolicy && shouldResolveSenderPolicy
       ? resolveSenderToolPolicy({
           config: params.config,
@@ -462,7 +552,23 @@ export function resolveRequesterToolPolicies(
           senderE164: requester.senderE164,
         })
       : undefined;
+  const senderPolicy = params.scheduledOwnerSender
+    ? intersectToolPolicies(
+        ownSenderPolicy,
+        resolveScheduledOwnerToolPolicy(conversationParams, groupPolicy),
+      )
+    : ownSenderPolicy;
   if (delegatedPolicy.delegated) {
+    const senderRestricted =
+      toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy);
+    const completionRoomPolicy =
+      delegatedPolicy.source === "completion-handoff" && delegatedPolicy.inheritedToolPolicyScope
+        ? resolveRequesterConversationToolPolicy({
+            ...params,
+            conversationScope:
+              params.conversationScope ?? readScheduledOwnerConversationScope(params),
+          })
+        : undefined;
     return {
       delegated: true,
       requesterPolicySource: delegatedPolicy.source,
@@ -476,10 +582,14 @@ export function resolveRequesterToolPolicies(
           : delegatedPolicy.policy,
       inheritedToolPolicyForSpawn: delegatedPolicy.policyForSpawn ?? delegatedPolicy.policy,
       delegatedToolPolicy: delegatedPolicy.delegatedToolPolicy,
-      inheritedToolPolicySource:
-        toolPolicyRestrictsTools(groupPolicy) || toolPolicyRestrictsTools(senderPolicy)
-          ? "sender"
-          : delegatedPolicy.inheritedToolPolicySource,
+      inheritedToolPolicySource: senderRestricted
+        ? "sender"
+        : delegatedPolicy.inheritedToolPolicySource,
+      ...(!senderRestricted &&
+      delegatedPolicy.inheritedToolPolicyScope &&
+      !toolPolicyRestrictsTools(completionRoomPolicy)
+        ? { inheritedToolPolicyScope: delegatedPolicy.inheritedToolPolicyScope }
+        : {}),
     };
   }
   const inheritedEnvelope = resolvePersistedSubagentToolPolicyEnvelope(subagentSessionKey, {

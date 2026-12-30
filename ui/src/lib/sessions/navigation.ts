@@ -13,6 +13,7 @@ import type { GatewayHelloOk } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { parseCatalogSessionKey } from "./catalog-key.ts";
 import {
+  createUiSessionRowMatcher,
   isUiGlobalSessionKey,
   isDashboardSessionKey,
   isSessionKeyTiedToAgent,
@@ -25,7 +26,8 @@ import {
   resolveUiKnownSelectedGlobalAgentId,
   resolveUiSelectedGlobalAgentId,
   uiConversationMatches,
-  uiSessionRowMatchesSelectedChat,
+  storedUiConversationMatches,
+  type UiSessionDefaultsHost,
 } from "./session-key.ts";
 export type SessionArchivedFilter = "active" | "snoozed" | "archived" | "all";
 
@@ -68,6 +70,8 @@ export type SessionScopeHost = {
 export type SessionScopeHostWithKey = SessionScopeHost & {
   sessionKey: string;
 };
+
+export type SessionSelectionHost = UiSessionDefaultsHost & { sessionKey: string };
 
 export type SessionRefreshTarget = { sessionKey: string; agentId?: string };
 
@@ -137,11 +141,36 @@ export function scopedAgentListParamsForRefreshTarget(
 }
 
 export function visibleSessionMatches(
-  host: SessionScopeHostWithKey,
+  host: SessionSelectionHost,
   sessionKey: string,
   agentId: string | undefined,
 ): boolean {
   return uiConversationMatches(host, host.sessionKey, sessionKey, agentId);
+}
+
+export function visibleStoredSessionMatches(
+  host: SessionSelectionHost,
+  sessionKey: string,
+  agentId: string | undefined,
+): boolean {
+  return storedUiConversationMatches(host, host.sessionKey, sessionKey, agentId);
+}
+
+// A legacy stored address may match several live routes; a captured UI hint
+// fences presentation only and never supplies a new wire destination.
+export function visibleDeliverySessionMatches(
+  host: SessionSelectionHost,
+  scope: SessionRefreshTarget,
+  routingSessionKey?: string,
+  requestingSessionKey?: string,
+): boolean {
+  const matches =
+    routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+  return (
+    matches(host, routingSessionKey ?? scope.sessionKey, scope.agentId) &&
+    (requestingSessionKey === undefined ||
+      visibleSessionMatches(host, requestingSessionKey, scope.agentId))
+  );
 }
 
 export function filterSessionRows(
@@ -242,23 +271,94 @@ export function compareSessionRowsByActivity(a: GatewaySessionRow, b: GatewaySes
   return compareSessionRowsByTimestamp(a, b, sessionActivityTimestamp);
 }
 
-export function resolveSessionNavigation(input: SessionNavigationInput) {
+function sessionNavigationScope(
+  input: Pick<
+    SessionNavigationInput,
+    "sessionKey" | "assistantAgentId" | "hello" | "showCron" | "showSystem" | "archivedFilter"
+  >,
+) {
   const currentSessionKey = resolveSessionKey(input.sessionKey, input.hello);
   const defaultAgentId = resolveUiSelectedGlobalAgentId({
     assistantAgentId: input.assistantAgentId,
     hello: input.hello,
   });
   const selectedAgentId = parseAgentSessionKey(currentSessionKey)?.agentId ?? defaultAgentId;
-  const shouldFilterByAgent = currentSessionKey.toLowerCase() !== "unknown";
-  const matchesCurrentSession = (row: GatewaySessionRow) =>
-    uiSessionRowMatchesSelectedChat(
-      input,
+  const visibilityOptions: VisibleSessionRowOptions = {
+    currentSessionKey: currentSessionKey || undefined,
+    agentId: selectedAgentId,
+    defaultAgentId,
+    filterByAgent: currentSessionKey.toLowerCase() !== "unknown",
+    showCron: input.showCron,
+    showSystem: input.showSystem,
+    archivedFilter: input.archivedFilter,
+  };
+  return { currentSessionKey, selectedAgentId, defaultAgentId, visibilityOptions };
+}
+
+function listsCurrentSession(
+  row: GatewaySessionRow | undefined,
+  currentSessionKey: string,
+  options: VisibleSessionRowOptions,
+): row is GatewaySessionRow {
+  return (
+    row?.key === currentSessionKey &&
+    !isSubagentSessionKey(currentSessionKey) &&
+    sessionMatchesVisibleSessionScope(row, options)
+  );
+}
+
+/**
+ * The route's agent, and whether the route changes the visible list at all. It does not when
+ * the current session is a row that passes the filters on its own: the list then holds the
+ * same rows, in the same order, for every such route of that agent.
+ */
+export function resolveSessionNavigationRoute(
+  input: Pick<
+    SessionNavigationInput,
+    | "result"
+    | "sessionKey"
+    | "assistantAgentId"
+    | "hello"
+    | "showCron"
+    | "showSystem"
+    | "archivedFilter"
+  >,
+) {
+  const { currentSessionKey, selectedAgentId, visibilityOptions } = sessionNavigationScope(input);
+  const row = input.result?.sessions.find((candidate) => candidate.key === currentSessionKey);
+  return {
+    currentSessionKey,
+    selectedAgentId,
+    listed: listsCurrentSession(row, currentSessionKey, visibilityOptions),
+  };
+}
+
+/**
+ * The row standing for the current session: its own row when the matcher accepts it (so a
+ * switch between listed sessions resolves no other key), otherwise the first equivalent row.
+ */
+export function findCurrentSessionRow<Row extends Pick<GatewaySessionRow, "key">>(
+  rows: readonly Row[],
+  currentSessionKey: string,
+  matches: (row: Row) => boolean,
+): Row | undefined {
+  const exact = currentSessionKey ? rows.find((row) => row.key === currentSessionKey) : undefined;
+  return exact && matches(exact) ? exact : rows.find(matches);
+}
+
+export function resolveSessionNavigation(input: SessionNavigationInput) {
+  const { currentSessionKey, selectedAgentId, defaultAgentId, visibilityOptions } =
+    sessionNavigationScope(input);
+  let matches: ReturnType<typeof createUiSessionRowMatcher> | undefined;
+  const matchesCurrentSession = (row: GatewaySessionRow) => {
+    matches ??= createUiSessionRowMatcher(input, currentSessionKey);
+    return matches(
       row.key,
-      currentSessionKey,
       row.agentId ?? (isUiGlobalSessionKey(row.key) ? input.resultAgentId : undefined),
     );
+  };
   const selectedSession =
-    input.result?.sessions.find(matchesCurrentSession) ??
+    findCurrentSessionRow(input.result?.sessions ?? [], currentSessionKey, matchesCurrentSession) ??
     (input.activeSession && matchesCurrentSession(input.activeSession)
       ? input.activeSession
       : undefined);
@@ -275,20 +375,7 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
           key: currentSessionKey,
         }
       : undefined;
-  const visibilityOptions: VisibleSessionRowOptions = {
-    currentSessionKey: currentSessionKey || undefined,
-    agentId: selectedAgentId,
-    defaultAgentId,
-    filterByAgent: shouldFilterByAgent,
-    showCron: input.showCron,
-    showSystem: input.showSystem,
-    archivedFilter: input.archivedFilter,
-  };
-  if (
-    selectedSession?.key === currentSessionKey &&
-    !isSubagentSessionKey(currentSessionKey) &&
-    sessionMatchesVisibleSessionScope(selectedSession, visibilityOptions)
-  ) {
+  if (listsCurrentSession(selectedSession, currentSessionKey, visibilityOptions)) {
     visibilityOptions.currentSessionKey = undefined;
   }
   const sortedSessions = (input.projectRows ?? filterVisibleSessionRows)(
@@ -296,7 +383,7 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     visibilityOptions,
   ).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
   let visibleSessions = sortedSessions;
-  let activeRow = visibleSessions.find(matchesCurrentSession);
+  let activeRow = findCurrentSessionRow(visibleSessions, currentSessionKey, matchesCurrentSession);
   if (
     !activeRow &&
     activeSession &&

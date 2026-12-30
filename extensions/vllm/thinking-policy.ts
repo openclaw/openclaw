@@ -46,7 +46,9 @@ export function resolveVllmQwenThinkingFormatFromCompat(
 }
 
 export function isVllmNemotronThinkingModel(modelId: string): boolean {
-  return /nemotron-3(?:[-_](?:nano|super|ultra))?\b/i.test(modelId);
+  // Underscores are word characters. Accept the catalog's precision suffixes
+  // without rewriting a served ID or extending the exact profile binding.
+  return /nemotron-3(?:[-_](?:nano|super|ultra))?(?:_fp[48])?\b/i.test(modelId);
 }
 
 export function resolveThinkingProfile(

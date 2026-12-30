@@ -77,7 +77,6 @@ describe("OpenRouter catalog-derived thinking efforts", () => {
     catalogFetch(["xhigh", "high", "medium", "low"]);
     const catalog = await buildOpenrouterLiveProvider({ apiKey: "OPENROUTER_API_KEY" });
     const row = catalog.models.find((model) => model.id === MODEL_ID);
-    expect(row).toBeDefined();
     expect(row?.compat?.supportedReasoningEfforts).toEqual(["xhigh", "high", "medium", "low"]);
     expect(row?.thinkingLevelMap).toEqual({ off: null });
     expect(row?.catalogReasoningEfforts).toBe(true);

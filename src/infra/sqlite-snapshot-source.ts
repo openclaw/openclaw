@@ -564,6 +564,7 @@ export function prepareSqliteReadOnlyLocationSync(
 async function prepareSqliteSnapshotSource(
   pathname: string,
   onPrepare?: (phase: "start" | "done", bytes: number) => void,
+  fresh = false,
 ): Promise<PreparedSqliteReadOnlyLocation | undefined> {
   const canonicalPath = fs.realpathSync.native(pathname);
   const journalPath = `${canonicalPath}-journal`;
@@ -581,15 +582,16 @@ async function prepareSqliteSnapshotSource(
     throw new Error(`SQLite rollback journal must be a regular file: ${journalPath}`);
   }
   onPrepare?.("start", fs.statSync(canonicalPath).size);
-  return await prepareSqliteReadOnlyLocation(canonicalPath);
+  return await prepareSqliteReadOnlyLocation(canonicalPath, fresh ? { shared: false } : {});
 }
 
 export async function withSqliteSnapshotSource<T>(
   pathname: string,
   operation: (sourcePath: string) => Promise<T>,
   onPrepare?: (phase: "start" | "done", bytes: number) => void,
+  beforeRetry?: () => Promise<void>,
 ): Promise<T> {
-  let prepared = await prepareSqliteSnapshotSource(pathname, onPrepare);
+  let prepared = await prepareSqliteSnapshotSource(pathname, onPrepare, beforeRetry !== undefined);
   try {
     if (prepared) {
       onPrepare?.("done", fs.statSync(prepared.location).size);
@@ -599,7 +601,8 @@ export async function withSqliteSnapshotSource<T>(
     if (prepared) {
       throw error;
     }
-    prepared = await prepareSqliteSnapshotSource(pathname, onPrepare);
+    await beforeRetry?.();
+    prepared = await prepareSqliteSnapshotSource(pathname, onPrepare, beforeRetry !== undefined);
     if (!prepared) {
       throw error;
     }

@@ -24,6 +24,37 @@ enum GatewayLaunchAgentManager {
             CLIInstallPrompter.launchAgentUsesManagedCLI(programArguments: self.prefix + ["gateway"])
         }
 
+        func usesBundledPackage(stateDirectory: URL) -> Bool {
+            guard let entry = self.prefix.last else { return false }
+            if GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                appManaged: true, installedRuntimePath: entry, stateDirectory: stateDirectory) == nil
+            { return true }
+
+            guard self.selectsRelease, let executable = self.prefix.first,
+                  URL(fileURLWithPath: executable).lastPathComponent == "bun",
+                  GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                      appManaged: true, installedRuntimePath: executable, stateDirectory: stateDirectory) == nil
+            else { return false }
+            guard let package = GatewayLaunchAgentManager.selectedReleasePackage(stateDirectory: stateDirectory),
+                  entry == package.appendingPathComponent("openclaw.mjs").path
+            else { return false }
+
+            struct InstallOwner: Decodable {
+                let schemaVersion: Int
+                let owner: String
+                let displayName: String
+                let updateHint: String
+            }
+            let marker = package.appendingPathComponent("openclaw-install-owner.json")
+            guard (try? marker.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  let file = try? FileHandle(forReadingFrom: marker) else { return false }
+            defer { try? file.close() }
+            guard let data = try? file.read(upToCount: 16385), data.count <= 16384,
+                  let owner = try? JSONDecoder().decode(InstallOwner.self, from: data) else { return false }
+            return owner.schemaVersion == 1 && owner.owner == "macos-app" &&
+                owner.displayName.nonEmpty != nil && owner.updateHint.nonEmpty != nil
+        }
+
         /// Flags remain exact invocation custody; bundle identity uses its concrete packaged files.
         func matchesBundledRuntime(_ runtime: BundledRuntime) -> Bool {
             let concrete = GatewayLaunchAgentManager.concreteServicePrefix(self.prefix)
@@ -193,8 +224,12 @@ enum GatewayLaunchAgentManager {
         let configAudit = service["configAudit"] as? [String: Any]
         let command = service["command"] as? [String: Any]
         let arguments = command?["programArguments"] as? [String] ?? []
+        let environment = command?["environment"] as? [String: Any]
+        let servicePort = self.gatewayPort(
+            arguments: arguments,
+            environmentPort: environment?["OPENCLAW_GATEWAY_PORT"] as? String)
         let reusablePID: Int32? = if self.configAuditAllowsReuse(configAudit),
-                                     self.gatewayPort(from: service) == port,
+                                     servicePort == port,
                                      arguments.contains("--allow-unconfigured") == allowUnconfigured
         {
             runningPID
@@ -562,7 +597,16 @@ enum GatewayLaunchAgentManager {
         return prefix.dropLast() + [slot.path]
     }
 
-    private static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {
+    static func selectedReleasePackage(stateDirectory: URL) -> URL? {
+        let package = stateDirectory.appendingPathComponent("git-install/openclaw").resolvingSymlinksInPath()
+        let build = package.deletingLastPathComponent().lastPathComponent
+        let releases = stateDirectory.resolvingSymlinksInPath().appendingPathComponent("git-install/releases")
+        guard !build.hasPrefix("."), package.path == releases.appendingPathComponent("\(build)/openclaw").path
+        else { return nil }
+        return package
+    }
+
+    static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {
         guard let executable = prefix.first,
               ["node", "bun"].contains(URL(fileURLWithPath: executable).lastPathComponent)
         else { return nil }
@@ -654,21 +698,24 @@ extension GatewayLaunchAgentManager {
         return (service, json["lastError"] as? String)
     }
 
-    private static func gatewayPort(from service: [String: Any]) -> Int? {
-        guard let command = service["command"] as? [String: Any] else { return nil }
-        if let arguments = command["programArguments"] as? [String] {
-            for (index, argument) in arguments.enumerated() {
-                if argument == "--port" {
-                    guard arguments.indices.contains(index + 1) else { return nil }
-                    return self.validGatewayPort(arguments[index + 1])
-                }
-                if argument.hasPrefix("--port=") {
-                    return self.validGatewayPort(String(argument.dropFirst("--port=".count)))
-                }
+    static func installedGatewayPort() -> Int? {
+        guard let snapshot = self.launchdConfigSnapshot() else { return nil }
+        return self.gatewayPort(
+            arguments: snapshot.programArguments,
+            environmentPort: snapshot.environment["OPENCLAW_GATEWAY_PORT"])
+    }
+
+    private static func gatewayPort(arguments: [String], environmentPort: String?) -> Int? {
+        for (index, argument) in arguments.enumerated() {
+            if argument == "--port" {
+                guard arguments.indices.contains(index + 1) else { return nil }
+                return self.validGatewayPort(arguments[index + 1])
+            }
+            if argument.hasPrefix("--port=") {
+                return self.validGatewayPort(String(argument.dropFirst("--port=".count)))
             }
         }
-        let environment = command["environment"] as? [String: Any]
-        return self.validGatewayPort(environment?["OPENCLAW_GATEWAY_PORT"] as? String)
+        return self.validGatewayPort(environmentPort)
     }
 
     private static func validGatewayPort(_ raw: String?) -> Int? {

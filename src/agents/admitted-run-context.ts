@@ -18,6 +18,7 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { snapshotTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "../gateway/operator-run-recovery-source.codec.js";
 import {
   captureAgentRunDelegatedSourceAssertion,
@@ -29,7 +30,10 @@ import {
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
 import { scopeOperatorAccessDecisions } from "../infra/operator-access-decision.js";
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import {
+  isOperatorAuthorityUnavailable,
+  OperatorAccessProgramDeniedError,
+} from "../infra/operator-authority-error.js";
 import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
@@ -40,7 +44,11 @@ import {
   createOperationalRunInstanceRef,
   type OperationalRunInstanceRef,
 } from "./operational-run-instance.js";
-import { isOperatorAccessProgramAllowed } from "./operator-access-program.js";
+import {
+  isOperatorAccessProgramAllowed,
+  type OperatorAccessProgramPolicy,
+} from "./operator-access-program.js";
+import { readScheduledRunAccessPolicy } from "./scheduled-run-access-policy.js";
 import { resolveSenderPermissionCeiling } from "./session-permission-mode.js";
 
 type OperatorModelSelection = ModelRef & {
@@ -62,6 +70,8 @@ export type AdmittedRunContext = Readonly<{
 
 /** The permission mode and root a run executes under, fixed when the run is admitted. */
 export type ExecutionGrant = Readonly<{
+  /** The scheduler's restriction survives destination permission changes for this turn. */
+  scheduledOwnerReadOnly?: true;
   permissionMode?: SessionPermissionMode;
   sessionRoot?: string;
   /** Narrower mode of the session that sent this request; enforced per call, not in the tool list. */
@@ -138,11 +148,13 @@ export function createAdmittedRunOperatorAuthority(
       }),
     clientId: source.clientId,
     openclawIdPrincipal: source.openclawIdPrincipal
-      ? freezeJsonSnapshot(structuredClone(source.openclawIdPrincipal))
+      ? snapshotTunnelPrincipal(source.openclawIdPrincipal)
       : undefined,
+    openclawIdDeviceId: source.openclawIdDeviceId,
     device: source.device && Object.freeze({ ...source.device }),
     deviceScopeCeiling: source.deviceScopeCeiling && Object.freeze([...source.deviceScopeCeiling]),
     authPolicy: source.authPolicy && Object.freeze({ ...source.authPolicy }),
+    roleOnly: source.roleOnly,
     sharedGeneration: source.sharedGeneration,
     ingress:
       source.ingress &&
@@ -224,6 +236,17 @@ export function assertOperatorModelAllowed(
   createOperatorModelSelectionAssertion(authority, model)();
 }
 
+export function assertModelPolicy(
+  policy: AdmittedRunOperatorAuthority["modelPolicy"],
+  model: OperatorModelSelection | undefined,
+): void {
+  if (policy && (!model || !policy.allows(model))) {
+    throw new Error(
+      "Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy.",
+    );
+  }
+}
+
 export function createOperatorModelSelectionAssertion(
   authority: AdmittedRunOperatorAuthority | undefined,
   model: OperatorModelSelection | undefined,
@@ -233,14 +256,24 @@ export function createOperatorModelSelectionAssertion(
       return;
     }
     assertAdmittedRunOperatorAuthority(authority);
-    const policy = authority.modelPolicy;
-    if (policy && (!model || !policy.allows(model))) {
-      throw new Error(
-        "Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy.",
-      );
-    }
+    assertModelPolicy(authority.modelPolicy, model);
     assertOperatorAccessProgramAllowed(authority, model?.cyberAccessProgram);
   });
+}
+
+function assertAccessProgramPolicy(
+  authority: OperatorAccessProgramPolicy,
+  program: CyberAccessProgram | undefined,
+  context?: "model-change",
+): void {
+  if (program && !isOperatorAccessProgramAllowed(authority, program)) {
+    const level = accessProgramLabels[program];
+    throw new OperatorAccessProgramDeniedError(
+      context === "model-change"
+        ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
+        : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
+    );
+  }
 }
 
 export function assertOperatorAccessProgramAllowed(
@@ -252,14 +285,7 @@ export function assertOperatorAccessProgramAllowed(
     return;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  if (program && !isOperatorAccessProgramAllowed(authority, program)) {
-    const level = accessProgramLabels[program];
-    throw new Error(
-      context === "model-change"
-        ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
-        : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
-    );
-  }
+  assertAccessProgramPolicy(authority, program, context);
 }
 
 export function bindOperatorModelExecution(
@@ -314,6 +340,44 @@ export function readRunOperatorAuthority(params: {
   );
 }
 
+type RunAdmissionReference = Parameters<typeof readRunOperatorAuthority>[0];
+
+export function readRunAccessProgramPolicy(
+  params: RunAdmissionReference,
+): OperatorAccessProgramPolicy | undefined {
+  return (
+    readRunOperatorAuthority(params) ??
+    readScheduledRunAccessPolicy(params.admittedRunContext ?? params.preparedRunAdmission)
+  );
+}
+
+export function assertRunModelAllowed(
+  params: RunAdmissionReference,
+  model: OperatorModelSelection | undefined,
+): void {
+  const authority = readRunOperatorAuthority(params);
+  if (authority) {
+    assertOperatorModelAllowed(authority, model);
+  } else {
+    assertModelPolicy(readRunAccessProgramPolicy(params)?.modelPolicy, model);
+  }
+}
+
+export function assertRunAccessProgramAllowed(
+  params: RunAdmissionReference,
+  program: CyberAccessProgram | undefined,
+): void {
+  const authority = readRunOperatorAuthority(params);
+  if (authority) {
+    assertOperatorAccessProgramAllowed(authority, program);
+    return;
+  }
+  const policy = readRunAccessProgramPolicy(params);
+  if (policy) {
+    assertAccessProgramPolicy(policy, program);
+  }
+}
+
 export type PreparedAgentRunAdmission = Readonly<{
   operationalRunInstance: OperationalRunInstanceRef;
   admit: (
@@ -352,9 +416,7 @@ export function runWithPreparedRunSourceScope<T>(
   if (params.admittedRunContext) {
     const captured = resolveAdmittedRunActiveAssertion(params.admittedRunContext);
     if (!captured) {
-      return Promise.reject(
-        new Error("This agent run is no longer active. Start a new turn to retry."),
-      );
+      return Promise.reject(createInactiveAdmittedRunError(params.admittedRunContext));
     }
     assertion = captured;
   }
@@ -400,7 +462,7 @@ export function readAdmittedRunOperatorAuthority(
     return undefined;
   }
   if (!getAdmittedRunDelegatedAuthority(context)) {
-    throw new Error("This agent run is no longer active. Start a new turn to retry.");
+    throw createInactiveAdmittedRunError(context);
   }
   return operatorAuthority;
 }
@@ -434,6 +496,23 @@ export function getAdmittedRunOperatorProfileId(
   return readAdmittedRunOperatorAuthority(context)?.profileId;
 }
 
+class InactiveAdmittedRunError extends Error {
+  constructor(
+    options?: ErrorOptions,
+    message = "This agent run is no longer active. Start a new turn to retry.",
+  ) {
+    super(message, options);
+  }
+}
+
+export function createInactiveAdmittedRunError(context: AdmittedRunContext, message?: string) {
+  const lease = delegatedAuthorityLeases.get(context);
+  return new InactiveAdmittedRunError(
+    lease && readAgentRunDelegatedAuthorityFailure(lease.authority),
+    message,
+  );
+}
+
 export function resolveAdmittedRunActiveAssertion(
   context: AdmittedRunContext,
   signal?: AbortSignal,
@@ -445,10 +524,7 @@ export function resolveAdmittedRunActiveAssertion(
   const { authority } = lease;
   const operationalRunInstance = context.operationalRunInstance;
   const refuse = (): never => {
-    throw new Error(
-      "This agent run is no longer active. Start a new turn to retry.",
-      readAgentRunDelegatedAuthorityFailure(authority),
-    );
+    throw new InactiveAdmittedRunError(readAgentRunDelegatedAuthorityFailure(authority));
   };
   const source = captureAgentRunDelegatedSourceAssertion(authority, refuse);
   if (!source) {
@@ -582,12 +658,7 @@ export function prepareAgentRunAdmission(params: {
           assertSources();
         } catch (error) {
           if (!isOperatorAuthorityUnavailable(error)) {
-            sourceFailure = new Error(
-              "This agent run is no longer active. Start a new turn to retry.",
-              {
-                cause: error,
-              },
-            );
+            sourceFailure = new InactiveAdmittedRunError({ cause: error });
           }
           throw error;
         }
@@ -622,7 +693,7 @@ export function prepareAgentRunAdmission(params: {
       }
       const assertActive = resolveAdmittedRunActiveAssertion(admittedContext);
       if (!assertActive) {
-        throw new Error("This agent run is no longer active. Start a new turn to retry.");
+        throw createInactiveAdmittedRunError(admittedContext);
       }
       assertActive.assertScopeCurrent();
     },
@@ -682,7 +753,10 @@ export function prepareAgentRunAdmission(params: {
           try {
             await params.onAdmitted?.(context);
             if (closed || !getAdmittedRunDelegatedAuthority(context)) {
-              throw new Error("prepared execution authority closed during admission");
+              throw createInactiveAdmittedRunError(
+                context,
+                "prepared execution authority closed during admission",
+              );
             }
             return context;
           } catch (error) {
@@ -716,7 +790,7 @@ export async function resolvePreparedRunAdmission(params: {
   }
   const lease = delegatedAuthorityLeases.get(admitted);
   if (lease && !getAdmittedRunDelegatedAuthority(admitted)) {
-    throw new Error("This agent run is no longer active. Start a new turn to retry.");
+    throw createInactiveAdmittedRunError(admitted);
   }
   return admitted;
 }

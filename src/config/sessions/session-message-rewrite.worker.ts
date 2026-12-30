@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
@@ -30,7 +29,6 @@ import {
   readTranscriptIdentityByEventId,
   extendSqliteTranscriptDigest,
   isSqliteTranscriptDigestUnchanged,
-  readTranscriptSnapshot,
   type SqliteTranscriptSnapshotDigest,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
@@ -96,6 +94,7 @@ import type {
   SessionTranscriptCorrectionInput,
 } from "./session-transcript-mutation.types.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
+import { sameExactTranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
@@ -103,10 +102,6 @@ export type SessionMessageRewriteOperations = {
   "session.transcript.lock.cold": {
     input: { scope: ResolvedTranscriptScope; readCustody?: readonly SessionStoreReadCustody[] };
     output: SessionColdMetadataWorkerResult;
-  };
-  "session.transcript.lock.read": {
-    input: { scope: ResolvedTranscriptScope };
-    output: ReturnType<typeof readTranscriptSnapshot>;
   };
   "session.transcript.lock.prepare": {
     input: LockedTranscriptTarget & { options: LockedMessageOptions };
@@ -167,8 +162,6 @@ export function bindSqliteWorkerBackend(
             command.input.scope.sessionId,
             command.input.readCustody,
           );
-        case "session.transcript.lock.read":
-          return readTranscriptSnapshot(database, command.input.scope.sessionId);
         case "session.transcript.lock.prepare":
           return withLockedCustody(command.input, context, () =>
             prepareLockedTranscriptAppend(command.input, database),
@@ -590,7 +583,7 @@ function assertMessageRewriteAllowed(
         });
     if (
       target.active === "exact"
-        ? !isDeepStrictEqual(active, target.anchor)
+        ? !sameExactTranscriptEntryAnchor(active, target.anchor)
         : active?.rawSeq !== target.anchor.rawSeq
     ) {
       throw new SessionTranscriptWriterClaimReboundError();

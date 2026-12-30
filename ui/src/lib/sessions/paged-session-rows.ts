@@ -1,6 +1,33 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type { SessionCapability, SessionListOptions } from "./index.ts";
 
 const MAX_SESSION_LIST_PASSES = 4;
+
+export async function continueChildSessionRows(
+  sessions: Pick<SessionCapability, "refreshList">,
+  query: SessionListOptions,
+  readWindow: () => GatewaySessionRow[] | number,
+  isCurrent: () => boolean,
+): Promise<GatewaySessionRow[] | null> {
+  let offset = 0;
+  let pass = 1;
+  while (isCurrent()) {
+    const next = readWindow();
+    if (typeof next !== "number") {
+      return next;
+    }
+    if (next > offset) {
+      offset = next;
+    } else {
+      if (++pass > MAX_SESSION_LIST_PASSES) {
+        throw new Error("The child session list kept changing. Try again.");
+      }
+      offset = 0;
+    }
+    await sessions.refreshList(offset ? { ...query, offset, append: true } : query);
+  }
+  return null;
+}
 
 export async function fetchPagedSessionRows(params: {
   list: (offset: number) => Promise<SessionsListResult | null>;

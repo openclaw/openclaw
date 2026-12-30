@@ -15,7 +15,7 @@ the actual runner and bottleneck before applying provider-specific limits.
   A green push is not evidence that the full suite passed. Ordinary PRs defer
   Windows, macOS Node/Swift, iOS build/simulator, real-Gateway UI, published-driver
   update, Knip, and most architecture proof. Import-cycle and Kysely guards
-  remain blocking. Use `docs/ci/scope-and-routing/selection.md` and the current
+  remain blocking. Use `contributing/ci/scope-and-routing/selection.md` and the current
   manifest for exact event, owner, and release-fallback selection; do not restore
   deferred lanes while tuning capacity. Android screenshots remain release-only.
 - Verify the live `openclaw` organization-wide `actions_runner_registration` bucket separately from core REST quota. Apply the [registration budget](references/investigation.md#registration-budget-math) before editing.
@@ -87,7 +87,7 @@ Read [Safe Levers](references/investigation.md#safe-levers).
 
 ## Current OpenClaw Knobs
 
-Update `docs/ci.md` and the relevant `test/scripts/` guard (`ci-workflow-guards`, `ci-workflow-planning`, or `ci-workflow-evidence`) in the same PR.
+Update `contributing/ci.md` and the relevant `test/scripts/` guard (`ci-workflow-guards`, `ci-workflow-planning`, or `ci-workflow-evidence`) in the same PR.
 
 ## Provider Outage Circuit Breaker
 

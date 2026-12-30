@@ -696,6 +696,19 @@ describe("capability cli", () => {
     );
   });
 
+  it.each(["客服", "main!"])(
+    "rejects an invalid explicit provider agent %j before inspecting main",
+    async (agent) => {
+      mocks.loadConfig.mockReturnValue({
+        agents: { ownership: "explicit", entries: { main: {}, beta: {} } },
+      });
+      await expect(runCapability("model", "providers", "--agent", agent, "--json")).rejects.toThrow(
+        "Invalid --agent id",
+      );
+      expect(mocks.loadModelCatalog).not.toHaveBeenCalled();
+    },
+  );
+
   it("requires an explicit owner for agent-backed provider state in explicit fleets", async () => {
     mocks.loadConfig.mockReturnValue({
       agents: {
@@ -1214,6 +1227,22 @@ describe("capability cli", () => {
     },
   );
 
+  it.each([
+    ["without --model", []],
+    ["with --model", ["--model", "openai/gpt-4o"]],
+  ])("rejects image describe when image understanding is disabled %s", async (_label, extra) => {
+    mocks.loadConfig.mockReturnValue({ tools: { media: { image: { enabled: false } } } });
+    await expect(
+      runCapability("image", "describe", "--file", "photo.jpg", ...extra, "--json"),
+    ).rejects.toThrow("exit 1");
+    expectRuntimeErrorContains(
+      "Image understanding is disabled (tools.media.image.enabled is false). Set tools.media.image.enabled to true, or ask the person who manages this installation to enable it.",
+    );
+    expect(mocks.describeImageFile).not.toHaveBeenCalled();
+    expect(mocks.prepareImageDescriptionInput).not.toHaveBeenCalled();
+    expect(mocks.describePreparedImageWithModel).not.toHaveBeenCalled();
+  });
+
   it("rewrites mismatched explicit image output extensions to the detected file type", async () => {
     const jpegBase64 =
       "/9j/4AAQSkZJRgABAQAAAQABAAD/2wCEAAkGBxAQEBUQEBAVFRUVFRUVFRUVFRUVFRUVFRUXFhUVFRUYHSggGBolHRUVITEhJSkrLi4uFx8zODMsNygtLisBCgoKDg0OGhAQGi0fHyUtLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLS0tLf/AABEIAAEAAQMBIgACEQEDEQH/xAAXAAEBAQEAAAAAAAAAAAAAAAAAAQID/8QAFhEBAQEAAAAAAAAAAAAAAAAAAAER/9oADAMBAAIQAxAAAAH2AP/EABgQAQEAAwAAAAAAAAAAAAAAAAEAEQIS/9oACAEBAAEFAk1o7//EABYRAQEBAAAAAAAAAAAAAAAAAAABEf/aAAgBAwEBPwGn/8QAFhEBAQEAAAAAAAAAAAAAAAAAABEB/9oACAECAQE/AYf/xAAaEAACAgMAAAAAAAAAAAAAAAABEQAhMUFh/9oACAEBAAY/AjK9cY2f/8QAGhABAQACAwAAAAAAAAAAAAAAAAERITFBUf/aAAgBAQABPyGQk7W5jVYkA//Z";
@@ -1456,6 +1485,52 @@ describe("capability cli", () => {
       ]);
     },
   );
+
+  it("reports video duration and resolution normalization", async () => {
+    const normalization = {
+      durationSeconds: {
+        requested: 12,
+        applied: 10,
+        supportedValues: [2, 3, 4, 5, 6, 7, 8, 9, 10],
+      },
+      resolution: { requested: "1080P", applied: "720p" },
+    };
+    mocks.generateVideo.mockResolvedValue({
+      provider: "fal",
+      model: "fal-ai/wan/v2.2-a14b/text-to-video",
+      attempts: [],
+      normalization,
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(
+      ...cliOptions({
+        model: "fal/fal-ai/wan/v2.2-a14b/text-to-video",
+        duration: 12,
+        resolution: "1080P",
+      }),
+    );
+
+    expect(firstJsonOutput()?.normalization).toEqual(normalization);
+  });
+
+  it.each([
+    ["google/gemini-omni-1.2-flash", "4k", "4K"],
+    ["fal/fal-ai/wan/v2.2-a14b/text-to-video", "580p", "580P"],
+    ["fal/fal-ai/custom/text-to-video", "Portrait-HD", "Portrait-HD"],
+  ])("passes %s resolution %s through to the runtime", async (model, resolution, expected) => {
+    mocks.generateVideo.mockResolvedValue({
+      provider: "google",
+      model: "gemini-omni-1.2-flash",
+      attempts: [],
+      ignoredOverrides: [],
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(...cliOptions({ model, resolution }));
+
+    expect(firstVideoGenerationCall()?.resolution).toBe(expected);
+  });
 
   it("fails video generate when a provider returns an undeliverable asset", async () => {
     mocks.generateVideo.mockResolvedValue({
@@ -1812,6 +1887,16 @@ describe("capability cli", () => {
     primeGatewayTts();
     await convertTts("--gateway", "--output", fixture.outputPath);
     expect(await fs.readFile(fixture.outputPath)).toEqual(wav);
+  });
+
+  it("lists available embedding providers without selecting one for keyword-only memory", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfig, { partial: true }).mockReturnValueOnce({
+      provider: "none",
+    });
+    await runCapability("embedding", "providers", "--json");
+    expect(firstJsonOutput()).toEqual([
+      expect.objectContaining({ id: "openai", available: true, selected: false }),
+    ]);
   });
 
   it("uses the selected agent's configured embedding width only with its memory provider", async () => {

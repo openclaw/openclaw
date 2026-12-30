@@ -51,6 +51,7 @@ type GoogleInteractionsStep =
       content: Array<
         | { type: "text"; text: string }
         | { type: "image"; mime_type: string; data: string }
+        | { type: "audio"; mime_type: "audio/wav" | "audio/mp3"; data: string }
         | { type: "video"; mime_type: string; data: string; processing?: Record<string, unknown> }
       >;
     }
@@ -97,6 +98,7 @@ export type GoogleInteractionsRequestBody = {
     thinking_level?: string;
     thinking_summaries?: "auto" | "none";
     tool_choice?: GoogleInteractionsToolChoice;
+    stream_function_call_arguments?: boolean;
   };
   store: boolean;
   stream: boolean;
@@ -109,9 +111,7 @@ function convertMessages<T extends GoogleApiType>(
   videoSlots?: GoogleVideoSlots,
 ): GoogleInteractionsStep[] {
   const steps: GoogleInteractionsStep[] = [];
-  const transformed = transformProviderMessages(context.messages, model);
-  // SAFETY: transformProviderMessages keeps only video blocks the provider input admits.
-  const messages = transformed as ProviderContext["messages"];
+  const messages: ProviderContext["messages"] = transformProviderMessages(context.messages, model);
 
   for (const message of messages) {
     if (message.role === "user") {
@@ -124,6 +124,13 @@ function convertMessages<T extends GoogleApiType>(
         (item) => {
           if (item.type === "text") {
             return { type: "text", text: sanitizeSurrogates(item.text) || " " };
+          }
+          if (item.type === "audio") {
+            return {
+              type: "audio",
+              mime_type: item.mimeType === "audio/wav" ? "audio/wav" : "audio/mp3",
+              data: item.data,
+            };
           }
           if (item.type === "video") {
             return createGoogleVideoPlaceholder(item, videoSlots, {
@@ -245,6 +252,8 @@ export function normalizeGoogleInteractionsToolChoice(
 export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
   ProviderStreamOptions & {
     perUserQuota?: boolean;
+    /** Ask Google to stream tool-call arguments as `arguments_delta` events. */
+    streamFunctionCallArguments?: boolean;
     toolChoice?: GoogleInteractionsToolChoice;
   };
 
@@ -291,6 +300,9 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     description: tool.description || "",
     parameters: googleToolParameters(tool.parameters),
   }));
+  if (options.streamFunctionCallArguments && tools?.length && options.toolChoice !== "none") {
+    generationConfig.stream_function_call_arguments = true;
+  }
   const input = convertMessages(
     { ...model, input: options[PROVIDER_MODEL_INPUT] ?? model.input },
     context,

@@ -20,7 +20,6 @@ import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
 import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -183,7 +182,7 @@ export function createChatPaneMcpApps(options: {
       if (detail.target === "new") {
         const request = chatOutboxOwner(state).admissions.beginRequest(
           state,
-          resolveUiConversationIdentity(state, state.sessionKey),
+          { sessionKey: state.sessionKey },
           generateUUID(),
         );
         try {

@@ -8,7 +8,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { acquireTestPortBlock, useIsolatedStateGuard } from "openclaw/plugin-sdk/test-env";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./index.js";
 
 const MODEL = "openai/gpt-image-2.5-flare";
@@ -194,7 +194,6 @@ describe("registered ClawRouter image generation over HTTP", () => {
         prompt: "Synthetic blue square",
         modelOverride: "clawrouter/" + MODEL,
         autoProviderFallback: false,
-        timeoutMs: 2000,
         ...overrides,
       },
       {
@@ -495,9 +494,13 @@ describe("registered ClawRouter image generation over HTTP", () => {
     ["/v1/images/edits", false],
     ["/v1/images/edits", true],
   ] as const)("releases held %s (deadline=%s) without retry", async (path, deadline) => {
+    const deadlineMs = 500;
     if (deadline) {
-      await generate();
-      calls.length = 0;
+      // Keep real loopback I/O, but start spending the deadline only once the body is held.
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
     }
     holdPath = path;
     inventory = catalog(MODEL, path === "/v1/images/edits");
@@ -508,7 +511,7 @@ describe("registered ClawRouter image generation over HTTP", () => {
     onHeld = held.resolve;
     const controller = new AbortController();
     const pending = generate({
-      ...(deadline ? { timeoutMs: 500 } : { signal: controller.signal }),
+      ...(deadline ? { timeoutMs: deadlineMs } : { signal: controller.signal }),
       ...(path === "/v1/images/edits"
         ? { inputImages: [{ buffer: PNG, mimeType: "image/png" }] }
         : {}),
@@ -516,7 +519,11 @@ describe("registered ClawRouter image generation over HTTP", () => {
     const settled = pending.catch(() => undefined);
     const response = await awaitHeld(held.promise, pending);
     const closed = once(response, "close");
-    if (!deadline) {
+    if (deadline) {
+      await vi.advanceTimersByTimeAsync(deadlineMs - 1);
+      expect(response.destroyed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+    } else {
       controller.abort(new Error("synthetic caller cancelled"));
     }
     await expect(pending).rejects.toThrow(deadline ? /timeout|timed out|abort/i : /abort|cancel/i);

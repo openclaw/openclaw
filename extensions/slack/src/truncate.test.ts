@@ -9,7 +9,6 @@ describe("truncateSlackText", () => {
   it("drops a surrogate-pair emoji whole when it straddles the limit", () => {
     const out = truncateSlackText("abc😀def", 5);
     expect(out).toBe("abc…");
-    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out)).toBe(false);
   });
 
   it("keeps an emoji that fits before the cut", () => {

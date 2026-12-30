@@ -5,6 +5,7 @@ import {
   AutomationResultSummarySchema,
 } from "../../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { AutomationChecksSchema } from "../../cron/automation-checks-schema.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
 import { isCronModelManagementAllowed } from "../../gateway/cron-creator-authority-grant.js";
@@ -280,7 +281,7 @@ function createCronPayloadSchema(params: {
           'Tool policy override. Omit on add or set null on update to use the default: plain agentTurn jobs store ["*"] and inherit their owner conversation policy; scripts, triggers, and captured app authority store creator tools. This normalization is expected, not a reason to edit or recreate the job. [] disables all tools; omit on update to preserve the existing policy.',
         ),
       },
-      { additionalProperties: true },
+      { description: "Work to run. Put sessionTarget on the job alongside payload." },
     ),
   );
 }
@@ -419,6 +420,11 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
     Type.Object(
       {
         name: Type.Optional(Type.String({ description: "Job name" })),
+        enabled: Type.Optional(
+          Type.Boolean({
+            description: "Omit on add to run on schedule. False pauses automatic runs.",
+          }),
+        ),
         declarationKey: Type.Optional(
           Type.String({
             description: "Key to avoid duplicate declarations (add only).",
@@ -474,6 +480,10 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
           }),
         ),
         ...(triggersEnabled ? { trigger: createCronTriggerSchema() } : {}),
+        payload: createCronPayloadSchema({
+          triggersEnabled,
+          management: management && options?.allowCommandJobs !== false,
+        }),
         sessionTarget: Type.Optional(
           Type.String({
             description:
@@ -484,16 +494,16 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
           deprecated: true,
           description: "Deprecated. Omit this field and use the schedule to control job timing.",
         }),
-        payload: createCronPayloadSchema({
-          triggersEnabled,
-          management: management && options?.allowCommandJobs !== false,
-        }),
         delivery: createCronDeliverySchema(),
         ...(management || !options?.agentSessionKey?.trim()
           ? { agentId: nullableStringSchema("Agent id, or null to clear it") }
           : {}),
-        description: Type.Optional(Type.String({ description: "Human description" })),
-        enabled: Type.Optional(Type.Boolean()),
+        description: Type.Optional(
+          Type.String({
+            description:
+              "Why the user wants this and what would make it pointless, or that it is ongoing. Update it when either changes.",
+          }),
+        ),
         deleteAfterRun: Type.Optional(
           Type.Boolean({
             description:
@@ -504,7 +514,6 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         failureAlert: createCronFailureAlertSchema(),
       },
       {
-        additionalProperties: true,
         description:
           'Job fields. action="add": full job. action="update": partial patch — only supplied fields change; null clears.',
       },
@@ -585,6 +594,17 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       }),
       outcome: Type.Optional(AutomationOutcomeSchema),
       summary: Type.Optional(AutomationResultSummarySchema),
+      ...(options?.selfRemoveOnly && options.activeRun
+        ? {
+            checks: Type.Optional(AutomationChecksSchema),
+            stop: Type.Optional(
+              Type.Boolean({
+                description:
+                  "record_result: turn this repeating automation off after this run because its goal is met or can no longer be met.",
+              }),
+            ),
+          }
+        : {}),
       in: Type.Optional(
         Type.String({
           description: 'Relative duration for action="next_check" (for example, "15m")',
@@ -632,7 +652,16 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       "in",
       "runId",
       ...(options.activeRun
-        ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary"]
+        ? [
+            "content",
+            "expectedRevision",
+            "offset",
+            "maxChars",
+            "outcome",
+            "summary",
+            "stop",
+            "checks",
+          ]
         : []),
     ]);
   }

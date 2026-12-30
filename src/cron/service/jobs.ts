@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
@@ -64,6 +65,12 @@ function resetJobFailureState(job: CronStoredJob): void {
     job.state.streamConsecutiveFailures = 0;
     job.state.streamError = undefined;
   }
+}
+
+function enablingResetsFailureState(job: CronStoredJob, wasEnabled = job.enabled): boolean {
+  return (
+    !wasEnabled || Boolean(job.state.autoDisabled) || job.state.streamRestartExhausted === true
+  );
 }
 
 type ScheduleNormalizationContext =
@@ -157,7 +164,10 @@ function validateFullJob(
     assertTriggerSupport(job, {
       cronConfig,
       validateAuthoredTrigger: triggerTouched,
-      lint: context.kind !== "declarative",
+      lint:
+        context.kind !== "declarative" &&
+        (triggerTouched ||
+          (context.kind === "patch" && context.patch.payload?.toolsAllow !== undefined)),
     });
     assertScriptPayloadSupport(job, {
       cronConfig,
@@ -246,7 +256,6 @@ export function createJob(
   assertCronJobStateTimestamps(initialState);
   const job: CronStoredJob = {
     id,
-    ...(input.activationPending ? { requiresOperatorSource: true } : {}),
     ...(declarationKey ? { declarationKey } : {}),
     ...(displayName ? { displayName } : {}),
     ...(ownerAgentId || ownerSessionKey || ownerAccountId
@@ -294,9 +303,7 @@ export function createJob(
           : {}),
     },
   };
-  if (!job.requiresOperatorSource) {
-    applyDefaultCronToolsAllow(job);
-  }
+  applyDefaultCronToolsAllow(job);
   reconcileToolsAllowAuthority({
     job,
     previouslyUsedToolRuntime: false,
@@ -321,6 +328,10 @@ export function createJob(
   return job;
 }
 
+function isOneShotSchedule(kind: CronSchedule["kind"]) {
+  return kind === "at" || kind === "on-exit";
+}
+
 export function applyJobPatch(
   job: CronStoredJob,
   patch: CronJobPatch,
@@ -333,9 +344,24 @@ export function applyJobPatch(
     toolsAllowExecTarget?: CronToolsAllowExecTarget;
   } & DeliveryValidationOptions,
 ) {
+  const wasEnabled = job.enabled;
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
+  const keepEventDelivery =
+    job.sessionTarget === "main" &&
+    job.payload.kind === "systemEvent" &&
+    job.delivery?.mode === "none" &&
+    !job.streamSandbox &&
+    !patch.delivery &&
+    Object.entries(patch).every(
+      ([key, value]) =>
+        key === "displayName" ||
+        key === "description" ||
+        key === "ownerProfileId" ||
+        key === "enabled" ||
+        isDeepStrictEqual(value, Reflect.get(job, key)),
+    );
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
@@ -359,18 +385,12 @@ export function applyJobPatch(
   if (typeof patch.enabled === "boolean") {
     job.enabled = patch.enabled;
   }
-  const hasDeleteAfterRunPatch = typeof patch.deleteAfterRun === "boolean";
-  if (hasDeleteAfterRunPatch) {
+  const wasOneShot = isOneShotSchedule(previousScheduleKind);
+  if (typeof patch.deleteAfterRun === "boolean") {
     job.deleteAfterRun = patch.deleteAfterRun;
-  } else if (
-    patch.schedule?.kind === "at" &&
-    (previousScheduleKind === "every" || previousScheduleKind === "cron")
-  ) {
+  } else if (patch.schedule?.kind === "at" && !wasOneShot) {
     job.deleteAfterRun = true;
-  } else if (
-    (previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
-    (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron")
-  ) {
+  } else if (wasOneShot && patch.schedule && !isOneShotSchedule(patch.schedule.kind)) {
     delete job.deleteAfterRun;
   }
   if (patch.schedule) {
@@ -419,11 +439,6 @@ export function applyJobPatch(
   }
   if (patch.payload) {
     job.payload = mergeCronPayload(job.payload, patch.payload);
-    if (job.requiresOperatorSource && job.payload.kind !== "script") {
-      throw new TypeError(
-        "Create a new automation to change a script copy to another payload kind.",
-      );
-    }
     if (job.payload.kind === "script") {
       job.payload = normalizeCronScriptPayload(job.payload);
     }
@@ -472,15 +487,12 @@ export function applyJobPatch(
         delivery: authoredDelivery,
       });
     }
-    const failureDestination = job.delivery?.failureDestination;
-    job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    if (!keepEventDelivery) {
+      const failureDestination = job.delivery?.failureDestination;
+      job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    }
   }
   if (patch.state) {
-    if (job.requiresOperatorSource && Object.hasOwn(patch.state, "triggerState")) {
-      throw new TypeError(
-        "This script manages its own state; an automation update cannot replace it.",
-      );
-    }
     const statePatch = { ...patch.state } as Partial<CronJobState>;
     delete statePatch.scheduleActivatedAtMs;
     delete statePatch.oneShotEnded;
@@ -500,7 +512,7 @@ export function applyJobPatch(
     }
     job.state = { ...job.state, ...statePatch };
   }
-  if (patch.enabled === true) {
+  if (patch.enabled === true && enablingResetsFailureState(job, wasEnabled)) {
     resetJobFailureState(job);
   }
   if ("agentId" in patch) {
@@ -646,10 +658,7 @@ export function applyDeclarativeJobSpec(
     delete job.delivery;
   }
   if (opts.enabledExplicit) {
-    if (
-      input.enabled &&
-      (!job.enabled || job.state.autoDisabled || job.state.streamRestartExhausted)
-    ) {
+    if (input.enabled && enablingResetsFailureState(job)) {
       resetJobFailureState(job);
     }
     job.enabled = input.enabled;

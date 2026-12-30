@@ -2,6 +2,7 @@ import type { Chat, Message, RichBlock, RichBlockCaption, RichText } from "gramm
 import {
   createChannelCommandSource,
   joinChannelCommandSources,
+  projectChannelCommandText,
   replaceChannelCommandSource,
   trimChannelCommandSource,
   type ChannelCommandSource,
@@ -14,7 +15,10 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { renderTelegramTextEntities } from "./inbound-text-entities.js";
+import {
+  renderTelegramCommandSource,
+  renderTelegramTextEntities,
+} from "./inbound-text-entities.js";
 
 type TelegramMediaMessage = Pick<
   Message,
@@ -85,7 +89,7 @@ type TelegramInboundRichBlock = RichBlock | (RichBlockCaption & { type: "expanda
 
 type TelegramTextMessage = Pick<
   Message,
-  "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact"
+  "text" | "caption" | "entities" | "caption_entities" | "poll" | "contact" | "checklist" | "game"
 > & { rich_message?: { blocks: readonly TelegramInboundRichBlock[] } };
 
 function compactRichText(value: ChannelCommandSource): ChannelCommandSource {
@@ -265,6 +269,16 @@ function formatTelegramPollText(poll: NonNullable<Message["poll"]>): string {
   ].join("\n");
 }
 
+function telegramCardText(lines: (string | undefined)[]) {
+  const text = lines.filter(Boolean).join("\n");
+  const commandSource = createChannelCommandSource(text, [{ start: 0, end: text.length }]);
+  return { text, entities: [], commandSource };
+}
+
+export function isTelegramSharedCard(msg: TelegramTextMessage) {
+  return Boolean(msg.contact || msg.checklist || msg.game);
+}
+
 export function getTelegramTextParts(msg: TelegramTextMessage): {
   text: string;
   entities: TelegramTextEntity[];
@@ -285,6 +299,19 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
       entities: [],
     };
   }
+  if (msg.checklist) {
+    const title = renderTelegramTextEntities(msg.checklist.title, msg.checklist.title_entities);
+    const tasks = msg.checklist.tasks.map(
+      (task) =>
+        `[${task.completion_date ? "x" : " "}] ${renderTelegramTextEntities(task.text, task.text_entities)}`,
+    );
+    return telegramCardText([`[Checklist] ${title}`, ...tasks]);
+  }
+  if (msg.game) {
+    const { title, description, text: score, text_entities } = msg.game;
+    const detail = score && renderTelegramTextEntities(score, text_entities);
+    return telegramCardText([`[Game] ${title}`, description, detail]);
+  }
   if (msg.poll) {
     return { text: formatTelegramPollText(msg.poll), entities: [] };
   }
@@ -293,6 +320,12 @@ export function getTelegramTextParts(msg: TelegramTextMessage): {
   }
   const commandSource = renderRichBlocks(msg.rich_message.blocks);
   return { text: commandSource.text, entities: [], commandSource };
+}
+
+export function projectTelegramCommandText(parts: ReturnType<typeof getTelegramTextParts>): string {
+  return projectChannelCommandText(
+    renderTelegramCommandSource(parts.text, parts.entities, parts.commandSource?.ranges),
+  );
 }
 
 export function joinTelegramTextParts(
@@ -365,7 +398,7 @@ function isBotCommandAddressedToMention(command: string, mention: string): boole
 }
 
 export function hasBotMention(msg: Message, botUsername: string, botId?: number) {
-  if (msg.contact) {
+  if (isTelegramSharedCard(msg)) {
     return false;
   }
   const { text, entities } = getTelegramTextParts(msg);
@@ -389,7 +422,7 @@ export function hasBotMention(msg: Message, botUsername: string, botId?: number)
 }
 
 export function hasLeadingBotCommandAddressedToOtherBot(
-  msg: Message,
+  msg: Pick<Message, "text" | "caption" | "entities" | "caption_entities">,
   botUsername: string,
 ): boolean {
   const { text, entities } = getTelegramTextParts(msg);

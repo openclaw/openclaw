@@ -1,5 +1,6 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
+import { resolveAgentDir } from "../agents/agent-scope.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { logVerbose } from "../globals.js";
@@ -23,6 +24,7 @@ import type {
 import {
   getResolvedSpeechProviderConfigForVoiceModel,
   mergeProviderConfigWithPersona,
+  resolveChosenTtsProvider,
   resolvePersonaProviderConfig,
   resolvePrimaryTtsProviderCandidate,
   resolveSpeechProviderTimeoutMs,
@@ -101,12 +103,15 @@ type TtsRequestSetupParams = {
   prefsPath?: string;
   providerOverride?: TtsProvider;
   disableFallback?: boolean;
+  isTalk?: boolean;
   agentId?: string;
   channelId?: string;
   accountId?: string;
 };
 
 type TtsRequestSetup = {
+  chosenProvider?: TtsProvider;
+  agentDir?: string;
   cfg: OpenClawConfig;
   config: ResolvedTtsConfig;
   persona?: ResolvedTtsPersona;
@@ -189,6 +194,12 @@ export async function acquireTtsRequest(
       const provider =
         providerRegistry.canonicalizeSpeechProviderId(params.providerOverride, cfg) ?? userProvider;
       return {
+        chosenProvider: resolveChosenTtsProvider(
+          config,
+          params.isTalk ? undefined : prefs,
+          providerRegistry,
+        ),
+        agentDir: params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined,
         cfg,
         config,
         persona,
@@ -246,6 +257,8 @@ type TtsProviderSuccess<TSynthesis> = {
 };
 
 export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
+  chosenProvider?: TtsProvider;
+  agentDir?: string;
   cfg: OpenClawConfig;
   config: ResolvedTtsConfig;
   persona?: ResolvedTtsPersona;
@@ -254,6 +267,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   isTalk?: boolean;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
+  signal?: AbortSignal;
   target: SpeechSynthesisTarget;
   logLabel: string;
   providerRegistry: TtsProviderRegistry;
@@ -295,6 +309,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   );
 
   for (const [attemptIndex, { provider, voiceModel }] of providers.entries()) {
+    params.signal?.throwIfAborted();
     if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
       continue;
     }
@@ -329,7 +344,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         const merged = mergeProviderConfigWithPersona({
           providerConfig,
           persona,
-          providerId: candidateProvider.id,
+          provider: candidateProvider,
           isModelFallback,
         });
         const modelIsOverridden =
@@ -354,6 +369,8 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         }
         const context = {
           cfg,
+          agentDir: params.agentDir,
+          selectedExplicitly: candidateProvider.id === params.chosenProvider,
           providerConfig: merged.providerConfig,
           timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
         };
@@ -387,6 +404,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         };
       };
       const resolvedProvider = await resolveReadyProvider();
+      params.signal?.throwIfAborted();
       if (resolvedProvider.kind === "skip") {
         recordSkipped(
           provider,
@@ -419,12 +437,14 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         personaProviderConfig: resolvedProvider.personaProviderConfig,
         target: params.target,
         timeoutMs,
+        signal: params.signal,
       };
       if (isModelFallback && request.providerOverrides) {
         const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
         request.providerOverrides = rest;
       }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
+      params.signal?.throwIfAborted();
       const prepared = {
         text: overrides?.text ?? request.text,
         providerConfig: overrides?.providerConfig
@@ -437,12 +457,16 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
       const synthesis = await operation.synthesize({
         text: prepared.text,
         cfg,
+        agentDir: params.agentDir,
+        selectedExplicitly: resolvedProvider.provider.id === params.chosenProvider,
         providerConfig: prepared.providerConfig,
         target: params.target,
         providerOverrides: prepared.providerOverrides,
         timeoutMs,
+        signal: params.signal,
       });
       try {
+        params.signal?.throwIfAborted();
         const latencyMs = Date.now() - providerStart;
         attempts.push({
           provider,
@@ -475,6 +499,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         );
       }
     } catch (err) {
+      params.signal?.throwIfAborted();
       const errorMsg = formatTtsProviderError(provider, err);
       const reasonCode = isTtsTimeoutError(err) ? "timeout" : "provider_error";
       const latencyMs = Date.now() - providerStart;
@@ -486,7 +511,10 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         latencyMs,
         persona: persona?.id,
         personaBinding:
-          resolvePersonaProviderConfig(persona, provider) != null
+          resolvePersonaProviderConfig(
+            persona,
+            params.providerRegistry.getSpeechProvider(provider, cfg) ?? { id: provider },
+          ) != null
             ? "applied"
             : persona
               ? "missing"

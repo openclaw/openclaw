@@ -63,7 +63,8 @@ const withClawPackageLifecycleLeaseMock = vi.fn(
 const tempDirs: string[] = [];
 const capabilityConsentMode = vi.hoisted(() => ({ real: false }));
 
-afterEach(() => {
+afterEach(async () => {
+  await closeOpenClawStateDatabaseAsync();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -319,8 +320,8 @@ function createEnabledDemoClawHubInstallConfig(): OpenClawConfig {
   return config;
 }
 
-function writeJson(filePath: string, value: Record<string, unknown>, space?: number) {
-  fs.writeFileSync(filePath, JSON.stringify(value, null, space));
+function writeJson(filePath: string, value: Record<string, unknown>) {
+  fs.writeFileSync(filePath, JSON.stringify(value));
 }
 
 const createInstalledPackageDir = createInstalledPackageDirFactory(() =>
@@ -1469,7 +1470,7 @@ describe("updateNpmInstalledPlugins", () => {
       nextVersion: "1.2.4",
       message:
         "demo is pinned to @acme/demo@1.2.3 (installed 1.2.3); registry latest resolves to 1.2.4. " +
-        "Pass `openclaw plugins update @acme/demo@latest` to replace this version pin.",
+        "Stop the Gateway, run `openclaw plugins update @acme/demo@latest` to replace this version pin, then start the Gateway again, even if the update fails.",
     });
   });
 
@@ -1962,7 +1963,9 @@ describe("updateNpmInstalledPlugins", () => {
       expect(message).toContain(spec);
       expect(message).toContain("2026.9.4");
       expect(message).toContain(stderr.startsWith("E404") ? "Package not found" : "ECONNREFUSED");
-      expect(message).toContain("openclaw plugins update demo");
+      expect(message).toContain(
+        "recovers: Stop the Gateway, run `openclaw plugins update demo`, then start the Gateway again",
+      );
       expect(warn).toHaveBeenCalledWith(message);
       expect(result.config).toBe(config);
       expect(result.changed).toBe(false);
@@ -2109,7 +2112,7 @@ describe("updateNpmInstalledPlugins", () => {
       targetVersion: "v1.2.3",
       status: "unchanged",
       message:
-        "demo is pinned to @acme/demo@v1.2.3 (installed 1.2.3); registry latest resolves to 1.2.4. Pass `openclaw plugins update @acme/demo@latest` to replace this version pin.",
+        "demo is pinned to @acme/demo@v1.2.3 (installed 1.2.3); registry latest resolves to 1.2.4. Stop the Gateway, run `openclaw plugins update @acme/demo@latest` to replace this version pin, then start the Gateway again, even if the update fails.",
       probe: true,
     },
   ] as const)(
@@ -2239,13 +2242,66 @@ describe("updateNpmInstalledPlugins", () => {
         message: scenario.warns
           ? `diagnostics-otel is pinned to ${spec} ` +
             "(installed 2026.9.1); ClawHub latest resolves to 2026.9.2. " +
-            "Pass `openclaw plugins install clawhub:@openclaw/diagnostics-otel --force` " +
+            "Pass `openclaw plugins install clawhub:@openclaw/diagnostics-otel --force --no-enable` " +
             "to replace this version pin."
           : dryRun
             ? "diagnostics-otel is up to date (2026.9.1)."
             : "diagnostics-otel already at 2026.9.1.",
       });
       expect(result.config.plugins?.installs?.["diagnostics-otel"]?.spec).toBe(spec);
+    },
+  );
+
+  it.each([
+    { registry: "https://clawhub.ai", active: "", dryRun: false, warns: true },
+    { registry: "https://clawhub.ai", active: "", dryRun: true, warns: true },
+    { registry: "https://private.example", active: "", dryRun: false, warns: false },
+    {
+      registry: "https://private.example",
+      active: "https://private.example",
+      dryRun: false,
+      warns: false,
+    },
+    {
+      registry: "https://clawhub.ai",
+      active: "https://private.example",
+      dryRun: false,
+      warns: false,
+    },
+  ])(
+    "reports a pinned community ClawHub plugin only for the public registry ($registry, active=$active, dryRun=$dryRun)",
+    async ({ registry, active, dryRun, warns }) => {
+      vi.stubEnv("OPENCLAW_CLAWHUB_URL", active);
+      const spec = "clawhub:@acme/demo@1.2.3";
+      const installPath = createInstalledPackageDir("@acme/demo", "1.2.3");
+      const updated = createSuccessfulClawHubUpdateResult({
+        pluginId: "demo",
+        targetDir: installPath,
+        version: "1.2.3",
+        clawhubPackage: "@acme/demo",
+      });
+      installPluginFromClawHubMock.mockResolvedValue({
+        ...updated,
+        clawhub: { ...updated.clawhub, clawhubUrl: registry, clawhubChannel: "community" },
+      });
+      fetchClawHubPackageDetailMock.mockResolvedValue({
+        package: { name: "@acme/demo", latestVersion: "1.2.4", tags: { latest: "1.2.4" } },
+      });
+      const config = createClawHubInstallConfig({
+        pluginId: "demo",
+        installPath,
+        clawhubPackage: "@acme/demo",
+        clawhubUrl: registry,
+        clawhubChannel: "community",
+        spec,
+      });
+      const result = await updatePlugin(config, "demo", { dryRun });
+      expect(result.outcomes[0]?.message).toBe(
+        warns
+          ? `demo is pinned to ${spec} (installed 1.2.3); ClawHub latest resolves to 1.2.4. ` +
+              "Pass `openclaw plugins install clawhub:@acme/demo --force --no-enable` to replace this version pin."
+          : "demo already at 1.2.3.",
+      );
     },
   );
 

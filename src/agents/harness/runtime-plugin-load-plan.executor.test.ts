@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { providerConfig } from "../model-catalog-fixtures.test-support.js";
 import {
+  createAgentRuntimeMetadataPluginIdScope,
   resolveAgentRuntimePluginLoadPlan,
   resolveAgentRuntimePluginSelectionOwners,
 } from "./runtime-plugin-load-plan.js";
@@ -137,3 +138,33 @@ it.each(["unrelated endpoint", "declared provider owner"] as const)(
     );
   },
 );
+
+it.each([
+  [{ enabled: true, hooks: { allowModelRequest: true } }, ["request-policy"]],
+  [{ enabled: false, hooks: { allowModelRequest: true } }, []],
+  [{ enabled: true }, []],
+])("loads an enabled request policy plugin for background completions: %o", (entry, expected) => {
+  const config: OpenClawConfig = {
+    plugins: { slots: { memory: "none" }, entries: { "request-policy": entry } },
+  };
+  const metadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "request-policy", origin: "config" }],
+  });
+  const plan = resolveAgentRuntimePluginLoadPlan({
+    config,
+    metadataSnapshot,
+    selections: [],
+    workspaceDir: "/fixture/workspace",
+    basePluginIds: [],
+    purpose: "isolated-completion",
+  });
+  expect(plan.pluginIds).toEqual(expected);
+  const scope = createAgentRuntimeMetadataPluginIdScope({
+    config,
+    workspaceDir: "/fixture/workspace",
+    selections: [],
+  });
+  expect(scope.resolve({ index: metadataSnapshot.index })?.includes("request-policy")).toBe(
+    "hooks" in entry,
+  );
+});

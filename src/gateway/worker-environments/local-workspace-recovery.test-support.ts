@@ -5,6 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { sha256File } from "../../infra/directory-durability.js";
@@ -187,6 +188,32 @@ async function prepareOversizedArtifact(fixture: WorkspaceRecoveryFixture) {
   return { ...sandbox, first, projection, artifact, readProjection };
 }
 
+async function observeWorkspaceNotice(owner: LocalWorkspaceOwner) {
+  const sessions = await import("../../config/sessions/session-accessor.js");
+  const append = sessions.appendSessionTranscriptReport;
+  const written = createDeferred<ReturnType<typeof append>>();
+  const spy = vi.spyOn(sessions, "appendSessionTranscriptReport").mockImplementation((...args) => {
+    const result = append(...args);
+    const [target, report] = args;
+    if (
+      target.sessionId === owner.sessionId &&
+      report.kind === "custom" &&
+      report.customTypes.includes(WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE)
+    ) {
+      written.resolve(result);
+    }
+    return result;
+  });
+  return {
+    async wait(signal: AbortSignal) {
+      expect((await withinTest(written.promise, signal)).ok).toBe(true);
+    },
+    [Symbol.dispose]() {
+      spy.mockRestore();
+    },
+  };
+}
+
 export async function proveOversizedWorkspaceOmission(
   fixture: WorkspaceRecoveryFixture,
   signal: AbortSignal,
@@ -198,24 +225,10 @@ export async function proveOversizedWorkspaceOmission(
   const eligible = path.join(projection, "exact-limit.bin");
   await fs.writeFile(eligible, "at the limit");
   await fs.truncate(eligible, oversizedBytes - 1);
-  const sessions = await import("../../config/sessions/session-accessor.js");
-  const append = sessions.appendSessionTranscriptReport;
   async function checkpointWithNotice(workspace: NonNullable<typeof first>) {
-    const written = createDeferred<ReturnType<typeof append>>();
-    using _ = vi.spyOn(sessions, "appendSessionTranscriptReport").mockImplementation((...args) => {
-      const result = append(...args);
-      const [target, report] = args;
-      if (
-        target.sessionId === owner.sessionId &&
-        report.kind === "custom" &&
-        report.customTypes.includes(WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE)
-      ) {
-        written.resolve(result);
-      }
-      return result;
-    });
+    using notice = await observeWorkspaceNotice(owner);
     await workspace.checkpoint();
-    await withinTest(written.promise, signal);
+    await notice.wait(signal);
   }
   await checkpointWithNotice(first!);
   expect(await readProjection()).toMatchObject({ pending_ref: null, pending_target: null });
@@ -367,30 +380,28 @@ export async function proveRecurrentWorkspaceOmission(
   await checkpointLocalWorkspace({ ...fixture.owner, reportNote });
   expect(reportNote).toHaveBeenCalledOnce();
   await expectText(fixture.canonical, "saved.txt", "saved");
-  await first!.checkpoint();
-  const firstNotices = await vi.waitFor(async () => {
-    const notes = await readNotices();
-    expect(notes).toMatchObject([{ content: expect.stringContaining("source.txt") }]);
-    return notes;
-  });
+  {
+    using notice = await observeWorkspaceNotice(fixture.owner);
+    await first!.checkpoint();
+    await notice.wait(signal);
+  }
+  const firstNotices = await readNotices();
+  expect(firstNotices).toMatchObject([{ content: expect.stringContaining("source.txt") }]);
   first![Symbol.dispose]();
   using prepared = await prepareSandbox();
   expect(await readNotices()).toEqual(firstNotices);
   const writes = await import("../../config/sessions/session-accessor.sqlite-scope.js");
   const { prepareSqliteScope, runExclusiveSqliteSessionWrite } = writes;
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const queued = createDeferred();
+  using regrown = await observeWorkspaceNotice(fixture.owner);
   const holder = runExclusiveSqliteSessionWrite(
     await prepareSqliteScope(scope),
-    async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    gate.wait,
     "session.transcript.batch",
   );
   try {
-    await withinTest(entered.promise, signal);
+    await withinTest(gate.entered, signal);
     await withinTest(prepared!.checkpoint(), signal);
     await fs.writeFile(source, original);
     await withinTest(prepared!.checkpoint(), signal);
@@ -419,12 +430,14 @@ export async function proveRecurrentWorkspaceOmission(
       },
     );
   } finally {
-    release.resolve();
+    gate.release();
     await holder;
   }
-  await expect
-    .poll(readNotices)
-    .toMatchObject([...firstNotices, { content: expect.stringContaining("source.txt") }]);
+  await regrown.wait(signal);
+  expect(await readNotices()).toMatchObject([
+    ...firstNotices,
+    { content: expect.stringContaining("source.txt") },
+  ]);
 }
 
 export async function proveHostWorkspaceOmission(fixture: WorkspaceRecoveryFixture) {

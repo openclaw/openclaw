@@ -663,7 +663,7 @@ suite.define(() => {
     await counterValue(counter).toBe("7 / 8");
     await swipe(-130);
     await counterValue(counter).toBe("6 / 8");
-    await exactButton(lightbox, "Close image preview").click();
+    await exactButton(lightbox, "Close image preview").tap();
     await expect.poll(() => lightbox.count()).toBe(0);
     await touch.detach();
   });

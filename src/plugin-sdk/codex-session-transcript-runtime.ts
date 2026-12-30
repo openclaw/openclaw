@@ -54,6 +54,7 @@ import type { AgentMessage } from "./agent-core.js";
 import type {
   InternalSessionTranscriptWriteLockContext,
   InternalSessionTranscriptWriteLockParams,
+  SessionTranscriptMirrorBatchParams,
 } from "./session-transcript-lock-runtime.js";
 import type {
   SessionTranscriptTargetParams,
@@ -236,7 +237,10 @@ export type CodexSessionTranscriptMirrorWriteLockContext = Omit<
     messageSeq?: number;
     result: TranscriptMessageAppendResult<TMessage> | undefined;
   }>;
-  readMessageFacts: (params: { idempotencyKeys: readonly string[] }) => Promise<{
+  readMessageFacts: (params: {
+    idempotencyKeys: readonly string[];
+    maxMessageBytes?: number;
+  }) => Promise<{
     anchorsByIdempotencyKey: Map<string, TranscriptEntryAnchor>;
     existingIdempotencyKeys: Set<string>;
     messagesByIdempotencyKey: Map<string, AgentMessage>;
@@ -248,13 +252,21 @@ export async function withCodexSessionTranscriptMirrorWriteLock<T>(
   params: InternalSessionTranscriptWriteLockParams,
   run: (context: CodexSessionTranscriptMirrorWriteLockContext) => Promise<T> | T,
 ): Promise<T> {
-  return withMirrorWrite(params, run, "lock");
+  return withMirrorWrite(
+    params,
+    (context) => {
+      const { publishCommittedUpdate: _publishCommittedUpdate, ...legacy } = context;
+      return run(legacy);
+    },
+    "lock",
+  );
 }
 
 export type CodexSessionTranscriptMirrorWriteContext = Omit<
   SessionTranscriptWriteContext,
   "readMessageFacts"
 > & {
+  publishCommittedUpdate: SessionTranscriptWriteContext["publishUpdate"];
   readMessageFacts: CodexSessionTranscriptMirrorWriteLockContext["readMessageFacts"];
   appendMessageWithMessageSequence: <TMessage>(
     options: Omit<
@@ -283,9 +295,26 @@ export async function withCodexSessionTranscriptMirrorWrite<T>(
     : withMirrorWrite(scope, run, "sequence");
 }
 
+export async function appendCodexSessionTranscriptMirrorBatch(
+  params: SessionTranscriptMirrorBatchParams<AgentMessage>,
+): Promise<boolean> {
+  const { appendSessionTranscriptMirrorBatch } =
+    await import("./session-transcript-lock-runtime.js");
+  return appendSessionTranscriptMirrorBatch({
+    ...params,
+    onCommitted: (receipt) =>
+      isAgentMessageRecord(receipt.message)
+        ? params.onCommitted({ ...receipt, message: receipt.message })
+        : undefined,
+  });
+}
+
 async function withMirrorWrite<T>(
   params: InternalSessionTranscriptWriteLockParams,
-  run: (context: CodexSessionTranscriptMirrorWriteLockContext) => Promise<T> | T,
+  run: (
+    context: CodexSessionTranscriptMirrorWriteLockContext &
+      Pick<CodexSessionTranscriptMirrorWriteContext, "publishCommittedUpdate">,
+  ) => Promise<T> | T,
   mode: "lock" | "sequence",
 ): Promise<T> {
   const { withProjectedSessionTranscriptWriteLock } =
@@ -310,6 +339,7 @@ async function withMirrorWrite<T>(
         }
         return { ...facts, messagesByIdempotencyKey };
       },
+      publishCommittedUpdate: locked.publishUpdate,
     }),
     mode,
     "withCodexSessionTranscriptMirrorWriteLock",

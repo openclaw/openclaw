@@ -55,7 +55,7 @@ import {
   hasActiveSecretsRuntimeAuthStorePath,
   graftActiveSecretsRuntimeAuthState,
   getPreparedSecretsRuntimeSnapshotRefreshContext,
-  prepareSecretsRuntimeDisplaySnapshot,
+  prepareCredentialNeutralSnapshot,
   prepareSecretsRuntimeSnapshotRestoreState,
   setPreparedSecretsRuntimeSnapshotRefreshContext,
   type PreparedSecretsRuntimeSnapshot,
@@ -116,6 +116,7 @@ function shouldLoadPluginMetadataForSecrets(config: OpenClawConfig): boolean {
 }
 
 type PrepareSecretsRuntimeSnapshotParams = {
+  assertCurrent?: () => void;
   config: OpenClawConfig;
   inspectChannelContracts?: ChannelContractInspection;
   assignmentConfig?: OpenClawConfig;
@@ -148,7 +149,7 @@ async function prepareSnapshot(
 ): Promise<PreparedSecretsRuntimeSnapshot> {
   const runtimeEnv = mergeSecretsRuntimeEnv(params.env);
   await prepareSharedAuthStoreOwnership(runtimeEnv);
-  const displaySnapshot =
+  const reusedSnapshot =
     !params.assignmentConfig &&
     params.includeConfigRefs !== false &&
     !params.agentDirs &&
@@ -156,7 +157,7 @@ async function prepareSnapshot(
     !params.loadAuthStore &&
     !params.loadablePluginOrigins &&
     !params.forceColdRefKeys?.size
-      ? prepareSecretsRuntimeDisplaySnapshot({
+      ? prepareCredentialNeutralSnapshot({
           config: params.config,
           env: runtimeEnv,
           includeAuthStoreRefs: params.includeAuthStoreRefs ?? true,
@@ -164,8 +165,8 @@ async function prepareSnapshot(
             params.manifestRegistry ?? params.pluginMetadataSnapshot?.manifestRegistry,
         })
       : null;
-  if (displaySnapshot) {
-    return displaySnapshot;
+  if (reusedSnapshot) {
+    return reusedSnapshot;
   }
   const authStoreCredentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
   const authStoreSnapshotsRevision = getRuntimeAuthProfileStoreSnapshotsRevision();
@@ -259,6 +260,7 @@ async function prepareSnapshot(
       ? await resolveLoadablePluginOrigins({ plugins: manifestRegistry })
       : undefined);
   const context = createResolverContext({
+    assertCurrent: params.assertCurrent,
     sourceConfig,
     env: runtimeEnv,
     ...(manifestRegistry ? { manifestRegistry } : {}),
@@ -294,6 +296,7 @@ async function prepareSnapshot(
     }
   }
 
+  const execProviderEnvKeys = new Map<string, readonly string[]>();
   const assignmentResolution =
     context.assignments.length > 0
       ? await resolveAndApplySecretAssignments({
@@ -301,6 +304,8 @@ async function prepareSnapshot(
           context,
           allowOwnerIsolation: params.allowUnavailableSecretOwners,
           options: {
+            assertCurrent: context.assertCurrent,
+            execProviderEnvKeys,
             config: sourceConfig,
             env: context.env,
             cache: context.cache,
@@ -348,6 +353,7 @@ async function prepareSnapshot(
       ...webTools.degradedOwners,
     ],
     secretOwners: [...assignmentSecretOwners, ...webTools.secretOwners],
+    ...(execProviderEnvKeys.size ? { execProviderEnvKeys } : {}),
     webTools: webTools.metadata,
   };
   setPreparedSecretsRuntimeSnapshotRefreshContext(snapshot, {
@@ -427,13 +433,14 @@ async function prepareActiveSecretsRuntimeRefresh(
   sourceConfig: OpenClawConfig,
   includeAuthStoreRefs?: boolean,
   providerAuthConfig?: OpenClawConfig,
+  assertCurrent?: () => void,
 ): Promise<PreparedSecretsRuntimeRefresh | null> {
   const expectedRevision = getActiveSecretsRuntimeSnapshotRevisionState();
-  const displaySnapshot = !providerAuthConfig
-    ? prepareSecretsRuntimeDisplaySnapshot({ config: sourceConfig, includeAuthStoreRefs })
+  const reusedSnapshot = !providerAuthConfig
+    ? prepareCredentialNeutralSnapshot({ config: sourceConfig, includeAuthStoreRefs })
     : null;
-  if (displaySnapshot) {
-    return { snapshot: displaySnapshot, expectedRevision };
+  if (reusedSnapshot) {
+    return { snapshot: reusedSnapshot, expectedRevision };
   }
   const activeRefreshContext = getActiveSecretsRuntimeRefreshContext();
   const activeSnapshot = getActiveSecretsRuntimeSnapshotState();
@@ -442,6 +449,7 @@ async function prepareActiveSecretsRuntimeRefresh(
   }
   return {
     snapshot: await prepareSnapshot({
+      assertCurrent,
       config: sourceConfig,
       assignmentConfig: providerAuthConfig ?? sourceConfig,
       providerAuthOnly: providerAuthConfig !== undefined,
@@ -466,7 +474,12 @@ async function prepareActiveSecretsRuntimeRefresh(
 export async function preflightActiveSecretsRuntimeSnapshotRefresh(
   params: RuntimeConfigSnapshotRefreshParams,
 ): Promise<unknown> {
-  return await prepareActiveSecretsRuntimeRefresh(params.sourceConfig, params.includeAuthStoreRefs);
+  return await prepareActiveSecretsRuntimeRefresh(
+    params.sourceConfig,
+    params.includeAuthStoreRefs,
+    undefined,
+    params.assertPreflightCurrent,
+  );
 }
 
 export async function refreshActiveSecretsRuntimeSnapshotForConfig(

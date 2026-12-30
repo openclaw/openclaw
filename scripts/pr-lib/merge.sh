@@ -14,17 +14,14 @@ is_mainline_drift_critical_path_for_merge() {
 print_file_list_with_limit() {
   local label="$1"
   local file_path="$2"
-  local limit="${3:-12}"
-
-  local count
-  count=$(wc -l < "$file_path" | tr -d ' ') || return 1
-  [[ "$count" =~ ^[0-9]+$ ]] || return 1
+  local count="$3"
+  local limit=12
   if [ "$count" -eq 0 ]; then
     return 0
   fi
 
   echo "$label ($count):" || return 1
-  sed -n "1,${limit}p" "$file_path" | sed 's/^/  - /' || return 1
+  sed -n "1,${limit}s/^/  - /p" "$file_path" || return 1
   if [ "$count" -gt "$limit" ]; then
     echo "  ... +$((count - limit)) more" || return 1
   fi
@@ -135,6 +132,10 @@ requalify_fork_prior_ci_dispatch() (
     "$MERGE_ADMIN_EVIDENCE" "$(jq -er .evidenceSha256 <<< "$MERGE_PRIOR_CI_PROOF")" >/dev/null || return 1
 )
 
+mainline_drift_recovery_message() {
+  echo "mainline drift is relevant to this PR. Integrate the latest origin/main into the PR branch, push it, then review and prepare the new head for PR #$1."
+}
+
 # Return 0 for relevant drift, 1 for unrelated drift, and 2 for failed evaluation.
 # The caller uses a conditional, so every fallible evidence operation is checked.
 mainline_drift_requires_sync() (
@@ -193,13 +194,13 @@ mainline_drift_requires_sync() (
   fi
 
   if [ "$overlap_count" -gt 0 ] || [ "$critical_count" -gt 0 ]; then
-    print_file_list_with_limit "Mainline files overlapping prepared files" "$overlap_file" || return 2
-    print_file_list_with_limit "Mainline files touching merge-critical infrastructure" "$critical_file" || return 2
+    print_file_list_with_limit "Mainline files overlapping prepared files" "$overlap_file" "$overlap_count" || return 2
+    print_file_list_with_limit "Mainline files touching merge-critical infrastructure" "$critical_file" "$critical_count" || return 2
     echo "Mainline drift relevance: relevant input changes found." || return 2
     return 0
   fi
 
-  print_file_list_with_limit "Mainline-only drift files" "$delta_file" || return 2
+  print_file_list_with_limit "Mainline-only drift files" "$delta_file" "$delta_count" || return 2
   echo "Mainline drift relevance: no overlap with prepared files and no critical infra drift." || return 2
   return 1
 )
@@ -444,6 +445,7 @@ merge_verify() {
   MERGE_REQUIRED_CHECKS_PASSED=false
   if [ "$failed_required" -eq 0 ] && [ "$pending_required" -eq 0 ]; then
     MERGE_REQUIRED_CHECKS_PASSED=true
+    if [ "${retained_graphql:-false}" = true ]; then MERGE_RETAINED_CHECKS="$checks_json"; fi
   fi
 
   if [ "$pending_required" -gt 0 ] && [ "${MERGE_USE_PRIOR_CI_ADMIN:-false}" != true ] &&
@@ -488,7 +490,7 @@ merge_verify() {
       # GitHub enforces required checks and conflicts. Relevant drift stays
       # advisory unless OPENCLAW_PR_STRICT_DRIFT=1.
       if [ "${OPENCLAW_PR_STRICT_DRIFT:-}" = "1" ]; then
-        echo "Merge verify failed: mainline drift is relevant to this PR; run scripts/pr prepare-sync-head $pr before merge."
+        echo "Merge verify failed: $(mainline_drift_recovery_message "$pr")"
         exit 1
       fi
       echo "Merge verify: WARNING — mainline drift is relevant to this PR; proceeding (OPENCLAW_PR_STRICT_DRIFT=1 restores the hard gate)."
@@ -649,6 +651,24 @@ verify_merge_recovery_artifacts() (
   esac
 )
 
+verify_retained_graphql_recovery() {
+  local pr="$1" checks provenance
+  merge_outcome_stable "$pr" || return 1
+  [ "$MERGE_TRANSPORT" = graphql ] || return 1
+  checks=$(merge_read checks "$pr" "$MERGE_REPO_URL") || return 1
+  jq -e --argjson passed "$MERGE_RETAINED_CHECKS" '
+    .transport == "graphql" and (.payload | sort) == ($passed | sort)
+  ' <<< "$checks" >/dev/null || {
+    merge_outcome_stop "required checks changed before retained recovery"; return 1;
+  }
+  if [ "$MERGE_OBSERVED_MAIN" != "$PR_WORKFLOW_SOURCE_REVISION" ]; then
+    verify_pr_workflow_source "$MERGE_OBSERVED_MAIN" "$script_parent_dir/.." || return 1
+  fi
+  provenance=$(pr_batch_wrapper_git workflow-recovery-provenance "$canonical_repo_root" "$pr" \
+    "$MERGE_OUTCOME_OID" "" "$PR_WORKFLOW_TRUST_ANCHOR" "$PR_WORKFLOW_SOURCE_REVISION" retained-graphql) || return 1
+  [ "$provenance" = "$PR_WORKFLOW_RECOVERY_PROVENANCE" ] || return 1
+}
+
 merge_run() {
   local pr="$1"
   local auto_merge_requested="${2:-false}"
@@ -726,22 +746,35 @@ merge_run() {
       return 1
     }
   fi
+  local retained_graphql=false MERGE_RETAINED_CHECKS=""
   if [ -n "${PR_WORKFLOW_RECOVERY_PROVENANCE:-}" ]; then
+    if [ "${PR_WORKFLOW_RECOVERY_ACTION:-merge}" = retained-graphql ] && [ "$retain_resources" = true ]; then
+      if [ "$recovery_oid" = "$MERGE_OUTCOME_OID" ] && [ "$recovery_oid" = "$PR_WORKFLOW_RECOVERY_OUTCOME" ] && jq -e --argjson live "$MERGE_ENTRY_OBSERVATION" '
+        .version == 2 and .recovery.providerRejection.kind == "github-base-modified-graphql" and
+        (.phase != "intent" or .accepted or $live.state == "MERGED")
+      ' <<< "$MERGE_OUTCOME_RECORD" >/dev/null; then
+        merge_outcome_resume "$pr"
+        return
+      fi
+      retained_graphql=true
+    fi
     [ "$recovery_oid" = "${PR_WORKFLOW_RECOVERY_OUTCOME:-}" ] &&
       [ "$replacement_head" = "${PR_WORKFLOW_RECOVERY_HEAD:-}" ] &&
       [ "$auto_merge_requested" = false ] &&
-      { { [ "$cancel_auto" = true ] && [ "${PR_WORKFLOW_RECOVERY_ACTION:-merge}" = cancel-auto ]; } ||
+      { [ "$retained_graphql" = true ] ||
+        { [ "$cancel_auto" = true ] && [ "${PR_WORKFLOW_RECOVERY_ACTION:-merge}" = cancel-auto ]; } ||
         { [ "$cancel_auto" = false ] && [ "${PR_WORKFLOW_RECOVERY_ACTION:-merge}" = merge ]; }; } &&
       [ -z "$merged_head$observed_head$legacy_directory$refusal_directory" ] &&
       [ "$recovery_oid" = "$MERGE_OUTCOME_OID" ] &&
       printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e --arg replacement "$replacement_head" \
-        --argjson admin "$MERGE_USE_PRIOR_CI_ADMIN" --argjson cancel "$cancel_auto" '
+        --argjson admin "$MERGE_USE_PRIOR_CI_ADMIN" --argjson cancel "$cancel_auto" --argjson retained "$retained_graphql" '
         .phase == "intent" and .method == "squash" and
-        (if $cancel then $replacement == "" and ($admin | not) and .route == "auto"
+        (if $retained then .version == 2 and .route == "immediate" and .accepted == false and (has("transport") | not)
+         elif $cancel then $replacement == "" and ($admin | not) and .route == "auto"
          elif $replacement != "" then .route == "auto" and .cancellation.state == "confirmed"
          else $admin and .route == "admin" and .accepted == false and
            .priorCiAdmin.dispatchTransport == "rest" end)' >/dev/null || {
-        merge_outcome_stop "current workflow recovery requires selected auto retirement, a cancelled auto replacement, or confirmed same-head REST admin recovery"
+        merge_outcome_stop "current workflow recovery requires selected auto retirement, a cancelled auto replacement, or confirmed same-head REST admin or retained GraphQL recovery"
         return 1
       }
   fi
@@ -749,9 +782,10 @@ merge_run() {
     [ "$recovery_oid" = "$MERGE_OUTCOME_OID" ] || {
       merge_outcome_stop "retention recovery requires the exact current outcome"; return 1;
     }
-    # Retention recovery reconciles the existing request; it cannot dispatch a successor.
-    merge_outcome_resume "$pr"
-    return
+    if [ "$retained_graphql" != true ]; then
+      merge_outcome_resume "$pr"
+      return
+    fi
   fi
   if [ "$cancel_auto" = true ]; then
     [ -n "$recovery_oid" ] && [ -z "$replacement_head$body_path$legacy_directory$refusal_directory" ] && [ "$auto_merge_requested" = false ] || return 2
@@ -851,6 +885,11 @@ merge_run() {
     recovery_artifact_head=$(printf '%s\n' "$recovery_record" | jq -er .head) || return 1
   fi
 
+  if [ "$retained_graphql" = true ]; then
+    provider_rejection=$(node "$script_parent_dir/pr-lib/merge-prior-ci.mjs" provider-rejection "$recovery_oid" .local <<< "$recovery_record") || return 1
+    recovery_artifact_head=$(jq -er .head <<< "$recovery_record") || return 1
+    qualified_immediate_recovery=true
+  fi
   if [ -n "$refusal_directory" ]; then
     [ -z "$legacy_directory" ] || return 2
     refusal=$(node "$script_parent_dir/pr-lib/merge-pre-dispatch-refusal.mjs" "$refusal_directory" "$recovery_oid" "$recovery_record") || return 1
@@ -1361,7 +1400,7 @@ merge_run() {
           "$PREP_HEAD_SHA" "$MERGE_OBSERVED_MAIN" || drift_result=$?
         [ "$drift_result" -lt 2 ] || return 1
         if [ "$drift_result" -eq 0 ] && [ "${OPENCLAW_PR_STRICT_DRIFT:-}" = 1 ]; then
-          merge_outcome_stop "mainline drift is relevant to this PR; run scripts/pr prepare-sync-head $pr before merge"
+          merge_outcome_stop "$(mainline_drift_recovery_message "$pr")"
           return 1
         fi
       fi
@@ -1404,8 +1443,15 @@ merge_run() {
   fi
   local intent attempt
   if [ "$retain_resources" = true ]; then
+    if [ "$retained_graphql" = true ] && { [ "$MERGE_TRANSPORT" != graphql ] || [ "$MERGE_REQUIRED_CHECKS_PASSED" != true ]; }; then
+      merge_outcome_stop "retained recovery requires GraphQL and passing required checks"; return 1
+    fi
     [ "$route" = immediate ] || { merge_outcome_stop "retention requires ordinary immediate routing; admin, auto-merge and queues are unsupported"; return 1; }
-    if [ "$MERGE_TRANSPORT" = graphql ] && { [ -z "$retention_fork_proof" ] || [ "$MERGE_RETENTION_SYNC_REQUIRED" = true ]; }; then
+    if [ "$retained_graphql" = true ]; then
+      if jq -e '.remote.protection.kind == "fork-writer-no-push"' <<< "$retention_resources" >/dev/null; then
+        retention_reader=retention-sync
+      fi
+    elif [ "$MERGE_TRANSPORT" = graphql ] && { [ -z "$retention_fork_proof" ] || [ "$MERGE_RETENTION_SYNC_REQUIRED" = true ]; }; then
       retention_reader=retention-sync
     fi
     if [ -n "$retention_resources" ]; then
@@ -1539,7 +1585,7 @@ merge_run() {
   fi
   MERGE_ADMISSION_ACTIVE=false
   local merge_output=".local/merge-output.$attempt.log"
-  if [ "$retain_resources" = true ] && [ "$cross_repository" = false ]; then
+  if [ "$retain_resources" = true ] && [ "$cross_repository" = false ] && [ "$retained_graphql" = false ]; then
     merge_retention_verify "$pr" "$retention_resources" "$PREP_HEAD_SHA" "$retention_reader" || return 1
   elif [ "$route" = admin ] && [ -n "$default_fork_proof" ]; then
     if [ "$(pr_merge_now)" -ge "$authority_deadline" ]; then

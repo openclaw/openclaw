@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   patchSessionEntryCore,
@@ -321,8 +322,7 @@ it.for([
       label: "usage-overview-revocation",
       prepareProfileCatalog: true,
     });
-    const aggregated = createDeferred();
-    const release = createDeferred();
+    const aggregatedGate = createEnteredGate();
     const owned: { projection?: SessionRowProjection; releaseProfileCatalog?: () => void } = {};
     const workerRun = vi.spyOn(WorkerTaskPool.prototype, "run");
     const dispatches = () =>
@@ -346,15 +346,14 @@ it.for([
             async run(rows) {
               reportRuns += 1;
               const slice = await created.run(rows);
-              aggregated.resolve();
-              await release.promise;
+              await aggregatedGate.hold();
               return slice;
             },
           }
         );
       });
     onTestFinished(async () => {
-      release.resolve();
+      aggregatedGate.release();
       reporter.mockRestore();
       workerRun.mockRestore();
       owned.projection?.dispose();
@@ -450,7 +449,7 @@ it.for([
       }),
     );
     await Promise.race([
-      aggregated.promise,
+      aggregatedGate.entered,
       request.then(() => {
         throw new Error("Usage request returned before the report hold");
       }),
@@ -462,7 +461,7 @@ it.for([
       );
       invalidateOperatorRolePolicy(viewer.id);
     }
-    release.resolve();
+    aggregatedGate.release();
     await request;
     expect(reportRuns).toBe(offset === 0 ? 2 : 1);
     expect(respond).toHaveBeenCalledOnce();

@@ -204,6 +204,12 @@ describe("CI changed Node test plan", () => {
       "test/scripts/check-deadcode-exports.test.ts",
     ],
     ["scripts/e2e/lib/new-helper.sh", "test/scripts/build-and-run-mac.test.ts"],
+    ...[
+      ".github/actions/prepare-posix-git-owner/action.yml",
+      ".github/actions/prepare-posix-git-owner/owner.mts",
+      ".github/actions/prepare-posix-git-owner/stage.sh",
+      "test/scripts/fixtures/posix-git-owner.sh",
+    ].map((input) => [input, "test/scripts/bounded-git-bootstrap.test.ts"]),
   ])("selects the tooling reader when %s changes", (input, reader) => {
     const cwd = createSourceFixture("changed-tooling-reader-", { [input]: "", [reader]: "" });
     expect(resolveChangedNodeTestTargets([input], { cwd, selectionMode: "aggressive" })).toEqual([
@@ -236,6 +242,34 @@ describe("CI changed Node test plan", () => {
     });
     expectFiles(createChangedNodeTestShards([input], { cwd }), [reader]);
     expect(resolvePolicyTestTargets([`${input}.unrelated`], { cwd })).not.toContain(reader);
+  });
+
+  it.each([
+    {
+      input: "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
+      readers: ["src/agents/cli-output-jsonl.test.ts", "src/agents/cli-output-reasoning.test.ts"],
+    },
+    {
+      input: "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl",
+      readers: ["src/agents/cli-output-jsonl.test.ts"],
+    },
+  ])("keeps the parser fixture readers when $input changes", ({ input, readers }) => {
+    const cwd = createSourceFixture("changed-parser-fixture-", {
+      "test/fixtures/cli/claude-2.1-thinking-progress.jsonl": "{}\n",
+      "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl": "{}\n",
+      "src/agents/cli-output-jsonl.test.ts": 'import "node:fs"; export {};\n',
+      "src/agents/cli-output-reasoning.test.ts": 'import "node:fs"; export {};\n',
+      "src/agents/unrelated.test.ts": 'import "node:fs"; export {};\n',
+    });
+    expectFiles(
+      createChangedNodeTestShards([input], {
+        cwd,
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+      readers,
+    );
   });
 
   it.each([
@@ -329,9 +363,9 @@ describe("CI changed Node test plan", () => {
         "src/agents/command/delivery.restart-final.integration.test.ts",
         "src/agents/command/delivery.settle-reset.integration.test.ts",
         "src/auto-reply/reply/commands-acp.owner.test.ts",
+        "src/auto-reply/reply/commands-fork.authorization.test.ts",
         "src/auto-reply/reply/commands-plugin.channel-native.test.ts",
         "src/auto-reply/reply/commands-plugin.native-subagents.test.ts",
-        "src/gateway/cron-stream-source-authority.test.ts",
         "src/gateway/operator-run-recovery.channel.test.ts",
         "src/gateway/operator-run-recovery.start-grant.test.ts",
         "src/gateway/operator-run-recovery.test.ts",
@@ -725,9 +759,9 @@ describe("CI changed Node test plan", () => {
   it("keeps erased-source owner selection independent of history", () => {
     const fixture = createErasedCoreSourceFixture();
     const options = fixture;
-    for (const [label, paths, overrides] of [
-      ["ordinary source", ["src/example/entry.ts"], {}],
-      ["new source", ["src/example/new-entry.ts"], {}],
+    for (const [label, paths] of [
+      ["ordinary source", ["src/example/entry.ts"]],
+      ["new source", ["src/example/new-entry.ts"]],
       [
         "mixed sources",
         [
@@ -738,19 +772,18 @@ describe("CI changed Node test plan", () => {
           "src/example/entry-read.ts",
           "src/example/runtime.ts",
         ],
-        {},
       ],
-      ["policy-only owner", ["src/test-utils/entry.ts"], {}],
-      ["runtime before", ["src/example/runtime-before.ts"], {}],
-      ["retained import", ["src/example/import-retained.ts"], {}],
-      ["ambient declarations", ["src/example/ambient.ts"], {}],
-      ["parse uncertainty", ["src/example/incomplete.ts"], {}],
-      ["untracked source", ["src/example/untracked.ts"], {}],
-      ["declaration file", ["src/example/entry.d.ts"], {}],
-      ["deleted source", ["src/example/retired.ts"], {}],
-      ["unknown companion", ["src/example/entry.ts", "src/example/unknown.ts"], {}],
+      ["policy-only owner", ["src/test-utils/entry.ts"]],
+      ["runtime before", ["src/example/runtime-before.ts"]],
+      ["retained import", ["src/example/import-retained.ts"]],
+      ["ambient declarations", ["src/example/ambient.ts"]],
+      ["parse uncertainty", ["src/example/incomplete.ts"]],
+      ["untracked source", ["src/example/untracked.ts"]],
+      ["declaration file", ["src/example/entry.d.ts"]],
+      ["deleted source", ["src/example/retired.ts"]],
+      ["unknown companion", ["src/example/entry.ts", "src/example/unknown.ts"]],
     ] as const) {
-      const shards = createChangedNodeTestShards([...paths], { ...options, ...overrides });
+      const shards = createChangedNodeTestShards([...paths], { ...options });
       expectFiles(
         shards,
         label === "policy-only owner"

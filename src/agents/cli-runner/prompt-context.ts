@@ -28,8 +28,10 @@ import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
 import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "../model-profile-prompt.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareAgentPromptRepoRoot } from "../prompt-projects.js";
+import { pendingUpdateExecHint, type TurnFactsParams } from "../runtime-facts-prompt.js";
 import { sessionProjectGuidanceSource } from "../session-project-guidance.js";
 import {
   formatNativeModelProfilePrompt,
@@ -64,11 +66,14 @@ export function resolveCliModelProfilePrompt(
         ? { canonicalModelId: previous?.catalogCanonicalModelId }
         : undefined,
   });
-  return resolveModelProfilePrompt(
-    prepareModelProfilePrompt(modelProfile.resolved),
-    params.config,
-    params.provider,
-  );
+  return {
+    modelProfile,
+    promptContribution: resolveModelProfilePrompt(
+      prepareModelProfilePrompt(modelProfile.resolved),
+      params.config,
+      params.provider,
+    ),
+  };
 }
 
 export function finalizeCliSystemPrompt(
@@ -157,10 +162,11 @@ export async function prepareCliTurnPromptContext(
     promptContribution?: ProviderSystemPromptContribution;
     extraSystemPrompt?: string;
     hookResult?: ResolvedPromptBuildHookResult;
-  },
+  } & TurnFactsParams,
 ): Promise<{
   prompt: string;
   systemPrompt: string;
+  admitsModelProfile: boolean;
   promptContext?: CliBackendPromptContext;
   promptForHooks?: string;
 }> {
@@ -176,10 +182,9 @@ export async function prepareCliTurnPromptContext(
     }) ?? baseSystemPrompt;
   // Without a system carrier, add just the selected guidance and caller instructions
   // for this turn. Never duplicate the complete host prompt or override an opt-out.
+  const admitsModelProfile = !replacement && params.backend.systemPromptWhen !== "never";
   const guidance =
-    !replacement &&
-    params.backend.systemPromptWhen !== "never" &&
-    !canTransportSystemPrompt(params.backend)
+    admitsModelProfile && !canTransportSystemPrompt(params.backend)
       ? formatNativeModelProfilePrompt(params.promptContribution, params.extraSystemPrompt)
       : undefined;
   const prependContext = [guidance, ...params.prependContext]
@@ -197,13 +202,14 @@ export async function prepareCliTurnPromptContext(
   let optionalContext: (string | undefined)[] = [];
   try {
     const { resolveSystemPromptUsage } = await import("./helpers.js");
-    const [mediaTaskContext] = await settleCurrentReadPreparations([
+    const [mediaTaskContext, pendingUpdateHint] = await settleCurrentReadPreparations([
       buildMediaTaskRuntimeContext({
         capabilityToolNames: params.capabilityToolNames,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
         includeEmptySnapshots: true,
       }),
+      pendingUpdateExecHint(params),
       prepareActiveNodeContext(params.requesterProfileId),
     ] as const);
     const mediaTaskMessage = buildRuntimeContextCustomMessage(mediaTaskContext);
@@ -221,6 +227,7 @@ export async function prepareCliTurnPromptContext(
         }),
       ),
       mediaTaskMessage ? labelRuntimeContextText(mediaTaskMessage.content) : undefined,
+      pendingUpdateHint ? labelRuntimeContextText(pendingUpdateHint) : undefined,
       resolveSystemPromptUsage({ ...params, systemPrompt })
         ? undefined
         : buildActiveNodeContextText(params.requesterProfileId),
@@ -236,6 +243,7 @@ export async function prepareCliTurnPromptContext(
     return {
       prompt: params.prompt,
       systemPrompt,
+      admitsModelProfile,
       promptContext: {
         ...(prependContext ? { prependContext } : {}),
         ...(appendContext ? { appendContext } : {}),
@@ -243,7 +251,7 @@ export async function prepareCliTurnPromptContext(
       promptForHooks: logicalPrompt,
     };
   }
-  return { prompt: logicalPrompt, systemPrompt };
+  return { prompt: logicalPrompt, systemPrompt, admitsModelProfile };
 }
 
 export function composeCliPromptContext(prompt: string, context?: CliBackendPromptContext): string {
@@ -262,7 +270,11 @@ export async function prepareCliSystemPrompt({
   | "requesterProfileId"
   | "prepareSessionProjectGuidance"
 > & {
-  requester?: { operatorAuthority?: AdmittedRunOperatorAuthority; senderIsOwner?: boolean };
+  requester?: {
+    operatorAuthority?: AdmittedRunOperatorAuthority;
+    senderIsOwner?: boolean;
+    operationalRunInstance?: OperationalRunInstanceRef;
+  };
 }): Promise<string> {
   const { buildCliAgentSystemPrompt } = await import("./helpers.js");
   const requesterProfileId = requester?.operatorAuthority?.profileId;

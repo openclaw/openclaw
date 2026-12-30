@@ -12,6 +12,7 @@ import {
   resolveBunRuntimeInfo,
   resolveNodeRuntimeInfo,
 } from "../../daemon/runtime-paths.js";
+import { readDaemonRuntimePin } from "../../daemon/runtime-pin-state.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { resolveExecutableFromPathEnv } from "../../infra/executable-path.js";
 import { capturePackageActivationRuntime } from "../../infra/package-update-activation-paths.js";
@@ -32,6 +33,7 @@ import {
   type UpdateRecoveryStep,
 } from "../../shared/update-outcome.js";
 import { resolveNodeVersionManager } from "../../shared/version-manager-path.js";
+import { activeManagedNodePatch } from "../../update/managed-node.js";
 import { formatCliCommand } from "../command-format.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import { resolveNodeRunner } from "./shared.js";
@@ -168,12 +170,48 @@ export async function resolvePackageRuntimePreflight(params: {
             targetVersion,
           })
         : resultError(coerceErrorMessage(captureError));
-    if (satisfies === true) {
-      return params.engineOnly ? ok(unchanged()) : runtimeResult(activationRuntime);
-    }
-    const canRefreshCurrentService =
-      params.service?.running && verdict?.kind === "owned" && verdict.refreshDefinition;
     const canRefreshService = verdict?.kind === "owned" && verdict.refreshDefinition;
+    const canRefreshCurrentService = params.service?.running && canRefreshService;
+    if (satisfies === true) {
+      if (params.engineOnly) {
+        return ok(unchanged());
+      }
+      const service = params.service;
+      if (
+        !nodeSecurityWarning ||
+        !params.shouldRestart ||
+        !canRefreshService ||
+        !service?.serviceEnv ||
+        service.serviceMutationAllowed === false ||
+        !nodeRunner ||
+        nodeRunner !== service.serviceNodeRunner ||
+        params.fallbackNodeRunner !== process.execPath ||
+        nodeVersionSatisfiesEngine(process.versions.node, target.nodeEngine) !== true
+      ) {
+        return runtimeResult(activationRuntime);
+      }
+      const patch = await activeManagedNodePatch(nodeRunner, service.serviceEnv);
+      if (!patch) {
+        return runtimeResult(activationRuntime);
+      }
+      try {
+        if (readDaemonRuntimePin({ kind: "gateway", env: service.serviceEnv }, null).stored) {
+          return runtimeResult(activationRuntime);
+        }
+        const candidate = captureRuntime(patch);
+        const check = await resolvePackageRuntimeForPreflight({
+          nodeRunner: patch,
+          timeoutMs: params.timeoutMs,
+        });
+        if (!candidate || check.failure || check.version !== process.versions.node) {
+          return runtimeResult(activationRuntime);
+        }
+        nodeSecurityWarning = null;
+        return runtimeResult(candidate, patch, nodeRunner);
+      } catch {
+        return runtimeResult(activationRuntime);
+      }
+    }
     const fallbackNodeRunner =
       params.fallbackNodeRunner ??
       (params.shouldRestart &&

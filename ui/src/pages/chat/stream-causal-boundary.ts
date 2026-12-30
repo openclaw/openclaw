@@ -138,24 +138,3 @@ export function streamCausalInsertIndex(
   }
   return endIndex;
 }
-
-export function retainPersistedStreamPrefix(
-  host: StreamRolloverState,
-  text = host.chatStream,
-): void {
-  if (text?.trim() && host.chatRunId) {
-    host.chatStreamSegments = [
-      ...(host.chatStreamSegments ?? []),
-      {
-        text,
-        ts: host.chatStreamStartedAt ?? Date.now(),
-        runId: host.chatRunId,
-        persisted: true,
-      },
-    ];
-  }
-  if (text === host.chatStream) {
-    host.chatStream = null;
-    host.chatStreamStartedAt = null;
-  }
-}

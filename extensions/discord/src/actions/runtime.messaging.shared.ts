@@ -305,7 +305,7 @@ export function createDiscordMessagingActionContext(params: {
       },
     });
   const resolvedReactionAccountId = accountId ?? resolveDefaultDiscordAccountId(params.cfg);
-  const isCurrentReadTarget = (channelId: string): boolean => {
+  const currentReadChannelId = ((): string | undefined => {
     const requesterAccountId = currentReadContext?.requesterAccountId?.trim();
     const currentChannelId = currentReadContext?.currentChannelId?.trim();
     if (
@@ -314,14 +314,15 @@ export function createDiscordMessagingActionContext(params: {
       !currentChannelId ||
       normalizeAccountId(requesterAccountId) !== normalizeAccountId(resolvedReactionAccountId)
     ) {
-      return false;
+      return undefined;
     }
     try {
-      return resolveDiscordChannelId(currentChannelId) === channelId;
+      return resolveDiscordChannelId(currentChannelId);
     } catch {
-      return false;
+      return undefined;
     }
-  };
+  })();
+  const isCurrentReadTarget = (channelId: string): boolean => currentReadChannelId === channelId;
   const reactionRuntimeOptions = createDiscordRuntimeAccountContext({
     cfg: params.cfg,
     accountId: resolvedReactionAccountId,
@@ -431,6 +432,56 @@ export function createDiscordMessagingActionContext(params: {
     }
     return groupPolicy !== "disabled" && isDiscordGuildReadTargetVisible(guildInfo, target);
   };
+  const assertReadTargetAllowed: DiscordMessagingActionContext["assertReadTargetAllowed"] = async ({
+    guildId,
+    channelId,
+    requireGuildMetadata,
+  }) => {
+    const targetChannelId = resolveDiscordChannelId(channelId);
+    const target = await resolveReadTargetContext(targetChannelId);
+    if (requireGuildMetadata && (!guildId || !target.metadataKnown || target.guildId !== guildId)) {
+      throw new Error("Discord active thread parent metadata is unavailable.");
+    }
+    const currentConversation = isCurrentReadTarget(targetChannelId);
+    if (guildId && target.metadataKnown && target.guildId !== guildId) {
+      throw new Error("Discord read target channel is not allowed.");
+    }
+    const targetGuildId = guildId || target.guildId;
+    const guildInfo = targetGuildId ? await resolveReadGuildEntry(targetGuildId) : null;
+    const allowedWithoutGuild =
+      !targetGuildId &&
+      !target.metadataKnown &&
+      Object.values(guilds ?? {}).some((candidateGuildInfo) =>
+        isDiscordReadTargetAllowedInGuild({
+          groupPolicy,
+          guildInfo: candidateGuildInfo ?? null,
+          target,
+        }),
+      );
+    if (
+      (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
+      (currentConversation && isExpandedReadTargetEnabled(guildInfo, target, true))
+    ) {
+      return;
+    }
+    const allowed = targetGuildId
+      ? isDiscordReadTargetAllowedInGuild({ groupPolicy, guildInfo, target })
+      : allowedWithoutGuild;
+    if (!allowed) {
+      throw new Error("Discord read target channel is not allowed.");
+    }
+  };
+  const describeSearchChannelTargetRequired = async (guildId: string): Promise<string> => {
+    const required =
+      "Discord message search requires channelId or channelIds so each read target can be authorized.";
+    if (currentReadChannelId) {
+      try {
+        await assertReadTargetAllowed({ guildId, channelId: currentReadChannelId });
+        return `${required} Retry with channelId "${currentReadChannelId}" to search this conversation.`;
+      } catch {}
+    }
+    return `${required} Retry with channelId or channelIds set to ids of channels this bot can read in this server.`;
+  };
   return {
     action: params.action,
     params: params.input,
@@ -446,44 +497,7 @@ export function createDiscordMessagingActionContext(params: {
           required: true,
         }),
       ),
-    assertReadTargetAllowed: async ({ guildId, channelId, requireGuildMetadata }) => {
-      const targetChannelId = resolveDiscordChannelId(channelId);
-      const target = await resolveReadTargetContext(targetChannelId);
-      if (
-        requireGuildMetadata &&
-        (!guildId || !target.metadataKnown || target.guildId !== guildId)
-      ) {
-        throw new Error("Discord active thread parent metadata is unavailable.");
-      }
-      const currentConversation = isCurrentReadTarget(targetChannelId);
-      if (guildId && target.metadataKnown && target.guildId !== guildId) {
-        throw new Error("Discord read target channel is not allowed.");
-      }
-      const targetGuildId = guildId || target.guildId;
-      const guildInfo = targetGuildId ? await resolveReadGuildEntry(targetGuildId) : null;
-      const allowedWithoutGuild =
-        !targetGuildId &&
-        !target.metadataKnown &&
-        Object.values(guilds ?? {}).some((candidateGuildInfo) =>
-          isDiscordReadTargetAllowedInGuild({
-            groupPolicy,
-            guildInfo: candidateGuildInfo ?? null,
-            target,
-          }),
-        );
-      if (
-        (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
-        (currentConversation && isExpandedReadTargetEnabled(guildInfo, target, true))
-      ) {
-        return;
-      }
-      const allowed = targetGuildId
-        ? isDiscordReadTargetAllowedInGuild({ groupPolicy, guildInfo, target })
-        : allowedWithoutGuild;
-      if (!allowed) {
-        throw new Error("Discord read target channel is not allowed.");
-      }
-    },
+    assertReadTargetAllowed,
     assertGuildReadTargetAllowed: async ({
       guildId,
       channelTargetRequiredMessage,
@@ -512,8 +526,7 @@ export function createDiscordMessagingActionContext(params: {
         !allowsAllDiscordGuildChannels(guildInfo.channels)
       ) {
         throw new Error(
-          channelTargetRequiredMessage ??
-            "Discord message search requires channelId or channelIds so each read target can be authorized.",
+          channelTargetRequiredMessage ?? (await describeSearchChannelTargetRequired(guildId)),
         );
       }
     },

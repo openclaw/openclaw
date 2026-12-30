@@ -14,6 +14,7 @@ import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { createBackgroundWorkInstance } from "./background-work.real-gateway.test-support.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import {
@@ -139,11 +140,11 @@ let instance: OpenClawTestInstance;
 let provider: Awaited<ReturnType<typeof startProvider>>;
 const { resources, getClient } = createChatGatewayFixture(() => instance);
 
-async function queuedInputCount(runId: unknown) {
+async function waitingInputCount(runId: unknown) {
   const history = record(
     await getClient().request("chat.history", { sessionKey, inputRunIds: [runId] }),
   );
-  return record(history?.pendingInputs)?.queuedCount ?? 0;
+  return record(history?.pendingInputs)?.total ?? 0;
 }
 
 const suite = createControlUiE2eSuite({
@@ -152,20 +153,12 @@ const suite = createControlUiE2eSuite({
   resources,
   async startServer() {
     provider = await startProvider();
-    const close = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.close(),
-      );
-    try {
-      instance = await createBackgroundWorkInstance(provider.port);
-      await instance.startGateway();
-      return { baseUrl: "http://127.0.0.1:" + instance.port + "/", close };
-    } catch (error) {
-      return runQaGatewayFixture(async (): Promise<never> => {
-        throw error;
-      }, close);
-    }
+    const server = await startChatGatewayServer(
+      () => createBackgroundWorkInstance(provider.port),
+      [() => provider.close()],
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -210,7 +203,7 @@ suite.define(() => {
             const sent = wire.requests("chat.send")[0]!;
             const queuedRunId = sent.type === "req" ? record(sent.params)?.idempotencyKey : null;
             await expect.poll(() => wire.response(sent.id)).toMatchObject({ ok: true });
-            await expect.poll(() => queuedInputCount(queuedRunId)).toBe(1);
+            await expect.poll(() => waitingInputCount(queuedRunId)).toBe(1);
             await page.reload();
             await waitForControlUiGatewayReady(page);
             await stop.waitFor();

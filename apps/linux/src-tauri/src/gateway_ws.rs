@@ -86,12 +86,19 @@ impl ConfirmedTerminalReply {
 }
 
 #[derive(Clone, PartialEq)]
+pub(crate) struct GatewayIdentity {
+    endpoint: String,
+    ownership: GatewayOwnership,
+}
+
+#[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
     pub(crate) token: Option<String>,
     pub(crate) password: Option<String>,
     pub(crate) tls_fingerprint: Option<String>,
     pub(crate) node_identity_scope: String,
+    endpoint: String,
     ownership: GatewayOwnership,
 }
 
@@ -105,6 +112,7 @@ impl GatewayWsConfig {
     ) -> Self {
         Self {
             node_identity_scope: ws_url.clone(),
+            endpoint: ws_url.clone(),
             ws_url,
             token,
             password,
@@ -116,6 +124,18 @@ impl GatewayWsConfig {
     pub(crate) fn with_node_identity_scope(mut self, scope: String) -> Self {
         self.node_identity_scope = scope;
         self
+    }
+
+    pub(crate) fn with_endpoint(mut self, endpoint: String) -> Self {
+        self.endpoint = endpoint;
+        self
+    }
+
+    pub(crate) fn identity(&self) -> GatewayIdentity {
+        GatewayIdentity {
+            endpoint: self.endpoint.clone(),
+            ownership: self.ownership,
+        }
     }
 }
 
@@ -180,8 +200,11 @@ struct ChatSendAck {
 
 impl ChatSendAck {
     fn completed_run(&self) -> bool {
-        self.status == "ok"
-            || (self.status == "timeout" && self.summary.as_deref() == Some("aborted"))
+        self.status == "ok" || self.aborted_run()
+    }
+
+    fn aborted_run(&self) -> bool {
+        self.status == "timeout" && self.summary.as_deref() == Some("aborted")
     }
 }
 
@@ -227,6 +250,10 @@ impl ChatSendResult {
 
     pub(crate) fn completed_run(&self) -> bool {
         matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
+    }
+
+    pub(crate) fn aborted_run(&self) -> bool {
+        matches!(&self.ack, QuickChatAck::Run(run) if run.aborted_run())
     }
 
     pub(crate) fn side_reply(&self) -> Option<Value> {
@@ -604,6 +631,18 @@ impl GatewayClient {
 
     pub(crate) fn generation(&self) -> GatewayGeneration {
         GatewayGeneration(self.inner.config_generation.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn configuration(
+        &self,
+        generation: GatewayGeneration,
+    ) -> Result<GatewayWsConfig, String> {
+        self.with_config_state(generation, |state| {
+            state
+                .config
+                .clone()
+                .ok_or_else(|| "Gateway configuration is unavailable.".to_string())
+        })
     }
 
     pub(crate) fn with_generation<T>(
@@ -2596,6 +2635,13 @@ pub(crate) mod tests {
             self.driver = Self::start_driver(&self.client, generation.0, socket);
         }
 
+        pub(crate) async fn restart(&mut self) {
+            let config = self.client.inner.config.lock().unwrap().config.clone();
+            self.client.replace_configuration(None);
+            self.client.replace_configuration(config);
+            self.reconnect().await;
+        }
+
         pub(crate) async fn request(
             &mut self,
             method: &str,
@@ -2653,6 +2699,28 @@ pub(crate) mod tests {
             })
             .await
             .expect("request queued behind held response");
+        }
+
+        pub(crate) async fn reconfigure(&mut self, path: &str, token: Option<&str>) {
+            let url = self
+                .client
+                .inner
+                .config
+                .lock()
+                .unwrap()
+                .config
+                .as_ref()
+                .unwrap()
+                .ws_url
+                .clone();
+            self.client.replace_configuration(Some(GatewayWsConfig::new(
+                format!("{url}{path}"),
+                token.map(str::to_string),
+                None,
+                None,
+                GatewayOwnership::Remote,
+            )));
+            self.reconnect().await;
         }
 
         pub(crate) fn replace_route(&self) {

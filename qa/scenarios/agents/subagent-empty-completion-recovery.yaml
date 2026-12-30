@@ -29,7 +29,7 @@ scenario:
   docsRefs:
     - docs/tools/subagents.md
     - contributing/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/execution-identity-storage-inspection.ts
     - src/agents/embedded-agent-runner/run/settled-turn-finalization.ts
@@ -47,7 +47,7 @@ scenario:
         - QA-SUBAGENT-TERMINAL-EMPTY-REPRESENTED
         - The tool run finished, but no final summary was produced. I did not repeat any completed actions.
         - The file qa-terminal-empty-side-effect.txt was written successfully. I did not repeat the write.
-      settledToolRetryNeedle: "Do not repeat completed tool calls or restart from scratch. Do not call tools in this step."
+      settledToolRetryNeedle: "Do not repeat completed tool calls or restart from scratch. Answer from the results already recorded."
       sideEffectFile: qa-terminal-empty-side-effect.txt
       sideEffectContents: "empty terminal QA side effect completed\n"
 
@@ -104,10 +104,6 @@ flow:
                 expr: "(async () => { await env.mock?.terminalRequesters?.settle(env.gateway); const run = await readEmptyRun(); return run?.execution.status === 'terminal' && run.execution.outcome?.status === 'error' && run.delivery?.status === 'delivered' ? run : undefined; })().catch(() => undefined)"
             - 60000
             - 250
-        - assert:
-            expr: "emptyRun.execution.outcome?.status === 'error' && emptyRun.delivery?.status === 'delivered'"
-            message:
-              expr: "`exhausted empty completion did not retain its failed lifecycle outcome: ${JSON.stringify(emptyRun)}`"
         - set: waited
           value:
             expr: "await env.gateway.call('agent.wait', { runId: emptyRun.runId, timeoutMs: 10000 }, { timeoutMs: 15000 })"

@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
@@ -78,7 +79,6 @@ function kernelFixture() {
   });
   return {
     ...f,
-    options,
     target,
     write,
     writeContext,
@@ -331,9 +331,7 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
       expect(reads[0]).not.toContain("message_json");
       expect(reads[0]).not.toContain("origin_source_json");
       const postimage = projectSessionActorHotState(working);
-      expect(postimage.pendingInputs).toMatchObject([
-        { input_id: "accepted-input", state: "queued" },
-      ]);
+      expect(postimage.hasUnconsumedInputs).toBe(true);
       expect(postimage.transcript.modelContext).toEqual({
         kind: "unavailable",
         reason: "projection",
@@ -364,7 +362,6 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
     expect(detached.version).toBe(state.hot.version);
     expect(detached.participants).toBe(state.hot.participants);
     expect(detached.members).toBe(state.hot.members);
-    detached.pendingInputs[0]!.input_id = "caller edit";
     detached.transcript.version.rawSeq = -1;
     detached.transcript.watermark.maxSeq = -1;
     expect(state).toEqual(retained);
@@ -416,7 +413,7 @@ it("hydrates once and commits, rejects, and rolls back against the exact actor p
       );
     });
     const completedPostimage = projectSessionActorHotState(completed);
-    expect(completedPostimage.pendingInputs).toEqual([]);
+    expect(completedPostimage.hasUnconsumedInputs).toBe(false);
     expect(readSessionInputCompletion(database, pending)).toBeDefined();
     const rehydrated = hydrateSessionActorState(
       database,
@@ -451,12 +448,13 @@ it("initializes over a retained transcript and preserves prepared snapshots, rel
     let freshChecks = 0;
     const context = f.context((_stage, facts) => {
       if (
-        facts &&
-        typeof facts === "object" &&
-        "kind" in facts &&
+        isRecord(facts) &&
         facts.kind === "session-message" &&
-        "check" in facts &&
-        facts.check === "fresh"
+        (facts.check === "fresh" ||
+          (Array.isArray(facts.deferredChecks) &&
+            facts.deferredChecks.some(
+              (deferred) => isRecord(deferred) && deferred.check === "fresh",
+            )))
       ) {
         freshChecks += 1;
         if (rejectFresh) {
@@ -753,6 +751,33 @@ it("preserves historical replay and branch ancestry outside the actor's retained
     const events = f.events();
     expect(events).toHaveLength(526);
     expect(events.at(-1)).toMatchObject({ id: "next", parentId: "answer" });
+  }));
+
+it("validates prepared assistants from the retained window without rescanning newer messages", () =>
+  withKernel((f) => {
+    const { transcriptScope: scope } = f;
+    f.seedWindow([
+      { type: "session", id: scope.sessionId, version: 3, cwd: "/synthetic" },
+      messageEvent("first", null, user("first")),
+      ...sideEvents("first"),
+      messageEvent("tail-user", "side-519", user("tail")),
+    ]);
+    const state = f.hydrate();
+    expect(state.transcript.complete).toBe(false);
+    expect(state.transcript.identities.has("tail-user")).toBe(true);
+    const newer = trackSqliteStatementExecutions(f.database.db, ["newer"], (query) =>
+      query.includes('"serialized_bytes"') && query.includes('"identity"."seq" >') ? "newer" : null,
+    );
+    try {
+      f.inState(state, () => {
+        expect(f.canRebase("tail-user")).toBe(true);
+        expect(newer.counts.newer).toBe(0);
+        expect(f.canRebase("side-500")).toBe(false);
+        expect(newer.counts.newer).toBe(1);
+      });
+    } finally {
+      newer.restore();
+    }
   }));
 
 it("keeps partial actor appends after a reset when a leaf targets older history", () =>

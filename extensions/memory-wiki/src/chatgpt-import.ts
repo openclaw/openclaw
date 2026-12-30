@@ -132,7 +132,7 @@ async function loadConversations(exportInputPath: string): Promise<{
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw.toString("utf8"));
+    parsed = JSON.parse(raw.toString("utf8").replace(/^\uFEFF/, ""));
   } catch (cause) {
     throw new Error(
       `ChatGPT conversations export is not valid JSON: ${conversationsPath}. Download a fresh ChatGPT export and retry the import.`,

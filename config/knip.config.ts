@@ -26,6 +26,7 @@ import {
   collectRuntimeProcessManifestEntries,
   compileDynamicConsumerEdges,
 } from "./knip-dynamic-consumers.mjs";
+import { snoozeXmlExportExclusions } from "./knip-snooze-xml-exports.ts";
 import { compileViteConfigConsumers } from "./knip-vite-consumers.mjs";
 
 const BUNDLED_PLUGIN_ROOT_DIR = "extensions";
@@ -34,28 +35,30 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
   return `${BUNDLED_PLUGIN_ROOT_DIR}/${pluginId}/${relativePath}${suffix}`;
 }
 
+// Linux App CI runs the Omarchy bridge suite, which symlinks its executable CLI fixture.
+const omarchyBridgeTestEntries = [
+  "apps/linux/omarchy/test-bridge.mjs",
+  "apps/linux/omarchy/fixture-cli.mjs",
+];
+
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/control-ui-transcript-paint-classify.mjs!",
+  "scripts/compare-release-evidence-zip.mjs!",
   "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
+  "scripts/ci-xcodebuild.mjs!",
+  "scripts/swift-build-cache-metadata.mjs!",
+  "apps/android/scripts/capture-session-snooze.mjs!",
+  "apps/android/scripts/verify-snooze-emulator-exit.mjs!",
   "scripts/install.sh!",
+  "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
   "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
-  "scripts/perf/ci-adaptive-scoring-measure.mjs!",
-  "scripts/perf/cron-run-history-sort-measure.mjs!",
-  "scripts/perf/postgres-recovery-update-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
-  "scripts/perf/worker-launch-build.ts!",
-  "scripts/perf/worker-boot-measure.mts!",
-  "scripts/perf/worker-bundle-delta-measure.mjs!",
-  "scripts/perf/isolated-completion-registry-measure.ts!",
-  "scripts/perf/audit-retention-fixture.mjs!",
-  "scripts/perf/file-log-main-thread-measure.mjs!",
-  "scripts/perf/session-history-page-reads-measure.ts!",
-  "scripts/perf/session-archive-retention-measure.ts!",
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   // The Crabbox staging wrapper spawns this independent writer owner by path.
@@ -66,7 +69,6 @@ const repositoryScriptEntries = [
   "scripts/lib/mac-runtime-portability.mjs!",
   "scripts/lib/tsdown-memory-admission.mts!",
   "scripts/perf/agent-deletion-cancellation-measure.ts",
-  "scripts/perf/gateway-catalog-context-retention.mjs!",
   "scripts/perf/template-retirement-measure.mts",
   "scripts/windows-release-promotion.mjs!",
   "scripts/windows-gateway-release.mjs!",
@@ -75,15 +77,7 @@ const repositoryScriptEntries = [
   "scripts/finalize-installed-runtime.mjs!",
   // Performance drivers and their preloads are invoked directly from documented commands.
   "scripts/perf/**/*.{js,mjs,cjs,ts,mts,cts}!",
-  "scripts/perf/decision-tool-catalog-measure.ts!",
-  "scripts/perf/persisted-turn-admission-measure.ts!",
-  "scripts/perf/exec-safe-bin-io-measure.mjs!",
-  "scripts/perf/usage-cost-source-measure.mjs!",
-  "scripts/perf/clickclack-account-snapshot.ts!",
-  "scripts/perf/clickclack-credential-read.ts!",
-  "scripts/perf/github-managed-profile-read.ts!",
-  "scripts/perf/github-managed-profile-write.ts!",
-  "scripts/perf/worktree-fast-forward-measure.ts!",
+  "scripts/check-agent-selection-retention.mjs!",
   // Spawned directly by native-allocation-profile.test.ts.
   "test/scripts/fixtures/native-profile-census.mjs!",
   // Spawned directly by mantis-telegram-failure.test.ts.
@@ -101,10 +95,10 @@ const repositoryScriptEntries = [
   // Their source headers document standalone benchmark and measurement commands.
   "scripts/bench-ci-lint-plan.mts!",
   "scripts/bench-ci-planner.mts!",
+  "scripts/bench-ci-ui-workers.mts!",
   "scripts/bench-android-release-history.mts!",
   "scripts/bench-ios-release-note-overlap.mjs!",
   "scripts/bench-mobile-release-dependencies.mjs!",
-  "scripts/bench-duplicate-paragraphs.mts!",
   "scripts/bench-plugin-catalog.ts!",
   "scripts/bench-template-detail.mts!",
   "scripts/bench-session-source-notifications.mjs!",
@@ -115,29 +109,6 @@ const repositoryScriptEntries = [
   "scripts/lib/session-source-observer-preload.mjs!",
   "scripts/lib/usage-rollup-write-observer.cjs!",
   "scripts/lib/agent-planner-statistics-observer.cjs!",
-  "scripts/perf/agent-exec-cgroup-proof.ts!",
-  "scripts/perf/agent-startup-inspection.ts!",
-  "scripts/perf/anthropic-request-construction.ts!",
-  "scripts/perf/auth-file-watch-events-measure.ts!",
-  "scripts/perf/gateway-crash-record-measure.mts!",
-  "scripts/perf/native-pr-bootstrap-measure.mjs!",
-  "scripts/perf/native-image-replay-measure.ts!",
-  "scripts/perf/backup-verify-fixture.mjs!",
-  "scripts/perf/backup-verify-measure.mjs!",
-  "scripts/perf/board-read-admission-measure.ts!",
-  "scripts/perf/browser-protocol-retention.ts!",
-  "scripts/perf/browser-protocol-comparison.ts!",
-  "scripts/perf/browser-protocol-retention-preload.ts!",
-  "scripts/perf/fswatcher-retention-preload.mjs!",
-  "scripts/perf/podman-exec-measure.ts!",
-  "scripts/perf/responses-policy-fingerprint-measure.ts!",
-  "scripts/perf/cron-own-receipts-measure.mjs!",
-  "scripts/perf/spawn-broker-shutdown-measure.ts!",
-  "scripts/perf/state-private-store-modes-measure.mjs!",
-  "scripts/perf/workspace-inventory-spawn-measure.ts!",
-  "scripts/perf/sandbox-projection-fetch-measure.ts!",
-  // ws-compression-measure.ts forks the receiving peers by exact path.
-  "scripts/perf/ws-compression-peers.ts!",
   // catalog-compare-released.mts copies and spawns this sandboxed reader by path.
   "scripts/lib/catalog-compare-released-worker.mts!",
   // The prepublish registry executes this shared build-and-pack lifetime by path.
@@ -158,6 +129,7 @@ const repositoryScriptEntries = [
   "scripts/generate-control-ui-validators.mts!",
   // providers:names:gen/check project manifest provider names for server and clients.
   "scripts/generate-provider-display-names.mts!",
+  "scripts/generate-provider-service-failures.mts!",
   // Immutable activation and release deployment launch this packaged entry by path.
   "gateway-prewarm.mjs!",
   "apps/linux/scripts/test-runtime-boundary.mjs!",
@@ -172,10 +144,13 @@ const repositoryScriptEntries = [
   "apps/linux/scripts/test-inline-browser.mjs!",
   // Linux App CI executes the injected native-auth bridge tests through Node.
   "apps/linux/scripts/test-native-control-auth.mjs!",
+  ...omarchyBridgeTestEntries,
   // The proof-video skill invokes these image and video CLIs by path.
   "scripts/annotate-proof-image.mts!",
   "scripts/render-proof-video.mts!",
   "scripts/ci-shard-timings-refresh.mts!",
+  // PR CI Sweeper runs this report from a one-file sparse checkout.
+  "scripts/ci-failure-clusters.mjs!",
   "scripts/ci-test-observations.mjs!",
   "scripts/ci-adaptive-select.mjs!",
   "scripts/ci-adaptive-evaluate.mjs!",
@@ -184,8 +159,6 @@ const repositoryScriptEntries = [
   "scripts/ci-adaptive-costs.mjs!",
   // The scheduled-run execution context design invokes this development replay by path.
   "scripts/dev/cron-context-replay.mts!",
-  // Standalone cron flake workload; invoke it by path for fresh-process samples.
-  "scripts/perf/repeat-cron-test.mjs!",
   // CI preflight executes the manifest from its trusted harness checkout.
   "scripts/ci-build-manifest.mjs!",
   // Full release validation invokes child-evidence reuse through a shell variable.
@@ -196,8 +169,11 @@ const repositoryScriptEntries = [
   "scripts/ci-production-audit.mjs!",
   // tsdown builds this private macOS app worker protocol entry by path.
   "src/node-host/mac-worker-entry.ts!",
+  "src/gateway/mac-remote-credentials.ts!",
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
+  // The pinned POSIX staging action returns this package-free process entry.
+  ".github/actions/prepare-posix-git-owner/owner.mts!",
   // The frozen Node compatibility action invokes this exact-candidate repair by path.
   ".github/actions/frozen-node-test-compat/apply.mjs!",
   // The compiler below exposes this workflow's inline and generated-config imports.
@@ -210,6 +186,7 @@ const repositoryScriptEntries = [
   ".github/workflows/openclaw-release-publish.yml!",
   // Release validation imports shared policy from its trusted workflow checkout.
   ".github/workflows/full-release-validation.yml!",
+  ".github/actions/prepare-testbox-shell/preserve-command-cwd.mjs!",
   // setup-node-env invokes this helper from composite-action YAML.
   ".github/actions/setup-node-env/dependency-fingerprint.mjs!",
   ".github/actions/setup-node-env/seed-bun-from-image.mjs!",
@@ -253,8 +230,6 @@ const repositoryScriptEntries = [
   "scripts/compare-control-ui-update-cache.ts!",
   // The history-depth benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-control-ui-history-depth.ts!",
-  // The hosted Doctor benchmark guide invokes this opt-in CLI by path.
-  "scripts/perf/hosted-doctor-measure.mts!",
   // scripts/control-ui-retention/README.md invokes this opt-in production census.
   "scripts/control-ui-retention/retention-suite.ts!",
   // scripts/README.md invokes this development-loop benchmark CLI by path.
@@ -266,17 +241,7 @@ const repositoryScriptEntries = [
   // The channel-turn benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-channel-turn.mts!",
   "scripts/bench-provider-body-stream.mts!",
-  // Opt-in append benchmark CLI documented in its source header.
-  "scripts/perf/transcript-append-normalization-measure.ts!",
-  "scripts/perf/transcript-plan-stats.ts!",
-  "scripts/perf/session-actor-retention-seed.ts!",
-  "scripts/perf/session-cold-selection.ts!",
-  "scripts/perf/session-delete-diagnostics-measure.ts!",
-  "scripts/perf/slow-wait-holder-measure.ts!",
-  "scripts/perf/session-entry-projection-measure.ts!",
-  "scripts/perf/session-lifecycle-delete-sql-measure.ts!",
   // The source header documents this opt-in transcript assertion benchmark.
-  "scripts/perf/session-source-assertion-measure.ts!",
   // contributing/reference/test/performance.md invokes the Decision transport comparison driver.
   "scripts/bench-decision-transport.mts!",
   // contributing/reference/test/performance.md invokes the frozen-revision benchmark builder.
@@ -289,7 +254,6 @@ const repositoryScriptEntries = [
   "scripts/lib/gateway-bench-heap-profile.mjs!",
   // The performance guide and retained package-integrity rerun invoke these benchmarks by path.
   "scripts/bench-package-integrity.ts!",
-  "scripts/perf/cron-delivery-gateway-entry.ts!",
   // Maintained guides and source headers invoke these proof commands by exact path.
   "scripts/bench-control-ui-media.ts!",
   "scripts/bench-control-ui-css.ts!",
@@ -299,11 +263,6 @@ const repositoryScriptEntries = [
   "scripts/bench-dynamic-validators.mts!",
   "scripts/bench-standalone-wasm.mjs!",
   "scripts/generate-social-preview.mts!",
-  "scripts/perf/plugin-invocation-scope-measure.ts!",
-  "scripts/perf/prepared-plugin-lease-measure.mjs!",
-  "scripts/perf/plugin-state-polling.mts!",
-  "scripts/perf/prepared-repository-startup.mts!",
-  "scripts/perf/prepared-repository-node.mts!",
   "scripts/bench-codex-validators.mts!",
   "scripts/bench-control-ui-navigation.ts!",
   // Per-method delay census and cross-engine readiness comparison.
@@ -317,27 +276,9 @@ const repositoryScriptEntries = [
   // Maintained source headers, guides, and recorded proof commands invoke these exact roots.
   "scripts/bench-control-ui-route-leaks.ts!",
   "scripts/bench-plugin-views.ts!",
-  "scripts/perf/long-lived-error-stacks-measure.ts!",
-  "scripts/perf/mcp-http-dispatcher-measure.ts!",
-  "scripts/perf/prepared-gateway-startup-measure.mjs!",
-  "scripts/perf/sandbox-paths-measure.ts!",
-  "scripts/perf/github-publication-snapshot-measure.ts!",
-  "scripts/perf/github-detail-retention.ts!",
-  "scripts/perf/github-external-content.ts!",
-  "scripts/perf/tool-result-lifecycle-measure.ts!",
-  "scripts/perf/tool-search-retention.ts!",
-  "scripts/perf/code-mode-mcp-catalog-measure.ts!",
-  "scripts/perf/tool-catalog-rewrap-measure.ts!",
-  "scripts/perf/workspace-reconciliation-measure.ts!",
-  "scripts/perf/worker-workspace-preparation-measure.ts!",
-  "scripts/perf/workspace-snapshot-read-measure.ts!",
-  "scripts/perf/workspace-git-main-thread-measure.mjs!",
-  "scripts/perf/session-create-root-measure.mjs!",
-  "scripts/perf/reply-directives-stream-measure.ts!",
   // Maintained source headers invoke these standalone commands and external preload by exact path.
   "scripts/bench-control-ui-talk.ts!",
   // Maintained source headers invoke these standalone analysis commands by exact path.
-  "scripts/bench-inbound-metadata-stream.mts!",
   // Maintained guides and source headers invoke these focused workloads by exact path.
   "scripts/bench-memory-publication.mjs!",
   // Merged benchmark PRs and source headers invoke these retained workloads by exact path.
@@ -365,8 +306,12 @@ const repositoryScriptEntries = [
   // CI invokes the settings owner and its per-source producer by path.
   "scripts/test-macos-mlx-settings.mts!",
   "test/helpers/macos-mlx-settings-producer.ts!",
+  "scripts/check-composite-action-input-interpolation.mjs!",
   "scripts/check-control-ui-performance.mts!",
+  "scripts/check-source-comments.mts!",
   "scripts/check-control-ui-setting-ids.mts!",
+  "scripts/check-configurable-timeouts.mts!",
+  "scripts/generate-operation-timeout-catalog.mts!",
   "scripts/check-control-ui-precompressed-assets.mts!",
   "scripts/check-package-dist-imports.mjs!",
   "scripts/check-plugin-sdk-exports.mts!",
@@ -457,6 +402,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/run-with-pty.mjs!",
   "scripts/e2e/lib/sandbox-browser-sidecar/scenario.mjs!",
   "scripts/e2e/lib/session-cold-storage/client.mjs!",
+  // GNU tar launches this gzip filter by filename from the update fixture directory.
+  "scripts/e2e/lib/update-fixture-gzip.mjs!",
   // abandoned-update.sh invokes the upgrade ledger assertions through Node.
   "scripts/e2e/lib/upgrade-survivor/abandoned-update.mjs!",
   // backup-rollback.sh invokes capture and verification through this CLI.
@@ -556,6 +503,7 @@ const repositoryScriptEntries = [
   // Mantis controllers launch these observers and bridge by path inside isolated runtimes.
   "scripts/mantis/observe-request-telegram-qa.mts!",
   "scripts/mantis/observe-request-web-ui.mts!",
+  "scripts/mantis/read-request-evidence.mts!",
   "scripts/mantis/telegram-proof-bridge.mjs!",
   "scripts/mcp-code-mode-gateway-e2e.ts!",
   // The MCP Events live driver and fixture README launch this developer CLI by path.
@@ -569,9 +517,6 @@ const repositoryScriptEntries = [
   "scripts/openclaw-release-ready.mjs!",
   // Oxlint loads this JS plugin by path from config/oxlint/boundary-guards.json.
   "scripts/oxlint-boundary-guards.mjs!",
-  // Standalone Linux workload compares pinned boundary-reference initialization.
-  "scripts/perf/boundary-reference-measure.mts!",
-  "scripts/perf/extension-boundary-compile-measure.mts!",
   "scripts/plugin-prerelease-liveish-matrix.mts!",
   "scripts/pre-commit/guard-staged-content.mjs!",
   // Frozen-target contract admission is invoked as a standalone Node CLI.
@@ -629,7 +574,7 @@ const repositoryScriptEntries = [
   "scripts/run-vitest-child.mts",
   // The isolated Vitest adapter executes this entry by path inside its container.
   "scripts/lib/vitest-isolated-entry.mts",
-  // docs/reference/fast-track-release-approval.md runs this manual-only Vitest config by path.
+  // The manual fast-track release approval runs this Vitest config by path.
   "test/manual-release-approval.config.ts",
   "test/manual-release-approval.checks.ts",
   "test/manual-build-only-workflow.checks.ts",
@@ -848,6 +793,7 @@ const rootEntries = [
   "node-runtime-recovery.mjs!",
   "src/index.ts!",
   "src/entry.ts!",
+  "src/cli/profile-launcher.ts!",
   // Inactive phase-owner API for the staged session caller cutover. Remove these
   // audit roots once accept-input, transcript, and delivery callers activate it.
   "src/config/sessions/session-actor-contract.ts!",
@@ -952,6 +898,7 @@ const rootEntries = [
   // Native applications load these JavaScript assets directly rather than through Node imports.
   "apps/android/app/src/main/assets/katex/katex.min.js!",
   "apps/android/app/src/main/assets/katex/renderer.js!",
+  "apps/android/app/src/main/assets/live-camera/session.js!",
   // The vendored updater registers this asset through Rust global_api_script_path.
   "apps/linux/src-tauri/updater-plugin/api-iife.js!",
   "apps/linux/ui/main.js!",
@@ -1318,6 +1265,7 @@ const config = {
   // Script exports are checked with every script as an entry and entry-export
   // reporting enabled. Suppress them only in this application-production scan.
   ignoreIssues: {
+    ...snoozeXmlExportExclusions,
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
@@ -1502,6 +1450,8 @@ const config = {
         // shutdown-loaded-measure.ts uses the host fio utility for disk pressure.
         "fio",
         "lsattr",
+        // The transcript paint classifier reads frame dimensions and pixels with ImageMagick.
+        "magick",
         "mint",
         // Muse E2E setup installs this CLI outside npm (scripts/e2e/lib/muse-runtime/setup.sh).
         "muse",
@@ -1539,6 +1489,7 @@ const config = {
       project: [
         ".github/actions/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "apps/**/*.{js,mjs,cjs,ts,mts,cts}!",
+        ...omarchyBridgeTestEntries,
         // The full-tree scan follows the installer workflows; their verifier is not shipped.
         "apps/linux/tests/windows_installer_smoke.mjs",
         "config/**/*.{ts,mts,cts}!",
@@ -1669,10 +1620,7 @@ const config = {
       "test/fixtures/codex-app-server.mjs!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/azure-speech`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/beam`]: bundledPluginWorkspace([
-      // Invoked by the plugin's release packaging hook.
-      "scripts/package-cleaners.mjs!",
-    ]),
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/beam`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/browser`]: bundledPluginWorkspace([
       // Core and plugin-SDK facades resolve these shipped Browser surfaces by basename.
       "browser-control-auth.ts!",
@@ -1854,6 +1802,7 @@ const config = {
       // @slack/bolt loads Socket Mode, whose Undici 7 peer must be provided by the plugin.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "undici"],
     },
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/stencil`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tavily`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tencent`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/vllm`]: bundledPluginWorkspace(),

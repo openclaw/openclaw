@@ -76,6 +76,174 @@ function withAlerts(run: (context: AlertCase) => Promise<void>, options: AlertPa
 }
 
 describe("CronService failure alerts", () => {
+  const move = { to: "-1002222222222", threadId: 77 };
+  it.each([
+    { name: "inherited recipient", sentTopic: 77 },
+    { name: "owned job", owned: true, sentTopic: 77 },
+    {
+      name: "owned job without a new topic",
+      owned: true,
+      delivery: { to: move.to },
+      sentTopic: undefined,
+    },
+    {
+      name: "owned job with an encoded topic",
+      owned: true,
+      delivery: { to: `${move.to}:topic:77` },
+      sentTopic: undefined,
+    },
+    { name: "unrelated default topic", defaultTopic: 99, sentTopic: 77 },
+    {
+      name: "default topic with an encoded destination",
+      delivery: { to: `${move.to}:topic:77` },
+      defaultTopic: 99,
+      owned: true,
+      sentTopic: undefined,
+    },
+    {
+      name: "default topic with a topicless destination",
+      delivery: { to: move.to },
+      defaultTopic: 99,
+      owned: true,
+      sentTopic: undefined,
+    },
+    {
+      name: "same chat with a different encoded announcement topic",
+      delivery: { to: "-1001111111111:topic:77" },
+      sentTopic: 41,
+    },
+    { name: "separate alert account", accountId: "alerts", sentTopic: 77 },
+    { name: "replacement topic", replacement: 88, sentTopic: 88 },
+    {
+      name: "global failure recipient",
+      failureTo: "channel:333333333333333333",
+      sentTopic: 41,
+    },
+    {
+      name: "same recipient with a prefix",
+      delivery: { ...move, to: "telegram:-1001111111111" },
+      sentTopic: 41,
+    },
+  ])(
+    "routes an edited announcement's alert with $name",
+    ({ replacement, failureTo, delivery = move, owned, accountId, defaultTopic, sentTopic }) =>
+      withAlerts(
+        async ({ cron, addJob, runJob, sendCronFailureAlert, runCronFailureRepair }) => {
+          const job = await addJob("weekly report", {
+            ...(owned ? { owner: { sessionKey: "agent:main:owner" } } : {}),
+            delivery: { mode: "announce", channel: "telegram", to: "-1001111111111", threadId: 33 },
+            failureAlert: { after: 1, threadId: 41, ...(accountId ? { accountId } : {}) },
+          });
+          await cron.update(job.id, {
+            delivery,
+            ...(replacement !== undefined ? { failureAlert: { threadId: replacement } } : {}),
+          });
+
+          const saved = (await cron.readJob(job.id))?.failureAlert;
+          expect.soft(saved && saved.threadId).toBe(sentTopic);
+          await runJob(job, 1, timeoutFailure);
+          expect(runCronFailureRepair).not.toHaveBeenCalled();
+          const alert = expectAlertFields(sendCronFailureAlert, { to: failureTo ?? delivery.to });
+          expect(alert.threadId).toBe(sentTopic);
+          expect(alert.accountId).toBe(accountId);
+        },
+        {
+          failureAlert: {
+            enabled: true,
+            ...(defaultTopic ? { channel: "telegram", threadId: defaultTopic } : {}),
+            ...(failureTo ? { channel: "discord", to: failureTo } : {}),
+          },
+        },
+      ),
+  );
+
+  it("keeps counting failures across an edit that resends enabled, until a real re-enable", () =>
+    withAlerts(async ({ cron, addJob, runJob }) => {
+      const job = await addJob("nightly sync", { failureAlert: { after: 2 } });
+      await runJob(job, 0, timeoutFailure);
+      await cron.update(job.id, { description: "Edited on the Automations page", enabled: true });
+      await runJob(job, 1);
+      expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
+
+      await cron.update(job.id, { enabled: false });
+      await cron.update(job.id, { enabled: true });
+      expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(0);
+    }));
+
+  it("follows the next channel after moving to a chat without a topic", () =>
+    withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert, runCronFailureRepair }) => {
+      const job = await addJob("weekly report", {
+        owner: { sessionKey: "agent:main:owner" },
+        failureAlert: { after: 1, threadId: 41 },
+      });
+      await cron.update(job.id, { delivery: { to: move.to } });
+      await cron.update(job.id, { delivery: { channel: "slack", to: "channel:C123" } });
+      await runJob(job, 1, timeoutFailure);
+      expect(runCronFailureRepair).not.toHaveBeenCalled();
+      expectAlertFields(sendCronFailureAlert, { channel: "slack", to: "channel:C123" });
+    }));
+
+  it("follows the configured destination when an edit restores defaults", () =>
+    withAlerts(
+      async ({ cron, addJob, runJob, sendCronFailureAlert, runCronFailureRepair }) => {
+        const job = await addJob("weekly report", {
+          owner: { sessionKey: "agent:main:owner" },
+          delivery: { mode: "announce", to: "telegram:-1001111111111" },
+          failureAlert: { after: 1, threadId: 41 },
+        });
+        await cron.update(job.id, { delivery: { to: null } });
+        await runJob(job, 1, timeoutFailure);
+        expect(runCronFailureRepair).not.toHaveBeenCalled();
+        expectAlertFields(sendCronFailureAlert, { channel: "telegram", ...move });
+      },
+      { delivery: { channel: "telegram", ...move } },
+    ));
+
+  it("still requests owner repair when no alert destination was selected", () =>
+    withAlerts(async ({ cron, addJob, runJob, runCronFailureRepair }) => {
+      const job = await addJob("weekly report", {
+        owner: { sessionKey: "agent:main:owner" },
+        failureAlert: { after: 1 },
+      });
+      await cron.update(job.id, { delivery: move });
+      await runJob(job, 0, timeoutFailure);
+      expect(runCronFailureRepair).toHaveBeenCalledTimes(1);
+    }));
+
+  it("restores normal alerts after clearing a webhook URL and reloading broken jobs", () =>
+    withAlerts(
+      async ({ cron, createService, addJob, sendCronFailureAlert }) => {
+        const delivery = {
+          ...createTelegramDelivery(),
+          accountId: "primary-account",
+          threadId: 42,
+          directPolicy: "block" as const,
+        };
+        const failureAlert = { mode: "webhook", accountId: "webhook-account", after: 1 } as const;
+        const edited = await addJob("Edited report", {
+          delivery,
+          failureAlert: { ...failureAlert, to: "https://alerts.example.test/cron" },
+        });
+        await cron.update(edited.id, { failureAlert: { to: null } });
+        const broken = await addJob("Saved report without a webhook URL", {
+          delivery,
+          failureAlert,
+        });
+        cron.stop();
+        const resumed = createService();
+        try {
+          await resumed.start();
+          for (const job of [edited, broken]) {
+            await resumed.run(job.id, "force");
+            expect(expectAlertFields(sendCronFailureAlert, delivery).job.id).toBe(job.id);
+          }
+        } finally {
+          resumed.stop();
+        }
+      },
+      { failureAlert: undefined },
+    ));
+
   it.each([
     ["trigger", "cron trigger evaluator is unavailable"],
     ["payload", "cron script payload executor is unavailable"],
@@ -177,6 +345,82 @@ describe("CronService failure alerts", () => {
           "Check automation history for details.",
         ].join("\n"),
       });
+    }),
+  );
+
+  it("tells a listed owner once per outage that a command cannot start", () =>
+    withAlerts(async ({ sendCronFailureAlert, addJob, runJob }) => {
+      const job = await addJob("Garden check");
+      const waiting = {
+        status: "error",
+        error: operatorRefusalText("requester-access-ended", "run this automation"),
+        failureNotificationDetail: { kind: "sender-not-owner" },
+      } as const;
+      await runJob(job, 1, { status: "error", error: "Disk full" });
+      await runJob(job, 2, waiting);
+      expect(sendCronFailureAlert.mock.lastCall?.[0]).toMatchObject({
+        target: "owner",
+        listedOwnerOnly: true,
+        to: undefined,
+        payload: {
+          text: expect.stringMatching(
+            /"Garden check"[^]*Add them back to commands\.ownerAllowFrom/,
+          ),
+        },
+      });
+      await runJob(job, 2, waiting);
+      vi.setSystemTime(Date.now() + 3 * 24 * 60 * 60_000);
+      await runJob(job, 2, waiting);
+      await runJob(job, 2, { status: "ok", delivered: true });
+      await runJob(job, 3, waiting);
+    }));
+
+  it("tells a listed owner once when a watched command cannot start, also after a restart", () =>
+    withAlerts(async ({ cron, createService, sendCronFailureAlert, addJob }) => {
+      const job = await addJob("Garden watch", {
+        schedule: { kind: "on-exit", command: "true" },
+        payload: { kind: "command", argv: ["true"] },
+      });
+      const refuse = (service: typeof cron) =>
+        service.recordExternalFailure(job.id, "The watch did not start.", {}, undefined, {
+          kind: "sender-not-owner",
+        });
+      await refuse(cron);
+      await refuse(cron);
+      cron.stop();
+      const resumed = createService();
+      try {
+        await resumed.start();
+        await refuse(resumed);
+        expect(sendCronFailureAlert).toHaveBeenCalledOnce();
+        expect(alertCallArg(sendCronFailureAlert)).toMatchObject({
+          target: "owner",
+          listedOwnerOnly: true,
+          payload: {
+            text: expect.stringMatching(
+              /"Garden watch"[^]*no longer a Gateway owner[^]*Add them back to commands\.ownerAllowFrom/,
+            ),
+          },
+        });
+        expect(resumed.getJob(job.id)?.enabled).toBe(true);
+      } finally {
+        resumed.stop();
+      }
+    }));
+
+  it.each([true, false])("sends one message per cause when the agent told the owner (%s)", (told) =>
+    withAlerts(async ({ addJob, runJob, runCronFailureRepair }) => {
+      runCronFailureRepair.mockImplementation(async (request) => {
+        if (told) {
+          request.onOwnerTold?.();
+        }
+      });
+      const job = await addJob("weekly report", { owner: { sessionKey: "agent:main:owner" } });
+      const failure = { status: "error", error: "Unknown report format" } as const;
+      await runJob(job, 0, failure);
+      expect(runCronFailureRepair).toHaveBeenCalledOnce();
+      await runJob(job, told ? 0 : 1, failure);
+      await runJob(job, 1, { status: "error", error: "Disk full" });
     }),
   );
 
@@ -713,6 +957,95 @@ describe("CronService failure alerts", () => {
       ),
   );
 
+  it.each([
+    {
+      name: "encoded topic",
+      delivery: { to: "-100123:topic:42" },
+      failureAlert: { to: "-100123", threadId: 42 },
+      alerts: 0,
+    },
+    {
+      name: "General topic with an inline address",
+      delivery: { to: "-100123" },
+      failureAlert: { to: "-100123:topic:1" },
+      alerts: 0,
+    },
+    {
+      name: "General topic with a separate thread",
+      delivery: { to: "-100123" },
+      failureAlert: { to: "-100123", threadId: 1 },
+      alerts: 0,
+    },
+    {
+      name: "General overriding an inline topic",
+      delivery: { to: "-100123:topic:42", threadId: 1 },
+      failureAlert: { to: "-100123", accountId: "bot" },
+      alerts: 0,
+    },
+    {
+      name: "Direct Messages overriding separate forum threads",
+      delivery: { to: "-100123:direct-topic:77", threadId: 42 },
+      failureAlert: { to: "-100123:direct-topic:77", threadId: 1, accountId: "bot" },
+      alerts: 0,
+    },
+    {
+      name: "a distinct private topic 1",
+      delivery: { to: "123" },
+      failureAlert: { to: "123:topic:1", accountId: "bot" },
+      alerts: 1,
+    },
+    {
+      name: "a distinct Direct Messages topic 1",
+      delivery: { to: "-100123" },
+      failureAlert: { to: "-100123:direct-topic:1", accountId: "bot" },
+      alerts: 1,
+    },
+    {
+      name: "the resolved default account",
+      delivery: { to: "-100123", accountId: undefined },
+      failureAlert: { to: "-100123:topic:1", accountId: "default" },
+      resolved: { ok: true, channel: "telegram", to: "-100123" },
+      alerts: 0,
+    },
+    {
+      name: "a different resolved account",
+      delivery: { to: "-100123", accountId: undefined },
+      failureAlert: { to: "-100123:topic:1", accountId: "default" },
+      resolved: { ok: true, channel: "telegram", to: "-100123", accountId: "work" },
+      alerts: 1,
+    },
+    {
+      name: "matching last-channel selectors",
+      delivery: { channel: "last", to: "-100123" },
+      failureAlert: { channel: "last", to: "-100123", accountId: "bot" },
+      resolved: { ok: true, channel: "telegram", to: "-100123", accountId: "bot" },
+      alerts: 0,
+    },
+  ])("routes delivery-failure alerts for $name", ({ delivery, failureAlert, alerts, resolved }) =>
+    withAlerts(async ({ cron, addJob, runJob }) => {
+      const job = await addJob("Topic report", {
+        delivery: { ...createTelegramDelivery(), accountId: "bot", ...delivery },
+        failureAlert: { channel: "telegram", ...failureAlert },
+      });
+      await runJob(job, alerts, {
+        status: "ok",
+        delivered: false,
+        deliveryError: "topic closed",
+        ...(resolved
+          ? {
+              delivery: {
+                intended: { channel: "telegram", to: delivery.to },
+                resolved,
+              },
+            }
+          : {}),
+      });
+      const state = cron.getJob(job.id)?.state;
+      expect(state?.lastDeliveryStatus).toBe("not-delivered");
+      expect(state?.lastFailureAlertAtMs).toEqual(alerts === 0 ? undefined : expect.any(Number));
+    }),
+  );
+
   it("groups delivery failures with the job cooldown without an after gate", () =>
     withAlerts(
       async ({ cron, addJob, runJob }) => {
@@ -782,7 +1115,6 @@ describe("CronService failure alerts", () => {
         expect(alert.text).toBe(
           [
             'Automation "Private report" failed',
-            "Cause: creator-read-shared-audience",
             "Other people can read this conversation, and your other sessions may be private to you. Ask again in a Draft session, which only you can read.",
           ].join("\n"),
         );
@@ -841,37 +1173,84 @@ describe("CronService failure alerts", () => {
       { useFallback: true },
     ));
 
-  it("keeps the fallback after a rejected implicit alert in its isolated job's owner session", () =>
-    withAlerts(async ({ cron, enqueueSessionEvent, sendCronFailureAlert, addJob }) => {
-      const sessionKey = "agent:work:conversation:creator";
-      const job = await addJob("watcher", {
-        sessionTarget: "isolated",
-        agentId: "work",
-        owner: { agentId: "work", sessionKey },
-        delivery: { mode: "none" },
-        failureAlert: { channel: "last" },
-      });
-      await cron.run(job.id, "force");
-      await alertCallArg(sendCronFailureAlert).onDeliverySettled({
-        delivered: false,
-        status: "not-delivered",
-        error: "recipient unavailable",
-      });
-      expect(cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
-        "not-delivered",
-      );
-      expect(enqueueSessionEvent).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
+  it.each(["implicit", "script webhook", "delivery webhook"] as const)(
+    "keeps a safe rejected %s alert in its isolated job's owner session",
+    (kind) =>
+      withAlerts(async ({ cron, enqueueSessionEvent, sendCronFailureAlert, addJob, runJob }) => {
+        const sessionKey = "agent:work:conversation:creator";
+        const webhook = kind !== "implicit";
+        const deliveryFailure = kind === "delivery webhook";
+        const error = `${privateError}\n    at openclaw-code-mode:user.js:1:7`;
+        const sideEffectGuidance =
+          "This run may have made changes, so it was not retried. Check what changed. Run it again only if needed.";
+        const job = await addJob("watcher", {
+          sessionTarget: "isolated",
           agentId: "work",
-          sessionKey,
-          deliver: false,
-          requireExactSessionKey: true,
-          deliveryContext: { channel: "webchat" },
-          contextKey: `cron:${job.id}:failure-alert`,
-        }),
-      );
-    }));
+          ...(webhook ? { sessionKey } : {}),
+          owner: { agentId: "work", sessionKey },
+          delivery: deliveryFailure ? createTelegramDelivery() : { mode: "none" },
+          failureAlert: webhook
+            ? { mode: "webhook", to: "https://alerts.example.test/cron" }
+            : { channel: "last" },
+        });
+        await runJob(
+          job,
+          1,
+          deliveryFailure
+            ? { status: "ok", delivered: false, deliveryError: error }
+            : {
+                status: "error",
+                error,
+                errorClassification: { kind: "permanent" },
+                ...(webhook
+                  ? {
+                      failureNotificationDetail: {
+                        kind: "script-failure",
+                        source: "payload",
+                        code: "internal_error",
+                      },
+                      hadPotentialSideEffects: true,
+                    }
+                  : {}),
+              },
+        );
+        const alert = alertCallArg(sendCronFailureAlert);
+        if (webhook) {
+          expect(alert.text).toContain(`Last error: ${error}`);
+        }
+        await alert.onDeliverySettled({
+          delivered: false,
+          status: "not-delivered",
+          error: "recipient unavailable",
+        });
+        expect(cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+          "not-delivered",
+        );
+        const expected = deliveryFailure
+          ? "Automation “watcher” finished, but OpenClaw couldn’t deliver the result.\nCheck automation history for details."
+          : [
+              'Automation "watcher" failed',
+              ...(webhook
+                ? ["Cause: automation script failed internally", sideEffectGuidance]
+                : ["Check automation history for details."]),
+            ].join("\n");
+        expect(enqueueSessionEvent).toHaveBeenCalledWith(
+          `${expected}\nThe failure alert couldn't be sent.`,
+          expect.objectContaining({
+            agentId: "work",
+            sessionKey,
+            ...(!webhook
+              ? {
+                  deliver: false,
+                  requireExactSessionKey: true,
+                  deliveryContext: { channel: "webchat" },
+                }
+              : {}),
+            contextKey: `cron:${job.id}:failure-alert`,
+          }),
+        );
+      }),
+  );
 
   it("groups an incident, alerts on a changed cause, and recovers silently", () =>
     withAlerts(
@@ -981,6 +1360,24 @@ describe("CronService failure alerts", () => {
     );
   });
 
+  it("suppresses a matching primary webhook without falling back to the global alert", () => {
+    const primary = { mode: "webhook", to: "https://example.test/report" } as const;
+    const failureAlert = { mode: "webhook", to: "https://example.test/alerts" } as const;
+    return withAlerts(
+      async ({ addJob, runJob, sendCronFailureAlert }) => {
+        const matching = await addJob("matching", {
+          delivery: { ...primary, failureDestination: primary },
+        });
+        await runJob(matching, 0);
+
+        const inherited = await addJob("inherited", { delivery: primary });
+        await runJob(inherited, 1);
+        expectAlertFields(sendCronFailureAlert, failureAlert);
+      },
+      { failureAlert },
+    );
+  });
+
   it("threads failure alert mode/accountId and skips best-effort jobs", () =>
     withAlerts(
       async ({ sendCronFailureAlert, addJob, runJob }) => {
@@ -996,7 +1393,7 @@ describe("CronService failure alerts", () => {
         expectAlertFields(sendCronFailureAlert, {
           mode: "webhook",
           accountId: "global-account",
-          to: undefined,
+          to: "https://alerts.example.test/cron",
         });
 
         await runJob(bestEffortJob, 1);
@@ -1013,6 +1410,7 @@ describe("CronService failure alerts", () => {
           after: 1,
           mode: "webhook",
           accountId: "global-account",
+          to: "https://alerts.example.test/cron",
         },
       },
     ));

@@ -133,8 +133,8 @@ export function createMemoryTrajectoryRuntimeSink(
       backgroundFailed = false;
       await flush();
     },
-    write(event: TrajectoryEvent, line: string) {
-      const bytes = Buffer.byteLength(line) + 1;
+    write(event: TrajectoryEvent, line: string, lineBytes = Buffer.byteLength(line)) {
+      const bytes = lineBytes + 1;
       pending.set({ runId: event.runId, ts: event.ts, line }, bytes);
       queuedBytes += bytes;
       trim();

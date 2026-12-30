@@ -3,6 +3,7 @@ import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-cat
 import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost } from "../host.js";
 import { preparedRequestSuffix } from "../provider-options.js";
+import { PROVIDER_MODEL_INPUT } from "../provider-types.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
   isOpenAIGpt6Model,
@@ -16,7 +17,6 @@ import { resolveOpenAIResponsesTextFormat } from "../providers/openai-response-f
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { prepareResponsesTools } from "../providers/openai-responses-tools.js";
 import { reconcileOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
-import { resolveOpenAIStrictToolSetting } from "../providers/openai-tool-schema.js";
 import { hasResponsesWebSearchTool } from "../providers/openai-web-search-tools.js";
 import { clampMaxTokensToModel } from "../providers/simple-options.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -45,7 +45,10 @@ import {
   buildResponsesInputMessage,
   convertResponsesMessages,
 } from "./openai-responses-replay-internal.js";
-import { cloneResponsesInputForPayloadHook } from "./openai-responses-replay-messages-internal.js";
+import {
+  cloneResponsesInputForPayloadHook,
+  resolveCodexInstructionsField,
+} from "./openai-responses-replay-messages-internal.js";
 import { getCompat } from "./openai-transport-params.js";
 import { resolvePromptCacheKey } from "./openai-transport-shared.js";
 
@@ -133,11 +136,14 @@ function responsesInputOptions(
 ) {
   const policyAllowsReplayIds =
     payloadPolicy.explicitStore !== false && !payloadPolicy.shouldStripStore;
+  const nativeCodex = usesNativeOpenAICodexResponsesBackend(model);
   const replayResponsesItemIds =
-    !usesNativeOpenAICodexResponsesBackend(model) &&
-    (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
+    !nativeCodex && (options?.replayResponsesItemIds ?? policyAllowsReplayIds);
   return {
-    includeSystemPrompt: !payloadPolicy.usesInstructionsField,
+    providerInput: options?.[PROVIDER_MODEL_INPUT],
+    includeSystemPrompt: nativeCodex
+      ? !resolveCodexInstructionsField(model, nativeCodex, payloadPolicy.usesInstructionsField)
+      : !payloadPolicy.usesInstructionsField,
     replayResponsesItemIds,
     authProfileId: options?.authProfileId,
     mutableInput: hasMutableModelPayloadHook(options?.onPayload),
@@ -157,6 +163,7 @@ export function prepareCompactedInput(
   context: Context,
   options: OpenAIResponsesOptions,
   timingIds: ReadonlySet<string>,
+  newInput?: boolean,
 ) {
   const conversion = responsesInputOptions(model, options);
   const host = getAiTransportHost();
@@ -202,7 +209,7 @@ export function prepareCompactedInput(
   return {
     input,
     take,
-    evidence: captureCompactedDeadlineEvidence(input, completedReplies, timingIds),
+    evidence: captureCompactedDeadlineEvidence(input, completedReplies, timingIds, newInput),
   };
 }
 
@@ -264,10 +271,10 @@ export function buildOpenAIResponsesParams(
     ? resolvePromptCacheKey(options, cacheRetention)
     : undefined;
   const relocatedInstructions = relocateResponsesRuntimeFacts(context, messages);
-  let instructions = payloadPolicy.usesInstructionsField
+  let instructions = !conversion.includeSystemPrompt
     ? (relocatedInstructions ?? buildOpenAIResponsesInstructionsText(context))
     : undefined;
-  if (payloadPolicy.usesInstructionsField && (!instructions || instructions.trim().length === 0)) {
+  if (!conversion.includeSystemPrompt && (!instructions || instructions.trim().length === 0)) {
     instructions = usesNativeOpenAICodexResponsesBackend(model)
       ? OPENAI_CODEX_RESPONSES_DEFAULT_INSTRUCTIONS
       : undefined;
@@ -313,10 +320,8 @@ export function buildOpenAIResponsesParams(
   }
   if (context.tools) {
     const tools = context.tools;
-    const strict = resolveOpenAIStrictToolSetting(compat);
     const { projection, tools: converted } = prepareResponsesTools(
       tools,
-      strict,
       model,
       conversion.mutableInput,
     );

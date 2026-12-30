@@ -1,6 +1,7 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { NodeHostStats } from "../shared/node-host-stats.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -308,15 +309,11 @@ describe("node surface approvals", () => {
   }) => {
     await withNodePairingDir(async (baseDir) => {
       const pending = await setupPendingExpansion(baseDir);
-      const entered = createDeferred();
-      const release = createDeferred();
-      const writer = withDevicePairingLock(async () => {
-        entered.resolve();
-        await release.promise;
-      });
+      const enteredGate = createEnteredGate();
+      const writer = withDevicePairingLock(enteredGate.wait);
       let snapshot: Awaited<ReturnType<typeof beginNodePairingConnect>> | undefined;
       try {
-        await withinTest(entered.promise, signal);
+        await withinTest(enteredGate.entered, signal);
         snapshot = await withinTest(beginNodePairingConnect("node-1", baseDir), signal);
         expect(snapshot.pairedNode?.commands).toEqual(["system.run"]);
         expect(snapshot.cleanupClaim).toBeDefined();
@@ -330,7 +327,7 @@ describe("node surface approvals", () => {
           created: false,
         });
       } finally {
-        release.resolve();
+        enteredGate.release();
         await writer;
         if (snapshot?.cleanupClaim) {
           await releaseNodePairingCleanupClaim(snapshot.cleanupClaim);
@@ -622,7 +619,7 @@ describe("node surface approvals", () => {
     });
   });
 
-  test("atomically grants one first-connection claim across concurrent handshakes", async () => {
+  test("grants one first-connection claim and keeps the newest connection's version", async () => {
     await withNodePairingDir(async (baseDir) => {
       await setupPairedNode(baseDir);
 
@@ -639,14 +636,32 @@ describe("node surface approvals", () => {
         firstConnection: false,
       });
       expect((await findPairedNode("node-1", baseDir))?.lastConnectedAtMs).toBe(2_000);
-      await expect(recordPairedNodeConnection("node-1", 3_000, baseDir)).resolves.toEqual({
+      await recordPairedNodeConnection("node-1", 3_000, baseDir, undefined, {
+        version: "2026.12.19",
+        uiVersion: "2026.12.19",
+      });
+      await expect(
+        recordPairedNodeConnection("node-1", 3_500, baseDir, undefined, {
+          version: "2026.12.20",
+          uiVersion: " ",
+        }),
+      ).resolves.toEqual({
         recorded: true,
         firstConnection: false,
+      });
+      await recordPairedNodeConnection("node-1", 2_500, baseDir, undefined, {
+        version: "2026.12.11",
+        uiVersion: "2026.12.11",
       });
       await expect(recordPairedNodeConnection("missing", 4_000, baseDir)).resolves.toEqual({
         recorded: false,
       });
-      expect((await findPairedNode("node-1", baseDir))?.lastConnectedAtMs).toBe(3_000);
+      const node = await findPairedNode("node-1", baseDir);
+      expect(node).toMatchObject({
+        lastConnectedAtMs: 3_500,
+        version: "2026.12.20",
+        uiVersion: "2026.12.19",
+      });
     });
   });
 

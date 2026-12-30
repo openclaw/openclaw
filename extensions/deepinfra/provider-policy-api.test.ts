@@ -28,6 +28,5 @@ describe("deepinfra provider policy public artifact", () => {
     const normalized = normalizeConfig({ provider: "deepinfra", providerConfig });
 
     expect(normalized.baseUrl).toBe("https://api.deepinfra.com/v1/openai");
-    expect(normalized.baseUrl).not.toMatch(/\/v1\/openai\/v1$/);
   });
 });

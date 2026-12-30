@@ -6,29 +6,21 @@ import {
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { restoreCronOperatorSource } from "../../gateway/cron-operator-source.js";
 import {
-  OperatorRefusalError,
   operatorRefusalText,
   refuseMissingCronPinnedAccount,
 } from "../../gateway/operator-refusal.js";
-import { recoveryFixture } from "../../gateway/operator-run-recovery.test-support.js";
-import { createReadService } from "../../gateway/server-methods/cron-read.test-support.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
-import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { markCronJobActive } from "../active-jobs.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../agent-id.js";
-import { CronOperatorSourceError, cronOperatorSourceRefusal } from "../operator-source-error.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
 import { cronScriptFailureMetadata, formatCronScriptFailure } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import { createCronScriptRuntime } from "../trigger-script.js";
-import type { CronJob, CronRunOutcome, CronStoredJob } from "../types.js";
+import type { CronJob, CronJobExecutionResult, CronRunOutcome, CronStoredJob } from "../types.js";
 import { normalizeCronRunErrorText } from "./execution-errors.js";
 import {
   createAlertJob,
@@ -36,13 +28,13 @@ import {
   finalizeAlertOutcome,
   type SendCronFailureAlert,
 } from "./failure-alerts.test-support.js";
-import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
 import { applyJobResultAndDrainNotifications } from "./notification.test-helpers.js";
-import { start as startCronService, stop as stopCronService } from "./ops-lifecycle.js";
+import { handOver, start as startCronService, stop as stopCronService } from "./ops-lifecycle.js";
+import { readJob as readCronJob } from "./ops-read.js";
 import { run as forceCronRun } from "./ops-run.js";
 import { finishCronRun } from "./run-history.js";
 import { restoreFinalizedStartupRun } from "./startup-run-repair.js";
-import type { DeferredCronNotifications } from "./state.js";
+import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { executeJobCore } from "./timer-execution.js";
 import { authorCronRunCompletion } from "./timer-job-runner.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
@@ -53,153 +45,6 @@ const fixtures = setupCronRegressionFixtures({ prefix: "cron-failure-alert-outco
 describe("cron failure alert outcome write-back", () => {
   const dueAt = Date.parse("2026-08-01T15:00:00.000Z");
   const endedAt = dueAt + 10;
-
-  it("retains a stored operator-source incident when an authorized force run retries the refused source", () =>
-    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-      const store = fixtures.makeStorePath();
-      const profile = ensureProfileForEmail("fixture-operator-source@example.test");
-      setUserProfileRole(profile.id, "scheduler");
-      const fixture = await recoveryFixture(stateDir, profile.id, {
-        scopes: ["operator.read", "operator.cron"],
-        config: {
-          gateway: {
-            roles: {
-              default: "reader",
-              definitions: {
-                scheduler: {
-                  scopes: ["operator.read", "operator.cron"],
-                  agents: "*",
-                  sessions: { others: "none" },
-                },
-                reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
-              },
-            },
-          },
-        },
-      });
-      setUserProfileRole(profile.id, "reader");
-      const job: CronStoredJob = createAlertJob({ id: "stored-operator-envelope", dueAt });
-      delete job.state.runningAtMs;
-      job.delivery = { mode: "none" };
-      job.failureAlert = { after: 1, cooldownMs: 0, channel: "telegram", to: "19098680" };
-      job.operatorSource = {
-        source: {
-          kind: "gateway",
-          version: 1,
-          agentId: "main",
-          sourceRunId: "fixture-source",
-          snapshot: fixture.snapshot,
-        },
-        executionRevision: resolveCronOperatorExecutionRevision(job),
-      };
-      const refusal =
-        "Your role on this Gateway does not allow it. Ask a Gateway admin to do it, or to add the permission to your role.";
-      const legacy = new CronOperatorSourceError(
-        new Error(`I did not run this automation. ${refusal}`),
-      ).message;
-      const current = new CronOperatorSourceError(
-        new OperatorRefusalError("role-denies", { action: "run this automation" }),
-      ).message;
-      let now = dueAt - 1_000;
-      const makeState = (preUpgrade: boolean) => {
-        const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
-          await onDeliverySettled({ delivered: true, status: "delivered" });
-        });
-        const state = createAlertState({
-          storePath: store.storePath,
-          nowMs: () => now,
-          sendCronFailureAlert: send,
-        });
-        state.deps.runIsolatedAgentJob = async ({ job: scheduled, abortSignal }) => {
-          const context = fixture.context;
-          const admitted = await restoreCronOperatorSource({
-            job: scheduled,
-            context,
-            signal: abortSignal,
-            deliveryAttemptFence: null,
-            sourceGuard() {},
-          }).catch((error: unknown) => error);
-          expect(admitted).toBeInstanceOf(CronOperatorSourceError);
-          expect(admitted).toMatchObject({ message: current, cause: { refusal: "role-denies" } });
-          const result = cronOperatorSourceRefusal(admitted);
-          return {
-            ...result,
-            error: preUpgrade ? legacy : result.error,
-            admissionDisposition: "rejected",
-          };
-        };
-        return { state, send };
-      };
-      const before = makeState(true);
-      let runtime = before;
-      const reads = createReadService({
-        storePath: store.storePath,
-        cronEnabled: false,
-        enqueueSystemEvent() {},
-        runIsolatedAgentJob: vi.fn(),
-      });
-      vi.spyOn(reads, "getDefaultAgentId").mockReturnValue("main");
-      vi.spyOn(reads, "getJob").mockImplementation((id) =>
-        runtime.state.store?.jobs.find((entry) => entry.id === id),
-      );
-      fixture.context.cron = reads;
-      const fail = async (at: number, expected: string) => {
-        now = at;
-        await expect(forceCronRun(runtime.state, job.id, "force")).resolves.toMatchObject({
-          ok: true,
-          ran: true,
-        });
-        await Promise.all(runtime.send.mock.results.map(({ value }) => value));
-        const saved = (await loadCronStore(store.storePath)).jobs[0]!;
-        expect(saved.enabled).toBe(false);
-        expect(saved.state.lastError).toBe(expected);
-        return saved.state;
-      };
-
-      await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-      await startCronService(before.state);
-      await fail(endedAt, legacy);
-      const saved = await fail(endedAt + 60_000, legacy);
-      expect(before.send).toHaveBeenCalledOnce();
-      expect(saved.consecutiveErrors).toBe(2);
-      expect(saved.failureAlertIncident?.signature).toMatch(
-        new RegExp(`^[a-f0-9]{64}~${sha256Hex(legacy)}@0$`),
-      );
-      stopCronService(before.state);
-      await before.state.schedulerDrain;
-
-      const after = makeState(false);
-      runtime = after;
-      try {
-        await startCronService(after.state);
-        expect(after.state.store?.jobs[0]?.state).toMatchObject({
-          failureAlertIncident: saved.failureAlertIncident,
-          lastError: legacy,
-          lastFailureAlertAtMs: endedAt,
-          consecutiveErrors: 2,
-        });
-        const reminderAt = endedAt + 24 * 60 * 60_000;
-        const quiet = await fail(reminderAt - 1, current);
-        expect.soft(after.send).not.toHaveBeenCalled();
-        expect(quiet.lastFailureAlertAtMs).toBe(endedAt);
-        expect.soft(quiet.failureAlertIncident).toEqual(saved.failureAlertIncident);
-        await fail(reminderAt, current);
-        expect(after.send).toHaveBeenCalledOnce();
-        expect
-          .soft(after.send.mock.lastCall?.[0].payload.text)
-          .toContain("failed 4 times in a row");
-        expect(
-          readCronRunHistoryPageForTests({
-            storeKey: cronStoreKey(store.storePath),
-            jobId: job.id,
-            sortDir: "asc",
-          }).entries.map((entry) => entry.error),
-        ).toEqual([legacy, legacy, current, current]);
-      } finally {
-        stopCronService(after.state);
-        await after.state.schedulerDrain;
-      }
-    }));
 
   it.each(["trigger", "payload"] as const)(
     "continues a persisted sandbox refusal streak after restarting with new %s wording",
@@ -244,6 +89,7 @@ describe("cron failure alert outcome write-back", () => {
         });
         state.deps.admitScheduledOccurrence = async () => ({
           childParent: { sandbox: "required", assertCurrent() {} },
+          async admitRequester() {},
           mint,
           release() {},
         });
@@ -358,15 +204,34 @@ describe("cron failure alert outcome write-back", () => {
     },
   );
 
-  async function runFailure(params: { id: string; sendCronFailureAlert: SendCronFailureAlert }) {
+  async function runFailure(params: {
+    id: string;
+    sendCronFailureAlert: SendCronFailureAlert;
+    fallbackAudience?: "blocked" | "creator" | "shared";
+  }) {
     const store = fixtures.makeStorePath();
-    const job = createAlertJob({ id: params.id, dueAt });
+    const job: CronStoredJob = createAlertJob({ id: params.id, dueAt });
+    if (params.fallbackAudience === "blocked") {
+      job.sessionTarget = "session:agent:main:shared-report";
+      job.delivery = { mode: "announce", directPolicy: "block" };
+    } else if (params.fallbackAudience === "creator") {
+      job.agentId = "main";
+      job.sessionTarget = "session:agent:main:daily-report";
+      job.sourceConversation = {
+        sessionKey: "agent:main:creator",
+        sessionId: "creator",
+      };
+    }
     await saveCronStore(store.storePath, { version: 1, jobs: [job] });
     const state = createAlertState({
       storePath: store.storePath,
       nowMs: () => endedAt,
       sendCronFailureAlert: params.sendCronFailureAlert,
     });
+    const enqueueSessionEvent = vi
+      .fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>()
+      .mockResolvedValue({ ok: true });
+    state.deps.enqueueSessionEvent = enqueueSessionEvent;
     await finalizeAlertOutcome({
       state,
       job,
@@ -375,7 +240,7 @@ describe("cron failure alert outcome write-back", () => {
       startedAt: dueAt,
       endedAt,
     });
-    return { store, state, job };
+    return { store, state, job, enqueueSessionEvent };
   }
 
   it("keeps a stored refusal incident and its streak through a copy change", async () => {
@@ -429,7 +294,7 @@ describe("cron failure alert outcome write-back", () => {
     const saved = await fail(legacy, firstRefusedAt + 60_000);
     expect(runtime.send).toHaveBeenCalledTimes(2);
     expect(runtime.send.mock.lastCall?.[0].payload.text).toContain(
-      'Automation "stored-refusal-incident" failed\nCause: automation-account-missing',
+      'Automation "stored-refusal-incident" failed\nIts pinned inference account no longer exists.',
     );
     expect(saved).toMatchObject({
       consecutiveErrors: 3,
@@ -467,8 +332,14 @@ describe("cron failure alert outcome write-back", () => {
     );
     expect(runtime.send).toHaveBeenCalledTimes(2);
     expect(runtime.send.mock.lastCall?.[0].payload.text).toContain(
-      'Automation "stored-refusal-incident" failed\nCause: automation-owner-removed',
+      'Automation "stored-refusal-incident" failed\nThe automation\'s human owner no longer exists.',
     );
+
+    await fail(operatorRefusalText("role-denies", "run this automation"), reminderAt + 120_000);
+    expect(runtime.send).toHaveBeenCalledTimes(3);
+    const roleAlert = runtime.send.mock.lastCall?.[0].payload.text;
+    expect(roleAlert).toContain("choose another owner on the Automations page");
+    expect(roleAlert).not.toContain("role-denies");
   });
 
   it.each([
@@ -600,21 +471,29 @@ describe("cron failure alert outcome write-back", () => {
   );
 
   it.each([
-    ["execution", "not-delivered"],
-    ["execution", "delivered"],
-    ["execution", "unknown"],
-    ["delivery", "not-delivered"],
-    ["delivery", "delivered"],
-    ["delivery", "unknown"],
+    ["execution", "not-delivered", 1],
+    ["execution", "delivered", 1],
+    ["execution", "unknown", 1],
+    ["delivery", "not-delivered", 1],
+    ["delivery", "delivered", 1],
+    ["delivery", "unknown", 1],
+    ["execution", "not-delivered", 2],
   ] as const)(
-    "retries only confirmed non-delivery after %s failure and %s alert",
-    async (failure, initialStatus) => {
+    "retries only confirmed non-delivery across a skip after %s failure, %s alert, threshold %i",
+    async (failure, initialStatus, after) => {
       const store = fixtures.makeStorePath();
       let now = dueAt;
       let deliveryStatus = initialStatus;
+      const firstAlertAt = dueAt + (after - 1) * 60_000;
       const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
       job.agentId = "main";
       job.owner = { agentId: "main", sessionKey: "agent:main:owner" };
+      job.failureAlert = { after, cooldownMs: 60_000 };
+      job.activeHours = {
+        start: new Date(firstAlertAt + 120_000).toISOString().slice(11, 16),
+        end: new Date(firstAlertAt + 60_000).toISOString().slice(11, 16),
+        timezone: "UTC",
+      };
       job.delivery = {
         mode: failure === "delivery" ? "webhook" : "none",
         to: "https://primary.example.test",
@@ -632,33 +511,52 @@ describe("cron failure alert outcome write-back", () => {
         sendCronFailureAlert: send,
       });
       state.deps.runCronFailureRepair = vi.fn();
+      const onEvent = vi.fn();
+      state.deps.onEvent = onEvent;
       await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-      for (let run = 0; run < 4; run++) {
-        if (run === 2 && initialStatus === "not-delivered") {
-          deliveryStatus = "delivered";
-        }
+      const failureResult: CronJobExecutionResult =
+        failure === "execution"
+          ? { status: "error", error: "same execution failure" }
+          : {
+              status: "ok",
+              delivered: false,
+              deliveryAttempted: true,
+              deliveryError: "same delivery rejection",
+            };
+      const complete = async (result: CronJobExecutionResult, runId?: string) => {
         const current = (await loadCronStore(store.storePath)).jobs[0]!;
         await finalizeCompletedCronRunOutcomes(state, [
           {
             jobId: job.id,
             job: current,
             activeJobMarker: markCronJobActive(job.id),
-            ...authorCronRunCompletion(
-              current,
-              failure === "execution"
-                ? { status: "error", error: "same execution failure" }
-                : {
-                    status: "ok",
-                    delivered: false,
-                    deliveryAttempted: true,
-                    deliveryError: "same delivery rejection",
-                  },
-            ),
+            ...authorCronRunCompletion(current, result),
             startedAt: now,
             endedAt: now + 10,
+            ...(runId
+              ? {
+                  request: {
+                    executionJob: current,
+                    preserveCadence: true,
+                    scheduleOwnershipAtMs: now,
+                    runId,
+                  },
+                }
+              : {}),
           },
         ]);
-        await Promise.all(send.mock.results.map((result) => result.value));
+        await Promise.all(send.mock.results.map(({ value }) => value));
+      };
+      if (after === 2) {
+        await complete(failureResult);
+        expect(send).not.toHaveBeenCalled();
+        now += 60_000;
+      }
+      for (let run = 0; run < 4; run++) {
+        if (run === 2 && initialStatus === "not-delivered") {
+          deliveryStatus = "delivered";
+        }
+        await complete(failureResult);
         const attempts = initialStatus === "not-delivered" ? Math.min(run + 1, 3) : 1;
         expect(send).toHaveBeenCalledTimes(attempts);
         expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
@@ -666,47 +564,249 @@ describe("cron failure alert outcome write-back", () => {
         );
         expect(state.deps.runCronFailureRepair).not.toHaveBeenCalled();
         expect((await loadCronStore(store.storePath)).jobs[0]?.state.lastFailureAlertAtMs).toBe(
-          dueAt,
+          firstAlertAt,
         );
-        now += 1_000;
+        now += 60_000;
+        if (run === 0) {
+          const current = (await loadCronStore(store.storePath)).jobs[0]!;
+          const skipped = await executeJobCore(state, current, undefined, {
+            migrationPending: false,
+          });
+          expect(skipped.status).toBe("skipped");
+          await complete(skipped);
+          expect(onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+              action: "finished",
+              status: "skipped",
+              failureNotificationDelivery: undefined,
+            }),
+            expect.anything(),
+          );
+          expect(send).toHaveBeenCalledOnce();
+          now += 60_000;
+          if (after === 2) {
+            const runId = "quiet-manual-run";
+            await complete(
+              {
+                status: "ok",
+                triggerEval: { fired: false, stateChanged: false },
+              },
+              runId,
+            );
+            const history = readCronRunHistoryPageForTests({
+              storeKey: cronStoreKey(store.storePath),
+              jobId: job.id,
+              runId,
+            }).entries;
+            expect(history).toMatchObject([{ status: "skipped" }]);
+            expect(history[0]?.failureNotificationDelivery).toBeUndefined();
+            now += 1_000;
+            await complete(failureResult);
+            expect(send).toHaveBeenCalledOnce();
+            now += 60_000;
+          }
+        }
       }
     },
   );
 
-  it("redacts transport errors and persists them without host SQL", async () => {
-    const err = new Error(
-      `webhook rejected: token=abcdefghijklmnopqrstuvwxyz123456 ${"x".repeat(2_000)}`,
-    );
-    let hostStatements = 0;
-    const send = vi.fn<SendCronFailureAlert>(async (params) => {
-      const statements = observeHostDataSql();
-      try {
-        await params.onDeliverySettled({
-          delivered: false,
-          status: "not-delivered",
-          error: err.message,
-        });
-        hostStatements = statements.calls.reduce((sum, call) => sum + call.mock.calls.length, 0);
-      } finally {
-        statements.restore();
+  it.each([
+    ["not-delivered", "skipped"],
+    ["delivered", "skipped"],
+    ["unknown", "skipped"],
+    ["not-delivered", "error"],
+    ["delivered", "error"],
+    ["unknown", "error"],
+    ["not-delivered", "threshold reset"],
+  ] as const)(
+    "settles a pending alert (%s) after %s without a new notification",
+    async (status, intervening) => {
+      const { storePath } = fixtures.makeStorePath();
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      delete job.state.runningAtMs;
+      job.agentId = "main";
+      job.delivery = { mode: "none" };
+      const rebuild = intervening === "threshold reset";
+      job.failureAlert = {
+        mode: "webhook",
+        to: "https://example.test/alert",
+        after: rebuild ? 2 : 1,
+      };
+      if (rebuild) {
+        job.trigger = { script: "return { fire: true }" };
       }
-    });
-    const { store } = await runFailure({
-      id: "alert-outcome-redacted-error",
-      sendCronFailureAlert: send,
-    });
-    expect(send).toHaveBeenCalledOnce();
-    await send.mock.results[0]?.value;
-    expect(hostStatements).toBe(0);
-    expect(
-      (await loadCronStore(store.storePath)).jobs[0]?.state.lastFailureNotificationDeliveryStatus,
-    ).toBe("not-delivered");
-    const persisted = (await loadCronStore(store.storePath)).jobs[0]?.state
-      .lastFailureNotificationDeliveryError;
-    expect(persisted).toHaveLength(1_000);
-    expect(formatErrorMessage(err).length).toBeGreaterThan(1_000);
-    expect(persisted).not.toContain("abcdefghijklmnopqrstuvwxyz123456");
-  });
+      job.activeHours = { start: "15:01", end: "15:00", timezone: "UTC" };
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      let now = dueAt - 2_500;
+      const gate = createDeferred();
+      const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
+        await gate.promise;
+        await onDeliverySettled({
+          status,
+          delivered: status === "unknown" ? undefined : status === "delivered",
+        });
+      });
+      const state = createAlertState({ storePath, nowMs: () => now, sendCronFailureAlert: send });
+      state.deps.runIsolatedAgentJob = async () => ({ status: "error", error: "report failed" });
+      let fire = true;
+      state.deps.evaluateCronTrigger = async () => ({ kind: "evaluated", fire });
+      const run = () => forceCronRun(state, job.id, "force");
+      try {
+        if (rebuild) {
+          await run();
+          expect(send).not.toHaveBeenCalled();
+          now += 500;
+        }
+        await run();
+        expect(send).toHaveBeenCalledOnce();
+        if (rebuild) {
+          fire = false;
+          now += 500;
+          await forceCronRun(state, job.id, "force", { runId: "quiet-manual-run" });
+          expect((await loadCronStore(storePath)).jobs[0]?.state.consecutiveErrors).toBe(0);
+          fire = true;
+        }
+        now = intervening === "skipped" ? dueAt + 500 : dueAt - 1_000;
+        await run();
+        const middle = (await loadCronStore(storePath)).jobs[0]?.state;
+        expect(middle?.lastRunStatus).toBe(rebuild ? "error" : intervening);
+        if (rebuild) {
+          expect(middle?.consecutiveErrors).toBe(1);
+        }
+        expect(send).toHaveBeenCalledOnce();
+        gate.resolve();
+        await send.mock.results[0]?.value;
+        expect(
+          (await loadCronStore(storePath)).jobs[0]?.state.lastFailureNotificationDeliveryStatus,
+        ).toBe(status);
+        expect(send).toHaveBeenCalledOnce();
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
+          status === "not-delivered" ? 1 : 0,
+        );
+        now = dueAt + 61_000;
+        await run();
+        await Promise.all(send.mock.results.map(({ value }) => value));
+        expect(send).toHaveBeenCalledTimes(status === "not-delivered" ? 2 : 1);
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
+          status === "not-delivered" ? 1 : 0,
+        );
+        const history = readCronRunHistoryPageForTests({
+          storeKey: state.deps.storeKey,
+          jobId: job.id,
+        });
+        expect(history.entries.map((entry) => entry.status)).toEqual(
+          rebuild
+            ? ["error", "error", "skipped", "error", "error"]
+            : ["error", intervening, "error"],
+        );
+        expect(history.entries[1]?.failureNotificationDelivery).toBeUndefined();
+      } finally {
+        gate.resolve();
+        await Promise.allSettled(send.mock.results.map(({ value }) => value));
+        stopCronService(state);
+        await state.schedulerDrain;
+      }
+    },
+  );
+
+  it.each(["shared", "blocked", "creator"] as const)(
+    "keeps transport details in the job record for the %s fallback",
+    async (fallbackAudience) => {
+      const err = new Error(
+        `webhook rejected: token=abcdefghijklmnopqrstuvwxyz123456 ${"x".repeat(2_000)}`,
+      );
+      let hostStatements = 0;
+      const send = vi.fn<SendCronFailureAlert>(async (params) => {
+        const statements = observeHostDataSql();
+        try {
+          await params.onDeliverySettled({
+            delivered: false,
+            status: "not-delivered",
+            error: err.message,
+          });
+          hostStatements = statements.calls.reduce((sum, call) => sum + call.mock.calls.length, 0);
+        } finally {
+          statements.restore();
+        }
+      });
+      const { store, enqueueSessionEvent } = await runFailure({
+        id: "alert-outcome-redacted-error",
+        sendCronFailureAlert: send,
+        fallbackAudience,
+      });
+      expect(send).toHaveBeenCalledOnce();
+      await send.mock.results[0]?.value;
+      expect(hostStatements).toBe(0);
+      expect(
+        (await loadCronStore(store.storePath)).jobs[0]?.state.lastFailureNotificationDeliveryStatus,
+      ).toBe("not-delivered");
+      const persisted = (await loadCronStore(store.storePath)).jobs[0]?.state
+        .lastFailureNotificationDeliveryError;
+      expect(persisted).toHaveLength(1_000);
+      expect(formatErrorMessage(err).length).toBeGreaterThan(1_000);
+      expect(persisted).not.toContain("abcdefghijklmnopqrstuvwxyz123456");
+      const [fallbackMessage, target] = enqueueSessionEvent.mock.calls[0] ?? [];
+      expect(fallbackMessage).toContain("The failure alert couldn't be sent.");
+      expect(fallbackMessage).not.toContain("not-delivered");
+      expect(fallbackMessage).not.toContain("webhook rejected");
+      expect(fallbackMessage).not.toContain("<prompt-data>");
+      if (fallbackAudience === "blocked") {
+        expect(target).toMatchObject({ sessionKey: "agent:main:shared-report", deliver: false });
+      } else if (fallbackAudience === "creator") {
+        expect(target).toMatchObject({
+          sessionKey: "agent:main:creator",
+          requireExactSessionKey: true,
+          deliver: false,
+        });
+      }
+      expect(fallbackMessage).not.toContain("abcdefghijklmnopqrstuvwxyz123456");
+    },
+  );
+
+  it.each(["not-delivered", "delivered", "unknown"] as const)(
+    "settles a pending %s alert across a same-store cron reload",
+    async (status) => {
+      const gate = createDeferred();
+      const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
+        await gate.promise;
+        await onDeliverySettled({
+          status,
+          delivered: status === "unknown" ? undefined : status === "delivered",
+        });
+      });
+      const { store, state, job } = await runFailure({
+        id: "alert-outcome-handoff",
+        sendCronFailureAlert: send,
+      });
+      const replacement = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => endedAt,
+        sendCronFailureAlert: send,
+      });
+      try {
+        expect(send).toHaveBeenCalledOnce();
+        handOver(state);
+        await startCronService(replacement);
+        gate.resolve();
+        await send.mock.results[0]?.value;
+        expect(
+          (await loadCronStore(store.storePath)).jobs[0]?.state
+            .lastFailureNotificationDeliveryStatus,
+        ).toBe(status);
+        expect(
+          (await readCronJob(replacement, job.id))?.state.lastFailureNotificationDeliveryStatus,
+        ).toBe(status);
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
+          status === "not-delivered" ? 1 : 0,
+        );
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        gate.resolve();
+        stopCronService(replacement);
+        await Promise.all([state.schedulerDrain, replacement.schedulerDrain]);
+      }
+    },
+  );
 
   it.each(["sibling cycle", "newer run", "retired lifecycle"] as const)(
     "rejects a delayed outcome after a %s takes ownership",

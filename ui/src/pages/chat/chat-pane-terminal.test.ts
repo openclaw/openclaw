@@ -83,6 +83,7 @@ it.each(["session", "owner", "target", "client", "reconnect"] as const)(
 
     await runPaneHeaderAction(pane, { kind: "continue-in-terminal" }, row);
     paint(row);
+    await vi.dynamicImportSettled();
     const command = await waitForSolid(() => {
       const text =
         container.querySelector(".continue-in-terminal-dialog .login-gate__command code")

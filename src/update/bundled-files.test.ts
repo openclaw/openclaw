@@ -1,10 +1,9 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { gzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
-  LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
 } from "../../scripts/lib/package-dist-inventory-contract.mts";
@@ -52,7 +51,7 @@ it("restores bundled bytes and executable permissions without the original archi
   expect((await fs.readdir(root)).toSorted()).toEqual(["dist", "node_modules", "package.json"]);
 });
 
-it.each(["bytes", "mode", "truncated", "trailing", "checksum"])(
+it.each(["bytes", "mode", "truncated", "trailing", "checksum", "missing"])(
   "rejects %s damage before applying any replacement",
   async (invalid) => {
     const payload = path.join(root, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
@@ -69,7 +68,11 @@ it.each(["bytes", "mode", "truncated", "trailing", "checksum"])(
     } else {
       data.writeUInt8(0, data.length - 1);
     }
-    await fs.writeFile(payload, invalid === "checksum" ? packed : zstdCompressSync(data));
+    if (invalid === "missing") {
+      await fs.rm(payload);
+    } else {
+      await fs.writeFile(payload, invalid === "checksum" ? packed : zstdCompressSync(data));
+    }
     await fs.rm(path.join(root, NATIVE));
     await fs.writeFile(path.join(root, INDEX), "damaged");
     await expect(restoreBundledFiles(root)).rejects.toThrow();
@@ -109,52 +112,3 @@ it("refuses redirected repair parents before replacing other files", async () =>
   await expect(restoreBundledFiles(root)).rejects.toThrow("Bundled repair destination");
   expect(await fs.readFile(path.join(root, INDEX), "utf8")).toBe("damaged");
 });
-
-it("restores an older staged release from its gzip payload", async () => {
-  await fs.rm(path.join(root, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH));
-  await fs.writeFile(
-    path.join(root, LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH),
-    gzipSync(
-      JSON.stringify({
-        [NATIVE]: { base64: Buffer.from(NATIVE_BYTES).toString("base64"), mode: 0o755 },
-      }),
-    ),
-  );
-  await fs.rm(path.join(root, NATIVE));
-  await expect(restoreBundledFiles(root)).resolves.toBe(1);
-  expect(await fs.readFile(path.join(root, NATIVE), "utf8")).toBe(NATIVE_BYTES);
-});
-
-it.each(["bytes", "mode", "missing"])(
-  "refuses invalid repair %s before replacing any bundled file",
-  async (invalid) => {
-    await fs.rm(path.join(root, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH));
-    await fs.writeFile(
-      path.join(root, LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH),
-      gzipSync(
-        JSON.stringify({
-          [INDEX]: { base64: Buffer.from(INDEX_BYTES).toString("base64"), mode: 0o644 },
-          ...(invalid === "missing"
-            ? {}
-            : {
-                [NATIVE]: {
-                  base64: Buffer.from(invalid === "bytes" ? "wrong bytes" : NATIVE_BYTES).toString(
-                    "base64",
-                  ),
-                  mode: invalid === "mode" ? 0o1777 : 0o755,
-                },
-              }),
-        }),
-      ),
-    );
-    await fs.rm(path.join(root, NATIVE));
-    await fs.writeFile(path.join(root, INDEX), "export {};\n");
-
-    await expect(restoreBundledFiles(root)).rejects.toThrow(
-      "the bundled repair payload does not match " + NATIVE,
-    );
-    expect(await fs.readFile(path.join(root, INDEX), "utf8")).toBe("export {};\n");
-    await expect(fs.stat(path.join(root, NATIVE))).rejects.toMatchObject({ code: "ENOENT" });
-    expect((await fs.readdir(root)).toSorted()).toEqual(["dist", "node_modules", "package.json"]);
-  },
-);

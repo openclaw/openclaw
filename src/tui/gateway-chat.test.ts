@@ -10,6 +10,7 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protoc
 import { normalizeTestText } from "../../test/helpers/normalize-text.js";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { createClientTestIdentity } from "../gateway/client.test-support.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { ChatLog } from "./components/chat-log.js";
 import { withGatewayChatConnection } from "./gateway-chat.test-support.js";
 import type { TuiEvent, TuiSessionDescription, TuiSessionList } from "./tui-backend.js";
@@ -109,10 +110,7 @@ function mockSessions(
   });
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("GatewayChatClient", () => {
   it("opens the empty saved welcome before starting it, then renders the persisted reply", async () => {

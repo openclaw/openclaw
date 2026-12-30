@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import {
@@ -7,6 +8,7 @@ import {
 } from "@openclaw/worker-runtime/lifecycle";
 import { getChildLogger } from "../logging/logger.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { realpathOrUndefined } from "./realpath-or-undefined.js";
 import { captureSqlitePrivateSnapshotFamily } from "./sqlite-private-snapshot-fork.js";
 import type {
   PreparedSqliteReadOnlyLocation,
@@ -43,6 +45,12 @@ const scopes = resolveGlobalSingleton(Symbol.for("openclaw.sqliteReusableSnapsho
   depth: 0,
   retiring: new Set<Promise<unknown>>(),
 }));
+
+export type LentSqliteSnapshot = SqliteSnapshotLeaseBase & { path: string; fingerprint: string };
+const lentImages = resolveGlobalSingleton(
+  Symbol.for("openclaw.sqliteLentSnapshots"),
+  () => new AsyncLocalStorage<LentSqliteSnapshot>(),
+);
 
 export async function withSqliteSnapshotReuse<T>(operation: () => Promise<T>): Promise<T> {
   scopes.depth += 1;
@@ -90,14 +98,6 @@ function readSource(
         ? COARSE_CLOCK_QUIESCENT_MS
         : FINE_CLOCK_QUIESCENT_MS,
     };
-  } catch {
-    return undefined;
-  }
-}
-
-function canonicalKey(pathname: string): string | undefined {
-  try {
-    return fs.realpathSync.native(pathname);
   } catch {
     return undefined;
   }
@@ -158,10 +158,24 @@ export function leaseReusableSqliteSnapshot(
   expectedIdentity?: DatabaseFileIdentity,
   options: { logicalReader?: true } = {},
 ): SqliteSnapshotLease | undefined {
-  const key = canonicalKey(pathname);
+  const key = realpathOrUndefined(pathname);
   const image = key ? images.get(key) : undefined;
   if (!key || !image) {
-    return undefined;
+    const lent = lentImages.getStore();
+    return key &&
+      lent?.path === key &&
+      !expectedIdentity &&
+      readSource(key)?.fingerprint === lent.fingerprint &&
+      fs.existsSync(lent.location)
+      ? {
+          location: lent.location,
+          cleanupRoot: lent.cleanupRoot,
+          privateFamily: lent.privateFamily,
+          cleanup: () => true,
+          cleanupAsync: async () => true,
+          startCleanup: () => completed(true),
+        }
+      : undefined;
   }
   if (readSource(key)?.fingerprint !== image.fingerprint || !fs.existsSync(image.location)) {
     retire(key, image);
@@ -180,8 +194,35 @@ export function leaseReusableSqliteSnapshot(
   return lend(key, image);
 }
 
+export function lendReusableSqliteSnapshot(
+  pathname: string,
+): { image: LentSqliteSnapshot; release: () => boolean } | undefined {
+  const lease = leaseReusableSqliteSnapshot(pathname);
+  if (!lease) {
+    return undefined;
+  }
+  const key = realpathOrUndefined(pathname);
+  const image = key ? images.get(key) : undefined;
+  if (!key || !image || image.location !== lease.location) {
+    lease.cleanup();
+    return undefined;
+  }
+  const { location, cleanupRoot, privateFamily, fingerprint } = image;
+  return {
+    image: { path: key, location, cleanupRoot, privateFamily, fingerprint },
+    release: lease.cleanup,
+  };
+}
+
+export function withLentSqliteSnapshot<T>(
+  image: LentSqliteSnapshot | undefined,
+  operation: () => T,
+): T {
+  return image ? lentImages.run(image, operation) : operation();
+}
+
 export function captureReusableSqliteSource(pathname: string): SqliteSnapshotSource | undefined {
-  const key = scopes.depth > 0 ? canonicalKey(pathname) : undefined;
+  const key = scopes.depth > 0 ? realpathOrUndefined(pathname) : undefined;
   const source = key ? readSource(key) : undefined;
   return source && Date.now() - source.newestMs >= source.quiescentMs ? source : undefined;
 }
@@ -218,7 +259,7 @@ export function publishBoundReusableSqliteSnapshot<T extends SqliteSnapshotLease
   prepared: T,
   retireImage: () => unknown,
 ): T | SqliteSnapshotLease {
-  const key = canonicalKey(pathname) ?? path.resolve(pathname);
+  const key = realpathOrUndefined(pathname) ?? path.resolve(pathname);
   const existing = images.get(key);
   const source =
     capturedSources.get(prepared.location) ??
@@ -234,7 +275,7 @@ export function publishReusableSqliteSnapshot(
   retireImage: () => unknown,
   options: { logicalOnly?: true } = {},
 ): SqliteSnapshotLease {
-  const key = canonicalKey(pathname) ?? path.resolve(pathname);
+  const key = realpathOrUndefined(pathname) ?? path.resolve(pathname);
   const existing = images.get(key);
   if (existing?.location === prepared.location && existing.fingerprint === source.fingerprint) {
     settleRetirement(retireImage);

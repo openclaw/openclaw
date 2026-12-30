@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { VoiceCallConfig, VoiceCallCoreSessionConfig } from "./config.js";
@@ -22,6 +23,7 @@ import {
 } from "./manager/outbound.js";
 import { copyCallRecord } from "./manager/state.js";
 import {
+  canOpenCallRecordStore,
   findCallInStore,
   getCallHistoryFromStore,
   loadActiveCallsFromStore,
@@ -65,7 +67,10 @@ export class CallManager {
   private transcriptWaiters: CallManagerContext["transcriptWaiters"] = new Map();
   private maxDurationTimers = new Map<CallId, NodeJS.Timeout>();
   private initialMessageInFlight = new Set<CallId>();
-  private autoResponseOwners = new WeakMap<CallRecord, symbol>();
+  private autoResponseOwners = new Map<
+    CallRecord,
+    { playback: symbol; paused?: ReturnType<typeof createDeferred<void>> }
+  >();
   private readonly mutationQueue = new KeyedAsyncQueue();
   private readonly pendingCallAdmissions = new Set<CallId>();
   private readonly pendingWork = new Set<Promise<unknown>>();
@@ -101,6 +106,9 @@ export class CallManager {
       return this.stopPromise;
     }
     this.closing = true;
+    for (const call of this.autoResponseOwners.keys()) {
+      this.invalidateAutoResponse(call);
+    }
     const clearTimers = () => {
       for (const timers of [this.maxDurationTimers, this.notifyHangupTimers]) {
         for (const timer of timers.values()) {
@@ -164,9 +172,13 @@ export class CallManager {
   onCallUpdated: CallManagerContext["onCallUpdated"];
   beforeCallEnd: CallManagerContext["beforeCallEnd"];
   playRealtimeVoicemail: CallManagerContext["playRealtimeVoicemail"];
+  getRealtimeConversationUnavailableReason: CallManagerContext["getRealtimeConversationUnavailableReason"];
   beforeCarrierPlayback: CallManagerContext["beforeCarrierPlayback"];
 
   private publishCallUpdate = (call: CallRecord): void => {
+    if (TerminalStates.has(call.state)) {
+      this.invalidateAutoResponse(call);
+    }
     const work = this.onCallUpdated?.(call);
     if (work) {
       this.trackCallWork(work);
@@ -204,6 +216,7 @@ export class CallManager {
     storePath?: string,
     private readonly coreSession?: VoiceCallCoreSessionConfig,
     private readonly stateRuntime?: VoiceCallStateRuntime["state"],
+    private readonly whenPublished?: () => Promise<void>,
   ) {
     const rawOverride = storePath?.trim() || config.store?.trim();
     this.storePath = rawOverride ? resolveUserPath(rawOverride) : resolveDefaultVoiceCallStoreDir();
@@ -236,6 +249,12 @@ export class CallManager {
 
     fs.mkdirSync(this.storePath, { recursive: true });
 
+    if (this.whenPublished && !canOpenCallRecordStore(this.storePath, this.stateRuntime)) {
+      await this.whenPublished();
+      if (this.closing) {
+        return;
+      }
+    }
     const persisted = await loadActiveCallsFromStore(this.storePath, this.stateRuntime);
     if (this.closing) {
       return;
@@ -290,6 +309,9 @@ export class CallManager {
         }
         timers.push({ callId, deadline: maxDurationAnchor + maxDurationMs });
       }
+    }
+    for (const call of this.autoResponseOwners.keys()) {
+      this.invalidateAutoResponse(call);
     }
     this.activeCalls = verified;
     this.providerCallIdMap = new Map();
@@ -512,6 +534,7 @@ export class CallManager {
       onCallUpdated: this.publishCallUpdate,
       beforeCallEnd: this.beforeCallEnd,
       playRealtimeVoicemail: this.playRealtimeVoicemail,
+      getRealtimeConversationUnavailableReason: this.getRealtimeConversationUnavailableReason,
       beforeCarrierPlayback: this.beforeCarrierPlayback,
       onCallerSpeech: (call) => this.invalidateAutoResponse(call),
       onCallAnswered: (call) => this.maybeSpeakInitialMessageOnAnswered(call),
@@ -523,25 +546,62 @@ export class CallManager {
     return this.runOperation(() => processManagerEvent(this.getContext(), event));
   }
 
-  createAutoResponseGuard(call: CallRecord): { isCurrent: () => boolean; release: () => void } {
-    const owner = Symbol("automatic response");
+  createAutoResponseGuard(call: CallRecord): {
+    isCurrent: () => boolean;
+    waitForPlayback: () => Promise<(() => boolean) | undefined>;
+    release: () => void;
+  } {
+    this.invalidateAutoResponse(call);
+    const owner: { playback: symbol; paused?: ReturnType<typeof createDeferred<void>> } = {
+      playback: Symbol("automatic playback"),
+    };
     this.autoResponseOwners.set(call, owner);
+    const isCurrent = () =>
+      !this.closing &&
+      this.activeCalls.get(call.callId) === call &&
+      !TerminalStates.has(call.state) &&
+      this.autoResponseOwners.get(call) === owner;
     return {
-      isCurrent: () =>
-        !this.closing &&
-        this.activeCalls.get(call.callId) === call &&
-        !TerminalStates.has(call.state) &&
-        this.autoResponseOwners.get(call) === owner,
+      isCurrent,
+      waitForPlayback: async () => {
+        while (isCurrent() && owner.paused) {
+          await owner.paused.promise;
+        }
+        if (!isCurrent()) {
+          return undefined;
+        }
+        const playback = owner.playback;
+        return () => isCurrent() && !owner.paused && owner.playback === playback;
+      },
       release: () => {
         if (this.autoResponseOwners.get(call) === owner) {
-          this.autoResponseOwners.delete(call);
+          this.invalidateAutoResponse(call);
         }
       },
     };
   }
 
+  pauseAutoResponse(call: CallRecord): void {
+    const owner = this.autoResponseOwners.get(call);
+    if (owner) {
+      owner.playback = Symbol("automatic playback");
+      owner.paused ??= createDeferred<void>();
+    }
+  }
+
+  resumeAutoResponse(call: CallRecord): void {
+    const owner = this.autoResponseOwners.get(call);
+    if (owner) {
+      const paused = owner.paused;
+      owner.paused = undefined;
+      paused?.resolve();
+    }
+  }
+
   invalidateAutoResponse(call: CallRecord): void {
+    const owner = this.autoResponseOwners.get(call);
     this.autoResponseOwners.delete(call);
+    owner?.paused?.resolve();
   }
 
   private maybeSpeakInitialMessageOnAnswered(call: CallRecord): void {

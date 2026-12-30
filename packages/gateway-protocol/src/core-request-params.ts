@@ -110,6 +110,7 @@ export type GatewayCoreRequestParams = {
   "users.selectModelAccount": UsersSchema.UsersSelectModelAccountParams;
   "users.linkAuthProfile": UsersSchema.UsersLinkAuthProfileParams;
   "users.linkChannelIdentity": UsersSchema.UsersLinkChannelIdentityParams;
+  "users.create": UsersSchema.UsersCreateParams;
   "users.merge": UsersSchema.UsersMergeParams;
   "users.unlinkChannelIdentity": UsersSchema.UsersUnlinkChannelIdentityParams;
   "users.listChannelIdentities": UsersSchema.UsersListChannelIdentitiesParams;
@@ -122,6 +123,9 @@ export type GatewayCoreRequestParams = {
     typeof UsersSchema.UsersGitHubAuthorizeCancelParamsSchema
   >;
   "users.github.disconnect": Static<typeof UsersSchema.UsersGitHubDisconnectParamsSchema>;
+  "users.github.publishingPreference": Static<
+    typeof UsersSchema.UsersGitHubPublishingPreferenceParamsSchema
+  >;
   "users.mentionable": HumanMentionsSchema.UsersMentionableParams;
   "ui.command": UiCommandParams;
   "ui.command.result": UiCommandReportParams;

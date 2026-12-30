@@ -13,7 +13,9 @@ import { prepareWorktreeRegistryGuard, readRegistryWorktrees } from "./registry-
 import {
   deferFailedWorktreeRemoval,
   deferWorktreeCleanup,
+  rejectedWorkspaceCheckpointDeferral,
   removalDeferralReason,
+  workspaceByteLimitDeferral,
 } from "./registry-retirement.js";
 import {
   createWorktreeRemovalClaimsGuard,
@@ -252,8 +254,14 @@ export async function evictManagedWorktree(params: {
           return reason;
         },
       ).catch(async (error: unknown) => {
-        const refusal = removalDeferralReason(error);
-        if (refusal && !hasSqliteWorkerOutcomeUnknown(error)) {
+        if (hasSqliteWorkerOutcomeUnknown(error)) {
+          throw error;
+        }
+        const refusal =
+          workspaceByteLimitDeferral(error) ??
+          (await rejectedWorkspaceCheckpointDeferral(error)) ??
+          removalDeferralReason(error);
+        if (refusal) {
           await deferFailedWorktreeRemoval({
             env,
             id: record.id,
@@ -261,7 +269,7 @@ export async function evictManagedWorktree(params: {
             ...refusal,
             elapsedMs: Math.round(performance.now() - started),
             now: Date.now(),
-            previousAttempts: record.gcRetry?.attempts ?? 0,
+            previousRetry: record.gcRetry,
             claimToken: token,
             assertCurrent,
           });

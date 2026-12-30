@@ -73,8 +73,19 @@ export type ProviderPrepareRuntimeAuthContextV2 = Omit<
 
 export type ProviderPreparedRuntimeAuth = {
   apiKey: string;
+  /** False when `apiKey` is the configured credential, so its configured auth header still applies. */
+  exchanged?: false;
   baseUrl?: string;
   request?: ModelProviderRequestTransportOverrides;
+  /** USD per million for explicitly unpriced buckets on this credential's exact request route. */
+  fallbackPricing?: {
+    provider: string;
+    modelId: string;
+    baseUrl: string;
+    rates: Partial<
+      Pick<ProviderRuntimeModel["cost"], "input" | "output" | "cacheRead" | "cacheWrite">
+    >;
+  };
   expiresAt?: number;
 };
 
@@ -116,6 +127,8 @@ export type ProviderResolvedUsageAuth = ProviderUsageAuthToken | { handled: true
 
 export type ProviderFetchUsageSnapshotContext = ProviderUsageAuthToken & {
   requiredAuthProfileId?: string;
+  authProfileProvider?: string;
+  authProfileTokenEndpoint?: string;
   signal?: AbortSignal;
   config: OpenClawConfig;
   agentDir?: string;

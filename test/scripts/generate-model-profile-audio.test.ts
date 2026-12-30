@@ -141,13 +141,21 @@ function speechSpec(settings: Record<string, unknown>) {
   return { common: { behavior: { synthesis: settings } } };
 }
 
+function setJson(path: string, value: object) {
+  files.set(new URL(path, root).href, JSON.stringify(value));
+}
+
+function setBase(overrides?: Record<string, unknown>) {
+  setJson("src/agents/model-profiles/base.yml", resource("base", { spec: baseSpec, ...overrides }));
+}
+
 function generateElevenLabsSpeech(speed: number | undefined, outputFormat: string) {
   const speech = resource("elevenlabs-speech", {
     extends: "openclaw/base",
     appliesTo: { providers: ["elevenlabs"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
     spec: speechSpec({ ...synthesis, speed, outputFormat }),
   });
-  files.set(new URL(elevenLabsSpeech[1], root).href, JSON.stringify(speech));
+  setJson(elevenLabsSpeech[1], speech);
   return generateModelProfileModules();
 }
 
@@ -157,15 +165,19 @@ function generateAudio(
   > = {},
   inventory: readonly ProfileSource[] = sources,
 ) {
-  const fixtures = {
-    "src/agents/model-profiles/base.yml": resource("base", { spec: baseSpec, ...overrides.base }),
-    [speechSource]: resource("synthetic-speech", {
+  setBase(overrides.base);
+  setJson(
+    speechSource,
+    resource("synthetic-speech", {
       extends: "openclaw/base",
       appliesTo: { providers: ["openai"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
       spec: { common: { behavior: { synthesis } } },
       ...overrides.speech,
     }),
-    [transcriptionSource]: resource("synthetic-transcription", {
+  );
+  setJson(
+    transcriptionSource,
+    resource("synthetic-transcription", {
       extends: "openclaw/base",
       appliesTo: {
         providers: ["openai"],
@@ -176,16 +188,13 @@ function generateAudio(
       spec: { common: { behavior: { transcription } } },
       ...overrides.transcription,
     }),
-    "extensions/openai/openclaw.plugin.json": {
-      id: "openai",
-      providers: ["openai"],
-      contracts: { speechProviders: ["openai"], realtimeTranscriptionProviders: ["openai"] },
-      ...overrides.manifest,
-    },
-  };
-  for (const [path, value] of Object.entries(fixtures)) {
-    files.set(new URL(path, root).href, JSON.stringify(value));
-  }
+  );
+  setJson("extensions/openai/openclaw.plugin.json", {
+    id: "openai",
+    providers: ["openai"],
+    contracts: { speechProviders: ["openai"], realtimeTranscriptionProviders: ["openai"] },
+    ...overrides.manifest,
+  });
   return generateModelProfileModules(inventory);
 }
 
@@ -208,37 +217,30 @@ function generateStream(
   const [, path, route] = source;
   const { provider, task, classId } = route;
   const spec = (value: Record<string, unknown>) => ({ common: { behavior: { [task]: value } } });
-  files.set(
-    new URL(path, root).href,
-    JSON.stringify(
-      resource(`studio-${task}`, {
-        extends: "openclaw/base",
-        appliesTo: {
-          providers: [provider],
-          runtimes: ["embedded"],
-          tasks: [task],
-          classes: [classId],
-        },
-        spec: spec(settings),
-        ...options.profile,
-      }),
-    ),
-  );
-  files.set(
-    new URL("extensions/studio/openclaw.plugin.json", root).href,
-    JSON.stringify({
-      id: "studio",
-      contracts: options.contracts ?? {
-        realtimeVoiceProviders: ["speaker"],
-        realtimeTranscriptionProviders: ["listener", "live-listener"],
-        mediaUnderstandingProviders: ["file-listener"],
+  setJson(
+    path,
+    resource(`studio-${task}`, {
+      extends: "openclaw/base",
+      appliesTo: {
+        providers: [provider],
+        runtimes: ["embedded"],
+        tasks: [task],
+        classes: [classId],
       },
+      spec: spec(settings),
+      ...options.profile,
     }),
   );
-  return generateAudio(
-    options.parent ? { base: { spec: { ...baseSpec, ...spec(options.parent) } } } : {},
-    options.inventory ?? [source],
-  );
+  setJson("extensions/studio/openclaw.plugin.json", {
+    id: "studio",
+    contracts: options.contracts ?? {
+      realtimeVoiceProviders: ["speaker"],
+      realtimeTranscriptionProviders: ["listener", "live-listener"],
+      mediaUnderstandingProviders: ["file-listener"],
+    },
+  });
+  setBase(options.parent ? { spec: { ...baseSpec, ...spec(options.parent) } } : undefined);
+  return generateModelProfileModules(options.inventory ?? [source]);
 }
 
 it("projects explicit audio leaves only into plugin constants without publishing profiles or defaults", async () => {
@@ -302,12 +304,9 @@ it.each(["plugin-bindings", "public-ids"])(
     const speech = resource(name, {
       extends: "openclaw/base",
       appliesTo: { providers: ["gradium"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
-      spec: speechSpec(synthesis),
+      spec: speechSpec({ ...synthesis, outputFormat: "wav" }),
     });
-    files.set(
-      new URL("extensions/gradium/model-profiles/speech.yml", root).href,
-      JSON.stringify(speech),
-    );
+    setJson("extensions/gradium/model-profiles/speech.yml", speech);
     await expect(generateModelProfileModules()).rejects.toThrow(
       `Duplicate model profile output src/agents/model-profiles/${name}.generated.ts`,
     );
@@ -329,23 +328,18 @@ it("rejects arbitrary speech output paths and host targets for transcription", a
 
 it("accepts a speech-only plugin with a different registered provider ID", async () => {
   const source = "extensions/synthetic/model-profiles/voice.yml";
-  files.set(
-    new URL(source, root).href,
-    JSON.stringify(
-      resource("test-voice", {
-        extends: "openclaw/base",
-        appliesTo: { providers: ["speaker"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
-        spec: { common: { behavior: { synthesis: { voice: "sapphire" } } } },
-      }),
-    ),
-  );
-  files.set(
-    new URL("extensions/synthetic/openclaw.plugin.json", root).href,
-    JSON.stringify({
-      id: "synthetic",
-      contracts: { speechProviders: ["speaker"] },
+  setJson(
+    source,
+    resource("test-voice", {
+      extends: "openclaw/base",
+      appliesTo: { providers: ["speaker"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
+      spec: { common: { behavior: { synthesis: { voice: "sapphire" } } } },
     }),
   );
+  setJson("extensions/synthetic/openclaw.plugin.json", {
+    id: "synthetic",
+    contracts: { speechProviders: ["speaker"] },
+  });
   const outputs = await generateAudio({}, [
     ["SYNTHETIC", source, { provider: "speaker", task: "speech-synthesis" }],
   ]);
@@ -815,6 +809,29 @@ it("refuses inherited conversation and endpointing settings even when modes agre
   }
 });
 
+it("projects the inline synthesis prompt only for its declared wire model", async () => {
+  const wireModelId = "voice-design";
+  const prompt = { text: "  Speak clearly.\nKeep the pause.  " };
+  const binding = { ...sources[0][2], wireModelId, voice: false, prompt: true } as const;
+  const appliesTo = {
+    providers: ["openai"],
+    runtimes: ["embedded"],
+    tasks: ["speech-synthesis"],
+    modelIds: [{ exact: wireModelId }],
+  };
+  const generate = (modelIds = appliesTo.modelIds, text = prompt.text) =>
+    generateAudio(
+      { speech: { appliesTo: { ...appliesTo, modelIds }, spec: speechSpec({ prompt: { text } }) } },
+      [["OPENAI_SPEECH", speechSource, binding]],
+    );
+  const outputs = await generate();
+  expect(outputs.get(speechSource.replace(".yml", ".generated.ts"))).toContain(
+    JSON.stringify(prompt.text),
+  );
+  await expect(generate([{ exact: "sibling" }])).rejects.toThrow("applicability");
+  await expect(generate(appliesTo.modelIds, " ")).rejects.toThrow();
+});
+
 it("rejects duplicate profile entries", async () => {
   await expect(generateAudio({}, [sources[0], sources[0]])).rejects.toThrow("Duplicate profile");
 });
@@ -822,28 +839,21 @@ it("rejects duplicate profile entries", async () => {
 it("keeps an audio defaults module alongside the packaged chat manifest and private binding", async () => {
   const audioSource = "extensions/openai/model-profiles/defaults.yml";
   const chatSource = "extensions/openai/model-profiles/chat.yml";
-  files.set(
-    new URL("extensions/openai/package.json", root).href,
-    JSON.stringify({ openclaw: { extensions: ["./index.ts"] } }),
+  setJson("extensions/openai/package.json", { openclaw: { extensions: ["./index.ts"] } });
+  setJson(
+    audioSource,
+    resource("audio-collision", {
+      extends: "openclaw/base",
+      appliesTo: { providers: ["openai"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
+      spec: { common: { behavior: { synthesis } } },
+    }),
   );
-  files.set(
-    new URL(audioSource, root).href,
-    JSON.stringify(
-      resource("audio-collision", {
-        extends: "openclaw/base",
-        appliesTo: { providers: ["openai"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
-        spec: { common: { behavior: { synthesis } } },
-      }),
-    ),
-  );
-  files.set(
-    new URL(chatSource, root).href,
-    JSON.stringify(
-      resource("synthetic-chat", {
-        extends: "openclaw/base",
-        spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } } },
-      }),
-    ),
+  setJson(
+    chatSource,
+    resource("synthetic-chat", {
+      extends: "openclaw/base",
+      spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } } },
+    }),
   );
   const outputs = await generateAudio(
     {
@@ -905,15 +915,13 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
 it("rejects distinct namespaced profiles targeting the same chat module", async () => {
   const entries = ["first", "second"].map((namespace) => {
     const source = `extensions/${namespace}/model-profiles/chat.yml`;
-    files.set(
-      new URL(source, root).href,
-      JSON.stringify(
-        resource("chat", {
-          metadata: { namespace, name: "chat" },
-          extends: "openclaw/base",
-          spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } } },
-        }),
-      ),
+    setJson(
+      source,
+      resource("chat", {
+        metadata: { namespace, name: "chat" },
+        extends: "openclaw/base",
+        spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } } },
+      }),
     );
     return [namespace.toUpperCase(), source] as const;
   });

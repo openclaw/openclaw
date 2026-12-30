@@ -8,7 +8,9 @@ import {
 } from "../config/runtime-snapshot.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { ensureAuthProfileStore, saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
+import type { RunEntryCandidateOptions } from "./embedded-agent-runner/run-entry.types.js";
 import type { EmbeddedRunAttemptResult } from "./embedded-agent-runner/run/types.js";
+import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import type { ModelFallbackStepFields } from "./model-fallback-observation.js";
 import type { ModelFallbackAvailability } from "./model-fallback.types.js";
@@ -46,8 +48,13 @@ export async function createEmbeddedFallbackEntryRunner() {
     workspace: Workspace,
     name: string,
     options: {
+      trigger?: "cron";
+      onCandidate?: (options: RunEntryCandidateOptions) => void;
+      primaryProvider?: string;
+      runPrimary?: (options: RunEntryCandidateOptions) => Promise<EmbeddedAgentRunResult>;
       runId?: string;
       sessionId?: string;
+      timeoutMs?: number;
       config?: OpenClawConfig;
       fallbacksOverride?: string[];
       modelFallbackAvailability?: ModelFallbackAvailability;
@@ -57,6 +64,7 @@ export async function createEmbeddedFallbackEntryRunner() {
   ) {
     const { agentDir, workspaceDir } = workspace;
     const { fallbacksOverride, modelFallbackAvailability, onFallbackStep } = options;
+    const primaryProvider = options.primaryProvider ?? "openai";
     const runId = options.runId ?? `run:${name}`;
     const sessionKey = `agent:test:${name}`;
     const cfg = options.config ?? makeModelFallbackConfig();
@@ -71,7 +79,7 @@ export async function createEmbeddedFallbackEntryRunner() {
       return await runEmbeddedAgentEntry({
         selection: {
           cfg,
-          provider: "openai",
+          provider: primaryProvider,
           model: "mock-1",
           agentDir,
           manifestPlugins: [],
@@ -88,14 +96,21 @@ export async function createEmbeddedFallbackEntryRunner() {
         sessionOverride: { kind: "preserve" },
         onFallbackStep,
         runCandidate: (provider, model, attemptOptions) => {
+          options.onCandidate?.(attemptOptions);
+          if (provider === primaryProvider && options.runPrimary) {
+            return options.runPrimary(attemptOptions);
+          }
           return runEmbeddedAgent({
             ...embeddedParams({ ...workspace, runId, sessionKey }, cfg, sessionId),
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
             preparedRunAdmission,
+            trigger: options.trigger,
             ...(modelFallbackAvailability ? { modelFallbackAvailability } : {}),
             provider,
             model,
             modelRoutingProvenance: attemptOptions.modelRoutingProvenance,
             isFinalFallbackAttempt: attemptOptions.isFinalFallbackAttempt,
+            modelWorkState: attemptOptions.modelWorkState,
             contextEngineLogicalTurnLease: attemptOptions.contextEngineLogicalTurnLease,
             onContextEngineTurnCandidate: attemptOptions.onContextEngineTurnCandidate,
           });

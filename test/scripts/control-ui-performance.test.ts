@@ -483,6 +483,9 @@ describe("Control UI performance budgets", () => {
     expect(evaluateBudgets(metrics).map((entry) => entry.metric)).toEqual([
       "startup Mermaid JS assets",
     ]);
+    expect(evaluateBudgets(metrics, undefined, null, undefined, metrics)).toMatchObject([
+      { metric: "startup Mermaid JS assets", limit: 0 },
+    ]);
     expect(metrics.total.js.gzipBytes).toBe(200_110);
     expect(metrics.largest.js.file).toBe("assets/lazy-b.js");
     expect(formatReport(metrics)).toContain("isolated Mermaid JS:");
@@ -670,6 +673,7 @@ describe("Control UI performance budgets", () => {
 
   it.each([
     ["chat", "requests"],
+    ["chat", "gzip"],
     ["new", "gzip"],
   ] as const)("enforces the %s boot %s limit in Actions", (route, metric) => {
     const fixture = createCliFixture();

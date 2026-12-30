@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { unstubEnvsAndRestoreMocks } from "../../test-utils/mock-cleanup.js";
 import { createNonExitingRuntimeEnv } from "../../test-utils/plugin-runtime-env.js";
 import { runGatewayResume, runGatewaySuspend } from "./suspend-cli.js";
 
@@ -27,10 +28,7 @@ beforeEach(() => {
   callGateway.mockResolvedValue(readyResult);
   runtime = createNonExitingRuntimeEnv();
 });
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 const suspend = (options: Partial<Parameters<typeof runGatewaySuspend>[0]>) =>
   runGatewaySuspend({ rpcOpts: {}, ...options }, { callGateway, runtime });
 
@@ -111,6 +109,34 @@ it.each(["before", "sleep", "busy", "ready", "busy-output"])("settles %s waits",
   );
   expect(vi.mocked(runtime.exit).mock.calls).toEqual(phase === "busy-output" ? [[1]] : []);
   expect([runtime.log, runtime.error].every((fn) => !vi.mocked(fn).mock.calls.length)).toBe(true);
+});
+
+const resume = (json?: boolean) =>
+  runGatewayResume({ rpcOpts: {}, suspensionId: "suspension-1", json }, { callGateway, runtime });
+
+it.each([
+  [false, null],
+  [true, {}],
+  [false, { resumed: "false" }],
+] as const)("rejects malformed resume replies (json=%s, reply=%j)", async (json, reply) => {
+  callGateway.mockResolvedValue(reply);
+  await expect(resume(json)).rejects.toMatchObject({
+    name: "ExpectedCliError",
+    message:
+      "The Gateway reply didn’t confirm whether it resumed. Try again, or contact the Gateway admin if the problem persists.",
+  });
+  expect(runtime.log).not.toHaveBeenCalled();
+  expect(runtime.writeJson).not.toHaveBeenCalled();
+});
+
+it("writes a confirmed resume reply when cancelled in flight", async () => {
+  const scope = new AsyncWorkScope();
+  callGateway.mockImplementation(async () => {
+    scope.beginClose();
+    return { resumed: true };
+  });
+  await scope.run(() => resume(true));
+  expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ resumed: true });
 });
 
 it.each([

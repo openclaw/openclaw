@@ -1,6 +1,9 @@
+import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { CHAT_HISTORY_MAX_ENTRIES } from "../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
 import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
@@ -111,6 +114,22 @@ export async function readChatHistoryRequestPage(
         : undefined,
     },
   };
+}
+
+export function referenceKnownHistoryRows(
+  page: unknown[] | SerializedJsonArray,
+  known: readonly string[] = [],
+) {
+  const rows = page instanceof SerializedJsonArray ? page.materialize() : page;
+  if (rows.length > CHAT_HISTORY_MAX_ENTRIES) {
+    return undefined;
+  }
+  const digests = rows.map((row) => sha256StableValue(row).digest.slice(0, 16));
+  const positions = new Map(known.map((digest, index) => [digest, index]));
+  const messages = digests.some((digest) => positions.has(digest))
+    ? rows.map((row, index) => positions.get(digests[index]!) ?? row)
+    : page;
+  return { digests, messages };
 }
 
 export async function prepareChatHistorySessionRead({
@@ -285,6 +304,18 @@ export async function prepareChatHistorySessionRead({
   const readTranscriptOwner = async () => {
     if (!requestedSessionId) {
       return true;
+    }
+    const memory = captureSessionActorTranscriptRead(
+      {
+        agentId: sessionAgentId,
+        sessionId: requestedSessionId,
+        sessionKey: canonicalKey,
+        storePath,
+      },
+      signal,
+    );
+    if (memory) {
+      return !memory.missing && memory.target.sessionKey === canonicalKey;
     }
     const transcript = await readSessionHistoryPageInWorker(
       {
