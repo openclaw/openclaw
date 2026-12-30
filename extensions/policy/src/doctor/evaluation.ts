@@ -335,8 +335,7 @@ async function evaluatePolicyUncached(ctx: HealthCheckContext): Promise<PolicyEv
                 checkId: CHECK_IDS.policyAgentsWorkspaceAccessDenied,
                 message: `${workspaceLabel(entry)} ${observed} is not allowed by policy.`,
                 requirement: `oc://${policyFile.ocDocName}/${target.requirementBase}/allowedAccess`,
-                fixHint:
-                  "Enable sandbox mode with workspaceAccess none/ro or update policy after review.",
+                fixHint: `${sandboxDisabled ? 'Set the sandbox mode to "all". ' : ""}This rule allows workspaceAccess ${[...allowed].join(" or ")}. Other matching rules may allow less. Change the policy only after review.`,
               },
             );
           }),

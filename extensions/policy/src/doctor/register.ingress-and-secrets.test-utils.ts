@@ -1030,6 +1030,8 @@ describe("registerPolicyDoctorChecks", () => {
       {
         checkId: "policy/agents-workspace-access-denied",
         message: "agents.defaults sandbox mode 'non-main' is not allowed by policy.",
+        fixHint:
+          'Set the sandbox mode to "all". This rule allows workspaceAccess ro. Other matching rules may allow less. Change the policy only after review.',
         ocPath: "oc://openclaw.config/agents/defaults/sandbox/mode",
         requirement: "oc://policy.jsonc/agents/workspace/allowedAccess",
       },
@@ -1094,11 +1096,15 @@ describe("registerPolicyDoctorChecks", () => {
         checkId: "policy/agents-workspace-access-denied",
         ocPath: "oc://openclaw.config/agents/entries/sebby/sandbox/workspaceAccess",
         requirement: "oc://policy.jsonc/agents/workspace/allowedAccess",
+        fixHint:
+          "This rule allows workspaceAccess none or ro. Other matching rules may allow less. Change the policy only after review.",
       },
       {
         checkId: "policy/agents-workspace-access-denied",
         ocPath: "oc://openclaw.config/agents/entries/sebby/sandbox/workspaceAccess",
         requirement: "oc://policy.jsonc/scopes/sebby/agents/workspace/allowedAccess",
+        fixHint:
+          "This rule allows workspaceAccess none. Other matching rules may allow less. Change the policy only after review.",
       },
     );
     expectNoMatchingFinding(result.findings, {
