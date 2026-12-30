@@ -230,18 +230,63 @@ describe("lintMemoryWikiVault", () => {
     expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
   });
 
-  it("keeps imported slugs after a case-only filename miss", async () => {
+  it.each(["Alpha-Database.md", "./Alpha-Database.md"])(
+    "keeps the imported slug for %s after a case-only filename miss",
+    async (link) => {
+      const { config, page, read } = await createLintVault();
+      await page("sources/imported.md", {
+        pageType: "source",
+        id: "source.imported",
+        title: "Import",
+        sourcePath: "inbox/docs/Alpha Database.md",
+      });
+      await page("entities/alpha-database.md", {
+        pageType: "entity",
+        id: "entity.archive",
+        title: "Archive",
+      });
+      await page(
+        "sources/indexer.md",
+        { pageType: "source", id: "source.indexer", title: "Indexer" },
+        "# Indexer\n\n[[" + link + "]]\n",
+      );
+      const result = await lintMemoryWikiVault(config);
+      expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+      expect(await read("entities/alpha-database.md")).not.toContain("Indexer");
+    },
+  );
+
+  it("does not pick a case-ambiguous file through its own title slug", async () => {
     const { config, page, read } = await createLintVault();
-    await page("sources/imported.md", {
-      pageType: "source",
-      id: "source.imported",
-      title: "Import",
-      sourcePath: "inbox/docs/Alpha Database.md",
-    });
+    await page("entities/Plan.md", { pageType: "entity", id: "entity.work", title: "Schedule" });
+    await page("concepts/plan.md", { pageType: "concept", id: "concept.plan", title: "Plan!" });
+    await page(
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[PLAN.md]]\n",
+    );
+    const result = await lintMemoryWikiVault(config);
+    expect(issueCodesForPath(result, "sources/indexer.md")).toContain("broken-wikilink");
+    expect(await read("entities/Plan.md")).not.toContain("Indexer");
+    expect(await read("concepts/plan.md")).not.toContain("Indexer");
+  });
+
+  it("keeps a distinct title slug when two unrelated files have the same basename", async () => {
+    const { config, page, read } = await createLintVault();
     await page("entities/alpha-database.md", {
       pageType: "entity",
       id: "entity.archive",
       title: "Archive",
+    });
+    await page("concepts/alpha-database.md", {
+      pageType: "concept",
+      id: "concept.other",
+      title: "Other",
+    });
+    await page("syntheses/spec.md", {
+      pageType: "synthesis",
+      id: "synthesis.spec",
+      title: "Alpha Database",
     });
     await page(
       "sources/indexer.md",
@@ -250,7 +295,9 @@ describe("lintMemoryWikiVault", () => {
     );
     const result = await lintMemoryWikiVault(config);
     expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+    expect(await read("syntheses/spec.md")).toContain("Indexer");
     expect(await read("entities/alpha-database.md")).not.toContain("Indexer");
+    expect(await read("concepts/alpha-database.md")).not.toContain("Indexer");
   });
 
   it.skipIf(process.platform === "win32").each(["./Roadmap? v2", "./Roadmap? v2.md"])(
