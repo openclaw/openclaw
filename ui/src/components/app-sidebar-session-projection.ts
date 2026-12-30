@@ -441,7 +441,7 @@ export class SidebarSessionProjection {
     const pending = [...rows];
     for (const session of pending) {
       pending.push(...session.children);
-      if (session.hasSidebarMoves) {
+      if (session.hasSidebarMoves || session.snapshot) {
         moved?.add(session.key);
       }
       // A pin's own membership loads while collapsed; nested lookups wait for expansion.
