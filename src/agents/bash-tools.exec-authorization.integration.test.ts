@@ -108,11 +108,12 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     }));
   }
 
-  function setPolicy(security: "allowlist" | "deny", allowlisted = false) {
+  function setPolicy(security: "allowlist" | "deny", ...executables: string[]) {
+    const allowlist = executables.map((file) => ({ pattern: fs.realpathSync(file) }));
     saveExecApprovals({
       version: 1,
       defaults: { security, ask: security === "deny" ? "off" : "on-miss", askFallback: "deny" },
-      agents: allowlisted ? { main: { allowlist: [{ pattern: "/bin/ls" }] } } : {},
+      agents: allowlist.length ? { main: { allowlist } } : {},
     });
   }
 
@@ -334,7 +335,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     vi.stubEnv("SHELL", shell);
     const review = reviewer();
     const input = { command: "/bin/ls" };
-    setPolicy("allowlist", true);
+    setPolicy("allowlist", input.command);
     const denied = await tool(review).execute("child", input);
     expect(denied.details).toMatchObject({
       failureKind: "approval_required",
@@ -972,7 +973,8 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
 
   it("identifies a missing shell rule for a headless command and keeps custom follow-up", async () => {
     const shell = selectPrivateBash();
-    setPolicy("allowlist", true);
+    const input = { command: "/bin/ls" };
+    setPolicy("allowlist", input.command);
     const exec = createExecTool({
       agentId: "main",
       host: "gateway",
@@ -982,7 +984,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
       nonInteractiveApproval: true,
       approvalFollowupText: "Report to collector",
     });
-    const input = { command: "/bin/ls" };
     const denied = await exec.execute("headless", input);
     expect(denied.details).toMatchObject({ failureKind: "approval_required" });
     expect(denied.content[0]).toMatchObject({
@@ -991,11 +992,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
       ),
     });
     expect(boundary.spawn).not.toHaveBeenCalled();
-    saveExecApprovals({
-      version: 1,
-      defaults: { security: "allowlist", ask: "on-miss" },
-      agents: { main: { allowlist: [{ pattern: "/bin/ls" }, { pattern: shell }] } },
-    });
+    setPolicy("allowlist", input.command, shell);
     expect((await exec.execute("restored", input)).details.status).toBe("completed");
     expect(boundary.spawn).toHaveBeenCalledOnce();
     expect(callGatewayTool).not.toHaveBeenCalled();
