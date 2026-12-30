@@ -31,7 +31,7 @@ const { mocks, EGRESS_ENV } = vi.hoisted(() => {
       GIT_SSL_CAINFO: "/state/secret-egress/root-ca.pem",
     },
     mocks: {
-      shellPath: vi.fn<() => string | null>(() => null),
+      shellPath: vi.fn<() => Promise<string | undefined>>(),
       egressActive: false,
       gatewayParams: [] as CapturedEnvironment[],
       nodeHostParams: [] as CapturedEnvironment[],
@@ -149,7 +149,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  mocks.shellPath.mockReset().mockReturnValue(null);
+  mocks.shellPath.mockReset().mockResolvedValue(undefined);
   vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-exec-store-env-"));
   vi.stubEnv("AWS_REGION", undefined);
   mocks.egressActive = false;
@@ -213,7 +213,7 @@ it("rejects the unsupported cwd alias before command execution", async () => {
 it.runIf(process.platform !== "win32")("merges login-shell PATH for host=gateway", async () => {
   vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "0");
   vi.stubEnv("PATH", "/usr/bin");
-  mocks.shellPath.mockReturnValue("/custom/bin:/opt/bin");
+  mocks.shellPath.mockResolvedValue("/custom/bin:/opt/bin");
   await createExecTool({
     host: "gateway",
     security: "full",
@@ -252,6 +252,7 @@ it.each([
     if (process.platform === "win32" && "PATH" in env) {
       return;
     }
+    mocks.shellPath.mockRejectedValue(new Error("Login PATH is unavailable"));
     await expect(runGateway({ command: "echo $PATH", env })).rejects.toThrow(error);
     expect(mocks.shellPath).not.toHaveBeenCalled();
   },

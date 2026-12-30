@@ -11,6 +11,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import {
   peekSystemEventEntries,
   peekSystemEvents,
@@ -36,6 +37,8 @@ import * as supervisorExit from "./bash-tools.exec-runtime.test-support.js";
 import { createExecTool, createProcessTool } from "./bash-tools.js";
 import { fullGatewayExec, runningSession } from "./bash-tools.lifecycle.test-support.js";
 import { getBashShellConfig } from "./shell-utils.js";
+
+usePreparedGatewayShellPath();
 
 // mock-isolation: Hold normal follow-up admission so factory tests can inspect exact queued routing.
 vi.mock("../auto-reply/dispatch.js", async () => {

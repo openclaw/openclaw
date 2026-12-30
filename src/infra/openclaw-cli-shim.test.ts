@@ -10,6 +10,7 @@ import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { captureEnv, withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
+import { usePreparedGatewayShellPath } from "./gateway-shell-path.test-support.js";
 import * as cliInvocation from "./openclaw-cli-invocation.js";
 import {
   createSourceCliFixture,
@@ -17,6 +18,8 @@ import {
   withSourceCliParent,
 } from "./openclaw-cli-invocation.test-support.js";
 import { clearGatewayAgentCliShim, prepareGatewayAgentCliShim } from "./openclaw-cli-shim.js";
+
+usePreparedGatewayShellPath();
 
 const envSnapshot = captureEnv([
   "OPENCLAW_EXEC_SHELL_SNAPSHOT",
@@ -143,7 +146,7 @@ describe.skipIf(process.platform === "win32")("Gateway agent CLI shim", () => {
           yieldMs: 120_000,
         });
         clearGatewayAgentCliShim();
-        const local = resolvePreparedExecEnvironment({
+        const local = await resolvePreparedExecEnvironment({
           execParams: { command: "openclaw status" },
           host: "gateway",
           defaultPathPrepend: [],
@@ -220,7 +223,7 @@ it.each([
       expect(config.pathPrepend?.[0]).toBe(path.join(stateDir, "tmp", "agent-cli"));
 
       const warnings: string[] = [];
-      resolvePreparedExecEnvironment({
+      await resolvePreparedExecEnvironment({
         execParams: { command: "openclaw --version" },
         host: "node",
         defaultPathPrepend: config.pathPrepend ?? [],

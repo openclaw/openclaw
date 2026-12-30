@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import {
   startSecretEgressProxyServer,
@@ -30,6 +31,8 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+
+usePreparedGatewayShellPath();
 
 let state: OpenClawTestState | undefined;
 let proxy: SecretEgressProxyHandle | undefined;

@@ -22,6 +22,7 @@ import {
 import { fullGatewayExec } from "../../agents/bash-tools.lifecycle.test-support.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
+import { usePreparedGatewayShellPath } from "../../infra/gateway-shell-path.test-support.js";
 import type { SpawnInput } from "../../process/supervisor/types.js";
 import { readAgentDeletionJournalAsync } from "../../state/agent-deletion-journal.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -30,6 +31,8 @@ import {
   createDeletionCron,
 } from "./agents-delete.fixture.test-support.js";
 import { deleteGatewayAgent } from "./agents-delete.js";
+
+usePreparedGatewayShellPath();
 
 const supervisor = vi.hoisted(() => ({ spawn: vi.fn(), cancel: vi.fn() }));
 

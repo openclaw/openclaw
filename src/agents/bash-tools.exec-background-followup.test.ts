@@ -45,6 +45,7 @@ import {
   setCurrentExecRequestUnansweredUserReply,
   withExecRequestTurn,
 } from "../infra/exec-request-context.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -114,6 +115,8 @@ import { SessionFollowupCompletion } from "./subagents/completion/session-follow
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
+
+usePreparedGatewayShellPath();
 
 // mock-isolation: Keep model inference outside the real process and session-event ownership fixture.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));

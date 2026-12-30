@@ -2,6 +2,7 @@ import type { Static } from "typebox";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
@@ -26,6 +27,8 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "./run-termination.js";
+
+usePreparedGatewayShellPath();
 
 const supervisorMockState = vi.hoisted(() => ({
   onSpawn: undefined as (() => void) | undefined,

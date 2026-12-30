@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { SystemRunExecutionContext } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { ExecHost } from "../infra/exec-approvals.js";
+import { readGatewayShellPath } from "../infra/gateway-shell-path.js";
 import {
   isBlockedHostRequestOverride,
   isDangerousHostEnvOverrideVarName,
@@ -406,8 +407,10 @@ export function createExecRequestPreparation(params: {
   };
 }
 
-export function resolvePreparedExecEnvironment(params: {
-  loginShellPath?: string;
+export async function resolvePreparedExecEnvironment(params: {
+  operationalRunInstance?: ExecToolDefaults["operationalRunInstance"];
+  agentId?: string;
+  signal?: AbortSignal;
   execParams: ExecToolArgs;
   host: ExecHost;
   sandbox?: BashSandboxConfig;
@@ -426,14 +429,14 @@ export function resolvePreparedExecEnvironment(params: {
   scratchEnv?: Record<string, string>;
   skillEnv?: SkillEnv;
   warnings: string[];
-}): {
+}): Promise<{
   env: Record<string, string>;
   shellPathBaseline?: string;
   requestedEnv?: Record<string, string>;
   hostAddedEnvKeys?: string[];
   legacyScratchRequestedEnv?: Record<string, string>;
   executionContext?: SystemRunExecutionContext;
-} {
+}> {
   if (params.localProcessEnv && params.host !== "gateway") {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
@@ -550,7 +553,10 @@ export function resolvePreparedExecEnvironment(params: {
 
   let shellPathBaseline: string | undefined;
   if (!params.sandbox && params.host === "gateway" && !requestedEnv?.PATH) {
-    applyShellPath(env, params.loginShellPath);
+    applyShellPath(
+      env,
+      await readGatewayShellPath(params.operationalRunInstance, params.agentId, params.signal),
+    );
     shellPathBaseline = env.PATH;
   }
 

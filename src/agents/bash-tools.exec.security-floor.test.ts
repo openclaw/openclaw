@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import * as logger from "../logger.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
@@ -14,6 +15,8 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createExecTool as createExecToolImpl } from "./bash-tools.exec-run.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { callGatewayTool } from "./tools/gateway.js";
+
+usePreparedGatewayShellPath();
 
 type ToolOptions = Parameters<typeof createExecToolImpl>[0];
 const createExecTool = (defaults?: ToolOptions) =>

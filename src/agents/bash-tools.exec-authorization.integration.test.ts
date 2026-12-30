@@ -9,12 +9,15 @@ import { loadExecApprovalsReadOnly } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import * as gatewayPath from "../infra/gateway-shell-path.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
+
+usePreparedGatewayShellPath();
 
 const boundary = vi.hoisted(() => ({
   spawn: vi.fn<ProcessSupervisor["spawn"]>(),
@@ -55,7 +58,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     }
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("PATH", "/usr/bin:/bin");
-    vi.spyOn(gatewayPath, "readGatewayShellPath").mockResolvedValue("/usr/bin:/bin");
     vi.stubEnv("SHELL", "/bin/bash");
     vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
     saveExecApprovals({

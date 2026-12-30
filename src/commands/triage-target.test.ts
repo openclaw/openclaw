@@ -21,6 +21,7 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { AgentEntryConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { sanitizeHostExecEnv } from "../infra/host-env-security.js";
 import {
   getInstallationTarget,
@@ -40,6 +41,8 @@ import {
 import * as agentExec from "./agent-exec.test-support.js";
 import { renderTriagePrompt } from "./triage-prompt.js";
 import { createTriageRuntime, withTriageTerminal } from "./triage.test-support.js";
+
+usePreparedGatewayShellPath();
 
 const mocks = vi.hoisted(() => ({
   agentCommand: vi.fn(),
@@ -227,7 +230,7 @@ async function inspectInstallation(
         config: runConfig,
         agentId: "diagnostic",
       });
-      const { env: toolEnv } = resolvePreparedExecEnvironment({
+      const { env: toolEnv } = await resolvePreparedExecEnvironment({
         execParams: { command: "synthetic read-only target probes" },
         host: "gateway",
         defaultPathPrepend: [],

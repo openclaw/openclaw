@@ -10,6 +10,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { applyConfigEnvVars } from "../config/config-env-vars.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
   type CapturedEnvironment,
@@ -23,6 +24,8 @@ import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import type { ExtensionContext } from "./sessions/extensions/types.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import type { AnyAgentTool } from "./tools/common.js";
+
+usePreparedGatewayShellPath();
 
 declare module "../plugins/hook-types.js" {
   interface PluginHookChannelSenderContext {

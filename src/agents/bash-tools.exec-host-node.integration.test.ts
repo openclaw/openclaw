@@ -27,6 +27,7 @@ import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import * as execHost from "../infra/exec-host.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import * as jsonlSocket from "../infra/jsonl-socket.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
@@ -52,6 +53,8 @@ import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.t
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
+
+usePreparedGatewayShellPath();
 
 const nodeHost = vi.hoisted(() => ({ app: false }));
 vi.mock("../node-host/runtime-manifest.js", async (importOriginal) => ({
@@ -284,7 +287,7 @@ it.each([
 );
 
 it("prepares managed GitHub exec with the node's own sanitized environment", async () => {
-  const environment = withEnv(
+  const environment = await withEnvAsync(
     { GH_TOKEN: "gateway-token", GITHUB_TOKEN: "gateway-fallback", GATEWAY_ONLY: "private" },
     () =>
       resolvePreparedExecEnvironment({
@@ -327,7 +330,7 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
   async (key) => {
     for (const value of ["", "explicit-token"]) {
       for (const source of ["env", "pluginEnv"] as const) {
-        expect(() =>
+        await expect(
           resolvePreparedExecEnvironment({
             execParams: {
               command: request.command,
@@ -340,7 +343,7 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
             managedLocalIdentity: true,
             warnings: [],
           }),
-        ).toThrow(`Environment variable '${key}' is forbidden`);
+        ).rejects.toThrow(`Environment variable '${key}' is forbidden`);
       }
       for (const command of ["system.run.prepare", "system.run"]) {
         await expect(

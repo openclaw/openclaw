@@ -15,6 +15,7 @@ import { createLazyExecTool } from "../../agents/lazy-exec-tool.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { usePreparedGatewayShellPath } from "../../infra/gateway-shell-path.test-support.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { updateRpcSourceSessionId } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
@@ -32,6 +33,8 @@ import { captureRpcTargetForTest } from "./rpc-source-fixtures.test-support.js";
 import { sessionAbortHandlers } from "./sessions-abort.js";
 import { stopSession } from "./sessions.abort-lifecycle.test-support.js";
 import type { RespondFn } from "./types.js";
+
+usePreparedGatewayShellPath();
 
 const fixture = useChatAbortRegistryFixture();
 type CommandReply = Pick<AgentCommandDeliveryResult, "payloads"> & {

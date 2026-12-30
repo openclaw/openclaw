@@ -9,6 +9,7 @@ import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import { sessionMutationHandlers } from "../../../gateway/server-methods/sessions-mutations.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
+import { usePreparedGatewayShellPath } from "../../../infra/gateway-shell-path.test-support.js";
 import * as bindings from "../../../infra/outbound/session-binding-service.js";
 import { recordOperationBackendRunId } from "../../../sessions/session-controller.state.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
@@ -25,6 +26,8 @@ import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.j
 import { registerSubagentRun } from "./subagent-registry.js";
 import { writeChildSession } from "./subagent-registry.persistence.test-support.js";
 import { admitRequesterTurnForTest } from "./subagent-requester-turn-liveness.test-support.js";
+
+usePreparedGatewayShellPath();
 
 const fixture = useSubagentControlFixture();
 beforeEach(async () => captureRuntimeConfigAsyncReader()());

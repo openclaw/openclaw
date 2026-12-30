@@ -6,6 +6,7 @@ import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
@@ -21,6 +22,8 @@ import {
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import { callGatewayTool } from "./tools/gateway.js";
+
+usePreparedGatewayShellPath();
 
 const spawn = vi.hoisted(() => vi.fn<ProcessSupervisor["spawn"]>());
 const autoReviewer = vi.fn<ExecAutoReviewer>();

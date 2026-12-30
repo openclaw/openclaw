@@ -37,6 +37,7 @@ import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/ses
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
 import { registerProjectRegistry } from "../projects/project-registry.js";
 import {
@@ -67,6 +68,8 @@ import { createOperatorWsClient } from "./server/ws-connection/authenticated-req
 import { prepareGatewayConnectOperatorAccess } from "./server/ws-connection/connect-operator-access.js";
 import { adoptUnboundPullRequestWorkspace } from "./session-pr-workspace-adoption.js";
 import * as allocation from "./session-worktree-preparation.js";
+
+usePreparedGatewayShellPath();
 
 afterEach(() => {
   vi.restoreAllMocks();

@@ -1,4 +1,5 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFinishedSession, getSession, waitForExecSession } from "./bash-process-registry.js";
@@ -15,6 +16,8 @@ import {
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult } from "./tools/common.js";
+
+usePreparedGatewayShellPath();
 
 afterEach(resetCodeModeTestState);
 

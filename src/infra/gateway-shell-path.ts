@@ -96,12 +96,7 @@ function prepare(cfg: OpenClawConfig, signal: AbortSignal, local?: LocalRun): Pr
         return (
           agent.security !== "deny" &&
           agent.ask !== "always" &&
-          matchShellReceiver(
-            allowlist.filter((entry) => entry.source !== "allow-always"),
-            receiver.realPath,
-            argv,
-            cwd,
-          )
+          matchShellReceiver(allowlist, receiver.realPath, argv, cwd)
         );
       });
       if (!allowed.length) {

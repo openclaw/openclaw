@@ -17,6 +17,7 @@ import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -41,6 +42,8 @@ import {
 import { createProcessTool } from "./bash-tools.process.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
 import { isToolResultError } from "./tool-result-error.js";
+
+usePreparedGatewayShellPath();
 
 // mock-isolation: Only model inference is synthetic; process and session-event custody are real.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));

@@ -9,6 +9,7 @@ import { projectEffectiveExecPolicy } from "../../agents/session-permission-exec
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { usePreparedGatewayShellPath } from "../../infra/gateway-shell-path.test-support.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -36,6 +37,8 @@ import { retainTalkClientRunAuthority } from "./client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "./client-tool-authority.js";
 import { prepareTalkSessionTarget } from "./session-target.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
+
+usePreparedGatewayShellPath();
 
 const model = vi.hoisted(() => ({ run: vi.fn() }));
 // mock-isolation: replace inference while exercising real source guards and native effects.

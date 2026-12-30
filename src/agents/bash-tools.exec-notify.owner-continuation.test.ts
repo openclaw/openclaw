@@ -9,6 +9,7 @@ import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -30,6 +31,8 @@ import {
 import { runEmbeddedAgent } from "./embedded-agent.js";
 import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+
+usePreparedGatewayShellPath();
 
 // mock-isolation: Keep inference outside the real Linux process and session admission path.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));

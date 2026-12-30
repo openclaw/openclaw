@@ -6,6 +6,7 @@ import {
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { registerSkillUsageTracking } from "../skills/runtime/skill-usage.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
 import {
@@ -19,6 +20,8 @@ import {
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.wrapper.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { fullGatewayExec } from "./bash-tools.lifecycle.test-support.js";
+
+usePreparedGatewayShellPath();
 
 const skillName = "daily-brief";
 let testState: OpenClawTestState;

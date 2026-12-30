@@ -7,12 +7,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GitHubToolIdentityConfig } from "../config/types.tools.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { prepareGitHubToolEnvironment } from "./github-tool-identity.js";
+
+usePreparedGatewayShellPath();
 
 const storeMocks = vi.hoisted(() => ({ readSecretStoreExecEnvironment: vi.fn() }));
 vi.mock("../secrets/store/secret-store.js", async (importOriginal) => ({
@@ -219,7 +222,7 @@ describe("exec GitHub identity", () => {
         agentId: "main",
       });
       const tracePath = path.join(root, `trace-${managed}.jsonl`);
-      const { env: childEnv, requestedEnv } = prepare("gateway", prepared, false);
+      const { env: childEnv, requestedEnv } = await prepare("gateway", prepared, false);
       const overlay = { ...childEnv, ...env, GIT_TRACE2_EVENT: tracePath };
       await git(worktree, ["fetch", "origin", blob], overlay);
       expect((await git(worktree, ["cat-file", "blob", blob], overlay)).stdout).toBe(
@@ -290,16 +293,16 @@ describe("exec GitHub identity", () => {
     expect(sandboxEnv).not.toHaveProperty("GH_CONFIG_DIR");
   });
 
-  it("scrubs only an explicitly owned GH_TOKEN preview variable", () => {
+  it("scrubs only an explicitly owned GH_TOKEN preview variable", async () => {
     setTestEnvValue("GH_TOKEN", "ambient-token");
     setTestEnvValue("GITHUB_TOKEN", "ambient-fallback");
-    const result = prepare("gateway", previewEnvironment("env", "GH_TOKEN"), false);
+    const result = await prepare("gateway", previewEnvironment("env", "GH_TOKEN"), false);
     expect(result.env).toMatchObject({ GH_TOKEN: "", GITHUB_TOKEN: "ambient-fallback" });
   });
 
-  it("keeps caller, plugin and store overrides reviewable even when the host scrubs the same names", () => {
+  it("keeps caller, plugin and store overrides reviewable even when the host scrubs the same names", async () => {
     const scrub = { GH_TOKEN: "", CALLER_KEY: "", PLUGIN_KEY: "", STORE_KEY: "" };
-    const prepared = resolvePreparedExecEnvironment({
+    const prepared = await resolvePreparedExecEnvironment({
       host: "gateway",
       execParams: { command: "git status", env: { CALLER_KEY: "fixture" } },
       pluginEnv: { PLUGIN_KEY: "fixture" },
@@ -313,12 +316,12 @@ describe("exec GitHub identity", () => {
     expect(prepared.env).toMatchObject(scrub);
   });
 
-  it("blanks a custom preview env ref for native local and sandbox exec", () => {
+  it("blanks a custom preview env ref for native local and sandbox exec", async () => {
     setTestEnvValue("GH_TOKEN", "ambient-token");
     setTestEnvValue("PREVIEW_SERVICE_TOKEN", "ambient-preview-token");
     const prepared = previewEnvironment("env", "PREVIEW_SERVICE_TOKEN");
     for (const host of ["gateway", "sandbox"] as const) {
-      const result = prepare(host, prepared);
+      const result = await prepare(host, prepared);
       expect(result.env).toMatchObject({
         PREVIEW_SERVICE_TOKEN: "",
         GH_TOKEN: "store-sentinel",

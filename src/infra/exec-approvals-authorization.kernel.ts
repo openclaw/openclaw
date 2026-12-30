@@ -13,10 +13,17 @@ import type {
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
 import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
+import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import {
   isGeneratedHashedArgPattern,
   requiresExecApprovalRenewal,
 } from "./exec-command-resolution.js";
+
+export function hasCurrentShellRule(allowlist: readonly ExecAllowlistEntry[], key: string) {
+  return allowlist.some(
+    (entry) => buildExecApprovalPolicyRuleKey(entry) === key && !requiresExecApprovalRenewal(entry),
+  );
+}
 
 export function assertCurrentUsageAuthorization(params: {
   file: ExecApprovalsFile;
@@ -42,8 +49,7 @@ export function assertCurrentUsageAuthorization(params: {
   const receiverRuleKey = params.authorization.receiverRuleKey;
   if (
     security === "deny" ||
-    (receiverRuleKey !== undefined &&
-      !current.allowlist.some((entry) => buildExecApprovalPolicyRuleKey(entry) === receiverRuleKey))
+    (receiverRuleKey !== undefined && !hasCurrentShellRule(current.allowlist, receiverRuleKey))
   ) {
     throw new Error("Exec approval changed before execution");
   }

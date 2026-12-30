@@ -9,6 +9,7 @@ import {
   type ExecApprovalsFile,
   type ExecApprovalsAgent,
 } from "../infra/exec-approvals.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { sendMessage } from "../infra/outbound/message.js";
 import type { SpawnInput } from "../process/supervisor/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -18,6 +19,8 @@ import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { createExecTool as createExecToolImpl } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
 import { listNodes } from "./tools/nodes-utils.js";
+
+usePreparedGatewayShellPath();
 
 type ToolOptions = Parameters<typeof createExecToolImpl>[0];
 const createExecTool = (defaults?: ToolOptions) =>

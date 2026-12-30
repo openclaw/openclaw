@@ -11,6 +11,7 @@ import {
   withExecRequestOwners,
   withExecRequestTurn,
 } from "../../../infra/exec-request-context.js";
+import { usePreparedGatewayShellPath } from "../../../infra/gateway-shell-path.test-support.js";
 import { enqueueSystemEventEntry, peekSystemEventEntries } from "../../../infra/system-events.js";
 import { getProcessSupervisor } from "../../../process/supervisor/index.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
@@ -44,6 +45,8 @@ import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import { startQueuedSubagentRun } from "./subagent-registry.js";
 import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
+
+usePreparedGatewayShellPath();
 
 const fixture = useSubagentControlFixture();
 const runs = createControlRunFixture(() => fixture.stateDir);

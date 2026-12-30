@@ -7,6 +7,7 @@ import { createExecTool } from "../../../agents/bash-tools.js";
 import type { EmbeddedAgentRunResult } from "../../../agents/embedded-agent.js";
 import { createAgentHarnessHostCapabilities } from "../../../agents/harness/host-capability.js";
 import { projectEffectiveExecPolicy } from "../../../agents/session-permission-exec-mode.js";
+import { usePreparedGatewayShellPath } from "../../../infra/gateway-shell-path.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import {
@@ -19,6 +20,8 @@ import {
   withNativePlugin,
 } from "./client-native-control.test-support.js";
 import { withRegisteredNativeEmbeddedRun } from "./client-native-run.test-support.js";
+
+usePreparedGatewayShellPath();
 
 installNativePluginTestHooks();
 

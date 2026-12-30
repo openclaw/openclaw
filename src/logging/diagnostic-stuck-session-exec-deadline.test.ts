@@ -9,6 +9,7 @@ import {
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { SpawnProcessAdapter } from "../process/supervisor/types.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
@@ -16,6 +17,8 @@ import { testing as controllerTesting } from "../sessions/session-controller.tes
 import { getDiagnosticSessionActivitySnapshot } from "./diagnostic-run-activity.js";
 import { recoverStuckDiagnosticSession } from "./diagnostic-stuck-session-recovery.runtime.js";
 import { resetDiagnosticStateForTest } from "./diagnostic.test-support.js";
+
+usePreparedGatewayShellPath();
 
 const mocks = vi.hoisted(() => ({
   getSupervisor: vi.fn(),

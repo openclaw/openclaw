@@ -11,6 +11,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { canRequesterAbortChatRun } from "../gateway/server-methods/chat-abort-authorization.js";
 import { readExecRequestOwners, withExecRequestTurn } from "../infra/exec-request-context.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import {
   resolveSystemEventQueueKey,
   withSystemEventOwner,
@@ -45,6 +46,8 @@ import {
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
+
+usePreparedGatewayShellPath();
 
 // mock-isolation: Only model inference is synthetic; Stop, reply admission and processes are real.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));

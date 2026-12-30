@@ -1,4 +1,4 @@
-import { buildExecApprovalPolicyRuleKey } from "../infra/exec-approval-policy-snapshot.js";
+import { hasCurrentShellRule } from "../infra/exec-approvals-authorization.kernel.js";
 import {
   loadExecApprovalsReadOnlyAsync,
   resolveExecApprovalsFromFile,
@@ -46,9 +46,7 @@ export async function resolveGatewayExecApprovalDrift(
       file: await loadExecApprovalsReadOnlyAsync(),
       agentId: params.agentId,
     });
-    if (
-      !allowlist.some((rule) => buildExecApprovalPolicyRuleKey(rule) === params.receiverRuleKey)
-    ) {
+    if (!hasCurrentShellRule(allowlist, params.receiverRuleKey)) {
       return "The selected shell permission changed. Review the invocation and request fresh approval.";
     }
   }

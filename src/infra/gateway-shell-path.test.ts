@@ -35,14 +35,18 @@ it.skipIf(process.platform === "win32")(
       vi.stubEnv("SHELL", shell);
       vi.stubEnv("OPENCLAW_LOAD_SHELL_ENV", "0");
       write("exit 1");
-      const allow = (argv: string[]) =>
+      const allow = (argv: string[], generated = false) =>
         saveExecApprovals({
           version: 1,
           defaults: { security: "allowlist", ask: "on-miss" },
           agents: {
             main: {
               allowlist: [
-                { pattern: shell, argPattern: buildCwdBoundHashedArgPattern(argv, process.cwd()) },
+                {
+                  pattern: shell,
+                  argPattern: buildCwdBoundHashedArgPattern(argv, process.cwd()),
+                  ...(generated ? { source: "allow-always" as const } : {}),
+                },
               ],
             },
           },
@@ -61,11 +65,15 @@ it.skipIf(process.platform === "win32")(
       await expect(readGatewayShellPath()).rejects.toThrow("restart the Gateway");
       owners[1]?.abort();
       write(`printf '\\0PATH=${login}\\0'`);
+      allow([shell, "-l", "-c", "printf '\\0'; env -0"], true);
       owners.push(start());
       await expect(Promise.all([readGatewayShellPath(), readGatewayShellPath()])).resolves.toEqual([
         login,
         login,
       ]);
+      await expect(readGatewayShellPath(undefined, "other")).rejects.toThrow(
+        "separate shell permission",
+      );
       expect(fs.readFileSync(marker, "utf8")).toBe("start\nstart\n");
     } finally {
       for (const owner of owners) {

@@ -3,12 +3,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { resolveManagedGitHubProfileDir } from "./github-tool-identity.js";
+
+usePreparedGatewayShellPath();
 
 const relayCapture = vi.hoisted(() => ({
   sends: [] as MockInstance<ChildProcess["send"]>[],

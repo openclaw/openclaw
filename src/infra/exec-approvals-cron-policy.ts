@@ -5,7 +5,7 @@ import {
 } from "../state/openclaw-state-db-cache.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { buildExecApprovalPolicyRuleKey } from "./exec-approval-policy-snapshot.js";
+import { hasCurrentShellRule } from "./exec-approvals-authorization.kernel.js";
 import { resolveExecApprovalsDisplayPath } from "./exec-approvals-config.js";
 import type { ExecApprovalsFile, ExecAsk, ExecSecurity } from "./exec-approvals-core.js";
 import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
@@ -94,9 +94,7 @@ export async function prepareCronExecHostPolicyUse(
       });
       if (
         requested.receiverRuleKey !== undefined &&
-        !allowlist.some(
-          (entry) => buildExecApprovalPolicyRuleKey(entry) === requested.receiverRuleKey,
-        )
+        !hasCurrentShellRule(allowlist, requested.receiverRuleKey)
       ) {
         return false;
       }

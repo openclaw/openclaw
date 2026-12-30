@@ -16,6 +16,7 @@ import {
   snapshotFromExecApprovalsDatabase,
   writeExecApprovalsConfigRow,
 } from "./exec-approvals-sqlite.js";
+import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 import * as workerAdmission from "./sqlite-worker-operation-admission.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -98,6 +99,34 @@ it("rechecks the shell independently of a saved command and its usage metadata",
     expect(commit(approved)).toEqual([changed]);
   }
 });
+
+it.skipIf(process.platform === "win32")(
+  "rejects a pending shell permission that requires renewal without rejecting a manual rule",
+  () => {
+    const shell = "/tools/bash";
+    const current = buildCwdBoundHashedArgPattern([shell, "-c", input.command], "/work");
+    const previous = current.replace(":v2:", ":v1:");
+    const { commit, save } = fixture();
+    const check = (argPattern: string, generated: boolean) => {
+      const rule = {
+        pattern: shell,
+        argPattern,
+        ...(generated ? { source: "allow-always" as const } : {}),
+      };
+      save({ version: 1, agents: { main: { allowlist: [rule] } } });
+      return commit({
+        ...input,
+        authorization: {
+          ...input.authorization,
+          receiverRuleKey: buildExecApprovalPolicyRuleKey(rule),
+        },
+      });
+    };
+    expect(check(previous, true)).toEqual([changed]);
+    expect(check(current, true)).toEqual([{ ok: true }]);
+    expect(check(previous, false)).toEqual([{ ok: true }]);
+  },
+);
 
 it("coalesces usage writes and rereads policy after writer admission", () => {
   const write = stateDatabase.runOpenClawStateWriteTransaction;

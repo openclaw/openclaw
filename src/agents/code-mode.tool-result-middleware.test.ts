@@ -3,6 +3,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import type { AgentToolResultMiddlewareEvent } from "../plugins/agent-tool-result-middleware-types.js";
 import {
   initializeGlobalHookRunner,
@@ -21,6 +22,8 @@ import { resetCodeModeTestState, resultDetails } from "./code-mode.test-support.
 import { SessionManager } from "./sessions/session-manager.js";
 import { createReadTool } from "./sessions/tools/read.js";
 import { jsonResult } from "./tools/common.js";
+
+usePreparedGatewayShellPath();
 
 // mock-isolation: own the real supervisor so this test can join every child at teardown.
 vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => supervisor }));

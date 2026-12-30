@@ -32,8 +32,11 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import { usePreparedGatewayShellPath } from "./gateway-shell-path.test-support.js";
 import { resolveSystemEventQueueKey } from "./system-event-ownership.js";
 import { peekSystemEvents, resetSystemEventsForTest } from "./system-events.js";
+
+usePreparedGatewayShellPath();
 
 // mock-isolation: Replace model inference while retaining ordinary admission, tools, and delivery custody.
 vi.mock("../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));

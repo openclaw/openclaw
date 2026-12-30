@@ -14,6 +14,7 @@ import {
 import { isActiveTurnTainted } from "../../packages/agent-core/src/turn-taint.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
@@ -55,6 +56,8 @@ import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construc
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { memoryRecallResult } from "./tools/tool-results.js";
+
+usePreparedGatewayShellPath();
 
 const model: typeof agentLoopModel = { ...agentLoopModel, api: "openai-responses" };
 const storeEnv = { preparedStoreEnvironment: { env: { NODE_OPTIONS: "--no-warnings" } } };

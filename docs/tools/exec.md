@@ -125,28 +125,24 @@ Set to `false` to [run without the secret egress proxy](/gateway/secrets/secret-
 
 ### Host selection
 
-- Sandboxing is **off by default**, so commands run on the Gateway host. `host=sandbox` is rejected when no sandbox is active.
-- While a sandbox is active, `auto` keeps commands in it and rejects `host=node` and `host=gateway` per call. Set `tools.exec.host` or
-  `/exec host=...` to run there.
-- `host=node` uses the only connected device that can run commands. If there are several, set `tools.exec.node`, the agent's `exec.node`, or
-  `/exec node=...`. SSH machines are never selected automatically.
-- If the node or Gateway is not available, `host=node` fails. It never runs the command locally instead.
-- For background work on another device, use an [OpenClaw worker session](/nodes/session-hosting).
-- `exec denied: executable could not be resolved` means OpenClaw did not find the program. Check the spelling and the Gateway's `PATH`, or
-  use an absolute path.
+- Sandboxing defaults to **off**. Commands run on the Gateway. `host=sandbox` requires an active sandbox.
+- With sandboxing, `auto` rejects per-call `host=node` and `host=gateway`. Use `tools.exec.host` or `/exec host=...` instead.
+- `host=node` selects the sole capable connected device. With several, set `tools.exec.node`, the agent's `exec.node`, or
+  `/exec node=...`. Select SSH machines explicitly. An unavailable node or Gateway fails without local fallback.
+- For remote background work, use an [OpenClaw worker session](/nodes/session-hosting).
+- For `exec denied: executable could not be resolved`, check spelling and Gateway `PATH`, or use an absolute path.
 
 ### Shell and environment
 
-- On macOS and Linux, exec uses `SHELL`. If that is not usable, or is `fish`, it uses `bash` or `sh`. On Windows, it prefers PowerShell 7
+- macOS and Linux use `SHELL`, falling back to `bash` or `sh` for `fish` or unusable shells. Windows prefers PowerShell 7
   (`pwsh`), then Windows PowerShell 5.1.
-- On a macOS or Linux Gateway, bash and zsh commands get your shell's aliases, functions, and tool environments such as Conda, asdf, pyenv, and
-  rbenv. Variables that look like secrets are left out. Set `OPENCLAW_EXEC_SHELL_SNAPSHOT=0` in the Gateway environment to turn this off.
-- `env.PATH` and loader variables (`LD_*`, `DYLD_*`) are rejected on hosts.
+- On macOS/Linux Gateways, Bash and Zsh inherit aliases, functions and environments (Conda, asdf, pyenv, rbenv),
+  excluding secret-like variables. Disable this with `OPENCLAW_EXEC_SHELL_SNAPSHOT=0` on the Gateway.
+- Hosts reject `env.PATH` and loader variables (`LD_*`, `DYLD_*`).
 - Git paging is off. Custom `GIT_PAGER`, `PAGER`, and `MANPAGER` values are blocked.
-- Commands get `OPENCLAW_SHELL=exec`. Runs from a channel also get sender and chat ids in `OPENCLAW_CHANNEL_CONTEXT`, if the channel provides
-  them. For nodes, see [node execution context](/nodes/node-exec#channel-and-subagent-context).
-- `exec` cannot run `openclaw channels login` or `/approve`. Run channel login in a terminal on the Gateway host, or use a login tool such as
-  `whatsapp_login`.
+- Commands receive `OPENCLAW_SHELL=exec`. Channels can supply sender and chat IDs in `OPENCLAW_CHANNEL_CONTEXT`.
+  See [node execution context](/nodes/node-exec#channel-and-subagent-context).
+- `exec` blocks `openclaw channels login` and `/approve`. Log in from a Gateway terminal or use a tool like `whatsapp_login`.
 
 ### Git in shared clones
 
@@ -278,23 +274,20 @@ The check does not apply on the Gateway in a full-permission session, or in elev
 
 ### PATH handling
 
-- `host=gateway`: uses your login shell's `PATH`, with `tools.exec.pathPrepend` first.
-- `host=sandbox`: uses the container's `PATH`, with `tools.exec.pathPrepend` first.
-- `host=node`: `tools.exec.pathPrepend` does not apply, and the result shows a warning. Set `PATH` in the node's service, or install tools in standard
-  locations.
-- Local Codex commands also use `tools.exec.pathPrepend`. A per-agent list replaces the global one.
+`tools.exec.pathPrepend` precedes the login shell's `PATH` on the Gateway and the container's in sandboxes.
+Local Codex also uses it. Per-agent lists replace global ones. Nodes ignore it with a warning.
+Set the node service's `PATH` or use standard installation directories.
 
-On POSIX, a Gateway that permits host execution prepares the login `PATH` at startup, even when idle and with shell environment import off.
-A local `openclaw agent --local` run prepares it when host exec is available. Only host commands wait for the result.
+With host exec enabled, POSIX Gateways prepare login `PATH` at startup, even when idle with environment import off.
+`openclaw agent --local` prepares it for eligible runs. Only host commands wait.
 
-If the lookup fails, check the service account's login files and `OPENCLAW_SHELL_ENV_TIMEOUT_MS`. A private shell may need separate
-permission for its login lookup in the service working directory. Review the resolved shell and the lookup arguments
-(`-l`, `-c`, `printf '\0'; env -0`). For a trusted shell, add the resolved path and the reported `argPattern` to the affected agent's
-[existing approvals](/cli/approvals). Keep command grants intact. A private shell invoked under a different name needs a matching
-installation name or a trusted system shell. Restart the Gateway or retry the local run and check the selected program before resuming schedules.
+On failure, check login files and `OPENCLAW_SHELL_ENV_TIMEOUT_MS`. Private shells may need separate
+[approval](/cli/approvals) for `-l -c` running `printf '\0'; env -0` in the service directory.
+Verify the shell. Add its resolved path and reported `argPattern` to the agent's existing rules.
+Restart the Gateway or retry locally. Verify executable selection before resuming schedules.
 
-The `openclaw` command inside `exec` controls the running Gateway, so `openclaw status` and `openclaw gateway restart` work. Commands do not get the
-Gateway's port, token, or password as environment variables. To reach the Gateway with a different state directory or config, pass `--port` and `--token`.
+Inside `exec`, `openclaw status` and `openclaw gateway restart` target the running Gateway without exposing its port,
+token or password as environment variables. For another state directory, pass `--port` and `--token`.
 
 ### Device binding
 

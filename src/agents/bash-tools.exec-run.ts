@@ -18,7 +18,6 @@ import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { rejectUnsafeExecControlShellCommand } from "../infra/exec-control-command-guard.js";
 import { captureExecRequestProcessOwnership } from "../infra/exec-request-context.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
-import { readGatewayShellPath } from "../infra/gateway-shell-path.js";
 import { logInfo } from "../logger.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import {
@@ -476,12 +475,11 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           hostAddedEnvKeys,
           legacyScratchRequestedEnv,
           executionContext,
-        } = resolvePreparedExecEnvironment({
+        } = await resolvePreparedExecEnvironment({
           execParams: params,
-          loginShellPath:
-            host === "gateway"
-              ? await readGatewayShellPath(defaults?.operationalRunInstance, agentId, signal)
-              : undefined,
+          operationalRunInstance: defaults?.operationalRunInstance,
+          agentId,
+          signal,
           host,
           sandbox,
           channelContext: defaults?.channelContext,

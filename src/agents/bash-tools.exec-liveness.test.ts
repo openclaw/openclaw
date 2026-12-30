@@ -6,6 +6,7 @@ import {
   setDiagnosticsEnabledForProcess,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import {
   BLOCKED_TOOL_CALL_ABORT_FLOOR_MS,
   getDiagnosticSessionActivitySnapshot,
@@ -21,6 +22,8 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createExecTool } from "./bash-tools.exec-run.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { fullGatewayExec, runningSession } from "./bash-tools.lifecycle.test-support.js";
+
+usePreparedGatewayShellPath();
 
 const mocks = vi.hoisted(() => ({
   getSupervisor: vi.fn(),

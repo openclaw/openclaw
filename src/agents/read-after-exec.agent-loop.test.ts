@@ -5,6 +5,7 @@ import {
   model,
   reply,
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
+import { usePreparedGatewayShellPath } from "../infra/gateway-shell-path.test-support.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
@@ -13,6 +14,8 @@ import { nodeCommand } from "./bash-tools.lifecycle.test-support.js";
 import { Agent } from "./runtime/index.js";
 import { createReadTool } from "./sessions/tools/read.js";
 import { createImageTool } from "./tools/image-tool.js";
+
+usePreparedGatewayShellPath();
 
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGM4byn9HwAFIQIjdQ0PMQAAAABJRU5ErkJggg==";
