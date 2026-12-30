@@ -260,10 +260,12 @@ it.each(["was removed", "has a role without automations"] as const)(
       gateway: {
         roles: {
           default: "viewer",
-          definitions: { viewer: { agents: "*", scopes: ["operator.read"] } },
+          definitions: {
+            viewer: { agents: "*", scopes: ["operator.read"], sessions: { others: "view" } },
+          },
         },
       },
-    } as OpenClawConfig);
+    });
     const job = await context.cron.add(
       {
         name: "Health check",

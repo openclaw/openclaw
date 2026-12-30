@@ -1086,16 +1086,20 @@ export function createGatewayCronTargetResolver(
             }
           : { source: "cron" as const }),
       });
-      void receipt.settled.then((result) => {
+      const queued = receipt.settled.then((result) => {
         if (result.status === "completed") {
-          return;
+          return false;
         }
         log.warn({ result }, "Session event did not complete");
-        if (posted && result.status === "failed" && !result.executionStarted && !result.retryable) {
-          enqueueSystemEvent(text, { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) });
+        const keepsText = posted ? !result.retryable : jobId !== undefined;
+        if (!keepsText || result.status !== "failed" || result.executionStarted) {
+          return false;
         }
+        enqueueSystemEvent(text, { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) });
+        return true;
       });
-      return await receipt.accepted;
+      const accepted = await receipt.accepted;
+      return !accepted.ok && !posted && (await queued) ? { ok: true as const } : accepted;
     };
     const pending = enqueue();
     if (noticeMode !== "owner-post") {

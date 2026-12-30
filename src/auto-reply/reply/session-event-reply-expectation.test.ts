@@ -140,7 +140,10 @@ it.each([
         await startEmbeddedTurn(params, "repair");
         return {
           payloads: [
-            setReplyPayloadMetadata({ text: "Which report format should I use?", isError }, metadata),
+            setReplyPayloadMetadata(
+              { text: "Which report format should I use?", isError },
+              metadata,
+            ),
           ],
           meta: { durationMs: 1 },
         };
