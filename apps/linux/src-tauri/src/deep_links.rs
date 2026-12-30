@@ -630,7 +630,7 @@ fn declared_backup(
 
     // Generic xdg-mime searches desktop files recursively when there is
     // no index. GIO omits even valid declarations while Exec is offline.
-    // Bound synchronous work and defer a new offer on incomplete evidence.
+    // Limit traversal and defer a new offer on incomplete evidence.
     let mut remaining = 16 * 1024 * 1024;
     let token = format!("{mime};");
     let mut count = 0;
@@ -660,7 +660,14 @@ fn declared_backup(
                     directories.push(path);
                     continue;
                 }
-                if path.extension() != Some(OsStr::new("desktop")) || !path.is_file() {
+                // Generic XDG also tries menu-prefixed indexes. A cache
+                // can supply a URL even when MimeType has no delimiter.
+                let index = dir == root
+                    && item
+                        .file_name()
+                        .as_encoded_bytes()
+                        .ends_with(b"mimeinfo.cache");
+                if (!index && path.extension() != Some(OsStr::new("desktop"))) || !path.is_file() {
                     continue;
                 }
                 let id = path
@@ -668,7 +675,7 @@ fn declared_backup(
                     .expect("entry below application directory")
                     .to_string_lossy()
                     .replace('/', "-");
-                if !candidate(&id) {
+                if !index && !candidate(&id) {
                     continue;
                 }
                 let file = std::fs::File::options()
@@ -684,13 +691,28 @@ fn declared_backup(
                 remaining -= bytes.len() as u64;
                 // The cacheless grep includes the delimiter. A final
                 // bare value cannot deliver until indexed.
-                if !String::from_utf8_lossy(&bytes).contains(&token) {
+                if !index && !String::from_utf8_lossy(&bytes).contains(&token) {
                     continue;
                 }
                 let entry = KeyFile::new();
-                entry
-                    .load_from_bytes(&glib::Bytes::from(bytes.as_slice()), KeyFileFlags::NONE)
-                    .map_err(std::io::Error::other)?;
+                if let Err(error) =
+                    entry.load_from_bytes(&glib::Bytes::from(bytes.as_slice()), KeyFileFlags::NONE)
+                {
+                    if !index && error.matches(glib::KeyFileError::Parse) {
+                        continue;
+                    }
+                    return Err(std::io::Error::other(error));
+                }
+                if index {
+                    if entry.string_list("MIME Cache", mime).is_ok_and(|ids| {
+                        ids.iter().any(|id| {
+                            id.ends_with(".desktop") && !id.contains('/') && candidate(id)
+                        })
+                    }) {
+                        return Ok(true);
+                    }
+                    continue;
+                }
                 let group = "Desktop Entry";
                 // A missing command can return. A declaration without
                 // any launch mechanism cannot receive a URL.
@@ -1939,8 +1961,22 @@ mod tests {
         std::fs::write(&backup, declaration.replace(&format!("{mime};"), mime)).unwrap();
         assert!(!inspect());
         let no_command = declaration.replace("Exec=/missing %u\n", "");
+        std::fs::write(&backup, format!("invalid line\n{no_command}")).unwrap();
+        assert!(!inspect());
         std::fs::write(&backup, &no_command).unwrap();
         assert!(!inspect());
+        for filename in ["mimeinfo.cache", "xfce-mimeinfo.cache"] {
+            let index = applications.join(filename);
+            std::fs::write(
+                &index,
+                format!("[MIME Cache]\n{mime}=vendor-primary.desktop;\n"),
+            )
+            .unwrap();
+            assert!(!inspect());
+            std::fs::write(&index, format!("[MIME Cache]\n{mime}=backup.desktop;\n")).unwrap();
+            assert!(inspect());
+            std::fs::remove_file(index).unwrap();
+        }
         std::fs::write(&backup, format!("{no_command}DBusActivatable=true\n")).unwrap();
         assert!(inspect());
         std::fs::write(&backup, &declaration).unwrap();
