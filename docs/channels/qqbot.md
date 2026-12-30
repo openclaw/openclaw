@@ -173,8 +173,8 @@ Notes:
 - `directSenderAllowFrom` lists people who can message the bot directly. The list
   doesn't let them approve requests or run admin commands. Access groups such as
   `accessGroup:team` work here. The list applies only with
-  `dmPolicy: "pairing"`. Anyone not on either list gets a pairing code. Each
-  account needs its own list.
+  `dmPolicy: "pairing"`. Anyone who isn't on either list or already paired gets a
+  pairing code. Each account needs its own list.
 - When it moves an older config, `openclaw doctor --fix` puts people who could
   message the bot but shouldn't approve requests in `directSenderAllowFrom`, and
   sets `dmPolicy: "pairing"`.

@@ -27,8 +27,16 @@ describe("directSenderAllowFrom", () => {
     [{ ...list, directSenderAllowFrom: ["accessGroup:team"] }, "qqbot", undefined, ["M3"]],
     [{ ...list, directSenderAllowFrom: ["accessGroup:gone"] }, "qqbot", undefined, []],
     [{ ...list, accounts: { work: {} } }, "qqbot", "work", []],
-    [{ ...list, accounts: { Work: other } }, "qqbot", "work", ["M2"]],
-    [{ ...list, accounts: { Work: other, work: list } }, "qqbot", "work", []],
+    [{ ...list, accounts: { Work: other } }, "qqbot", "Work", ["M2"]],
+    [{ ...list, accounts: { Work: other, work: list } }, "qqbot", "Work", ["M2"]],
+    [{ ...list, accounts: { Work: other, work: list } }, "qqbot", "work", ["M1"]],
+    [{ ...list, accounts: { Default: other } }, "qqbot", "Default", ["M2"]],
+    [
+      { ...list, directSenderAllowFrom: [["M4"], { id: "M5" }, null, 7] },
+      "qqbot",
+      undefined,
+      ["7"],
+    ],
   ])("with %j, %s account %s also reads %j", async (settings, channel, accountId, people) => {
     setRuntimeConfigSnapshot({
       accessGroups: {
