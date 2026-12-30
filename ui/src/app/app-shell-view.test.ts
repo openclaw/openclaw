@@ -103,6 +103,18 @@ it("publishes readiness when the retained sidebar's delayed module commits", asy
   }
 });
 
+it("refits Sessions as soon as the chat route fails", async () => {
+  const { owner, runtime, refresh } = await mountShell();
+  vi.spyOn(runtime.router, "subscribe").mockImplementation(() => () => {});
+  owner.routeState = { routeId: "chat" };
+  refresh();
+  await waitForSolid(() => expect(owner.routeOutlet).toBeDefined());
+  const fit = vi.spyOn(owner, "fitNavigationToContent");
+  owner.routeState = { routeId: "chat", routeFailed: true };
+  refresh();
+  await waitForSolid(() => expect(fit).toHaveBeenCalled());
+});
+
 it("shows the read-only banner only for the serving Gateway while its configuration is read-only", async () => {
   const { runtime, query, refresh, route } = await mountShell();
   const { config, gateway } = runtime.context;

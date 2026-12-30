@@ -66,16 +66,10 @@ describe("restored chat panel reservation", () => {
   });
 
   it.each([
-    ["dashboard", undefined, 458],
-    ["dashboard", false, 458],
-    ["dashboard", true, undefined],
-    ["discussion", undefined, 458],
-  ] as const)(
-    "reserves a saved %s as it was last shown (unavailable: %s)",
-    (side, dashboardPanelUnavailable, width) => {
-      open("/chat", SELECTED, side);
-      patchSettings({ dashboardPanelUnavailable });
-      expect(restoredPanelReservation("")?.conversationWidth(900)).toBe(width);
-    },
-  );
+    ["dashboard", undefined],
+    ["discussion", 458],
+  ] as const)("reserves width for a saved %s only when it needs no handshake", (side, width) => {
+    open("/chat", SELECTED, side);
+    expect(restoredPanelReservation("")?.conversationWidth(900)).toBe(width);
+  });
 });

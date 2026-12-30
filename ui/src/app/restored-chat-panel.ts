@@ -35,8 +35,7 @@ export function restoredPanelReservation(
   if (!saved || settings.chatSplitLayout) {
     return null;
   }
-  const presented = closeSlot(saved, "companion");
-  const layout = settings.dashboardPanelUnavailable ? closeSlot(presented, "dashboard") : presented;
+  const layout = closeSlot(closeSlot(saved, "companion"), "dashboard");
   const conversationWidth = sidebarConversationProjection(
     layout,
     parseCatalogSessionKey(sessionKey) ? undefined : "desktop",

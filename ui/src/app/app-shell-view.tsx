@@ -103,8 +103,8 @@ export function ApplicationShell(props: {
   onSettled(() => onChatPanelResize(() => props.host.fitNavigationToContent(content.offsetWidth)));
   const fittedRoute = createMemo(() => {
     props.host.shellRevision();
-    const { routeId, renderedSessionKey } = props.host.routeState;
-    return `${routeId ?? ""}\n${String(renderedSessionKey)}`;
+    const { routeId, routeFailed, renderedSessionKey } = props.host.routeState;
+    return `${routeId ?? ""}\n${String(renderedSessionKey)}\n${routeFailed === true}`;
   });
   const fittedNavWidth = createMemo(() => {
     props.host.shellRevision();
