@@ -439,6 +439,12 @@ describe("runMessageAction plugin dispatch", () => {
       ["MEDIA: /sandbox/chart.txt, /sandbox/report.pdf", pair],
       ["MEDIA: file:///sandbox/chart.txt ./report.pdf", pair],
       ["MEDIA: docs/chart.txt docs/report.pdf", ["docs/chart.txt", "docs/report.pdf"]],
+      ["MEDIA: ./~/report.pdf", ["~/report.pdf"]],
+      ["MEDIA: /sandbox/~/report.pdf", ["~/report.pdf"]],
+      ["MEDIA: /host-mirror/~/report.pdf", ["~/report.pdf"]],
+      ["MEDIA: @report.pdf", ["@report.pdf"]],
+      ["MEDIA: ./@report.pdf", ["@report.pdf"]],
+      ["MEDIA: @@report.pdf", ["@@report.pdf"]],
       ['MEDIA: "chart.txt" "report.pdf"', pair],
       ["MEDIA: 'chart.txt', 'report.pdf'", pair],
       ["**MEDIA: ./chart.txt ./report.pdf**", pair],
@@ -479,6 +485,26 @@ describe("runMessageAction plugin dispatch", () => {
       expect(gatewayMessageParams().message).toBe(message);
     });
 
+    it.each([
+      ["@report.pdf", "MEDIA: @report.pdf", "report.pdf"],
+      ["@@report.pdf", "MEDIA: @@report.pdf", "@report.pdf"],
+      ["@report.pdf", 'MEDIA: ["report.pdf", "@report.pdf"]', "report.pdf"],
+    ])(
+      "keeps a distinct literal directive %s / %s after sandbox normalization",
+      async (media, marker, normalized) => {
+        registerGatewayChat();
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-reference" });
+        await gatewaySend(
+          { message: marker, media },
+          { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+        );
+        expect(gatewayMessageParams()).toMatchObject({
+          message: marker,
+          mediaUrls: [`/host-mirror/${normalized}`],
+        });
+      },
+    );
+
     it("keeps an explicitly selected message empty without reviving its unused caption", async () => {
       registerGatewayChat();
       mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-empty" });
@@ -502,6 +528,8 @@ describe("runMessageAction plugin dispatch", () => {
       ["./chart.txt", "/sandbox/other/chart.txt"],
       ["chart.txt", "/sandbox/other/chart.txt"],
       ["reports/chart.txt", "/sandbox/other/chart.txt"],
+      ["~/report.pdf", "/sandbox/~/report.pdf"],
+      ['["./~/report.pdf", "~/report.pdf"]', "/sandbox/~/report.pdf"],
       ["./other/../chart.txt", "/sandbox/chart.txt"],
       ["./other//chart.txt", "/sandbox/other/chart.txt"],
       ["file:./chart.txt", "/sandbox/chart.txt"],

@@ -129,7 +129,7 @@ export function snapshotSendMediaUrls(actionParams: Record<string, unknown>): st
     ...(mediaHint ? [mediaHint] : []),
     ...mediaUrlHints,
     ...attachmentSources.map(({ value }) => value),
-  ];
+  ].filter((source) => !source.trim().startsWith("@"));
 }
 
 function stripRedundantMediaDirectives(
@@ -156,7 +156,9 @@ function stripRedundantMediaDirectives(
       explicit.add(path.posix.join(sandboxContainerWorkdir ?? DEFAULT_SANDBOX_WORKDIR, file));
       if (!file.includes("\\") && !file.includes(":")) {
         explicit.add(`./${file}`);
-        explicit.add(file);
+        if (!file.startsWith("~")) {
+          explicit.add(file);
+        }
       }
     }
   }
