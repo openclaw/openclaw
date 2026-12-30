@@ -5,7 +5,7 @@ import {
   type ControlUiHost,
   type ControlUiView,
 } from "openclaw/plugin-sdk/control-ui";
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import type { VisitorInventory } from "./admin.js";
 import type { VisitorInviteDetails, VisitorRevokeDetails } from "./tool-results.js";
 import "./control-ui.css";
@@ -15,19 +15,31 @@ type Intent = { action: "invite" } | { action: "renew" | "revoke"; grant: Grant 
 type Cancellation = {
   outcome: VisitorRevokeDetails["outcome"];
   stop: VisitorRevokeDetails["stop"]["status"];
+  recovery?: string;
 };
 
 function target(row: VisitorInventory["unmanaged"][number]) {
   return row.email ?? "GitHub account " + row.githubAccountId;
 }
 
-function available(host: ControlUiHost) {
-  return !host.signal.aborted && host.connection.connected && host.connection.canAdmin;
+function grantLabel(grant: Grant) {
+  return [
+    target(grant),
+    grant.invitedGithubLogin && "Invited as @" + grant.invitedGithubLogin,
+    grant.githubLogin && "Verified profile: @" + grant.githubLogin,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
-function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
+function available(host: ControlUiHost) {
+  return !host.signal.aborted && host.connection.canAdmin;
+}
+
+function Visitors(props: { host: ControlUiHost; current: () => boolean; connected: boolean }) {
   const [inventory, setInventory] = createSignal<VisitorInventory>();
   const [busy, setBusy] = createSignal(true);
+  const disabled = () => busy() || !props.connected;
   const [failure, setFailure] = createSignal("");
   const [notice, setNotice] = createSignal("");
   const [invitation, setInvitation] = createSignal<VisitorInviteDetails>();
@@ -38,7 +50,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
   let pending = false;
 
   async function load(cursor?: string) {
-    if (!props.current() || pending) {
+    if (!props.current() || !props.host.connection.connected || pending) {
       return;
     }
     pending = true;
@@ -86,7 +98,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
 
   async function submit(form: HTMLFormElement) {
     const selected = intent();
-    if (!selected || pending || !props.current()) {
+    if (!selected || pending || !props.current() || !props.host.connection.connected) {
       return;
     }
     const data = new FormData(form);
@@ -107,7 +119,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
           result.outcome === "not_found"
             ? "Invitation already absent."
             : result.stop === "unconfirmed"
-              ? "Invitation revoked. Stopping running work could not be confirmed."
+              ? "Invitation revoked. " + result.recovery
               : "Invitation revoked.",
         );
       } else {
@@ -155,7 +167,14 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
     }
   }
 
-  onSettled(() => void load());
+  createEffect(
+    () => props.connected,
+    (connected) => {
+      if (connected) {
+        void load();
+      }
+    },
+  );
   createEffect(intent, (selected) => {
     if (selected && props.current()) {
       dialog.showModal();
@@ -169,12 +188,12 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
           <p>Manage invitations to this Gateway.</p>
         </div>
         <div class="visitor-actions">
-          <button disabled={busy()} onClick={() => void load()}>
+          <button disabled={disabled()} onClick={() => void load()}>
             Refresh
           </button>
           <button
             class="primary"
-            disabled={busy() || !inventory()}
+            disabled={disabled() || !inventory()}
             onClick={() => open({ action: "invite" })}
           >
             Invite visitor
@@ -248,7 +267,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
                 {(row) => (
                   <article>
                     <div>
-                      <b>{target(row)}</b> <Show when={row.githubLogin}> · @{row.githubLogin}</Show>
+                      <b>{grantLabel(row)}</b>
                       <p>
                         {row.state === "missing_from_policy" ? "Missing from policy · " : ""}
                         {row.expiresAt
@@ -257,7 +276,8 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
                           : "No expiry"}
                       </p>
                       <p>
-                        {row.profileId ? "Profile linked" : "First sign-in pending"} · Welcome:{" "}
+                        {row.profileId ? "Profile linked" : "Profile not linked"} · Sign-in
+                        activity: {row.welcome?.sessionKey ? "recorded" : "unknown"} · Welcome:{" "}
                         {row.welcome?.state ?? "not recorded"}
                       </p>
                       <p>{row.gatewayAccess}</p>
@@ -265,14 +285,14 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
                     <Show when={row.grantId} fallback={<p>Grant ID unavailable</p>}>
                       <div class="visitor-actions">
                         <button
-                          disabled={busy()}
+                          disabled={disabled()}
                           onClick={() => open({ action: "renew", grant: row })}
                         >
                           Renew
                         </button>
                         <button
                           class="danger"
-                          disabled={busy()}
+                          disabled={disabled()}
                           onClick={() => open({ action: "revoke", grant: row })}
                         >
                           Revoke
@@ -292,7 +312,10 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
                 )}
               </For>
               <Show when={page().nextCursor}>
-                <button disabled={busy()} onClick={() => void load(page().nextCursor ?? undefined)}>
+                <button
+                  disabled={disabled()}
+                  onClick={() => void load(page().nextCursor ?? undefined)}
+                >
                   Show more ({page().omitted} remaining)
                 </button>
               </Show>
@@ -361,7 +384,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
                   </Show>
                 </>
               ) : (
-                <b>{target(selected.grant)}</b>
+                <b>{grantLabel(selected.grant)}</b>
               )}
               {selected.action === "revoke" ? (
                 <p>
@@ -388,7 +411,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
                         min="1"
                         max="3650"
                         required
-                        value={inventory()?.defaultTtlDays || ""}
+                        defaultValue={String(inventory()?.defaultTtlDays || "")}
                       />
                     </label>
                   </Show>
@@ -414,7 +437,7 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
                   class={[
                     { danger: selected.action === "revoke", primary: selected.action !== "revoke" },
                   ]}
-                  disabled={busy()}
+                  disabled={disabled()}
                 >
                   {selected.action === "revoke"
                     ? "Revoke invitation"
@@ -433,15 +456,23 @@ function Visitors(props: { host: ControlUiHost; current: () => boolean }) {
 
 const mount: ControlUiView = (container, initial) => {
   let context = initial;
+  const [connected, setConnected] = createSignal(initial.host.connection.connected);
   let dispose: (() => void) | undefined;
   function sync() {
+    setConnected(context.host.connection.connected);
     if (!context.presented || context.signal.aborted || !available(context.host)) {
       dispose?.();
       dispose = undefined;
     } else if (!dispose) {
       let active = true;
       const stop = render(
-        () => <Visitors host={context.host} current={() => active && available(context.host)} />,
+        () => (
+          <Visitors
+            host={context.host}
+            connected={connected()}
+            current={() => active && available(context.host)}
+          />
+        ),
         container,
       );
       dispose = () => {

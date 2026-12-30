@@ -13,7 +13,7 @@ vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
 useVisitorFixtures();
 
 function setup() {
-  const fixture = visitorFixture();
+  const fixture = visitorFixture({ githubProfiles: [{ accountId: 42, profileId: "river" }] });
   const methods = new Map<string, Parameters<OpenClawPluginApi["registerGatewayMethod"]>>();
   const runtime = {
     service: fixture.service,
@@ -97,7 +97,14 @@ it("renews and revokes exactly the listed GitHub grant without resolving a login
     {
       maxVisitors: 50,
       defaultTtlDays: 14,
-      grants: [{ grantId, githubAccountId: 42, welcome: { state: "pending" } }],
+      grants: [
+        {
+          grantId,
+          githubAccountId: 42,
+          invitedGithubLogin: "sample",
+          welcome: { state: "pending" },
+        },
+      ],
     },
   ]);
   expect(await call("renew", { grantId, days: 7 })).toMatchObject([
@@ -107,12 +114,31 @@ it("renews and revokes exactly the listed GitHub grant without resolving a login
       grantId,
       expiresAt: new Date(NOW + 7 * DAY_MS).toISOString(),
       noteStored: true,
+      invitationText: expect.stringContaining("GitHub account with ID 42"),
     },
   ]);
+  fixture.setProfiles([{ id: "river", emails: [], githubIdentity: { login: "river-new" } }]);
+  expect(await call("renew", { grantId, days: 8 })).toMatchObject([
+    true,
+    {
+      grantId,
+      githubLogin: "river-new",
+      invitationText: expect.stringContaining("GitHub account @river-new"),
+    },
+  ]);
+  expect(await call("list")).toMatchObject([
+    true,
+    { grants: [{ grantId, invitedGithubLogin: "sample", githubLogin: "river-new" }] },
+  ]);
   expect(fixture.resolveGitHubAccount).toHaveBeenCalledTimes(1);
+  fixture.terminateGrant.mockResolvedValue({ status: "unconfirmed", workerIds: ["worker-a"] });
   expect(await call("revoke", { grantId })).toEqual([
     true,
-    { outcome: "revoked", stop: "stopped" },
+    {
+      outcome: "revoked",
+      stop: "unconfirmed",
+      recovery: expect.stringMatching(/worker-a.*worker placement.*Stop or reclaim/),
+    },
   ]);
   expect(await call("renew", { grantId, forever: true })).toMatchObject([
     false,

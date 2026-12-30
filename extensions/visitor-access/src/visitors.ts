@@ -22,11 +22,7 @@ import {
   type VisitorOnboardingUpdate,
 } from "./grant-record.js";
 import { visitorInviteResult } from "./invite-result.js";
-import type {
-  VisitorInviteDetails,
-  VisitorListDetails,
-  VisitorRevokeDetails,
-} from "./tool-results.js";
+import type { VisitorInviteDetails, VisitorRevokeDetails } from "./tool-results.js";
 import {
   grantIdSchema,
   inviteSchema,
@@ -38,6 +34,18 @@ import { listVisitors } from "./visitor-list.js";
 
 const DAY_MS = 86_400_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+export function visitorStopRecovery(stop: VisitorRevokeDetails["stop"]) {
+  if (stop.status === "stopped") {
+    return "";
+  }
+  const worker = stop.workerIds?.length ? " on worker " + stop.workerIds.join(", ") : "";
+  return (
+    " Background-command termination" +
+    worker +
+    " is unconfirmed. Inspect the affected session's worker placement and use placement Stop or reclaim to end any remaining commands. Access remains revoked."
+  );
+}
 
 type LiveVisitorGrant = {
   grant: VisitorGrant;
@@ -423,6 +431,7 @@ export class VisitorAccessService {
       };
       const accountSeats = await this.policy.readAccountSeats(assertCurrent);
       let gatewayAccess = "";
+      let invitationLogin = resolvedLogin;
       await this.policy.update(async (targets) => {
         const entries = await store.entries();
         const known = new Set([
@@ -438,6 +447,9 @@ export class VisitorAccessService {
         const access = await this.readAccess(typeof target === "number" ? [target] : []);
         access.assertInvitable(target);
         gatewayAccess = access.describe(target);
+        if (operation === "renew" && typeof target === "number") {
+          invitationLogin = access.githubLogin(target);
+        }
         if (!previous) {
           await this.registerGrant({ ...grant, expiresAt: now }, store);
         }
@@ -469,7 +481,7 @@ export class VisitorAccessService {
         accountSeats,
         renewed: previous !== undefined,
         target,
-        grant: { ...grant, grantId },
+        grant: { ...grant, grantId, githubLogin: invitationLogin },
         gatewayAccess,
         signInUrl,
         noteSupplied: input.note !== undefined,
@@ -485,7 +497,7 @@ export class VisitorAccessService {
     if (!grant) {
       throw new VisitorAccessError("This invitation no longer exists. Refresh the visitor list.");
     }
-    return { target: visitorGrantTarget(grant), githubLogin: grant.githubLogin };
+    return { target: visitorGrantTarget(grant), githubLogin: undefined };
   }
 
   revoke(
@@ -605,7 +617,7 @@ export class VisitorAccessService {
           .toSorted((left, right) => left - right);
         return {
           text: removed
-            ? `Revoked visitor access for ${who}.${stop.status === "unconfirmed" ? `${workerIds.length ? ` Background-command termination on worker ${workerIds.join(", ")} is unconfirmed.` : " Background-command termination is unconfirmed."} Inspect the affected session's worker placement and use placement Stop or reclaim to end any remaining commands. Access remains revoked.` : ""}`
+            ? `Revoked visitor access for ${who}.${visitorStopRecovery(stop)}`
             : `No visitor grant found for ${who}; nothing to revoke.`,
           details: {
             outcome: removed ? "revoked" : "not_found",
@@ -634,13 +646,11 @@ export class VisitorAccessService {
     }, assertCurrent);
   }
 
-  list(
-    assertCurrent: () => void,
-    raw: unknown = {},
-  ): Promise<{ text: string; details: VisitorListDetails }> {
+  list(assertCurrent: () => void, raw: unknown = {}, { includeInvitationLogin = false } = {}) {
     return this.serialize(
       () =>
         listVisitors(raw, {
+          includeInvitationLogin,
           store: this.store,
           policy: this.policy,
           readAccess: this.readAccess,

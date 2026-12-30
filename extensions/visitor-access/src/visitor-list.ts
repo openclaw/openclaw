@@ -10,6 +10,9 @@ import type { VisitorListDetails } from "./tool-results.js";
 import { listSchema } from "./visitor-input.js";
 
 const LIST_MAX_CHARS = 12_000;
+export type VisitorInventoryDetails = Omit<VisitorListDetails, "grants"> & {
+  grants: Array<VisitorListDetails["grants"][number] & { invitedGithubLogin?: string }>;
+};
 
 export async function listVisitors(
   raw: unknown,
@@ -19,14 +22,16 @@ export async function listVisitors(
     readAccess,
     readLimits,
     assertCurrent,
+    includeInvitationLogin,
   }: {
     store: Pick<PluginStateKeyedStore<VisitorGrant>, "entries">;
     policy: VisitorPolicyClient;
     readAccess: ReadVisitorGatewayAccess;
     readLimits: () => Pick<VisitorAccessConfig, "maxVisitors">;
     assertCurrent: () => void;
+    includeInvitationLogin: boolean;
   },
-): Promise<{ text: string; details: VisitorListDetails }> {
+): Promise<{ text: string; details: VisitorInventoryDetails }> {
   const input = listSchema.safeParse(raw);
   if (!input.success) {
     throw new VisitorAccessError(
@@ -73,7 +78,7 @@ export async function listVisitors(
   const accountSeats = await client.readAccountSeats(assertCurrent);
   const summary = `Visitors: ${entries.length} recorded; ${targetKeys.size} in policy. Drift: ${unmanaged.length} unmanaged, ${missing} missing from policy.`;
   const lines = [summary, accountSeatsText(accountSeats)];
-  const details: VisitorListDetails = {
+  const details: VisitorInventoryDetails = {
     accountSeats,
     counts: {
       recorded: entries.length,
@@ -87,7 +92,7 @@ export async function listVisitors(
     nextCursor: null,
   };
   const rows: Array<
-    | { line: string; grant: VisitorListDetails["grants"][number] }
+    | { line: string; grant: VisitorInventoryDetails["grants"][number] }
     | { line: string; unmanaged: VisitorListDetails["unmanaged"][number] }
   > = pageEntries.map(({ value: grant }) => {
     const target = visitorGrantTarget(grant);
@@ -118,6 +123,9 @@ export async function listVisitors(
         ...(grant.grantId ? { grantId: grant.grantId } : {}),
         ...(profileId ? { profileId } : {}),
         ...(githubLogin ? { githubLogin } : {}),
+        ...(includeInvitationLogin && typeof target === "number" && grant.githubLogin
+          ? { invitedGithubLogin: grant.githubLogin }
+          : {}),
         invitedAt: new Date(grant.createdAt).toISOString(),
         expiresAt: grant.expiresAt === null ? null : new Date(grant.expiresAt).toISOString(),
         state: missingFromPolicy ? "missing_from_policy" : expired ? "expired" : "managed",

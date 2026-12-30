@@ -114,8 +114,10 @@ When Visitor Access is configured and enabled, Gateway administrators can open
 email or GitHub login, and choose a duration or **Never**. Add an optional note,
 then copy the invitation and send it yourself. No email is sent automatically.
 
-Check first sign-in, welcome progress, policy membership, and shared account
-seats separately. A linked profile does not prove this invitation was used.
+Check profile linkage, sign-in activity, welcome progress, policy membership,
+and shared account seats separately. Sign-in activity is **unknown** until this
+invitation has a recorded welcome session. A linked profile or pending welcome
+alone does not prove this invitation was used; no first-sign-in time is recorded.
 **Renew** resets expiry from now and keeps the previous note if left blank.
 **Revoke** ends just the selected invitation, not other grants or staff access.
 Both actions require confirmation. Refresh after an interrupted operation

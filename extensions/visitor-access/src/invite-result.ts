@@ -59,7 +59,9 @@ export function visitorInviteResult({
   const { grantId, githubLogin, expiresAt } = grant;
   const who =
     typeof target === "number"
-      ? `@${githubLogin} (GitHub account ${target})`
+      ? githubLogin
+        ? `@${githubLogin} (GitHub account ${target})`
+        : `GitHub account ${target}`
       : githubLogin
         ? `@${githubLogin} (${target})`
         : target;

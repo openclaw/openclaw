@@ -4,11 +4,12 @@ import type { OpenClawPluginApi } from "../api.js";
 import type { VisitorAccessConfig } from "./config.js";
 import { VisitorAccessError } from "./errors.js";
 import { visitorRuntimeStore, type VisitorRuntime } from "./runtime.js";
-import type { VisitorListDetails } from "./tool-results.js";
 import { grantIdSchema } from "./visitor-input.js";
+import type { VisitorInventoryDetails } from "./visitor-list.js";
+import { visitorStopRecovery } from "./visitors.js";
 
 type Limits = Pick<VisitorAccessConfig, "maxVisitors" | "defaultTtlDays">;
-export type VisitorInventory = VisitorListDetails & Limits;
+export type VisitorInventory = VisitorInventoryDetails & Limits;
 const cancellation = z.strictObject({ grantId: grantIdSchema });
 
 export function registerVisitorAdmin(
@@ -40,7 +41,9 @@ export function registerVisitorAdmin(
         try {
           assertCurrent();
           if (operation === "list") {
-            const { details } = await service.list(assertCurrent, params);
+            const { details } = await service.list(assertCurrent, params, {
+              includeInvitationLogin: true,
+            });
             respond(true, { ...details, ...readLimits() } satisfies VisitorInventory);
           } else if (operation === "revoke") {
             const input = cancellation.safeParse(params);
@@ -48,7 +51,13 @@ export function registerVisitorAdmin(
               throw new VisitorAccessError("Select one invitation to revoke.");
             }
             const { details } = await service.revoke(input.data, assertCurrent);
-            respond(true, { outcome: details.outcome, stop: details.stop.status });
+            respond(true, {
+              outcome: details.outcome,
+              stop: details.stop.status,
+              ...(details.stop.status === "unconfirmed"
+                ? { recovery: visitorStopRecovery(details.stop).trim() }
+                : {}),
+            });
           } else {
             const { details } = await service.invite(
               params,
