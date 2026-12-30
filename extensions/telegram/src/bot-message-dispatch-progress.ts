@@ -12,6 +12,7 @@ import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-s
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { deliverFallback } from "./bot-message-dispatch-delivery.js";
 import {
+  canSharePartialAnswerPreview,
   enqueueDraftEvent,
   prepareAnswerLaneForToolProgress,
   retireAnswerLane,
@@ -385,7 +386,9 @@ export async function handleItemEvent(
       turn.streamMode !== "progress" &&
       !turn.activeAnswerDraftIsToolProgressOnly
     ) {
-      await rotateAnswerLaneForNewMessage(turn);
+      if (!canSharePartialAnswerPreview(turn)) {
+        await rotateAnswerLaneForNewMessage(turn);
+      }
       turn.progressCompositor.resetActivity();
     }
     rendered =
