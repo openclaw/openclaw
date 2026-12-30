@@ -382,19 +382,27 @@ function stripSerializedJsonArrayWrapper(payload: string): string {
   return trimmed.slice(1, -1);
 }
 
-function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
+function readQuotedMediaReferenceList(rawPayload: string) {
   const payload = stripSerializedJsonArrayWrapper(rawPayload);
   const tokens: string[] = [];
+  let exact = true;
+  let comma = false;
   let index = 0;
   while (index < payload.length) {
     const char = payload.charAt(index);
     if (MEDIA_DIRECTIVE_SPACE_RE.test(char) || char === ",") {
+      if (char === ",") {
+        exact &&= tokens.length > 0 && !comma;
+        comma = true;
+      }
       index += 1;
       continue;
     }
     if (QUOTE_CHARS.has(char)) {
       const end = findQuotedMediaReferenceEnd(payload, index, char);
       if (end !== -1) {
+        exact &&= tokens.length === 0 || comma || payload === rawPayload;
+        comma = false;
         tokens.push(payload.slice(index, end + 1));
         index = end + 1;
         continue;
@@ -402,7 +410,7 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
     }
     return null;
   }
-  return tokens.length >= 2 ? tokens : null;
+  return tokens.length >= 2 ? { tokens, exact: exact && !comma } : null;
 }
 
 function splitMediaDirectiveParts(payload: string): string[] {
@@ -446,7 +454,7 @@ function parseMediaReferences(
   const stripped = unwrapQuoted(payload);
   const unwrapped = quotedList ? undefined : stripped;
   const payloadValue = unwrapped ?? payload;
-  const parts = quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload));
+  const parts = quotedList?.tokens ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload));
   const media: string[] = [];
   let rejected = 0;
   let cursor = 0;
@@ -503,7 +511,10 @@ function parseMediaReferences(
       invalidParts.length = 0;
     }
   }
-  return { media, rejected, invalidParts, looksLikeLocalPath };
+  const exactList =
+    quotedList?.exact &&
+    quotedList.tokens.every((part, index) => part.slice(1, -1) === media[index]);
+  return { media, rejected, invalidParts, looksLikeLocalPath, exactList };
 }
 
 function cleanLineText(
@@ -852,12 +863,10 @@ export function splitMediaOutput(
     const references = parseMediaReferences(payload);
     if (extractMediaDirectives === "exact") {
       const source = directive.slice(directive.indexOf(":") + 1).trim();
-      if (
-        references.rejected ||
-        references.invalidParts.length ||
-        references.media.length !== 1 ||
-        references.media[0] !== (unwrapQuoted(source) ?? source)
-      ) {
+      const exact = references.exactList
+        ? source === payload.trim()
+        : references.media.length === 1 && references.media[0] === (unwrapQuoted(source) ?? source);
+      if (references.rejected || references.invalidParts.length || !exact) {
         return { text: raw };
       }
     }

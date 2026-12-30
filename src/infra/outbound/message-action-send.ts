@@ -154,6 +154,10 @@ function stripRedundantMediaDirectives(
     if (relative) {
       const file = relative.split(path.sep).join("/");
       explicit.add(path.posix.join(sandboxContainerWorkdir ?? DEFAULT_SANDBOX_WORKDIR, file));
+      if (!file.includes("\\") && !file.includes(":")) {
+        explicit.add(`./${file}`);
+        explicit.add(file);
+      }
     }
   }
   return parsed.mediaUrls.every((url) => explicit.has(normalizeMediaReferenceForComparison(url)))
@@ -287,13 +291,11 @@ export async function buildMessagePayload(params: {
       mergedMediaUrls,
       input,
     );
-    const fallbacks = [...MESSAGE_ALIASES, "caption"].filter((key) => actionParams[key]);
-    if (
-      cleaned !== message &&
-      (cleaned.trim() || fallbacks.every((key) => actionParams[key] === originalMessage))
-    ) {
-      for (const key of fallbacks) {
-        if (actionParams[key] === originalMessage) {
+    if (cleaned !== message) {
+      const empty = !cleaned.trim();
+      for (const key of [...MESSAGE_ALIASES, "caption"]) {
+        const value = actionParams[key];
+        if (value === originalMessage || (empty && typeof value === "string")) {
           actionParams[key] = cleaned;
         }
       }

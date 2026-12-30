@@ -23,7 +23,10 @@ it("delivers only the staged sandbox attachment through message.action", async (
   const config = { channels: { [channel]: { enabled: true } } };
   const workspaceDir = path.join(await fs.realpath(os.homedir()), "host-mirror");
   await fs.mkdir(workspaceDir);
-  await fs.writeFile(path.join(workspaceDir, "chart.txt"), "synthetic chart");
+  const chart = "synthetic chart";
+  const report = "%PDF-1.4\nsynthetic report\n%%EOF\n";
+  await fs.writeFile(path.join(workspaceDir, "chart.txt"), chart);
+  await fs.writeFile(path.join(workspaceDir, "report.pdf"), report);
   const sandbox = createSandboxTestContext({
     overrides: {
       backendId: "test",
@@ -36,8 +39,8 @@ it("delivers only the staged sandbox attachment through message.action", async (
     sandbox: {
       ...sandbox,
       backend: {
-        runShellCommand: async () => ({
-          stdout: Buffer.from("/sandbox/chart.txt\n"),
+        runShellCommand: async ({ args }) => ({
+          stdout: Buffer.from(`${args?.[0]}\n`),
           stderr: Buffer.alloc(0),
           code: 0,
         }),
@@ -45,6 +48,8 @@ it("delivers only the staged sandbox attachment through message.action", async (
     },
   });
   using readFile = vi.spyOn(bridge, "readFile");
+  let expectedFiles: readonly string[] = [];
+  let expectedCaption = "";
   let deliveries = 0;
   let readableWithCaption = 0;
   let stale = 0;
@@ -76,10 +81,11 @@ it("delivers only the staged sandbox attachment through message.action", async (
           throw new Error("Unstaged attachment");
         }
         const bytes = await fs.readFile(mediaUrl, "utf8");
-        if (text === "Caption" && bytes === "synthetic chart") {
+        const caption = deliveries === 1 ? expectedCaption : "";
+        if (text === caption && bytes === expectedFiles[deliveries - 1]) {
           readableWithCaption++;
         }
-        return { channel, messageId: "media" };
+        return { channel, messageId: `media-${deliveries}` };
       },
     },
   };
@@ -97,7 +103,7 @@ it("delivers only the staged sandbox attachment through message.action", async (
       sandboxFsBridge: bridge,
       sandboxWorkspaceMediaReadAllowed: true,
     });
-    for (const [label, marker, source] of [
+    for (const [label, marker, source, files = [chart], caption = "Caption"] of [
       [
         "plain",
         "MEDIA: /sandbox/chart.txt",
@@ -109,7 +115,24 @@ it("delivers only the staged sandbox attachment through message.action", async (
         { attachments: [{ type: "file", path: "/sandbox/chart.txt", name: "chart.txt" }] },
       ],
       ["relative", "MEDIA: ./chart.txt", { media: "./chart.txt" }],
+      ["relative-alias", "MEDIA: ./chart.txt", { media: "/sandbox/chart.txt" }],
+      ["bare-relative-alias", "MEDIA: chart.txt", { media: "/sandbox/chart.txt" }],
+      [
+        "list",
+        'MEDIA: ["/sandbox/chart.txt", "/sandbox/report.pdf"]',
+        { mediaUrls: ["/sandbox/chart.txt", "/sandbox/report.pdf"] },
+        [chart, report],
+      ],
+      [
+        "unused-caption",
+        "MEDIA: /sandbox/chart.txt",
+        { media: "/sandbox/chart.txt", caption: "Unused caption" },
+        [chart],
+        "",
+      ],
     ] as const) {
+      expectedFiles = files;
+      expectedCaption = caption;
       readFile.mockClear();
       rpc.mockClear();
       plan.mockClear();
@@ -119,7 +142,7 @@ it("delivers only the staged sandbox attachment through message.action", async (
           action: "send",
           channel,
           target: "recipient",
-          message: `Caption\n${marker}`,
+          message: caption ? `${caption}\n${marker}` : marker,
           ...source,
         })
         .then(
@@ -142,15 +165,15 @@ it("delivers only the staged sandbox attachment through message.action", async (
       };
       console.info(JSON.stringify({ [label]: { ...trace, refs } }));
       expect.soft(trace, label).toEqual({
-        reads: 1,
+        reads: files.length,
         rpc: 1,
         messageAction: 1,
-        deliveries: 1,
-        readableWithCaption: 1,
+        deliveries: files.length,
+        readableWithCaption: files.length,
         stale: 0,
         sent: 1,
       });
-      expect.soft(Math.max(0, ...refs), label).toBe(1);
+      expect.soft(Math.max(0, ...refs), label).toBe(files.length);
     }
   } finally {
     await started.server.close();

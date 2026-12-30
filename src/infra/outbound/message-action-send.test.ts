@@ -392,6 +392,8 @@ describe("runMessageAction plugin dispatch", () => {
 
     it.each([
       ["scalar", "MEDIA: ./chart.txt", { media: "./chart.txt" }],
+      ["sandbox-relative", "MEDIA: ./chart.txt", { media: "/sandbox/chart.txt" }],
+      ["sandbox-bare", "MEDIA: chart.txt", { media: "/sandbox/chart.txt" }],
       ["attachment", "**MEDIA: ./chart.txt**", { attachments: [{ path: "./chart.txt" }] }],
       ["media list", "__MEDIA: ./chart.txt__", { mediaUrls: ["./chart.txt"] }],
       ["code span", "`MEDIA: /sandbox/chart.txt`", { media: "/sandbox/chart.txt" }],
@@ -410,6 +412,76 @@ describe("runMessageAction plugin dispatch", () => {
         });
       },
     );
+
+    it("matches the full workspace-relative subdirectory path", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-subdir" });
+      await gatewaySend(
+        { message: "Caption\nMEDIA: reports/chart.txt", media: "/sandbox/reports/chart.txt" },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "Caption",
+        mediaUrls: ["/host-mirror/reports/chart.txt"],
+      });
+    });
+
+    it("removes a quoted list only when both sandbox files are attached", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-list" });
+      await gatewaySend(
+        {
+          message: 'Caption\nMEDIA: ["/sandbox/chart.txt", "/sandbox/report.pdf"]',
+          mediaUrls: ["/sandbox/chart.txt", "/sandbox/report.pdf"],
+        },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "Caption",
+        mediaUrls: ["/host-mirror/chart.txt", "/host-mirror/report.pdf"],
+      });
+    });
+
+    it("keeps an explicitly selected message empty without reviving its unused caption", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-empty" });
+      await gatewaySend(
+        {
+          message: "MEDIA: /sandbox/chart.txt",
+          media: "/sandbox/chart.txt",
+          caption: "Unused caption",
+        },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "",
+        caption: "",
+        mediaUrls: ["/host-mirror/chart.txt"],
+      });
+    });
+
+    it.each([
+      ["./other/chart.txt", "/sandbox/chart.txt"],
+      ["./chart.txt", "/sandbox/other/chart.txt"],
+      ["chart.txt", "/sandbox/other/chart.txt"],
+      ["reports/chart.txt", "/sandbox/other/chart.txt"],
+      ["./other/../chart.txt", "/sandbox/chart.txt"],
+      ["./other//chart.txt", "/sandbox/other/chart.txt"],
+      ["file:./chart.txt", "/sandbox/chart.txt"],
+      ["./scheme:chart.txt", "/sandbox/scheme:chart.txt"],
+    ])("keeps ambiguous or unmatched %s with %s", async (marker, media) => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-alias" });
+      using resolve = vi.spyOn(sandboxPaths, "resolveSandboxedMediaSource");
+      const message = `Caption\nMEDIA: ${marker}`;
+      await gatewaySend(
+        { message, mediaUrls: [media] },
+        { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+      );
+      expect(gatewayMessageParams().message).toBe(message);
+      expect(resolve.mock.calls.map(([arg]) => arg.media)).toEqual([media]);
+      expect(mocks.loadWebMedia).not.toHaveBeenCalled();
+    });
 
     const photo = "https://example.test/a.png";
     it("does not treat unused scalar aliases or plugin previews as sent attachments", async () => {
@@ -438,6 +510,17 @@ describe("runMessageAction plugin dispatch", () => {
       ["wrapped text only", "**MEDIA: ./chart.txt**", undefined],
       ["unmatched", "Caption\nMEDIA: /workspace/other.png", photo],
       ["mixed", `MEDIA: ${photo}\nMEDIA: /workspace/other.png`, photo],
+      ["mixed list", `MEDIA: ["${photo}", "./other.png"]`, photo],
+      ["rejected list", `MEDIA: ["${photo}", "../other.png"]`, photo],
+      ["empty member", `MEDIA: ["${photo}", ""]`, photo],
+      ["invalid member", `MEDIA: ["${photo}", "not a file"]`, photo],
+      ["trailing prose after list", `MEDIA: ["${photo}", "${photo}"] for details`, photo],
+      ["empty list", `MEDIA: ${photo}\nMEDIA: []`, photo],
+      ["missing comma", `MEDIA: ["${photo}" "${photo}"]`, photo],
+      ["extra comma", `MEDIA: ["${photo}", , "${photo}"]`, photo],
+      ["trailing comma", `MEDIA: ["${photo}", "${photo}",]`, photo],
+      ["unterminated list", `MEDIA: ["${photo}", "${photo}"`, photo],
+      ["fenced list", `\`\`\`text\nMEDIA: ["${photo}", "${photo}"]\n\`\`\``, photo],
       ["wrapped mixed", `**MEDIA: ${photo}**\n_MEDIA: ./other.png_`, photo],
       ["empty", `**MEDIA: ${photo}**\nMEDIA:`, photo],
       ["wrapped malformed", `**MEDIA: ${photo}**\n**MEDIA: file://**`, photo],
@@ -513,7 +596,30 @@ describe("runMessageAction plugin dispatch", () => {
       const message = `MEDIA: ${photo}`;
       const caption = "MEDIA: /workspace/other.png";
       await gatewaySend({ message, caption, media: photo });
-      expect(gatewayMessageParams()).toMatchObject({ message, caption, mediaUrls: [photo] });
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "",
+        caption: "",
+        mediaUrls: [photo],
+      });
+    });
+
+    it("keeps the selected reply when clearing conflicting text fallbacks", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-reply" });
+      await gatewaySend({
+        message: `MEDIA: ${photo}\n[[reply_to:original-42]]`,
+        media: photo,
+        text: "Unused text",
+        caption: "Unused caption",
+        silent: true,
+      });
+      expect(gatewayMessageParams()).toMatchObject({
+        message: "",
+        text: "",
+        caption: "",
+        replyTo: "original-42",
+        silent: true,
+      });
     });
 
     it("reads host media under the turn's access before gateway dispatch", async () => {
