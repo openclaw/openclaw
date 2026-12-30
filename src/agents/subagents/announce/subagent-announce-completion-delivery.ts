@@ -1,6 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  applyReplyMediaDirectives,
+  getReplyPayloadMetadata,
+  type ReplyPayloadMetadata,
+} from "../../../auto-reply/reply-payload.js";
 import { sanitizePendingFinalDeliveryText } from "../../../auto-reply/reply/pending-final-delivery-state.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
+import { resolveRelativeMediaCaption } from "../../../auto-reply/reply/reply-directives.js";
 import { createReplyMediaPathNormalizer } from "../../../auto-reply/reply/reply-media-paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../../../gateway/operator-tool-gateway-authority.js";
@@ -10,6 +16,12 @@ import { getGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-ru
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { sendMessage as sendSubagentAnnounceMessage } from "../../../infra/outbound/message.js";
 import { normalizeOutboundReplyPayloadCore } from "../../../infra/outbound/reply-payload-normalize.js";
+import {
+  resolveRelativeMediaSegments,
+  type ParsedMediaOutputSegment,
+  type RelativeMediaCaption,
+  type RelativeMediaSplit,
+} from "../../../media/parse-output.js";
 import { splitMediaFromOutput } from "../../../media/parse.js";
 import {
   getCanonicalGatewayContextResolver,
@@ -189,6 +201,7 @@ export {
 type DirectCompletionContent = {
   content: string;
   mediaUrls: string[];
+  relativeMediaSplits?: ReplyPayloadMetadata["relativeMediaSplits"];
   audioAsVoice?: boolean;
   sourceSessionKey?: string;
 };
@@ -197,9 +210,13 @@ function collectDirectCompletionContent(params: {
   agentResult?: { payloads?: unknown };
   events: readonly AgentInternalEvent[] | undefined;
 }): DirectCompletionContent | undefined {
-  const collect = (payloads: readonly unknown[]): DirectCompletionContent | undefined => {
-    const textParts: string[] = [];
-    const mediaUrls = new Set<string>();
+  const collect = (
+    payloads: readonly unknown[],
+    eventMediaUrls: readonly string[] = [],
+  ): DirectCompletionContent | undefined => {
+    const textParts: (string | RelativeMediaCaption)[] = [];
+    const segments: ParsedMediaOutputSegment[] = [];
+    const grouped = new Map<ParsedMediaOutputSegment, RelativeMediaSplit>();
     let audioAsVoice = false;
     for (const record of payloads) {
       if (!isRecord(record)) {
@@ -218,26 +235,53 @@ function collectDirectCompletionContent(params: {
         continue;
       }
       const normalized = normalizeOutboundReplyPayloadCore(record);
-      const parsed = splitMediaFromOutput(sanitizePendingFinalDeliveryText(normalized.text ?? ""));
+      const declared = [
+        ...(normalized.mediaUrl ? [normalized.mediaUrl] : []),
+        ...(normalized.mediaUrls ?? []),
+      ];
+      const parsed = splitMediaFromOutput(sanitizePendingFinalDeliveryText(normalized.text ?? ""), {
+        relativeMedia: "prepare",
+        knownMediaUrls: new Set([...declared, ...eventMediaUrls]),
+      });
       if (parsed.audioAsVoice === true || record.audioAsVoice === true) {
         audioAsVoice = true;
       }
-      const text = sanitizePendingFinalDeliveryText(parsed.text);
-      if (text) {
-        textParts.push(text);
+      const previous = getReplyPayloadMetadata(record)?.relativeMediaSplits;
+      let caption: RelativeMediaCaption | undefined;
+      for (const url of [...declared, ...(parsed.mediaUrls ?? [])]) {
+        const segment = { type: "media" as const, url };
+        const split = previous?.get(url) ?? parsed.relativeMediaSplits?.get(url);
+        if (split) {
+          grouped.set(segment, split);
+          const candidate = split.listCaption;
+          if (candidate && "source" in candidate && candidate.text === parsed.text) {
+            caption = candidate;
+          }
+        }
+        segments.push(segment);
       }
-      for (const mediaUrl of [
-        ...(normalized.mediaUrl ? [normalized.mediaUrl] : []),
-        ...(normalized.mediaUrls ?? []),
-        ...(parsed.mediaUrls ?? []),
-      ]) {
-        mediaUrls.add(mediaUrl);
+      textParts.push(caption ?? parsed.text);
+    }
+    for (const url of eventMediaUrls) {
+      segments.push({ type: "media", url });
+    }
+    const { resolved, splits, expandedLists } = resolveRelativeMediaSegments(segments, grouped);
+    const mediaUrls = new Set(
+      resolved.flatMap((segment) => (segment.type === "media" ? [segment.url] : [])),
+    );
+    const caption = { payloads: textParts, expandedLists };
+    const content = resolveRelativeMediaCaption(caption);
+    if (textParts.some((part) => typeof part !== "string")) {
+      const listCaption = { ...caption, text: content };
+      for (const [url, split] of splits) {
+        splits.set(url, { ...split, listCaption });
       }
     }
-    return textParts.length > 0 || mediaUrls.size > 0
+    return content.length > 0 || mediaUrls.size > 0
       ? {
-          content: textParts.join("\n\n"),
+          content,
           mediaUrls: [...mediaUrls],
+          ...(splits.size ? { relativeMediaSplits: splits } : {}),
           ...(audioAsVoice ? { audioAsVoice: true as const } : {}),
         }
       : undefined;
@@ -257,16 +301,10 @@ function collectDirectCompletionContent(params: {
     if (!hasVisibleCompletionResult(event)) {
       continue;
     }
-    const parsedEvent = collect([{ text: event.result }]);
     const eventMediaUrls = collectAgentInternalEventMedia([event]).mediaUrls;
-    const mediaUrls = new Set([...(parsedEvent?.mediaUrls ?? []), ...eventMediaUrls]);
-    if (parsedEvent || mediaUrls.size > 0) {
-      return {
-        content: parsedEvent?.content ?? "",
-        mediaUrls: [...mediaUrls],
-        sourceSessionKey: event.childSessionKey,
-        ...(parsedEvent?.audioAsVoice ? { audioAsVoice: true as const } : {}),
-      };
+    const parsedEvent = collect([{ text: event.result }], eventMediaUrls);
+    if (parsedEvent) {
+      return { ...parsedEvent, sourceSessionKey: event.childSessionKey };
     }
   }
   return undefined;
@@ -347,6 +385,8 @@ export async function deliverCompletionDirect(params: {
       if (!sourceAgentId) {
         return undefined;
       }
+      const payload = { text: content, mediaUrls, audioAsVoice };
+      applyReplyMediaDirectives(payload, completionContent);
       const normalized = await withChannelReadAuthority(
         assertDeliveryCurrent,
         () =>
@@ -358,7 +398,7 @@ export async function deliverCompletionDirect(params: {
             workspaceDir: resolveAgentWorkspaceDir(params.cfg, sourceAgentId),
             messageProvider: params.deliveryTarget.channel,
             accountId: params.deliveryTarget.accountId,
-          })({ text: content, mediaUrls, audioAsVoice }),
+          })(payload),
         params.signal,
       );
       content = normalized.text;

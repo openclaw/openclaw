@@ -1,3 +1,4 @@
+import { applyReplyMediaDirectives } from "../../auto-reply/reply-payload.js";
 import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
@@ -143,10 +144,12 @@ export async function runSessionsSendA2AFlow(params: {
           );
           return;
         }
-        const split = splitMediaFromOutput(reply.trim());
+        const requesterOrigin = params.requester?.requesterOrigin;
+        const split = splitMediaFromOutput(reply.trim(), {
+          relativeMedia: requesterOrigin ? "prepare" : "preserve-list",
+        });
         const { audioAsVoice } = split;
         let { text: message, mediaUrls } = split;
-        const requesterOrigin = params.requester?.requesterOrigin;
         if (mediaUrls?.length && requesterOrigin) {
           // The Gateway `send` sees no requester, so read the reply's files under the turn's access here.
           const { createReplyMediaPathNormalizer } =
@@ -160,7 +163,7 @@ export async function runSessionsSendA2AFlow(params: {
             messageProvider: deliveryTarget.channel,
             accountId: deliveryTarget.accountId,
             requesterOrigin,
-          })({ text: message, mediaUrls });
+          })(applyReplyMediaDirectives({ text: message, mediaUrls }, split));
           message = normalized.text ?? "";
           mediaUrls = normalized.mediaUrls;
         }

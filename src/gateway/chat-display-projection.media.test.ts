@@ -319,6 +319,49 @@ it("hides a managed relative MEDIA line with emphasis before the attachment arri
   expect(payloadFor(source)?.message).toMatchObject({ content: [text("Video\nLearned")] });
 });
 
+it.each([
+  { mediaUrls: ["art/cover", "other/detail.png"], visible: "Artwork", blocks: [document, image] },
+  { mediaUrls: ["art/cover other/detail.png"], visible: "Artwork" },
+  { mediaUrls: ["art/cover"], visible: "Artwork\nMEDIA:other/detail.png" },
+  { mediaUrls: ["other/detail.png"], visible: "Artwork\nMEDIA:art/cover" },
+])(
+  "hides only the saved relative paths $mediaUrls in chat history",
+  ({ mediaUrls, visible, blocks = [] }) => {
+    const source = assistant({
+      openclawDelivery: { mediaUrls },
+      content: [text("Artwork\nMEDIA:art/cover other/detail.png"), ...blocks],
+    });
+    const before = structuredClone(source);
+    const message = payloadFor(source)?.message;
+    expect(message).toMatchObject({ content: [text(visible), ...blocks] });
+    expect(message).not.toHaveProperty("openclawDelivery.mediaUrls");
+    expect(source).toEqual(before);
+  },
+);
+
+it("retains both saved paths when one is also a prefix of the other", () => {
+  const prefix = "reports/Quarterly Finance/2026.pdf";
+  const report = `${prefix} Draft/summary.pdf`;
+  const source = assistant({
+    openclawDelivery: { mediaUrls: [report, prefix] },
+    content: [text(`Ready\nMEDIA:${report}\nMEDIA:"${prefix}"`)],
+  });
+  expect(payloadFor(source)?.message).toMatchObject({ content: [text("Ready")] });
+});
+
+it("keeps saved files separate from a following report with spaces in history", () => {
+  const mediaUrls = [
+    "art/cover.draft",
+    "other/detail.png",
+    "reports/Sample Folder/Sample Report.pdf",
+  ];
+  const source = assistant({
+    openclawDelivery: { mediaUrls },
+    content: [text(`Ready\nMEDIA:${mediaUrls.join(" ")}`)],
+  });
+  expect(payloadFor(source)?.message).toMatchObject({ content: [text("Ready")] });
+});
+
 it("withholds only relative directives from a mixed legacy batch with LF lines", () => {
   const visibleLines = [
     "Prepared the mixed batch.",

@@ -1,7 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
+import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  applyReplyMediaDirectives,
+  getReplyPayloadMetadata,
+  stripReplyMediaFailureFallback,
+} from "../../auto-reply/reply-payload.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
@@ -18,6 +23,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import type { RelativeMediaSplit } from "../../media/parse-output.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import {
   onInternalSessionTranscriptUpdate,
@@ -62,13 +68,52 @@ type AssistantCommentaryMediaCustodyParams = {
   logGateway: GatewayRequestContext["logGateway"];
 };
 type CommentaryMediaRewrite = { sessionId: string; generation: string };
+type CommentaryChoices = ReadonlyMap<string, RelativeMediaSplit | undefined>;
+
+function commentaryMediaKey(message: unknown, runId: string) {
+  const record = asOptionalRecord(message);
+  const urls = asOptionalRecord(record?.openclawDelivery)?.mediaUrls;
+  if (!Array.isArray(urls) || !urls.length) {
+    return undefined;
+  }
+  const blocks = readAssistantTextBlocksForPhase(message, "commentary");
+  if (!blocks.length) {
+    return undefined;
+  }
+  return JSON.stringify([
+    runId,
+    record?.timestamp,
+    urls,
+    blocks.map(({ textSignature, text }) => [textSignature, text]),
+  ]);
+}
+
+function authoredCommentaryChoices(authored: ReturnType<typeof splitMediaFromOutput>) {
+  const choices = new Map<string, RelativeMediaSplit | undefined>();
+  for (const url of authored.mediaUrls ?? []) {
+    const split = authored.relativeMediaSplits?.get(url);
+    choices.set(url, split);
+    if (!split) {
+      continue;
+    }
+    if (split.prefix && !choices.has(split.prefix)) {
+      choices.set(split.prefix, { parts: split.parts.slice(0, -1) });
+    }
+    for (const part of split.parts) {
+      if (!choices.has(part)) {
+        choices.set(part, undefined);
+      }
+    }
+  }
+  return choices;
+}
 
 export function createAssistantCommentaryMediaCustody(
   params: AssistantCommentaryMediaCustodyParams & {
     prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   },
 ) {
-  let preparingTranscript = false;
+  let preparingTranscript: Map<string, CommentaryChoices | null> | undefined;
   let lastRewrite: CommentaryMediaRewrite | undefined;
   const prepareAssistantTranscriptMessage: PrepareAssistantTranscriptMessage = (
     message,
@@ -77,11 +122,19 @@ export function createAssistantCommentaryMediaCustody(
     if (!preparingTranscript || !params.isCurrent() || params.abortSignal?.aborted || !sourceText) {
       return message;
     }
-    const prepared = recordAssistantManagedMediaUrls(
-      message,
-      splitMediaFromOutput(sourceText).mediaUrls,
-    );
-    return params.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
+    const authored = splitMediaFromOutput(sourceText, { relativeMedia: "prepare" });
+    const prepared = recordAssistantManagedMediaUrls(message, authored.mediaUrls);
+    const result = params.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
+    const key = commentaryMediaKey(result, params.getRunId());
+    if (key && authored.mediaUrls?.length) {
+      const choices = authoredCommentaryChoices(authored);
+      const previous = preparingTranscript.get(key);
+      preparingTranscript.set(
+        key,
+        previous === undefined || isDeepStrictEqual(previous, choices) ? choices : null,
+      );
+    }
+    return result;
   };
   return {
     prepareAssistantTranscriptMessage,
@@ -90,19 +143,22 @@ export function createAssistantCommentaryMediaCustody(
     },
     async run<T>(this: void, operation: () => Promise<T>): Promise<T> {
       lastRewrite = undefined;
-      preparingTranscript = true;
-      const observer = observeChatSendCommentaryMedia(params);
+      preparingTranscript = new Map();
+      const observer = observeChatSendCommentaryMedia(params, preparingTranscript);
       try {
         return await operation();
       } finally {
-        preparingTranscript = false;
+        preparingTranscript = undefined;
         lastRewrite = await observer.close();
       }
     },
   };
 }
 
-function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyParams) {
+function observeChatSendCommentaryMedia(
+  params: AssistantCommentaryMediaCustodyParams,
+  prepared: Map<string, CommentaryChoices | null>,
+) {
   const { session } = params;
   const seen = new Set<string>();
   let pending = Promise.resolve();
@@ -131,37 +187,70 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
     ) {
       return;
     }
-    const delivery = asOptionalRecord(message.openclawDelivery);
-    const authoredMedia = new Set(
-      Array.isArray(delivery?.mediaUrls)
-        ? delivery.mediaUrls.filter((url): url is string => typeof url === "string")
-        : [],
-    );
+    const key = `${target.sessionId}:${messageId}`;
+    const runId = params.getRunId();
+    const preparedKey = commentaryMediaKey(message, runId);
+    if (!preparedKey || seen.has(key)) {
+      return;
+    }
+    const authoredMedia = prepared.get(preparedKey);
+    prepared.delete(preparedKey);
+    if (authoredMedia === null) {
+      return;
+    }
+    const recordedUrls = asOptionalRecord(message.openclawDelivery)?.mediaUrls;
     const commentaryBlocks = new Set<unknown>(
       readAssistantTextBlocksForPhase(message, "commentary"),
     );
-    const commentaryIndexes = new Set<number>();
-    const mediaUrls = Array.from(
-      new Set(
-        message.content.flatMap((value, index) => {
-          const block = asOptionalRecord(value);
-          if (commentaryBlocks.has(value)) {
-            commentaryIndexes.add(index);
+    const commentarySplits = new Map<number, CommentaryChoices | undefined>();
+    const sources = new Map<string, { mediaUrls: string[] }>();
+    const retain = (url: string) => {
+      const retained = authoredMedia
+        ? authoredMedia.has(url)
+        : hasHttpUrlPrefix(url) && Array.isArray(recordedUrls) && recordedUrls.includes(url);
+      if (!retained) {
+        return false;
+      }
+      const payload = { mediaUrls: [trySafeFileURLToPath(url) ?? url] };
+      const split = authoredMedia?.get(url);
+      if (split) {
+        const choice: RelativeMediaSplit = {
+          ...split,
+          listCaption: split.listCaption && { source: `MEDIA:${url}`, text: "", raw: true },
+        };
+        applyReplyMediaDirectives(payload, { relativeMediaSplits: new Map([[url, choice]]) });
+      }
+      sources.set(url, payload);
+      return true;
+    };
+    for (const [index, value] of message.content.entries()) {
+      if (!commentaryBlocks.has(value)) {
+        continue;
+      }
+      const block = asOptionalRecord(value);
+      if (typeof block?.text !== "string") {
+        continue;
+      }
+      const parsed = splitMediaFromOutput(block.text, { relativeMedia: "prepare" });
+      commentarySplits.set(index, parsed.relativeMediaSplits);
+      for (const url of parsed.mediaUrls ?? []) {
+        if (retain(url)) {
+          continue;
+        }
+        const split = parsed.relativeMediaSplits?.get(url);
+        if (split) {
+          const keptPrefix = split.prefix && retain(split.prefix);
+          for (const part of keptPrefix ? split.parts.slice(-1) : split.parts) {
+            retain(part);
           }
-          return block && commentaryIndexes.has(index) && typeof block.text === "string"
-            ? (splitMediaFromOutput(block.text).mediaUrls ?? []).filter((url) =>
-                authoredMedia.has(url),
-              )
-            : [];
-        }),
-      ),
-    );
-    const key = `${target.sessionId}:${messageId}`;
-    if (mediaUrls.length === 0 || seen.has(key)) {
+        }
+      }
+    }
+    const mediaUrls = [...sources.keys()];
+    if (!mediaUrls.length) {
       return;
     }
     seen.add(key);
-    const runId = params.getRunId();
     const scope = {
       ...target,
       storePath:
@@ -219,14 +308,13 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
               return;
             }
             const managedMedia = new Map<string, AssistantDisplayContentBlock[]>();
+            const captions = new Map<string, string>();
             let committed = false;
             try {
               await withChannelReadAuthority(mediaScope.assertCurrent, async () => {
                 const payloads = await normalizeWebchatReplyMediaPathsForDisplay({
                   ...mediaScope,
-                  payloads: mediaUrls.map((url) => ({
-                    mediaUrls: [trySafeFileURLToPath(url) ?? url],
-                  })),
+                  payloads: [...sources.values()],
                 });
                 const localRoots = getWebchatReplyMediaLocalRoots(mediaScope);
                 assertCurrent();
@@ -240,12 +328,14 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                     assertCurrent: mediaScope.assertCurrent,
                     abortSignal: params.abortSignal,
                   });
-                  blocks.push(
-                    ...(getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? []).map(
-                      buildManagedMediaFailureBlock,
-                    ),
-                  );
-                  managedMedia.set(mediaUrls[index]!, blocks);
+                  const url = mediaUrls[index]!;
+                  const failures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
+                  const caption = stripReplyMediaFailureFallback(payload.text, failures);
+                  if (caption) {
+                    captions.set(url, caption);
+                  }
+                  blocks.push(...failures.map(buildManagedMediaFailureBlock));
+                  managedMedia.set(url, blocks);
                   assertCurrent();
                 }
               });
@@ -271,15 +361,18 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                       blocks,
                     ]),
                   );
+                  const managedUrls = new Set(managedMedia.keys());
                   const displayContent: unknown[] = [];
                   for (const [index, raw] of originalContent.entries()) {
                     const block = asOptionalRecord(raw);
-                    if (!block || !commentaryIndexes.has(index) || typeof block.text !== "string") {
+                    if (!block || !commentarySplits.has(index) || typeof block.text !== "string") {
                       displayContent.push(raw);
                       continue;
                     }
-                    const segments = splitAssistantMediaText(block.text, (source) =>
-                      mediaByKey.get(normalizeMediaReferenceForComparison(source)),
+                    const segments = splitAssistantMediaText(
+                      block.text,
+                      (source) => mediaByKey.get(normalizeMediaReferenceForComparison(source)),
+                      managedUrls,
                     ).segments ?? [{ type: "text" as const, text: block.text }];
                     displayContent.push({ ...block, text: "" });
                     for (const segment of segments) {
@@ -291,6 +384,10 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                             { ...block, text: `MEDIA:${segment.url}` },
                           ]),
                         );
+                        const caption = captions.get(segment.url);
+                        if (caption && commentarySplits.get(index)?.has(segment.url)) {
+                          displayContent.push({ ...block, text: caption });
+                        }
                       }
                     }
                   }

@@ -42,7 +42,6 @@ import {
   isChatHistoryToolActivityBlock,
   isProjectedForwardedMessage,
   markChatHistoryDisplayTruncated,
-  shouldPreserveAssistantControlReplyText,
   stripAssistantMediaDirectivesForDisplay,
   stripPrivateToolCallContextForDisplay,
   takeAssistantManagedMediaUrlsForDisplay,
@@ -570,7 +569,7 @@ export function sanitizeChatHistoryMessage(
   }
 
   const stripAssistantMedia =
-    role === "assistant" && !shouldPreserveAssistantControlReplyText(entry);
+    role === "assistant" && managedMedia.urls.length > 0 && !isProjectedForwardedMessage(entry);
 
   const projectText = (text: string) => {
     const res = truncateChatHistoryText(text, maxChars, preserveExactToolPayload, resultMaxChars);

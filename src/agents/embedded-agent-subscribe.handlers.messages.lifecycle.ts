@@ -256,7 +256,10 @@ export function handleMessageEnd(
   const parsedText = parseReplyDirectives(text);
   recordPendingAssistantReplyDirectives(ctx.state, parsedText);
   const cleanedText = parsedText.text;
-  const { mediaUrls } = resolveSendableOutboundReplyParts(parsedText, { text: "" });
+  const preview = parsedText.relativeMediaSplits
+    ? parseReplyDirectives(text, { preserveRelativeMediaBoundaries: true })
+    : parsedText;
+  const { mediaUrls } = resolveSendableOutboundReplyParts(preview, { text: "" });
   const managedMediaUrls = resolveManagedStreamMediaUrls(ctx.state, mediaUrls);
 
   const sourceMessage = { ...assistantMessage, content: sourceContent };
@@ -326,7 +329,7 @@ export function handleMessageEnd(
   if (canEmitReply()) {
     ctx.emitAssistantStreamData(
       {
-        text: cleanedText,
+        text: preview.text,
         delta: "",
         mediaUrls: mediaUrls.length ? mediaUrls : undefined,
         managedMediaUrls: managedMediaUrls.length ? managedMediaUrls : undefined,

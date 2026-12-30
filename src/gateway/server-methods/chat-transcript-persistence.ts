@@ -105,9 +105,46 @@ function mergeAssistantDisplayContent(
   return content;
 }
 
+type AssistantMediaLookup = (source: string) => readonly AssistantDisplayContentBlock[] | undefined;
+
+function splitResolvedAssistantMedia(
+  text: string,
+  mediaFor: AssistantMediaLookup,
+  options: Parameters<typeof splitMediaFromOutput>[1] = {},
+) {
+  const params = { ...options, relativeMedia: "prepare" as const };
+  const parsed = splitMediaFromOutput(text, params);
+  if (!parsed.relativeMediaSplits?.size) {
+    return parsed;
+  }
+  const expanded = new Set<string>();
+  for (const [source, { parts, prefix, listCaption }] of parsed.relativeMediaSplits) {
+    const group = mediaFor(source);
+    if (!listCaption || !group?.length) {
+      continue;
+    }
+    const placed = (part: string) => mediaFor(part)?.some((block) => group.includes(block));
+    const joinedPrefix = prefix && placed(prefix);
+    if (!joinedPrefix && !parts.some(placed)) {
+      continue;
+    }
+    expanded.add(source);
+    if (prefix && !joinedPrefix) {
+      expanded.add(prefix);
+    }
+    for (const previous of listCaption.expandedLists ?? []) {
+      expanded.add(previous);
+    }
+  }
+  return expanded.size
+    ? splitMediaFromOutput(text, { ...params, expandedLists: expanded })
+    : parsed;
+}
+
 export function splitAssistantMediaText(
   text: string,
-  mediaFor: (source: string) => readonly AssistantDisplayContentBlock[] | undefined,
+  mediaFor: AssistantMediaLookup,
+  knownMediaUrls?: ReadonlySet<string>,
 ) {
   const isUnsupportedFile = (source: string) => {
     const group = mediaFor(source);
@@ -122,13 +159,14 @@ export function splitAssistantMediaText(
     );
   };
   const kept: string[] = [];
-  const parsed = splitMediaFromOutput(text);
+  const parsed = splitResolvedAssistantMedia(text, mediaFor, { knownMediaUrls });
   if (
     !parsed.segments?.some((segment) => segment.type === "media" && isUnsupportedFile(segment.url))
   ) {
     return { parsed, segments: parsed.segments, kept };
   }
-  const { segments } = splitMediaFromOutput(text, {
+  const { segments } = splitResolvedAssistantMedia(text, mediaFor, {
+    knownMediaUrls,
     keepFileLink: (destination) => {
       const keep = isUnsupportedFile(destination);
       if (keep) {
@@ -198,6 +236,8 @@ export function buildAssistantDisplayRewrite(params: {
       : [],
   );
   const authoredText = extractAssistantPhaseText(params.message);
+  const mediaFor = (source: string) =>
+    params.mediaBySource?.get(normalizeMediaReferenceForComparison(source));
   const nativeMirror = Boolean(
     readNonBlankString(transcriptEventRecord(params.message["__openclaw"])?.externalId),
   );
@@ -205,7 +245,7 @@ export function buildAssistantDisplayRewrite(params: {
     const caption =
       authoredText &&
       sanitizeAssistantDisplayText(
-        splitMediaFromOutput(authoredText, { preserveTrailingWhitespace }).text,
+        splitResolvedAssistantMedia(authoredText, mediaFor, { preserveTrailingWhitespace }).text,
       );
     return caption
       ? findAssistantCaptionBlocks({
@@ -236,10 +276,7 @@ export function buildAssistantDisplayRewrite(params: {
       continue;
     }
     if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
-      const mediaBySource = params.mediaBySource;
-      const split = splitAssistantMediaText(block.text, (source) =>
-        mediaBySource.get(normalizeMediaReferenceForComparison(source)),
-      );
+      const split = splitAssistantMediaText(block.text, mediaFor);
       const parsed = split.parsed;
       const segments = split.segments ?? [];
       const visibleText = sanitizeAssistantDisplayText(parsed.text);
@@ -257,9 +294,7 @@ export function buildAssistantDisplayRewrite(params: {
       if (hasManagedSlot && (retainOriginalText || matchingText.length > 0 || !visibleText)) {
         for (const segment of segments) {
           if (segment.type === "media") {
-            const group = params.mediaBySource.get(
-              normalizeMediaReferenceForComparison(segment.url),
-            );
+            const group = mediaFor(segment.url);
             for (const sourceBlock of group ?? []) {
               const media = preparedBlocks.get(sourceBlock);
               if (media && !consumedDisplay.has(media)) {
@@ -276,9 +311,7 @@ export function buildAssistantDisplayRewrite(params: {
           }
         }
         for (const source of split.kept) {
-          for (const sourceBlock of mediaBySource.get(
-            normalizeMediaReferenceForComparison(source),
-          ) ?? []) {
+          for (const sourceBlock of mediaFor(source) ?? []) {
             const media = preparedBlocks.get(sourceBlock);
             if (media) {
               consumedDisplay.add(media);
@@ -300,7 +333,7 @@ export function buildAssistantDisplayRewrite(params: {
     ) {
       continue;
     }
-    const splitText = splitMediaFromOutput(block.text).text;
+    const splitText = splitResolvedAssistantMedia(block.text, mediaFor).text;
     if (splitText === block.text && /\bMEDIA:/iu.test(block.text)) {
       continue;
     }
@@ -413,7 +446,7 @@ function findAssistantTranscriptMessageByTurnIndexAndMediaInEvents(
   if (!found || !text) {
     return null;
   }
-  const parsed = splitMediaFromOutput(text);
+  const parsed = splitMediaFromOutput(text, { relativeMedia: "prepare" });
   const actualMedia = mediaReferenceSet(parsed.mediaUrls ?? []);
   const exactMediaMatch =
     actualMedia.size === expectedMedia.size &&

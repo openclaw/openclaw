@@ -28,6 +28,38 @@ const image = (name: string) => `https://x.test/${name}.png`;
 const images = (...names: string[]) => names.map(image);
 
 describe("outbound payloads", () => {
+  it.each([
+    ["art/cover other/detail.png", "Ready"],
+    ["art/cover and other/detail.png", "Ready\nand"],
+  ])("keeps saved file boundaries when replaying MEDIA:%s", (source, text) => {
+    const mediaUrls = ["art/cover", "other/detail.png"];
+    const plan = createPlan([{ text: `Ready\nMEDIA:${source}`, mediaUrls }]);
+    expect(toMirror(plan)).toEqual({ text, mediaUrls });
+  });
+
+  it.each([
+    ["my folder/file.png", "my folder/file.png"],
+    ["reports/Sample Folder/Sample Report.pdf", "reports/Sample Folder/Sample Report.pdf"],
+    ['"art/cover other/detail.png"', "art/cover other/detail.png"],
+  ])("keeps a single file for MEDIA:%s", (source, mediaUrl) => {
+    expect(mirror({ text: `Ready\nMEDIA:${source}` })).toEqual({
+      text: "Ready",
+      mediaUrls: [mediaUrl],
+    });
+  });
+
+  it.each(["art/cover other/detail.png", "art/cover and other/detail.png"])(
+    "keeps the saved grouped source for MEDIA:%s despite prior split candidates",
+    (mediaUrl) => {
+      const parts = ["art/cover", "other/detail.png"];
+      const payload = setReplyPayloadMetadata(
+        { text: `Ready\nMEDIA:${mediaUrl}`, mediaUrl },
+        { relativeMediaSplits: new Map([[mediaUrl, { parts }]]) },
+      );
+      expect(mirror(payload)).toEqual({ text: "Ready", mediaUrls: [mediaUrl] });
+    },
+  );
+
   it("deduplicates a file URL directive with its explicit local path: café 100% image.png", () => {
     const fileName = "café 100% image.png";
 

@@ -11,6 +11,7 @@ import type { ReplyToMode } from "../config/types.base.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.types.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
+import type { RelativeMediaSplit } from "../media/parse-output.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyPayload, ReplyPayloadTtsSupplement } from "../shared/reply-payload.types.js";
 import type { CommandOwnerAssertion } from "./command-owner-authority.js";
@@ -277,6 +278,7 @@ export type ReplyPayloadMetadata = {
   ttsExplicit?: true;
   ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
+  relativeMediaSplits?: ReadonlyMap<string, RelativeMediaSplit>;
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
   toolCreatedMediaUrls?: readonly string[];
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
@@ -386,10 +388,17 @@ export function stripReplyPayloadResponsePrefix(payload: object, text: string): 
   return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
 }
 
-export function addReplyPayloadMediaFailures<T extends object>(
+export function applyReplyMediaDirectives<T extends object>(
   payload: T,
-  failures: readonly ReplyMediaFailure[] | undefined,
+  directives?: {
+    mediaFailures?: readonly ReplyMediaFailure[];
+    relativeMediaSplits?: ReplyPayloadMetadata["relativeMediaSplits"];
+  },
 ): T {
+  const failures = directives?.mediaFailures;
+  if (directives?.relativeMediaSplits) {
+    setReplyPayloadMetadata(payload, { relativeMediaSplits: directives.relativeMediaSplits });
+  }
   if (!failures?.length) {
     return payload;
   }

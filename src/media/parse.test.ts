@@ -449,6 +449,84 @@ describe("splitMediaFromOutput", () => {
     expectOrderedMediaOutputCase(input, urls);
   });
 
+  it.each(["v1.2", "v1.beta", "v1.0.rc1", "Q4.final", "project.draft"])(
+    "keeps a %s folder together unless the separate references are known",
+    (version) => {
+      const parts = [`reports/${version}`, "Draft/summary.pdf"];
+      const source = parts.join(" ");
+      const input = `MEDIA:${source}`;
+      expectParsedMediaOutputCase(input, { mediaUrls: parts });
+      const result = expectParsedMediaOutputCase(
+        input,
+        { mediaUrls: [source] },
+        { relativeMedia: "prepare" },
+      );
+      expect(result.relativeMediaSplits?.get(source)?.parts).toEqual(parts);
+      expectParsedMediaOutputCase(
+        input,
+        { mediaUrls: parts },
+        {
+          relativeMedia: "prepare",
+          knownMediaUrls: new Set(parts),
+        },
+      );
+    },
+  );
+
+  it.each([true, false])("preserves a quoted file and its list (quoted first: %s)", (first) => {
+    const parts = ["art/cover", "other/detail.png"];
+    const file = parts.join(" ");
+    const lines = [`MEDIA:${file}`, `MEDIA:"${file}"`];
+    const mediaUrls = first ? [file, ...parts] : [...parts, file];
+    const result = expectParsedMediaOutputCase(
+      (first ? lines.toReversed() : lines).join("\n"),
+      { mediaUrls },
+      { relativeMedia: "prepare" },
+    );
+    expect(result.segments).toEqual(mediaUrls.map((url) => ({ type: "media", url })));
+    expect(result.relativeMediaSplits).toBeUndefined();
+  });
+
+  it("keeps identical unquoted directives eligible for workspace resolution", () => {
+    const source = "art/cover other/detail.png";
+    const result = expectParsedMediaOutputCase(
+      `MEDIA:${source}\nMEDIA:${source}`,
+      { mediaUrls: [source, source] },
+      { relativeMedia: "prepare" },
+    );
+    expect(result.relativeMediaSplits?.get(source)?.parts).toEqual(source.split(" "));
+  });
+
+  it.each([
+    "reports/Sample Folder/Sample Report.pdf",
+    "reports/2026.pdf Final Draft/summary.pdf",
+    "reports/Quarterly Finance/2026.pdf Draft/summary.pdf",
+    "reports/Quarterly reports/summary.pdf",
+    "reports/Quarterly Finance/2026.final Draft/summary.pdf",
+    "My Reports/January Summary.pdf",
+    "reports/Annual report.v2 final.pdf",
+    "reports/Quarterly reports/summary.v2 final.pdf",
+  ])("prepares an unquoted relative path: %s", (source) => {
+    expectParsedMediaOutputCase(
+      `Ready\nMEDIA:${source}\nDone`,
+      { text: "Ready\nDone", mediaUrls: [source] },
+      { relativeMedia: "prepare" },
+    );
+  });
+
+  it("keeps a shorter file candidate separate from directory words and the next attachment", () => {
+    const report = "reports/Quarterly Finance/2026.pdf Final  Team Draft/summary.pdf";
+    const parsed = expectParsedMediaOutputCase(
+      `MEDIA:${report} art/next.png See below`,
+      { text: "See below", mediaUrls: [report, "art/next.png"] },
+      { relativeMedia: "prepare" },
+    );
+    expect(parsed.relativeMediaSplits?.get(report)).toMatchObject({
+      parts: ["reports/Quarterly", "Finance/2026.pdf", "Draft/summary.pdf"],
+      prefix: "reports/Quarterly Finance/2026.pdf",
+    });
+  });
+
   it.each([
     ["/tmp/album.v1/photo.png copy.png", "MEDIA:/tmp/album.v1/photo.png copy.png"],
     ["./screenshots/image.png", "MEDIA:./screenshots/image.png"],
@@ -562,7 +640,10 @@ describe("splitMediaFromOutput", () => {
       ["/tmp/project /first image.png", "/tmp/second.png"],
     ],
     ['MEDIA:"/tmp/ends" "/tmp/second.png"', ["/tmp/ends", "/tmp/second.png"]],
-    ["MEDIA:media/a.png media/b.png", ["media/a.png", "media/b.png"]],
+    ["MEDIA:media/v1.custom other/item.xyz", ["media/v1.custom", "other/item.xyz"]],
+    ['MEDIA:"media/cover" album/detail.png', ["media/cover", "album/detail.png"]],
+    ['MEDIA:media/cover "album/detail.png"', ["media/cover", "album/detail.png"]],
+    ["MEDIA:media/cover album/detail", ["media/cover", "album/detail"]],
     ["MEDIA:/tmp/a.png media/b.png", ["/tmp/a.png", "media/b.png"]],
     ["MEDIA:./a.png ./b.png", ["./a.png", "./b.png"]],
     ["MEDIA:/tmp/a.png https://example.com/b.png", ["/tmp/a.png", "https://example.com/b.png"]],
@@ -582,6 +663,44 @@ describe("splitMediaFromOutput", () => {
     ["MEDIA:/tmp/project screenshots/../../.env /tmp/safe/second.png", ["/tmp/safe/second.png"]],
   ] as const)("keeps separate media items on one directive line: %s", (input, mediaUrls) => {
     expectOrderedMediaOutputCase(input, mediaUrls);
+    expectParsedMediaOutputCase(input, { mediaUrls }, { relativeMedia: "prepare" });
+  });
+
+  it.each([
+    ["media/a.png", "media/b.png"],
+    ["media/v1.png", "notes/v1.txt"],
+    ["notes/v1.txt", "other/detail.png"],
+    ["reports/2026.pdf", "Draft/summary.pdf"],
+  ])("preserves both readings of %s %s until preparation", (first, second) => {
+    const parts = [first, second];
+    const source = parts.join(" ");
+    const input = `MEDIA:${source}`;
+    expectOrderedMediaOutputCase(input, parts);
+    expectParsedMediaOutputCase(input, { mediaUrls: parts }, { relativeMedia: "preserve-list" });
+    const parsed = expectParsedMediaOutputCase(
+      input,
+      { mediaUrls: [source] },
+      { relativeMedia: "prepare" },
+    );
+    expect(parsed.relativeMediaSplits?.get(source)?.parts).toEqual(parts);
+    expectParsedMediaOutputCase(
+      input,
+      { mediaUrls: parts },
+      { relativeMedia: "prepare", knownMediaUrls: new Set(parts) },
+    );
+  });
+
+  it.each([
+    [
+      "MEDIA:media/First Album/one.png media/Second Album/two.png",
+      ["media/First Album/one.png", "media/Second Album/two.png"],
+    ],
+    [
+      "MEDIA:media\\First  Album\\one.png https://example.com/two.png",
+      ["media\\First  Album\\one.png", "https://example.com/two.png"],
+    ],
+  ] as const)("prepares separate relative items on one directive line: %s", (input, mediaUrls) => {
+    expectParsedMediaOutputCase(input, { mediaUrls }, { relativeMedia: "prepare" });
   });
 
   it.each([

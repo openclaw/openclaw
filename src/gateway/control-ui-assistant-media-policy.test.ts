@@ -656,6 +656,24 @@ it("reads a Windows device file URL exactly like its drive path", async () => {
   expect(devicePaths()).toEqual(drive);
 });
 
+it("keeps message-scoped downloads bound to the two original text references", async () => {
+  state.auth.mockResolvedValue({ authMethod: "token", operatorScopes: ["operator.sessions.read"] });
+  const originals = ["art/cover", "other/detail.png"];
+  const combined = originals.join(" ");
+  state.message = { role: "assistant", content: [{ type: "text", text: `MEDIA:${combined}` }] };
+  onTestFinished(() => {
+    state.message = undefined;
+  });
+  const options = { messageId: "device-message" };
+  await image(combined);
+  for (const source of originals) {
+    await image(source);
+    const ticket = await mediaTicket(source, options);
+    await expectBytes(source, { ...options, ticket });
+  }
+  await expectWithheld(combined, options);
+});
+
 it("matches message-scoped device-folder media by the device's path rules", async () => {
   entry.permissionMode = "full";
   const folder = "C:\\work\\project";

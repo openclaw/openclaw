@@ -1,6 +1,6 @@
 import {
+  applyReplyMediaDirectives,
   applyReplyPayloadTargetPolicy,
-  addReplyPayloadMediaFailures,
   copyReplyPayloadMetadata,
   formatBtwTextForExternalDelivery,
   isRenderablePayload,
@@ -138,6 +138,8 @@ function normalizeRawOutboundPayload(
     return prepareProviderFailurePayload(payload, { cfg: context.cfg, channel: context.surface });
   }
   const parsed = parseReplyDirectives(stripLeadingInboundMetadata(payload.text ?? ""), {
+    knownMedia: payload,
+    preserveRelativeMediaBoundaries: true,
     extractMarkdownImages: context.extractMarkdownImages,
   });
   const explicitMediaUrls = payload.mediaUrls ?? parsed.mediaUrls;
@@ -173,10 +175,13 @@ function normalizeRawOutboundPayload(
       audioAsVoice: Boolean(payload.audioAsVoice || parsed.audioAsVoice),
     }),
   );
-  addReplyPayloadMediaFailures(normalizedPayload, [
-    ...(parsed.mediaFailures ?? []),
-    ...(strippedParsed === parsed ? [] : (strippedParsed.mediaFailures ?? [])),
-  ]);
+  applyReplyMediaDirectives(normalizedPayload, {
+    relativeMediaSplits: parsed.relativeMediaSplits,
+    mediaFailures: [
+      ...(parsed.mediaFailures ?? []),
+      ...(strippedParsed === parsed ? [] : (strippedParsed.mediaFailures ?? [])),
+    ],
+  });
   return normalizedPayload;
 }
 

@@ -1,11 +1,12 @@
 import {
-  addReplyPayloadMediaFailures,
+  applyReplyMediaDirectives,
   copyReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import {
   applyPreparedReplyMedia,
   createReplyMediaSourcePreparer,
+  prepareReplyPayloadMedia,
 } from "../../auto-reply/reply/reply-media-paths.js";
 import { resolveSendableOutboundReplyParts } from "../../infra/outbound/reply-payload-parts.js";
 import { createBoundedOutboundMediaReadFile } from "../../media/bounded-read-file.js";
@@ -64,7 +65,9 @@ export async function prepareHarnessReplyMedia(params: {
     },
   });
   if (request.kind === "payload") {
-    const directives = parseReplyDirectives(request.payload.text ?? "");
+    const directives = parseReplyDirectives(request.payload.text ?? "", {
+      knownMedia: request.payload,
+    });
     const payload = copyReplyPayloadMetadata(request.payload, {
       ...request.payload,
       text: directives.text,
@@ -78,8 +81,8 @@ export async function prepareHarnessReplyMedia(params: {
       ...(directives.replyToId ? { replyToId: directives.replyToId } : {}),
       ...(directives.replyToCurrent ? { replyToCurrent: true } : {}),
     });
-    const prepared = await prepare(resolveSendableOutboundReplyParts(payload).mediaUrls);
-    addReplyPayloadMediaFailures(payload, directives.mediaFailures);
+    applyReplyMediaDirectives(payload, directives);
+    const prepared = await prepareReplyPayloadMedia([payload], prepare);
     assertCurrent();
     return { kind: "payload", payload: applyPreparedReplyMedia(payload, prepared) };
   }
@@ -104,10 +107,7 @@ export async function prepareHarnessReplyMedia(params: {
     didSendDeterministicApprovalPrompt: result.didSendDeterministicApprovalPrompt,
     runAborted: result.terminal.kind === "aborted",
   });
-  const sources = [
-    ...new Set(payloads.flatMap((payload) => resolveSendableOutboundReplyParts(payload).mediaUrls)),
-  ];
-  const preparedMedia = await prepare(sources);
+  const preparedMedia = await prepareReplyPayloadMedia(payloads, prepare);
   assertCurrent();
   return { kind: "attempt", preparedMedia };
 }

@@ -123,6 +123,7 @@ export function stripAssistantMediaDirectivesForDisplay(
   const managed = new Set(managedMediaUrls.map((url) => url.trim()).filter(Boolean));
   const parsed = splitMediaOutput(text, {
     extractAudioDirectives: false,
+    knownMediaUrls: managed,
   });
   if (
     !parsed.mediaUrls?.some(
@@ -253,13 +254,6 @@ export function hasAssistantNonTextContent(message: unknown, includeReasoning = 
 
 export function hasAssistantDisplayableNonTextContent(message: unknown): boolean {
   return hasAssistantNonTextContent(message, false);
-}
-
-export function shouldPreserveAssistantControlReplyText(message: Record<string, unknown>): boolean {
-  if (isProjectedForwardedMessage(message)) {
-    return true;
-  }
-  return hasAssistantDisplayableNonTextContent(message);
 }
 
 export function asRoleContentMessage(message: Record<string, unknown>): RoleContentMessage | null {

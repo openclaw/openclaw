@@ -7,8 +7,8 @@ import {
 import type { FenceScanState } from "../../packages/markdown-core/src/fences.js";
 import { parseReasoningTagAt } from "../../packages/markdown-core/src/reasoning-tag-parser.js";
 import {
-  addReplyPayloadMediaFailures,
   appendReplyMediaFailures,
+  applyReplyMediaDirectives,
 } from "../auto-reply/reply-payload.js";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
 import { createStreamingDirectiveSnapshotAccumulator } from "../auto-reply/reply/streaming-directives.js";
@@ -514,7 +514,7 @@ export function createStreamRendering({
       replyToTag,
       replyToCurrent,
     };
-    addReplyPayloadMediaFailures(payload, mediaFailures);
+    applyReplyMediaDirectives(payload, splitResult);
     const emittedBlockSourceRange =
       chunk === blockReplyText &&
       cleanedText === chunk &&

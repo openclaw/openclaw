@@ -6,10 +6,15 @@ import { mergeAttemptToolMediaPayloads } from "../../agents/embedded-agent-runne
 import { consumePendingToolMediaIntoReply } from "../../agents/embedded-agent-subscribe.handlers.messages.replies.js";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
+import {
+  applyReplyMediaDirectives,
+  getReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { splitMediaFromOutput } from "../../media/parse.js";
 import { getMediaDir, saveMediaBuffer } from "../../media/store.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
@@ -333,6 +338,62 @@ describe("WebChat reply media workspace ownership", () => {
     },
   );
 
+  it("stages grouped commentary files in order and reports only the missing sibling", async () => {
+    const { cfg, workspaceDir } = createMediaTestContext({ allowRead: true });
+    const scope = await seedScope(cfg, {});
+    await writeMedia(path.join(workspaceDir, "art/cover"));
+    await writeMedia(path.join(workspaceDir, "other/detail.png"));
+    const [both, partial] = await normalizeWebchatReplyMediaPathsForDisplay({
+      ...scope,
+      payloads: ["detail.png", "missing.png"].map((name) => {
+        const parsed = splitMediaFromOutput(`MEDIA:art/cover other/${name}`, {
+          relativeMedia: "prepare",
+        });
+        return applyReplyMediaDirectives({ mediaUrls: parsed.mediaUrls }, parsed);
+      }),
+    });
+    expect(both?.attachments?.map(({ name }) => name)).toEqual(["cover", "detail.png"]);
+    await expectImage(both?.mediaUrls?.[0]);
+    await expectImage(both?.mediaUrls?.[1]);
+    const retained = expectDefined(partial, "partial reply");
+    expect(retained.attachments?.map(({ name }) => name)).toEqual(["cover"]);
+    expect(getReplyPayloadMetadata(retained)?.assistantMediaFailures).toMatchObject([
+      { code: "file-not-found", label: "missing.png" },
+    ]);
+  });
+
+  it("restores both list captions without trusting the audio URL between them", async () => {
+    const { cfg, workspaceDir } = createMediaTestContext({ allowRead: true });
+    const scope = await seedScope(cfg, {});
+    const audio = "https://example.org/voice.mp3";
+    for (const name of ["art/one.png", "other/two.png", "art/three.png", "other/four.png"]) {
+      await writeMedia(path.join(workspaceDir, name));
+    }
+    const parsed = splitMediaFromOutput(
+      `Ready\nMEDIA:art/one.png and other/two.png\nMEDIA:${audio}\nMEDIA:art/three.png or other/four.png`,
+      { relativeMedia: "prepare" },
+    );
+    const payload = applyReplyMediaDirectives(
+      { text: parsed.text, mediaUrls: parsed.mediaUrls },
+      parsed,
+    );
+    const [reply] = await normalizeWebchatReplyMediaPathsForDisplay({
+      ...scope,
+      payloads: [payload],
+    });
+    expect(reply?.text).toBe("Ready\nand\nor");
+    expect(reply?.mediaUrls?.[2]).toBe(audio);
+    expect(reply?.trustedLocalMedia).toBeUndefined();
+    expect(reply?.attachments?.map(({ name }) => name)).toEqual([
+      "one.png",
+      "two.png",
+      undefined,
+      "three.png",
+      "four.png",
+    ]);
+    expect(reply?.attachments?.[2]?.trustedLocalMedia).toBeUndefined();
+  });
+
   it.each([undefined, ["sessions_history"]])(
     "gives a participant files made for the reply but not ones it only names",
     async (tools) => {
@@ -367,6 +428,11 @@ describe("WebChat reply media workspace ownership", () => {
       const [created] = await normalize(participant, [file], true);
       const [named] = await normalize(participant, [file]);
       const reply = { text: "Ready.", mediaUrls: ["./report.png", upload] };
+      await writeMedia(path.join(workspaceDir, "art/cover"));
+      await writeMedia(path.join(workspaceDir, "other/detail.png"));
+      const grouped = splitMediaFromOutput("MEDIA:art/cover other/detail.png", {
+        relativeMedia: "prepare",
+      });
       const mixed = await normalizeWebchatReplyMediaPathsForDisplay({
         ...participant,
         payloads: [
@@ -384,6 +450,13 @@ describe("WebChat reply media workspace ownership", () => {
             },
             { ...reply, mediaUrls: [...reply.mediaUrls, file] },
           ),
+          applyReplyMediaDirectives(
+            {
+              mediaUrls: [...(grouped.mediaUrls ?? []), upload, file],
+              attachments: [{}, {}, { trustedLocalMedia: true }],
+            },
+            grouped,
+          ),
         ],
       });
       expect(created?.mediaUrls).toHaveLength(1);
@@ -392,6 +465,7 @@ describe("WebChat reply media workspace ownership", () => {
       expect(mixed.map((payload) => payload.attachments?.map(({ name }) => name))).toEqual([
         visible,
         visible,
+        tools ? ["chart.png"] : ["cover", "detail.png", "chart.png"],
       ]);
     },
   );

@@ -29,7 +29,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
-import { isPathInside } from "../../infra/path-guards.js";
+import { hasNodeErrorCode, isPathInside } from "../../infra/path-guards.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { ImageOptimizationLimitError } from "../../media/image-optimization-error.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
@@ -38,6 +38,7 @@ import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
+import type { RelativeMediaSplit } from "../../media/parse-output.js";
 import { resolveAgentScopedHostOutboundMediaAccess } from "../../media/read-capability.js";
 import { saveMediaFile } from "../../media/store.js";
 import { SaveMediaSourceError } from "../../media/store.shared.js";
@@ -50,6 +51,7 @@ import {
   type ReplyMediaFailure,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { resolveRelativeMediaCaption } from "./reply-directives.js";
 
 const FILE_URL_RE = /^file:/i;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
@@ -84,8 +86,9 @@ function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"]
       return "file-too-large";
     }
     if (
-      (current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
-      current.code === "not-found"
+      ((current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
+        current.code === "not-found") ||
+      (depth === 0 && hasNodeErrorCode(current, "ENOENT"))
     ) {
       return "file-not-found";
     }
@@ -130,7 +133,7 @@ type PreparedReplyMediaSource = {
 
 export type PreparedReplyMedia = readonly {
   source: string;
-  outcome: PreparedReplyMediaSource | { failure: ReplyMediaFailure };
+  outcome: PreparedReplyMediaSource | { failure: ReplyMediaFailure; notFile?: boolean };
 }[];
 
 type ReplyMediaSourcePreparationParams = {
@@ -470,7 +473,12 @@ export function createReplyMediaSourcePreparer(
             MAX_FAILURE_LABEL_LENGTH,
           );
         }
-        prepared.push({ source, outcome: { failure } });
+        const notFile =
+          (error instanceof FsSafeError ||
+            error instanceof LocalMediaAccessError ||
+            error instanceof SaveMediaSourceError) &&
+          error.code === "not-file";
+        prepared.push({ source, outcome: notFile ? { failure, notFile } : { failure } });
         logVerbose(`dropping blocked reply media: reason=${failure.code}`);
       }
     }
@@ -555,6 +563,63 @@ export function createReplyMediaSourcePreparer(
   };
 }
 
+function canTryJoinedPath(outcome: PreparedReplyMedia[number]["outcome"] | undefined) {
+  return (
+    outcome &&
+    "failure" in outcome &&
+    (outcome.failure.code === "file-not-found" || outcome.notFile)
+  );
+}
+
+export async function prepareReplyPayloadMedia(
+  payloads: readonly ReplyPayload[],
+  prepare: ReturnType<typeof createReplyMediaSourcePreparer>,
+): Promise<PreparedReplyMedia> {
+  const sources = new Set<string>();
+  const groups = new Map<string, readonly string[]>();
+  const longerPaths = new Map<string, readonly string[]>();
+  for (const payload of payloads) {
+    const splits = getReplyPayloadMetadata(payload)?.relativeMediaSplits;
+    for (const source of resolveSendableOutboundReplyParts(payload).mediaUrls) {
+      const split = splits?.get(source);
+      if (!split) {
+        sources.add(source);
+        continue;
+      }
+      const { parts, prefix } = split;
+      if (prefix) {
+        groups.set(prefix, parts.slice(0, -1));
+        longerPaths.set(source, [...parts, prefix]);
+      } else {
+        groups.set(source, parts);
+      }
+      for (const part of parts) {
+        sources.add(part);
+      }
+    }
+  }
+  const prepared = [...(await prepare([...sources]))];
+  for (const candidates of [groups, longerPaths]) {
+    if (!candidates.size) {
+      continue;
+    }
+    const missing = new Set(
+      prepared.filter(({ outcome }) => canTryJoinedPath(outcome)).map(({ source }) => source),
+    );
+    const alternatives: string[] = [];
+    for (const [source, parts] of candidates) {
+      if (!sources.has(source) && parts.every((part) => missing.has(part))) {
+        alternatives.push(source);
+        sources.add(source);
+      }
+    }
+    if (alternatives.length) {
+      prepared.push(...(await prepare(alternatives)));
+    }
+  }
+  return prepared;
+}
+
 export function applyPreparedReplyMedia(
   payload: ReplyPayload,
   prepared: PreparedReplyMedia,
@@ -564,6 +629,7 @@ export function applyPreparedReplyMedia(
     return payload;
   }
   const bySource = new Map(prepared.map(({ source, outcome }) => [source, outcome]));
+  const splits = getReplyPayloadMetadata(payload)?.relativeMediaSplits;
   const normalizedMedia: string[] = [];
   const normalizedAttachments: NonNullable<ReplyPayload["attachments"]> = [];
   const previousSourceUrls = getReplyPayloadMetadata(payload)?.replyMediaSourceUrls;
@@ -572,8 +638,33 @@ export function applyPreparedReplyMedia(
   let hasTrustedLocalMedia = payload.trustedLocalMedia === true;
   const mediaFailures: ReplyMediaFailure[] = [];
   const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
-  const mediaEntries = collectReplyMediaEntries(payload, mediaList);
-  for (const { url: media, attachment } of mediaEntries) {
+  let caption: RelativeMediaSplit["listCaption"];
+  const selectedLists = new Set<string>();
+  const mediaEntries = collectReplyMediaEntries(payload, mediaList).flatMap((entry) => {
+    const { url, attachment } = entry;
+    const split = splits?.get(url);
+    if (!split) {
+      return [{ url, attachment, original: url }];
+    }
+    const { parts, prefix } = split;
+    const missing = (part: string) => canTryJoinedPath(bySource.get(part));
+    const references =
+      prefix && bySource.has(prefix) && parts.slice(0, -1).every(missing)
+        ? [prefix, ...parts.slice(-1)]
+        : parts;
+    if (bySource.has(url) && (!prefix || references[0] === prefix) && references.every(missing)) {
+      return [{ url, attachment, original: url }];
+    }
+    caption ??= split.listCaption;
+    selectedLists.add(url);
+    if (prefix && references === parts) {
+      selectedLists.add(prefix);
+    }
+    return references
+      .filter((part) => bySource.has(part))
+      .map((part) => ({ url: part, attachment, original: url }));
+  });
+  for (const { url: media, original, attachment } of mediaEntries) {
     const normalized: PreparedReplyMedia[number]["outcome"] = bySource.get(media) ?? {
       mediaUrl: media,
       trustedLocalMedia: false,
@@ -587,12 +678,13 @@ export function applyPreparedReplyMedia(
       continue;
     }
     const normalizedKey = normalizeMediaReferenceForComparison(normalized.mediaUrl);
-    const sourceKey = normalizeMediaReferenceForComparison(media);
+    const sourceKey = normalizeMediaReferenceForComparison(original);
     const sourceUrls = sourcesByReference.get(normalizedKey) ?? new Set<string>();
     for (const source of previousSourceUrls?.get(sourceKey) ?? []) {
       sourceUrls.add(source);
     }
     if (normalized.mediaUrl !== media) {
+      sourceUrls.add(original);
       sourceUrls.add(media);
     }
     if (sourceUrls.size > 0) {
@@ -629,7 +721,11 @@ export function applyPreparedReplyMedia(
           [...sourcesByReference].map(([key, sources]) => [key, [...sources]]),
         )
       : undefined;
-  const text = appendReplyMediaFailures(payload.text, mediaFailures);
+  const resolvedText =
+    caption && caption.text === (payload.text ?? "")
+      ? resolveRelativeMediaCaption(caption, selectedLists)
+      : payload.text;
+  const text = appendReplyMediaFailures(resolvedText, mediaFailures);
   const previousMediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
   const assistantMediaFailures = [...previousMediaFailures, ...mediaFailures];
 
@@ -657,10 +753,7 @@ export function createReplyMediaPathNormalizer(
 ): (payload: ReplyPayload) => Promise<ReplyPayload> {
   const prepare = createReplyMediaSourcePreparer(params, readSource);
   return async (payload) =>
-    applyPreparedReplyMedia(
-      payload,
-      await prepare(resolveSendableOutboundReplyParts(payload).mediaUrls),
-    );
+    applyPreparedReplyMedia(payload, await prepareReplyPayloadMedia([payload], prepare));
 }
 
 export type ReplyMediaContext = {
