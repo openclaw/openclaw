@@ -364,7 +364,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
         "SMS requires accountSid, authToken, and fromNumber or messagingServiceSid.",
       describeAccount: (account) => ({
         accountId: account.accountId,
-        name: account.fromNumber || account.messagingServiceSid || "SMS",
+        name: account.name ?? (account.fromNumber || account.messagingServiceSid || "SMS"),
         configured: isSmsAccountConfigured(account),
         enabled: account.enabled,
       }),
@@ -422,7 +422,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
         const configured = isSmsAccountConfigured(account);
         return {
           accountId: account.accountId,
-          name: account.fromNumber || account.messagingServiceSid || "SMS",
+          name: account.name ?? (account.fromNumber || account.messagingServiceSid || "SMS"),
           enabled: account.enabled,
           configured,
           extra: {

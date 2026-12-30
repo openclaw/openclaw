@@ -13,10 +13,14 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <uv.h>
 
 static napi_value system_error(napi_env env, int error) {
-  napi_throw_error(env, uv_err_name(-error), strerror(error));
+  napi_value message, exception, number;
+  napi_create_string_utf8(env, strerror(error), NAPI_AUTO_LENGTH, &message);
+  napi_create_error(env, NULL, message, &exception);
+  napi_create_int32(env, -error, &number);
+  napi_set_named_property(env, exception, "errno", number);
+  napi_throw(env, exception);
   return NULL;
 }
 

@@ -387,8 +387,9 @@ async function connectRelay(isConnectionAllowed = () => true) {
     focusWindowForTab,
     scheduleTabsSync,
     captureDebugger: owner.capture,
-    captureAccess: (tabId, method) => tabAccessPolicy.capture(tabId, method),
+    captureAccess: tabAccessPolicy.capture,
     requireAccessibleTab: owner.requireTab,
+    requireInputReceipt: tabAccessPolicy.requireInputReceipt,
     requireNavigatedTab: (tabId, epoch) => owner.requireTab(tabId, epoch, true),
     navigateTab: (tabId, epoch, params, isCurrent, sendCommand) => {
       const generation = attachments.get(tabId);

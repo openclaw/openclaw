@@ -341,6 +341,9 @@ export async function refuseCollaborativeSteering(
   const recorder = run.userTurnTranscriptRecorder;
   recorder?.markBlocked();
   try {
+    if (state?.settleCollaborativeSteeringRefusal) {
+      state.collaborativeSteeringRefusalNotice ??= await state.settleCollaborativeSteeringRefusal();
+    }
     recorder?.finishPendingInput?.("cancelled", "policy-refused");
     await recorder?.waitForPendingInputSettlement?.();
     await admitFollowupRunLifecycle(run);
