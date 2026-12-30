@@ -172,6 +172,11 @@ Configuration form edits resume autosave after reconnect, unless the configurati
 changed in the meantime. Then autosave pauses for you to review. Raw
 configuration edits save only when you choose **Save**.
 
+Plugin pages and panels that follow connection changes stay open too. Other
+plugin views, pages a plugin shows in a frame, and **Logbook** load again once the
+connection returns. All of this closes and loads again if the Gateway accepts a
+different account, gives you fewer permissions, or has been replaced.
+
 If a conversation no longer exists after reconnect, for example an Incognito
 conversation after a Gateway restart, the page shows **Session not found**.
 

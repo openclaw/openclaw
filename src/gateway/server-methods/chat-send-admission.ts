@@ -90,6 +90,7 @@ import { captureChatSendReplyTargets, prepareActiveSteerInput } from "./chat-sen
 import {
   admitChatSendUploads,
   assertChatSendExclusiveAdmission,
+  isChatSendSessionAwaitingResult,
   assertChatSendWorkAdmissionCurrent,
   createChatSendWorkAdmission,
   consumeChatSendAdmissionRetry,
@@ -373,7 +374,7 @@ export async function admitChatSend(
         if (entry && !latestEntry) {
           throw new Error(`Session "${sessionKey}" was deleted while starting work. Retry.`);
         }
-        if (p.queueMode !== "steer" && expectedLeafEntryId !== undefined) {
+        if ((request.goalStart || p.queueMode !== "steer") && expectedLeafEntryId !== undefined) {
           assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
@@ -472,7 +473,8 @@ export async function admitChatSend(
             agentId,
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
-          }) === undefined;
+          }) === undefined &&
+          !isChatSendSessionAwaitingResult(session, latestEntry);
         if (p.requireIdle && !idleForInput) {
           throw new Error(CHAT_SESSION_BUSY);
         }
@@ -816,6 +818,9 @@ export async function admitChatSend(
         }),
       localInputAdmission,
       commitInitialInput,
+      ...(handler?.resolvedWorktreeBase
+        ? { resolvedWorktreeBase: handler.resolvedWorktreeBase }
+        : {}),
       setDiscardAbandonedPreparedMedia: setDiscardPreparedMedia,
     },
   };

@@ -137,10 +137,33 @@ it("projects only the saved task destination and waiting state, not private repo
       runId: "internal",
       task: "PRIVATE_TASK",
       result: "PRIVATE_RESULT",
+      completions: [
+        {
+          runId: "child-run",
+          sessionKey: childSessionKey,
+          label: "Fix the parser",
+          outcome: "failed",
+          error: "PRIVATE_ERROR",
+        },
+      ],
     },
   };
   expect(projectStable([message])).toEqual([
-    { ...message, details: { waiting: false, childSessionKey } },
+    {
+      ...message,
+      details: {
+        waiting: false,
+        childSessionKey,
+        completions: [
+          {
+            runId: "child-run",
+            sessionKey: childSessionKey,
+            label: "Fix the parser",
+            outcome: "failed",
+          },
+        ],
+      },
+    },
   ]);
   const [waiting] = projectStable([
     { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
@@ -330,6 +353,29 @@ it("strips attachment capabilities even after another field changed", () => {
       {},
     ),
     assistant([{ type: "attachment", attachment }], {}),
+  );
+});
+
+it("removes Claude Code signatures from thinking blocks only", () => {
+  expectSanitized(
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date.", signature: "opaque" },
+        { type: "reasoning", text: "Check the time.", signature: "opaque", data: "opaque" },
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date." },
+        { type: "reasoning", text: "Check the time." },
+        { type: "redacted_thinking" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
   );
 });
 

@@ -47,7 +47,7 @@ import {
   type OpenAIQuicksilverAuth,
   type OpenAIQuicksilverInboundEvent,
 } from "./realtime-quicksilver-wire.js";
-import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
+import { isOpenAIGptLiveApiModel, usesOpenAIGptLiveCarrierClock } from "./realtime-quicksilver.js";
 
 const OPENAI_QUICKSILVER_READY_TIMEOUT_MS = 15_000;
 const WEBSOCKET_OPEN = 1;
@@ -67,7 +67,10 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
   readonly outputAudioMode = "continuous";
 
   get pacesInputAudio(): boolean {
-    return isOpenAIGptLiveApiModel(this.config.model);
+    return (
+      isOpenAIGptLiveApiModel(this.config.model) &&
+      !usesOpenAIGptLiveCarrierClock(this.config.model, this.config.audioFormat)
+    );
   }
 
   private socket: QuicksilverMediaSocket | undefined;

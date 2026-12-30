@@ -1,4 +1,3 @@
-import type { ChatSubmissionOrder } from "../../app/chat-submissions.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
@@ -81,7 +80,6 @@ export async function dispatchCapturedChatSlashCommand(
   isCurrent: () => boolean,
   runId: string | undefined,
   request: ChatCommandAdmission | undefined,
-  requestOrder: ChatSubmissionOrder | undefined,
 ): Promise<ChatCommandDispatchResult> {
   switch (name) {
     case "new":
@@ -224,7 +222,6 @@ export async function dispatchCapturedChatSlashCommand(
           undefined,
         attachments,
         runId: pendingRunId,
-        steerTargetRunId: requestOrder?.targetRunId,
         queueMode: "steer",
         createdAt: submittedAt,
       },
@@ -235,7 +232,6 @@ export async function dispatchCapturedChatSlashCommand(
       const submission = host.chatSubmissions.retain({
         kind: "delivered",
         deliveryKey: chatOutboxDeliveryKey(host, scope, pendingRunId),
-        requestOrder,
         owner: target.client,
         ...scope,
         sessionKey: target.sessionKey,

@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { RUNTIME_EVENT_USER_PROMPT } from "../agents/internal-runtime-context.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -12,6 +13,7 @@ import {
   captureSessionEventTarget,
   createSessionEventEnqueuer,
 } from "../plugins/runtime/runtime-session-events.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
 import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
@@ -341,6 +343,100 @@ it.for([false, true])(
       release.resolve();
       await other;
       await configureProofCollaboration(undefined);
+    }
+    await expectProofIdle();
+  },
+);
+
+it.for(["wait", "command"])(
+  "lets a child sending as the owner end its parent's wait but not its command (%s)",
+  async (kind, { signal }) => {
+    const marker = `PROVENANCE_SOURCE_owner_child_${kind}`;
+    const parent = `agent:research:dashboard:owner-child-${kind}`;
+    const question = `${marker}_QUESTION`;
+    const dir = resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), "research");
+    await mkdir(dir, { recursive: true });
+    const release = path.join(dir, `${kind}.release`);
+    const command = `while [ ! -f '${release}' ]; do sleep 0.05; done; echo COMMAND_$((40 + 2))`;
+    const working = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
+    let childKey: unknown;
+    let sent: Record<string, unknown> | undefined;
+    let parentStep = 0;
+    let received: { input: string; output: string } | undefined;
+    registerProofModelScript(marker, ({ prompt, tools, result, output, modelInput }) => {
+      if (!tools.length || prompt.includes(`${marker}_IDLE`)) {
+        return { text: "Ready" };
+      }
+      if (prompt.includes(`${marker}_SPAWN`)) {
+        childKey = result?.childSessionKey;
+        return childKey
+          ? { text: "Spawned" }
+          : {
+              tool: {
+                name: "sessions_spawn",
+                args: { task: `${marker}_IDLE`, visible: true, expectsCompletionMessage: false },
+              },
+            };
+      }
+      if (prompt.includes(`${marker}_ASK`)) {
+        sent = result;
+        return sent ? { text: "Asked" } : proofSend(parent, question, "steer");
+      }
+      parentStep += 1;
+      if (prompt.includes(question)) {
+        received ??= { input: modelInput, output: JSON.stringify(output) };
+        answered.resolve();
+        return { text: "Answered" };
+      }
+      if (parentStep === 1) {
+        if (kind === "command") {
+          working.resolve();
+        }
+        return {
+          tool: {
+            name: "exec",
+            args: { command, ...(kind === "wait" ? { background: true } : { yieldMs: 60_000 }) },
+          },
+        };
+      }
+      if (parentStep === 2 && kind === "wait") {
+        working.resolve();
+        const sessionId = /\(session ([^,)]+)/u.exec(JSON.stringify(output))?.[1];
+        return {
+          tool: { name: "process", args: { action: "poll", sessionId, timeout: 20_000 } },
+        };
+      }
+      return { text: "Done" };
+    });
+    try {
+      await gateway.client.request("sessions.create", { key: parent, agentId: "research" });
+      await start(parent, `${marker}_SPAWN`, signal);
+      assert(typeof childKey === "string");
+      await expectProofIdle();
+      const busy = start(parent, `${marker}_RUN`, signal);
+      await waitForProofGate(working.promise, busy, signal, "The parent ended early");
+      const asking = await gateway.client.request<{ runId: string }>("chat.send", {
+        sessionKey: childKey,
+        message: `${marker}_ASK`,
+        idempotencyKey: `${marker}_ASK`,
+      });
+      expect(await waitForProofRun(asking.runId, signal)).toMatchObject({ status: "ok" });
+      expect(sent).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+      if (kind === "command") {
+        await writeFile(release, "");
+      }
+      await waitForProofGate(answered.promise, busy, signal, "The parent missed the question");
+      // The background command must end before the Gateway can go idle.
+      await writeFile(release, "");
+      await busy;
+      expect(received?.input).toContain(question);
+      expect(received?.input).not.toContain("[Inter-session message]");
+      expect(received?.output).toContain(
+        kind === "command" ? "COMMAND_42" : "Poll ended early for a new message.",
+      );
+    } finally {
+      await writeFile(release, "");
     }
     await expectProofIdle();
   },
@@ -728,14 +824,17 @@ it("shows independent session reports while keeping supervised coordination priv
       throw new Error("creation did not return a session key");
     }
     const entry = loadSessionEntry({ agentId: "main", sessionKey: childKey });
-    expect(entry).toMatchObject({ spawnedBy: parentKey, spawnDepth: 1 });
     if (independent) {
       await gateway.client.request("sessions.reset", { key: childKey });
-      expect(loadSessionEntry({ agentId: "main", sessionKey: childKey })).toMatchObject({
+      const reset = loadSessionEntry({ agentId: "main", sessionKey: childKey });
+      expect(reset).toMatchObject({
         createdIndependently: true,
-        spawnedBy: parentKey,
-        spawnDepth: 1,
+        $creatorSession: { sessionKey: parentKey },
+        spawnDepth: 0,
       });
+      expect(reset?.spawnedBy).toBeUndefined();
+    } else {
+      expect(entry).toMatchObject({ spawnedBy: parentKey, spawnDepth: 1 });
     }
     await start(childKey, `${marker}_SEND`, signal);
     expect(typeof reportRunId).toBe("string");
@@ -835,8 +934,8 @@ it("keeps an independent opening's result obligation while accepting its peer si
   await expectProofIdle();
   expect(loadSessionEntry({ agentId: "main", sessionKey: childKey })).toMatchObject({
     createdIndependently: true,
-    spawnedBy: parentKey,
-    spawnDepth: 1,
+    $creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
+    spawnDepth: 0,
   });
 
   await start(parentKey, `${marker}_SEND`, signal);
@@ -848,3 +947,214 @@ it("keeps an independent opening's result obligation while accepting its peer si
     note: { result: { status: "no_reply", sessionKey: childKey }, modelCalls: 1 },
   });
 }, 60_000);
+
+it("creates an independent session as a root that keeps its creator's limits", async ({
+  signal,
+}) => {
+  const marker = "PROVENANCE_SOURCE_independent_root";
+  const creatorKey = "agent:main:dashboard:independent-root";
+  const limits = {
+    permissionMode: "guarded",
+    communication: { send: "never", receive: "ask" },
+  };
+  const opening = `${marker}_OPENING`;
+  const nested = `${marker}_NESTED`;
+  const created = new Map<string, unknown>();
+  let openingInput = "";
+  registerProofModelScript(marker, ({ prompt, modelInput, tools, result }) => {
+    if (!tools.length) {
+      return { text: "Session" };
+    }
+    if (prompt.includes(opening)) {
+      openingInput = modelInput;
+      return { text: "ok" };
+    }
+    const args = prompt.includes(nested) ? { label: nested } : { label: marker, message: opening };
+    if (!result) {
+      return { tool: { name: "sessions_create", args } };
+    }
+    created.set(args.label, result.sessionKey);
+    return { text: "Done" };
+  });
+  await gateway.client.request("sessions.create", { key: creatorKey, agentId: "main", ...limits });
+  await start(creatorKey, `${marker}_CREATE`, signal);
+  await expectProofIdle();
+  const key = created.get(marker);
+  assert(typeof key === "string");
+  expect(loadSessionEntry({ agentId: "main", sessionKey: key })).toMatchObject({
+    ...limits,
+    $creatorSession: { sessionKey: creatorKey, spawnDepth: 1 },
+    spawnDepth: 0,
+  });
+  const { sessions } = await gateway.client.request<{ sessions: Record<string, unknown>[] }>(
+    "sessions.list",
+    { limit: 200 },
+  );
+  const row = sessions.find((session) => session.key === key);
+  assert(row);
+  for (const field of ["spawnedBy", "parentSessionKey", "controlOwnerSessionKey"]) {
+    expect(row[field], field).toBeUndefined();
+  }
+  expect(openingInput).toContain(`sourceSession=${creatorKey}`);
+  expect(openingInput).toContain("This session is independent");
+  expect(openingInput).not.toContain("[Spawning-parent assignment]");
+
+  await start(key, nested, signal);
+  const nestedKey = created.get(nested);
+  assert(typeof nestedKey === "string");
+  expect(loadSessionEntry({ agentId: "main", sessionKey: nestedKey })).toMatchObject({
+    ...limits,
+    $creatorSession: { sessionKey: key, spawnDepth: 2 },
+  });
+}, 90_000);
+
+it("keeps a session created from an incognito chat incognito", async ({ signal }) => {
+  const marker = "PROVENANCE_SOURCE_incognito_creator";
+  let created: Record<string, unknown> | undefined;
+  registerProofModelScript(marker, ({ tools, result }) => {
+    if (!tools.length) {
+      return { text: "Session" };
+    }
+    created = result;
+    return result ? { text: "Done" } : { tool: { name: "sessions_create", args: {} } };
+  });
+  const creator = await gateway.client.request<{ key: string }>("sessions.create", {
+    agentId: "main",
+    incognito: true,
+  });
+  await start(creator.key, marker, signal);
+  assert(typeof created?.sessionKey === "string", JSON.stringify(created));
+  expect(isIncognitoSessionKey(created.sessionKey)).toBe(true);
+}, 60_000);
+
+it("skips automatic subagent settlement for async follow-ups to independent sessions", async ({
+  signal,
+}) => {
+  for (const independent of [true, false]) {
+    const marker = `PROVENANCE_SOURCE_followup_settlement_${independent}`;
+    const parentKey = `agent:main:dashboard:followup-settlement-${independent}`;
+    const settlementPrompts: string[] = [];
+    const completedTasks: string[] = [];
+    const issued = new Set<string>();
+    const receipts = new Map<string, Record<string, unknown> | undefined>();
+    let childKey: string | undefined;
+    const onceTool = (
+      step: string,
+      tool: { name: string; args: unknown },
+      result: Record<string, unknown> | undefined,
+    ) => {
+      if (!issued.has(step)) {
+        issued.add(step);
+        return { tool };
+      }
+      receipts.set(step, result);
+      return { text: `${marker}_${step}_OK` };
+    };
+    const isWake = (text: string) =>
+      text.includes(RUNTIME_EVENT_USER_PROMPT) ||
+      text.includes("[Subagent Context]") ||
+      text.includes("sourceTool=subagent_announce") ||
+      text.includes("sourceTool=subagent_settle");
+
+    registerProofModelScript(marker, ({ tools, modelInput, prompt, result }) => {
+      if (tools.length === 0) {
+        return { text: "Followup settlement" };
+      }
+      if (isWake(modelInput)) {
+        settlementPrompts.push(modelInput);
+        return { text: `${marker}_SETTLED` };
+      }
+      if (prompt.includes(`${marker}_CREATE`)) {
+        const reply = onceTool(
+          "CREATE",
+          {
+            name: independent ? "sessions_create" : "sessions_spawn",
+            args: independent
+              ? { label: marker }
+              : { task: `${marker}_INIT`, visible: true, label: marker },
+          },
+          result,
+        );
+        const key = independent ? result?.sessionKey : result?.childSessionKey;
+        if (!reply.tool && typeof key === "string") {
+          childKey = key;
+        }
+        return reply;
+      }
+      if (prompt.includes(`${marker}_FOLLOWUP_`)) {
+        const n = prompt.includes(`${marker}_FOLLOWUP_1`) ? "1" : "2";
+        return onceTool(
+          `FOLLOWUP_${n}`,
+          {
+            name: "sessions_send",
+            args: {
+              sessionKey: childKey,
+              mode: "followup",
+              timeoutSeconds: 0,
+              message: `${marker}_TASK_${n}`,
+            },
+          },
+          result,
+        );
+      }
+      if (prompt.includes(`${marker}_TASK_1`)) {
+        completedTasks.push("task1");
+        return { text: independent ? "NO_REPLY" : `${marker}_DONE_1` };
+      }
+      if (prompt.includes(`${marker}_TASK_2`)) {
+        completedTasks.push("task2");
+        return { text: `${marker}_DONE_2` };
+      }
+      if (prompt.includes(`${marker}_INIT`)) {
+        return { text: `${marker}_INIT_READY` };
+      }
+      throw new Error(`Unexpected followup settlement prompt ${prompt.slice(0, 300)}`);
+    });
+
+    await gateway.client.request("sessions.create", { key: parentKey, agentId: "main" });
+    await start(parentKey, `${marker}_CREATE`, signal);
+    const created = receipts.get("CREATE");
+    expect(childKey).toBeDefined();
+    if (!childKey) {
+      throw new Error(`creation did not return a session key: ${JSON.stringify(created)}`);
+    }
+    const entry = loadSessionEntry({ agentId: "main", sessionKey: childKey });
+    if (independent) {
+      expect(created).toMatchObject({ runStarted: false });
+      expect(entry).toMatchObject({
+        createdIndependently: true,
+        $creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
+        spawnDepth: 0,
+      });
+      expect(entry?.spawnedBy).toBeUndefined();
+    } else {
+      if (typeof created?.runId === "string") {
+        await waitForProofRun(created.runId, signal);
+      }
+      await expectProofIdle();
+      expect(entry).toMatchObject({ spawnedBy: parentKey, spawnDepth: 1 });
+      expect(entry?.createdIndependently).toBeUndefined();
+      settlementPrompts.length = 0;
+    }
+
+    for (const n of [1, 2] as const) {
+      await start(parentKey, `${marker}_FOLLOWUP_${n}`, signal);
+      const receipt = receipts.get(`FOLLOWUP_${n}`);
+      expect(receipt).toMatchObject({
+        status: "accepted",
+        delivery: { status: independent ? "skipped" : "pending" },
+      });
+      expect(typeof receipt?.runId).toBe("string");
+      expect(await waitForProofRun(receipt?.runId, signal)).toMatchObject({ status: "ok" });
+      await expectProofIdle();
+    }
+    expect(completedTasks).toEqual(["task1", "task2"]);
+    if (independent) {
+      expect(settlementPrompts).toEqual([]);
+    } else {
+      await vi.waitFor(() => expect(settlementPrompts.length).toBeGreaterThan(0), {
+        timeout: 20_000,
+      });
+    }
+  }
+}, 120_000);

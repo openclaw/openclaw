@@ -1,3 +1,4 @@
+import { isAgentRunResetAbortReason } from "../../../agents/run-termination.js";
 import { noteActiveCronJobOperator } from "../../../cron/active-jobs.js";
 import {
   assertProfileSignInRemains,
@@ -308,7 +309,10 @@ export async function admitFollowupRunLifecycle(
   try {
     await admission;
   } catch (error) {
-    state.failure = error;
+    const signal = run.controllerInput?.claim?.operation?.abortSignal;
+    if (!signal?.aborted || error !== signal.reason || !isAgentRunResetAbortReason(error)) {
+      state.failure = error;
+    }
     throw error;
   } finally {
     state.adopting = undefined;
@@ -337,6 +341,9 @@ export async function refuseCollaborativeSteering(
   const recorder = run.userTurnTranscriptRecorder;
   recorder?.markBlocked();
   try {
+    if (state?.settleCollaborativeSteeringRefusal) {
+      state.collaborativeSteeringRefusalNotice ??= await state.settleCollaborativeSteeringRefusal();
+    }
     recorder?.finishPendingInput?.("cancelled", "policy-refused");
     await recorder?.waitForPendingInputSettlement?.();
     await admitFollowupRunLifecycle(run);
