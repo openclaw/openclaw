@@ -268,7 +268,7 @@ class Bridge {
     } catch (error) {
       const launcher = this.child;
       if (launcher.pid && launcher.exitCode === null && launcher.signalCode === null) {
-        process.kill(-launcher.pid, "SIGKILL");
+        process.kill(-launcher.pid, "SIGKILL"); // nosemgrep: security.opengrep.ghsa-jfv4-h8mc-jcp8.immediate-process-tree-sigkill -- EOF had five seconds to stop this fixture's live detached group.
         await bounded(this.exit, 5000, "fixture teardown");
       }
       throw error;
