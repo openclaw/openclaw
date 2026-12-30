@@ -330,21 +330,13 @@ function constructFields(doc, source) {
       // An implicit key followed by a colon must end on the line where it began.
       const { start, key, sep } = pair.srcToken;
       const colon = sep?.find((token) => token.type === "map-value-ind");
-      if (
-        colon &&
-        !key &&
-        !start.some((token) => ["explicit-key-ind", "anchor", "tag"].includes(token.type))
-      ) {
-        throw new Error("Missing key before flow mapping value");
-      }
-      if (
-        key &&
-        colon &&
-        !start.some((token) => token.type === "explicit-key-ind") &&
-        source.slice(key.offset, colon.offset).includes("\n")
-      ) {
-        throw new Error("Implicit mapping keys must fit on one line");
-      }
+      if (!colon || start.some((token) => token.type === "explicit-key-ind")) return;
+      const first = start.find((token) => token.type === "anchor" || token.type === "tag") ?? key;
+      if (!first) throw new Error("Missing key before flow mapping value");
+      const span = source.slice(first.offset, colon.offset);
+      if (span.includes("\n")) throw new Error("Implicit mapping keys must fit on one line");
+      if (span.length > 2048 || (span.length > 1024 && [...span].length > 1024))
+        throw new Error("Implicit mapping key is too long");
     },
     Node(_position, node) {
       nodes.push(node);
@@ -382,7 +374,16 @@ function constructFields(doc, source) {
       }
       const owner = nodes[low];
       const ownTag = owner?.tag || owner?.range[0] === offset;
-      if (ownTag && (!live.has(owner) || projected.has(owner))) continue;
+      if (ownTag && (!live.has(owner) || projected.has(owner))) {
+        // The composer uses the same diagnostic code for tag syntax and
+        // constructor failures. A skipped constructor still requires a valid tag.
+        if (source[offset] === "!") {
+          doc.directives.tagName(source.slice(offset, problem.pos[1]), (message) => {
+            throw new Error(message);
+          });
+        }
+        continue;
+      }
     }
     if (tagProblem || doc.errors.includes(problem)) {
       const before = source.slice(0, problem.pos[0]);

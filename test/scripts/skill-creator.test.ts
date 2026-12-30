@@ -87,6 +87,14 @@ describe("detached skill-creator CLI", () => {
   });
 
   const cases: [string, boolean, string][] = [
+    ["name: valid\ndescription: !<tag:yaml.org,2002:strX {=: useful}", false, "Invalid YAML"],
+    ["name: valid\ndescription: useful\nmetadata: {\n&a\nkey: value}", false, "Invalid YAML"],
+    ["name: valid\ndescription: useful\nmetadata: {? &a\n  key: value}", true, "valid"],
+    [
+      `name: valid\ndescription: useful\nmetadata: {&a ${"x".repeat(1022)}: value}`,
+      false,
+      "Invalid YAML",
+    ],
     ["name: valid\ndescription: useful\nmetadata: [\n:value\n]", false, "Invalid YAML"],
     ["name: valid\ndescription: useful\nmetadata: [? :value]", true, "valid"],
     ["name: valid\ndescription: useful\nmetadata: !!binary {=}", true, "valid"],
