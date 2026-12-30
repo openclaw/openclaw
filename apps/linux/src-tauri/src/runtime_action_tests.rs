@@ -323,22 +323,20 @@ fn fresh_install_rechecks_only_transient_startup_maintenance_without_reinstallin
         fs::write(fixture.0.join("startup-refusal"), refusal.to_string()).unwrap();
         let cli = fixture.cli();
         let runtime = fixture.runtime();
-        let result = if expired {
+        if expired {
             let confirmed = inspect(&cli).unwrap();
-            perform(&cli, &runtime, &confirmed, true, &|| true, Duration::ZERO).map(|_| ())
+            let health =
+                perform(&cli, &runtime, &confirmed, true, &|| true, Duration::ZERO).unwrap();
+            assert!(health.is_none());
+        } else if reason == busy {
+            assert_eq!(fresh(&cli, &runtime, &|| true).unwrap(), FreshSetup::Ready);
         } else {
-            fresh(&cli, &runtime, &|| true)
-        };
+            assert!(fresh(&cli, &runtime, &|| true)
+                .unwrap_err()
+                .contains(corrupt));
+        }
         assert!(fixture.0.join("observed-refusal").is_file());
         assert_eq!(fixture.installs(), 1);
-        match (expired, reason) {
-            (true, _) => {
-                let error = result.unwrap_err();
-                assert!(error.contains("maintenance") && !error.contains("--force"));
-            }
-            (_, r) if r == busy => result.unwrap(),
-            _ => assert!(result.unwrap_err().contains(corrupt)),
-        }
     }
 }
 
@@ -718,7 +716,7 @@ fn activation_accepts_a_healthy_service_without_optional_process_details() {
     )
     .unwrap();
 
-    assert!(result.healthy_for(&fixture.runtime()));
+    assert!(result.unwrap().healthy_for(&fixture.runtime()));
     assert_eq!(fixture.installs(), 1);
 }
 

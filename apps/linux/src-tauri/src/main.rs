@@ -1098,9 +1098,17 @@ impl DesktopState {
                 }
                 Err(error) => return Err(error.to_string()),
             };
-            runtime_action::fresh(&cli, &runtime, &|| {
+            let setup = runtime_action::fresh(&cli, &runtime, &|| {
                 self.runtime_operation_is_current(app, selection)
             })?;
+            if setup == runtime_action::FreshSetup::WaitingForMaintenance {
+                self.inner
+                    .navigation
+                    .lock()
+                    .expect("navigation")
+                    .mark_onboarding_pending();
+                return Ok(first_run::waiting_for_maintenance());
+            }
             cli
         };
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]

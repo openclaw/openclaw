@@ -12,6 +12,15 @@ pub(crate) fn eligible(
     }
 }
 
+pub(crate) fn waiting_for_maintenance() -> GatewaySnapshot {
+    let mut snapshot = GatewaySnapshot::unconfigured();
+    snapshot.installed = true;
+    snapshot.setup_error = Some(
+        "The Gateway is installed. Wait for database maintenance to finish, then choose Continue to check it again.".into(),
+    );
+    snapshot
+}
+
 pub(crate) fn complete(
     mut snapshot: GatewaySnapshot,
     fresh: Result<bool, String>,
@@ -69,6 +78,18 @@ mod tests {
             .unwrap();
             assert_eq!(ready.phase, "connected");
         }
+    }
+
+    #[test]
+    fn maintenance_after_installation_offers_local_connection_not_another_install() {
+        let pending = complete(GatewaySnapshot::missing_cli(), Ok(true), |_| {
+            Ok(waiting_for_maintenance())
+        })
+        .unwrap();
+        assert_eq!(pending.phase, "unconfigured");
+        assert!(pending.installed && !pending.reachable);
+        let message = pending.setup_error.unwrap();
+        assert!(message.contains("maintenance") && !message.contains("--force"));
     }
 
     #[test]

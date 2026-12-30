@@ -348,12 +348,18 @@ pub(crate) fn inspect(cli: &OpenClawCli) -> Result<Observation, String> {
     parse_status(status_output(cli, false)?)
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum FreshSetup {
+    Ready,
+    WaitingForMaintenance,
+}
+
 /// Explicit first-run setup records an existing managed launcher only after successful health checks.
 pub(crate) fn fresh(
     cli: &OpenClawCli,
     runtime: &BundledRuntime,
     is_current: &dyn Fn() -> bool,
-) -> Result<(), String> {
+) -> Result<FreshSetup, String> {
     let launcher = read_launcher(cli)?;
     let terminal_cli = cli;
     let selected_cli = select_cli(cli, runtime)?;
@@ -402,14 +408,17 @@ pub(crate) fn fresh(
         return Err("Baseline setup did not succeed.".into());
     }
     let confirmed = inspect(cli)?;
-    let healthy = perform(
+    let Some(healthy) = perform(
         cli,
         runtime,
         &confirmed,
         true,
         is_current,
         Duration::from_secs(600),
-    )?;
+    )?
+    else {
+        return Ok(FreshSetup::WaitingForMaintenance);
+    };
     if let Some(launcher) = launcher {
         check_current(is_current)?;
         publish_launcher(&launcher, runtime, Purpose::Gateway).map_err(|error| {
@@ -417,7 +426,7 @@ pub(crate) fn fresh(
         })?;
     }
     collect_after_healthy(cli, runtime, &confirmed, &healthy, is_current);
-    Ok(())
+    Ok(FreshSetup::Ready)
 }
 
 /// An explicit confirmation is the only admission path for an existing service.
@@ -437,7 +446,8 @@ pub(crate) fn activate(
         false,
         is_current,
         Duration::from_secs(600),
-    )?;
+    )?
+    .ok_or(UNHEALTHY)?;
     if let Some(launcher) = launcher {
         check_current(is_current)?;
         publish_launcher(&launcher, runtime, Purpose::Gateway)?;
@@ -453,7 +463,7 @@ fn perform(
     fresh: bool,
     is_current: &dyn Fn() -> bool,
     health_timeout: Duration,
-) -> Result<Observation, String> {
+) -> Result<Option<Observation>, String> {
     check_current(is_current)?;
     validate_runtime(runtime)?;
     confirmed.admit(fresh)?;
@@ -464,18 +474,17 @@ fn perform(
         loop {
             check_current(is_current)?;
             let output = status_output(cli, true)?;
-            let maintenance = fresh && !output.status.success() && startup_maintenance(&output.stdout);
+            let maintenance =
+                fresh && !output.status.success() && startup_maintenance(&output.stdout);
             if !maintenance {
                 let observed = parse_status(output)?;
                 if observed.check_health(runtime, fresh)? {
-                    return Ok(observed);
+                    return Ok(Some(observed));
                 }
             }
             if Instant::now() >= deadline {
                 if maintenance {
-                    return Err(ActivationError::Guidance(
-                        "The Gateway is installed. Wait for database maintenance to finish, then check Gateway status again.".into(),
-                    ));
+                    return Ok(None);
                 }
                 return Err(UNHEALTHY.into());
             }

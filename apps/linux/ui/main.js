@@ -421,6 +421,14 @@ function syncRemoteAuthentication() {
   elements.remotePassword.disabled = !password;
 }
 
+function showPendingSetup(snapshot) {
+  if (!snapshot?.setupError) return false;
+  firstRunPhase = snapshot.phase;
+  show(elements.logWrap, false);
+  renderConnectionChoices(snapshot.setupError);
+  return true;
+}
+
 async function continueLocalSetup() {
   if (firstRunPhase === "unconfigured") {
     render({
@@ -433,7 +441,7 @@ async function continueLocalSetup() {
       title: "Preparing your companion",
     });
     try {
-      await invoke("bootstrap", { explicitLocal: true });
+      showPendingSetup(await invoke("bootstrap", { explicitLocal: true }));
     } catch (error) {
       renderRetry(friendlyError(error));
     }
@@ -628,7 +636,10 @@ async function install() {
     title: "Preparing your companion",
   });
   try {
-    await invoke("install_cli", { channel: bundledRuntimeLabel() ? "stable" : elements.channel.value });
+    const snapshot = await invoke("install_cli", {
+      channel: bundledRuntimeLabel() ? "stable" : elements.channel.value,
+    });
+    if (showPendingSetup(snapshot)) return;
     elements.logStatus.textContent = "COMPLETE";
   } catch (error) {
     const message = friendlyError(error);
