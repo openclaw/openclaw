@@ -108,8 +108,16 @@ describe("discordApprovalNativeRuntime", () => {
       editStatus: 200,
       methods: ["DELETE", "PATCH"],
     },
-    { phase: "expired", cleanup: true, deleteStatus: 204, editStatus: 200, methods: ["PATCH"] },
+    { phase: "expired", cleanup: true, deleteStatus: 204, editStatus: 200, methods: ["DELETE"] },
+    {
+      phase: "expired",
+      cleanup: true,
+      deleteStatus: 404,
+      editStatus: 200,
+      methods: ["DELETE", "PATCH"],
+    },
     { phase: "resolved", cleanup: false, deleteStatus: 204, editStatus: 403, methods: ["PATCH"] },
+    { phase: "expired", cleanup: false, deleteStatus: 204, editStatus: 403, methods: ["PATCH"] },
   ] as const)(
     "finalizes $phase approvals with cleanup=$cleanup and DELETE=$deleteStatus/PATCH=$editStatus",
     async ({ phase, cleanup, deleteStatus, editStatus, methods }) => {

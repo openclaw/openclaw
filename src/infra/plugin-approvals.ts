@@ -167,8 +167,10 @@ export function buildPluginApprovalResolvedMessage(resolved: PluginApprovalResol
   return `${base}${by} ID: ${resolved.id}`;
 }
 
-export function buildPluginApprovalExpiredMessage(
-  request: Pick<PluginApprovalRequest, "id">,
-): string {
-  return `⏱️ Plugin approval expired. ID: ${request.id}`;
+export function formatPluginApprovalExpiredMessage(id: string): string {
+  return `⏱️ Plugin approval expired. ID: ${id}`;
+}
+
+export function buildPluginApprovalExpiredMessage(request: PluginApprovalRequest): string {
+  return formatPluginApprovalExpiredMessage(request.id);
 }

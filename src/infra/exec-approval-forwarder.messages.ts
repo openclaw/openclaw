@@ -29,8 +29,8 @@ import {
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "./plugin-approval-canonical-decisions.js";
 import {
   approvalDecisionLabel,
-  buildPluginApprovalExpiredMessage,
   buildPluginApprovalRequestMessage,
+  formatPluginApprovalExpiredMessage,
   type PluginApprovalRequest,
   type PluginApprovalResolved,
 } from "./plugin-approvals.js";
@@ -100,8 +100,12 @@ function buildForwardedExecApprovalResolved(resolved: ExecApprovalResolved) {
   return `${base}${by} ID: ${resolved.id}`;
 }
 
-export function buildForwardedExecApprovalExpired(request: Pick<ExecApprovalRequest, "id">) {
-  return `⏱️ Exec approval expired. ID: ${request.id}`;
+function formatForwardedExecApprovalExpired(id: string) {
+  return `⏱️ Exec approval expired. ID: ${id}`;
+}
+
+export function buildForwardedExecApprovalExpired(request: ExecApprovalRequest) {
+  return formatForwardedExecApprovalExpired(request.id);
 }
 
 function resolveApprovalRenderer(target: ExecApprovalForwardTarget) {
@@ -145,7 +149,7 @@ export function buildForwardedExecResolvedPayload(params: {
       approvalSlug: params.resolved.id.slice(0, 8),
       text:
         params.resolved.terminalStatus === "expired"
-          ? buildForwardedExecApprovalExpired({ id: params.resolved.id })
+          ? formatForwardedExecApprovalExpired(params.resolved.id)
           : buildForwardedExecApprovalResolved(params.resolved),
     })
   );
@@ -182,7 +186,7 @@ export function buildForwardedPluginResolvedPayload(params: {
     buildPluginApprovalResolvedReplyPayload({
       resolved: params.resolved,
       ...(params.resolved.terminalStatus === "expired"
-        ? { text: buildPluginApprovalExpiredMessage({ id: params.resolved.id }) }
+        ? { text: formatPluginApprovalExpiredMessage(params.resolved.id) }
         : {}),
     })
   );
