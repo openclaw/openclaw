@@ -407,7 +407,7 @@ type GoogleLiveConnectionAttempt = {
 type GooglePendingToolResponse = {
   payload: FunctionResponse;
   byteLength: number;
-  answerOf?: string;
+  hostCallId: string;
 };
 
 class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
@@ -1028,14 +1028,15 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     }
   }
 
-  private sendToolResponse(responses: FunctionResponse[], answerOf?: string): boolean {
+  private sendToolResponse(responses: FunctionResponse[], hostCallId?: string): boolean {
     const session = this.session;
     if (session && (!this.resumingSession || this.sessionConfigured)) {
       session.sendToolResponse({ functionResponses: responses });
       return true;
     }
-    for (const response of answerOf === undefined ? responses : responses.slice(0, 1)) {
-      this.queueToolResponseForReconnect(response, answerOf);
+    const response = responses[0];
+    if (response && hostCallId !== undefined) {
+      this.queueToolResponseForReconnect(response, hostCallId);
     }
     return false;
   }
@@ -1047,10 +1048,10 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         continue;
       }
       const hostCallId = this.pendingCalls.cancel(callId);
-      this.removePendingToolResponses(callId, hostCallId);
       if (!hostCallId) {
         continue;
       }
+      this.removePendingToolResponses(hostCallId);
       this.config.onEvent?.({
         direction: "server",
         type: "tool.call.cancelled",
@@ -1066,7 +1067,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     this.pendingToolResponseBytes = 0;
   }
 
-  private queueToolResponseForReconnect(payload: FunctionResponse, answerOf?: string): void {
+  private queueToolResponseForReconnect(payload: FunctionResponse, hostCallId: string): void {
     const payloadBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
     if (
       this.pendingToolResponses.length >= GOOGLE_REALTIME_MAX_PENDING_TOOL_RESPONSES ||
@@ -1074,15 +1075,14 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     ) {
       throw new Error("Google Live reconnect tool-response buffer limit exceeded");
     }
-    this.pendingToolResponses.push({ payload, byteLength: payloadBytes, answerOf });
+    this.pendingToolResponses.push({ payload, byteLength: payloadBytes, hostCallId });
     this.pendingToolResponseBytes += payloadBytes;
   }
 
-  private removePendingToolResponses(callId: string, cancelledHostCallId?: string): void {
+  private removePendingToolResponses(hostCallId: string): void {
     const retained: GooglePendingToolResponse[] = [];
     for (const response of this.pendingToolResponses) {
-      const { answerOf, payload } = response;
-      if (answerOf === undefined ? payload.id === callId : answerOf === cancelledHostCallId) {
+      if (response.hostCallId === hostCallId) {
         this.pendingToolResponseBytes -= response.byteLength;
       } else {
         retained.push(response);
@@ -1092,8 +1092,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   }
 
   private flushPendingToolResponses(): boolean {
-    const session = this.session;
-    if (!session) {
+    if (!this.session) {
       return false;
     }
     try {
@@ -1102,11 +1101,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         if (!response) {
           break;
         }
-        if (response.answerOf === undefined) {
-          session.sendToolResponse({ functionResponses: [response.payload] });
-        } else {
-          this.pendingCalls.sendQueuedAnswer(response.answerOf, response.payload);
-        }
+        this.pendingCalls.sendQueued(response.hostCallId, response.payload);
         this.pendingToolResponses.shift();
         this.pendingToolResponseBytes -= response.byteLength;
       }

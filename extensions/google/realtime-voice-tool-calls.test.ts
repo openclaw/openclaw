@@ -471,6 +471,22 @@ describe("Google Live repeated consult call", () => {
     },
   );
 
+  it("asks the remaining call to speak progress that waited for a reconnect when the provider cancels the first", async () => {
+    vi.useFakeTimers();
+    const results = await connectRepeated();
+    await dropTransport();
+    results.progress("first", "Forty-two so far.");
+
+    receive({ toolCallCancellation: { ids: ["first"] } });
+    receive({ setupComplete: {} });
+    results.final("first");
+
+    expect(sent().slice(INTERIMS.length)).toEqual([
+      ["repeated", "WHEN_IDLE", true],
+      ["repeated", "WHEN_IDLE", undefined],
+    ]);
+  });
+
   it("gives the repeat the answer when the reconnect queue had room for one copy and the first call is cancelled", async () => {
     vi.useFakeTimers();
     const results = await connectRepeated();
@@ -590,6 +606,19 @@ describe("Google Live consult call repeated after its answer", () => {
       ["repeated", "SILENT", ANSWER],
       ["repeated-again", "SILENT", ANSWER],
     ]);
+  });
+
+  it("answers a repeat after an answer that only went out on the second try", async () => {
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    failNextSend();
+    expect(() => results.final("first")).toThrow("socket closed");
+    results.final("first");
+    callConsult("repeated", ASKED);
+
+    expect(results.started()).toEqual(["first"]);
+    expect(answers().slice(-2)).toEqual([FIRST_ANSWER, ["repeated", "SILENT", ANSWER]]);
   });
 
   it("answers a repeat of a consult that an earlier repeat had joined", async () => {
@@ -871,7 +900,7 @@ describe("Google Live consult call repeated after its answer", () => {
     calls.submit("first", { name: CONSULT, response: { status: "working" } }, false);
     calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
     send.mockReturnValue(true);
-    calls.sendQueuedAnswer("first", { name: CONSULT, response: { text: ANSWER } });
+    calls.sendQueued("first", { name: CONSULT, response: { text: ANSWER } });
 
     expect(calls.receive("second", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
   });

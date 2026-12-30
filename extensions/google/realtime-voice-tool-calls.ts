@@ -25,6 +25,7 @@ type GoogleLivePendingCall = {
   ids: string[];
   working?: { response: ToolResponse; atMs: number };
   closed?: true;
+  answering?: true;
   answerQueued?: true;
   connection: object | null;
   turn: { spoke: boolean };
@@ -62,7 +63,7 @@ export class GoogleLivePendingCalls {
   private utteranceOpen = false;
   private readonly ownUtterance = { end: false, transcript: false };
 
-  constructor(private readonly send: (responses: ToolResponse[], answerOf?: string) => boolean) {}
+  constructor(private readonly send: (responses: ToolResponse[], hostCallId?: string) => boolean) {}
 
   get(hostCallId: string): Pick<GoogleLivePendingCall, "name" | "turn"> | undefined {
     const call = this.calls.get(hostCallId);
@@ -82,12 +83,14 @@ export class GoogleLivePendingCalls {
     if (
       call?.working &&
       !call.closed &&
+      !call.answering &&
       nowMs - call.working.atMs <= REPEATED_CALL_JOIN_WINDOW_MS
     ) {
       try {
-        this.send([silentResponse(call.working.response, callId)]);
-        call.ids.push(callId);
-        return true;
+        if (this.send([silentResponse(call.working.response, callId)])) {
+          call.ids.push(callId);
+          return true;
+        }
       } catch {}
     }
     if (this.repeatAnswer(callId, name, args, connection, nowMs)) {
@@ -133,7 +136,7 @@ export class GoogleLivePendingCalls {
       return;
     }
     if (!final) {
-      this.send(addressed(response, call.ids));
+      this.send(addressed(response, call.ids), hostCallId);
       if (response.response?.status === "working") {
         call.working ??= { response, atMs: Date.now() };
       }
@@ -141,7 +144,7 @@ export class GoogleLivePendingCalls {
     }
     const { name, args, connection, ids } = call;
     const repeatable = call.working !== undefined && !call.closed;
-    call.closed = true;
+    call.answering = true;
     if (!this.send(addressed(response, ids), hostCallId)) {
       call.answerQueued = true;
       return;
@@ -153,9 +156,11 @@ export class GoogleLivePendingCalls {
     }
   }
 
-  sendQueuedAnswer(hostCallId: string, response: ToolResponse): void {
+  sendQueued(hostCallId: string, response: ToolResponse): void {
     const call = this.calls.get(hostCallId);
-    this.calls.delete(hostCallId);
+    if (!response.willContinue) {
+      this.calls.delete(hostCallId);
+    }
     if (call) {
       this.send(addressed(response, call.ids));
     }
