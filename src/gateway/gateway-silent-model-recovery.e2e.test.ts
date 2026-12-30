@@ -34,6 +34,8 @@ const EARLIER_ANSWER = "Saving the note now completes your request.";
 const ANSWERING_PRIMARY = "answering-primary";
 const UNREACHABLE_PRIMARY = "unreachable-primary";
 const OVERLOADED_PRIMARY = "overloaded-primary";
+const DROP_SECRET = "synthetic-drop-credential-7f3a91";
+const BRACKETED_RESET = `read tcp [2001:db8::10]:52044->[2001:db8::20]:443: read: connection reset by peer; authorization: Bearer ${DROP_SECRET}`;
 const OVERLOAD_NOTICE = /(?:is|temporarily) overloaded\b/;
 
 type Scenario = {
@@ -47,6 +49,7 @@ type Scenario = {
   pausedProgramThenDrop?: boolean;
   primaryUnreachable?: boolean;
   overloadWaitsSeconds?: readonly number[];
+  droppedConnections?: { message: string; count: number };
 };
 
 function anthropicStream(events: Array<{ type: string } & Record<string, unknown>>): string {
@@ -107,7 +110,11 @@ function scenarioAgent({
   pausedProgramThenDrop,
   primaryUnreachable,
   overloadWaitsSeconds,
+  droppedConnections,
 }: Scenario): string {
+  if (droppedConnections) {
+    return backup === "none" ? "refused-solo" : "refused";
+  }
   if (overloadWaitsSeconds) {
     return backup === "none" ? "overloaded-solo" : "overloaded";
   }
@@ -172,6 +179,21 @@ async function startSuite() {
                   },
                 ]),
                 () => response.destroy(),
+              );
+              return;
+            }
+            const drops = scenario.droppedConnections;
+            if (drops && requests.length > 1) {
+              response.end(
+                requests.length > drops.count + 1
+                  ? anthropicTextTurn(model, ANSWER, "msg_answer", 3, 2)
+                  : anthropicStream([
+                      {
+                        type: "message_start",
+                        message: { id: "msg_reset", usage: { input_tokens: 3, output_tokens: 8 } },
+                      },
+                      { type: "error", error: { type: "api_error", message: drops.message } },
+                    ]),
               );
               return;
             }
@@ -799,5 +821,65 @@ it.each<[string, Omit<Scenario, "route">]>([
     expect(outcome.models).toEqual([OVERLOADED_PRIMARY, OVERLOADED_PRIMARY]);
     expect(outcome.shown).toContain('"failoverReason":"overloaded"');
     expect(outcome.shown).toMatch(OVERLOAD_NOTICE);
+  },
+);
+
+it.each([
+  { name: "a bracketed IPv6 address", message: BRACKETED_RESET },
+  { name: "no brackets", message: "read tcp 192.0.2.1:52044: read: connection reset by peer" },
+])(
+  "continues from the recorded tool result after a dropped connection: $name",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ message }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      droppedConnections: { message, count: 1 },
+    });
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, REFUSING_PRIMARY]);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.lastBody.split('"tool_result"')).toHaveLength(2);
+    expect(outcome.status).toBe("ok");
+    expect(outcome.lifecycleErrors).toEqual([]);
+    expect(outcome.replies).toEqual([expect.objectContaining({ state: "final" })]);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toContain(DROP_SECRET);
+  },
+);
+
+it.each(["answers", "none"] as const)(
+  "stops retrying a connection that keeps dropping after a tool (backup: %s)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (backup) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      droppedConnections: { message: BRACKETED_RESET, count: 100 },
+    });
+    expect(outcome.models.length).toBeGreaterThan(2);
+    expect(outcome.models.filter((model) => model === BACKUP)).toHaveLength(
+      backup === "answers" ? 1 : 0,
+    );
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.shown.includes(ANSWER)).toBe(backup === "answers");
+    expect(outcome.shown).not.toContain(DROP_SECRET);
+    if (backup === "none") {
+      expect(outcome.status).toBe("error");
+      expect(JSON.stringify(outcome.replies)).not.toContain("Malformed diagnostic JSON");
+    }
+  },
+);
+
+it(
+  "does not retry a malformed provider error with no known cause",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "answers",
+      droppedConnections: { message: '{"unexpected": [1, 2', count: 100 },
+    });
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY]);
+    expect(outcome.effects).toEqual(["ran"]);
   },
 );
