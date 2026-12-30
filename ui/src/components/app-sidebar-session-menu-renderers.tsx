@@ -28,6 +28,7 @@ import {
   setSessionsGrouping,
   setSessionsShowCron,
   setSessionsShowPreview,
+  setSessionsShowSourceIcons,
   setSessionsShowSystem,
   setSessionsStatusFilter,
 } from "./session-organizer-menu.runtime.ts";
@@ -340,6 +341,7 @@ export function renderSidebarSessionSortMenuForMenus(
       host.sessionsShowCron ||
       host.sessionsShowSystem ||
       host.sessionsShowPreview ||
+      host.sessionsShowSourceIcons ||
       host.effectiveSessionSortMode() !== DEFAULT_SIDEBAR_SESSION_SORT_MODE ||
       (!rosterMode() &&
         (grouping() !== "category" || host.sessionsEmptyGroupsMode !== "filtering")),
@@ -428,6 +430,7 @@ export function renderSidebarSessionSortMenuForMenus(
                       setSessionsShowCron(host.sessionOrganizer, false);
                       setSessionsShowSystem(host.sessionOrganizer, false);
                       setSessionsShowPreview(host.sessionOrganizer, false);
+                      setSessionsShowSourceIcons(host.sessionOrganizer, false);
                       host.setSessionSortMode(DEFAULT_SIDEBAR_SESSION_SORT_MODE);
                       if (!rosterMode()) {
                         if (grouping() === "project") {
@@ -533,6 +536,12 @@ export function renderSidebarSessionSortMenuForMenus(
               () => t("sessionsView.showSessionPreview"),
               () => host.sessionsShowPreview,
               (show) => setSessionsShowPreview(host.sessionOrganizer, show),
+            )}
+            {switchItem(
+              "sidebar-sessions-source-icons",
+              () => t("sessionsView.showSourceIcons"),
+              () => host.sessionsShowSourceIcons,
+              (show) => setSessionsShowSourceIcons(host.sessionOrganizer, show),
             )}
           </section>
           <footer class="sidebar-session-menu-footer">

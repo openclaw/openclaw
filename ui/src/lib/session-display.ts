@@ -10,6 +10,7 @@ import { pathDisplayName } from "./path-display.ts";
 import { isDashboardSessionKey } from "./sessions/session-key.ts";
 
 const CHANNEL_LABELS = new Map<string, string>([
+  ["clickclack", "ClickClack"],
   ["imessage", "iMessage"],
   ["telegram", "Telegram"],
   ["discord", "Discord"],

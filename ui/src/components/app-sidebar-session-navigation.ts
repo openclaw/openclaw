@@ -92,6 +92,7 @@ import {
   loadStoredSidebarSessionsGrouping,
   loadStoredSidebarSessionsShowCron,
   loadStoredSidebarSessionsShowPreview,
+  loadStoredSidebarSessionsShowSourceIcons,
   loadStoredSidebarSessionsShowSystem,
   resolveSidebarSessionSortMode,
   storeSidebarProjectGroups,
@@ -319,6 +320,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   sessionsShowCron: boolean = loadStoredSidebarSessionsShowCron();
   sessionsShowPreview: boolean = loadStoredSidebarSessionsShowPreview();
+  sessionsShowSourceIcons: boolean = loadStoredSidebarSessionsShowSourceIcons();
   sessionsShowSystem: boolean = loadStoredSidebarSessionsShowSystem();
   private readonly emptyGroups = new SidebarEmptyGroupsPreference(() => this.context);
 

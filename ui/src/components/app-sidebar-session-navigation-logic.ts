@@ -32,6 +32,7 @@ import {
 } from "../lib/sessions/navigation.ts";
 import {
   buildAgentMainSessionKey,
+  isDashboardSessionKey,
   isSubagentSessionKey,
   isPinnableUiSessionRow,
   isUiGlobalScopeConfigured,
@@ -265,6 +266,8 @@ export function buildSidebarSessionNavigationState(input: {
           boardFace: row.boardFace,
           channel: channelInfo.channel,
           channelSession: channelInfo.channelSession,
+          openClawSession:
+            row.createdVia === "operator" && !row.createdSurface && isDashboardSessionKey(row.key),
           channelPresentation: resolveSessionChannelPresentation(row, channelInfo.channel),
           workSession,
           worktreeId: row.worktree?.id,

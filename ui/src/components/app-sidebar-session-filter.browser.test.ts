@@ -14,6 +14,7 @@ import {
   loadStoredSidebarSessionStatusFilter,
   loadStoredSidebarSessionsGrouping,
   loadStoredSidebarSessionsShowCron,
+  loadStoredSidebarSessionsShowSourceIcons,
   loadStoredSidebarSessionsShowPreview,
   loadStoredSidebarSessionsShowSystem,
 } from "./app-sidebar-session-types.ts";
@@ -259,6 +260,7 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       await expect.poll(loadStoredSidebarSessionSortMode).toBe("created");
       await tabTo("button", "Hide empty groups: When filtering");
       await tabTo("switch", "Show message preview");
+      await tabTo("switch", "Show source icons");
       await tabTo("link", "View all sessions");
       await tabTo("link", "Session sources");
       await userEvent.keyboard("{Escape}");
@@ -453,6 +455,7 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
       ["Sort by", "Created", "Last updated"],
       ["Hide empty groups", "Always", "When filtering"],
       ["Show message preview", null, null],
+      ["Show source icons", null, null],
     ] as const) {
       if (choice) {
         await choose(label + ": " + defaultValue, choice);
@@ -702,6 +705,7 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     }
     for (const [name, read] of [
       ["Show message preview", loadStoredSidebarSessionsShowPreview],
+      ["Show source icons", loadStoredSidebarSessionsShowSourceIcons],
       ["Show automation sessions", loadStoredSidebarSessionsShowCron],
       ["Show system sessions", loadStoredSidebarSessionsShowSystem],
     ] as const) {
@@ -720,6 +724,7 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     expect(loadStoredSidebarSessionsGrouping()).toBe("category");
     expect(loadStoredSidebarSessionSortMode()).toBe("updated");
     expect(loadStoredSidebarSessionsShowPreview()).toBe(false);
+    expect(loadStoredSidebarSessionsShowSourceIcons()).toBe(false);
     await expect.element(role("button", "Hide empty groups: When filtering")).toBeVisible();
     await expectFilterCount(0);
     await expect.element(role("radio", "Active")).toHaveFocus();

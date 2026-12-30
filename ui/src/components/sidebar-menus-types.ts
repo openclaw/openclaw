@@ -44,6 +44,7 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   sessionsGrouping: SidebarSessionsGrouping;
   sessionsShowCron: boolean;
   sessionsShowPreview: boolean;
+  sessionsShowSourceIcons: boolean;
   sessionsShowSystem: boolean;
   sessionsStatusFilter: import("./app-sidebar-session-types.ts").SidebarSessionStatusFilter;
   clearSessionSelection(): void;

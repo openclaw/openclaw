@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, onSettled, Show } from "solid-js";
+import beamArtwork from "../../../extensions/beam/assets/activity.svg?inline";
 import type {
   SessionCatalog,
   SessionCatalogHost,
@@ -7,6 +8,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.ts";
 import { normalizeCatalogTimestamp } from "../../../packages/gateway-protocol/src/public-session-catalog.ts";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
+import { inferControlUiPublicAssetPath } from "../app/public-assets.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
@@ -33,11 +35,15 @@ import { renderSessionTree as SessionTree } from "./app-sidebar-session-row-rend
 import { renderSidebarSessionSectionHeader as SessionSectionHeader } from "./app-sidebar-session-section-header.tsx";
 import { canWriteSidebarGroups } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
-import { hasProviderBrandIcon } from "./provider-icon-data.ts";
+import { hasProviderBrandIcon, resolveProviderIconName } from "./provider-icon-data.ts";
 import { Icon } from "./solid/icon.tsx";
 import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link.tsx";
 import { ProviderBrandIcon } from "./solid/provider-icon.tsx";
-import { SessionGlyph, SessionRowBadges } from "./solid/session-presentation.tsx";
+import {
+  SessionGlyph,
+  SessionRowBadges,
+  SessionSourceIcon,
+} from "./solid/session-presentation.tsx";
 import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
 export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
@@ -75,6 +81,17 @@ function renderCatalogHostGroup(
   readLiveRowsByKey: () => ReadonlyMap<string, SidebarRecentSession>,
   params: SessionCatalogGroupsParams,
 ) {
+  const source = createMemo(() => {
+    const { id, label } = readCatalog();
+    const provider = resolveProviderIconName(id);
+    const artwork =
+      id === "beam"
+        ? beamArtwork
+        : provider
+          ? inferControlUiPublicAssetPath(`provider-icons/ProviderIcon-${provider}.svg`)
+          : undefined;
+    return { label, artwork };
+  });
   const identity = createMemo(() => ({ catalogId: readCatalog().id, hostId: readHost().hostId }));
   const errorHelp = createMemo(() => {
     const readHostValue = readHost();
@@ -233,7 +250,13 @@ function renderCatalogHostGroup(
               {running() ? <SessionGlyph content={undefined} running={running()} /> : undefined}
             </span>
             <span class="sidebar-recent-session__text">
-              <span class="sidebar-recent-session__title-row"> {marqueeLabel} </span>
+              <span class="sidebar-recent-session__title-row">
+                <SessionSourceIcon
+                  enabled={params.host.sessionsShowSourceIcons}
+                  catalog={source()}
+                />
+                {marqueeLabel}
+              </span>
               <span class="sidebar-recent-session__details">
                 <span class="sidebar-recent-session__details-endcap">
                   {<SessionRowBadges pullRequest={readSession().pullRequest} />}
@@ -263,6 +286,7 @@ function renderCatalogHostGroup(
             host={params.host}
             session={liveRow()}
             display={{
+              catalog: source(),
               catalogIdentityKey: identityKey(),
               rowRef,
               pullRequest: readSession().pullRequest,

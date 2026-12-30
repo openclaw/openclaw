@@ -58,6 +58,7 @@ export interface SessionListHost {
   readonly sidebarLiveActivity: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowPreview: boolean;
+  readonly sessionsShowSourceIcons: boolean;
   readonly sessionsShowSystem: boolean;
   readonly sessionProjection: Pick<
     SidebarSessionProjection,

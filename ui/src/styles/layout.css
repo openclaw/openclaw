@@ -2028,9 +2028,8 @@ div.shell.shell--onboarding {
 .sidebar-recent-session__name,
 .sidebar-recent-session__title-row > .sidebar-recent-session__rename-input {
   display: block;
-  width: 100%;
   line-height: var(--sidebar-title-line-height);
-  flex: 0 0 auto;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: clip;
@@ -2043,7 +2042,6 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-recent-session__title-row > .sidebar-recent-session__rename-input {
-  flex: 1 1 0;
   field-sizing: fixed;
   max-width: none;
   height: var(--sidebar-title-line-height);
@@ -2656,8 +2654,7 @@ openclaw-session-menu[popover] {
   animation: menu-in 140ms var(--ease-out);
 }
 
-.session-menu__sub,
-.sidebar-recent-session__channel {
+.session-menu__sub {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -3955,11 +3952,6 @@ html.openclaw-native-web-chrome
   gap: 6px;
 }
 
-.sidebar-recent-session--single-line .sidebar-recent-session__name {
-  width: auto;
-  flex: 1 1 0;
-}
-
 .sidebar-recent-session--single-line > .sidebar-recent-session__aside {
   display: flex;
 }
@@ -3976,11 +3968,21 @@ html.openclaw-native-web-chrome
   color: var(--session-row-muted, var(--muted));
 }
 
-.sidebar-recent-session__channel {
-  max-width: 120px;
-  font-size: calc(12px * var(--control-ui-text-scale));
-  line-height: 18px;
-  letter-spacing: 0;
+.session-source-icon {
+  flex: none;
+  margin-inline-end: 6px;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--control-ui-text-scale));
+  color: oklch(from var(--muted) l 0 0);
+}
+
+.session-source-icon > span {
+  display: block;
+  width: 14px;
+  height: 14px;
 }
 
 .sidebar-recent-session__preview {

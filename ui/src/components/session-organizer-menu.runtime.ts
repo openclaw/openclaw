@@ -7,6 +7,7 @@ import {
   storeSidebarSessionsGrouping,
   storeSidebarSessionsShowCron,
   storeSidebarSessionsShowPreview,
+  storeSidebarSessionsShowSourceIcons,
   storeSidebarSessionsShowSystem,
   type SidebarRecentSession,
   type SidebarSessionMutationScope,
@@ -360,6 +361,12 @@ export function setSessionsShowCron(organizer: SessionOrganizer, show: boolean) 
 export function setSessionsShowPreview(organizer: SessionOrganizer, show: boolean) {
   organizer.deps.sessionsShowPreview = show;
   storeSidebarSessionsShowPreview(show);
+  organizer.notify();
+}
+
+export function setSessionsShowSourceIcons(organizer: SessionOrganizer, show: boolean) {
+  organizer.deps.sessionsShowSourceIcons = show;
+  storeSidebarSessionsShowSourceIcons(show);
   organizer.notify();
 }
 

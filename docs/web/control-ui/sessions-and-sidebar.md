@@ -156,8 +156,7 @@ for worker desktop setup.
 
 ## Sidebar navigation
 
-**Filter & sort** has two parts. **Reset** restores all defaults below and keeps
-the owner choice.
+**Filter & sort → Reset** keeps the owner filter.
 
 | Setting                  | Choices                               | Default        |
 | ------------------------ | ------------------------------------- | -------------- |
@@ -169,17 +168,18 @@ the owner choice.
 | **Sort by**              | Created, Last updated, Owners         | Last updated   |
 | **Hide empty groups**    | When filtering, Always, Never         | When filtering |
 | **Show message preview** | On, off                               | Off            |
+| **Show source icons**    | On, off                               | Off            |
 
-- **Last updated** follows conversation activity. Renaming, pinning, or archiving does
-  not move a row.
-- **Owners** appears when there are several owners.
+- **Last updated** ignores renaming, pinning and archiving.
+- **Owners** requires multiple owners.
+- **Show source icons** adds a muted mark for known sources such as OpenClaw, Telegram, and Beam. Linked channels without artwork show their name instead. This browser remembers the choice. **Reset** turns it off.
 - **System sessions** shows internal GitHub publication records.
-- The filter button shows a dot when **Status** is not Active.
+- A dot marks non-Active status filters.
 
-**Zones.** With **Custom groups**, unassigned chats, including coding chats,
-appear in **Other**. Pins, custom groups, group conversations and CLI catalogs
-stay separate. **Project** groups by checkout, **Person** by owner, and **None**
-shows a flat list. **Home** opens the main session.
+**Zones.** **Custom groups** puts unassigned chats (including coding chats) in
+**Other**. Pins, custom groups, group conversations and CLI catalogs stay
+separate. **Project** groups by checkout, **Person** by owner, and **None**
+lists chats without grouping. **Home** opens the main session.
 
 Saved **Coding** chats remain accessible offline after upgrading. Reconnect for more.
 

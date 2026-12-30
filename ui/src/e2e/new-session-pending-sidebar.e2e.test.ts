@@ -14,10 +14,15 @@ import {
 const suite = createNewSessionPageE2eSuite();
 
 suite.define(() => {
-  it.each([false, true])(
-    "waits for the first title without moving the sidebar (initial failure: %s)",
-    async (failed) => {
+  it.each([false, true].flatMap((failed) => [false, true].map((sources) => ({ failed, sources }))))(
+    "waits for the first title without moving the sidebar (initial failure: $failed, sources: $sources)",
+    async ({ failed, sources }) => {
       await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+        if (sources) {
+          await page.addInitScript(() =>
+            localStorage.setItem("openclaw:sidebar:sessions:show-source-icons", "true"),
+          );
+        }
         const key = "agent:main:dashboard:release-planning";
         const excerpt = "Compare the release checklist with last week's notes";
         const neighbor = {
@@ -30,6 +35,7 @@ suite.define(() => {
         const row = {
           key,
           sessionId: "release",
+          createdVia: "operator" as const,
           kind: "direct",
           derivedTitle: excerpt,
           titlePending: true,
@@ -72,6 +78,8 @@ suite.define(() => {
         expect(await target.locator("a").first().getAttribute("aria-busy")).toBe("true");
         expect(await heading.locator(".session-title-placeholder").count()).toBe(1);
         expect(await skeleton.isVisible()).toBe(true);
+        const placeholderLeft = await skeleton.evaluate((el) => el.getBoundingClientRect().left);
+        expect(await target.locator(".session-source-icon").count()).toBe(0);
         expect(await following.locator(".sidebar-recent-session__title-skeleton").count()).toBe(0);
         const boxes = () =>
           Promise.all(
@@ -94,11 +102,15 @@ suite.define(() => {
           await expect.poll(() => heading.textContent()).toBe(displayName ?? excerpt);
           await expect.poll(() => target.locator("a").first().getAttribute("aria-busy")).toBeNull();
           expect(await skeleton.count()).toBe(0);
+          expect(await target.locator(".session-source-icon").count()).toBe(sources ? 1 : 0);
           expect(await boxes()).toEqual(before);
           expect(await menu.isVisible()).toBe(true);
           await expect
             .poll(() => title.evaluate((element) => getComputedStyle(element).opacity))
             .toBe("1");
+          expect(await title.evaluate((el) => el.getBoundingClientRect().left)).toBe(
+            placeholderLeft,
+          );
           await capture(displayName ? "recovered" : "fallback");
         }
       });

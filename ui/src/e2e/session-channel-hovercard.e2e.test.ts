@@ -6,6 +6,8 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
 } from "./chat-flow.test-support.ts";
+import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
+import { openSidebarMenu } from "./sidebar-session-menu.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const now = Date.now();
@@ -15,7 +17,7 @@ type Session = ReturnType<typeof sessionRow>;
 const rowFor = (page: Page, key: string) =>
   page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
 const channelVisible = (row: ReturnType<typeof rowFor>, name: string) =>
-  row.locator(".sidebar-recent-session__channel").getByText(name, { exact: true }).isVisible();
+  row.getByRole("img", { name: `Linked to ${name}`, exact: true }).isVisible();
 const pageOptions = {
   colorScheme: "dark" as const,
   hasTouch: false,
@@ -36,8 +38,16 @@ async function withSessions(
     page: Page;
     gateway: Awaited<ReturnType<typeof installMockGateway>>;
   }) => Promise<void>,
+  showPreview?: boolean,
+  hasTouch = false,
 ) {
-  await suite.withPage(pageOptions, async ({ page }) => {
+  await suite.withPage({ ...pageOptions, hasTouch }, async ({ page }) => {
+    if (showPreview !== undefined) {
+      await seedChatSettings(page, suite.server.baseUrl, { navWidth: 300 });
+      await page.addInitScript((enabled) => {
+        localStorage.setItem("openclaw:sidebar:sessions:show-preview", String(enabled));
+      }, showPreview);
+    }
     await page.addInitScript(() => {
       localStorage.setItem("openclaw:sidebar:sessions:collapsed-sections", "[]");
     });
@@ -53,6 +63,132 @@ async function withSessions(
 }
 
 suite.define(() => {
+  it.each([false, true])(
+    "keeps source icons, titles and hover actions separate at 300px (previews: %s)",
+    async (preview) => {
+      const web = sessionRow("agent:main:dashboard:desk", "Planning desk", now, {
+        createdVia: "operator",
+      });
+      const unknown = sessionRow("agent:main:dashboard:unknown", "Older session", now - 2);
+      const linked = sessionRow(
+        "agent:main:telegram:direct:123",
+        "Workshop plans and conference schedule for next week",
+        now - 1,
+        {
+          channel: "telegram",
+          icon: "🔥",
+          lastMessagePreview: "The schedule is ready.",
+        },
+      );
+      await withSessions(
+        [web, linked, unknown],
+        async ({ page, gateway }) => {
+          await gateway.waitForRequest("sessions.list");
+          const row = rowFor(page, linked.key);
+          const name = ".sidebar-recent-session__name";
+          const webRow = rowFor(page, web.key);
+          const source = row.getByRole("img", { name: "Linked to Telegram" });
+          const linkedName = row.getByRole("link", { name: /Linked to Telegram/ });
+          await linkedName.waitFor();
+          expect(await row.locator(".session-source-icon").count()).toBe(0);
+          expect(await webRow.locator(".session-source-icon").count()).toBe(0);
+          const webTitle = await webRow
+            .locator(name)
+            .evaluate((el) => el.getBoundingClientRect().left);
+          expect(await row.locator(name).evaluate((el) => el.getBoundingClientRect().left)).toBe(
+            webTitle,
+          );
+          expect(
+            await webRow.getByRole("link", { name: "Planning desk", exact: true }).count(),
+          ).toBe(1);
+          const menu = await openSidebarMenu(page);
+          const toggle = menu.getByRole("switch", { name: "Show source icons" });
+          expect(await toggle.getAttribute("aria-checked")).toBe("false");
+          await toggle.click();
+          await page.keyboard.press("Escape");
+          await source.waitFor({ state: "visible" });
+          await row.hover();
+          const title = await row.locator(name).evaluate((el) => {
+            const { left, right } = el.getBoundingClientRect();
+            return { left, right };
+          });
+          const actions = row.locator(".session-row-actions");
+          expect(await actions.isVisible()).toBe(true);
+          expect(await row.getByText("The schedule is ready.").isVisible()).toBe(preview);
+          expect(await source.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThan(
+            title.left,
+          );
+          expect(webTitle).toBe(await source.evaluate((el) => el.getBoundingClientRect().left));
+          expect(webTitle).toBeLessThan(title.left);
+          expect(title.right).toBeLessThanOrEqual(
+            await actions.evaluate((el) => el.getBoundingClientRect().left),
+          );
+          const icon = webRow.locator(".session-source-icon");
+          await icon.waitFor({ state: "visible" });
+          expect(await icon.getAttribute("title")).toBe("OpenClaw");
+          expect(await icon.getAttribute("aria-hidden")).toBe("true");
+          expect(
+            await webRow.getByRole("link", { name: "Planning desk", exact: true }).count(),
+          ).toBe(1);
+          expect(await rowFor(page, unknown.key).locator(".session-source-icon").count()).toBe(0);
+          expect(await webRow.locator(name).evaluate((el) => el.getBoundingClientRect().left)).toBe(
+            title.left,
+          );
+          expect(await source.isVisible()).toBe(true);
+          expect(await linkedName.count()).toBe(1);
+          await openSidebarMenu(page);
+          await menu.getByRole("button", { name: "Reset", exact: true }).click();
+          await expect.poll(() => row.locator(".session-source-icon").count()).toBe(0);
+          expect(await webRow.locator(".session-source-icon").count()).toBe(0);
+          expect(await linkedName.count()).toBe(1);
+          expect(await row.locator(name).evaluate((el) => el.getBoundingClientRect().left)).toBe(
+            webTitle,
+          );
+        },
+        preview,
+      );
+    },
+  );
+
+  it("distinguishes linked channels without hover on touch", async () => {
+    const linked = (channel: string) =>
+      sessionRow(`agent:main:${channel}:direct:123`, "Project notes", now - 1, { channel });
+    const clickClack = linked("clickclack");
+    const campfire = linked("campfire");
+    const relay = linked("relay");
+    await withSessions(
+      [selected, clickClack, campfire, relay],
+      async ({ page }) => {
+        await rowFor(page, clickClack.key)
+          .getByRole("link", { name: /Linked to ClickClack/ })
+          .waitFor();
+        expect(await rowFor(page, campfire.key).locator(".session-source-icon").count()).toBe(0);
+        const menu = await openSidebarMenu(page);
+        await menu.getByRole("switch", { name: "Show source icons" }).tap();
+        await page.keyboard.press("Escape");
+        const badge = (session: Session, channel: string) =>
+          rowFor(page, session.key).getByRole("img", { name: `Linked to ${channel}`, exact: true });
+        const artwork = badge(clickClack, "ClickClack").locator(".session-css-icon");
+        await artwork.waitFor({ state: "visible" });
+        expect(await artwork.evaluate((el) => getComputedStyle(el).maskImage)).not.toBe("none");
+        for (const [session, channel] of [
+          [campfire, "Campfire"],
+          [relay, "Relay"],
+        ] as const) {
+          const source = badge(session, channel);
+          expect(await source.textContent()).toBe(channel);
+          expect(await source.isVisible()).toBe(true);
+          const title = rowFor(page, session.key).locator(".sidebar-recent-session__name");
+          expect(await source.evaluate((el) => el.getBoundingClientRect().right)).toBeLessThan(
+            await title.evaluate((el) => el.getBoundingClientRect().left),
+          );
+        }
+      },
+      false,
+      true,
+    );
+  });
+
   it("distinguishes same-title channel sessions and keeps session contributors separate from chat identity", async () => {
     const groupKey = "agent:main:whatsapp:group:120363000001@g.us";
     const group = sessionRow(groupKey, "Weekend plans", now - 1, {
@@ -82,6 +218,16 @@ suite.define(() => {
     await withSessions([selected, group, imessage, direct], async ({ page, gateway }) => {
       const groupRow = rowFor(page, group.key);
       const imessageRow = rowFor(page, imessage.key);
+      await groupRow.getByRole("link", { name: /Linked to WhatsApp/ }).waitFor();
+      expect(await channelVisible(groupRow, "WhatsApp")).toBe(false);
+      await groupRow.hover();
+      const linked = page.locator(".session-progress-hovercard .session-hovercard__channel");
+      await expect
+        .poll(async () => (await linked.textContent())?.trim())
+        .toBe("Linked to WhatsApp");
+      const menu = await openSidebarMenu(page);
+      await menu.getByRole("switch", { name: "Show source icons" }).click();
+      await page.keyboard.press("Escape");
       await expect.poll(() => channelVisible(groupRow, "WhatsApp")).toBe(true);
       expect(await groupRow.getByRole("link", { name: /Linked to WhatsApp/ }).count()).toBe(1);
       expect(await channelVisible(imessageRow, "iMessage")).toBe(true);
@@ -154,9 +300,14 @@ suite.define(() => {
       origin,
     });
     await withSessions([main, dashboard], async ({ page }) => {
+      const menu = await openSidebarMenu(page);
+      await menu.getByRole("switch", { name: "Show source icons" }).click();
+      await page.keyboard.press("Escape");
       const row = rowFor(page, dashboard.key);
       await row.waitFor({ state: "visible" });
-      expect(await row.locator(".sidebar-recent-session__channel").count()).toBe(0);
+      expect(await row.getByRole("img", { name: "Web", exact: true }).count()).toBe(0);
+      expect(await row.locator(".session-source-icon").count()).toBe(0);
+      expect(await channelVisible(row, "WhatsApp")).toBe(false);
       await row.hover();
       const card = page.locator(".session-progress-hovercard");
       await card.waitFor({ state: "visible" });

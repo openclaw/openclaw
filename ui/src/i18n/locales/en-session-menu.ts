@@ -118,6 +118,7 @@ const catalog = {
     groupByCategory: "Custom groups",
     groupByPerson: "Person",
     showSessionPreview: "Show message preview",
+    showSourceIcons: "Show source icons",
     hideEmptyGroups: "Hide empty groups",
     nestCustomGroups: "Nest custom groups",
     emptyGroupsWhenFiltering: "When filtering",

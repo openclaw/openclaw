@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Match, Show, Switch, createMemo } from "solid-js";
+import { Match, Show, Switch, createMemo, lazy, Loading } from "solid-js";
 import type {
   SessionParticipant,
   SessionParticipantIdentity,
@@ -11,6 +11,7 @@ import {
 import { resolveToolDisplayIcon } from "../../lib/chat/tool-display-icon.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../../lib/session-owner.ts";
+import type { CatalogBackingSessionDisplay } from "../app-sidebar-session-catalogs.ts";
 import {
   childShowsParentWorking,
   summarizeSidebarSessionAttention,
@@ -83,6 +84,41 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size:
   );
 }
 const PAIR_TRACE_PATH = "M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z";
+const SessionSourceArtwork = lazy(() => import("./session-source-icon.tsx"));
+
+export function SessionSourceIcon(props: {
+  enabled: boolean;
+  catalog?: CatalogBackingSessionDisplay["catalog"];
+  channel?: SidebarRecentSession["channelPresentation"];
+  openClaw?: boolean;
+}) {
+  const channel = () =>
+    props.channel && t("sessionHovercard.linkedChannel", { channel: props.channel.channelLabel });
+  const label = () => (props.catalog?.artwork ? props.catalog.label : channel());
+  return (
+    <Show
+      when={props.enabled && (label() || (props.openClaw && !props.catalog))}
+      fallback={<Show when={channel()}>{(name) => <span class="sr-only">{name()}</span>}</Show>}
+    >
+      <span
+        class="session-source-icon"
+        title={label() ?? t("connection.workspace.header")}
+        role={label() ? "img" : undefined}
+        aria-label={label()}
+        aria-hidden={label() ? undefined : "true"}
+      >
+        <Loading fallback={<span />}>
+          <SessionSourceArtwork
+            artwork={props.catalog?.artwork}
+            channel={props.channel?.channel}
+            fallback={props.channel?.channelLabel}
+          />
+        </Loading>
+      </span>
+    </Show>
+  );
+}
+
 export function SessionGlyph(props: {
   content: JSX.Element;
   running: boolean;

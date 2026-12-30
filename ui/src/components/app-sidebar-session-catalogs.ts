@@ -122,6 +122,7 @@ export type CatalogRowControls = Partial<
 >;
 
 export type CatalogBackingSessionDisplay = {
+  catalog: { label: string; artwork: string | undefined };
   catalogIdentityKey: string;
   rowRef?: (
     element: HTMLElement,
