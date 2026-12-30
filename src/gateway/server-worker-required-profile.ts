@@ -137,12 +137,13 @@ export function createRequiredWorkerSessionPreparation(options: {
             !source.entry.worktree &&
             !source.entry.repositoryWorkspaceId &&
             !source.entry.deviceFolder,
-          prepareWorkspace: async (canPrepare) => {
+          prepareWorkspace: async (canPrepare, workspacePreparation) => {
             source.entry = await ensureSessionWorkspaceForPlacement({
               cfg: options.getConfig(),
               ...source,
               assertCurrent,
               canPrepare,
+              ...workspacePreparation,
             });
           },
         });

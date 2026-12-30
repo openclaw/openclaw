@@ -442,7 +442,7 @@ export async function ensureWorkerSessionPlacement(params: {
     signal?: AbortSignal,
   ) => Promise<unknown>;
   redispatchPlacement: WorkerPlacementRedispatch;
-  prepareWorkspace: (canPrepare: () => boolean) => Promise<void>;
+  prepareWorkspace: (canPrepare: () => boolean, options?: { reuseOnly: true }) => Promise<void>;
   workspaceMissing?: () => boolean;
   assertCurrent: () => void;
   authorizeDispatch: () => void;
@@ -563,10 +563,13 @@ export async function ensureWorkerSessionPlacement(params: {
       read();
     };
     if (readPlacement()?.state === "active" && params.workspaceMissing?.()) {
-      await params.prepareWorkspace(() => {
-        const placement = read();
-        return placement?.state === "active" && !placement.turnClaim;
-      });
+      await params.prepareWorkspace(
+        () => {
+          const placement = read();
+          return placement?.state === "active" && !placement.turnClaim;
+        },
+        { reuseOnly: true },
+      );
     }
     if (await useRecorded()) {
       return { assertCurrent: assertDestinationCurrent, release };

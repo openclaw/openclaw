@@ -517,6 +517,7 @@ export async function ensureSessionWorkspaceForPlacement(params: {
   signal?: AbortSignal;
   onCommitted?: () => void;
   canPrepare: () => boolean;
+  reuseOnly?: boolean;
 }): Promise<SessionEntry> {
   const { target, entry } = params;
   return await runSessionMutation({
@@ -571,6 +572,10 @@ export async function ensureSessionWorkspaceForPlacement(params: {
       });
       if (!prepared.ok) {
         throw new Error(prepared.error.message);
+      }
+      if (params.reuseOnly && prepared.value.rollback) {
+        await prepared.value.rollback();
+        return entry;
       }
       return await commitPreparedSessionWorkspace({
         prepared: prepared.value,
