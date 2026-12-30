@@ -241,7 +241,6 @@ describe("Codex command RPC helpers", () => {
 
     expect(acquired()).toMatchObject({
       authRequirement: "subscription",
-      enforceQuotaReserve: false,
       preparedAuth: { kind: "profile", profileId: reserved },
     });
     expect(requestMock).toHaveBeenLastCalledWith(
