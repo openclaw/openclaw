@@ -223,8 +223,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
           }
           const observation = foregroundRequest
             ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure, {
-                // The route may still have a cache snapshot from before the switch. Only the
-                // opening foreground request can legitimately replace that history.
                 modelSwitchView:
                   !attemptDispatched &&
                   input.contextHandoff !== undefined &&

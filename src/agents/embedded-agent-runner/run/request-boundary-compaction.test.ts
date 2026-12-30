@@ -96,6 +96,7 @@ import {
 } from "../session-prompt-state.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
+import { createSubmitRequestObserver } from "./attempt-prompt-submit.test-support.js";
 import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
 import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import {
@@ -1562,7 +1563,7 @@ describe("warm text compaction at the request boundary", () => {
       );
       expect(f.onCompacted).toHaveBeenCalledTimes(compact ? 1 : 0);
       if (retry === "measured") {
-        expect(f.onModelRequest.mock.calls[1]?.[4]?.contextTokens).toBe(6_101);
+        expect(f.onModelRequest.mock.calls[1]?.[4]?.extendsRequest?.contextTokens).toBe(6_101);
       }
     },
   );
@@ -2924,10 +2925,7 @@ describe("warm text compaction at the request boundary", () => {
       { sessionId: f.session.sessionId, streamStrategy: "test" },
       () => {},
     );
-    f.onModelRequest.mockImplementation(async (requestModel, context, signal) => {
-      await observer.onModelRequest(requestModel, context, signal);
-      return undefined;
-    });
+    f.onModelRequest.mockImplementation(createSubmitRequestObserver(observer));
     await f.submit();
     expect(JSON.stringify(requests[1]?.messages.at(-1))).toContain(
       "Your previous reply was not accepted",

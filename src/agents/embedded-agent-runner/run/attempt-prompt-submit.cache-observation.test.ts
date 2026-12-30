@@ -11,7 +11,12 @@ import {
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import { clearEmbeddedSessionPromptStates } from "../session-prompt-state.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
-import { createBaseInput, createSession, sessionId } from "./attempt-prompt-submit.test-support.js";
+import {
+  createBaseInput,
+  createSession,
+  createSubmitRequestObserver,
+  sessionId,
+} from "./attempt-prompt-submit.test-support.js";
 
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
@@ -52,11 +57,7 @@ it("observes canonical request prefixes before managed cache consumption and ski
     { sessionId: "prompt-submit-cache-observer", streamStrategy: "test" },
     observations,
   );
-  const observeRequest = vi.fn(
-    async (...args: Parameters<typeof observer.onModelRequest>): Promise<undefined> => {
-      await observer.onModelRequest(...args);
-    },
-  );
+  const observeRequest = vi.fn(createSubmitRequestObserver(observer));
   const provider: StreamFn = (model) =>
     createAssistantResultStream(createAssistant(model, "Done."));
   activeSession.agent.streamFn = (model, context, options) =>

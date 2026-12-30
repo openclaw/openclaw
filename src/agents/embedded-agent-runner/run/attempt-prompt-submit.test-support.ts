@@ -5,7 +5,18 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { agentSessionQueuePromptContext } from "../../sessions/agent-session-prompting.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
+import type { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
+import type { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
+
+export function createSubmitRequestObserver(
+  observer: ReturnType<typeof createPromptCacheRequestObserver>,
+): NonNullable<Parameters<typeof submitEmbeddedAttemptPrompt>[0]["onModelRequest"]> {
+  return async (model, context, signal, _fixedTokenPressure, options) => {
+    await observer.onModelRequest(model, context, signal, options);
+    return undefined;
+  };
+}
 
 export const sessionId = "attempt-prompt-submit-test";
 
