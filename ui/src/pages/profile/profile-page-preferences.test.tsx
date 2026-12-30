@@ -7,7 +7,6 @@ import {
 } from "../../../../packages/gateway-protocol/src/index.ts";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-// Settle the lazy preference reader before the bounded UI waits begin.
 import "../../app/user-prefs-request.ts";
 import { i18n } from "../../i18n/index.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -66,7 +65,11 @@ it.each([
     const request = profileRpc(() => profile, {
       "users.prefs.get": (params) => {
         expect(params).toEqual({
-          keys: [GIT_COAUTHOR_PREFERENCE_KEY, "github.prAttribution.enabled"],
+          keys: [
+            GIT_COAUTHOR_PREFERENCE_KEY,
+            "github.prAttribution.enabled",
+            "git.coauthor.organization",
+          ],
         });
         return {
           status: "ok",
@@ -86,7 +89,7 @@ it.each([
     await waitForFast(() =>
       expect(page.querySelector("input.settings-toggle__input")).not.toBeNull(),
     );
-    expect(Boolean(page.querySelector(".settings-account"))).toBe(primary);
+    expect(Boolean(page.querySelector(".identity-github-login"))).toBe(primary);
     const toggle = page.querySelector<HTMLInputElement>("input.settings-toggle__input");
     await waitForFast(() => {
       expect(toggle).toMatchObject({ disabled: false, checked: enabled });
@@ -100,7 +103,6 @@ it.each([
         "users.channelIdentity",
       ].toSorted(),
     );
-    expect(page.querySelector(".identity-github-form")).toBeNull();
     if (updated === undefined) {
       return;
     }
@@ -126,7 +128,7 @@ it.each([
 const prAttributionLabel = "Add OpenClaw attribution to pull requests";
 function attributionToggle(page: ParentNode) {
   return [...page.querySelectorAll<HTMLInputElement>('input[role="switch"]')].find((input) => {
-    const label = page.querySelector("#" + input.getAttribute("aria-labelledby"));
+    const label = page.querySelector(`[id="${input.getAttribute("aria-labelledby")}"]`);
     return label?.textContent === prAttributionLabel;
   });
 }
@@ -162,16 +164,21 @@ it.each([
     });
     if (owner) {
       const identity = page.querySelector("#settings-profile-identity")!;
-      expect(identity.textContent).toContain(
-        "GitHub-backed sign-in through Cloudflare Access or Tailscale Serve provides this identity.",
+      expect(identity.textContent).not.toContain("GitHub-backed sign-in through Cloudflare Access");
+      identity.querySelector<HTMLButtonElement>(".settings-section__help-button")!.click();
+      await waitForFast(() =>
+        expect(document.querySelector(".settings-section__help-panel")?.textContent).toContain(
+          "GitHub-backed sign-in through Cloudflare Access or Tailscale Serve provides this identity.",
+        ),
       );
-      expect(identity.textContent).toContain(
+      const attribution = page.querySelector("#settings-profile-attribution")!;
+      expect(attribution.textContent).toContain(
         "Requires GitHub-backed sign-in through Cloudflare Access or Tailscale Serve.",
       );
       expect(identity.textContent).not.toContain("Linked emails");
       expect(identity.textContent).not.toContain("Refresh to retry");
       expect(
-        identity.querySelector<HTMLInputElement>("input.settings-toggle__input"),
+        attribution.querySelector<HTMLInputElement>("input.settings-toggle__input"),
       ).toMatchObject({ checked: false, disabled: true });
     }
     const displayName = page.querySelector<HTMLInputElement>(".identity-name-control input")!;
@@ -274,7 +281,7 @@ it("does not offer personal PR attribution without a durable profile", async () 
     "unresolved-profile",
   );
   await waitForFast(() =>
-    expect(page.textContent).toContain("Your identity profile could not be loaded."),
+    expect(page.textContent).toContain("Couldn’t load your profile. Try again."),
   );
   expect(attributionToggle(page)).toBeUndefined();
   expect(request.mock.calls.some(([method]) => method.startsWith("users.prefs."))).toBe(false);
@@ -310,7 +317,17 @@ it("retires a pending attribution save when the requester changes", async () => 
 it("shows pending coauthor consent and restores the accepted value after failure", async () => {
   const saved = createDeferred();
   const request = profileRpc(() => modelAccountProfile, {
-    "users.prefs.get": () => ({ status: "ok", entries: { [GIT_COAUTHOR_PREFERENCE_KEY]: true } }),
+    "users.prefs.get": () => ({
+      status: "ok",
+      entries: {
+        [GIT_COAUTHOR_PREFERENCE_KEY]: true,
+        "git.coauthor.organization": {
+          name: "Ada",
+          email: "ada@example.test",
+          policy: "test-policy",
+        },
+      },
+    }),
     "users.prefs.set": () => saved.promise,
   });
   const harness = createConnectedContext(request as GatewayBrowserClient["request"], {
@@ -320,7 +337,7 @@ it("shows pending coauthor consent and restores the accepted value after failure
   harness.emitHello(gatewayHelloForMethods([], ["operator.write"]));
   const page = mountProfilePage(harness.context);
   const toggle = () =>
-    page.querySelector<HTMLInputElement>('#settings-profile-identity [role="switch"]');
+    page.querySelector<HTMLInputElement>('#settings-profile-attribution [role="switch"]');
   await waitForFast(() => {
     expect(toggle()?.checked).toBe(true);
     expect(toggle()?.getAttribute("aria-disabled")).toBeNull();
@@ -348,7 +365,17 @@ it.each(["identity", "navigation"])(
     const saved = createDeferred();
     let profile = modelAccountProfile;
     const request = profileRpc(() => profile, {
-      "users.prefs.get": () => ({ status: "ok", entries: { [GIT_COAUTHOR_PREFERENCE_KEY]: true } }),
+      "users.prefs.get": () => ({
+        status: "ok",
+        entries: {
+          [GIT_COAUTHOR_PREFERENCE_KEY]: true,
+          "git.coauthor.organization": {
+            name: "Ada",
+            email: "ada@example.test",
+            policy: "test-policy",
+          },
+        },
+      }),
       "users.prefs.set": () => saved.promise,
     });
     const harness = createConnectedContext(request as GatewayBrowserClient["request"], {
@@ -358,7 +385,7 @@ it.each(["identity", "navigation"])(
     harness.emitHello(gatewayHelloForMethods([], ["operator.write"]));
     let page = mountProfilePage(harness.context);
     const toggle = () =>
-      page.querySelector<HTMLInputElement>('#settings-profile-identity [role="switch"]');
+      page.querySelector<HTMLInputElement>('#settings-profile-attribution [role="switch"]');
     await waitForFast(() => {
       expect(toggle()?.checked).toBe(true);
       expect(toggle()?.getAttribute("aria-disabled")).toBeNull();

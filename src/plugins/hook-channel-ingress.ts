@@ -8,7 +8,6 @@ import type {
 import type { PluginHookRegistration } from "./hook-types.js";
 import { getPluginValueInstance } from "./plugin-instance-scope.js";
 
-/** Pre-storage policy uses the shared hook executor and retains its exact participant authority. */
 export function createChannelIngressHookRunner(options: {
   getHooks: () => PluginHookRegistration<"before_channel_ingress">[];
   run: (
@@ -55,7 +54,6 @@ export function createChannelIngressHookRunner(options: {
           next.event === undefined ? (accumulated ?? {}) : { event: next.event },
         assertHandlerBoundaryActive: assertCurrent,
         onHandlerError: () => {
-          // Policy exceptions can contain the unsanitized event. Never format or log them.
           throw new Error("Channel ingress transform failed");
         },
       },
@@ -63,7 +61,6 @@ export function createChannelIngressHookRunner(options: {
     assertCurrent();
     return {
       event: result?.event === undefined ? event.event : result.event,
-      // The queue retains this host assertion through its actual transaction and commit.
       assertCurrent,
     };
   };

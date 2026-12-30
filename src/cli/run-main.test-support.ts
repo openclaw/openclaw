@@ -112,6 +112,11 @@ const runTuiMock = vi.hoisted(() => vi.fn<(opts: unknown) => Promise<void>>(asyn
 const runTuiCliActionMock = vi.hoisted(() =>
   vi.fn<(target: string | undefined, opts: unknown) => Promise<void>>(async () => {}),
 );
+const inspectCliGatewayServiceInstallationMock = vi.hoisted(() =>
+  vi.fn<typeof import("./run-main-service-installation.js").inspectCliGatewayServiceInstallation>(
+    async () => undefined,
+  ),
+);
 const probeGatewayConfiguredModelMock = vi.hoisted(() =>
   vi.fn<typeof import("../commands/onboard-helpers.js").probeGatewayConfiguredModel>(
     async () => "configured",
@@ -213,8 +218,10 @@ vi.mock("./command-execution-startup.js", () => ({
   ensureCliExecutionBootstrap: ensureCliExecutionBootstrapMock,
 }));
 
+// mock-isolation: a fixed version and no build identity keep CLI output deterministic.
 vi.mock("../version.js", () => ({
   VERSION: "9.9.9-test",
+  resolveRuntimeServiceBuildId: () => null,
   resolveRuntimeServiceCommit: () => null,
 }));
 
@@ -230,15 +237,17 @@ vi.mock("./container-target.js", () => ({
   parseCliContainerArgs: (argv: string[]) => ({ ok: true, container: null, argv }),
 }));
 
-vi.mock("node:fs", async () => {
-  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
-  return {
-    ...actual,
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:fs") & { default: typeof import("node:fs") }
+  >();
+  const overrides = {
     existsSync: (target: Parameters<typeof actual.existsSync>[0]) =>
       typeof target === "string" && existsSyncOverride.value
         ? existsSyncOverride.value(target)
         : actual.existsSync(target),
   };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
 vi.mock("./dotenv.js", () => {
@@ -386,7 +395,7 @@ vi.mock("../config/config.js", () => ({ readConfigFileSnapshot: readConfigFileSn
 // mock-isolation: Dispatcher fixtures replace native startup; real CLI tests cover admission.
 vi.mock("./run-main-service-installation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./run-main-service-installation.js")>()),
-  inspectCliGatewayServiceInstallation: async () => undefined,
+  inspectCliGatewayServiceInstallation: inspectCliGatewayServiceInstallationMock,
 }));
 
 vi.mock("./database-engine-selection.js", async (importOriginal) => ({
@@ -467,7 +476,7 @@ function validConfig(
   sourceConfig: ConfigSnapshotStub["sourceConfig"],
   overrides: Partial<Omit<ConfigSnapshotStub, "sourceConfig">> = {},
 ): ConfigSnapshotStub {
-  return { exists: true, valid: true, sourceConfig, ...overrides };
+  return { ...createSnapshot({ sourceConfig }), ...overrides };
 }
 
 export {
@@ -514,6 +523,7 @@ export {
   runRemoteGatewayInferenceOnboardingMock,
   runTuiMock,
   runTuiCliActionMock,
+  inspectCliGatewayServiceInstallationMock,
   probeGatewayConfiguredModelMock,
   inspectGatewayTlsCertificateMock,
   resolveControlUiLinksMock,
@@ -551,9 +561,6 @@ export function installRunMainTestHooks(): void {
   beforeEach(() => {
     delete process.env.OPENCLAW_SERVICE_MARKER;
     delete process.env.OPENCLAW_SERVICE_KIND;
-    // Sibling CLI suites run `gateway run --token/--password`, which exports
-    // credentials into process.env; leaked values change gateway preflight
-    // auth in shared vitest workers.
     delete process.env.OPENCLAW_GATEWAY_TOKEN;
     delete process.env.OPENCLAW_GATEWAY_PASSWORD;
     delete process.env[GATEWAY_SERVICE_RUNTIME_PID_ENV];
@@ -583,6 +590,7 @@ export function installRunMainTestHooks(): void {
     tryOutputSetupOnboardConfigureHelpMock.mockResolvedValue(true);
     hasEnvHttpProxyAgentConfiguredMock.mockReturnValue(false);
     loadConfigMock.mockReturnValue({});
+    inspectCliGatewayServiceInstallationMock.mockReset().mockResolvedValue(undefined);
     startProxyMock.mockResolvedValue(null);
     stopProxyMock.mockResolvedValue(undefined);
     getProgramContextMock.mockReturnValue(null);

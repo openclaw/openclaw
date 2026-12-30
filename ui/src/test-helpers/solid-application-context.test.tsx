@@ -11,7 +11,6 @@ import {
 import { flush } from "./solid-settle.ts";
 
 function contextFor(gateway: ApplicationContext["gateway"], basePath: string) {
-  // These consumers exercise context transport and Gateway observation only.
   return { basePath, resourceBasePath: basePath, gateway } as ApplicationContext;
 }
 

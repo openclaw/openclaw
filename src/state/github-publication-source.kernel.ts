@@ -1,4 +1,3 @@
-import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   findLiveRegistryWorktreeByOwnerInDatabase,
@@ -63,11 +62,9 @@ function isGitHubPublicationSourceCurrent(
 }
 
 function readSessionFacts(
-  sourceDb: DatabaseSync,
+  sourceDb: EngineConnection,
   selector: GitHubPublicationSourceSelector,
 ): GitHubPublicationSessionFacts {
-  // The source owner admitted this schema before minting the capability. Exact row
-  // validation must not reopen canonical/schema admission while S8 holds reservations.
   const row = executeSqliteQueryTakeFirstSync(
     sourceDb,
     getNodeSqliteKysely<Pick<AgentDB, "session_nodes" | "session_windows">>(sourceDb)
@@ -88,9 +85,8 @@ function readSessionFacts(
   return projectGitHubPublicationSessionFacts(entry, members);
 }
 
-/** Shared-state facts remain transaction-held for both durable and memory session sources. */
 export function readGitHubPublicationSourceFacts(
-  source: DatabaseSync | GitHubPublicationSessionFacts,
+  source: EngineConnection | GitHubPublicationSessionFacts,
   stateDb: EngineConnection,
   selector: GitHubPublicationSourceSelector,
 ): GitHubPublicationSourceFacts {
@@ -157,7 +153,6 @@ export function readGitHubPublicationSourceFacts(
       ])
       .where("session_id", "=", selector.sessionId),
   );
-  // SQLite rows have a null prototype; source facts must survive worker cloning.
   facts.placement = placement && { ...placement };
   if (selector.personalOwnerProfileId) {
     const connection = readUserGitHubConnectionInDatabase(stateDb, selector.personalOwnerProfileId);
@@ -166,15 +161,14 @@ export function readGitHubPublicationSourceFacts(
   return facts;
 }
 
-/** Equality is a source predicate, never a replacement for the requester's live capability. */
 export function assertGitHubPublicationSourceFacts(
-  sourceDb: DatabaseSync | GitHubPublicationSessionFacts,
+  sourceDb: EngineConnection | GitHubPublicationSessionFacts,
   stateDb: EngineConnection,
   selector: GitHubPublicationSourceSelector,
   expected: GitHubPublicationSourceFacts,
 ): void {
   if (!isDeepStrictEqual(readGitHubPublicationSourceFacts(sourceDb, stateDb, selector), expected)) {
-    throw new Error("GitHub publication source authority changed.");
+    throw new Error("GitHub publication source ended. Retry the publication.");
   }
 }
 

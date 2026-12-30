@@ -6,7 +6,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("preserves reader position until a new stream resets following, then cancels on disposal", () => {
+function mountStream(
+  options: Pick<Parameters<typeof useStreamAutoFollow>[0], "identity" | "enabled">,
+) {
   vi.useFakeTimers();
   const container = document.createElement("div");
   Object.defineProperties(container, {
@@ -14,25 +16,27 @@ it("preserves reader position until a new stream resets following, then cancels 
     clientHeight: { value: 100 },
   });
   document.body.append(container);
+  return createRoot((dispose) => ({
+    container,
+    dispose,
+    follow: useStreamAutoFollow({ ...options, container: () => container }),
+  }));
+}
+
+it("preserves reader position until forced to follow, then cancels on disposal", () => {
   let identity = "stream";
-  let follow!: ReturnType<typeof useStreamAutoFollow>;
-  const dispose = createRoot((stop) => {
-    follow = useStreamAutoFollow({
-      container: () => container,
-      enabled: () => true,
-      identity: () => identity,
-    });
-    return stop;
+  const { container, follow, dispose } = mountStream({
+    enabled: () => true,
+    identity: () => identity,
   });
   try {
-    container.addEventListener("scroll", follow.handleScroll);
+    document.addEventListener("scroll", follow.handleScroll, true);
     container.dispatchEvent(new Event("scroll"));
     follow.schedule();
     vi.advanceTimersByTime(20);
     expect(container.scrollTop).toBe(0);
 
-    follow.reset();
-    follow.schedule();
+    follow.schedule(true);
     vi.advanceTimersByTime(20);
     expect(container.scrollTop).toBe(1_000);
 
@@ -48,56 +52,50 @@ it("preserves reader position until a new stream resets following, then cancels 
     expect(container.scrollTop).toBe(0);
   } finally {
     dispose();
-    container.removeEventListener("scroll", follow.handleScroll);
+    document.removeEventListener("scroll", follow.handleScroll, true);
     container.remove();
   }
 });
 
-it("keeps admitted virtual following through an anchor scroll and rechecks the toggle", () => {
-  vi.useFakeTimers();
-  const container = document.createElement("div");
-  Object.defineProperties(container, {
-    scrollHeight: { value: 1_000 },
-    clientHeight: { value: 100 },
-  });
-  document.body.append(container);
-  container.scrollTop = 900;
-  const scrollToEnd = vi.fn();
+it("keeps admitted following through an anchor scroll and rechecks the toggle", () => {
   let enabled = false;
-  let follow!: ReturnType<typeof useStreamAutoFollow>;
-  const dispose = createRoot((stop) => {
-    follow = useStreamAutoFollow({
-      container: () => container,
-      enabled: () => enabled,
-      identity: () => "stream",
-      scrollToEnd,
-    });
-    return stop;
+  const { container, follow, dispose } = mountStream({
+    enabled: () => enabled,
+    identity: () => "stream",
   });
+  container.scrollTop = 900;
+  const scroll = vi.spyOn(container, "scrollTop", "set");
   try {
     container.addEventListener("scroll", follow.handleScroll);
     follow.schedule();
     vi.advanceTimersByTime(20);
-    expect(scrollToEnd).not.toHaveBeenCalled();
+    expect(container.scrollTop).toBe(900);
+    expect(scroll).not.toHaveBeenCalled();
     enabled = true;
     follow.schedule();
-    // The virtualizer retains an old row while the new tail is being rendered.
     container.scrollTop = 400;
     container.dispatchEvent(new Event("scroll"));
+    scroll.mockClear();
+    follow.schedule();
     vi.advanceTimersByTime(20);
-    expect(scrollToEnd).toHaveBeenCalledOnce();
-    expect(container.scrollTop).toBe(400);
+    expect(container.scrollTop).toBe(1_000);
+    expect(scroll).toHaveBeenCalledExactlyOnceWith(1_000);
+    container.scrollTop = 400;
+    scroll.mockClear();
     follow.schedule();
     enabled = false;
     vi.advanceTimersByTime(20);
-    expect(scrollToEnd).toHaveBeenCalledOnce();
+    expect(container.scrollTop).toBe(400);
+    expect(scroll).not.toHaveBeenCalled();
     enabled = true;
     follow.schedule();
     dispose();
     vi.advanceTimersByTime(20);
-    expect(scrollToEnd).toHaveBeenCalledOnce();
+    expect(container.scrollTop).toBe(400);
+    expect(scroll).not.toHaveBeenCalled();
   } finally {
     dispose();
+    scroll.mockRestore();
     container.removeEventListener("scroll", follow.handleScroll);
     container.remove();
   }

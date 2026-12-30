@@ -1,5 +1,7 @@
-import { expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import { expect, it, onTestFinished } from "vitest";
 import { finalizeAgentTools } from "../../src/agents/agent-tools.finalize.js";
+import { createAgentHarnessToolSurfaceRuntimeCore } from "../../src/agents/harness/tool-surface-bridge.js";
 import { applyToolPolicyPipeline } from "../../src/agents/tool-policy-pipeline.js";
 import {
   applyToolSearchCatalog,
@@ -10,6 +12,7 @@ import {
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import { createTestPluginApi } from "../../src/plugin-sdk/plugin-test-api.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../src/plugins/tool-metadata.js";
+import { acquireStandalonePluginToolRegistry } from "../../src/plugins/tools.js";
 import type { OpenClawPluginApi } from "../../src/plugins/types.js";
 import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
 
@@ -89,3 +92,28 @@ it.each(["feishu", "file-transfer"])(
     }
   },
 );
+
+it("exposes memory search on the first hosted turn and respects the turn's tool policy", async () => {
+  const config = { plugins: { allow: ["memory-core"], slots: { memory: "memory-core" } } };
+  const plugins = await acquireStandalonePluginToolRegistry({
+    context: { config, agentId: "main" },
+    env: {
+      ...process.env,
+      OPENCLAW_BUNDLED_PLUGINS_DIR: fileURLToPath(new URL("../../extensions", import.meta.url)),
+    },
+  });
+  onTestFinished(plugins.release);
+  const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+    config,
+    model: { api: "openai-responses" },
+    modelToolsEnabled: true,
+  });
+  onTestFinished(runtime.cleanup);
+  const surface = runtime.compactTools(plugins.resolveTools());
+  const names = surface.tools.map((tool) => tool.name);
+  expect(names).toContain("memory_search");
+  expect(names).not.toContain("memory_get");
+  expect(surface.promptToolPolicy.apply().callableToolNames).toContain("memory_get");
+  const restricted = surface.promptToolPolicy.apply({ toolsAllow: ["memory_get"] });
+  expect(restricted.callableToolNames).not.toContain("memory_search");
+});

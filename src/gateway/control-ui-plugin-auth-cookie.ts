@@ -1,4 +1,3 @@
-// Control UI plugin-tab cookie auth lets an authenticated UI open gateway-auth plugin iframes.
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { TLSSocket } from "node:tls";
@@ -18,15 +17,14 @@ import type { ControlUiPluginTabAuthGrant } from "./control-ui-plugin-tabs.js";
 import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
+  readGatewayIngressTransport,
 } from "./ingress-attribution.js";
 import { isLocalDirectRequest, isLoopbackHost, resolveHostName } from "./net.js";
 import { isOperatorScope, type OperatorScope } from "./operator-scopes.js";
+import type { PairedDeviceAccessReference } from "./person-device-token.js";
 import type { RemoteControlUiIngressContext } from "./server/client-identity-types.js";
 import { resolvePluginRoutePathContext } from "./server/plugins-http/path-context.js";
 
-// Cookies are hostname-scoped, never port-scoped. The suffix prevents trusted
-// same-host Gateways from overwriting one another; it does not isolate them.
-// Do not cohost mutually untrusted services on the Gateway's cookie hostname.
 const CONTROL_UI_PLUGIN_AUTH_COOKIE_PREFIX = `__openclaw_plugin_tab_auth_${randomBytes(8).toString("hex")}`;
 const CONTROL_UI_PLUGIN_AUTH_COOKIE_SCOPE = "plugin-tab";
 const controlUiPluginAuthCookieSecret = randomBytes(32);
@@ -48,7 +46,6 @@ function requestCookieGeneration(generation: string, req?: IncomingMessage): str
   return createHash("sha256").update(`${generation}\0${binding}`).digest("base64url");
 }
 
-/** Forward only this host process's core-issued read-cookie namespace; verification stays at its owner. */
 export function filterRemoteControlUiPluginReadCookies(header: string): string | undefined {
   const prefix = `${CONTROL_UI_PLUGIN_AUTH_COOKIE_PREFIX}_`;
   const cookies = header
@@ -79,11 +76,13 @@ type PluginAuthCookiePayload = {
   generation: string;
   exp: number;
   profileId?: string;
+  pairedDeviceAccess?: PairedDeviceAccessReference;
 };
 
 type PluginAuthCookieOptions = {
   generation: string | undefined;
   profileId?: string;
+  pairedDeviceAccess?: ControlUiPluginTabAuthGrant["pairedDeviceAccess"];
   nowMs?: number;
   basePath?: string;
   request?: IncomingMessage;
@@ -157,14 +156,20 @@ function createControlUiPluginAuthCookie(
     generation: requestCookieGeneration(params.generation, params.request),
     exp,
     ...(params.profileId ? { profileId: params.profileId } : {}),
+    ...(params.pairedDeviceAccess
+      ? {
+          pairedDeviceAccess: {
+            identity: params.pairedDeviceAccess.identity,
+            scopes: params.pairedDeviceAccess.scopes,
+          },
+        }
+      : {}),
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const sig = signPayload(encodedPayload);
   const isNativeAsset =
     grant.match === "prefix" &&
     path === controlUiPluginAssetPrefix(grant.pluginId, params.basePath);
-  // Native assets load in the UI's own origin. Only a verified direct HTTP
-  // loopback request may omit Secure so WebKit can retain and send the cookie.
   const req = params.request;
   const allowInsecureNativeAssets =
     req &&
@@ -172,10 +177,6 @@ function createControlUiPluginAuthCookie(
     isLocalDirectRequest(req) &&
     isLoopbackHost(resolveHostName(req.headers.host));
   const secure = !isNativeAsset || !allowInsecureNativeAssets;
-  // The sandboxed frame has an opaque origin, so descendant requests are
-  // cross-site for cookie purposes even when the panel URL is same-host.
-  // CHIPS cannot be used here: its cross-site-ancestor key prevents nested
-  // opaque frames from receiving the grant. HTTP auth limits it to safe reads.
   const name = cookieNameForPlugin(grant.pluginId);
   const value = `v1.${encodedPayload}.${sig}`;
   const maxAgeSeconds = Math.ceil(CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS / 1000);
@@ -193,7 +194,6 @@ function createControlUiPluginAuthCookie(
 
 const issuedReadCookies = new WeakMap<ServerResponse, readonly GatewayPluginReadCookieV1[]>();
 
-/** Only cookies signed and marked by the core read-grant owner can cross remote ingress. */
 export function readGatewayPluginReadCookies(
   res: ServerResponse,
 ): readonly GatewayPluginReadCookieV1[] {
@@ -208,6 +208,12 @@ export function setControlUiPluginAuthCookie(
   assertRemoteControlUiIngressCurrent(
     params.request ? getRemoteControlUiIngressContext(params.request) : undefined,
   );
+  if (
+    params.request &&
+    readGatewayIngressTransport(params.request)?.kind === "openclaw-id-tunnel"
+  ) {
+    return [...grants];
+  }
   const issuedGrants: ControlUiPluginTabAuthGrant[] = [];
   const metadata: GatewayPluginReadCookieV1[] = [];
   const cookiesToAdd = grants.flatMap((grant) => {
@@ -324,6 +330,7 @@ export function resolveControlUiPluginAuthCookieGrants(
           ? intersectOperatorScopes(scopes, principal.scopes).filter(isOperatorScope)
           : scopes,
         ...(payload.profileId ? { profileId: payload.profileId } : {}),
+        ...(payload.pairedDeviceAccess ? { pairedDeviceAccess: payload.pairedDeviceAccess } : {}),
       };
       grants.push(grant);
     } catch {
@@ -333,11 +340,6 @@ export function resolveControlUiPluginAuthCookieGrants(
   return grants.toSorted((left, right) => right.path.length - left.path.length);
 }
 
-/**
- * Confirms that the browser actually sent a grant from inside the opaque
- * sandbox. Secure contexts can still block third-party cookies, so bootstrap
- * acknowledgement alone is not enough to mount the plugin frame.
- */
 export function respondControlUiPluginAuthCookieProbe(
   req: IncomingMessage,
   res: ServerResponse,

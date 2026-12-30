@@ -37,7 +37,6 @@ type WhatsAppInboundAdmissionPolicy = {
   isSamePhone: (value?: string | null) => boolean;
 };
 
-/** Accepted ingress facts exclude raw allowlists and session-dependent state. */
 export type WhatsAppInboundAdmission = WhatsAppInboundAdmissionAccess & {
   channelIngress?: ResolvedChannelMessageIngress;
   accountId: string;

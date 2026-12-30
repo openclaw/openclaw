@@ -1,13 +1,15 @@
-/** Selected turn/source associations and their retained cleanup fence. */
 import { isFollowupRunAborted, type FollowupRun } from "../auto-reply/reply/queue/types.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import type {
-  ReplyOperation,
-  SessionControllerMailboxClaim,
+import { notifyListeners } from "../shared/listeners.js";
+import {
+  isProgressCardRefreshOnlyClaim,
+  type ReplyOperation,
+  type SessionControllerMailboxClaim,
 } from "./session-controller.contracts.js";
 import {
   retireSessionControllerInput,
@@ -37,7 +39,6 @@ export function bindSessionControllerInputOperation(
   input.claim.operation = operation;
 }
 
-/** An ingress which already owns the exact operation joins that claim, never waits on itself. */
 export function attachSessionControllerInputOperation(
   source: FollowupRun,
   operation: ReplyOperation,
@@ -83,10 +84,11 @@ export function attachSessionControllerInputOperation(
   settleSessionControllerSourceInjectionOrder(input, false);
   input.claim = claim;
   input.phase = "claimed";
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
 }
 
-/** The execution producer alone reports a closed, pre-execution refusal.
- * A callback throw, absent adoption callback, or cancellation is not this receipt. */
 export function deferSessionControllerClaimBeforeExecution(
   claim: SessionControllerMailboxClaim,
 ): boolean {
@@ -102,6 +104,15 @@ export function deferSessionControllerClaimBeforeExecution(
   }
   claim.retryBeforeExecution = true;
   return true;
+}
+
+export function commitQueuedReplyTakeover(claim: SessionControllerMailboxClaim | undefined): void {
+  if (!claim?.pendingReplyTakeovers) {
+    return;
+  }
+  const listeners = claim.pendingReplyTakeovers;
+  claim.pendingReplyTakeovers = undefined;
+  notifyListeners(listeners, undefined);
 }
 
 export function releaseSessionControllerClaim(claim: SessionControllerMailboxClaim): void {
@@ -121,24 +132,17 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
   ].filter((promise): promise is Promise<unknown> => Boolean(promise));
   const finish = () => {
     claim.released = true;
-    // Sources may retire now, but the selected claim remains a lifecycle fence
-    // until their real asynchronous cleanup receipts settle.
+    if (claim.retryBeforeExecution) {
+      claim.pendingReplyTakeovers = undefined;
+    } else {
+      commitQueuedReplyTakeover(claim);
+    }
     const mailbox = claim.mailbox;
     const wasClearing = mailbox.clearing;
     mailbox.clearing = true;
     try {
       for (const input of claim.inputs) {
-        let authorityCurrent = true;
-        if (claim.retryBeforeExecution) {
-          try {
-            input.source?.operatorAuthority?.assertCurrent();
-            input.sourceAdapter?.authority?.assertCurrent();
-          } catch {
-            authorityCurrent = false;
-          }
-        }
         const retry =
-          authorityCurrent &&
           (!input.source || !isFollowupRunAborted(input.source)) &&
           input.claim === claim &&
           input.phase === "claimed" &&
@@ -147,19 +151,30 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
           !input.abortSignal.aborted &&
           !input.custody.completed;
         if (retry) {
-          // The completed claim request cannot receive a second selection.
           input.ready = undefined;
           input.task = undefined;
           input.taskTurnKind = undefined;
           input.reject = undefined;
           input.claim = undefined;
           input.phase = "waiting";
+          input.putBack = true;
+          mailbox.personStreak = claim.personStreakBefore ?? mailbox.personStreak;
         } else {
+          if (
+            mailbox.replyTakeovers?.size &&
+            !claim.operation &&
+            !isProgressCardRefreshOnlyClaim(claim) &&
+            input.taskTurnKind !== "direct" &&
+            (claim.failedBeforeExecution || input.custody.failure !== undefined)
+          ) {
+            notifyListeners(mailbox.replyTakeovers, undefined);
+          }
           retireSessionControllerInput(input);
         }
       }
     } finally {
       mailbox.clearing = wasClearing;
+      notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
       void Promise.allSettled(
         claim.inputs
           .filter((input) => input.claim === claim)

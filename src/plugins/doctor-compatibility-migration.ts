@@ -28,7 +28,6 @@ export type PluginDoctorCompatibilityOptions = {
   onInspectedPlugin?: (pluginId: string, hasConfigRepair: boolean) => void;
 };
 
-/** Selection and order belong to callers; every hook transforms a private candidate. */
 export function applyPluginDoctorCompatibilitySequence(
   config: OpenClawConfig,
   entries: Iterable<{
@@ -47,7 +46,6 @@ export function applyPluginDoctorCompatibilitySequence(
     const candidate = cloneConfigWithResolutionFacts(next);
     try {
       const normalized = normalizeCompatibilityConfig({ cfg: candidate });
-      // Follow-on repairs must not publish edits the hook declined to report.
       const reported = {
         ...normalized,
         config: normalized?.changes.length ? normalized.config : next,
@@ -68,7 +66,6 @@ export function applyPluginDoctorCompatibilitySequence(
   return { config: next, changes, ...(warnings.length ? { warnings } : {}) };
 }
 
-/** Apply resolved declarations without coupling the compatibility owner to registry loading. */
 export function applyResolvedPluginDoctorCompatibilityMigrations(
   cfg: OpenClawConfig,
   entries: readonly {

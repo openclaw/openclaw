@@ -59,8 +59,6 @@ import {
 import { createManagedHandoffScopeReader } from "./update-managed-service-handoff-scope.js";
 import { resolveManagedUpdateLeaseTempRoot } from "./update-managed-service-handoff-temp-root.js";
 
-// Identity is earned by this process's original acquisition, not by decoding a
-// row or copying a grant. Survives the executor pinning/reopening the same DB.
 const originalUpdateAdmissions = new WeakMap<
   ManagedHandoffLease,
   ManagedHandoffOriginalAdmission
@@ -75,7 +73,6 @@ export type {
 export function resolveManagedUpdateLeaseDatabasePath(): string {
   const uid = process.getuid?.();
   const base = resolveManagedUpdateLeaseTempRoot();
-  // Other users may own /tmp/openclaw after a reboot; lease placement must not follow it.
   const preferredDir = path.join(base, uid === undefined ? "openclaw" : `openclaw-${uid}`);
   return path.join(
     resolvePreferredOpenClawTmpDir({ preferredDir, tmpdir: () => base, purpose: "coordination" }),
@@ -83,7 +80,6 @@ export function resolveManagedUpdateLeaseDatabasePath(): string {
   );
 }
 
-/** One lease implementation, preloaded normally and sealed before package replacement. */
 export function createManagedHandoffLeaseStore(
   options: ManagedHandoffLeaseStoreOptions = {
     databasePath: resolveManagedUpdateLeaseDatabasePath(),
@@ -98,9 +94,8 @@ export function createManagedHandoffLeaseStore(
   );
 }
 
-/** Current writers prepare cross-process admission; the synchronous factory remains for shipped readers/helpers. */
 export async function prepareManagedHandoffLeaseStore(
-  options: ManagedHandoffLeaseStoreOptions = {
+  options: PreparedStoreOptions = {
     databasePath: resolveManagedUpdateLeaseDatabasePath(),
     serviceManagerEnv: resolveServiceManagerEnv(),
   },
@@ -110,12 +105,14 @@ export async function prepareManagedHandoffLeaseStore(
     options.databasePath,
     options.existingIdentity,
   );
-  // Original acquisition must retain the writer's admitted path across Windows aliases.
   return createLeaseStore({ ...options, databasePath: database.databasePath }, logger, database);
 }
 
+type PreparedStoreOptions = ManagedHandoffLeaseStoreOptions &
+  Pick<Parameters<typeof createManagedHandoffProcessIdentityReader>[0], "readBirth">;
+
 function createLeaseStore(
-  options: ManagedHandoffLeaseStoreOptions,
+  options: PreparedStoreOptions,
   logger: SqliteTransactionOptions["logger"] | undefined,
   withDatabase: ReturnType<typeof createManagedHandoffLeaseDatabase>,
 ) {
@@ -132,6 +129,7 @@ function createLeaseStore(
     acceptSelfIdentity,
   } = createManagedHandoffProcessIdentityReader({
     env: serviceManagerEnv,
+    readBirth: options.readBirth,
     onWarning:
       options.onProcessIdentityWarning ?? ((pid, message) => logger?.warn(message, { pid })),
   });
@@ -184,7 +182,6 @@ function createLeaseStore(
       throw new Error("Managed command custody requires a child reservation");
     }
     return withDatabase(true, (db): LeaseAcquisition => {
-      // Probe liveness before taking the write lock; commit only if both observations still match.
       const observed = row(db, root);
       const destination = admissionLease(root, observed, handle, processState);
       const canReplace =
@@ -343,7 +340,6 @@ function createLeaseStore(
     );
   }
   const cas: ManagedHandoffLeaseTransition = (lease, action, executor, recovery) => {
-    // Ordinary bind/retarget/triage transitions cannot erase native custody.
     if (
       lease.version === 3 ||
       lease.version === 4 ||
@@ -412,8 +408,6 @@ function createLeaseStore(
     }
     return cas(lease, action, processIdentity(pid, argv));
   }
-  // Paired original-root/occupied-slot child rows must become bound atomically.
-  // A parent dying between separate binds must not expose either installation.
   function bindUpdateChildren(leases: ManagedHandoffLease[], executor: HandoffProcessIdentity) {
     if (
       !leases.length ||
@@ -571,9 +565,10 @@ function createLeaseStore(
     }
     const localHelper = lease.helper.pid === process.pid && processState(lease.helper) === "live";
     if (managedCommandCustody(lease)) {
-      return managedCommandCustody(lease) === "reserved"
-        ? localHelper && settledReservation
-        : !managedCommandUnsettled(lease);
+      return (
+        (managedCommandCustody(lease) === "reserved" && localHelper && settledReservation) ||
+        !managedCommandUnsettled(lease, processState)
+      );
     }
     const action = lease.action;
     const executorClosed =
@@ -694,6 +689,7 @@ function createLeaseStore(
     processIdentity,
     inspectProcessIdentity,
     isProcessIdentityCurrent,
+    processState,
     readProcessStartIdentity,
     isPidAlive,
     bootIdentity,

@@ -11,7 +11,7 @@ import {
 } from "./profile-page.test-support.tsx";
 import { disconnectedGitHub, mockRpc } from "./profile-rpc.test-support.ts";
 
-it("admits the canonical model-account profile and updates its label without reloading accounts", async () => {
+it("admits the canonical model-account profile, then Refresh updates its label and reloads accounts", async () => {
   const initial = createDeferred<{ profile: typeof modelAccountProfile }>();
   let profile = modelAccountProfile;
   const request = mockRpc({
@@ -32,6 +32,7 @@ it("admits the canonical model-account profile and updates its label without rel
       ],
       links: [],
     }),
+    "users.authConnect.catalog": () => ({ providers: [] }),
     "users.prefs.get": () => ({ status: "ok", entries: {} }),
   });
   const harness = createConnectedContext(request as GatewayBrowserClient["request"], {
@@ -45,22 +46,28 @@ it("admits the canonical model-account profile and updates its label without rel
   );
   expect(request.mock.calls.some(([method]) => method === "users.listModelAccounts")).toBe(false);
   initial.resolve({ profile });
-  await waitForSolid(() => expect(page.textContent).toContain("Personal account"));
-  expect(request).toHaveBeenCalledWith("users.listModelAccounts", { profileId: profile.id });
+  await waitForSolid(() =>
+    expect(page.querySelector(".profile-auth-account-picker")).not.toBeNull(),
+  );
   const accounts = page.querySelector("openclaw-model-accounts");
-  const account = accounts?.querySelector('[data-auth-profile-id="openai:personal"]');
-  expect(account).not.toBeNull();
-  expect(accounts?.textContent).toContain("Ada");
+  expect(request).toHaveBeenCalledWith("users.listModelAccounts", { profileId: profile.id });
+  const account = accounts?.querySelector(".profile-auth-account-picker");
+  accounts?.querySelector<HTMLButtonElement>(".profile-auth-add-account")?.click();
+  await waitForSolid(() => expect(accounts?.textContent).toContain("Ada"));
 
   profile = { ...profile, displayName: "Augusta Ada" };
   const refresh = page.querySelector<HTMLButtonElement>(".profile-refresh")!;
   await waitForSolid(() => expect(refresh.disabled).toBe(false));
   refresh.click();
   await waitForSolid(() => expect(accounts?.textContent).toContain("Augusta Ada"));
-  expect(accounts?.querySelector('[data-auth-profile-id="openai:personal"]')).toBe(account);
-  expect(
-    request.mock.calls.filter(([method]) => method === "users.listModelAccounts"),
-  ).toHaveLength(1);
+  await waitForSolid(() =>
+    expect(
+      request.mock.calls.filter(([method]) => method === "users.listModelAccounts"),
+    ).toHaveLength(2),
+  );
+  await waitForSolid(() =>
+    expect(accounts?.querySelector(".profile-auth-account-picker")).toBe(account),
+  );
 });
 
 it("retains the name draft and loaded profile through a same-client blip, but retires them for another identity", async () => {
@@ -75,7 +82,7 @@ it("retains the name draft and loaded profile through a same-client blip, but re
     name: "Ada",
   });
   harness.emitHello(gatewayHelloForMethods([], ["operator.write"]));
-  const page = mountProfilePage(harness.context);
+  const page = mountProfilePage(harness.context, "settings-profile-identity");
   const input = () => page.querySelector<HTMLInputElement>(".identity-name-control input");
   const save = () => page.querySelector<HTMLButtonElement>(".identity-name-control button");
   await waitForSolid(() => expect(input()).toMatchObject({ value: "Ada", disabled: false }));
@@ -98,9 +105,11 @@ it("retains the name draft and loaded profile through a same-client blip, but re
     expect(input()?.value).toBe("Ada draft");
     expect(save()?.disabled).toBe(false);
   });
+  expect(page.textContent).toContain("You have unsaved changes");
   profile = { ...modelAccountProfile, id: "profile-2", displayName: "Grace" };
   harness.emitSnapshot({ selfUser: { id: "profile-2", name: "Grace" } });
   await waitForSolid(() => expect(input()?.value).toBe("Grace"));
+  expect(page.textContent).not.toContain("You have unsaved changes");
 });
 
 it.each(["operator.read", "operator.sessions.read", "operator.sessions.write"])(

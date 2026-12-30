@@ -295,7 +295,7 @@ describe("Agents API completed reply settlement", () => {
         update: {
           message: saved.message,
           messageId: saved.id,
-          messageSeq: 1,
+          anchor: expect.objectContaining({ entryId: saved.id, displaySeq: 1 }),
           runId: fixture.params.runId,
           assistantItemIds: [`${replyKey}:answer-fixture`, `${replyKey}:reply`],
         },
@@ -375,7 +375,7 @@ it("rejects attachment steering without committing its recorder", async () => {
   expect(result.terminal).toEqual({ kind: "ok" });
 });
 
-it.for(["same run", "new run", "reset binding", "new budget", "cancelled", "revoked"] as const)(
+it.for(["same run", "new run", "reset binding", "cancelled", "revoked"] as const)(
   "handles %s after steering without widening retry prompt history",
   async (retryScope, { signal }) => {
     const fixture = await createAttempt();
@@ -444,8 +444,6 @@ it.for(["same run", "new run", "reset binding", "new budget", "cancelled", "revo
       fixture.params.runId = "another-run";
     } else if (retryScope === "reset binding") {
       fixture.resetBinding();
-    } else if (retryScope === "new budget") {
-      fixture.params.contextTokenBudget = 32_000;
     } else if (retryScope === "cancelled") {
       fixture.controller.abort(interruption);
     } else if (retryScope === "revoked") {
@@ -460,8 +458,6 @@ it.for(["same run", "new run", "reset binding", "new budget", "cancelled", "revo
     }
     const retried = await fixture.run();
 
-    // Steering confirmation keeps the foreground admission, so a changed scope
-    // rereads the same fenced prefix instead of reusing the first attempt's history.
     expect(historyReads).toHaveBeenCalledTimes(retryScope === "same run" ? 0 : 1);
     expect(retried.terminal).toEqual({ kind: "ok" });
     expect(retried.assistantTexts).toEqual([answerText]);
@@ -571,7 +567,6 @@ async function createAttempt(pluginConfig: unknown = {}) {
       revocation = error;
     },
     run: () => {
-      // Cold workers must not consume this outcome fixture's execution budget.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       return runInHarnessToolAuthorityForTest(params, "agentsapi", (admitted) =>
         runAgentsApiAttempt(

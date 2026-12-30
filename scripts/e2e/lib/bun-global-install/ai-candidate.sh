@@ -1,4 +1,4 @@
-# Shared candidate AI override preparation; Node is allowed during this phase.
+
 prepare_ai_candidate() {
   local package_tgz="${1:?missing package tarball}"
   local pack_dir="${2:?missing pack directory}"

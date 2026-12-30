@@ -1,9 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
+import {
+  readPackageReleaseSlotSync,
+  resolvePackageReleaseSlotForRootSync,
+} from "./package-release-slot-path.js";
 
-/** Resolve the canonical identity of an update checkout/install root. */
 export function resolveUpdateInstallRoot(root: string): string {
   const absolute = path.resolve(root);
+  const releaseSlot =
+    readPackageReleaseSlotSync(absolute)?.slot ?? resolvePackageReleaseSlotForRootSync(absolute);
+  if (releaseSlot) {
+    return releaseSlot;
+  }
   try {
     return fs.realpathSync.native(absolute);
   } catch {
@@ -17,5 +25,10 @@ export function resolveUpdateInstallRoot(root: string): string {
 }
 
 export function updateInstallRootsMatch(left: string, right: string): boolean {
-  return resolveUpdateInstallRoot(left) === resolveUpdateInstallRoot(right);
+  const [a, b] = [resolveUpdateInstallRoot(left), resolveUpdateInstallRoot(right)];
+  return (
+    a === b ||
+    resolvePackageReleaseSlotForRootSync(a) === b ||
+    resolvePackageReleaseSlotForRootSync(b) === a
+  );
 }

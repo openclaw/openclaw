@@ -176,7 +176,6 @@ function createClient(binaryPath: string, socketPath: string, env: NodeJS.Proces
       delete proxyEnvironment[key];
     }
   }
-  // The normal Windows/Linux SDK route never loads the MCP runtime graph.
   return import("openclaw/plugin-sdk/agent-harness-runtime")
     .then(({ mcpStdioRuntime }) => mcpStdioRuntime.load())
     .then(({ createMcpStdioClient }) =>

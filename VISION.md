@@ -50,7 +50,6 @@ Show what ran, failed, or was canceled, and how to recover after an interruption
 Contribution rules:
 
 - One PR = one issue/topic. Do not bundle multiple unrelated fixes/features.
-- PRs over ~5,000 changed lines are reviewed only in exceptional circumstances.
 - Do not open large batches of tiny PRs at once; each PR has review cost.
 - For very small related fixes, grouping into one focused PR is encouraged.
 
@@ -78,9 +77,10 @@ Security policy and reporting:
 We prioritize secure defaults, but also expose clear knobs for trusted high-power workflows.
 
 Privacy follows the same default rule.
-OpenClaw sends no tracking identifiers to the project. Usage analytics and telemetry attribution require operator opt-in, except for the bounded update checks and update-outcome reports described below.
+OpenClaw sends no tracking identifiers to the project. Usage analytics and telemetry attribution require operator opt-in, except for the bounded update checks, update-outcome reports, and ClawHub source labels described below.
 This rule governs what leaves your install. It is not a rule about shared Gateways: when you join a team Gateway, the people you share it with see the work you do there, and features like Git co-author credit exist to attribute that work to you.
 The setup wizard offers optional anonymous feature statistics, with no selected by default. Update checks and bounded terminal update-outcome reports are on by default under the existing update-request controls: `update.checkOnStart: false` or `OPENCLAW_NO_AUTO_UPDATE=1` disables both. Feature-statistics opt-out and `DO_NOT_TRACK` do not disable these update requests. Outcomes contain release versions and fixed platform, installation, timing-bucket, verification, and failure categories, never identifiers, raw logs, or diagnostic prose. An outcome payload is sent only after the configured receiver advertises support for isolated outcome storage.
+Requests to ClawHub carry a source label by default: a plugin install, and a plugin search from the Control UI, names the OpenClaw surface it started from, such as `openclaw-cli` or `openclaw-control-ui`. The label is a fixed value with no user, device, session, or conversation identifier, and `CLAWHUB_DISABLE_TELEMETRY=1` removes it.
 See [Usage telemetry and update checks](https://docs.openclaw.ai/gateway/telemetry).
 
 ## Plugins & Memory

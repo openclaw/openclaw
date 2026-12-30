@@ -1,6 +1,6 @@
 import { createMemo, createSignal } from "solid-js";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { CONTROL_UI_BUILD_INFO } from "../../build-info.ts";
+import { SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -16,7 +16,6 @@ declare module "@solidjs/web" {
   }
 }
 
-// Mirrors about-clawd-wave so the next poke can replay the settled animation.
 const CLAWD_WAVE_MS = 1400;
 
 export function AboutPage() {
@@ -33,7 +32,6 @@ export function AboutPage() {
     waveReset.schedule();
   }
 
-  // The connected Gateway reports its own startup-bound identity; never infer it from this UI build.
   const gatewayBuild = createMemo(() => {
     const server = gateway().read().snapshot.hello?.server;
     return {
@@ -45,13 +43,7 @@ export function AboutPage() {
 
   return (
     <openclaw-about-page>
-      <ShellLayoutBoundary traits={{ toolbarHeader: true }}>
-        <section class="content-header">
-          <div>
-            <h1 class="page-title">{t("tabs.about")}</h1>
-          </div>
-        </section>
-      </ShellLayoutBoundary>
+      <SettingsPageHeader title={t("tabs.about")} />
       <SettingsWorkspace>
         <AboutView
           buildInfo={CONTROL_UI_BUILD_INFO}

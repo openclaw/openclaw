@@ -24,8 +24,8 @@ type TranscriptMirror = NonNullable<ReplyPayloadMetadata["sourceReplyTranscriptM
   deliveryMirror?: SessionTranscriptDeliveryMirror;
   commandText?: string;
   commandId?: string;
-  /** A native command turn already committed this command's input. */
   commandInputCommitted?: boolean;
+  contextFreeCommand?: true;
 };
 
 function transcriptMirrorExpectations(mirror: TranscriptMirror) {
@@ -60,6 +60,7 @@ export async function mirrorDeliveredReplyToTranscript(params: {
         commandText: mirror.commandText,
         commandId: mirror.commandId,
         ...(mirror.commandInputCommitted ? { commandInputCommitted: true } : {}),
+        ...(mirror.contextFreeCommand ? { contextFreeCommand: true } : {}),
         replyText: mirror.text,
         replyId: mirror.idempotencyKey ?? mirror.text,
       });
@@ -98,6 +99,7 @@ export function transcriptMirrorForDeliveredPayload(
   }
   return {
     ...metadata,
+    ...(getReplyPayloadMetadata(payload)?.contextFreeCommand ? { contextFreeCommand: true } : {}),
     text: sendable.text,
     mediaUrls: sendable.mediaUrls.length > 0 ? sendable.mediaUrls : undefined,
   };
@@ -152,7 +154,6 @@ function captureDeliveredTranscriptMirror(params: {
     observedFinal ? deliveredMetadata : metadata.transcriptOwner ? undefined : metadata;
 }
 
-/** Transcript writes belong to dispatcher settlement, not the still-active reply operation. */
 export function sendReplyWithTranscriptMirror(params: {
   dispatcher: ReplyDispatcher;
   cfg: OpenClawConfig;

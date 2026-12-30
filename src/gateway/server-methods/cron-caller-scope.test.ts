@@ -5,19 +5,26 @@ import { createCronRegressionState } from "../../../test/helpers/cron/service-re
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
+import type { CronStoredJob } from "../../cron/types.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import {
   createCronCreatorAuthorityRunScope,
   mintCronCreatorAuthorityGrant,
   revokeCronCreatorAuthorityRunScope,
+  withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import {
   cronJobMatchesCallerScope,
   readCronCallerScope,
   resolveCronCreatorAuthorityCapture,
+  resolveCronRequesterProvenanceForJob,
 } from "./cron-caller-scope.js";
-import { createCronCallerClient, createCronJob } from "./cron.validation.test-support.js";
+import {
+  createCronCallerClient,
+  createCronJob,
+  cronAccountPolicy,
+} from "./cron.validation.test-support.js";
 
 function readScope(overrides: Partial<AgentRuntimeIdentity>) {
   const client = createCronCallerClient("main", "work");
@@ -82,16 +89,95 @@ it.each(["before dispatch", "after commit"] as const)(
         const options = { captureRuntimeAuthority, commitGuard: capture.assertCurrent };
         const update = cron.update(job.id, { name }, options);
         if (revocation === "before dispatch") {
-          await expect(update).rejects.toThrow("no longer active");
+          await expect(update).rejects.toThrow("access has ended");
         } else {
           await expect(update).resolves.toMatchObject({ name });
         }
         expect(observedCommit).toBe(revocation === "after commit");
-        expect(capture.assertCurrent).toThrow("no longer active");
+        expect(capture.assertCurrent).toThrow("access has ended");
         const persisted = (await loadCronStore(storePath)).jobs.find((j) => j.id === job.id);
         expect(persisted?.name).toBe(revocation === "before dispatch" ? job.name : name);
       } finally {
         stopObserving();
+        cron.stop();
+        revokeCronCreatorAuthorityRunScope(scope);
+      }
+    });
+  },
+);
+
+it.each([
+  ["keeps a verified channel", { kind: "external", channel: "whatsapp" }, "whatsapp", true],
+  ["refuses to lose the channel while enabled", { kind: "unknown" }, undefined, true],
+  ["clears an unverified channel while paused", { kind: "unknown" }, undefined, false],
+] as const)(
+  "%s when the owner edits an account-scoped job through management",
+  async (_label, turnOrigin, turnSourceChannel, enabled) => {
+    await withOpenClawTestState({ label: "cron-management-origin" }, async (fixture) => {
+      const storePath = fixture.statePath("cron", "jobs.json");
+      const ownerSessionKey = "agent:main:whatsapp:work:direct:owner";
+      const job = createCronJob({
+        enabled,
+        owner: { agentId: "main", sessionKey: ownerSessionKey, accountId: "work" },
+        sessionKey: ownerSessionKey,
+        payload: { kind: "agentTurn", message: "creator", toolsAllow: ["message"] },
+        scheduledToolPolicy: cronAccountPolicy(ownerSessionKey, "work"),
+      });
+      const created: CronStoredJob = {
+        ...job,
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          callerOrigin: { kind: "external", channel: "whatsapp" },
+        },
+      };
+      await saveCronStore(storePath, { version: 1, jobs: [created] });
+      const cron = new CronService(
+        createCronRegressionState({
+          storePath,
+          cronEnabled: false,
+          defaultAgentId: "main",
+          runIsolatedAgentJob: async () => ({ status: "ok" }),
+        }).deps,
+      );
+      const client = createCronCallerClient("main", "work", ownerSessionKey);
+      const identity = client.internal!.agentRuntimeIdentity!;
+      if (turnSourceChannel) {
+        identity.turnSourceChannel = turnSourceChannel;
+      }
+      const { kind: _kind, ...authority } = identity.delegatedAuthority;
+      const scope = createCronCreatorAuthorityRunScope(
+        identity.operationalRunInstance.runId,
+        turnOrigin,
+        { source: "channel-owner" },
+      );
+      try {
+        const grant = mintCronCreatorAuthorityGrant(scope, undefined, undefined, {
+          method: "cron.update",
+          authority,
+        });
+        const before = await loadCronStore(storePath);
+        const update = withCronManagementGrant(grant, identity, "cron.update", async () => {
+          const callerScope = readCronCallerScope(client);
+          await cron.update(
+            job.id,
+            { payload: { kind: "agentTurn", message: "edited" } },
+            { toolsAllowProvenance: resolveCronRequesterProvenanceForJob(job, callerScope) },
+          );
+        });
+        if (enabled && !turnSourceChannel) {
+          await expect(update).rejects.toThrow("This automation needs its creator channel");
+          expect(await loadCronStore(storePath)).toEqual(before);
+          return;
+        }
+        await update;
+        const persisted = (await loadCronStore(storePath)).jobs.find((j) => j.id === job.id);
+        expect(persisted?.enabled).toBe(enabled);
+        expect(persisted?.payload).toMatchObject({ message: "edited" });
+        expect(persisted?.toolsAllowProvenance?.callerOrigin).toEqual(
+          turnSourceChannel ? turnOrigin : undefined,
+        );
+      } finally {
         cron.stop();
         revokeCronCreatorAuthorityRunScope(scope);
       }

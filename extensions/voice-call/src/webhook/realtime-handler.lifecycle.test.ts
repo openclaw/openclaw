@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type {
@@ -130,6 +131,7 @@ describe("RealtimeCallHandler lifecycle", () => {
     const { handler } = createCarrierLifecycleHarness(() => createBridge(vi.fn()));
 
     handler.issueStreamSession({
+      providerName: "twilio",
       callId: "call-never-connected",
       from: "+15550001111",
       to: "+15550002222",
@@ -386,6 +388,33 @@ describe("RealtimeCallHandler lifecycle", () => {
     expectActiveCall(fixture, first.ws, greeting);
   });
 
+  it.each(["thrown", "reported", "empty"] as const)(
+    "distinguishes a %s native consult result without speaking the error",
+    async (outcome) => {
+      const { handler, callbacks } = await openBridge(vi.fn(), {}, {}, true);
+      const reason = "Synthetic private detail";
+      try {
+        handler.registerToolHandler("openclaw_agent_consult", async () => {
+          if (outcome === "thrown") {
+            throw new Error(reason);
+          }
+          return outcome === "reported" ? { error: reason } : { text: "" };
+        });
+        const consult = expectDefined(callbacks.runAgentConsult, "native delegation");
+        const answer = consult({ prompt: "Check the schedule" });
+        if (outcome === "empty") {
+          await expect(answer).rejects.toThrow("Agent consultation returned no spoken answer");
+        } else {
+          const error = await answer.catch((cause: unknown) => cause);
+          expect(error).toBeInstanceOf(Error);
+          expect(formatErrorMessage(error)).toBe("Agent consultation failed");
+        }
+      } finally {
+        await handler.close();
+      }
+    },
+  );
+
   it.each(["complete", "abort", "close", "disabled"] as const)(
     "uses the call-owned consult handler and preserves its %s outcome",
     async (outcome) => {
@@ -478,7 +507,9 @@ describe("RealtimeCallHandler lifecycle", () => {
       if (managerSettlement) {
         expect(handler.close()).toBe(closing);
       }
-      const session = managerSettlement ? handler.issueStreamSession() : undefined;
+      const session = managerSettlement
+        ? handler.issueStreamSession({ providerName: "twilio", callId: "CA-shutdown-pending" })
+        : undefined;
       let settled = false;
       const completion = closing
         .catch((error: unknown) => error)
@@ -602,7 +633,6 @@ function defer<T>(fallback: T) {
   return deferred;
 }
 afterEach(() => {
-  // afterEach runs before the harness's onTestFinished socket/provider joins.
   for (const release of releases.splice(0)) {
     release();
   }

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
@@ -85,7 +86,9 @@ it.each(["same", "replaced", "unknown"] as const)(
       store === "replaced"
         ? { session: { store: path.join(directory, "replacement.sqlite") } }
         : original;
+    using realpath = vi.spyOn(fs.realpathSync, "native");
     const prompt = await promptFor({ cfg });
+    expect(realpath).not.toHaveBeenCalled();
     if (store === "same") {
       expect(prompt).toContain("original store child result");
       expect(prompt).toContain("original store task");
@@ -160,7 +163,6 @@ it("shows retained completed children on later parent turns with retry/recovery 
         ? {
             taskName: "summarize_inbox",
             cleanup: "delete",
-            // #121309: delete-cleanup rows remain visible until their archive deadline.
             cleanupCompletedAt: now - 69_000,
             archiveAtMs: now + 30 * 60_000,
           }
@@ -177,6 +179,34 @@ it("shows retained completed children on later parent turns with retry/recovery 
     "recent-ok",
     'taskName_json="summarize_inbox"',
   ]);
+});
+
+it("labels a recent private consumption as delivery=consumed_privately", async () => {
+  seed({
+    runId: "recent-private",
+    endedAt: Date.now() - 60_000,
+    outcome: { status: "ok" },
+    completionTarget: "parent",
+    delivery: { status: "delivered", consumedPrivately: true },
+  });
+  expect(await promptFor()).toContain("delivery=consumed_privately;");
+});
+
+it("labels a private consumption consumed_privately while its requester wake remains", async () => {
+  seedResult({
+    runId: "retained-wake",
+    completionTarget: "parent",
+    delivery: { status: "delivered", consumedPrivately: true },
+    requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+  });
+  expectText(
+    await promptFor(),
+    [
+      "## Child results awaiting delivery",
+      "delivery=consumed_privately; requester_continuation=pending;",
+    ],
+    ["delivery=delivered;"],
+  );
 });
 
 it.each([

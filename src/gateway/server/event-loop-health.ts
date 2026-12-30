@@ -1,4 +1,4 @@
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { open, readFile } from "node:fs/promises";
 import { cpus, type CpuInfo } from "node:os";
 import { monitorEventLoopDelay, performance, type ELDHistogram } from "node:perf_hooks";
 import { isMainThread, Worker } from "node:worker_threads";
@@ -26,16 +26,13 @@ const EVENT_LOOP_DELAY_WARN_MS = 1_000;
 const EVENT_LOOP_UTILIZATION_WARN = 0.95;
 const CPU_CORE_RATIO_WARN = 0.9;
 const PERSISTENT_DEGRADATION_WARN_AFTER_MS = 60_000;
-// Load counters can spike during frequent short async wakeups; delay is the blocking signal.
 const LOAD_DEGRADATION_DELAY_COEVIDENCE_MS = 25;
 const SUSTAINED_LOAD_SAMPLE_MIN_INTERVAL_MS = 1_000;
 const IDLE_SAMPLE_INTERVAL_MS = 10_000;
-// A native request can wait on a blocked worker. It must not delay the sampler.
-const WORKER_CPU_SAMPLE_BUDGET_MS = 100;
+const CPU_SAMPLE_BUDGET_MS = 100;
 const CPU_USAGE_ORIGIN = { user: 0, system: 0 };
 const HOST_CPU_TIME_KEYS = ["user", "nice", "sys", "idle", "irq"] as const;
-// Ten uint64 counters and their separators fit in one bounded synchronous read.
-const HOST_CPU_STAT_BUFFER = Buffer.alloc(256);
+const HOST_CPU_STAT_BUFFER_BYTES = 256;
 type HostCpuTimes = { count: number; cpus: Pick<CpuInfo, "times">[] };
 const log = createSubsystemLogger("gateway/event-loop");
 
@@ -79,26 +76,24 @@ function isValidCpuUsage(usage: NodeJS.CpuUsage | undefined): usage is NodeJS.Cp
   return cpuUsageDelta(usage, CPU_USAGE_ORIGIN) !== undefined;
 }
 
-function readHostCpuTimes(): HostCpuTimes | undefined {
+async function readHostCpuTimes(buffer: Buffer): Promise<HostCpuTimes | undefined> {
   try {
     if (process.platform === "linux") {
-      const fd = openSync("/proc/stat", "r");
+      const fd = await open("/proc/stat", "r");
       let bytes: number;
       try {
-        bytes = readSync(fd, HOST_CPU_STAT_BUFFER, 0, HOST_CPU_STAT_BUFFER.length, 0);
+        ({ bytesRead: bytes } = await fd.read(buffer, 0, buffer.length, 0));
       } finally {
-        closeSync(fd);
+        await fd.close();
       }
-      const lineEnd = HOST_CPU_STAT_BUFFER.indexOf(10);
+      const lineEnd = buffer.indexOf(10);
       if (lineEnd < 0 || lineEnd >= bytes) {
         return undefined;
       }
-      const fields = HOST_CPU_STAT_BUFFER.toString("ascii", 0, lineEnd).split(/\s+/);
+      const fields = buffer.toString("ascii", 0, lineEnd).split(/\s+/);
       if (fields[0] !== "cpu" || fields.length < 7) {
         return undefined;
       }
-      // Match libuv: exclude iowait, softirq and steal; guest is already in
-      // user/nice. USER_HZ vs milliseconds cancels in the utilization ratio.
       const times = {
         user: Number(fields[1]),
         nice: Number(fields[2]),
@@ -109,10 +104,8 @@ function readHostCpuTimes(): HostCpuTimes | undefined {
       if (HOST_CPU_TIME_KEYS.some((key) => !Number.isFinite(times[key]) || times[key] < 0)) {
         return undefined;
       }
-      // availableParallelism reports affinity, not host CPUs. Read the online
-      // topology each time so hotplug still invalidates the sampling window.
       let count = 0;
-      for (const range of readFileSync("/sys/devices/system/cpu/online", "utf8")
+      for (const range of (await readFile("/sys/devices/system/cpu/online", "utf8"))
         .trim()
         .split(",")) {
         const [first, last = first] = range.split("-").map(Number);
@@ -210,7 +203,10 @@ export function createGatewayEventLoopHealthMonitor(deps: {
   let lastWallAt = nowMs();
   let lastCpuUsage = readCpuUsage();
   let lastMainThreadCpuUsage = readMainThreadCpuUsage();
-  let lastHostCpuTimes = readHostCpuTimes();
+  const hostCpuBuffer = Buffer.alloc(HOST_CPU_STAT_BUFFER_BYTES);
+  let lastHostCpuWindow: { at: number; times: HostCpuTimes } | undefined;
+  let hostCpuSamplePending = false;
+  let cancelHostCpuSample: (() => void) | undefined;
   let lastEventLoopUtilization: EventLoopUtilization = readEventLoopUtilization();
   let lastSnapshot: GatewayEventLoopHealth | undefined;
   let firstDegradedAtMs: number | null = null;
@@ -222,12 +218,46 @@ export function createGatewayEventLoopHealthMonitor(deps: {
   let lastWorkerCpuWindow: WorkerCpuWindow | undefined;
   let cancelWorkerCpuSample: (() => void) | undefined;
 
+  const captureHostCpu = (at: number, health?: GatewayEventLoopHealth) => {
+    cancelHostCpuSample?.();
+    const previous = lastHostCpuWindow;
+    lastHostCpuWindow = undefined;
+    if (hostCpuSamplePending) {
+      return;
+    }
+    let active = true;
+    cancelHostCpuSample = () => {
+      active = false;
+    };
+    hostCpuSamplePending = true;
+    void readHostCpuTimes(hostCpuBuffer).then((times) => {
+      hostCpuSamplePending = false;
+      if (!active || nowMs() - at > CPU_SAMPLE_BUDGET_MS || !times) {
+        return;
+      }
+      lastHostCpuWindow = { at, times };
+      if (!health || !lastSnapshot || lastWallAt !== at) {
+        return;
+      }
+      const hostUtilization =
+        previous && at - previous.at === health.intervalMs
+          ? hostCpuUtilization(times, previous.times)
+          : undefined;
+      lastSnapshot = {
+        ...lastSnapshot,
+        cpuBreakdown: {
+          ...lastSnapshot.cpuBreakdown,
+          ...(hostUtilization === undefined ? {} : { hostUtilization }),
+          hostCpuCount: times.count,
+        },
+      };
+    });
+  };
+
   const captureWorkerCpu = (at: number, health?: GatewayEventLoopHealth) => {
     cancelWorkerCpuSample?.();
     const previous = lastWorkerCpuWindow;
     lastWorkerCpuWindow = undefined;
-    // Bun 1.4.2 silently turns native worker-counter failures into zero. Main
-    // thread and host counters remain usable; do not label that worker value idle.
     if (process.versions.bun || typeof Worker.prototype.cpuUsage !== "function") {
       return;
     }
@@ -239,7 +269,8 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       lastWorkerCpuWindow = { at, revision, usage };
       if (
         !health ||
-        lastSnapshot !== health ||
+        !lastSnapshot ||
+        lastWallAt !== at ||
         !previous ||
         previous.revision !== revision ||
         at - previous.at !== health.intervalMs
@@ -257,14 +288,13 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       const workerCoreRatio = roundMetric(total / (health.intervalMs * 1_000));
       const mainThreadCoreRatio = health.cpuBreakdown?.mainThreadCoreRatio;
       lastSnapshot = {
-        ...health,
+        ...lastSnapshot,
         cpuBreakdown: {
-          ...health.cpuBreakdown,
+          ...lastSnapshot.cpuBreakdown,
           workerCoreRatio,
           ...(mainThreadCoreRatio === undefined
             ? {}
             : {
-                // Cross-thread reads are not atomic; this is an estimated residual.
                 otherThreadsCoreRatio: roundMetric(
                   Math.max(0, health.cpuCoreRatio - mainThreadCoreRatio - workerCoreRatio),
                 ),
@@ -282,7 +312,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     };
     const readings = workers.map((worker) => worker.cpuUsage());
     void Promise.all(readings).then((usage) => {
-      if (!active || nowMs() - at > WORKER_CPU_SAMPLE_BUDGET_MS) {
+      if (!active || nowMs() - at > CPU_SAMPLE_BUDGET_MS) {
         return;
       }
       if (usage.every(isValidCpuUsage)) {
@@ -324,14 +354,11 @@ export function createGatewayEventLoopHealthMonitor(deps: {
         );
       }
     }
-    // Idle windows retain callback attribution and overdue-deadline detection without
-    // the native histogram's 20 ms wakeup. Full resolution returns with active work.
     const delayMaxMs = Math.max(
       histogramEnabled ? nanosecondsToMilliseconds(histogram.max) : Math.max(0, now - sampleDueAt),
       attributed.delayMaxMs,
     );
     if (!histogramEnabled && delayMaxMs > EVENT_LOOP_DELAY_WARN_MS && !attributed.stalls.length) {
-      // Idle has no heartbeat: its observed delay is the missed deadline through this wake.
       attributed.stalls.push({
         elapsedMs: now - sampleDueAt,
         startedAt: sampleDueAt,
@@ -350,11 +377,20 @@ export function createGatewayEventLoopHealthMonitor(deps: {
         stall.task === "unattributed"
           ? "task=unattributed"
           : `task=${JSON.stringify(stall.task.slice(0, 160))} taskMs=${Math.round(stall.taskMs)}`;
+      const continuations =
+        stall.promiseContinuations === undefined
+          ? ""
+          : ` promiseContinuations=${stall.promiseContinuations}`;
+      const outboundHttp = stall.outboundHttp
+        ? ` outboundHttp=${JSON.stringify(stall.outboundHttp)}`
+        : "";
+      const composition = stall.composition
+        ? ` composition=${JSON.stringify(stall.composition)}`
+        : "";
       log.warn(
-        `main-thread stall: elapsedMs=${Math.round(stall.elapsedMs)} ${task} stallStartMs=${Math.round(performance.timeOrigin + stall.startedAt)} stallEndMs=${Math.round(performance.timeOrigin + stall.endedAt)} reportedAtMs=${reportedAtMs}`,
+        `main-thread stall: elapsedMs=${Math.round(stall.elapsedMs)} ${task} stallStartMs=${Math.round(performance.timeOrigin + stall.startedAt)} stallEndMs=${Math.round(performance.timeOrigin + stall.endedAt)} reportedAtMs=${reportedAtMs}${continuations}${outboundHttp}${composition}`,
       );
     }
-    // Several callbacks may finish before reporting; profile only the longest captured interval.
     const profile = flightRecorder.sample(longestStall);
     if (profile) {
       log.warn(`main-thread stall profile: ${profile}`);
@@ -368,7 +404,6 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       delayMaxMs < EVENT_LOOP_DELAY_WARN_MS &&
       intervalMs < SUSTAINED_LOAD_SAMPLE_MIN_INTERVAL_MS
     ) {
-      // Reset can leave an earlier wake pending; finish the new window on time.
       samplingJob = scheduleSample(SUSTAINED_LOAD_SAMPLE_MIN_INTERVAL_MS - intervalMs);
       return;
     }
@@ -384,9 +419,6 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     const mainThreadCpuUsage = readMainThreadCpuUsage();
     const mainThreadDelta = cpuUsageDelta(mainThreadCpuUsage, lastMainThreadCpuUsage);
     lastMainThreadCpuUsage = mainThreadCpuUsage;
-    const hostCpuTimes = readHostCpuTimes();
-    const hostUtilization = hostCpuUtilization(hostCpuTimes, lastHostCpuTimes);
-    lastHostCpuTimes = hostCpuTimes;
     const reasons = classifyGatewayEventLoopHealthReasons({
       intervalMs,
       delayP99Ms,
@@ -411,13 +443,10 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       delayMaxMs,
       utilization,
       cpuCoreRatio,
-      cpuBreakdown: {
-        ...(mainThreadDelta === undefined
+      cpuBreakdown:
+        mainThreadDelta === undefined
           ? {}
-          : { mainThreadCoreRatio: roundMetric(mainThreadDelta / (intervalMs * 1_000)) }),
-        ...(hostUtilization === undefined ? {} : { hostUtilization }),
-        ...(hostCpuTimes ? { hostCpuCount: hostCpuTimes.count } : {}),
-      },
+          : { mainThreadCoreRatio: roundMetric(mainThreadDelta / (intervalMs * 1_000)) },
     };
 
     histogram.reset();
@@ -425,9 +454,9 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     lastCpuUsage = readCpuUsage();
     lastEventLoopUtilization = currentEventLoopUtilization;
     lastSnapshot = health;
+    captureHostCpu(now, health);
     captureWorkerCpu(now, health);
 
-    // Publish once at the sampling owner; readers never reset or commit observations.
     if (
       areDiagnosticsEnabledForProcess() &&
       hasInternalDiagnosticEventInterest("gateway.event_loop.sample")
@@ -461,7 +490,6 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       id: "event-loop-health",
       delayMs,
       phase: delayMs === IDLE_SAMPLE_INTERVAL_MS ? "maintenance" : undefined,
-      // Let the blocking task scope publish its stall before resetting the window.
       run: () => queueMicrotask(sample),
     });
     sampleDueAt = nowMs() + (job.atMs - scheduler.now());
@@ -469,6 +497,7 @@ export function createGatewayEventLoopHealthMonitor(deps: {
   };
   let samplingJob = histogram ? scheduleSample(SUSTAINED_LOAD_SAMPLE_MIN_INTERVAL_MS) : undefined;
   if (histogram) {
+    captureHostCpu(lastWallAt);
     captureWorkerCpu(lastWallAt);
   }
   const unsubscribeInterest = onInternalDiagnosticEventInterest("gateway.event_loop.sample", () => {
@@ -485,13 +514,15 @@ export function createGatewayEventLoopHealthMonitor(deps: {
     lastWallAt = nowMs();
     lastCpuUsage = readCpuUsage();
     lastMainThreadCpuUsage = readMainThreadCpuUsage();
-    lastHostCpuTimes = readHostCpuTimes();
+    cancelHostCpuSample?.();
+    lastHostCpuWindow = undefined;
     lastEventLoopUtilization = readEventLoopUtilization();
     lastSnapshot = undefined;
     firstDegradedAtMs = null;
     cancelWorkerCpuSample?.();
     lastWorkerCpuWindow = undefined;
     if (histogram) {
+      captureHostCpu(lastWallAt);
       captureWorkerCpu(lastWallAt);
       samplingJob = scheduleSample(SUSTAINED_LOAD_SAMPLE_MIN_INTERVAL_MS);
     }
@@ -499,7 +530,6 @@ export function createGatewayEventLoopHealthMonitor(deps: {
 
   return {
     snapshot: () => lastSnapshot,
-    // The heartbeat consumes the sampler's snapshot without advancing its window.
     persistentDegradationSnapshot: () => {
       const current = lastSnapshot;
       return current?.degradedSinceMs != null &&
@@ -515,6 +545,8 @@ export function createGatewayEventLoopHealthMonitor(deps: {
       samplingJob?.cancel();
       histogram?.disable();
       histogram = null;
+      cancelHostCpuSample?.();
+      lastHostCpuWindow = undefined;
       cancelWorkerCpuSample?.();
       lastWorkerCpuWindow = undefined;
       lastSnapshot = undefined;

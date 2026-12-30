@@ -1,4 +1,3 @@
-// Browser tests cover extension-tab cleanup through live runtime-owned credentials.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,7 +47,6 @@ describe("durable extension session tab cleanup", () => {
     for (const ownership of [firstOwnership, lastOwnership]) {
       await trackSessionBrowserTab({ ...params, ownership, now: 1_000 });
     }
-    // Both real durable generations own this alias, so activity cannot adopt either row.
     await touchSessionBrowserTab({ ...params, now: 2_000 });
     const coldIdentity = browserSessionTabNativeIdentity({ ...params, nativeTargetId });
     expect(readColdNativeActivity(coldIdentity)).toBe(2_000);

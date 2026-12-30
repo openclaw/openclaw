@@ -1,5 +1,7 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { hasExactConfiguredProviderModel } from "../../agents/configured-provider-model.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { modelKey, type ModelRef } from "../../agents/model-ref-shared.js";
 import {
@@ -40,7 +42,7 @@ const FUZZY_VARIANT_TOKENS = [
 export function resolveModelDirectiveSelection(params: {
   raw: string;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   allowedModelKeys: Set<string>;
   modelPolicy?: ModelVisibilityPolicy;
@@ -48,7 +50,6 @@ export function resolveModelDirectiveSelection(params: {
   cfg?: OpenClawConfig;
   agentId?: string;
   rawRuntime?: string | undefined;
-  /** Classify prose without manufacturing a model from an unknown bare word. */
   requireKnownModel?: boolean;
 }): { selection?: ModelDirectiveSelection; error?: string } {
   const { raw, defaultProvider, defaultModel, aliasIndex, allowedModelKeys } = params;
@@ -58,7 +59,7 @@ export function resolveModelDirectiveSelection(params: {
       cfg: params.cfg ?? {},
       catalog: [],
       defaultProvider,
-      defaultModel: { provider: defaultProvider, model: defaultModel },
+      defaultModel: defaultModel ? { provider: defaultProvider, model: defaultModel } : undefined,
       agentId: params.agentId,
     });
 
@@ -119,13 +120,20 @@ export function resolveModelDirectiveSelection(params: {
       }
     }
 
+    // Only an exact alias for an undeclared model can also score its shortened
+    // spelling. Keep the existing fuzzy fallback inside the permitted candidates.
+    const aliasRef = aliasIndex.byAlias.get(fragment)?.ref;
+    const shortenedAliasKey =
+      aliasRef && !hasExactConfiguredProviderModel({ cfg: params.cfg, ...aliasRef })
+        ? modelKey(aliasRef.provider, aliasRef.model)
+        : undefined;
     const scored = candidates
       .map((candidate) => {
         const provider = normalizeProviderId(candidate.provider);
         const model = candidate.model;
         const modelLower = normalizeLowercaseStringOrEmpty(model);
         const haystack = `${provider}/${modelLower}`;
-        const key = modelKey(provider, model);
+        const key = buildModelCatalogRef(provider, model);
 
         const scoreFragment = (value: string, exact: number, starts: number, includes: number) => {
           if (value === fragment) {
@@ -142,14 +150,12 @@ export function resolveModelDirectiveSelection(params: {
           scoreFragment(provider, 180, 120, 90) +
           scoreFragment(modelLower, 160, 110, 80);
 
-        // Best-effort typo tolerance for common near-misses like "claud" vs "claude".
-        // Bounded to keep this cheap across large model sets.
         const distModel = levenshteinDistance(fragment, modelLower, 3);
         if (distModel != null) {
           score += (3 - distModel) * 70;
         }
 
-        const aliases = aliasIndex.byKey.get(key) ?? [];
+        const aliases = aliasIndex.byKey.get(key) ?? (key === shortenedAliasKey ? [fragment] : []);
         for (const alias of aliases) {
           score += scoreFragment(normalizeLowercaseStringOrEmpty(alias), 140, 90, 60);
         }
@@ -190,7 +196,6 @@ export function resolveModelDirectiveSelection(params: {
       })
       .toSorted(
         (a, b) =>
-          // Tie-break deterministically so repeated prompts pick the same model.
           b.score - a.score ||
           Number(b.isDefault) - Number(a.isDefault) ||
           b.variantMatchCount - a.variantMatchCount ||
@@ -202,10 +207,7 @@ export function resolveModelDirectiveSelection(params: {
     const bestScored = scored[0];
     const minScore = providerFilter ? 90 : 120;
     return bestScored && bestScored.score >= minScore
-      ? buildSelection(
-          bestScored,
-          aliasIndex.byKey.get(modelKey(bestScored.provider, bestScored.model))?.[0],
-        )
+      ? buildSelection(bestScored, aliasIndex.byKey.get(bestScored.key)?.[0])
       : undefined;
   };
 
@@ -241,8 +243,6 @@ export function resolveModelDirectiveSelection(params: {
   }
   const explicitSelection = buildSelection(resolved.ref, resolved.alias);
   const permitted = allows(resolved.ref);
-  // Preserve catalog hints for bare fragments, while explicit routes and aliases
-  // depend only on policy, never on finite picker membership.
   if (permitted && isExactSelection) {
     return { selection: explicitSelection };
   }
@@ -289,12 +289,11 @@ export function resolveModelDirectiveSelection(params: {
   return { error: lines.join("\n") };
 }
 
-/** Read-only matching must finish before a prose mention can affect session selection. */
 export async function prepareInlineModelDirectiveMatcher(params: {
   cfg: OpenClawConfig;
   agentId: string;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   preparedModelCatalog?: ModelCatalogSnapshot;
 }) {
@@ -309,7 +308,7 @@ export async function prepareInlineModelDirectiveMatcher(params: {
     agentId,
     catalog: preparedModelCatalog.entries,
     defaultProvider,
-    defaultModel: { provider: defaultProvider, model: defaultModel },
+    defaultModel: defaultModel ? { provider: defaultProvider, model: defaultModel } : undefined,
     ...resolveRuntimeNormalization(cfg),
   });
   return {
@@ -326,7 +325,6 @@ export async function prepareInlineModelDirectiveMatcher(params: {
         modelPolicy: policy,
         requireKnownModel: true,
       });
-      // A recognized but disallowed model still belongs to command validation.
       return Boolean(resolved.selection || resolved.error);
     },
   };

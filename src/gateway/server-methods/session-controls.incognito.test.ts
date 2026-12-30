@@ -66,7 +66,7 @@ const { cfg, prepareRegistry, ingress } = vi.hoisted(() => ({
   prepareRegistry: vi.fn(async () => false),
 }));
 // mock-isolation: Node ingress and model I/O are synthetic; wake admission and actor storage stay real.
-vi.mock("../../commands/agent.js", () => ({ agentCommandFromIngress: ingress }));
+vi.mock("../../commands/agent.js", () => ({ agentCommandFromGatewayIngress: ingress }));
 // mock-isolation: Keep model I/O synthetic while the real dispatcher owns wake admission and settlement.
 vi.mock("../../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
 vi.mock("../../config/io.js", async (original) => ({
@@ -140,7 +140,6 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
   setRuntimeConfigSnapshot(cfg);
-  // Shared cleanup retires plugin facts, so each case repeats Gateway startup preparation.
   await preparePluginMetadataMachineStateAsync({ env: process.env });
   const enqueue = sessionEventHandoff.enqueueSessionEventForHost;
   vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost").mockImplementation((...args) => {

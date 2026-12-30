@@ -2,15 +2,23 @@ import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import vm from "node:vm";
+import { buildSync } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import { createStandaloneSourceParser } from "../../scripts/lib/bun-standalone-source-parser.mjs";
-import { createStandaloneSourceTransforms } from "../../scripts/lib/bun-standalone-source-transforms.mjs";
+import {
+  classifyStandaloneSourcePlugins,
+  createStandaloneSourceTransforms,
+} from "../../scripts/lib/bun-standalone-source-transforms.mjs";
 import { createFsSafeWindowsHelperAssetPlugin } from "../../scripts/lib/fs-safe-windows-helper-asset.mts";
+import { createManagedHandoffBuildConfigs } from "../../scripts/lib/managed-handoff-build-config.mts";
 import { createPluginInventoryModuleRefsPlugin } from "../../scripts/lib/plugin-inventory-module-refs.mts";
 import { createPublicSessionCardAssetsPlugin } from "../../scripts/lib/public-session-card-assets.mts";
 import { createStateSchemaInlinePlugin } from "../../scripts/lib/state-schema-inline-plugin.mts";
+import aiBuildConfigs from "../../tsdown.ai.config.ts";
+import buildConfigs from "../../tsdown.config.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { typeCheckSources } from "../helpers/typescript.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const parse = createStandaloneSourceParser();
@@ -18,16 +26,17 @@ const parse = createStandaloneSourceParser();
 function fixture() {
   const sourceRoot = dirs.make("source-transform-");
   const runtimeRoot = dirs.make("source-transform-runtime-");
-  const write = (relative: string, contents: string) => {
-    const filename = path.join(sourceRoot, relative);
-    fs.mkdirSync(path.dirname(filename), { recursive: true });
-    fs.writeFileSync(filename, contents);
-    return filename;
-  };
+  const { write } = fixtureFiles(sourceRoot);
   return { sourceRoot, runtimeRoot, write };
 }
 
 describe("standalone source transforms", () => {
+  it("classifies every hook in the real runtime build", async () => {
+    for (const config of [buildConfigs, aiBuildConfigs].flat()) {
+      await expect(classifyStandaloneSourcePlugins(config)).resolves.toBeDefined();
+    }
+  });
+
   it("retains typed conditional arrows and their lexical bindings during analysis fallback", async () => {
     const { sourceRoot, runtimeRoot } = fixture();
     const adapter = createStandaloneSourceTransforms({ sourceRoot, runtimeRoot, parse });
@@ -73,6 +82,88 @@ function shadow(process: { env: { NODE_ENV: string } }): boolean {
       (await adapter.transform({ filename: "unrelated.ts", contents: unrelated, config: {} }))
         .contents,
     ).toBe(unrelated);
+  });
+
+  const dynamicImports = (contents: string) =>
+    Object.values(
+      buildSync({
+        stdin: { contents, loader: "ts" },
+        bundle: true,
+        external: ["*"],
+        format: "esm",
+        metafile: true,
+        write: false,
+      }).metafile.inputs,
+    ).flatMap((input) =>
+      input.imports.filter(({ kind }) => kind === "dynamic-import").map((entry) => entry.path),
+    );
+
+  it("drops imports the sealed recovery build never loads", async () => {
+    const { sourceRoot, runtimeRoot } = fixture();
+    const adapter = createStandaloneSourceTransforms({ sourceRoot, runtimeRoot, parse });
+    const filename = path.resolve("src/infra/update-run-mutation.async.ts");
+    const source = fs.readFileSync(filename, "utf8");
+    const serviceInspection = "../cli/daemon-cli/service-start-maintenance.js";
+    expect(dynamicImports(source)).toContain(serviceInspection);
+    for (const config of createManagedHandoffBuildConfigs()) {
+      const { contents } = await adapter.transform({ filename, contents: source, config });
+      expect(dynamicImports(contents)).not.toContain(serviceInspection);
+    }
+  });
+
+  it.each([
+    ["true", []],
+    ["false", ["./lazy.js"]],
+  ])("keeps control flow after an exit guarded by a %s constant", async (value, imports) => {
+    const { sourceRoot, runtimeRoot, write } = fixture();
+    const adapter = createStandaloneSourceTransforms({ sourceRoot, runtimeRoot, parse });
+    write("lazy.ts", "export const lazy = 2;");
+    const source = `declare const SEALED: boolean;
+export async function choose(): Promise<number> {
+  if (typeof SEALED === "boolean" && SEALED) {
+    return 1;
+  }
+  const { lazy } = await import("./lazy.js");
+  return lazy;
+}
+export function hoisted(): number {
+  if (SEALED) {
+    return late();
+  }
+  function late(): number { return 3; }
+  return late();
+}
+export function typed(): number {
+  const value: Late = 4;
+  if (SEALED) {
+    return value;
+  }
+  type Late = number;
+  return value;
+}
+export function unbraced(): number {
+  if (SEALED) return 5
+  return 5
+}
+`;
+    const { contents } = await adapter.transform({
+      filename: path.join(sourceRoot, "main.ts"),
+      contents: source,
+      config: { define: { SEALED: value } },
+    });
+    expect(dynamicImports(contents)).toEqual(imports);
+    expect(typeCheckSources({ [write("main.ts", contents)]: contents })).toEqual([]);
+    const { choose, hoisted, typed, unbraced } = vm.runInNewContext(
+      stripTypeScriptTypes(contents.replaceAll("export ", "").replace("import(", "load(")) +
+        "\n({ choose, hoisted, typed, unbraced });",
+      { load: async () => ({ lazy: 2 }) },
+    );
+    expect([await choose(), hoisted(), typed(), unbraced()]).toEqual([
+      value === "true" ? 1 : 2,
+      3,
+      4,
+      5,
+    ]);
   });
 
   it("replaces config values only at unshadowed value references, retaining TypeScript and strings", async () => {
@@ -254,10 +345,13 @@ export default defineBundledChannelSetupEntry({ plugin: { specifier: "./runtime.
 
   it("stages the canonical startup helper asset once for each owning config", async () => {
     const { sourceRoot, runtimeRoot, write } = fixture();
-    write("node_modules/@openclaw/fs-safe/package.json", '{"optionalDependencies":{}}');
+    write(
+      "node_modules/@openclaw/fs-safe/package.json",
+      '{"name":"@openclaw/fs-safe","optionalDependencies":{}}',
+    );
     const filename = write(
       "node_modules/@openclaw/fs-safe/dist/native.js",
-      'const manifest = require("../package.json");',
+      'const manifest = getModuleRequire()("../package.json");',
     );
     const executable = write(
       "node_modules/@openclaw/fs-safe/dist/windows-security-helper.exe",
@@ -272,7 +366,9 @@ export default defineBundledChannelSetupEntry({ plugin: { specifier: "./runtime.
     const transform = () =>
       adapter.transform({ filename, contents: fs.readFileSync(filename, "utf8"), config });
     const [first, second] = await Promise.all([transform(), transform()]);
-    expect(first.contents).toBe('const manifest = {"optionalDependencies":{}};');
+    expect(first.contents).toBe(
+      'const manifest = {"name":"@openclaw/fs-safe","optionalDependencies":{}};',
+    );
     expect(second.contents).toBe(first.contents);
     expect(inputs.filter((input) => input === executable)).toHaveLength(1);
     expect(
@@ -332,6 +428,11 @@ export default defineBundledChannelSetupEntry({ plugin: { specifier: "./runtime.
         config: { plugins: [{ name: "unknown", buildStart() {} }] },
       }),
     ).rejects.toThrow("unknown.buildStart");
+    await expect(
+      classifyStandaloneSourcePlugins({
+        plugins: [{ name: "openclaw:worker-deploy", buildEnd() {} }],
+      }),
+    ).rejects.toThrow("openclaw:worker-deploy.buildEnd");
     const deferred = await adapter.transform({
       filename: "main.ts",
       contents: "",

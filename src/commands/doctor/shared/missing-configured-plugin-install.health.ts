@@ -1,3 +1,4 @@
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../../../flows/health-checks.js";
@@ -23,7 +24,8 @@ type ConfiguredPluginInstallHealthIssue =
       kind:
         | "missing-installed-payload"
         | "repairable-installed-plugin"
-        | "stale-version-bound-runtime";
+        | "stale-version-bound-runtime"
+        | "source-checkout-copy";
       pluginId: string;
       installPath?: string;
       installSpec?: string;
@@ -50,7 +52,6 @@ function recordedInstallIdentity(record: PluginInstallRecord | undefined) {
   };
 }
 
-/** Detect configured plugin installs that Doctor can repair without mutating package state. */
 export async function detectConfiguredPluginInstallHealthIssues(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -125,7 +126,15 @@ export async function detectConfiguredPluginInstallHealthIssues(params: {
     }
     const record = records[candidate.pluginId];
     const installSpec = resolvePluginInstallSources(candidate)[0]?.spec;
-    if (repair.shouldReplaceBrokenOfficialInstall || record) {
+    if (repair.repairReason === "source-checkout-replacement") {
+      issues.push({
+        kind: "source-checkout-copy",
+        pluginId: candidate.pluginId,
+        installPath: context.sourceCheckoutReplacements.get(candidate.pluginId),
+        installSpec,
+        installSource: "path",
+      });
+    } else if (repair.shouldReplaceBrokenOfficialInstall || record) {
       const installPath = resolveRecordInstallPath(record, env);
       issues.push({
         kind: repair.shouldReplaceBrokenOfficialInstall
@@ -152,37 +161,41 @@ export async function detectConfiguredPluginInstallHealthIssues(params: {
 const CONFIGURED_PLUGIN_INSTALL_ISSUE_DETAILS = {
   "missing-install-record": {
     message: "is not installed.",
-    fixHint: "",
     action: "would-install-configured-plugin",
   },
   "missing-installed-payload": {
     message: "has an install record but its package payload is missing.",
-    fixHint: null,
     action: "would-reinstall-configured-plugin",
   },
   "missing-required-dependencies": {
     message: "is missing required dependencies:",
-    fixHint: null,
     action: "would-repair-configured-plugin-dependencies",
   },
   "repairable-installed-plugin": {
     message: "has a repairable package install problem.",
-    fixHint: null,
     action: "would-repair-configured-plugin-install",
   },
   "stale-version-bound-runtime": {
     message: "is older than this OpenClaw version.",
-    fixHint: "Run `openclaw doctor --fix` to refresh the configured runtime plugin.",
+    fixHintVerb: "Run",
+    fixHintSuffix: "to refresh the configured runtime plugin.",
     action: "would-refresh-configured-runtime-plugin",
+  },
+  "source-checkout-copy": {
+    message:
+      "still uses a copy from an OpenClaw source checkout that this install does not bundle.",
+    action: "would-reinstall-configured-plugin",
   },
   "stale-channel-config-descriptor": {
     message: "has stale channel config metadata.",
-    fixHint: "Run `openclaw doctor --fix` to repair the configured plugin install metadata.",
+    fixHintVerb: "Run",
+    fixHintSuffix: "to repair the configured plugin install metadata.",
     action: "would-repair-configured-plugin-install",
   },
   "deferred-package-manager-repair": {
     message: "package repair is deferred until the package update finishes.",
-    fixHint: "Rerun `openclaw doctor --fix` after the package update completes.",
+    fixHintVerb: "Rerun",
+    fixHintSuffix: "after the package update completes.",
     action: "would-defer-configured-plugin-install-repair",
   },
 } as const;
@@ -191,6 +204,7 @@ export function configuredPluginInstallIssueToHealthFinding(
   issue: ConfiguredPluginInstallHealthIssue,
 ): HealthFinding {
   const detail = CONFIGURED_PLUGIN_INSTALL_ISSUE_DETAILS[issue.kind];
+  const doctorFixCommand = formatRecoveryCommand("openclaw doctor --fix");
   const installSpec = "installSpec" in issue ? issue.installSpec : undefined;
   const installTarget =
     "installSource" in issue && issue.installSource === "npm" ? `npm:${installSpec}` : installSpec;
@@ -208,11 +222,12 @@ export function configuredPluginInstallIssueToHealthFinding(
     ...("installPath" in issue && issue.installPath ? { path: issue.installPath } : {}),
     fixHint:
       issue.kind === "missing-install-record"
-        ? `Run \`openclaw doctor --fix\` to install ${issue.installSpec}.`
-        : (detail.fixHint ??
-          (installSpec
-            ? `Run \`openclaw plugins install ${installTarget} --force\` to reinstall the configured plugin package.`
-            : "Run `openclaw doctor --fix` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.")),
+        ? `Run \`${doctorFixCommand}\` to install ${issue.installSpec}.`
+        : "fixHintVerb" in detail
+          ? `${detail.fixHintVerb} \`${doctorFixCommand}\` ${detail.fixHintSuffix}`
+          : installSpec
+            ? `Run \`${formatRecoveryCommand(`openclaw plugins install ${installTarget} --force`)}\` to reinstall the configured plugin package.`
+            : `Run \`${doctorFixCommand}\` to repair the configured plugin install. An exact reinstall command is unavailable because the install record has no package spec.`,
   };
 }
 

@@ -1,4 +1,3 @@
-// Real Gateway proof: execute only on a machine with isolated SQLite coordination.
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -116,7 +115,6 @@ it.for([
       gateway = await createGatewaySuiteHarness({ serverOptions });
       await gateway.server.startupSettled;
       ws = await gateway.openWs();
-      // An ephemeral CLI avoids admitting history prewarming alongside the waiter.
       await connectOk(ws, {
         scopes: ["operator.admin"],
         client: {
@@ -146,9 +144,7 @@ it.for([
       requestSent = true;
       await Promise.race([entered.promise, prematureReply]);
       expect(getActiveGatewayRootWorkCount(), getActiveGatewayRootWorkHolders().join(", ")).toBe(1);
-      // A failing owner is released through the real terminal registry, not an abandoned wait.
       releaseTimer = setTimeout(() => {
-        // Full Gateway cleanup may outlast an already-settled observation.
         if (!settled) {
           emergencyRelease = true;
           releaseWait();
@@ -207,7 +203,6 @@ it("joins both handlers across restart drain and concurrent close", async ({ sig
   let completed = 0;
   const registry = lifetimeRegistry(({ respond }) => {
     const work = (async () => {
-      // An accepted response is not completion of the handler's remaining work.
       respond(true, { accepted: true });
       await release.promise;
       completed++;
@@ -247,8 +242,6 @@ it("joins both handlers across restart drain and concurrent close", async ({ sig
     expect(finishedAtClose).toEqual([2, 2]);
   } finally {
     unblock();
-    // Public close is deliberately insufficient on the baseline. Join our own
-    // continuations before the Gateway fixture can restore process state.
     await Promise.all(handlerRuns);
     ws?.terminate();
     await (closing ?? gateway?.server.close());
@@ -309,7 +302,6 @@ it("joins a returned catalog's held completion before zero-budget dependency ret
   let ws: WebSocket | undefined;
   let closing: Promise<void> | undefined;
   try {
-    // Observe the real owner after the fixture's mock registration has loaded.
     const kernelModule = await import("./server-kernel.js");
     const createKernel = kernelModule.createGatewayKernel;
     vi.spyOn(kernelModule, "createGatewayKernel").mockImplementationOnce(async (...args) => {
@@ -354,8 +346,6 @@ it("joins a returned catalog's held completion before zero-budget dependency ret
     const disconnected = once(ws, "close");
     closing = gateway.server.close({ restartExpectedMs: 0, drainTimeoutMs: 0 });
     await disconnected;
-    // The server-side release follows actual socket bookkeeping. Once its microtasks
-    // settle, the held catalog completion must be the remaining required work.
     await connectionReleased.promise;
     await nextTurn();
     const whileHeld = {

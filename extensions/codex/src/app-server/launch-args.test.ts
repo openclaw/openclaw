@@ -30,6 +30,11 @@ describe("private Codex launcher arguments", () => {
       path.join(cwd, "loader.mjs"),
       path.join(cwd, "bin/wrapper.js"),
     ]);
+    expect(result.launcherFiles).toEqual([
+      path.join(cwd, "register.cjs"),
+      path.join(cwd, "loader.mjs"),
+      path.join(cwd, "bin/wrapper.js"),
+    ]);
     expect(result.nativeArgs).toEqual(nativeArgs);
   });
 
@@ -52,6 +57,7 @@ describe("private Codex launcher arguments", () => {
   it("preserves a Node option terminator before its script", () => {
     expect(resolve(["--", "wrapper.js", "app-server"])).toEqual({
       launcherArgs: ["--", path.join(cwd, "wrapper.js")],
+      launcherFiles: [path.join(cwd, "wrapper.js")],
       nativeArgs: ["app-server"],
     });
   });
@@ -60,6 +66,7 @@ describe("private Codex launcher arguments", () => {
     const args = ["--profile", "app-server", "-c", "x=1", "app-server"];
     expect(resolve(args, "codex", process.cwd())).toEqual({
       launcherArgs: [],
+      launcherFiles: [],
       nativeArgs: args,
     });
   });

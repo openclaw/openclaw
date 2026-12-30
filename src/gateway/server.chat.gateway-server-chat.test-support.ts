@@ -29,13 +29,11 @@ export function installGatewayServerChatTestSuite(
   const connectWork: Promise<unknown>[] = [];
   let restoreConnectWork: (() => void) | undefined;
   const waitForConnectWork = async () => {
-    // A producer can register catalog tails before releasing its own root.
     while (connectWork.length > 0) {
       await Promise.allSettled(connectWork.splice(0));
     }
   };
 
-  // Install before this suite opens either socket; delegate admission to its real owner.
   beforeAll(async () => {
     const admission = await import("../process/gateway-work-admission.js");
     const beginRoot = admission.tryBeginGatewayRootWorkAdmission;
@@ -44,7 +42,6 @@ export function installGatewayServerChatTestSuite(
       .spyOn(admission, "tryBeginGatewayRootWorkAdmission")
       .mockImplementation((origin) => {
         const lease = beginRoot(origin);
-        // Handler completion can precede release of retained request work.
         return lease && (origin === "ws:connect" || origin === "ws:chat.send")
           ? {
               ...lease,

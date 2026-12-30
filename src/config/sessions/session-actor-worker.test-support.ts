@@ -36,6 +36,10 @@ import type {
   SessionActorPhase,
   SessionActorPhaseResults,
 } from "./session-actor-contract.js";
+import {
+  restoreSessionActorCommittedOutcome,
+  type SessionActorEntryReference,
+} from "./session-actor-receipt.js";
 import { createSessionActorWorker } from "./session-actor.worker.js";
 import { createSessionCompoundWorkerFixture } from "./session-compound-worker.test-support.js";
 import { commitSessionEntryPatch } from "./session-entry-patch.worker.js";
@@ -77,7 +81,6 @@ export function seedSessionActorOutcomeTransferEntry(
   fixture: Pick<ReturnType<typeof createSessionCompoundWorkerFixture>, "database" | "scope">,
   bytes = SQLITE_WORKER_MAX_MESSAGE_BYTES + 1024,
 ): void {
-  // Transfer coverage needs a genuinely oversized result, not copied history indexes.
   runSqliteImmediateTransactionSync(fixture.database.db, () =>
     writeSessionEntry(fixture.database, fixture.scope.sessionKey, {
       sessionId: fixture.scope.sessionId,
@@ -104,6 +107,7 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
     transactions: number;
   } = { transactions: 0 };
   let commitFacts: unknown;
+  let admissionReference: SessionActorEntryReference | undefined;
   let transferredOutcome: unknown;
   let outcomeTransfer: ReturnType<typeof createSqliteWorkerTransferCollector> | undefined;
   let lastReply: SessionActorOperations["session.actor.patch"]["output"] | undefined;
@@ -112,6 +116,15 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
     options: { agentId: "main", path: database.path },
     admit(stage, facts) {
       hooks.admit?.(stage, facts);
+      const preimage = isRecord(facts) ? (facts.preimage ?? facts.snapshot) : undefined;
+      if (
+        isRecord(facts) &&
+        (facts.preimage !== undefined || stage === "transaction") &&
+        isRecord(preimage) &&
+        "writeToken" in preimage
+      ) {
+        admissionReference ??= structuredClone(preimage) as SessionActorEntryReference;
+      }
       if (
         isRecord(facts) &&
         isRecord(facts.publication) &&
@@ -122,6 +135,9 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
     },
     writeTransaction(operationLabel, _owner, write, diagnosticContext, singleStatement) {
       hooks.transactions += 1;
+      if (!singleStatement) {
+        context.admit("transaction");
+      }
       const result =
         singleStatement && !hooks.withCommit && !hooks.transactionOptions
           ? runSqliteSingleStatementSync(database.db, () => write(database))
@@ -153,7 +169,6 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
       }
       return;
     }
-    // Preserve real admission exchanges while their native caller blocks on this isolate.
     admission.port.postMessage(
       received,
       received.port instanceof MessagePort ? [received.port] : [],
@@ -175,8 +190,9 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
       assert(!("kind" in value), "Actor read returned a mutation outcome");
       return value;
     },
-    mutate(command: Mutation): Outcome {
+    mutate(command: Mutation, preparedAppendMessage?: object): Outcome {
       commitFacts = undefined;
+      admissionReference = undefined;
       transferredOutcome = undefined;
       outcomeTransfer = createSqliteWorkerTransferCollector("outcome", (value) => {
         transferredOutcome = value;
@@ -197,8 +213,14 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
         isRecord(evidence) && evidence.kind === "committed",
         "Actor acknowledgement has no native committed outcome",
       );
-      // The worker's native receipt is the typed outcome; the command reply carries only failure.
-      const committed = evidence as Extract<Outcome, { kind: "committed" }>;
+      let committed = evidence as Extract<Outcome, { kind: "committed" }>;
+      if (admissionReference) {
+        committed = restoreSessionActorCommittedOutcome(
+          structuredClone(committed),
+          admissionReference,
+          preparedAppendMessage,
+        );
+      }
       return value.failure ? { ...committed, failure: value.failure } : committed;
     },
     reply: () => lastReply,
@@ -234,10 +256,10 @@ export function createSessionActorWorkerFixture<Database extends OpenClawAgentDa
       database = reopen(context.options);
     },
     closeActor: () => actor.close(),
-    close() {
+    async close() {
       actor.close();
       wire.mockRestore();
-      admission.finish();
+      await admission.finish();
       port1.close();
       port2.close();
     },
@@ -259,7 +281,7 @@ export async function withActor(run: (fixture: Fixture) => void | Promise<void>)
     try {
       await run(fixture);
     } finally {
-      fixture.close();
+      await fixture.close();
     }
   });
 }

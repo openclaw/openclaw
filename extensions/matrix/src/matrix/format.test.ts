@@ -15,20 +15,52 @@ const renderMentions = (markdown: string) =>
 
 const MATRIX_TABLE = "| Name | Age |\n|---|---|\n| Alice | 30 |";
 
+const codePayloads = [
+  { text: "rg foo || true", escaped: "rg foo || true" },
+  { text: "||literal||", escaped: "||literal||" },
+  { text: '<u title="||secret||">', escaped: "&lt;u title=&quot;||secret||&quot;&gt;" },
+];
+
 describe("Matrix formatting migration goldens", () => {
-  it("preserves literal code pipes inside underline text and HTML", async () => {
-    const markdown = "<u>`||literal||`</u>";
-    const html = "<p><u><code>||literal||</code></u></p>";
-    expect(markdownToMatrixBody(markdown)).toBe(markdown);
+  it.each(
+    [
+      ["inline", "`", "`", "<p><code>", "</code></p>"],
+      ["underline", "<u>`", "`</u>", "<p><u><code>", "</code></u></p>"],
+      ["insert", "<ins>`", "`</ins>", "<p><u><code>", "</code></u></p>"],
+      ["fence", "```sh\n", "\n```", '<pre><code class="language-sh">', "\n</code></pre>"],
+      ["CRLF fence", "~~~\r\n", "\r\n~~~", "<pre><code>", "\n</code></pre>"],
+      ["indent", "    ", "", "<pre><code>", "\n</code></pre>"],
+    ].flatMap(([name, open, close, htmlOpen, htmlClose]) =>
+      codePayloads.map(({ text, escaped }) => ({
+        name: `${name}: ${text}`,
+        markdown: `${open}${text}${close}`,
+        html: `${htmlOpen}${escaped}${htmlClose}`,
+      })),
+    ),
+  )("preserves literal code pipes in $name", async ({ markdown, html }) => {
+    expect(markdownToMatrixBody(markdown)).toBe(markdown.replaceAll("\r\n", "\n"));
     expect(markdownToMatrixHtml(markdown)).toBe(html);
     expect(await renderMentions(markdown)).toEqual({ html, mentions: {} });
   });
 
-  it("keeps code-looking pipes inside underline attributes fail closed", () => {
-    const markdown = '<u title="`||secret||`">label</u>';
-    expect(markdownToMatrixBody(markdown)).toBe("[Spoiler]");
-    expect(markdownToMatrixHtml(markdown)).toBe("<p>[Spoiler]</p>");
+  it.each(codePayloads)("redacts only the real spoiler beside $text", async ({ text, escaped }) => {
+    const markdown = `Run \`${text}\` then ||hidden||.`;
+    const html = `<p>Run <code>${escaped}</code> then <span data-mx-spoiler>hidden</span>.</p>`;
+    expect(markdownToMatrixBody(markdown)).toBe(`Run ${text} then [Spoiler].`);
+    expect(markdownToMatrixHtml(markdown)).toBe(html);
+    expect(await renderMentions(markdown)).toEqual({ html, mentions: {} });
   });
+
+  it.each(["u", "ins"].flatMap((tag) => ["'", '"'].map((quote) => ({ tag, quote }))))(
+    "keeps code-looking pipes in $tag attributes fail closed ($quote)",
+    async ({ tag, quote }) => {
+      const markdown = `<${tag} title=${quote}\`||secret||\`${quote}>label</${tag}>`;
+      const html = "<p>[Spoiler]</p>";
+      expect(markdownToMatrixBody(markdown)).toBe("[Spoiler]");
+      expect(markdownToMatrixHtml(markdown)).toBe(html);
+      expect(await renderMentions(markdown)).toEqual({ html, mentions: {} });
+    },
+  );
   it("declares the Matrix HTML profile and keeps explicit table fallbacks", () => {
     expect(MATRIX_FORMAT_PROFILE).toMatchObject({
       mechanism: "html",

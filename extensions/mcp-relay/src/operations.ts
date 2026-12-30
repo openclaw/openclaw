@@ -210,7 +210,6 @@ export function createOperations({
       ) {
         throw error;
       }
-      // Hidden and absent sessions have the same public result; ingress invalidation still throws.
     }
     if (!isRecord(result) || !result.session) {
       throw new RelayError(
@@ -389,7 +388,6 @@ export function createOperations({
               "The latest conversation page has no message anchor. Open it in OpenClaw and retry.",
             );
           }
-          // Anchor once so subsequent pages use the host's source-bound opaque cursor.
           page = anchor ? await readHistory(session, { messageId: anchor, limit }, request) : tail;
         }
         return {
@@ -487,17 +485,14 @@ export function createOperations({
     assertAuthority: () => void,
     boundRequest: GatewayRequest,
   ): Promise<unknown> => {
-    // The SDK binding has no deadline; agent.wait owns its observation timeout.
     const request: GatewayRequest = async (method, requestParams) => {
       assertAuthority();
-      // Accepted runs retain the request signal; stop the deadline at RPC settlement.
       const { signal, cleanup } = buildTimeoutAbortSignal({
         timeoutMs: method === "agent.wait" ? undefined : 15_000,
       });
       try {
         return await boundRequest(method, requestParams, signal ? { signal } : undefined);
       } catch (error) {
-        // Host errors can echo request content; log only the failed operation.
         logger.error(`mcp-relay: op=${op} method=${method} failed`);
         if (signal?.aborted) {
           throw new RelayError(

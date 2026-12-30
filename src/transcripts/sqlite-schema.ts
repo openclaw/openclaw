@@ -1,4 +1,3 @@
-// Additive meeting-transcript schema used by the feature's one-time lazy ensure.
 import { createOpenClawStateSchemaEnsurer } from "../state/openclaw-state-feature-schema-ensure.js";
 
 export const ensureMeetingTranscriptsSchema = createOpenClawStateSchemaEnsurer({
@@ -7,7 +6,6 @@ export const ensureMeetingTranscriptsSchema = createOpenClawStateSchemaEnsurer({
   indexes: [
     "idx_meeting_transcript_sessions_started",
     "idx_meeting_transcript_sessions_chronology",
-    "idx_meeting_transcript_sessions_id",
     "idx_meeting_transcript_sessions_slug",
     "idx_meeting_transcript_sessions_export_key",
     "idx_meeting_transcript_utterances_id",

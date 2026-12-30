@@ -8,7 +8,6 @@ export function normalizeDiagnosticValue(value: string | undefined, fallback = "
   }
   const redacted = redactSensitiveText(value.trim());
   const redactedLower = redacted.toLowerCase();
-  // Session-shaped agent identifiers are unbounded and must never become exporter dimensions.
   if (redactedLower.startsWith("agent:") || redactedLower.includes(":agent:")) {
     return fallback;
   }
@@ -23,7 +22,6 @@ export function normalizeDiagnosticLane(value: string | undefined, fallback = "u
   if (redacted.toLowerCase().startsWith("agent:")) {
     return fallback;
   }
-  // Scoped lane suffixes carry session identity; exporters group only by the stable lane prefix.
   const scopedLaneIndex = redacted.indexOf(":");
   const lane = scopedLaneIndex >= 0 ? redacted.slice(0, scopedLaneIndex) : redacted;
   return LOW_CARDINALITY_DIAGNOSTIC_VALUE_RE.test(lane) ? lane : fallback;
@@ -34,7 +32,7 @@ export { createSubsystemLogger } from "../logging/subsystem.js";
 export { isDiagnosticFlagEnabled } from "../infra/diagnostic-flags.js";
 export type {
   DiagnosticEventMetadata,
-  DiagnosticEventPayload,
+  PublicDiagnosticEventPayload as DiagnosticEventPayload,
   DiagnosticEventPrivateData,
   DiagnosticModelCallContent,
 } from "../infra/diagnostic-events.js";
@@ -54,8 +52,6 @@ export {
 } from "../infra/diagnostic-events.js";
 export { resolveDiagnosticModelContentCapturePolicy } from "../infra/diagnostic-llm-content.js";
 export type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-// Shipped plugin contract: this formatter serializes diagnostic correlation
-// context. Core outbound propagation resolves exporter-owned context internally.
 export {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
@@ -68,3 +64,4 @@ export {
   normalizeDiagnosticTraceContext,
   parseDiagnosticTraceparent,
 } from "../infra/diagnostic-trace-context.js";
+export { getActivePropagatedDiagnosticTraceContext as getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-propagation.js";

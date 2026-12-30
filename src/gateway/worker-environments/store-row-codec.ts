@@ -5,14 +5,17 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import type { WorkerProfile, WorkerSshEndpoint } from "../../plugins/capability-provider.types.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import type { WorkerSshEndpoint } from "../../plugins/capability-provider.types.js";
 import { requireWorkerResourceReceipt } from "../../plugins/worker-resource-receipt.js";
 import { requireWorkerEnvironmentRetention } from "../../plugins/worker-retention.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type {
   DB as StateDatabase,
   WorkerEnvironmentCredentials,
   WorkerEnvironments,
 } from "../../state/openclaw-state-db.generated.js";
+import { decodeQueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import type { WorkerCredentialRecord } from "./credential.js";
 import { normalizeWorkerDesktopEndpoint } from "./desktop-endpoint.js";
 import type {
@@ -20,17 +23,20 @@ import type {
   WorkerEnvironmentRecord,
   WorkerEnvironmentTeardownTerminalState,
 } from "./environment-record.js";
+import type { GuestWorkerJob, GuestWorkerTicket } from "./guest-ticket.js";
 import { readWorkerEnvironmentPreparation } from "./prepared-environment-store.js";
 import { readWorkerEnvironmentSessionAttachments } from "./session-attachment-store.js";
 import { parseWorkerEnvironmentState } from "./state.js";
+import { unreadableWorkerEnvironmentMessage } from "./store-errors.js";
 import {
   assertShape,
+  assertWorkerProfileSnapshot,
   normalizeAttachedSessionIds,
   normalizeBootstrapReceipt,
   normalizeCredentialHash,
   normalizeWorkerSshEndpoint,
 } from "./store-validation.js";
-import type { WorkerEnvironmentFacts } from "./store.types.js";
+import type { WorkerEnvironmentFacts, WorkerEnvironmentRowResult } from "./store.types.js";
 type WorkerDb = Pick<
   StateDatabase,
   | "device_pair_setup_completions"
@@ -97,14 +103,22 @@ export function decodeWorkerEnvironmentRow(
   row: Row,
   fallbackPorts: readonly number[],
 ): WorkerEnvironmentRecord {
+  const profileSnapshot: unknown = JSON.parse(row.profile_snapshot_json);
+  assertWorkerProfileSnapshot(profileSnapshot);
   const record = {
     environmentId: row.environment_id,
     providerId: row.provider_id,
     profileId: row.profile_id,
-    // SAFETY: this store writes profile_snapshot_json from its typed profile snapshot.
-    profileSnapshot: JSON.parse(row.profile_snapshot_json) as WorkerProfile,
+    profileSnapshot,
     preparation: readWorkerEnvironmentPreparation(row),
     provisionOperationId: row.provision_operation_id,
+    ...(row.provision_source_json === null
+      ? {}
+      : {
+          provisionSource: decodeQueuedOperatorRecoverySource(
+            JSON.parse(row.provision_source_json),
+          ),
+        }),
     resourceReceipt:
       row.resource_receipt_json === null
         ? null
@@ -163,7 +177,6 @@ export function json(value: unknown): string {
 export const queryWorkerEnvironmentStore = (db: EngineConnection) =>
   getNodeSqliteKysely<WorkerDb>(db);
 function environmentRows(db: EngineConnection) {
-  // Double precision preserves validation of oversized ports without PostgreSQL REAL rounding.
   return queryWorkerEnvironmentStore(db)
     .selectFrom("worker_environments")
     .leftJoin(
@@ -179,7 +192,7 @@ function environmentRows(db: EngineConnection) {
     .orderBy("worker_environments.environment_id")
     .orderBy("ports.position");
 }
-function recordsFromRows(rows: readonly RowWithFallbackPort[]): WorkerEnvironmentRecord[] {
+function recordsFromRows(rows: readonly RowWithFallbackPort[]): WorkerEnvironmentRowResult[] {
   const groups = new Map<string, { row: Row; ports: number[] }>();
   for (const row of rows) {
     const group = groups.get(row.environment_id) ?? { row, ports: new Array<number>() };
@@ -188,14 +201,34 @@ function recordsFromRows(rows: readonly RowWithFallbackPort[]): WorkerEnvironmen
     }
     groups.set(row.environment_id, group);
   }
-  return Array.from(groups.values(), ({ row, ports }) => decodeWorkerEnvironmentRow(row, ports));
+  return Array.from(groups.values(), ({ row, ports }) => {
+    try {
+      return { kind: "readable", record: decodeWorkerEnvironmentRow(row, ports) };
+    } catch (error) {
+      return {
+        kind: "unreadable",
+        environmentId: row.environment_id,
+        reason:
+          error instanceof SyntaxError
+            ? "Saved environment JSON is malformed."
+            : "Saved environment fields are invalid.",
+      };
+    }
+  });
+}
+function requireReadableEnvironment(result: WorkerEnvironmentRowResult): WorkerEnvironmentRecord {
+  if (result.kind === "unreadable") {
+    throw new Error(unreadableWorkerEnvironmentMessage(result));
+  }
+  return result.record;
 }
 export function findWorkerEnvironment(db: EngineConnection, environmentId: string) {
   const rows = executeSqliteQuerySync(
     db,
     environmentRows(db).where("worker_environments.environment_id", "=", environmentId),
   ).rows;
-  return recordsFromRows(rows)[0];
+  const result = recordsFromRows(rows)[0];
+  return result && requireReadableEnvironment(result);
 }
 export function findCredential(db: EngineConnection, environmentId: string) {
   const row = executeSqliteQueryTakeFirstSync(
@@ -214,21 +247,29 @@ export function getRequiredWorkerEnvironment(db: EngineConnection, environmentId
   }
   return record;
 }
+export function readWorkerEnvironmentRows(db: EngineConnection, ids?: readonly string[]) {
+  return recordsFromRows(
+    ids?.length === 0
+      ? []
+      : executeSqliteQuerySync(
+          db,
+          ids
+            ? environmentRows(db).where("worker_environments.environment_id", "in", ids)
+            : environmentRows(db),
+        ).rows,
+  );
+}
 export function listRows(db: EngineConnection): WorkerEnvironmentRecord[] {
-  return recordsFromRows(executeSqliteQuerySync(db, environmentRows(db)).rows);
+  return readWorkerEnvironmentRows(db).map(requireReadableEnvironment);
 }
 
-/** Prepared inside the owning transaction; absent rows are explicit deletion facts. */
 export function readWorkerEnvironmentFacts(
   db: EngineConnection,
   ids?: readonly string[],
 ): WorkerEnvironmentFacts {
-  const environments = ids
-    ? ids.flatMap((id) => {
-        const row = findWorkerEnvironment(db, id);
-        return row ? [row] : [];
-      })
-    : listRows(db);
+  const results = readWorkerEnvironmentRows(db, ids);
+  const environments = results.flatMap((row) => (row.kind === "readable" ? [row.record] : []));
+  const unreadable = results.filter((row) => row.kind === "unreadable");
   const credentialQuery = queryWorkerEnvironmentStore(db)
     .selectFrom("worker_environment_credentials")
     .selectAll();
@@ -241,9 +282,74 @@ export function readWorkerEnvironmentFacts(
         ).rows.map(credentialFromRow);
   const attachments = readWorkerEnvironmentSessionAttachments(db, ids);
   return {
-    ids: ids ? [...ids] : environments.map((row) => row.environmentId),
+    ids: ids
+      ? [...ids]
+      : results.map((row) =>
+          row.kind === "readable" ? row.record.environmentId : row.environmentId,
+        ),
     environments,
+    ...(unreadable.length ? { unreadable } : {}),
     credentials,
     attachments,
   };
 }
+
+export type GuestTicketRow = {
+  operation_id: string;
+  principal_id: string;
+  chat_digest: string;
+  intent_digest: string;
+  expires_at_ms: number;
+  granted_at_ms: number | null;
+  held_seconds: number;
+  stop_requested: number;
+  outcome: GuestWorkerTicket["outcome"];
+  settled_at_ms: number | null;
+  charged_seconds: number;
+  receipt_id: string | null;
+};
+
+export function decodeGuestTicketRow(row: GuestTicketRow): GuestWorkerTicket {
+  return {
+    operationId: row.operation_id,
+    principalId: row.principal_id,
+    chatDigest: row.chat_digest,
+    intentDigest: row.intent_digest,
+    expiresAtMs: row.expires_at_ms,
+    grantedAtMs: row.granted_at_ms,
+    heldSeconds: row.held_seconds,
+    stopRequested: row.stop_requested === 1,
+    outcome: row.outcome,
+    chargedSeconds: row.charged_seconds,
+  };
+}
+
+function readOwnGuestTicket(db: EngineConnection, job: GuestWorkerJob) {
+  const table = "worker_guest_tickets";
+  if (!tableExists(db, table)) {
+    return undefined;
+  }
+  const query = getNodeSqliteKysely<{ worker_guest_tickets: GuestTicketRow }>(db);
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    query
+      .selectFrom(table)
+      .selectAll()
+      .where("operation_id", "=", job.operationId)
+      .where("principal_id", "=", job.principalId)
+      .where("chat_digest", "=", job.chatDigest)
+      .where("intent_digest", "=", job.intentDigest),
+  );
+  return row ? decodeGuestTicketRow(row) : undefined;
+}
+
+export const workerEnvironmentReadOperations = {
+  "workerEnvironments.guestTicketStatus": (input: GuestWorkerJob, db: EngineConnection) => ({
+    type: "workerEnvironments.guestTicketStatus" as const,
+    ticket: readOwnGuestTicket(db, input),
+  }),
+  "workerEnvironments.snapshot": (input: { ids?: readonly string[] }, db: EngineConnection) => ({
+    type: "workerEnvironments.snapshot" as const,
+    facts: runSqliteReadSnapshotSync(db, () => readWorkerEnvironmentFacts(db, input.ids)),
+  }),
+};
