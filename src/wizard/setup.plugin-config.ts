@@ -152,12 +152,16 @@ async function listEnabledConfigurableManifestPlugins(params: {
   });
 }
 
-function countMissingItems(value: unknown): number {
+function hasNewGap(value: unknown, complete: unknown): boolean {
   if (typeof value !== "object" || value === null) {
-    return value === undefined ? 1 : 0;
+    return false;
   }
-  const items: unknown[] = Array.isArray(value) ? [...value] : Object.values(value);
-  return items.reduce<number>((total, item) => total + countMissingItems(item), 0);
+  return Object.entries(Array.isArray(value) ? [...value] : value).some(([key, item]) => {
+    const expected: unknown = Reflect.get(Object(complete), key);
+    return item === undefined
+      ? Array.isArray(value) && expected !== undefined
+      : hasNewGap(item, expected);
+  });
 }
 
 async function promptPluginFields(params: {
@@ -174,7 +178,7 @@ async function promptPluginFields(params: {
     const settings = structuredClone(existing);
     for (const [key, { pathSegments, value }] of answers) {
       if (!omitted.includes(key)) {
-        setPathCreateStrict(settings, pathSegments, value);
+        setPathCreateStrict(settings, pathSegments, structuredClone(value));
       }
     }
     return settings;
@@ -243,7 +247,7 @@ async function promptPluginFields(params: {
         skipped.push(key);
       }
       const fallback = enumValues ? enumValues[0] : false;
-      nextValue = structuredClone(keep ? fallback : choices[Number(selected)]);
+      nextValue = keep ? fallback : choices[Number(selected)];
     } else if (schemaProp?.type === "boolean") {
       nextValue = await prompter.confirm({
         message: `${label}${helpSuffix}`,
@@ -317,9 +321,7 @@ async function promptPluginFields(params: {
         pluginId: plugin.id,
         manifest: plugin.manifest,
       });
-      return (
-        mode === "ready" && countMissingItems(settings) <= countMissingItems(settingsWithout([]))
-      );
+      return mode === "ready" && !hasNewGap(settings, settingsWithout([]));
     });
   let needed = countNeeded();
   while (needed) {
@@ -329,8 +331,7 @@ async function promptPluginFields(params: {
     }
     needed = countNeeded();
   }
-  const omitted = needed === undefined ? [] : skipped;
-  if (omitted.length === answers.size) {
+  if (skipped.length === answers.size) {
     return config;
   }
 
@@ -342,7 +343,7 @@ async function promptPluginFields(params: {
         ...config.plugins?.entries,
         [plugin.id]: {
           ...config.plugins?.entries?.[plugin.id],
-          config: settingsWithout(omitted),
+          config: settingsWithout(skipped),
         },
       },
     },

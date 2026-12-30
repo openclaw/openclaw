@@ -262,15 +262,19 @@ describe("setupPluginConfig", () => {
   });
 
   it.each([
-    ["keeps an unrelated choice unset after a list text is cleared", ["x"], [undefined], {}],
-    ["keeps the earlier values when the config stays invalid", [1], [1], { flag: false }],
-  ])("%s", async (_name, names, savedNames, expected) => {
+    ["asks only for the needed setting after a list text is cleared", ["x"], [undefined], "low"],
+    ["keeps skipped settings unset when the config stays invalid", [1], [1], undefined],
+  ])("%s", async (_name, names, savedNames, level) => {
     manifest(
-      { "names[0]": {}, flag: {} },
-      objectSchema({
-        names: { type: "array", items: { type: ["string", "null"] } },
-        flag: { type: "boolean" },
-      }),
+      { "names[0]": {}, flag: {}, level: {} },
+      {
+        ...objectSchema({
+          names: { type: "array", items: { type: ["string", "null"] } },
+          flag: { type: "boolean" },
+          level: { enum: ["low"] },
+        }),
+        required: ["level"],
+      },
     );
     const prompts = prompter({
       text: async ({ initialValue }) => (initialValue === "x" ? "" : "1"),
@@ -280,14 +284,14 @@ describe("setupPluginConfig", () => {
     );
     const config = pluginConfig({ names });
     const result = await configurePluginConfig({ config, prompter: prompts });
-    expect(result.plugins?.entries?.fixture?.config).toEqual({ names: savedNames, ...expected });
+    expect(result.plugins?.entries?.fixture?.config).toEqual({ names: savedNames, level });
   });
 
   it("asks again for an earlier array item when only a later one is answered", async () => {
-    const enabled = { type: "boolean" };
+    const list = { type: "array", items: { properties: { enabled: { type: "boolean" } } } };
     manifest(
-      { "accounts[0].enabled": {}, "accounts[1].enabled": {} },
-      objectSchema({ accounts: { type: "array", items: { properties: { enabled } } } }),
+      { "accounts[0].enabled": {}, "accounts[1].enabled": {}, "others[1].enabled": {} },
+      objectSchema({ accounts: list, others: list }),
     );
     const prompts = prompter({ confirm: vi.fn(async () => false) });
     vi.mocked(prompts.select).mockImplementation(async ({ message, options, initialValue }) =>
@@ -305,6 +309,20 @@ describe("setupPluginConfig", () => {
     });
   });
 
+  it("does not ask again for an entry of a cleared list", async () => {
+    manifest(
+      { names: {}, "names[1]": {} },
+      objectSchema({ names: { type: "array", items: { enum: ["a", null] } } }),
+    );
+    const prompts = prompter({ text: async () => "" });
+    vi.mocked(prompts.select).mockImplementation(
+      async ({ options, initialValue }) => initialValue ?? options[0]!.value,
+    );
+    const config = pluginConfig({ names: ["a"] });
+    const result = await configurePluginConfig({ config, prompter: prompts });
+    expect(result.plugins?.entries?.fixture?.config).toEqual({});
+  });
+
   it("shows and keeps a saved null choice", async () => {
     manifest({ mode: {} }, objectSchema({ mode: { enum: [null, "auto"] } }));
     const prompts = prompter();
@@ -320,12 +338,21 @@ describe("setupPluginConfig", () => {
 
   it("leaves settings unset when the schema does not need them", async () => {
     manifest(
-      { mode: {}, reads: {}, onByDefault: {}, "server.level": {}, "server.consent": {} },
+      {
+        mode: {},
+        reads: {},
+        onByDefault: {},
+        names: {},
+        "names[1]": {},
+        "server.level": {},
+        "server.consent": {},
+      },
       {
         ...objectSchema({
           mode: { enum: ["isolated", "bridge"] },
           reads: { type: "boolean" },
           onByDefault: { type: "boolean", default: true },
+          names: { type: "array", items: { enum: ["configured", "other"] } },
           server: {
             ...objectSchema({ level: { enum: ["low"] }, consent: { type: "boolean" } }),
             required: ["level", "consent"],
@@ -341,7 +368,10 @@ describe("setupPluginConfig", () => {
         options.find(({ label }) => label === '"bridge"')?.value ?? initialValue!,
     );
     const result = await configure(pluginConfig(), prompts);
-    expect(result.plugins?.entries?.fixture?.config).toEqual({ mode: "bridge" });
+    expect(result.plugins?.entries?.fixture?.config).toEqual({
+      mode: "bridge",
+      names: ["configured"],
+    });
   });
 
   it.each([
