@@ -109,11 +109,19 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
     if (!context) {
       throw new UserFacingError(t("common.offline"));
     }
+    const { client } = context.gateway.snapshot;
     const agentId = resolveSessionNavigationAgentId(context);
     const created = await context.sessions.createResult(
       { agentId },
       { reconciliation: "background" },
     );
+    const { matches, pendingMatches } = context.router.getState();
+    if (
+      (pendingMatches[0] ?? matches[0])?.routeId !== "new-session" ||
+      client !== context.gateway.snapshot.client
+    ) {
+      return;
+    }
     if (!created) {
       throw new UserFacingError(t("common.offline"));
     }
