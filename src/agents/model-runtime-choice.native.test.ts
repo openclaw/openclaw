@@ -471,6 +471,10 @@ it.each([
   { runtime: "openclaw", login: "second", allowed: true },
   { runtime: "claude-cli", login: "collision", allowed: false },
   { runtime: "claude-cli", login: "signed-out", allowed: false },
+  { runtime: "claude-cli", login: "implicit", allowed: true },
+  { runtime: "claude-cli", login: "implicit-missing", allowed: false },
+  { runtime: "claude-cli", login: "implicit-unlisted", allowed: false },
+  { runtime: "claude-cli", login: "failed", allowed: false },
   { runtime: "claude-cli", login: "setup", allowed: true },
   { runtime: "claude-cli", login: "setup-alias", allowed: true },
 ] as const)(
@@ -495,8 +499,9 @@ it.each([
       agents: { defaults: { models: { "anthropic/*": { agentRuntime: { id: runtime } } } } },
     };
     let current = true;
+    const rows = login === "implicit-unlisted" ? [] : [entry];
     const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => current, {
-      modelCatalog: { entries: [entry], routeVariants: [entry] },
+      modelCatalog: { entries: rows, routeVariants: rows },
       authModes:
         login === "missing"
           ? {}
@@ -519,9 +524,16 @@ it.each([
     });
     const profileId = login === "second" ? "anthropic:second" : "anthropic:claude-cli";
     const recheckNativeLogin = vi.fn(async (options?: { force?: boolean }) => {
-      if (login === "signed-out" && options?.force) {
+      if (login === "failed" && options?.force) {
+        return false as const;
+      }
+      if (
+        (login === "signed-out" || login === "implicit-missing" || login === "implicit-unlisted") &&
+        options?.force
+      ) {
         Object.assign(owner, { authModes: {} });
       }
+      return undefined;
     });
     Object.assign(owner, { recheckNativeLogin });
     const key = { type: "api_key" as const, provider: "anthropic", key: "test" };
@@ -540,7 +552,7 @@ it.each([
       agentId: "main",
       provider: entry.provider,
       model: entry.id,
-      runtimeId: runtime,
+      runtimeId: login.startsWith("implicit") ? undefined : runtime,
       sessionEntry: {
         authProfileOverride: profileId,
         authProfileOverrideSource: "user",
@@ -549,7 +561,13 @@ it.each([
       requiredAuthProfileId: profileId,
     });
     expect(choice.kind === "ready" && choice.validate() === undefined).toBe(allowed);
-    if (login === "unconfirmed" || login === "signed-out") {
+    if (
+      login === "unconfirmed" ||
+      login === "signed-out" ||
+      login === "implicit-missing" ||
+      login === "implicit-unlisted" ||
+      login === "failed"
+    ) {
       expect(choice).toMatchObject({
         kind: "unavailable",
         message: expect.stringMatching(/sign in|retry/i),

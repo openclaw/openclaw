@@ -423,11 +423,9 @@ export async function preparePublishedModelRuntimeChoice(params: {
     if (!published) {
       return undefined;
     }
-    if (requestedNative) {
-      await published.recheckNativeLogin?.({ force: true });
-    } else {
-      await published.recheckNativeLogin?.();
-    }
+    const recheck = requestedNative
+      ? await published.recheckNativeLogin?.({ force: true })
+      : await published.recheckNativeLogin?.();
     let nativeCatalog: ModelCatalogSnapshot | undefined;
     const nativeOwner = published.pluginRegistry?.agentHarnesses.find(({ harness }) =>
       isNativeModelProviderOwner(harness, params.provider),
@@ -496,7 +494,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
         );
       }
     }
-    return { published, nativeCatalog, nativeOwner, nativeLoadAttempted };
+    return { published, nativeCatalog, nativeOwner, nativeLoadAttempted, recheck };
   };
   const unavailableSubject = `${params.runtimeId ? `Runtime "${params.runtimeId}"` : "A runtime"} is not available for ${params.provider}/${params.model}`;
   const unavailable = `${unavailableSubject}. Refresh the model catalog and choose again.`;
@@ -525,7 +523,12 @@ export async function preparePublishedModelRuntimeChoice(params: {
       return undefined;
     }
     const mode = owner.authModes?.[native];
-    if (typeof mode === "object" && mode?.source === "native" && mode.loginConfirmed === true) {
+    if (
+      acquired.recheck !== false &&
+      typeof mode === "object" &&
+      mode?.source === "native" &&
+      mode.loginConfirmed === true
+    ) {
       return undefined;
     }
     return {
@@ -629,6 +632,9 @@ export async function preparePublishedModelRuntimeChoice(params: {
     const requestedEntry = { provider: params.provider, id: params.model, name: params.model };
     const materializationRuntime =
       params.runtimeId ??
+      (requestedNative
+        ? (params.preferredRuntimeId ?? configuredRuntime(requestedEntry))
+        : undefined) ??
       (params.useConfiguredRuntime ? configuredRuntime(requestedEntry) : undefined) ??
       (params.preferredRuntimeId &&
       decisions
@@ -732,6 +738,9 @@ export async function preparePublishedModelRuntimeChoice(params: {
   const choices = decisions.runtimeChoices(entry, entryVariants, requestedNative);
   const runtimeId =
     params.runtimeId ??
+    (requestedNative
+      ? (params.preferredRuntimeId ?? configuredRuntime(entry, entryVariants))
+      : undefined) ??
     (params.useConfiguredRuntime ? configuredRuntime(entry, entryVariants) : undefined) ??
     (params.preferredRuntimeId && choices?.includes(params.preferredRuntimeId)
       ? params.preferredRuntimeId

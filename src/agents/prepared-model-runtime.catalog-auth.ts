@@ -532,14 +532,14 @@ export function createNativeLoginRecheck(
   owner: PreparedModelCatalogAuthOwner,
   eligibleProviders: readonly string[],
   publish: (auth: PreparedModelCatalogAuth) => void,
-): (options?: { force?: boolean }) => void | Promise<void> {
+): (options?: { force?: boolean }) => void | Promise<void | false> {
   const { owners, index } = owner.pluginGeneration.pluginMetadataSnapshot;
   const refs = new Set(listManifestSyntheticAuthProviderRefs(index).map(owner.normalizeProvider));
   const providerIds = eligibleProviders.filter(
     (provider) => owners.cliBackends.has(provider) && refs.has(provider),
   );
   let checkedAt = Date.now();
-  let pending: Promise<void> | undefined;
+  let pending: Promise<void | false> | undefined;
   let pendingForced = false;
   const recheck = async (force: boolean) => {
     owner.assertCurrent();
@@ -584,7 +584,7 @@ export function createNativeLoginRecheck(
       },
     );
   };
-  const check = (options?: { force?: boolean }): void | Promise<void> => {
+  const check = (options?: { force?: boolean }): void | Promise<void | false> => {
     const now = Date.now();
     if (pending) {
       if (options?.force && !pendingForced) {
@@ -608,6 +608,7 @@ export function createNativeLoginRecheck(
         ) {
           log.warn(`native login recheck failed: ${formatErrorMessage(error)}`);
         }
+        return pendingForced ? (false as const) : undefined;
       })
       .finally(() => {
         pending = undefined;

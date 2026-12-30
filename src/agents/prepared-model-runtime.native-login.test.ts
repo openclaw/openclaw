@@ -127,7 +127,7 @@ function fixture(
   return { recheck, readAuth, publish, retirement };
 }
 
-async function tick(recheck: () => void | Promise<void>) {
+async function tick(recheck: () => void | Promise<void | false>) {
   await vi.advanceTimersByTimeAsync(60_000);
   void recheck();
   await vi.advanceTimersByTimeAsync(0);
@@ -190,6 +190,28 @@ it("refreshes a config-scoped native probe for an explicit switch inside the TTL
   expect(readAuth().authModes[native.id]).toBeUndefined();
   signedIn = true;
   await recheck({ force: true });
+  expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
+});
+
+it("clears an earlier login when the native provider throws on forced refresh", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth } = fixture(resources);
+  native.probe.mockResolvedValueOnce(nativeLogin);
+  await tick(recheck);
+  native.probe.mockRejectedValueOnce(new Error("native provider unavailable"));
+  await recheck({ force: true });
+  expect(readAuth().authModes[native.id]).toBeUndefined();
+});
+
+it("reports a failed forced check even when the last successful login remains cached", async () => {
+  await using resources = new AsyncDisposableStack();
+  const { recheck, readAuth, publish } = fixture(resources);
+  native.probe.mockResolvedValueOnce(nativeLogin);
+  await tick(recheck);
+  publish.mockImplementationOnce(() => {
+    throw new Error("failed to publish refreshed credentials");
+  });
+  expect(await recheck({ force: true })).toBe(false);
   expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
 });
 
