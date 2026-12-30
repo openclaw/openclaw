@@ -136,6 +136,7 @@ struct ChatFullMessageReader: View {
 struct ChatInlineMessageReader<Content: View>: View {
     let preview: OpenClawChatMessage
     let request: ChatFullMessageReaderRequest
+    var shownReply: OpenClawChatMessage?
     @ViewBuilder let content: (OpenClawChatMessage) -> Content
 
     @Environment(\.openClawChatGateway) private var gateway
@@ -143,10 +144,18 @@ struct ChatInlineMessageReader<Content: View>: View {
     @State private var failed = false
     @State private var attempt = 0
 
+    private var shownPreview: OpenClawChatMessage? {
+        guard let shownReply, self.preview.inlinePreview().content != self.preview.content,
+              shownReply.inlinePreview().content == shownReply.content else { return nil }
+        var shown = self.preview.expandingPreview(with: shownReply)
+        shown?.isTruncated = true
+        return shown
+    }
+
     var body: some View {
         let ready = self.gateway?.isResolverReady() == true
         VStack(alignment: .leading, spacing: 4) {
-            self.content(self.expanded ?? self.preview.inlinePreview())
+            self.content(self.expanded ?? self.shownPreview ?? self.preview.inlinePreview())
             if self.failed {
                 Button(String(localized: "Show more")) {
                     self.attempt += 1

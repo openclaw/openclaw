@@ -97,7 +97,6 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSubagents"
       | "onRetryQueuedMessage"
       | "onDiscardQueuedMessage"
-      | "onSteerNow"
       | "onRewindMessage"
       | "onFocusComposer"
       | "loadFullAssistantMessage"
@@ -191,7 +190,6 @@ export type ChatThreadProps = Omit<
     persistCommentary?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
-    runFinishing?: boolean;
     startupLabel?: string;
     fallbackModel?: string;
     fallbackWaiting?: boolean;
