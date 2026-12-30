@@ -178,13 +178,17 @@ it.each(["npm", "pnpm"] as const)(
       await fs.writeFile(selectedPackage, original.replace(version, "2026.11.9"));
       const originalInfo = await fs.readFile(installedInfo, "utf8");
       await fs.copyFile(selectedInfo, installedInfo);
+      for (const args of [["--version"], ["gateway", "restart"], ["gateway", "start"]]) {
+        await expect(select(...args)).resolves.toBe(launcher);
+      }
       for (const args of [
-        ["--version"],
-        ["gateway", "restart"],
-        ["gateway", "start"],
+        ["gateway"],
+        ["gateway", "run"],
+        ["gateway", "status"],
+        ["gateway", "install"],
         ["update"],
       ]) {
-        await expect(select(...args)).resolves.toBe(launcher);
+        await expect(select(...args)).resolves.toBeNull();
       }
       await fs.writeFile(installedInfo, originalInfo);
       await fs.writeFile(selectedPackage, original);

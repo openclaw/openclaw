@@ -1567,9 +1567,12 @@ it.each([
       if (!target && !pending) {
         await expect(fs.stat(receipt)).rejects.toMatchObject({ code: "ENOENT" });
         const marker = path.join(frontend, ".openclaw-launcher");
-        expect(await fs.readFile(marker, "utf8").catch(() => null)).toBe(
-          shell.startsWith("..") ? null : `${launcher}\n`,
-        );
+        const attached = fs.readFile(marker, "utf8");
+        if (shell.startsWith("..")) {
+          await expect(attached).rejects.toMatchObject({ code: "ENOENT" });
+        } else {
+          await expect(attached).resolves.toBe(`${launcher}\n`);
+        }
         return;
       }
     } else {
