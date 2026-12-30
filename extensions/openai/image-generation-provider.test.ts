@@ -340,6 +340,15 @@ describe("openai image generation provider", () => {
     expect(result.images[0]?.buffer).toEqual(Buffer.from("png-bytes"));
   });
 
+  it("names an untyped direct image from the bytes despite a different requested format", async () => {
+    postJsonRequestMock.mockResolvedValueOnce({
+      response: Response.json({ data: [{ b64_json: "iVBORw0KGgo=" }] }),
+      release: noopRelease,
+    });
+    const result = await generateOpenAIImage("Landscape", { outputFormat: "jpeg" });
+    expect(result.images[0]).toMatchObject({ mimeType: "image/png", fileName: "image-1.png" });
+  });
+
   it("serializes a direct JPEG generation request and decodes its image", async () => {
     const result = await generateOpenAIImage("Landscape preview", {
       count: 2,
