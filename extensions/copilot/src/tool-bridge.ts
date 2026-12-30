@@ -21,7 +21,6 @@ import {
   boundAgentHarnessToolResult,
   presentAgentHarnessToolError,
   presentAgentHarnessToolErrorResult,
-  getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
   readToolExecutionRefusal,
   type AgentHarnessToolSurfaceRuntime,
@@ -57,7 +56,6 @@ type CopilotToolCompletion = {
   parentToolCallId?: string;
   args: Record<string, unknown>;
   result?: unknown;
-  resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
   isError: boolean;
   error?: string;
   startedAt: number;
@@ -352,7 +350,6 @@ async function buildOpenClawCodingToolsOptions(
     authProfileStore: a.toolAuthProfileStore ?? a.authProfileStore,
     computerContextEpoch: input.computerContextEpoch,
     onToolOutcome: a.onToolOutcome,
-    isTurnTainted: a.isTurnTainted,
     onYield: (message, acknowledgment) => {
       try {
         input.onYieldDetected?.(message, acknowledgment);
@@ -426,7 +423,6 @@ function convertOpenClawToolToSdkTool(
       toolName: sourceTool.name,
       toolCallId: invocation.toolCallId,
       args: toToolStartArgs(terminal?.executedArguments ?? executedArgs),
-      resultContentSource: getInternalToolResultContentSource(error),
       isError: true,
       error: errorMessage,
       startedAt,
@@ -535,7 +531,6 @@ function convertOpenClawToolToSdkTool(
       toolCallId: invocation.toolCallId,
       args: toToolStartArgs(terminal?.executedArguments ?? preparedArgs),
       result: sanitizedResult,
-      resultContentSource: getInternalToolResultContentSource(rawResult),
       isError: resultIsError,
       ...(resultError ? { error: resultError } : {}),
       ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),

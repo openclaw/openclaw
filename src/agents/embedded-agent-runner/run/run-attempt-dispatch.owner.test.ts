@@ -659,7 +659,6 @@ it.each(dispatchCases)(
         bootstrapPromptWarningSignaturesSeen: [],
         resolveRuntimeFallbackReason: () => null,
         observeToolOutcome: vi.fn(),
-        isTurnTainted: () => false,
         allocateToolOutcomeOrdinal: () => 1,
       } as unknown as Parameters<typeof prepareAndDispatchEmbeddedRunAttempt>[0];
       const remoteWorkspace = state.path("remote-execution-only");

@@ -185,7 +185,6 @@ export type SubagentRunRecord = Omit<
     runId: string;
     previousRunIds?: string[];
     pendingMessage?: string;
-    turnTainted?: true;
     settled?: true;
   };
   attachmentId?: string;

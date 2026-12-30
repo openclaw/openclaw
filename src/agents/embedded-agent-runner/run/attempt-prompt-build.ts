@@ -230,8 +230,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         attempt.media?.length ||
         attempt.inputAttachmentMedia?.length ||
         (attempt.inputProvenance && attempt.inputProvenance.kind !== "external_user") ||
-        attempt.userTurnTranscriptRecorder?.message?.excludeFromContext ||
-        attempt.isTurnTainted?.(),
+        attempt.userTurnTranscriptRecorder?.message?.excludeFromContext,
       ),
       signal: activeAbortSignal,
       assertActive: assertHostActive,

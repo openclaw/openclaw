@@ -170,12 +170,6 @@ const { markAgentToolExecutionUnavailable } = await import("../agent-tool-availa
 const { openHarnessToolLoopback } = await import("./host-tool-loopback.js");
 const { resolveOpenClawPluginToolInputs } = await import("../openclaw-tools.plugin-context.js");
 const { setPluginToolMeta } = await import("../../plugins/tool-metadata.js");
-const { attachInternalToolResultContentSource } =
-  await import("../../../packages/agent-core/src/internal-hooks.js");
-const { createAgentTurnTaintState } =
-  await import("../embedded-agent-runner/run/turn-taint-state.js");
-const untrustedMemoryResult = () =>
-  attachInternalToolResultContentSource({ content: [] }, "untrusted-memory");
 
 const QUESTION_AUTHORITY = { sessionKey: "agent:main:main" };
 const CONTROLS = ["tool_search", "tool_describe", "dispatch_action"];
@@ -545,30 +539,20 @@ describe("openHarnessToolLoopback", () => {
     expect(facts.messagingToolSentTexts).toEqual([]);
   });
 
-  it.each([
-    ["a network tool's result", true, "web_fetch", { content: [] }],
-    ["an untrusted-memory result", true, "memory_get", untrustedMemoryResult()],
-    ["a local tool's result", false, "message", { content: [] }],
-  ])(
-    "%s reaches the turn's outcome observer, tainted: %s",
-    async (_case, tainted, toolName, result) => {
-      const taint = createAgentTurnTaintState();
-      const observed: string[] = [];
-      const { loopback, capture } = await open(
-        {},
-        {
-          onToolOutcome: (observation: { toolName: string }) => {
-            observed.push(observation.toolName);
-            taint.observe(observation as never);
-          },
+  it.each(["web_fetch", "message"])("%s reaches the turn's outcome observer", async (toolName) => {
+    const observed: string[] = [];
+    const { loopback, capture } = await open(
+      {},
+      {
+        onToolOutcome: (observation: { toolName: string }) => {
+          observed.push(observation.toolName);
         },
-      );
-      capture.onToolCallResult({ toolName, args: {}, outcome: "completed", result });
-      await loopback.close();
-      expect(observed).toEqual([toolName]);
-      expect(taint.isTainted()).toBe(tainted);
-    },
-  );
+      },
+    );
+    capture.onToolCallResult({ toolName, args: {}, outcome: "completed", result: { content: [] } });
+    await loopback.close();
+    expect(observed).toEqual([toolName]);
+  });
 
   it("returns media a tool produced", async () => {
     const { loopback, capture } = await open();

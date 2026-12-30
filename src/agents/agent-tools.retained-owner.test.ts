@@ -9,7 +9,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternalAsync } from "./agent-tools.js";
-import { createAgentTurnTaintState } from "./embedded-agent-runner/run/turn-taint-state.js";
 import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import {
   withGatewayToolCallerIdentity,
@@ -29,13 +28,10 @@ it.each([
   "unowned",
   "narrow",
   "policy-denied",
-  "tainted",
-  "tainted-later",
   "mobile_ui",
   "openclaw",
   "portal",
   "owner-admin",
-  "owner-admin-already-tainted",
   "owner-policy-denied",
   "owner-narrow",
 ] as const)("owner-only tool preserves sender attribution and admitted authority for %s", (state) =>
@@ -55,14 +51,6 @@ it.each([
     const sessionKey = "agent:main:retained-owner-tool";
     const sessionId = "retained-owner-tool-session";
     replaceSessionEntrySync({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
-    const taint = createAgentTurnTaintState(state === "tainted");
-    const networkObservation = {
-      toolName: "web_fetch",
-      resultContentSource: "network" as const,
-    };
-    if (state === "owner-admin-already-tainted") {
-      taint.observe(networkObservation);
-    }
     const authority =
       state === "unowned"
         ? undefined
@@ -100,7 +88,6 @@ it.each([
                     inputProvenance: { kind: "internal_system" as const },
                   }),
               pluginExecutionAuthority: authority,
-              isTurnTainted: taint.isTainted,
               toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
             });
             const gateway = tools.find((tool) => tool.name === toolName);
@@ -131,10 +118,6 @@ it.each([
               return;
             }
             expect(getGatewayToolCallerIdentity()?.operatorAuthority).toBe(authority);
-            if (state === "tainted-later" || senderIsOwner) {
-              taint.observe(networkObservation);
-              expect(taint.isTainted()).toBe(true);
-            }
             if (senderIsOwner) {
               const dispatch = vi
                 .spyOn(scopedGateway, "callInProcessGatewayTool")
@@ -143,12 +126,11 @@ it.each([
                 const pending = gateway.execute("owner-role-assignment", {
                   message: "Assign fixture-contributor the Contributor role.",
                 });
-                if (state === "owner-admin" || state === "owner-admin-already-tainted") {
+                if (state === "owner-admin") {
                   expect(JSON.stringify(await pending)).toContain(
                     "Delegated requested role assignment",
                   );
                   expect(dispatch).toHaveBeenCalledOnce();
-                  expect(taint.isTainted()).toBe(true);
                 } else {
                   expect(JSON.stringify(await pending)).toContain("gated");
                   expect(dispatch).not.toHaveBeenCalled();
@@ -160,11 +142,10 @@ it.each([
               return;
             }
             const invoke = () => gateway.execute("protected-owner-call", { action: "config.get" });
-            if (state === "admin" || state === "tainted" || state === "tainted-later") {
+            if (state === "admin") {
               const result = await invoke();
               expect(JSON.stringify(result)).toContain("protected-config-read");
               expect(request).toHaveBeenCalledOnce();
-              expect(taint.isTainted()).toBe(state !== "admin");
             } else {
               const result = await invoke();
               expect(JSON.stringify(result)).toContain("gated");

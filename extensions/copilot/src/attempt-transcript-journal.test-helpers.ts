@@ -82,7 +82,6 @@ export function event(
 export function createJournalSession(
   attempt: AttemptParamsLike,
   messages: AgentMessage[] = [],
-  resultContentSourceByToolName?: ReadonlyMap<string, "network">,
 ) {
   const session = createFakeSession();
   const journal = createAttemptTranscriptJournal({
@@ -98,7 +97,6 @@ export function createJournalSession(
       journal,
       modelRef: { api: "openai-responses", id: "gpt-5", provider: "github-copilot" },
       now: () => 2,
-      ...(resultContentSourceByToolName ? { resultContentSourceByToolName } : {}),
     },
   });
   return { bridge, journal, session };
@@ -124,7 +122,6 @@ export function emitReplayGroup(targetSession: FakeSession): void {
 
 export async function createFixture(
   trigger?: string,
-  resultContentSourceByToolName?: ReadonlyMap<string, "network">,
 ): Promise<AttemptTranscriptJournalFixture> {
   const tempDir = sessionDirs.make();
   const target: FixtureTranscriptTarget = {
@@ -184,11 +181,7 @@ export async function createFixture(
     sessionKey: target.sessionKey,
     storePath: target.storePath,
   });
-  const { bridge, journal, session } = createJournalSession(
-    attempt,
-    [],
-    resultContentSourceByToolName,
-  );
+  const { bridge, journal, session } = createJournalSession(attempt, []);
   return { attempt, bridge, journal, recorder, session, target, tempDir };
 }
 

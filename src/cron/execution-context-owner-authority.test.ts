@@ -190,7 +190,7 @@ type Run = Omit<Awaited<ReturnType<typeof admitRun>>, "senderIsOwner"> & {
   senderIsOwner?: boolean;
 };
 
-async function embeddedTools(run: Run, readWebContent = false) {
+async function embeddedTools(run: Run) {
   return await createOpenClawCodingToolsInternalAsync({
     config: CFG,
     agentId: "main",
@@ -201,7 +201,6 @@ async function embeddedTools(run: Run, readWebContent = false) {
     jobId: "job-1",
     operationalRunInstance: run.admitted.operationalRunInstance,
     pluginExecutionAuthority: readAdmittedRunOperatorAuthority(run.admitted),
-    isTurnTainted: () => readWebContent,
     ...(run.senderIsOwner !== undefined ? { senderIsOwner: run.senderIsOwner } : {}),
     toolConstructionPlan: {
       includeBaseCodingTools: false,
@@ -325,17 +324,16 @@ describe("scheduled owner authority", () => {
   });
 
   it.each([
-    ["embedded", false, ["computer", "nodes", "portal", "screen", "terminal"]],
-    ["embedded", true, ["computer", "nodes", "portal", "screen", "terminal"]],
-    ["CLI", false, ["computer", "nodes", "portal", "screen", "terminal"]],
-  ] satisfies [string, boolean, string[]][])(
-    "keeps the owner's extra tools from sub-agents of a scheduled %s run (web content read=%s)",
-    async (runtime, readWebContent, names) => {
+    ["embedded", ["computer", "nodes", "portal", "screen", "terminal"]],
+    ["CLI", ["computer", "nodes", "portal", "screen", "terminal"]],
+  ] satisfies [string, string[]][])(
+    "keeps the owner's extra tools from sub-agents of a scheduled %s run",
+    async (runtime, names) => {
       seedScheduledSessions();
       await setCanonicalUserProfileRole(memberProfileId, "admin");
       const run = await admitRun(job({ ownerProfileId: memberProfileId }));
       const tools =
-        runtime === "CLI" ? await cliTools(run) : await embeddedTools(run, readWebContent);
+        runtime === "CLI" ? await cliTools(run) : await embeddedTools(run);
       expect(await callableOwnerOnly(tools)).toEqual(expect.arrayContaining(["nodes", "portal"]));
       spawnSubagentDirect.mockReset();
       spawnSubagentDirect.mockResolvedValue({ status: "forbidden", error: "stopped by the test" });

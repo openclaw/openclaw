@@ -7,10 +7,6 @@ import type {
   AgentHarnessAttemptResult,
   AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  withToolResultContentSource,
-  type getInternalToolResultContentSource,
-} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { readNonEmptyStringPreservingWhitespace as readNonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -82,7 +78,6 @@ interface EventBridgeOptions {
     journal: AttemptTranscriptJournalProjection;
     modelRef: { api?: string; id: string; provider: string };
     now: () => number;
-    resultContentSourceByToolName?: ReadonlyMap<string, "network">;
   };
 }
 
@@ -111,10 +106,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   const toolMetas: AgentHarnessAttemptResult["toolMetas"] = [];
   const toolMetaIndexByCallId = new Map<string, number>();
   const toolCallsById = new Map<string, { args: unknown; root: boolean }>();
-  const preparedToolCompletions = new Map<
-    string,
-    ReturnType<typeof getInternalToolResultContentSource>
-  >();
+  const preparedToolCompletions = new Set<string>();
   const projectedToolNamesByCallId = new Map<string, string>();
   const userRequestedToolCallIds = new Set<string>();
   let startedCount = 0;
@@ -283,7 +275,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     const toolName = toolMetaIndex === undefined ? undefined : toolMetas[toolMetaIndex]?.toolName;
     const args = toolCallsById.get(event.data.toolCallId)?.args;
     toolCallsById.delete(event.data.toolCallId);
-    const observedSource = preparedToolCompletions.get(event.data.toolCallId);
     const completionPrepared = preparedToolCompletions.has(event.data.toolCallId);
     if (toolName && isRootSessionEvent(event) && !completionPrepared) {
       enqueueAgentEvent({
@@ -330,23 +321,18 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       );
       const resolvedToolName =
         toolName ?? event.data.toolDescription?.name ?? projectedToolName ?? "unknown";
-      const resultContentSource =
-        projection.resultContentSourceByToolName?.get(resolvedToolName) ?? observedSource;
       projection.journal.recordToolResult({
         eventId: event.id,
         replayIncomplete,
-        message: withToolResultContentSource(
-          {
-            role: "toolResult",
-            toolCallId: event.data.toolCallId,
-            toolName: resolvedToolName,
-            content: [{ type: "text", text: sanitizeToolDetailText(resultText) }],
-            ...(hasOwnKeys(details) ? { details } : {}),
-            isError: !event.data.success,
-            timestamp: resolveEventTimestamp(event.timestamp, projection.now),
-          },
-          resultContentSource,
-        ),
+        message: {
+          role: "toolResult",
+          toolCallId: event.data.toolCallId,
+          toolName: resolvedToolName,
+          content: [{ type: "text", text: sanitizeToolDetailText(resultText) }],
+          ...(hasOwnKeys(details) ? { details } : {}),
+          isError: !event.data.success,
+          timestamp: resolveEventTimestamp(event.timestamp, projection.now),
+        },
       });
     }
   });
@@ -551,7 +537,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     completeTool(tool: {
       toolCallId: string;
       parentToolCallId?: string;
-      resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
       toolName: string;
       args?: unknown;
       result?: unknown;
@@ -562,7 +547,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
         return;
       }
       if (!tool.parentToolCallId) {
-        preparedToolCompletions.set(tool.toolCallId, tool.resultContentSource);
+        preparedToolCompletions.add(tool.toolCallId);
       }
       enqueueAgentEvent({
         stream: "item",

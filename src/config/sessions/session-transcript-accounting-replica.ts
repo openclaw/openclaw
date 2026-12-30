@@ -17,7 +17,7 @@ export function readSessionTranscriptAccountingFromReplica(
   target: { path: string; sessionKey: string; sessionId: string },
   options: SessionTranscriptAccountingOptions,
 ): SessionTranscriptAccountingSnapshot | undefined {
-  if (!options.includeUsage && !options.includeTurnTaint) {
+  if (!options.includeUsage) {
     if (!options.includeByteSize) {
       return {};
     }
@@ -51,7 +51,7 @@ export function readSessionTranscriptAccountingFromReplica(
   const selected = selectSessionTranscriptAccountingTail(tail.toReversed(), (event) => event);
   Object.assign(
     result,
-    readSessionTranscriptAccountingTail(selected.toReversed(), options, tail.length),
+    readSessionTranscriptAccountingTail(selected.toReversed(), options),
   );
   return structuredClone(result);
 }

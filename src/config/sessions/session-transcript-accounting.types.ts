@@ -13,7 +13,6 @@ export const SQLITE_USAGE_TAIL_MAX_EVENTS = 512;
 export type SessionTranscriptAccountingOptions = {
   includeByteSize: boolean;
   includeContextBoundary?: boolean;
-  includeTurnTaint?: boolean;
   includeUsage: boolean;
 };
 
@@ -27,6 +26,5 @@ export type SessionTranscriptAccountingSnapshot = {
   byteSize?: number;
   contextBoundary?: string;
   eventCount?: number;
-  turnTainted?: boolean;
   usage?: SessionTranscriptUsageSnapshot;
 };

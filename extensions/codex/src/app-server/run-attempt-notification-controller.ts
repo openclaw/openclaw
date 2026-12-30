@@ -293,7 +293,6 @@ export function createCodexAttemptNotificationController(
         pendingNativeCommandItems.add(nativeItem.id);
       }
       if (nativeItem?.type === "webSearch") {
-        projector.settlement.turnTainted ||= notification.method === "item/completed";
         projector.recordNativeToolOutcome(nativeItem);
       }
     }

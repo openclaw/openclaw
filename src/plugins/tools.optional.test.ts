@@ -1868,13 +1868,8 @@ describe("resolvePluginTools optional tools", () => {
     expect(cached).not.toBe(fresh);
     expect(factory).toHaveBeenCalledTimes(2);
 
-    const [{ applyCodeModeCatalog, createCodeModeTools }, { createToolSearchCatalogRef }, taint] =
-      await Promise.all([
-        import("../agents/code-mode.js"),
-        import("../agents/tool-search.js"),
-        import("../agents/embedded-agent-runner/run/turn-taint-state.js"),
-      ]);
-    const turnTaint = taint.createAgentTurnTaintState();
+    const [{ applyCodeModeCatalog, createCodeModeTools }, { createToolSearchCatalogRef }] =
+      await Promise.all([import("../agents/code-mode.js"), import("../agents/tool-search.js")]);
     const config = { tools: { codeMode: true } } as never;
     const catalogRef = createToolSearchCatalogRef();
     const context = {
@@ -1889,10 +1884,7 @@ describe("resolvePluginTools optional tools", () => {
     applyCodeModeCatalog({
       ...context,
       tools: [...controls, expectDefined(cached, "cached network plugin tool")],
-      toolHookContext: {
-        ...context,
-        onToolOutcome: (outcome) => turnTaint.observe(outcome),
-      },
+      toolHookContext: context,
     });
 
     let result = await expectDefined(controls[0], "Code Mode exec tool").execute(
@@ -1921,7 +1913,6 @@ describe("resolvePluginTools optional tools", () => {
     expect(result.content[0]).not.toMatchObject({
       text: expect.stringContaining("<|endoftext|>"),
     });
-    expect(turnTaint.isTainted()).toBe(true);
     expect(factory).toHaveBeenCalledTimes(2);
   });
 

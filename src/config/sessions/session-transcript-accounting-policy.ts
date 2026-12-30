@@ -1,10 +1,8 @@
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { createTurnTaintReader } from "../../../packages/agent-core/src/turn-taint.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { deriveContextPromptTokens, hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
 import {
-  SQLITE_USAGE_TAIL_MAX_EVENTS,
   type SessionTranscriptAccountingOptions,
   type SessionTranscriptAccountingSnapshot,
   type SessionTranscriptUsageSnapshot,
@@ -47,19 +45,11 @@ function deriveTranscriptUsageSnapshot(
 
 function readTranscriptAccountingSnapshot(
   events: Iterable<unknown>,
-  options: { includeUsage: boolean; includeTurnTaint?: boolean },
-): {
-  boundaryFound: boolean;
-  tainted: boolean;
-  usage?: SessionTranscriptUsageSnapshot;
-} {
+  options: { includeUsage: boolean },
+): { usage?: SessionTranscriptUsageSnapshot } {
   let scanUsage = options.includeUsage;
-  let scanTaint = options.includeTurnTaint === true;
-  const readTaint = createTurnTaintReader();
   let latestUsage: ReturnType<typeof normalizeUsage>;
   const trailingMessages: AgentMessage[] = [];
-  let boundaryFound = false;
-  let tainted = false;
   for (const event of events) {
     const record = asOptionalRecord(event);
     if (!record) {
@@ -91,21 +81,11 @@ function readTranscriptAccountingSnapshot(
         }
       }
     }
-    if (scanTaint && message) {
-      const classification = readTaint(message);
-      if (classification !== undefined) {
-        tainted = classification;
-        boundaryFound = true;
-        scanTaint = false;
-      }
-    }
-    if (!scanUsage && !scanTaint) {
+    if (!scanUsage) {
       break;
     }
   }
   return {
-    boundaryFound,
-    tainted,
     usage: latestUsage
       ? deriveTranscriptUsageSnapshot(latestUsage, trailingMessages.toReversed())
       : undefined,
@@ -125,17 +105,7 @@ export function selectSessionTranscriptAccountingTail<T>(
 export function readSessionTranscriptAccountingTail(
   events: Iterable<unknown>,
   options: SessionTranscriptAccountingOptions,
-  candidateCount: number,
 ): SessionTranscriptAccountingSnapshot {
   const accounting = readTranscriptAccountingSnapshot(events, options);
-  return {
-    ...(options.includeUsage ? { usage: accounting.usage } : {}),
-    ...(options.includeTurnTaint
-      ? {
-          turnTainted:
-            accounting.tainted ||
-            (!accounting.boundaryFound && candidateCount >= SQLITE_USAGE_TAIL_MAX_EVENTS),
-        }
-      : {}),
-  };
+  return options.includeUsage ? { usage: accounting.usage } : {};
 }

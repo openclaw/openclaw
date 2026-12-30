@@ -355,7 +355,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   function buildContinuation(
     input: ContinuationInput,
     assertActive: () => void,
-    isTurnTainted: () => boolean,
     options: {
       continueFromTranscript: boolean;
       prompt: string;
@@ -379,7 +378,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         ...session.sessionTarget,
         ...session.sessionWriterFence,
       },
-      initialTurnTainted: isTurnTainted(),
       preparedRunAdmission: undefined,
       pluginGeneration: undefined,
       ...(options.continueFromTranscript
@@ -418,7 +416,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   function continueAfterAttempt(
     input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
     assertActive: () => void,
-    isTurnTainted: () => boolean,
   ): EmbeddedAgentRunResult | undefined {
     if (
       input.dispatchedAttempt.rawAttempt.terminal.kind !== "ok" ||
@@ -426,7 +423,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     ) {
       return undefined;
     }
-    return buildContinuation(input, assertActive, isTurnTainted, {
+    return buildContinuation(input, assertActive, {
       continueFromTranscript: true,
       prompt: continuationPrompt(captureAgentPluginRuntimeRefresh().requestSource()),
     });
@@ -435,7 +432,6 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   function continueAfterSupersededRuntime(
     input: ContinuationInput,
     assertActive: () => void,
-    isTurnTainted: () => boolean,
     options: {
       continueFromTranscript: boolean;
       includeToolFailureInstruction?: boolean;
@@ -444,7 +440,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   ): EmbeddedAgentRunResult {
     supersededRuntimeRetries += 1;
     const basePrompt = options.prompt ?? continuationPrompt("reload");
-    return buildContinuation(input, assertActive, isTurnTainted, {
+    return buildContinuation(input, assertActive, {
       continueFromTranscript: options.continueFromTranscript,
       prompt: options.includeToolFailureInstruction
         ? `${basePrompt} ${TOOL_FAILURE_INSTRUCTION}`

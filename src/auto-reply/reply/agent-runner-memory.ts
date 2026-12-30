@@ -176,7 +176,6 @@ export async function runMemoryFlushIfNeeded(
   const sessionLogSnapshot = await readSessionLogSnapshot({
     ...transcriptSource,
     includeByteSize: asPositiveFiniteNumber(forceFlushTranscriptBytes) !== undefined,
-    includeTurnTaint: true,
     includeUsage: shouldReadTranscript,
   });
   assertMemoryFlushCurrent();
@@ -418,8 +417,6 @@ export async function runMemoryFlushIfNeeded(
           contextTokenBudget: contextWindowTokens,
           memoryFlushWritePath,
           memoryFlushTools,
-          initialTurnTainted:
-            !params.followupRun.run.senderIsOwner || sessionLogSnapshot?.turnTainted === true,
           prompt: memoryFlushPlan.prompt,
           extraSystemPrompt: flushSystemPrompt,
           isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,

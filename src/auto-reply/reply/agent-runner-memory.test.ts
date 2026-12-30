@@ -398,8 +398,8 @@ describe("runMemoryFlushIfNeeded", () => {
       senderIsOwner: false,
     },
   ])(
-    "accounts for usage and owner-turn taint independently across $label",
-    async ({ customTail, newUser, tainted, senderIsOwner = true }) => {
+    "accounts for usage across $label",
+    async ({ customTail, newUser, senderIsOwner = true }) => {
       const scope = sessionScope("agent:main:main", "tainted-owner-session.json");
       const { sessionKey, storePath } = scope;
       await seedMemoryAccountingTranscript(scope, rootDir, { customTail, newUser });
@@ -423,9 +423,6 @@ describe("runMemoryFlushIfNeeded", () => {
         storePath,
       });
 
-      expect(runEmbeddedAgentMock).toHaveBeenCalledWith(
-        expect.objectContaining({ initialTurnTainted: tainted }),
-      );
       expect(hostAccounting).not.toHaveBeenCalled();
       if (customTail === 0) {
         expect(loadSessionEntry({ sessionKey, storePath })?.totalTokens).toBeUndefined();

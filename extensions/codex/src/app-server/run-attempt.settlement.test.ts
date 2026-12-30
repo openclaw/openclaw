@@ -696,9 +696,6 @@ describe("Codex app-server terminal settlement", () => {
               "message.__openclaw.settlementWarning.timeoutMs",
               TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS,
             );
-            if (queuedNetworkResult) {
-              expect(assistantRows[0]).toHaveProperty("message.__openclaw.turnTainted", true);
-            }
           }
           if (boundary === "publication") {
             expect(publishedTerminal).toHaveBeenCalledExactlyOnceWith(

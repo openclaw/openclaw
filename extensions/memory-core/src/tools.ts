@@ -6,8 +6,6 @@ import {
 import {
   asToolParamsRecord,
   jsonResult,
-  memoryRecallResult,
-  normalizeMemoryArtifactRelativePath,
   readFiniteNumberParam,
   readPositiveIntegerParam,
   readStringParam,
@@ -484,13 +482,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                 ...(recovery?.action ? { action: recovery.action } : {}),
                 debug,
               };
-              const untrusted = recalled.some(
-                (hit) =>
-                  hit.source === "memory" &&
-                  hit.provenance?.originClass === "untrusted" &&
-                  normalizeMemoryArtifactRelativePath(hit.path),
-              );
-              const result = memoryRecallResult(response, untrusted);
+              const result = jsonResult(response);
               result.content = [
                 { type: "text", text: JSON.stringify({ ...response, debug: undefined }) },
               ];

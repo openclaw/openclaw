@@ -6,11 +6,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import pMap from "p-map";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import {
-  attachInternalToolResultContentSource,
-  copyInternalToolResultState,
-  getInternalToolResultContentSource,
-} from "../../../packages/agent-core/src/internal-hooks.js";
+import { copyInternalToolResultState } from "../../../packages/agent-core/src/internal-hooks.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -253,9 +249,7 @@ async function completeCollectorResult(
         }
       : { ...result, result: result.result + UNAVAILABLE_ANSWER_NOTICE, resultTruncated: true };
   }
-  return answer?.turnTainted && (terminal || bounded === result.result)
-    ? attachInternalToolResultContentSource(completed, "network")
-    : completed;
+  return completed;
 }
 
 export async function waitForCollectorCompletion(
@@ -359,10 +353,7 @@ async function waitForCollector(params: CollectorWaitParams) {
       completed.map((entry) => entry.runId),
     );
   }
-  const collected = { ...state, completed };
-  return completed.some((child) => getInternalToolResultContentSource(child) === "network")
-    ? attachInternalToolResultContentSource(collected, "network")
-    : collected;
+  return { ...state, completed };
 }
 
 async function waitForCollectorState(params: CollectorWaitParams) {

@@ -8,7 +8,6 @@ import {
   runAgentHarnessAfterToolCallHook,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { withToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { ToolCall } from "openclaw/plugin-sdk/llm";
 import { asDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -186,7 +185,6 @@ export class CodexToolTranscriptProjection {
       contentItems: CodexDynamicToolCallOutputContentItem[];
       details?: unknown;
     },
-    resultContentSource?: ToolTranscriptResultInput["resultContentSource"],
   ): void {
     this.recordToolResult({
       id: params.callId,
@@ -194,7 +192,6 @@ export class CodexToolTranscriptProjection {
       text: collectDynamicToolContentText(params.contentItems),
       isError: !params.success,
       details: params.details,
-      ...(resultContentSource ? { resultContentSource } : {}),
     });
   }
 
@@ -243,7 +240,6 @@ export class CodexToolTranscriptProjection {
         ? { captureTruncated: true }
         : {}),
       details,
-      ...(item.type === "webSearch" ? { resultContentSource: "network" } : {}),
     });
     this.progress.approvalTimeoutKinds.delete(item.id);
   }
@@ -755,12 +751,9 @@ export class CodexToolTranscriptProjection {
     }
     this.resultIds.add(params.id);
     this.progress.recordTranscriptResult(params);
-    const message = withToolResultContentSource(
-      attachCodexMirrorIdentity(
-        this.createToolResultMessage(params),
-        `${this.turnId}:tool:${params.id}:result`,
-      ),
-      params.resultContentSource,
+    const message = attachCodexMirrorIdentity(
+      this.createToolResultMessage(params),
+      `${this.turnId}:tool:${params.id}:result`,
     );
     this.messages.push(message);
     this.options.checkpointMessage?.({

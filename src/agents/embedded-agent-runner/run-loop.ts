@@ -69,7 +69,6 @@ import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
 import { resolveEmbeddedRunTerminalTimeout } from "./run/terminal-timeout.js";
 import { createTerminalToolPresentationTracker } from "./run/terminal-tool-presentation.js";
-import { createAgentTurnTaintState } from "./run/turn-taint-state.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
@@ -187,13 +186,8 @@ export async function runPreparedEmbeddedLoop(
   }
   const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   const terminalToolPresentation = createTerminalToolPresentationTracker();
-  const turnTaintState = createAgentTurnTaintState(
-    params.initialTurnTainted === true || params.inputProvenance?.mcpTask === true,
-    params.replyOperation,
-  );
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
     terminalToolPresentation.observe(observation);
-    turnTaintState.observe(observation);
     terminalRetryState.completionCheck?.uncheckedFileChanges?.observe(
       observation,
       terminalToolPresentation.allocatedCount(),
@@ -239,7 +233,6 @@ export async function runPreparedEmbeddedLoop(
       hookRunner,
       hookContext: hookCtx,
       sessionPromptState,
-      isTurnTainted: turnTaintState.isTainted,
     });
     let refreshedAccounts = runContext?.reactivelyRefreshedAccounts;
     const refreshAccountKey = (profileId: string | undefined) =>
@@ -368,8 +361,7 @@ export async function runPreparedEmbeddedLoop(
               bootstrapPromptWarningSignaturesSeen,
               resolveRuntimeFallbackReason,
               observeToolOutcome,
-              isTurnTainted: turnTaintState.isTainted,
-              allocateToolOutcomeOrdinal: terminalToolPresentation.allocateOrdinal,
+                      allocateToolOutcomeOrdinal: terminalToolPresentation.allocateOrdinal,
             },
             async (attempt, captureContext) => {
               const assistant = resolveCurrentAttemptAssistant(attempt);
@@ -443,7 +435,6 @@ export async function runPreparedEmbeddedLoop(
                 modelId,
               },
               assertAdmittedActive,
-              turnTaintState.isTainted,
               {
                 continueFromTranscript:
                   runRetryBudget.attemptsDispatched > 1 &&
@@ -506,7 +497,6 @@ export async function runPreparedEmbeddedLoop(
         const continuation = refresh.continueAfterAttempt(
           normalization,
           assertAdmittedActive,
-          turnTaintState.isTainted,
         );
         if (continuation) {
           return providerReview.finish(continuation);
@@ -587,8 +577,7 @@ export async function runPreparedEmbeddedLoop(
           const supersededContinuation = refresh.continueAfterSupersededRuntime(
             normalization,
             assertAdmittedActive,
-            turnTaintState.isTainted,
-            {
+              {
               continueFromTranscript:
                 sessionPromptState.activePrompt.persisted &&
                 params.modelRun !== true &&

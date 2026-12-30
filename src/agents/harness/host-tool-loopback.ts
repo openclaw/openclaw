@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -369,11 +368,6 @@ export async function openHarnessToolLoopback(params: {
       throw new Error("Harness MCP grant is no longer valid for this admitted run");
     }
     const bearer = minted.grant.token;
-    const contentSources = new Map(
-      tools.flatMap((tool) =>
-        tool.resultContentSource ? [[tool.name, tool.resultContentSource] as const] : [],
-      ),
-    );
     const captureKey = createHash("sha256").update(`capture:${bearer}`).digest("hex");
     const facts: HarnessToolLoopbackFacts = {
       didSendViaMessagingTool: false,
@@ -410,16 +404,9 @@ export async function openHarnessToolLoopback(params: {
         const { toolName, args } = call;
         const result = "result" in call ? call.result : undefined;
         const isError = call.outcome !== "completed";
-        const settled = call.outcome !== "cancelled" && call.outcome !== "unknown";
-        const resultContentSource =
-          call.outcome === "blocked"
-            ? undefined
-            : (getInternalToolResultContentSource(result) ??
-              (settled ? contentSources.get(toolName) : undefined));
         observeToolOutcome({
           ctx: { onToolOutcome: attempt.onToolOutcome },
           toolName,
-          resultContentSource,
           toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.(),
         });
         facts.latestMcpConnectAction = readMcpConnectAction(result) ?? facts.latestMcpConnectAction;

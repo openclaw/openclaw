@@ -212,7 +212,6 @@ export class ToolSearchRuntime {
   gatewaySubagentNotice?: string;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
-  private readonly recalledMemory = new Set<string>();
   private readonly networkInvocations = new Map<string, { active: number; observed: boolean }>();
   private readonly valueDeliveryImages: {
     images: AgentToolResult<unknown>["content"];
@@ -461,13 +460,8 @@ export class ToolSearchRuntime {
       : this.networkInvocations.size > 0;
   }
 
-  hasRecalledMemory(id?: string): boolean {
-    return id ? this.recalledMemory.has(id) : this.recalledMemory.size > 0;
-  }
-
   clearControlInvocation(parentToolCallId: string): void {
     this.networkInvocations.delete(parentToolCallId);
-    this.recalledMemory.delete(parentToolCallId);
     this.terminalTargetBatchByParent.delete(parentToolCallId);
   }
 
@@ -601,11 +595,8 @@ export class ToolSearchRuntime {
     let frameDelivery: ComputerFrameDelivery | undefined;
     const acceptResultBeforeProjection = async (rawResult: AgentToolResult<unknown>) => {
       frameDelivery ??= readComputerFrameDelivery(rawResult);
-      const source = getInternalToolResultContentSource(rawResult);
-      if (source === "network") {
+      if (getInternalToolResultContentSource(rawResult) === "network") {
         this.observeNetworkContent(parentToolCallId);
-      } else if (source === "untrusted-memory") {
-        this.recalledMemory.add(parentToolCallId);
       }
       const last = rawResult.content?.[rawResult.content.length - 1];
       if (last?.type === "text" && isReadAudioBlock(last)) {
@@ -857,8 +848,6 @@ export function formatToolSearchControlResult<T>(
   };
   if (networkContent) {
     attachInternalToolResultContentSource(result, "network");
-  } else if (runtime?.hasRecalledMemory(options.parentToolCallId)) {
-    attachInternalToolResultContentSource(result, "untrusted-memory");
   }
   const terminal =
     options.terminalBatchStatus !== "waiting" &&

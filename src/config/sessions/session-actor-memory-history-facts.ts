@@ -574,13 +574,12 @@ export function readSessionActorMemoryHistoryFacts(
               eventCount: contextRows.length,
             }
           : {}),
-        ...(options.includeUsage || options.includeTurnTaint
+        ...(options.includeUsage
           ? readSessionTranscriptAccountingTail(
               selectSessionTranscriptAccountingTail(tail, (row) => row.event)
                 .toReversed()
                 .map((row) => row.event),
               options,
-              tail.length,
             )
           : {}),
       };

@@ -16,10 +16,7 @@ import type {
 import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
 import { uuidv7 } from "./harness/session/uuid.js";
-import {
-  copyInternalToolResultState,
-  type ObservedToolResultContentSource,
-} from "./internal-hooks.js";
+import { copyInternalToolResultState } from "./internal-hooks.js";
 import { trailingWhitespaceRun } from "./repetition-guard.js";
 import {
   type AgentCoreStreamRuntimeDeps,
@@ -31,7 +28,6 @@ import { mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
 import type { ToolRepeatVerdict } from "./tool-repeat-guard.js";
-import { withToolResultContentSource } from "./turn-taint.js";
 import type {
   AgentContext,
   AgentEvent,
@@ -123,24 +119,20 @@ export async function emitToolResultMessage(
     toolCall: AgentToolCall;
     result: AgentToolResult<unknown>;
     isError: boolean;
-    resultContentSource?: ObservedToolResultContentSource;
   },
   emit: AgentEventSink,
 ): Promise<ToolResultMessage> {
   const message = copyInternalToolResultState(
     finalized.result,
-    withToolResultContentSource(
-      {
-        role: "toolResult",
-        toolCallId: finalized.toolCall.id,
-        toolName: finalized.toolCall.name,
-        content: finalized.result.content ?? [],
-        details: finalized.result.details,
-        isError: finalized.isError,
-        timestamp: Date.now(),
-      },
-      finalized.resultContentSource,
-    ),
+    {
+      role: "toolResult",
+      toolCallId: finalized.toolCall.id,
+      toolName: finalized.toolCall.name,
+      content: finalized.result.content ?? [],
+      details: finalized.result.details,
+      isError: finalized.isError,
+      timestamp: Date.now(),
+    },
   );
   await emit({ type: "message_start", message });
   const event = { type: "message_end" as const, message };

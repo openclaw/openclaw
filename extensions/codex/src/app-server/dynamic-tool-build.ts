@@ -292,7 +292,6 @@ export async function buildDynamicTools(
         toolBuildStages.mark(name);
       },
       onToolOutcome: params.onToolOutcome,
-      isTurnTainted: params.isTurnTainted,
       allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal,
       cronCreatorToolAllowlistRef: input.cronCreatorToolAllowlistRef,
       cronCreatorToolAllowlistCaptureRef: input.cronCreatorToolAllowlistCaptureRef,

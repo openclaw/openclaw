@@ -169,7 +169,6 @@ export function projectSessionEntryRecord(
           __openclaw: {
             runId: readStringValue(metadata?.runId),
             senderIsOwner: metadata?.senderIsOwner === true,
-            turnTainted: metadata?.turnTainted === true,
           },
         }
       : undefined,

@@ -69,7 +69,6 @@ vi.mock("../../config/sessions/session-entry-read-runtime.js", async (importOrig
   readSessionEntryReadOnlyInWorker,
 }));
 const transcriptRecorder = vi.hoisted(() => ({
-  noteToolResultTaint: vi.fn(),
   noteToolEvent: vi.fn(),
   noteAssistantText: vi.fn(),
   flushAssistantSnapshot: vi.fn(),
@@ -746,9 +745,7 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     expect(retireSessionMcpRuntime).not.toHaveBeenCalled();
   });
 
-  it.each(["network", "untrusted-memory"] as const)(
-    "mirrors %s results into the transcript recorder",
-    async (resultContentSource) => {
+  it("mirrors results into the transcript recorder", async () => {
       runCliAgent.mockImplementation(async (cliParams: { runId: string }) => {
         emitAgentEvent({
           runId: cliParams.runId,
@@ -767,7 +764,6 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
           toolCallId: "call-1",
           result: { content: [] },
           isError: false,
-          resultContentSource,
         });
         return cliRunResult();
       });
@@ -795,12 +791,10 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
         expect.objectContaining({
           phase: "result",
           toolName: "memory_search",
-          resultContentSource,
         }),
       );
       expect(transcriptRecorder.finalize).toHaveBeenCalledWith("recall summary");
-    },
-  );
+  });
 
   it("flushes the assistant snapshot the moment the run aborts", async () => {
     const abortController = new AbortController();
