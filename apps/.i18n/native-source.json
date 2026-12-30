@@ -4204,8 +4204,6 @@
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c5d20fef796fc86e","source":"Install the OpenClaw watch app before enabling direct mode."},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.6edef15427c7b44c","source":"Installed"},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.73ab2ce835677938","source":"No actions are waiting for review."},
-    {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a32aae275e7067b3","source":"Off"},
-    {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b068c147b2ba5118","source":"On"},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7974f6ffeb50c566","source":"Options for %@"},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5a16feb55e78d1dd","source":"Out-of-app approval alerts need notification permission."},
     {"path":"apps/ios/Sources/Design/SettingsProTabSections.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e22153f2401a2cc0","source":"Reachable"},
