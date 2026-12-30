@@ -10,7 +10,6 @@ import {
   hasQuotaReserves,
   isQuotaReserveRefreshDue,
   listQuotaReserveProfileIds,
-  readQuotaReserveState,
   recordQuotaReserveReading,
 } from "./quota-reserve.js";
 import { ensureAuthProfileStoreAsync } from "./store-runtime.js";
