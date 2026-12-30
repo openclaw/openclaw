@@ -934,6 +934,7 @@ fn named_backup(
     id: &str,
     indexed: bool,
     prefix: &str,
+    [retired, generated]: [&str; 2],
 ) -> bool {
     if prefix.contains('/')
         || !id.ends_with(".desktop")
@@ -945,18 +946,25 @@ fn named_backup(
     // Resolve the same filename as xdg-open, rejecting ambiguous IDs.
     let roots: Vec<_> = roots.collect();
     if !prefix.is_empty() {
-        // A shared row also wins in a session without the prefix. Its
-        // previous recipient can work in xdg-open despite a failed TryExec.
-        let plain = roots.iter().find_map(|dir| menu_leader(dir, "", mime));
-        if plain.is_some_and(|other| {
-            other != id
-                && roots
-                    .iter()
-                    .any(|dir| generic_handler(dir, &other).unwrap_or(true))
-        }) {
+        // A shared row wins even without the prefix. Keep the plain
+        // session's first launcher through an outage, or its directory
+        // scan when there is no index to name the recipient.
+        let conflict = match roots.iter().find_map(|dir| menu_leader(dir, "", mime)) {
+            Some(other) => {
+                other != id
+                    && roots
+                        .iter()
+                        .any(|dir| !matches!(generic_desktop(dir, &other), Ok(None)))
+            }
+            None => backup_conflict(roots.iter().cloned(), mime, &[id, retired, generated]),
+        };
+        if conflict {
             return false;
         }
     }
+    // A higher defaults.list can name a launcher installed below it.
+    // Stop at the first launcher so a shadow cannot inherit a lower index.
+    let mut matched = false;
     for dir in roots {
         let Ok(path) = generic_desktop(&dir, id) else {
             return false;
@@ -964,15 +972,19 @@ fn named_backup(
         if has_other_entry(&dir, id, path.as_deref()).unwrap_or(true) {
             return false;
         }
-        let leader = std::iter::once(prefix)
-            .chain((!prefix.is_empty()).then_some(""))
-            .find_map(|menu| menu_leader(&dir, menu, mime));
-        if let Some(path) = path {
-            return leader.as_deref().map_or(!indexed, |first| first == id)
-                && backup_declares(&path, mime);
+        if !matched {
+            if let Some(leader) = std::iter::once(prefix)
+                .chain((!prefix.is_empty()).then_some(""))
+                .find_map(|menu| menu_leader(&dir, menu, mime))
+            {
+                if leader != id {
+                    return false;
+                }
+                matched = true;
+            }
         }
-        if leader.is_some() {
-            return false;
+        if let Some(path) = path {
+            return (!indexed || matched) && backup_declares(&path, mime);
         }
     }
     false
@@ -1278,6 +1290,7 @@ fn saved_registration(
                                 xdg,
                                 stale_index,
                                 &std::env::var("XDG_MENU_PREFIX").unwrap_or_default(),
+                                [first.as_str(), generated],
                             )
                         {
                             others.retain(|id| *id != xdg);
@@ -2582,6 +2595,7 @@ mod tests {
                 backup,
                 true,
                 "",
+                ["legacy.desktop", isolated],
             )
         };
         std::fs::write(&file, &contents).unwrap();
@@ -2597,6 +2611,10 @@ mod tests {
         )
         .unwrap();
         assert!(!named());
+        let high = user.join("defaults.list");
+        std::fs::write(&high, format!("[{DEFAULTS}]\n{mime}={backup};\n")).unwrap();
+        assert!(named());
+        std::fs::remove_file(high).unwrap();
         std::fs::write(&file, &contents).unwrap();
         let vendor = system.join("vendor");
         std::fs::create_dir(&vendor).unwrap();
@@ -2609,6 +2627,7 @@ mod tests {
                 nested,
                 true,
                 prefix,
+                ["legacy.desktop", isolated],
             )
         };
         std::fs::write(
@@ -2616,7 +2635,14 @@ mod tests {
             contents.replace(backup, nested),
         )
         .unwrap();
+        // The plain session can return to its own offline command.
+        assert!(!check("xfce-"));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!check("xfce-"));
+        std::fs::rename(system.join(backup), user.join("legacy.desktop")).unwrap();
         assert!(check("xfce-"));
+        std::fs::rename(user.join("legacy.desktop"), system.join(backup)).unwrap();
+        std::fs::write(&file, &contents).unwrap();
         assert!(!check(""));
         assert!(!check("../"));
         let defaults = system.join("defaults.list");
@@ -2665,8 +2691,16 @@ mod tests {
         let desktop =
             format!("[Desktop Entry]\nType=Application\nExec=/offline %u\nMimeType={mime};\n");
         std::fs::write(&path, &desktop).unwrap();
-        let named =
-            |mime: &str, id: &str| named_backup(std::iter::once(dir.clone()), mime, id, false, "");
+        let named = |mime: &str, id: &str| {
+            named_backup(
+                std::iter::once(dir.clone()),
+                mime,
+                id,
+                false,
+                "",
+                ["legacy.desktop", "current.desktop"],
+            )
+        };
         assert!(named(mime, backup));
         assert!(!named("text/plain", backup));
         assert!(!named(mime, "../backup.desktop"));
