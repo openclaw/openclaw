@@ -328,16 +328,36 @@ describe("installPluginFromGitSpec", () => {
   let state: OpenClawTestState;
   const trackedTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-  it.skipIf(process.platform === "win32")(
-    "recognizes an existing colon-named checkout before scp syntax",
-    async () => {
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "only treats an scp rewrite as local when Git confirms a repository (valid=%s)",
+    async (valid) => {
+      const { acquireGitSource } = await import("../infra/git-source.js");
       const root = await fs.realpath(trackedTempDirs.make("openclaw-colon-"));
-      const local = "team:checkout.git";
-      await fs.mkdir(path.join(root, local));
+      const name = "git@mirror:demo.git";
+      await fs.mkdir(path.join(root, name));
+      const missing = { code: 1, stderr: "not a repository" };
+      mockGitCommands("", "origin", "", name, "", "", "origin", "", name);
+      if (valid) {
+        mockGitCommands("valid git directory");
+      } else {
+        mockGitCommands(missing, missing);
+      }
+      mockGitCommands("", "abc123\n");
       const cwd = process.cwd();
       try {
         process.chdir(root);
-        expect(resolveLocalGitSourcePath(Buffer.from(local))).toBe(path.join(root, local));
+        const result = await acquireGitSource({
+          url: "https://example.invalid/demo.git",
+          label: "fixture",
+          repoDir: path.join(root, "stage"),
+          refMode: "resolve-remote",
+          resolveOriginPath: resolveLocalGitSourcePath,
+        });
+        expect(result).toEqual({
+          ok: true,
+          commit: "abc123",
+          ...(valid ? { origins: [{ originPath: name, originGitDir: `${name}/.git` }] } : {}),
+        });
       } finally {
         process.chdir(cwd);
       }

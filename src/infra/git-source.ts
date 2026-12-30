@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { safeStatSync } from "@openclaw/fs-safe/path";
@@ -7,11 +8,23 @@ import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { runCommandBuffered, runCommandWithTimeout } from "../process/exec.js";
 import { removePathWithinRoot } from "./fs-safe-remove.js";
 import { isImmutableGitCommitRef } from "./git-commit-ref.js";
-import { absoluteGitStoragePath, readGitDirectoryPointerTarget } from "./git-root.js";
+import {
+  absoluteGitStoragePath,
+  readGitDirectoryPointerTarget,
+  readGitMetadataPrefix,
+} from "./git-root.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { withInstallWorkspace } from "./install-source-utils.js";
 
 export type GitSourceLocation = { originPath: string | Buffer; originGitDir?: string | Buffer };
+
+function isUsableGitSource(source: GitSourceLocation): boolean {
+  return (
+    Boolean(source.originGitDir) ||
+    (fs.statSync(source.originPath, { throwIfNoEntry: false })?.isFile() === true &&
+      /^# v[23] git bundle\n/.test(readGitMetadataPrefix(source.originPath, 16)))
+  );
+}
 
 // A local clone tries repositories before bundles. Consult Git to identify both
 // the selected checkout and its validated Git directory without normalizing
@@ -171,23 +184,25 @@ export async function acquireGitSource(params: {
       // A verified local checkout is made absolute before Git applies rewrites.
       // Don't let an unused relative rewrite veto a successful external clone.
       const local = await selectLocalGitCheckout(params.url, isGitDir);
-      if (local.originGitDir) {
-        inputs.clear();
-      }
-      // Git prefers a matching logical PWD over the physical working directory.
-      // Keep exactly that spelling, including any literal dot segments.
-      let caller = process.cwd();
-      const command = params.commandEnv?.();
-      const pwd = command?.env?.PWD ?? (command?.baseEnv ?? process.env).PWD;
-      if (pwd && path.isAbsolute(pwd) && pwd !== process.cwd()) {
-        const logical = safeStatSync(pwd);
-        const physical = fs.statSync(process.cwd());
-        if (logical?.dev === physical.dev && logical.ino === physical.ino) {
-          caller = pwd;
+      if (isUsableGitSource(local)) {
+        if (local.originGitDir) {
+          inputs.clear();
         }
+        // Git prefers a matching logical PWD over the physical working directory.
+        // Keep exactly that spelling, including any literal dot segments.
+        let caller = process.cwd();
+        const command = params.commandEnv?.();
+        const pwd = command?.env?.PWD ?? (command?.baseEnv ?? process.env).PWD;
+        if (pwd && path.isAbsolute(pwd) && pwd !== process.cwd()) {
+          const logical = safeStatSync(pwd);
+          const physical = fs.statSync(process.cwd());
+          if (logical?.dev === physical.dev && logical.ino === physical.ino) {
+            caller = pwd;
+          }
+        }
+        const separator = caller.endsWith("/") || caller.endsWith(path.sep) ? "" : path.sep;
+        inputs.add(`${caller}${separator}${params.url}`);
       }
-      const separator = caller.endsWith("/") || caller.endsWith(path.sep) ? "" : path.sep;
-      inputs.add(`${caller}${separator}${params.url}`);
     }
     // Keep the same cwd as clone for relative configuration and template paths.
     // Explicitly scope repository operations to the private probe instead of -C.
@@ -317,6 +332,19 @@ export async function acquireGitSource(params: {
       }
       if (originPath) {
         origins.push(await selectLocalGitCheckout(originPath, isGitDir));
+      } else if (path.sep === "/" && /^[^/]*:(?!\/\/)/.test(url.toString())) {
+        // A local repository can shadow scp syntax on POSIX. A same-named
+        // ordinary directory cannot: native clone still uses the SSH transport.
+        if (
+          ["", ".git", ".bundle"].some((suffix) =>
+            fs.existsSync(Buffer.concat([url, Buffer.from(suffix)])),
+          )
+        ) {
+          const local = await selectLocalGitCheckout(isUtf8(url) ? url.toString() : url, isGitDir);
+          if (isUsableGitSource(local)) {
+            origins.push(local);
+          }
+        }
       }
     }
     // A retired mirror cannot supply a successful clone. A remote transport
