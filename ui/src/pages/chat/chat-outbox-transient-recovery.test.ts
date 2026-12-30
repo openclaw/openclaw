@@ -21,7 +21,7 @@ import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-supp
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
-import { updateQueuedMessage } from "./chat-queue.ts";
+import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -191,6 +191,95 @@ describe("transient outbox delivery recovery", () => {
     expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
     expectDrained(host);
   });
+
+  it.each(["idle", "concurrent", "busy", "branch change", "discard"] as const)(
+    "checks queued text after audio settlement without another push (%s)",
+    async (scenario) => {
+      const send = vi.fn(started).mockRejectedValueOnce(
+        gatewayRequestError("UNAVAILABLE", "Chat history is rebuilding. Try again shortly.", {
+          retryable: true,
+          retryAfterMs: 250,
+          details: { method: "chat.send" },
+        }),
+      );
+      const host = makeChatHost({
+        currentSessionId: "original",
+        chatDisplayedLeafEntryId: "anchor",
+        chatMessage: "",
+        chatAttachments: [
+          {
+            id: "clip",
+            fileName: "voice.wav",
+            mimeType: "audio/wav",
+            recordedAudio: true,
+            recordingRevision: "recorded",
+            dataUrl:
+              "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==",
+          },
+        ],
+        requestHandlers: { "chat.send": send },
+      });
+      await handleSendChat(host);
+      const held = host.chatQueue[0]!;
+      expect(held.sendState).toBe("held");
+      reloadChatDocumentStorage(held.attachments ?? []);
+      let consumed = false;
+      const idle = idleChatHistory();
+      const history = vi.fn((params: unknown) => {
+        const ids = requireRecord(params, "history").inputRunIds;
+        return {
+          ...idle,
+          sessionId: "original",
+          sessionInfo: {
+            ...idle.sessionInfo,
+            sessionId: "original",
+            activeLeafEntryId: consumed && scenario === "branch change" ? "sibling" : "anchor",
+            ...(consumed && scenario === "busy" ? { hasActiveRun: true, status: "running" } : {}),
+          },
+          inputReceipts:
+            consumed && Array.isArray(ids) && ids.includes(held.sendRunId)
+              ? [{ runId: held.sendRunId, state: "consumed" }]
+              : [],
+        };
+      });
+      const restored = makeChatHost({
+        currentSessionId: "original",
+        chatDisplayedLeafEntryId: "anchor",
+        requestHandlers: { "chat.send": send, "chat.history": history },
+      });
+      onTestFinished(chatOutboxOwner(restored).subscribe(restored));
+      await resumeStoredChatOutboxes(restored);
+      const check = () => retryQueuedChatMessage(restored, held.id, { source: "user" });
+      await check();
+      restored.chatMessage = "Next question";
+      await handleSendChat(restored);
+      await check();
+      expect(send).toHaveBeenCalledOnce();
+      const next = restored.chatQueue[1]!;
+      expect(next).toMatchObject({ sendState: "waiting-idle", text: "Next question" });
+      if (scenario === "discard") {
+        expect(removeQueuedMessage(restored, next.id, { discard: true })).toBe("removed");
+      }
+      consumed = true;
+      await Promise.all(scenario === "concurrent" ? [check(), check()] : [check()]);
+      expect(restored.chatQueue.some((row) => row.id === held.id)).toBe(false);
+      if (scenario === "busy" || scenario === "branch change" || scenario === "discard") {
+        expect(send).toHaveBeenCalledOnce();
+        expect(restored.chatQueue.map((row) => row.id)).toEqual(
+          scenario === "discard" ? [] : [next.id],
+        );
+        return;
+      }
+      await waitForFast(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(send.mock.calls[1]?.[0]).toMatchObject({
+        message: "Next question",
+        idempotencyKey: next.sendRunId,
+        sessionId: "original",
+        expectedLeafEntryId: "anchor",
+      });
+      expectDrained(restored);
+    },
+  );
 
   it.each(["text", "audio"])(
     "checks delivery rather than replaying guarded %s after a rebuild refusal",
