@@ -307,21 +307,30 @@ so package builds emit it.
 ### Webhook body rejection
 
 Use `readWebhookBodyOrReject` or `readJsonWebhookBodyOrReject` from
-`openclaw/plugin-sdk/webhook-request-guards` for bounded body reads. Return when the
-result is `{ ok: false }`; the helper already sent the error.
+`openclaw/plugin-sdk/webhook-request-guards`. Return on `{ ok: false }`; the helper
+already sent the error.
 
-For a custom error after a body read, await
-`sendHttpRequestRejection(req, res, statusCode, body, contentType?)` instead of
-calling `res.end()` and destroying the request. Rejections emit response `close`
-without `finish`, so record healthy activity on `finish` with a success-status check.
+If you omit `timeoutMs`, each request checks the installed [operation timeout](/gateway/configuration-reference#operation-timeouts),
+then `OPENCLAW_TIMEOUTS`, then the profile default.
 
-Gateway HTTP requests run in order on each connection; use separate connections for
-concurrency. Call the release hook from `beginWebhookRequestPipelineOrReject` in
-`finally`.
+| `profile`                | Operation key            | Default                                |
+| ------------------------ | ------------------------ | -------------------------------------- |
+| `"pre-auth"`             | `webhook.body.pre-auth`  | 5,000 ms; settings can only shorten it |
+| `"post-auth"` or omitted | `webhook.body.post-auth` | 30,000 ms                              |
 
-Channels with their own `createServer` should run requests through
-`runHttpConnectionRequest(req, run, res?)` from the same entrypoint. Pass the
-`ServerResponse` unless you write no response.
+A positive, finite `timeoutMs` overrides both sources, even above the pre-auth cap. Use
+`profile: "pre-auth"` before verification. `WEBHOOK_BODY_READ_DEFAULTS` contains
+fixed values, not live settings. Passing one explicitly disables inheritance.
+
+For custom errors, await `sendHttpRequestRejection(req, res, statusCode, body, contentType?)`
+instead of calling `res.end()` and destroying the request. Rejections emit `close`
+without `finish`. Record healthy activity on `finish` only for successful responses.
+
+Gateway requests run serially per connection. Use separate connections for concurrency.
+Call the `beginWebhookRequestPipelineOrReject` release hook in `finally`.
+
+With your own `createServer`, use `runHttpConnectionRequest(req, run, res?)` from the
+same entrypoint. Pass `res` unless you write no response.
 
 #### Webhook routes and legacy listeners
 

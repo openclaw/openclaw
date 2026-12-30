@@ -43,7 +43,6 @@ export type ResolvedAcpxPluginConfig = {
   nonInteractivePermissions: AcpxNonInteractivePermissionPolicy;
   pluginToolsMcpBridge: boolean;
   openClawToolsMcpBridge: boolean;
-  timeoutSeconds?: number;
   agentProcessEnvAllow?: string[];
   agentProcessEnvBlock?: string[];
   mcpServers: Record<string, McpServerConfig>;

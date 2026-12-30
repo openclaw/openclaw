@@ -51,6 +51,7 @@ function controlsFor(prefix: string) {
 async function setup(
   entryFields: Record<string, unknown> = { agentHarnessId: "acp-antigravity" },
   config: Record<string, unknown> = {},
+  pluginConfig?: OpenClawPluginApi["pluginConfig"],
 ) {
   await upsertSessionEntry({
     agentId,
@@ -62,6 +63,7 @@ async function setup(
   const piControls = controlsFor("pi");
   const enabled = { value: true };
   const api = {
+    pluginConfig,
     runtime: { agent: { resolveAgentWorkspaceDir: () => "/ws" } },
   } as unknown as OpenClawPluginApi;
   const command = createAcpxNativeSessionCommand({
@@ -195,16 +197,26 @@ describe("/acpx agent sessions", () => {
     );
   });
 
-  it("forks first and binds the fork", async () => {
-    const { controls, run } = await setup();
-    const text = await run("resume s-1 --fork");
-    expect(controls.fork).toHaveBeenCalledWith(chat, "s-1", {
-      signal: expect.any(AbortSignal),
-      timeoutMs: 120_000,
-    });
-    expect(controls.bind).toHaveBeenCalledWith(chat, "s-1-fork");
-    expect(text).toContain("Forked Google Antigravity session s-1 into s-1-fork");
-  });
+  it.each([
+    { mapMs: undefined, savedSeconds: undefined, expectedMs: 120_000 },
+    { mapMs: 2_500, savedSeconds: undefined, expectedMs: 2_500 },
+    { mapMs: 185_000, savedSeconds: undefined, expectedMs: 185_000 },
+    { mapMs: 2_500, savedSeconds: 7, expectedMs: 7_000 },
+  ])(
+    "forks with a $expectedMs ms budget and binds the fork",
+    async ({ mapMs, savedSeconds, expectedMs }) => {
+      const config =
+        mapMs === undefined ? {} : { timeouts: { "plugin.acpx.runtime-operation": mapMs } };
+      const { controls, run } = await setup(undefined, config, { timeoutSeconds: savedSeconds });
+      const text = await run("resume s-1 --fork");
+      expect(controls.fork).toHaveBeenCalledWith(chat, "s-1", {
+        signal: expect.any(AbortSignal),
+        timeoutMs: expectedMs,
+      });
+      expect(controls.bind).toHaveBeenCalledWith(chat, "s-1-fork");
+      expect(text).toContain("Forked Google Antigravity session s-1 into s-1-fork");
+    },
+  );
 
   it("binds an unbound chat through --agent", async () => {
     const { piControls, run } = await setup({});

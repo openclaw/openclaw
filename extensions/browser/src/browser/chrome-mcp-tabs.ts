@@ -284,10 +284,11 @@ async function openChromeMcpTabWithLease(
     };
     options.signal?.throwIfAborted();
     const createCallTimeoutMs = withinTabBudget(
-      Math.max(
-        resolveTimeoutMs("plugin.browser.mcp.request", DEFAULT_REQUEST_TIMEOUT_MSEC),
-        resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
-      ),
+      operation.requestCapMs ??
+        Math.max(
+          DEFAULT_REQUEST_TIMEOUT_MSEC,
+          resolveChromeMcpNavigateCallTimeoutMs(newPageTimeoutMs),
+        ),
     );
     try {
       const result = await operation.callTool(

@@ -139,10 +139,17 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
   options: RoutedCallOptions,
-  lease: { session: ChromeMcpSession; requestReset: () => Promise<void> },
+  lease: {
+    session: ChromeMcpSession;
+    requestCapMs?: number;
+    requestReset: () => Promise<void>;
+  },
 ): Promise<ChromeMcpToolResult> {
-  const timeoutMs = options.timeoutMs ?? resolveTimeoutMs("plugin.browser.mcp.request", 0);
-  const signal = options.signal;
+  const { timeoutMs: phaseMs, signal } = options;
+  const timeoutMs =
+    phaseMs !== undefined && phaseMs > 0
+      ? Math.min(phaseMs, lease.requestCapMs ?? phaseMs)
+      : lease.requestCapMs;
   if (signal?.aborted) {
     throw signal.reason ?? new Error("aborted");
   }
@@ -217,6 +224,7 @@ export async function callTargetTool(
 
 type ChromeMcpOperation = {
   session: ChromeMcpSession;
+  requestCapMs?: number;
   profileOptions: NormalizedChromeMcpProfileOptions;
   callTool: (
     name: string,
@@ -250,7 +258,8 @@ export async function withChromeMcpLease<T>(
     if (signal?.aborted) {
       throw signal.reason ?? new Error("aborted");
     }
-    const timeoutMs = options.timeoutMs ?? resolveTimeoutMs("plugin.browser.mcp.request", 0);
+    const requestCapMs = resolveTimeoutMs("plugin.browser.mcp.request", 0) || undefined;
+    const timeoutMs = options.timeoutMs ?? requestCapMs;
     const release = await getChromeMcpRoutingState(lease.session).operationPermits.acquire({
       signal,
       deadlineAtMs: timeoutMs !== undefined && timeoutMs > 0 ? Date.now() + timeoutMs : undefined,
@@ -286,11 +295,12 @@ export async function withChromeMcpLease<T>(
           await resetFailedSession(lease);
         }
       };
-      const routedLease = { session: lease.session, requestReset };
+      const routedLease = { session: lease.session, requestCapMs, requestReset };
       const call: ChromeMcpOperation["callTool"] = (name, args, callOptions = options) =>
         callTool(profileName, normalizedProfileOptions, name, args, callOptions, routedLease);
       return await operation({
         session: lease.session,
+        requestCapMs,
         profileOptions: normalizedProfileOptions,
         callTool: call,
         listTargets: async (callOptions = options) =>

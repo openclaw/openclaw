@@ -245,7 +245,12 @@ export async function navigateChromeMcpPageOnTarget(
   };
   await target.callTool(
     "navigate_page",
-    { pageId: target.pageId, type: "url", url: params.url, timeout: params.timeoutMs },
+    {
+      pageId: target.pageId,
+      type: "url",
+      url: params.url,
+      timeout: Math.min(params.timeoutMs, target.requestCapMs ?? params.timeoutMs),
+    },
     options,
   );
   const page = (await target.listTargets(options)).find(

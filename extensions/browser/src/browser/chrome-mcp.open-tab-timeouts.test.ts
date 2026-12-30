@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import "../test-support/browser-security.mock.js";
+import { focusChromeMcpTab } from "./chrome-mcp-actions.js";
 import { listChromeMcpTabs } from "./chrome-mcp-tabs.js";
 import {
   createPageSession,
@@ -78,65 +79,89 @@ describe("Chrome MCP open-tab budgets", () => {
 
   it.each([
     {
-      tab: undefined,
-      caller: undefined,
-      create: undefined,
-      nav: undefined,
+      budgets: {},
       expected: [
         [5_000, 60_000],
         [20_000, 25_000],
       ],
+      lists: [undefined, 5_000, 25_000],
     },
     {
-      tab: 90_000,
-      caller: undefined,
-      create: 10_000,
-      nav: 35_000,
+      budgets: { tab: 90_000, create: 10_000, nav: 35_000 },
       expected: [
         [10_000, 60_000],
         [35_000, 40_000],
       ],
+      lists: [undefined, 10_000, 40_000],
     },
     {
-      tab: 750,
-      caller: undefined,
-      create: 10_000,
-      nav: 35_000,
+      budgets: { tab: 750, create: 10_000, nav: 35_000 },
       expected: [
         [750, 750],
         [750, 5_750],
       ],
+      lists: [undefined, 750, 5_750],
     },
     {
-      tab: 90_000,
+      budgets: { tab: 90_000, create: 10_000, nav: 35_000 },
       caller: 2_000,
-      create: 10_000,
-      nav: 35_000,
       expected: [
         [2_000, 2_000],
         [2_000, 7_000],
       ],
+      lists: [undefined, 2_000, 7_000],
     },
     {
-      tab: 90_000,
-      caller: undefined,
-      create: undefined,
-      nav: undefined,
+      budgets: { tab: 90_000 },
       expected: [
         [90_000, 90_000],
         [90_000, 95_000],
       ],
+      lists: [undefined, 90_000, 95_000],
+    },
+    {
+      budgets: { tab: 30_000, create: 5_000, nav: 5_000, request: 1_000 },
+      expected: [
+        [1_000, 1_000],
+        [1_000, 1_000],
+      ],
+      lists: [1_000, 1_000, 1_000],
+    },
+    {
+      budgets: { create: 90_000, nav: 90_000, request: 60_000 },
+      expected: [
+        [60_000, 60_000],
+        [60_000, 60_000],
+      ],
+      lists: [60_000, 60_000, 60_000],
+    },
+    {
+      budgets: { create: 90_000, nav: 90_000 },
+      expected: [
+        [90_000, 95_000],
+        [90_000, 95_000],
+      ],
+      lists: [undefined, 90_000, 95_000],
+    },
+    {
+      budgets: { tab: 120_000, create: 5_000, nav: 5_000, request: 90_000 },
+      expected: [
+        [5_000, 90_000],
+        [5_000, 10_000],
+      ],
+      lists: [90_000, 5_000, 10_000],
     },
   ])(
-    "sends the effective page and navigation limits to MCP: %j",
-    async ({ tab, caller, create, nav, expected }) => {
+    "sends the effective page, navigation and listing limits to MCP: %j",
+    async ({ budgets, caller, expected, lists }) => {
       vi.useFakeTimers();
       vi.stubEnv(
         "OPENCLAW_TIMEOUTS",
         JSON.stringify({
-          "plugin.browser.client.open-tab": tab,
-          "plugin.browser.mcp.new-page": create,
-          "plugin.browser.mcp.navigation": nav,
+          "plugin.browser.client.open-tab": budgets.tab,
+          "plugin.browser.mcp.new-page": budgets.create,
+          "plugin.browser.mcp.navigation": budgets.nav,
+          "plugin.browser.mcp.request": budgets.request,
         }),
       );
       const { open, callTool } = setup();
@@ -146,18 +171,45 @@ describe("Chrome MCP open-tab budgets", () => {
           .filter(([call]) => call.name === "new_page" || call.name === "navigate_page")
           .map(([call, options]) => [call.arguments?.timeout, options?.timeout]),
       ).toEqual(expected);
+      expect(
+        callTool.mock.calls
+          .filter(([call]) => call.name === "list_pages")
+          .map(([, options]) => options?.timeout),
+      ).toEqual(lists);
     },
   );
 
+  it("caps the select request for an existing target with a longer operation timeout", async () => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.mcp.request": 1_000 }));
+    const { callTool } = setup();
+    const [tab] = await listChromeMcpTabs("mcp");
+    if (!tab) {
+      throw new Error("Missing test tab");
+    }
+    callTool.mockResolvedValueOnce({ content: [] });
+    await focusChromeMcpTab("mcp", tab.targetId, undefined, { timeoutMs: 5_000 });
+    expect(callTool).toHaveBeenLastCalledWith(
+      { name: "select_page", arguments: { pageId: 1, bringToFront: true } },
+      { timeout: 1_000 },
+    );
+  });
+
   it.each([
-    ["client", 0],
-    ["client", 3_000],
-    ["route", 3_000],
+    ["client", 0, undefined, 6_500],
+    ["client", 3_000, undefined, 6_500],
+    ["route", 3_000, undefined, 6_500],
+    ["route", 3_000, 2_500, 2_500],
   ] as const)(
     "deducts elapsed time for %s including %i ms of connection setup",
-    async (entry, connectMs) => {
+    async (entry, connectMs, requestMs, navReceipt) => {
       vi.useFakeTimers();
-      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 10_000 }));
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.client.open-tab": 10_000,
+          "plugin.browser.mcp.request": requestMs,
+        }),
+      );
       const { open, routes, callTool, transport } = setup(
         () => vi.advanceTimersByTime(500),
         () => vi.advanceTimersByTime(connectMs),
@@ -181,7 +233,7 @@ describe("Chrome MCP open-tab budgets", () => {
           .map(([call, options]) => [call.arguments?.timeout, options?.timeout]),
       ).toEqual([
         [2_000, 2_000],
-        [1_500, 6_500],
+        [1_500, navReceipt],
       ]);
     },
   );
@@ -210,73 +262,83 @@ describe("Chrome MCP open-tab budgets", () => {
   });
 
   it.each([
-    ["navigate_page", "deadline"],
-    ["list_pages", "deadline"],
-    ["navigate_page", "caller"],
-  ] as const)("closes the new tab before retiring the session on %s %s", async (phase, cause) => {
-    vi.useFakeTimers();
-    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 1_000 }));
-    const { routes, callTool, transport, pages, session } = setup();
-    const retire = vi.spyOn(session, "closeTransport");
-    const started = Promise.withResolvers<void>();
-    const closed = Promise.withResolvers<void>();
-    callTool.mockImplementation(async (request, options) => {
-      if (request.name === phase && pages.length === 2) {
-        const signal = options?.signal;
-        if (!signal) {
-          throw new Error("Missing navigation signal");
-        }
-        started.resolve();
-        return await new Promise<never>((_, reject) => {
-          signal.addEventListener("abort", () => reject(new Error("MCP request cancelled")), {
-            once: true,
-          });
-        });
-      }
-      if (request.name === "close_page") {
-        await closed.promise;
-        options?.signal?.throwIfAborted();
-      }
-      return transport(request, options);
-    });
-    const caller = new AbortController();
-    const reply = vi.fn();
-    const pending = routes
-      .request("post", "/tabs/open", { body: { url }, signal: caller.signal })
-      .then(reply);
-    await started.promise;
-    const queued = listChromeMcpTabs("mcp").catch((error: unknown) => error);
-    try {
-      if (cause === "caller") {
-        caller.abort(new Error("caller stopped"));
-      }
-      await vi.advanceTimersByTimeAsync(cause === "deadline" ? 1_000 : 0);
-      expect(reply).toHaveBeenCalledWith(
-        expect.objectContaining({
-          body: {
-            error: expect.stringMatching(cause === "deadline" ? /timed out/i : /caller stopped/i),
-          },
+    ["navigate_page", "deadline", undefined, 1_000],
+    ["list_pages", "deadline", undefined, 1_000],
+    ["navigate_page", "caller", undefined, 1_000],
+    ["navigate_page", "caller", 250, 250],
+  ] as const)(
+    "closes the new tab before retiring the session on %s %s",
+    async (phase, cause, requestMs, closeTimeout) => {
+      vi.useFakeTimers();
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.client.open-tab": 1_000,
+          "plugin.browser.mcp.request": requestMs,
         }),
       );
-      expect(
-        callTool.mock.calls
-          .filter(([call]) => call.name === "close_page")
-          .map(([call, options]) => [call.arguments, options?.timeout]),
-      ).toEqual([[{ pageId: 2 }, 1_000]]);
-      expect(retire).not.toHaveBeenCalled();
-    } finally {
-      closed.resolve();
-      await pending;
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    expect(pages).toEqual([{ id: 1, url: "about:blank" }]);
-    expect(retire).toHaveBeenCalledTimes(1);
-    expect(await queued).toEqual(
-      expect.objectContaining({
-        message: expect.stringContaining("changed before the operation could start"),
-      }),
-    );
-  });
+      const { routes, callTool, transport, pages, session } = setup();
+      const retire = vi.spyOn(session, "closeTransport");
+      const started = Promise.withResolvers<void>();
+      const closed = Promise.withResolvers<void>();
+      callTool.mockImplementation(async (request, options) => {
+        if (request.name === phase && pages.length === 2) {
+          const signal = options?.signal;
+          if (!signal) {
+            throw new Error("Missing navigation signal");
+          }
+          started.resolve();
+          return await new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("MCP request cancelled")), {
+              once: true,
+            });
+          });
+        }
+        if (request.name === "close_page") {
+          await closed.promise;
+          options?.signal?.throwIfAborted();
+        }
+        return transport(request, options);
+      });
+      const caller = new AbortController();
+      const reply = vi.fn();
+      const pending = routes
+        .request("post", "/tabs/open", { body: { url }, signal: caller.signal })
+        .then(reply);
+      await started.promise;
+      const queued = listChromeMcpTabs("mcp").catch((error: unknown) => error);
+      try {
+        if (cause === "caller") {
+          caller.abort(new Error("caller stopped"));
+        }
+        await vi.advanceTimersByTimeAsync(cause === "deadline" ? 1_000 : 0);
+        expect(reply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            body: {
+              error: expect.stringMatching(cause === "deadline" ? /timed out/i : /caller stopped/i),
+            },
+          }),
+        );
+        expect(
+          callTool.mock.calls
+            .filter(([call]) => call.name === "close_page")
+            .map(([call, options]) => [call.arguments, options?.timeout]),
+        ).toEqual([[{ pageId: 2 }, closeTimeout]]);
+        expect(retire).not.toHaveBeenCalled();
+      } finally {
+        closed.resolve();
+        await pending;
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(pages).toEqual([{ id: 1, url: "about:blank" }]);
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(await queued).toEqual(
+        expect.objectContaining({
+          message: expect.stringContaining("changed before the operation could start"),
+        }),
+      );
+    },
+  );
 
   it("does not navigate or close an existing tab returned as the creation receipt", async () => {
     const { open, callTool, pages } = setup();
