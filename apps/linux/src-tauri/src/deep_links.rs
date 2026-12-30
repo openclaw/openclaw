@@ -135,6 +135,28 @@ fn can_replace_version(saved: &str, running: &str, live: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+fn can_restore_after_legacy_write(
+    path: &Path,
+    product: &str,
+    running: Option<&str>,
+    live: bool,
+) -> bool {
+    use crate::updater::calendar_release_key;
+
+    if let Some(named) = release_filename(path, product) {
+        return running.map_or(!live, |version| can_replace_version(named, version, live));
+    }
+    if product_image(path, product) {
+        // A product-only name cannot date the older registrar's image.
+        // Prefer the recorded calendar build, checked separately below.
+        return !live || running.and_then(calendar_release_key).is_some();
+    }
+    // The package installs here. A missing user wrapper with the same
+    // basename elsewhere must retain its command until it returns.
+    !live && path == Path::new(concat!("/usr/bin/", env!("CARGO_BIN_NAME")))
+}
+
+#[cfg(target_os = "linux")]
 fn can_repair_target(
     entry: &KeyFile,
     previous: &Path,
@@ -143,7 +165,6 @@ fn can_repair_target(
     mime: &str,
     image_version: Option<&str>,
 ) -> bool {
-    use crate::updater::calendar_release_key;
     use std::os::unix::fs::MetadataExt;
 
     // The same desktop ID is used by both distributions. A portable image
@@ -190,24 +211,16 @@ fn can_repair_target(
             return false;
         };
         if !matches_record(&command, previous, &original) {
-            // Released Tauri appends Exec after our records. A product-only
-            // name carries no date. In both cases apply the normal move and
-            // upgrade checks to the original recorded installation below.
+            // Released Tauri appends Exec after our records. Check both
+            // the command it wrote and the original installation.
             if command.as_str() != format!("\"{}\" %u", previous.display()) || !exec_is_last(entry)
             {
                 return false;
             }
-            let (Some(running), Some(live)) = (image_version, competing_copy(previous)) else {
+            let Some(live) = competing_copy(previous) else {
                 return false;
             };
-            let known = match release_filename(previous, product) {
-                Some(named) => can_replace_version(named, running, live),
-                None => {
-                    product_image(previous, product)
-                        && (!live || calendar_release_key(running).is_some())
-                }
-            };
-            if !known {
+            if !can_restore_after_legacy_write(previous, product, image_version, live) {
                 return false;
             }
             let Some(path) = desktop_path(&original) else {
@@ -919,6 +932,15 @@ mod tests {
             can_repair_target(&entry, file, &target, "OpenClaw", mime, Some(running))
         };
         let current = "2026.12.23";
+        let package = Path::new("/usr/bin/openclaw-desktop");
+        let restore =
+            |path, version, live| can_restore_after_legacy_write(path, "OpenClaw", version, live);
+        assert!(restore(package, Some(current), false));
+        assert!(!restore(package, Some(current), true));
+        assert!(!restore(&wrapper, Some(current), false));
+        assert!(restore(&prior, None, false));
+        assert!(!restore(&prior, None, true));
+        assert!(restore(&dir.join("OpenClaw.AppImage"), Some(current), true));
         entry.set_string("Desktop Entry", "Exec", &quoted(&prior));
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &original);
         entry.set_string("Desktop Entry", IMAGE_VERSION, current);
