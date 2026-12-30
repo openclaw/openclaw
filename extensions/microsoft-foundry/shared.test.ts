@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { buildFoundryAuthResult } from "./shared.js";
 
 it.each([
+  ["gpt-6.2-sol", "openai-responses", "api-key", 1_050_000, 128_000],
   ["gpt-5.6-sol", "openai-responses", "api-key", 1_050_000, 128_000],
   ["gpt-5.4-pro", "openai-responses", "api-key", 1_050_000, 128_000],
   ["gpt-5.4-mini", "openai-responses", "api-key", 400_000, 128_000],
@@ -40,7 +41,7 @@ it.each([
       api,
       authMethod,
     });
-    const model = result.configPatch?.models?.providers?.["microsoft-foundry"]?.models[0];
+    const model = result.configPatch?.models?.providers?.["microsoft-foundry"]?.models?.[0];
     expect(model).toMatchObject({ name: modelNameHint, api, contextWindow, maxTokens });
   },
 );

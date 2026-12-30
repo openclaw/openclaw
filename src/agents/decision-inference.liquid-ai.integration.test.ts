@@ -4,18 +4,22 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { DecisionRuntimeV2 } from "../decisions/types-v2.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { resetPluginLoaderTestStateForTest } from "../plugins/loader.test-fixtures.js";
 import { loadPluginManifest } from "../plugins/manifest.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import {
-  createColdPluginFixture,
-  createColdPluginHermeticEnv,
-} from "../plugins/test-helpers/cold-plugin-fixtures.js";
+import type { ProviderPrepareRuntimeAuthContextV2 } from "../plugins/provider-runtime.types.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  createDecisionConsumer,
+  decisionEnv,
+  decisionOptions,
+  warmPreparedDecisionHttp,
+} from "./decision-inference.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
+import { withPreparedModelInference } from "./prepared-model-inference.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
 const traceKey = Symbol.for("openclaw.test.liquid-ai-decision-path");
@@ -28,7 +32,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it.each(["profile", "environment", "missing-native"] as const)(
+it.each(["profile", "environment", "missing-native", "exchange", "foreign-profile"] as const)(
   "keeps Liquid AI %s auth isolated while dispatch authority changes",
   async (authSource) => {
     const state = await createOpenClawTestState({ applyEnv: false });
@@ -36,29 +40,36 @@ it.each(["profile", "environment", "missing-native"] as const)(
       await resetPreparedModelRuntimeSnapshotsForTest();
       await state.cleanup();
     });
-    const consumerRoot = path.join(state.root, "consumer");
-    const emptyBundled = path.join(state.root, "bundled");
-    fs.mkdirSync(consumerRoot);
-    fs.mkdirSync(emptyBundled);
     const consumerId = "liquid-decision-consumer";
-    const consumer = createColdPluginFixture({ rootDir: consumerRoot, pluginId: consumerId });
-    fs.writeFileSync(
-      consumer.runtimeSource,
-      'const trace=globalThis[Symbol.for("openclaw.test.liquid-ai-decision-path")]; module.exports={id:"liquid-decision-consumer",register(api){trace.runtime=api.runtime.decisions;}};',
-    );
-    const trace: { runtime?: DecisionRuntimeV2 } = {};
-    Reflect.set(globalThis, traceKey, trace);
-    const received: Array<{ url?: string; authorization?: string; body: unknown }> = [];
-    // The fixture replaces only Liquid's HTTP service, not the guarded transport.
-    // Hosted entitlement and model quality still require separate live proof.
+    const { consumerRoot, trace } = createDecisionConsumer(state.root, consumerId, traceKey);
+    let exchangeGate: (() => Promise<void>) | undefined;
+    const exchange = vi.fn(async (context: ProviderPrepareRuntimeAuthContextV2) => {
+      expect(context.capability).toBe("decision");
+      expect(context.model).not.toHaveProperty("contextWindow");
+      await exchangeGate?.();
+      return {
+        apiKey: "synthetic-exchanged-token",
+        request: { headers: { "x-fixture-exchanged": "true" } },
+      };
+    });
+    Object.assign(trace, { exchange });
+    let arrivals = 0;
+    const received: Array<{
+      url?: string;
+      authorization?: string;
+      exchanged?: string | string[];
+      body: unknown;
+    }> = [];
     await withServer(
       (request, response) => {
+        arrivals += 1;
         const chunks: Buffer[] = [];
         request.on("data", (chunk: Buffer) => chunks.push(chunk));
         request.on("end", () => {
           received.push({
             url: request.url,
             authorization: request.headers.authorization,
+            exchanged: request.headers["x-fixture-exchanged"],
             body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
           });
           response.writeHead(200, { "content-type": "application/json" });
@@ -81,6 +92,28 @@ it.each(["profile", "environment", "missing-native"] as const)(
             fs.copyFileSync(path.join(sourceRoot, file.name), path.join(pluginRoot, file.name));
           }
         }
+        if (authSource === "exchange" || authSource === "foreign-profile") {
+          fs.renameSync(
+            path.join(pluginRoot, "index.ts"),
+            path.join(pluginRoot, "provider-entry.ts"),
+          );
+          fs.writeFileSync(
+            path.join(pluginRoot, "index.ts"),
+            `import plugin from "./provider-entry.js";
+const trace = globalThis[Symbol.for("openclaw.test.liquid-ai-decision-path")];
+export default {
+  ...plugin,
+  register(api) {
+    plugin.register({
+      ...api,
+      registerProvider(provider) {
+        api.registerProvider({ ...provider, prepareRuntimeAuthV2: trace.exchange });
+      },
+    });
+  },
+};`,
+          );
+        }
         const manifest = loadPluginManifest(sourceRoot);
         if (!manifest.ok) {
           throw new Error(manifest.error);
@@ -90,8 +123,6 @@ it.each(["profile", "environment", "missing-native"] as const)(
         if (!catalog) {
           throw new Error("Missing Liquid model catalog");
         }
-        // Native Decision capabilities are route-bound. Declare only the fixture
-        // endpoint; the registered plugin code and guarded transport stay unchanged.
         catalog.baseUrl = baseUrl;
         fs.writeFileSync(path.join(pluginRoot, "openclaw.plugin.json"), JSON.stringify(declared));
         const cfg: OpenClawConfig = {
@@ -99,9 +130,11 @@ it.each(["profile", "environment", "missing-native"] as const)(
             defaults: {
               model: "liquid/liquid.auto",
               decisionModel:
-                authSource === "profile"
-                  ? "liquid-ai/d1-ultra@liquid-ai:fixture"
-                  : "liquid-ai/d1-ultra",
+                authSource === "foreign-profile"
+                  ? "liquid-ai/d1-ultra@liquid:default"
+                  : authSource === "profile" || authSource === "exchange"
+                    ? "liquid-ai/d1-ultra@liquid-ai:fixture"
+                    : "liquid-ai/d1-ultra",
               workspace: path.join(state.root, "workspace"),
             },
           },
@@ -113,7 +146,7 @@ it.each(["profile", "environment", "missing-native"] as const)(
                 models: [
                   {
                     id: "liquid.auto",
-                    name: "Liquid Inference",
+                    name: "Architect Inference",
                     reasoning: false,
                     input: ["text"],
                     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -149,13 +182,15 @@ it.each(["profile", "environment", "missing-native"] as const)(
           },
         };
         await withEnvAsync(
-          {
-            ...createColdPluginHermeticEnv(state.root, { bundledPluginsDir: emptyBundled }),
+          decisionEnv(state.root, {
             ...state.envVars,
             OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
             LIQUID_API_KEY: "synthetic-exchange-env-key",
-            LIQUIDAI_API_KEY: authSource === "environment" ? "synthetic-native-env-key" : undefined,
-          },
+            LIQUIDAI_API_KEY:
+              authSource === "environment" || authSource === "foreign-profile"
+                ? "synthetic-native-env-key"
+                : undefined,
+          }),
           async () => {
             await state.writeAuthProfiles({
               version: 1,
@@ -165,7 +200,9 @@ it.each(["profile", "environment", "missing-native"] as const)(
                   provider: "liquid",
                   key: "synthetic-exchange-profile-key",
                 },
-                ...(authSource === "profile"
+                ...(authSource === "profile" ||
+                authSource === "exchange" ||
+                authSource === "foreign-profile"
                   ? {
                       "liquid-ai:fixture": {
                         type: "api_key",
@@ -189,26 +226,24 @@ it.each(["profile", "environment", "missing-native"] as const)(
             if (!runtime || provider?.contractVersion !== 2) {
               throw new Error("Missing registered Liquid Decision provider");
             }
-            // Compile source-only preparation before the caller's operation deadline starts.
-            await import("./decision-inference.js");
             const batch = {
               state: { type: "text" as const, text: "Synthetic evidence" },
               questions: { urgent: { type: "boolean" as const, instructions: "Is it urgent?" } },
             };
-            const options = () => ({
-              agentId: "main",
-              purpose: "liquid-ai-native-fixture",
-              rubricVersion: "1",
-              timeoutMs: 5_000,
-              signal: new AbortController().signal,
-            });
-            // The exchange key and profile must never authenticate a native Decision call.
-            if (authSource === "missing-native") {
+            const options = () =>
+              decisionOptions({
+                agentId: "main",
+                purpose: "liquid-ai-native-fixture",
+                rubricVersion: "1",
+              });
+            if (authSource === "missing-native" || authSource === "foreign-profile") {
               expect(await runtime.evaluateV2(batch, options())).toMatchObject({
                 status: "unavailable",
                 reason: "credentials-unavailable",
               });
               expect(received).toHaveLength(0);
+              expect(arrivals).toBe(0);
+              expect(exchange).not.toHaveBeenCalled();
               expect(cfg.agents?.defaults?.model).toBe("liquid/liquid.auto");
               return;
             }
@@ -221,8 +256,23 @@ it.each(["profile", "environment", "missing-native"] as const)(
               code: "LLM_COMPLETION_NOT_AUTHORIZED",
             });
             expect(received).toHaveLength(0);
+            expect(arrivals).toBe(0);
+            expect(exchange).not.toHaveBeenCalled();
 
             setRuntimeConfigSnapshot(cfg);
+            // Release the setup lease before exercising changes to dispatch authority.
+            await withPreparedModelInference(
+              { cfg, agentId: "main", signal: new AbortController().signal },
+              { provider: "liquid-ai", modelId: "d1-ultra" },
+              async ({ preparedModelRuntime }) => {
+                expect(preparedModelRuntime.isCurrent()).toBe(true);
+              },
+            );
+            await warmPreparedDecisionHttp(registry, cfg, batch, options());
+            expect(received).toHaveLength(0);
+            expect(arrivals).toBe(0);
+            expect(exchange).toHaveBeenCalledTimes(authSource === "exchange" ? 1 : 0);
+            exchange.mockClear();
             const outcome = await runtime.evaluateV2(batch, options());
             expect(outcome, JSON.stringify({ outcome, received })).toMatchObject({
               status: "ok",
@@ -237,9 +287,12 @@ it.each(["profile", "environment", "missing-native"] as const)(
               {
                 url: "/tenant/decisions/v1/systemone",
                 authorization:
-                  authSource === "profile"
-                    ? "Bearer synthetic-liquid-profile-key"
-                    : "Bearer synthetic-native-env-key",
+                  authSource === "exchange"
+                    ? "Bearer synthetic-exchanged-token"
+                    : authSource === "profile"
+                      ? "Bearer synthetic-liquid-profile-key"
+                      : "Bearer synthetic-native-env-key",
+                exchanged: authSource === "exchange" ? "true" : undefined,
                 body: {
                   model: "d1-ultra",
                   state: "Synthetic evidence",
@@ -247,6 +300,46 @@ it.each(["profile", "environment", "missing-native"] as const)(
                 },
               },
             ]);
+            expect(arrivals).toBe(1);
+            if (authSource === "exchange") {
+              expect(exchange).toHaveBeenCalledOnce();
+              const gate = createEnteredGate();
+              exchangeGate = gate.wait;
+              const pending = runtime.evaluateV2(batch, options());
+              let settled = false;
+              const settlement = pending.then(
+                (exchangeOutcome) => {
+                  settled = true;
+                  return { outcome: exchangeOutcome };
+                },
+                (error: unknown) => {
+                  settled = true;
+                  return { error };
+                },
+              );
+              try {
+                await Promise.race([gate.entered, settlement]);
+                expect(settled).toBe(false);
+                setRuntimeConfigSnapshot({
+                  ...cfg,
+                  agents: { defaults: { ...cfg.agents?.defaults, decisionModel: "" } },
+                });
+                gate.release();
+                expect(await settlement).toMatchObject({
+                  outcome: { status: "unavailable", reason: "retiring" },
+                });
+                expect(exchange).toHaveBeenCalledTimes(2);
+                expect(received).toHaveLength(1);
+                expect(arrivals).toBe(1);
+              } finally {
+                gate.release();
+                await settlement;
+                exchangeGate = undefined;
+                setRuntimeConfigSnapshot(cfg);
+              }
+            } else {
+              expect(exchange).not.toHaveBeenCalled();
+            }
 
             const foreign = structuredClone(cfg);
             foreign.models!.providers!["liquid-ai"]!.baseUrl = origin + "/undeclared";
@@ -256,13 +349,12 @@ it.each(["profile", "environment", "missing-native"] as const)(
               reason: "unsupported-input",
             });
             expect(received).toHaveLength(1);
+            expect(arrivals).toBe(1);
             setRuntimeConfigSnapshot(cfg);
 
             const evaluate = provider.evaluate.bind(provider);
             let revokedDuringPreparation = false;
             vi.spyOn(provider, "evaluate").mockImplementationOnce((offered, context) => {
-              // Guarded fetch yields while preparing its dispatcher. Revoke the real
-              // selected-model authority before its final physical-dispatch check.
               queueMicrotask(() => {
                 revokedDuringPreparation = true;
                 setRuntimeConfigSnapshot({
@@ -278,6 +370,7 @@ it.each(["profile", "environment", "missing-native"] as const)(
             });
             expect(revokedDuringPreparation).toBe(true);
             expect(received).toHaveLength(1);
+            expect(arrivals).toBe(1);
             expect(cfg.agents?.defaults?.model).toBe("liquid/liquid.auto");
             await resetPreparedModelRuntimeSnapshotsForTest();
           },

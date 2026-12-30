@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getMediaDir } from "../media/store.js";
 import { authorizationClient } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
-import { agentHandlers } from "./server-methods/agent.js";
+import { agentRunHandler } from "./server-methods/agent-run-handler.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
+import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import { handleDirectExternalChatSend } from "./server-methods/chat-send-external-entry.js";
 import { sessionCreateHandlers } from "./server-methods/sessions-create.js";
 import { sessionMessagingHandlers } from "./server-methods/sessions-messaging.js";
@@ -16,11 +17,15 @@ import {
   installAgentAuthorityProofFixture,
   PNG,
 } from "./server.agent-runtime-authority-proof.test-support.js";
-import { agentCommandMock, dispatchInboundMessageMock } from "./test-helpers.js";
+import {
+  agentCommandMock,
+  dispatchInboundMessageMock,
+  mockGetReplyFromConfigOnce,
+} from "./test-helpers.js";
 
 const handlers: Record<string, GatewayRequestHandler> = {
   "chat.send": handleDirectExternalChatSend,
-  agent: agentHandlers.agent!,
+  agent: agentRunHandler,
   "sessions.send": sessionMessagingHandlers["sessions.send"]!,
   "sessions.create": sessionCreateHandlers["sessions.create"]!,
 };
@@ -104,6 +109,7 @@ it.each(["chat.send", "sessions.send", "sessions.steer", "sessions.create"] as c
   "replays accepted %s uploads after disable without admitting fresh bytes",
   async (method) => {
     await using f = await prepare();
+    using dispatch = vi.spyOn(chatDispatch, "startChatDispatch");
     const params = {
       agentId: "main",
       ...(method === "chat.send"
@@ -114,9 +120,12 @@ it.each(["chat.send", "sessions.send", "sessions.steer", "sessions.create"] as c
       attachments: [attachment()],
     };
     const send = (requestParams = params) => invoke(request(f, method, requestParams, true));
+    mockGetReplyFromConfigOnce(async () => ({ text: "Upload received." }));
     const accepted = await send();
     expect(accepted.mock.calls.at(-1)?.[0]).toBe(true);
     await f.drain();
+    expect(dispatch).toHaveBeenCalledOnce();
+    await dispatch.mock.results[0]!.value;
     const baseline = await send();
     const receipt = baseline.mock.calls.at(-1)!;
     expect(receipt[0]).toBe(true);
@@ -152,16 +161,14 @@ it.each([
     await using f = await prepare();
     const mediaDir = path.join(getMediaDir(), "inbound");
     const before = await fs.readdir(mediaDir).catch(() => [] as string[]);
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const mkdir = fs.mkdir.bind(fs);
     let intercepted = false;
     const pause = vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {
       const result = await mkdir(...args);
       if (!intercepted && String(args[0]) === mediaDir) {
         intercepted = true;
-        entered.resolve();
-        await resume.promise;
+        await gate.hold();
       }
       return result;
     });
@@ -180,11 +187,7 @@ it.each([
     const handlerOptions = { ...request(f, method, requestParams), respond };
     const pending = Promise.resolve(handlers[method]!(handlerOptions));
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "handler finished before entering the media writer",
-      );
+      await gate.waitForEntry(pending, "handler finished before entering the media writer");
       let stoppedPayload: unknown;
       if (interruption !== "policy") {
         const abortRespond = vi.fn<RespondFn>();
@@ -207,7 +210,7 @@ it.each([
       if (interruption !== "stop") {
         f.disable();
       }
-      resume.resolve();
+      gate.release();
       await pending;
       await f.drain();
       expect(intercepted).toBe(true);
@@ -230,7 +233,6 @@ it.each([
           expect(f.context.dedupe.has(`agent:${f.runId}-fresh`)).toBe(false);
         }
       } else if (method === "sessions.create") {
-        // Creation remains committed; only its initial input is rejected.
         expect(respond.mock.calls.at(-1)?.[1]).toMatchObject({
           runStarted: false,
           runError: uploadsDisabled,
@@ -242,7 +244,7 @@ it.each([
       expect(agentCommandMock).not.toHaveBeenCalled();
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     } finally {
-      resume.resolve();
+      gate.release();
       await Promise.allSettled([pending]);
       pause.mockRestore();
     }

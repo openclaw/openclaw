@@ -70,13 +70,11 @@ async function fixture() {
     expect(result.changes).toBe(1);
     writes += 1;
   };
-  // Exercise the real copy with a commit/checkpoint/commit interleaving on every fsync.
   const fsync = fs.fsyncSync.bind(fs);
   vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
     fsync(descriptor);
     renew();
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    // Keep a live WAL generation after the checkpoint, as later renewals do.
     renew();
   });
   inspection.onRead = renew;
@@ -122,7 +120,7 @@ it("detects native assignments while Doctor commits state writes and sees later 
 it("keeps the instability refusal without Doctor's admitted ownership", async () => {
   const { migration, params, writes } = await fixture();
   await expect(migration.detectLegacyState(params)).rejects.toThrow(
-    "SQLite source did not stabilize after 10 read-only inspection attempts",
+    "reason=wal-copy-unstable, attempts=10",
   );
   expect(writes()).toBeGreaterThanOrEqual(10);
 });

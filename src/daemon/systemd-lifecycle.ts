@@ -1,11 +1,10 @@
 import fs from "node:fs/promises";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES } from "./constants.js";
+import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { formatLine } from "./output.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import type {
   GatewayServiceControlArgs,
-  GatewayServiceEnv,
   GatewayServiceManageArgs,
   GatewayServiceRestartResult,
   SystemdServiceReadTarget,
@@ -24,12 +23,20 @@ import {
   assertNoSystemGatewayOwnershipForActivation,
   findInstalledSystemdGatewayScope,
 } from "./systemd-scope.js";
-import {
-  resolveSystemdServiceName,
-  resolveSystemdUnitPath,
-  resolveSystemdUnitPathForName,
-} from "./systemd-service-files.js";
+import { resolveSystemdServiceName, resolveSystemdUnitPath } from "./systemd-service-files.js";
 import { activateSystemdServiceIdentity } from "./systemd-service-identity.js";
+import { readSystemdGatewayStopTimeout } from "./systemd-stop-policy.js";
+
+export function assertSystemdServiceActionAllowed(
+  target: SystemdServiceReadTarget | null | undefined,
+  action: "start" | "stop" | "restart",
+): void {
+  if (target?.scope === "system" && !isRunningAsRoot()) {
+    throw new Error(
+      `${target.unitName} is a system-scope unit; run \`sudo systemctl ${action} ${target.unitName}\` to ${action} it (${target.unitPath})`,
+    );
+  }
+}
 
 async function runSystemdServiceAction(
   params: GatewayServiceControlArgs,
@@ -47,13 +54,8 @@ async function runSystemdServiceAction(
     ((message: string) => params.stdout.write(`${formatLine("Warning", message)}\n`));
   const installed = params.systemdIdentity ?? (await findInstalledSystemdGatewayScope(env));
   const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
-  if (installed?.scope === "system") {
-    if (!isRunningAsRoot()) {
-      throw new Error(
-        `${unitName} is a system-scope unit (${installed.unitPath}); run \`sudo systemctl ${action} ${unitName}\` to ${action} it`,
-      );
-    }
-  } else if (action !== "stop") {
+  assertSystemdServiceActionAllowed(installed, action);
+  if (installed?.scope !== "system" && action !== "stop") {
     if (!params.systemdIdentity) {
       await assertSystemdAvailable(env);
     }
@@ -72,26 +74,40 @@ async function runSystemdServiceAction(
     report(params.systemdIdentity.unitName);
     return;
   }
+  let commandTimeoutMs: number | undefined;
+  if (action === "stop") {
+    params.assertCurrent?.();
+    const effective = await readSystemdGatewayStopTimeout({ env }, installed ?? undefined);
+    params.assertCurrent?.();
+    const timeout =
+      effective !== undefined && Number.isFinite(effective)
+        ? effective
+        : GATEWAY_SERVICE_STOP_TIMEOUT_MS;
+    if (effective === undefined || !Number.isFinite(effective)) {
+      warn(
+        `Gateway service stop timeout is ${effective === undefined ? "unverified" : "unbounded"}; limiting the systemctl stop command to ${timeout + 5_000}ms. Operator policy is unchanged.`,
+      );
+    }
+    commandTimeoutMs = timeout + 5_000;
+  }
   let runSystemctl: (args: string[]) => ReturnType<typeof execSystemctl>;
   if (installed?.scope === "system") {
     runSystemctl = (args) => {
       params.assertCurrent?.();
-      return execSystemctl(args, env, undefined, params.beforeEffect);
+      return execSystemctl(args, env, commandTimeoutMs, params.beforeEffect);
     };
   } else {
     runSystemctl = (args) =>
       execSystemctlUser(
         env,
         args,
-        undefined,
+        commandTimeoutMs,
         params.assertCurrent,
         action === "stop" ? { warn } : undefined,
         params.beforeEffect,
       );
   }
   if (action !== "stop") {
-    // Clear crash-loop start-limit latches only after scope ownership is proven;
-    // otherwise resetting a conflicting manager could mutate the wrong service.
     await runSystemctl(["reset-failed", unitName]);
     params.assertCurrent?.();
   }
@@ -124,90 +140,13 @@ export async function restartSystemdService(
   return { outcome: "completed" };
 }
 
-type LegacySystemdUnit = {
-  name: string;
-  unitPath: string;
-};
-
-async function findLegacySystemdUnits(env: GatewayServiceEnv): Promise<LegacySystemdUnit[]> {
-  const results: LegacySystemdUnit[] = [];
-  const systemctlAvailable = await isSystemctlAvailable(env);
-  for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
-    const unitPath = resolveSystemdUnitPathForName(env, name);
-    const exists = Boolean(await fs.access(unitPath).then(() => true, ignoreMissingPath));
-    const backupExists = Boolean(
-      await fs.access(`${unitPath}.bak`).then(() => true, ignoreMissingPath),
-    );
-    let enabled = false;
-    if (systemctlAvailable) {
-      const res = await execSystemctlUser(env, ["is-enabled", `${name}.service`]);
-      enabled = res.code === 0;
-    }
-    if (exists || backupExists || enabled) {
-      results.push({ name, unitPath });
-    }
-  }
-  return results;
-}
-
-export async function uninstallLegacySystemdUnits({
-  env,
-  stdout,
-}: GatewayServiceManageArgs): Promise<LegacySystemdUnit[]> {
-  const units = await findLegacySystemdUnits(env);
-  if (units.length === 0) {
-    return units;
-  }
-
-  const systemctlAvailable = await isSystemctlAvailable(env);
-  let removedAny = false;
-  for (const unit of units) {
-    if (systemctlAvailable) {
-      await disableSystemdUserUnitForRemoval(env, `${unit.name}.service`);
-    } else {
-      stdout.write(`systemctl unavailable; removed legacy unit file only: ${unit.name}.service\n`);
-    }
-
-    try {
-      await fs.unlink(unit.unitPath);
-      removedAny = true;
-      stdout.write(`${formatLine("Removed legacy systemd service", unit.unitPath)}\n`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-      stdout.write(`Legacy systemd unit not found at ${unit.unitPath}\n`);
-    }
-    await fs.unlink(`${unit.unitPath}.bak`).catch(ignoreMissingPath);
-  }
-  if (systemctlAvailable && removedAny) {
-    await reloadSystemdUserManager(env);
-  }
-
-  return units;
-}
-
 type UninstallUserSystemdGatewayUnitResult = {
   unitName: string;
   unitPath: string;
   removed: boolean;
-  /**
-   * False when systemctl could not disable/stop the unit. Deleting the unit
-   * file alone does not evict an already-loaded unit, so callers must not
-   * claim the conflict is resolved on a file-only removal.
-   */
   disabled: boolean;
 };
 
-/**
- * Removes the canonical *user-scope* gateway unit, leaving any system-scope
- * unit untouched. Used by doctor to resolve a `dueling` installation by
- * dropping the redundant user-scope leftover (issue #79375). Removing a unit
- * under `$HOME` needs no root, unlike the system-scope unit.
- *
- * Pass the inspected user unit as `target` after confirmation. A later lookup
- * must not fall back to a leftover legacy unit if that confirmed file vanished.
- */
 export async function uninstallUserSystemdGatewayUnit({
   env,
   stdout,
@@ -255,8 +194,6 @@ export async function uninstallUserSystemdGatewayUnit({
     stdout.write(`User-scope systemd unit not found at ${unitPath}\n`);
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
-  // The manager keeps a deleted unit's definition loaded until it reloads, so
-  // without this the unit stays startable while the detector reports it gone.
   if (removed && disabled) {
     await reloadSystemdUserManager(env);
   }

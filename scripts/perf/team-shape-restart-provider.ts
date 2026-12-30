@@ -4,13 +4,83 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { GATEWAY_RESTART_RESUME_TEXT } from "../../src/gateway/session-restart-resume-prompt.ts";
+import { shellEscape } from "../../src/shared/shell-quote.ts";
 import {
   writeRestartJsonText,
   writeRestartToolCall,
 } from "../../test/gateway-restart.test-support.ts";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 
-/** Captures request metadata only. Authorization is forwarded in memory, never recorded. */
+type DryTask = { id: string; effect?: string; steer?: string };
+
+function messageText(content: unknown, type: "input_text" | "output_text"): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  return Array.isArray(content)
+    ? content
+        .flatMap((part) =>
+          isRecord(part) && part.type === type && typeof part.text === "string" ? [part.text] : [],
+        )
+        .join("\n")
+    : "";
+}
+
+function readDryTurn(input: unknown, previous: DryTask | undefined, calls: Map<string, DryTask>) {
+  let task = previous;
+  let hasOutput = false;
+  for (const item of Array.isArray(input) ? input : [input]) {
+    if (
+      isRecord(item) &&
+      item.type === "function_call_output" &&
+      typeof item.call_id === "string"
+    ) {
+      const owner = calls.get(item.call_id);
+      if (owner && owner.id === task?.id && owner.effect === task.effect) {
+        hasOutput = true;
+      }
+      continue;
+    }
+    if (isRecord(item) && item.role === "assistant") {
+      // A steer delivered after the original final is a new turn, not another completion of it.
+      if (
+        task &&
+        messageText(item.content, "output_text").trimEnd().split("\n").at(-1) === `DONE_${task.id}`
+      ) {
+        task = undefined;
+        hasOutput = false;
+      }
+      continue;
+    }
+    const text = messageText(
+      isRecord(item) && item.role === "user" ? item.content : item,
+      "input_text",
+    );
+    if (text.includes(GATEWAY_RESTART_RESUME_TEXT)) {
+      hasOutput = false;
+    }
+    const markers = [...text.matchAll(/\bINPUT_([a-z0-9-]+)/g)];
+    for (const [index, marker] of markers.entries()) {
+      const id = marker[1]!;
+      const request = text.slice(marker.index, markers[index + 1]?.index);
+      if (
+        task &&
+        request.includes(
+          `Continue your current work; also include DONE_${id} in your final answer.`,
+        )
+      ) {
+        task = { ...task, steer: id };
+      } else {
+        task = { id, effect: /^EFFECT_PATH=([^\r\n]+)/m.exec(request)?.[1] };
+        hasOutput = false;
+      }
+    }
+  }
+  return { task, hasOutput };
+}
+
 export async function startRestartStressProvider(options: {
   dry: boolean;
   model: string;
@@ -19,9 +89,16 @@ export async function startRestartStressProvider(options: {
 }) {
   let rejectUntil = 0;
   const counters = { requests: 0, injected429: 0, upstream429: 0, fallbackRequests: 0 };
-  const requests: Array<{ at: number; id?: string; primary: boolean; status?: number }> = [];
+  const requests: Array<{
+    at: number;
+    id?: string;
+    primary: boolean;
+    streaming: boolean;
+    status?: number;
+  }> = [];
   const upstreamLimits: number[] = [];
-  const continuations = new Map<string, { id: string; effect?: string }>();
+  const continuations = new Map<string, DryTask>();
+  const calls = new Map<string, DryTask>();
   const controller = new AbortController();
   const server = createServer((request, response) => {
     void (async () => {
@@ -38,14 +115,26 @@ export async function startRestartStressProvider(options: {
       if (!isRecord(body)) {
         throw new Error("Invalid provider body");
       }
-      const text = JSON.stringify(body.input ?? body.messages ?? "");
-      const previous =
-        typeof body.previous_response_id === "string"
-          ? continuations.get(body.previous_response_id)
-          : undefined;
-      const id = [...text.matchAll(/INPUT_([a-z0-9-]+)/g)].at(-1)?.[1] ?? previous?.id;
+      const input = body.input ?? body.messages;
+      const dry = options.dry
+        ? readDryTurn(
+            input,
+            typeof body.previous_response_id === "string"
+              ? continuations.get(body.previous_response_id)
+              : undefined,
+            calls,
+          )
+        : undefined;
+      const id = dry
+        ? (dry.task?.steer ?? dry.task?.id)
+        : [...JSON.stringify(input ?? "").matchAll(/INPUT_([a-z0-9-]+)/g)].at(-1)?.[1];
       const primary = body.model === "stress-primary";
-      const entry: (typeof requests)[number] = { at: Date.now(), id, primary };
+      const entry: (typeof requests)[number] = {
+        at: Date.now(),
+        id,
+        primary,
+        streaming: body.stream !== false,
+      };
       requests.push(entry);
       counters.requests++;
       if (!primary) {
@@ -57,12 +146,15 @@ export async function startRestartStressProvider(options: {
       if (primary && Date.now() < rejectUntil) {
         counters.injected429++;
         entry.status = 429;
-        response.writeHead(429, { "content-type": "application/json", "retry-after": "1" });
+        const retryAfterSeconds = Math.max(1, Math.ceil((rejectUntil - Date.now()) / 1000));
+        response.writeHead(429, {
+          "content-type": "application/json",
+          "retry-after": String(retryAfterSeconds),
+        });
         response.end(
           JSON.stringify({
             error: {
-              message:
-                "Rate limit reached for stress-primary in organization synthetic on tokens per min (TPM): Limit 100, Used 100, Requested 10. Please try again in 1s.",
+              message: `Rate limit reached for stress-primary in organization synthetic on tokens per min (TPM): Limit 100, Used 100, Requested 10. Please try again in ${retryAfterSeconds}s.`,
               type: "tokens",
               code: "rate_limit_exceeded",
             },
@@ -70,30 +162,27 @@ export async function startRestartStressProvider(options: {
         );
         return;
       }
-      if (options.dry) {
-        const input = Array.isArray(body.input) ? body.input : [];
-        const lastUser = input.findLastIndex((item) => isRecord(item) && item.role === "user");
-        const hasOutput = input
-          .slice(lastUser + 1)
-          .some((item) => isRecord(item) && item.type === "function_call_output");
+      if (dry) {
+        const effect = dry.task?.effect;
         const tools = Array.isArray(body.tools) ? body.tools : [];
         const canExec = tools.some((tool) => isRecord(tool) && tool.name === "exec");
-        const effect = /EFFECT_PATH=([^\s"\\]+)/.exec(text)?.[1] ?? previous?.effect;
         entry.status = 200;
         if (body.stream === false) {
           writeRestartJsonText(response, "Synthetic stress title", randomUUID(), {
             object: true,
             completed: true,
           });
-        } else if (id && effect && canExec && !hasOutput) {
+        } else if (dry.task && effect && canExec && !dry.hasOutput) {
           const key = randomUUID();
-          continuations.set(`resp_${key}_${counters.requests}`, { id, effect });
+          continuations.set(`resp_${key}_${counters.requests}`, dry.task);
+          calls.set(`call_${key}_${counters.requests}`, dry.task);
+          const file = shellEscape(effect);
           writeRestartToolCall(
             response,
             key,
             "exec",
             {
-              command: `printf 'EFFECT_${id}\\n' >> '${effect}'; sleep 12`,
+              command: `if ! grep -Fxq -- 'EFFECT_${dry.task.id}' ${file} 2>/dev/null; then printf '%s\\n' 'EFFECT_${dry.task.id}' >> ${file}; fi; sleep 12`,
               yieldMs: 1000,
             },
             counters.requests,
@@ -103,7 +192,12 @@ export async function startRestartStressProvider(options: {
             await delay(15_000, undefined, { signal: controller.signal });
           }
           writeOpenAiResponsesText(response, {
-            text: id ? `DONE_${id}` : "Synthetic stress title",
+            text: dry.task
+              ? [dry.task.steer, dry.task.id]
+                  .filter(Boolean)
+                  .map((markerId) => `DONE_${markerId}`)
+                  .join("\n")
+              : "Synthetic stress title",
             messageId: `msg_${randomUUID()}`,
             responseId: `resp_${randomUUID()}`,
           });
@@ -163,10 +257,7 @@ export async function startRestartStressProvider(options: {
       response.end();
     });
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   const address = server.address();
   if (!address || typeof address === "string") {
     throw new Error("Provider listener missing");
@@ -177,6 +268,7 @@ export async function startRestartStressProvider(options: {
     requests,
     rejectFor(ms: number) {
       rejectUntil = Date.now() + ms;
+      return rejectUntil;
     },
     async close() {
       controller.abort();

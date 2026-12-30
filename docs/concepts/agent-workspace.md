@@ -15,23 +15,19 @@ This is separate from `~/.openclaw/`, which stores config, credentials, and sess
 <Warning>
 The workspace is the **default cwd**, not a hard sandbox. Tools resolve relative paths against the workspace, but absolute paths can still reach elsewhere on the host unless sandboxing is enabled. If you need isolation, use [`agents.defaults.sandbox`](/gateway/sandboxing) (and/or per-agent sandbox config).
 
-When sandboxing is enabled and `workspaceAccess` is not `"rw"`, tools operate inside a sandbox workspace under `~/.openclaw/sandboxes`, not your host workspace.
+When sandboxing is enabled and `workspaceAccess` is not `"rw"`, tools use a sandbox workspace under `~/.openclaw/sandboxes`, not your host workspace. `agents.defaults.sandbox.workspaceRoot` changes that location.
 </Warning>
 
-On the host, workspace-contained OpenClaw file tools also allow registered Git
-linked worktrees of the workspace's repository. Each write checks the current
-registration and resolves filesystem aliases; a copied `.git` file alone grants
-no access. Other repositories and Git metadata remain outside this scope.
-Container sandbox mounts keep their own boundaries.
+When file tools are limited to the workspace, they can also use Git worktrees that
+belong to the workspace's repository. Sandboxed agents do not get this access.
 
 ## Default location
 
 - Default: `~/.openclaw/workspace`
 - If `OPENCLAW_PROFILE` is set and not `"default"`, the default becomes `~/.openclaw-<profile>/workspace`.
 - `OPENCLAW_WORKSPACE_DIR` overrides both of the above when set.
-- A non-default `OPENCLAW_STATE_DIR` keeps the default workspace at `<state-dir>/workspace`, including scheduled maintenance and the initial `main` agent entry.
-- A sole configured agent inherits the default workspace unless its entry sets `workspace`.
-- In an explicit multi-agent roster, entries without `workspace` use `<agents.defaults.workspace>/<agentId>` when that root is configured, or `<state-dir>/workspace-<agentId>` otherwise. Naming a shared root does not assign it to an agent.
+- With a non-default `OPENCLAW_STATE_DIR`, the default is `<state-dir>/workspace`.
+- With several agents, an agent without its own `workspace` uses `<agents.defaults.workspace>/<agentId>`, or `<state-dir>/workspace-<agentId>` if `agents.defaults.workspace` is not set.
 
 Override in `~/.openclaw/openclaw.json`:
 
@@ -45,57 +41,62 @@ Override in `~/.openclaw/openclaw.json`:
 }
 ```
 
-Per-agent override: `agents.entries.*.workspace`. To keep `main` at an existing shared root in a multi-agent roster, pin `agents.entries.main.workspace` to that root explicitly; changing `agents.defaults.workspace` alone sets the base for unpinned entries. For an unpinned system agent in an explicit roster, `openclaw doctor --fix` copies its files into one workspace and pins it ([Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration)).
+To set it for one agent, use `agents.entries.*.workspace`. When you add a second agent, set `agents.entries.main.workspace` to keep `main` in its current folder. See [Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration).
 
-Run workspace selection rejects an explicitly supplied blank or invalid agent ID. Omit the selector to use configured ownership, or supply the intended agent ID.
+`openclaw onboard`, `openclaw configure`, and `openclaw setup` create the workspace and any missing bootstrap files. They do not overwrite existing files.
 
-`openclaw onboard`, `openclaw configure`, or `openclaw setup` create the workspace and seed the bootstrap files if they are missing.
+When a sandbox workspace is created, symlinks and hardlinks that point outside the source workspace are not copied.
 
-Already-provisioned workspaces can continue if packaged templates are unavailable.
-Creating missing files still requires a working template installation.
-
-<Note>
-Sandbox seed copies only accept regular in-workspace files; symlink/hardlink aliases that resolve outside the source workspace are ignored.
-</Note>
-
-If you already manage the workspace files yourself, disable bootstrap file creation:
+If you manage the workspace files yourself, turn off bootstrap file creation:
 
 ```json5
 { agents: { defaults: { skipBootstrap: true } } }
 ```
 
+## Sharing generated memory files
+
+Bundled memory creates imported session files as private (`0600`). It ignores
+`agents.defaults.workspaceFileMode` and
+`agents.entries.<agentId>.workspaceFileMode`. Existing files keep their
+permissions. Review excerpts before you share them.
+
 ## Extra workspace folders
 
-Older installs may have created `~/openclaw`. Each agent uses one resolved workspace; keeping extra directories does not merge their persona or memory files into the active workspace.
+An agent uses only one workspace. If you still have another folder, such as
+`~/openclaw` from an older install, its files are not merged in.
 
-<Note>
-Keep each agent's workspace path explicit when retaining older directories. Before switching back to an older workspace, stop the Gateway, configure the intended path, run [`openclaw doctor --fix`](/cli/doctor) to migrate retired setup state, and restart. Doctor also discovers legacy setup files in a still-configured `agents.defaults.workspace` root even when no agent currently uses that root directly. Archive unused folders only after verifying which files you want to retain.
-</Note>
+To switch back to an older folder:
+
+1. Stop the Gateway.
+2. Set the workspace path in your config.
+3. Run [`openclaw doctor --fix`](/cli/doctor).
+4. Start the Gateway.
 
 ## Workspace file map
 
-Use **Settings → Agents → Files** in the Control UI to edit these files. **Preview** shows the current draft; **Edit** returns to the editor so you can continue typing, while **Close** returns to **Preview**.
-
-Standard files OpenClaw expects inside the workspace:
+Edit these files on disk, or in the Control UI under **Settings → Agents → Files**.
 
 <AccordionGroup>
   <Accordion title="AGENTS.md - operating instructions">
-    Operating instructions for the agent and how it should use memory. Loaded at the start of every session. Good place for rules, priorities, and "how to behave" details. Template: [AGENTS.md](/reference/templates/AGENTS).
+    Rules and priorities, loaded at the start of each session. If you switch memory plugins, remove any old memory instructions from this file. Template: [AGENTS.md](/reference/templates/AGENTS).
   </Accordion>
   <Accordion title="SOUL.md - persona and tone">
     Persona, tone, and boundaries. Loaded every session. Guide: [SOUL.md personality guide](/concepts/soul).
   </Accordion>
   <Accordion title="USER.md - directive-based user model (optional)">
-    Stable preferences, communication style, relationships, and active-project context. Write entries as dated active or superseded directives. Loaded every session with a separate 4,000-character budget. See [User model](/concepts/user-model). Template: [USER.md](/reference/templates/USER).
+    Stable preferences, communication style, relationships, and active-project context. Write current directives without dates or status labels. Loaded every session with a separate 4,000-character budget. See [User model](/concepts/user-model). Template: [USER.md](/reference/templates/USER).
   </Accordion>
   <Accordion title="IDENTITY.md - name, vibe, emoji">
     The agent's name, vibe, and emoji. Created/updated during the bootstrap ritual. Template: [IDENTITY.md](/reference/templates/IDENTITY).
+
+    Write each field as `- Label: value`. For `Avatar`, use a workspace-relative path like `avatars/openclaw.png`, an `http(s)` URL, or a data URI. `openclaw agents set-identity` can read this file; it uses the first of `Theme`, `Creature`, and `Vibe` as the theme. Changing the identity in the Control UI may update `Name`, `Theme`, `Emoji`, and `Avatar` here.
+
   </Accordion>
   <Accordion title="AGENTS.md Tools section - local tool conventions">
     The `## Tools` section holds local environment notes and conventions. It does not control tool availability; it is only guidance. Template: [AGENTS.md Tools section](/reference/templates/AGENTS#tools).
   </Accordion>
   <Accordion title="BOOT.md - startup checklist">
-    Optional startup checklist run on Gateway startup when the [boot-md hook](/automation/hooks/bundled-hooks#boot-md) is enabled. Enabling a different internal hook does not enable `boot-md`. Keep it short; use the message tool for outbound sends. Template: [BOOT.md](/reference/templates/BOOT).
+    Optional checklist that runs when the Gateway starts, if the [boot-md hook](/automation/hooks/bundled-hooks#boot-md) is enabled. Keep it short, and use the message tool to send anything. Template: [BOOT.md](/reference/templates/BOOT).
   </Accordion>
   <Accordion title="BOOTSTRAP.md - first-run ritual">
     One-time first-run ritual. Only created for a brand-new workspace. Delete it after the ritual is complete. Template: [BOOTSTRAP.md](/reference/templates/BOOTSTRAP).
@@ -107,54 +108,41 @@ Standard files OpenClaw expects inside the workspace:
     Curated long-term memory: durable non-profile facts, decisions, and short summaries. Keep detailed logs in `memory/YYYY-MM-DD.md` so memory tools can retrieve them on demand without injecting them into every prompt. Only load `MEMORY.md` in the main, private session (not shared/group contexts). See [Memory](/concepts/memory) for the workflow and automatic memory flush.
   </Accordion>
   <Accordion title="skills/ - workspace skills (optional)">
-    Workspace-specific skills. Highest-precedence skill location for that workspace, ahead of project agent skills, personal agent skills, managed skills, bundled skills, and `skills.load.extraDirs` when names collide.
+    Skills for this workspace. They win over skills with the same name from any [other location](/concepts/agent#skills).
   </Accordion>
 </AccordionGroup>
 
 <Note>
-If a required bootstrap file is missing, OpenClaw injects a "missing file" marker into the session and continues. Optional `USER.md` and `MEMORY.md` files are omitted when absent. Large bootstrap files are truncated when injected; adjust general limits with `agents.defaults.bootstrapMaxChars` (default: `20000`) and `agents.defaults.bootstrapTotalMaxChars` (default: `60000`). `USER.md` keeps its separate 4,000-character cap. `openclaw setup` can recreate missing defaults without overwriting existing files.
+Long files are cut when they are added to the prompt. Change the limits with `agents.defaults.bootstrapMaxChars` (default: `20000` per file) and `agents.defaults.bootstrapTotalMaxChars` (default: `60000` in total). `USER.md` has its own 4,000-character limit. If a required file is missing, run `openclaw setup` to recreate it.
 </Note>
 
-The workspace document editor and `agents.files.set` accept up to 2 MiB of UTF-8 text per file. Larger saves are rejected before replacing the existing document. This byte limit is separate from prompt truncation settings and the identity form's avatar support.
+The Control UI editor and `agents.files.set` accept files up to 2 MiB, or 4 MiB for `IDENTITY.md`. Larger saves are rejected.
 
 ## What is NOT in the workspace
 
 These live under `~/.openclaw/` and should NOT be committed to the workspace repo:
 
 - `~/.openclaw/openclaw.json` (config)
-- `~/.openclaw/state/openclaw.sqlite` (shared workspace setup state and attestations)
-- `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (model auth profiles, routing state, standing intents, session rows, transcripts, memory index state, and other per-agent runtime durability)
-- `~/.openclaw/agents/<agentId>/agent/codex-home/` (per-agent Codex runtime account, config, skills, plugins, and native thread state)
-- `~/.openclaw/credentials/` (channel/provider state plus legacy OAuth import data)
-- `~/.openclaw/agents/<agentId>/sessions/` (legacy migration sources and archive/support artifacts)
+- `~/.openclaw/state/openclaw.sqlite` (shared state)
+- `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (model sign-ins, sessions, transcripts, and memory index)
+- `~/.openclaw/agents/<agentId>/agent/codex-home/` (the agent's Codex account, config, skills, plugins, and threads)
+- `~/.openclaw/credentials/` (channel and provider credentials)
+- `~/.openclaw/agents/<agentId>/sessions/` (archives and older session files)
 - `~/.openclaw/skills/` (managed skills)
 
 If you need to migrate sessions or config, copy them separately and keep them out of version control.
 
-Older OpenClaw releases wrote `openclaw-workspace-state.json` and `.attested`
-workspace sidecars. Current
-runtime uses only the shared SQLite database for that state. If Doctor reports
-one of these files, run `openclaw doctor --fix`; Doctor imports valid legacy
-state and deletes a source only after verifying the database rows. Empty reserved
-hashed files under `workspace-attestations/` are discarded because they contain
-no importable state; other unreadable sources stay in place and Doctor names
-their paths.
+If Doctor reports an `openclaw-workspace-state.json` or `.attested` file from an
+older release, run `openclaw doctor --fix` to import it.
 
-The pre-July `.openclaw/workspace-state.json` layout is outside the supported
-migration window. Upgrade through `2026.9.7` and run `openclaw doctor --fix` there
-before updating; current Doctor leaves that file untouched. See the
+If your workspace has a `.openclaw/workspace-state.json` file, first upgrade to
+`2026.9.7` and run `openclaw doctor --fix` there, then update to the current
+release. See the
 [retention policy](/gateway/doctor/config-migrations#retention-policy).
 
 ## Git backup (recommended, private)
 
-Treat the workspace as private memory. Put it in a **private** git repo so it is backed up and recoverable.
-
-Git is optional. An empty `.git` directory is treated as a non-Git workspace and
-left untouched. Partial Git metadata or a linked worktree whose metadata is missing
-still blocks Git operations with checkout-preservation guidance; repair the original
-repository metadata before retrying.
-
-Run these steps on the machine where the Gateway runs (that is where the workspace lives).
+Put the workspace in a **private** git repo so that you can recover it. Git is optional. Run these steps on the machine where the Gateway runs.
 
 <Steps>
   <Step title="Initialize the repo">
@@ -242,22 +230,20 @@ Suggested `.gitignore` starter:
     Clone the repo to the desired path (default `~/.openclaw/workspace`).
   </Step>
   <Step title="Update config">
-    Set `agents.entries.<agentId>.workspace` to the cloned path in `~/.openclaw/openclaw.json` for the agent that should use it. A sole agent without a per-agent override can use `agents.defaults.workspace` instead; in a multi-agent roster, that setting only changes the base directory for unpinned entries.
+    In `~/.openclaw/openclaw.json`, set `agents.entries.<agentId>.workspace` to the cloned path. With only one agent, you can set `agents.defaults.workspace` instead.
   </Step>
   <Step title="Verify the workspace">
-    Run `openclaw agents list` and confirm that the intended agent points to the cloned path before starting the Gateway. Moving an existing workspace does not require rerunning onboarding.
+    Before you start the Gateway, run `openclaw agents list` and check the path. You do not need to run onboarding again.
   </Step>
   <Step title="Copy sessions (optional)">
-    If you need sessions, copy `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`
-    from the old machine separately. Copy `~/.openclaw/agents/<agentId>/sessions/`
-    only when you also need legacy migration inputs or archive/support artifacts.
+    Copy `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` from the old
+    machine while its Gateway is stopped. Copy
+    `~/.openclaw/agents/<agentId>/sessions/` too if you need archives. See
+    [Backups](/install/backups).
   </Step>
 </Steps>
 
-## Advanced notes
-
-- Multi-agent routing can use different workspaces per agent via `agents.entries.*.workspace`. See [Channel routing](/channels/channel-routing) for routing configuration.
-- If `agents.defaults.sandbox` is enabled, non-main sessions can use per-session sandbox workspaces under `agents.defaults.sandbox.workspaceRoot`.
+<a id="advanced-notes" />
 
 ## Related
 

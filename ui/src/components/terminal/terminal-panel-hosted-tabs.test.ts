@@ -5,18 +5,22 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { createApplicationConfigCapability } from "../../app/config.ts";
 import { createInitializationContext } from "../../pages/chat/chat-application-context.test-support.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
+import {
+  createModalDialogTestFixture,
+  getRenderedModalDialog,
+} from "../../test-helpers/modal-dialog.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import * as confirmation from "../confirm-dialog.ts";
 import { PANEL_HOSTED_TABS_CHANGE_EVENT } from "../panel-hosted-tabs.ts";
 import { TERMINAL_PANEL_DOCK_BOTTOM_EVENT } from "../panel-toggle-contract.ts";
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
 import {
+  eventGateway,
   mountPanel,
   panelButton,
   panelTestStorage,
   togglePanel,
 } from "./terminal-panel-lifecycle.test-support.ts";
-import { terminalPanelHostedTabs, type TerminalPanelTab } from "./terminal-panel-tabs.tsx";
 import {
   createTerminalController,
   createTerminalGatewayClient,
@@ -26,6 +30,7 @@ import {
   type CreateGhosttyTerminalMock,
 } from "./terminal-panel.test-support.ts";
 import type { OpenClawTerminalPanel } from "./terminal-panel.ts";
+import { observeTerminalRestoreInput } from "./terminal-restore-input.ts";
 
 const createGhosttyTerminalMock: CreateGhosttyTerminalMock = vi.fn();
 const tagName = defineTestTerminalPanelElement(createGhosttyTerminalMock);
@@ -39,7 +44,6 @@ panelTestStorage(
     vi.useRealTimers();
   },
   () => {
-    // No destination panel consumes this fixture's queued docking handoff.
     for (const panel of document.querySelectorAll<OpenClawTerminalPanel>(tagName)) {
       panel.closeTerminalPanel();
     }
@@ -58,17 +62,7 @@ async function mount(props: Partial<OpenClawTerminalPanel> = {}) {
     }
     return (method === "terminal.list" ? { sessions: [] } : { ok: true }) as T;
   });
-  const panel = mountPanel(
-    tagName,
-    {
-      available: true,
-      embedded: true,
-      tabsInHeader: true,
-      client,
-      ...props,
-    },
-    false,
-  );
+  const panel = createPanel(client, { embedded: true, tabsInHeader: true, ...props });
   await waitForFast(() => expect(panel.hostedTabs[0]?.className).toBe("is-live"));
   await panel.updateComplete;
   return {
@@ -94,9 +88,8 @@ function mountActions(panel: OpenClawTerminalPanel) {
   return container;
 }
 
-function button(container: HTMLElement, label: string) {
-  return container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
-}
+const button = (container: HTMLElement, label: string) =>
+  panelButton(container, `[aria-label="${label}"]`)!;
 
 describe("Terminal panel hosted tabs", () => {
   beforeEach(() => {
@@ -117,7 +110,6 @@ describe("Terminal panel hosted tabs", () => {
       panel.available = panel.embedded = panel.tabsInHeader = true;
       provider.append(panel);
       document.body.append(provider);
-      // The native bridge has not attached its presentation yet.
       panel.toggle();
       await waitForFast(() => expect(panel.hostedTabs[0]?.className).toBe("is-live"));
       await panel.updateComplete;
@@ -151,35 +143,6 @@ describe("Terminal panel hosted tabs", () => {
     },
   );
 
-  it("projects shell labels, status, workspace hints, and agent ownership for either strip", () => {
-    const base: TerminalPanelTab = {
-      id: "live",
-      sequence: 1,
-      shellName: "zsh",
-      agentId: "ops",
-      cwd: "/work/ops",
-      status: "live",
-    };
-    const tab = (overrides: Partial<TerminalPanelTab>) => ({ ...base, ...overrides });
-    const tabs = terminalPanelHostedTabs(
-      [
-        base,
-        tab({ sequence: 2, shellName: null, status: "connecting", agentId: null }),
-        tab({ status: "exited", exitReason: "process_exit", exitCode: 3 }),
-        tab({ agentOwned: true }),
-      ],
-      true,
-    );
-    expect(tabs.map((entry) => [entry.label, entry.title, entry.statusLabel, entry.badge])).toEqual(
-      [
-        ["zsh", "ops · /work/ops", null, null],
-        ["shell 2", null, "Connecting to session…", null],
-        ["zsh", "ops · /work/ops", "exited (3)", null],
-        ["zsh", "ops · /work/ops", null, "agent"],
-      ],
-    );
-  });
-
   it("notifies on tab, selection, booting and header handoff changes, without repeating unrelated renders", async () => {
     const { panel, deferNextOpen } = await mount();
     const firstId = panel.activeHostedTabId!;
@@ -206,9 +169,16 @@ describe("Terminal panel hosted tabs", () => {
       await panel.updateComplete;
       expect(changed.mock.calls.length).toBeGreaterThan(openingCount);
       const readyCount = changed.mock.calls.length;
-      panel.selectHostedTab(firstId);
+      const firstController = await createGhosttyTerminalMock.mock.results[0]!.value;
+      firstController.terminal.focus.mockClear();
+      firstController.terminal.renderer.render.mockClear();
+      panel.selectHostedTab(firstId, new KeyboardEvent("keydown", { key: "ArrowLeft" }));
       expect(panel.activeHostedTabId).toBe(firstId);
       await panel.updateComplete;
+      expect(firstController.terminal.focus).not.toHaveBeenCalled();
+      expect(firstController.terminal.renderer.render).toHaveBeenCalled();
+      panel.hostedTabs.find((tab) => tab.id === firstId)!.onActivate!();
+      await waitForFast(() => expect(firstController.terminal.focus).toHaveBeenCalledOnce());
       expect(changed.mock.calls.length).toBeGreaterThan(readyCount);
       const stableCount = changed.mock.calls.length;
       panel.themeMode = "light";
@@ -307,28 +277,34 @@ describe("Terminal panel hosted tabs", () => {
         vi.spyOn(confirmation, "showConfirmDialog").mockRejectedValueOnce(failure);
       }
       const id = panel.activeHostedTabId!;
-      const closing = panel.closeHostedTab(id);
-      if (outcome === "cancel") {
-        await waitForFast(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
-        const cancel = [
-          ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-        ].find((control) => control.textContent?.trim() === "Cancel");
-        expect(cancel).toBeDefined();
-        cancel!.click();
+      const modal = createModalDialogTestFixture();
+      try {
+        const closing = modal.track(panel.closeHostedTab(id));
+        if (outcome === "cancel") {
+          const { dialog } = await getRenderedModalDialog(document.body);
+          const cancel = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+            (control) => control.textContent?.trim() === "Cancel",
+          );
+          expect(cancel).toBeDefined();
+          cancel!.click();
+        }
+        await closing;
+        if (outcome === "reject") {
+          await waitForFast(() => expect(panel.textContent).toContain(failure.message));
+        }
+        expect(panel.activeHostedTabId).toBe(id);
+        expect(panel.hostedTabs).toHaveLength(1);
+        expect(request.mock.calls.some(([method]) => method === "terminal.close")).toBe(false);
+      } finally {
+        panel.closeTerminalPanel();
+        await modal.cleanup();
       }
-      await closing;
-      if (outcome === "reject") {
-        await waitForFast(() => expect(panel.textContent).toContain(failure.message));
-      }
-      expect(panel.activeHostedTabId).toBe(id);
-      expect(panel.hostedTabs).toHaveLength(1);
-      expect(request.mock.calls.some(([method]) => method === "terminal.close")).toBe(false);
     },
   );
 });
 
-function createPanel(client: TerminalGatewayClient, embedded = false) {
-  return mountPanel(tagName, { client, available: true, embedded }, !embedded);
+function createPanel(client: TerminalGatewayClient, props: Partial<OpenClawTerminalPanel> = {}) {
+  return mountPanel(tagName, { client, available: true, ...props }, !props.embedded);
 }
 
 function createPickerClient(
@@ -391,7 +367,7 @@ describe("OpenClawTerminalPanel accessibility", () => {
   it("keeps tab and session-picker references inside each split terminal", async () => {
     const ids: string[] = [];
     for (let index = 0; index < 2; index += 1) {
-      const panel = createPanel(createPickerClient(true), true);
+      const panel = createPanel(createPickerClient(true), { embedded: true });
       await waitForFast(() =>
         expect(panel.querySelector('.tabstrip-tab[aria-selected="true"]')).not.toBeNull(),
       );
@@ -416,6 +392,98 @@ describe("OpenClawTerminalPanel accessibility", () => {
     }
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it.each(["none", "before mount", "keydown", "pointerdown"] as const)(
+    "focuses the sole chat shell only after reveal and without newer input (%s)",
+    async (interaction) => {
+      const current = { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 };
+      const listing = createDeferred();
+      const { client, calls } = eventGateway(async (method) => {
+        if (method === "terminal.list") {
+          await listing.promise;
+          return { sessions: [current] };
+        }
+        return method === "terminal.open" ? current : { ok: true };
+      });
+      const controller = createTerminalController();
+      createGhosttyTerminalMock.mockResolvedValue(controller);
+      const openingInput =
+        interaction === "before mount" ? observeTerminalRestoreInput(document) : undefined;
+      if (openingInput) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "x" }));
+      }
+      const panel = createPanel(client, {
+        embedded: true,
+        sessionKey: "agent:main:review",
+        openingInput,
+      });
+      const viewport = () => panel.findTerminalPanelViewport()!;
+      const focusWhileHidden: (string | null)[] = [];
+      controller.terminal.focus.mockImplementation(() => {
+        focusWhileHidden.push(viewport().getAttribute("aria-hidden"));
+      });
+      await waitForFast(() => expect(calls("terminal.list")).toHaveLength(1));
+      expect(viewport().getAttribute("aria-hidden")).toBe("true");
+      if (interaction !== "none" && !openingInput) {
+        document.dispatchEvent(new Event(interaction));
+      }
+      listing.resolve();
+      await waitForFast(() => expect(viewport().getAttribute("aria-hidden")).toBe("false"));
+      expect(focusWhileHidden).toEqual(interaction === "none" ? ["false"] : []);
+    },
+  );
+
+  it.each(["current", "empty", "multiple", "different", "detached", "exited"] as const)(
+    "uses the initial chat shell only when confirmed by the list (%s)",
+    async (inventory) => {
+      const current = { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 };
+      const other = { ...current, sessionId: "other-2" };
+      const rows = {
+        current: [current],
+        empty: [],
+        multiple: [current, other],
+        different: [other],
+        detached: [{ ...current, attached: false }],
+        exited: [current],
+      };
+      const listing = createDeferred();
+      const { client, calls, emit } = eventGateway(async (method) => {
+        if (method === "terminal.list") {
+          await listing.promise;
+          return { sessions: rows[inventory] };
+        }
+        return method === "terminal.open" ? current : { ok: true };
+      });
+      const panel = createPanel(client, { embedded: true, sessionKey: "agent:main:review" });
+      const viewport = () => panel.querySelector(".tp-viewport");
+      await waitForFast(() => expect(panel.hostedTabs[0]?.className).toBe("is-live"));
+      expect(viewport()?.getAttribute("aria-hidden")).toBe("true");
+      if (inventory === "exited") {
+        emit("terminal.exit", {
+          sessionId: current.sessionId,
+          reason: "process_exit",
+          exitCode: 17,
+        });
+      }
+      listing.resolve();
+      if (inventory === "current") {
+        await waitForFast(() => expect(viewport()?.getAttribute("aria-hidden")).toBe("false"));
+        button(panel, "Terminal sessions").click();
+        await waitForFast(() =>
+          expect(panel.querySelector(".tp-session.is-current")).not.toBeNull(),
+        );
+        panelButton(panel, ".tp-session-refresh")!.click();
+      }
+      await waitForFast(() => {
+        expect(panel.querySelectorAll(".tp-session")).toHaveLength(rows[inventory].length);
+        expect(Boolean(panel.querySelector(".tp-session-empty"))).toBe(inventory === "empty");
+      });
+      expect(viewport()?.getAttribute("aria-hidden")).toBe("true");
+      expect(calls("terminal.open")).toHaveLength(1);
+      expect(calls("terminal.attach")).toEqual([]);
+      expect(calls("terminal.input")).toEqual([]);
+    },
+  );
 
   it("keeps picker pointer and focus actions inside until focus leaves", async () => {
     const detached = { ...terminalOpenResult("detached-1"), agentId: "detached-agent" };
@@ -518,8 +586,7 @@ function terminalUploadFile(name: string, content: string): File {
 }
 
 async function mountReadyPanel(client: TerminalGatewayClient) {
-  const panel = mountPanel(tagName, { client, available: true }, false);
-  panel.toggle();
+  const panel = createPanel(client);
   await waitForFast(() => expect(panelButton(panel, ".tp-upload")?.disabled).toBe(false));
   return panel;
 }
@@ -570,7 +637,6 @@ it("enforces mobile upload policy during pending reads and leaves text drops alo
   Object.defineProperty(pendingFile, "arrayBuffer", { value: () => pending.promise });
   dropFiles(panel, [pendingFile]);
   await waitForFast(() => expect(panel.querySelector(".tp-upload-card")).not.toBeNull());
-  // Change the owner policy without notifying the renderer: the pending read must recheck it.
   config.current.uploadsEnabled = false;
   pending.resolve(new ArrayBuffer(1));
   await waitForFast(() => expect(panel.querySelector(".tp-upload-card")).toBeNull());

@@ -1,4 +1,3 @@
-// Verifies group-policy normalization and runtime resolution.
 import { describe, expect, it } from "vitest";
 import { parseConcreteConfigPath } from "../shared/dot-path.js";
 import { resolveMergedAccountConfig } from "./channel-account-config.js";
@@ -11,191 +10,153 @@ import {
   resolveChannelGroupsConfigPath,
   resolveToolsBySender,
 } from "./group-policy.js";
+import {
+  buildChannelGroupsScopeTree,
+  resolveScopeRequireMention,
+  resolveScopeToolsPolicy,
+} from "./group-scope-tree.js";
 
 describe("resolveChannelGroupPolicy", () => {
-  it("allows configured groups when groupPolicy=allowlist", () => {
-    const cfg = {
-      channels: {
-        whatsapp: {
-          groupPolicy: "allowlist",
-          groups: {
-            "123@g.us": { requireMention: true },
+  const whatsapp = (config: Record<string, unknown>) =>
+    ({ channels: { whatsapp: config } }) as OpenClawConfig;
+
+  it.each(["ops.team", "Ops Team", "ops-team"])(
+    "uses group restrictions from the Telegram account stored as %s",
+    (accountKey) => {
+      const groups = { "-1001": { requireMention: true, tools: { deny: ["exec"] } } };
+      const cfg = {
+        channels: {
+          telegram: {
+            groupPolicy: "open",
+            groups: { "*": { requireMention: false, tools: { allow: ["read"] } } },
+            accounts: { [accountKey]: { groupPolicy: "allowlist", groups }, other: {} },
           },
         },
-      },
-    } as OpenClawConfig;
+      } satisfies OpenClawConfig;
+      const params = { cfg, channel: "telegram", accountId: "ops-team" } as const;
+      const scope = {
+        tree: buildChannelGroupsScopeTree(cfg, "telegram", "ops-team"),
+        path: ["-1001"],
+      };
+      expect({
+        unlistedAllowed: resolveChannelGroupPolicy({ ...params, groupId: "-1002" }).allowed,
+        requireMention: resolveScopeRequireMention(scope),
+        tools: resolveScopeToolsPolicy({ ...scope, messageProvider: "telegram" }),
+        groupsPath: resolveChannelGroupsConfigPath({ ...params, groups }),
+      }).toEqual({
+        unlistedAllowed: false,
+        requireMention: true,
+        tools: { deny: ["exec"] },
+        groupsPath: `channels.telegram.accounts[${JSON.stringify(accountKey)}].groups`,
+      });
+    },
+  );
 
-    const policy = resolveChannelGroupPolicy({
-      cfg,
-      channel: "whatsapp",
-      groupId: "123@g.us",
-    });
-
-    expect(policy.allowlistEnabled).toBe(true);
-    expect(policy.allowed).toBe(true);
-  });
-
-  it("blocks all groups when groupPolicy=disabled", () => {
+  it("enforces a Telegram account allowlist without an explicit groups map", () => {
     const cfg = {
       channels: {
-        whatsapp: {
-          groupPolicy: "disabled",
-          groups: {
-            "*": { requireMention: false },
-          },
-        },
+        telegram: { groupPolicy: "open", accounts: { "Ops Team": { groupPolicy: "allowlist" } } },
       },
-    } as OpenClawConfig;
-
-    const policy = resolveChannelGroupPolicy({
-      cfg,
-      channel: "whatsapp",
-      groupId: "123@g.us",
-    });
-
-    expect(policy.allowed).toBe(false);
-  });
-
-  it("respects account-scoped groupPolicy overrides", () => {
-    const cfg = {
-      channels: {
-        whatsapp: {
-          groupPolicy: "open",
-          accounts: {
-            work: {
-              groupPolicy: "allowlist",
-            },
-          },
-        },
-      },
-    } as OpenClawConfig;
-
-    const policy = resolveChannelGroupPolicy({
-      cfg,
-      channel: "whatsapp",
-      accountId: "work",
-      groupId: "123@g.us",
-    });
-
-    expect(policy.allowlistEnabled).toBe(true);
-    expect(policy.allowed).toBe(false);
+    } satisfies OpenClawConfig;
+    expect(
+      resolveChannelGroupPolicy({
+        cfg,
+        channel: "telegram",
+        accountId: "ops-team",
+        groupId: "-1002",
+      }),
+    ).toMatchObject({ allowlistEnabled: true, allowed: false });
   });
 
   it.each([
-    ["allows groups when groupPolicy=allowlist with hasGroupAllowFrom but no groups", true, true],
+    {
+      name: "allows configured groups on an allowlist",
+      config: { groupPolicy: "allowlist", groups: { "123@g.us": { requireMention: true } } },
+      accountId: undefined,
+      hasGroupAllowFrom: false,
+      allowed: true,
+    },
+    {
+      name: "blocks disabled groups despite a wildcard",
+      config: { groupPolicy: "disabled", groups: { "*": { requireMention: false } } },
+      accountId: undefined,
+      hasGroupAllowFrom: false,
+      allowed: false,
+    },
+    {
+      name: "respects account-scoped allowlist overrides",
+      config: { groupPolicy: "open", accounts: { work: { groupPolicy: "allowlist" } } },
+      accountId: "work",
+      hasGroupAllowFrom: false,
+      allowed: false,
+    },
+    {
+      name: "keeps the WhatsApp root allowlist when its account reader would miss the key",
+      config: { groupPolicy: "allowlist", accounts: { "ops.team": { groupPolicy: "open" } } },
+      accountId: "ops-team",
+      hasGroupAllowFrom: false,
+      allowed: false,
+    },
+    ...[false, true].map((hasGroupAllowFrom) => ({
+      name: `requires sender filtering without configured groups (${hasGroupAllowFrom})`,
+      config: { groupPolicy: "allowlist" },
+      accountId: undefined,
+      hasGroupAllowFrom,
+      allowed: hasGroupAllowFrom,
+    })),
+  ])("$name", ({ config, accountId, hasGroupAllowFrom, allowed }) => {
+    expect(
+      resolveChannelGroupPolicy({
+        cfg: whatsapp(config),
+        channel: "whatsapp",
+        groupId: "123@g.us",
+        accountId,
+        hasGroupAllowFrom,
+      }),
+    ).toMatchObject({ allowlistEnabled: true, allowed });
+  });
+
+  it.each([undefined, true])(
+    "defaults configured groups to no mention only with channel opt-in (%s)",
+    (configuredGroupDefaultsToNoMention) => {
+      expect(
+        resolveChannelGroupRequireMention({
+          cfg: whatsapp({ groups: { "123@g.us": {} } }),
+          channel: "whatsapp",
+          groupId: "123@g.us",
+          configuredGroupDefaultsToNoMention,
+        }),
+      ).toBe(!configuredGroupDefaultsToNoMention);
+    },
+  );
+
+  it.each([
+    ["inherits root groups for an empty account map (#79427)", {}, "-100root", true],
     [
-      "still fails closed when groupPolicy=allowlist without groups or groupAllowFrom",
-      false,
+      "selects populated account groups",
+      { "-100account": { requireMention: false } },
+      "-100account",
+      true,
+    ],
+    [
+      "does not merge root groups into populated account groups",
+      { "-100account": { requireMention: false } },
+      "-100root",
       false,
     ],
-  ] as const)("%s", (_name, hasGroupAllowFrom, allowed) => {
-    const cfg = {
-      channels: {
-        whatsapp: {
-          groupPolicy: "allowlist",
-        },
-      },
-    } as OpenClawConfig;
-
-    const policy = resolveChannelGroupPolicy({
-      cfg,
-      channel: "whatsapp",
-      groupId: "123@g.us",
-      hasGroupAllowFrom,
-    });
-
-    expect(policy.allowlistEnabled).toBe(true);
-    expect(policy.allowed).toBe(allowed);
-  });
-
-  it("can default explicitly configured groups to no mention for channels that opt in", () => {
-    const cfg = {
-      channels: {
-        whatsapp: {
-          groups: {
-            "123@g.us": {},
-          },
-        },
-      },
-    } as OpenClawConfig;
-
-    expect(
-      resolveChannelGroupRequireMention({
-        cfg,
-        channel: "whatsapp",
-        groupId: "123@g.us",
-      }),
-    ).toBe(true);
-    expect(
-      resolveChannelGroupRequireMention({
-        cfg,
-        channel: "whatsapp",
-        groupId: "123@g.us",
-        configuredGroupDefaultsToNoMention: true,
-      }),
-    ).toBe(false);
-  });
-
-  it("falls back to root channel groups when account.groups is an empty object (regression: #79427)", () => {
+  ] as const)("%s", (_name, groups, groupId, allowed) => {
     const cfg = {
       channels: {
         telegram: {
           groupPolicy: "allowlist",
-          groups: {
-            "-100123": { requireMention: false },
-          },
-          accounts: {
-            default: { botToken: "123:default", groups: {} },
-          },
+          groups: { "-100root": { requireMention: false } },
+          accounts: { default: { botToken: "123:default", groups } },
         },
       },
     } as OpenClawConfig;
-
-    const policy = resolveChannelGroupPolicy({
-      cfg,
-      channel: "telegram",
-      groupId: "-100123",
-      accountId: "default",
-    });
-
-    expect(policy.allowlistEnabled).toBe(true);
-    expect(policy.allowed).toBe(true);
-  });
-
-  it("uses populated account.groups instead of root when both are configured", () => {
-    const cfg = {
-      channels: {
-        telegram: {
-          groupPolicy: "allowlist",
-          groups: {
-            "-100root": { requireMention: false },
-          },
-          accounts: {
-            default: {
-              botToken: "123:default",
-              groups: { "-100account": { requireMention: false } },
-            },
-          },
-        },
-      },
-    } as OpenClawConfig;
-
     expect(
-      resolveChannelGroupPolicy({
-        cfg,
-        channel: "telegram",
-        groupId: "-100account",
-        accountId: "default",
-      }).allowed,
-    ).toBe(true);
-    expect(
-      resolveChannelGroupPolicy({
-        cfg,
-        channel: "telegram",
-        groupId: "-100root",
-        accountId: "default",
-      }).allowed,
-    ).toBe(false);
+      resolveChannelGroupPolicy({ cfg, channel: "telegram", groupId, accountId: "default" }),
+    ).toMatchObject({ allowlistEnabled: true, allowed });
   });
 });
 
@@ -438,5 +399,30 @@ describe("resolveToolsBySender", () => {
         senderName: "alice",
       }),
     ).toEqual({ deny: ["exec"] });
+  });
+
+  it("matches sender aliases after the main id within each key type", () => {
+    const sender = {
+      messageProvider: "signal",
+      senderId: "+15550001111",
+      senderAliases: ["uuid:abc"],
+    };
+    const policies = {
+      channel: { "channel:signal:uuid:abc": { deny: ["exec"] } },
+      mainId: { "id:+15550001111": { allow: ["exec"] } },
+      alias: { "id:uuid:abc": { deny: ["read"] } },
+    };
+    expect(
+      resolveToolsBySender({
+        toolsBySender: { ...policies.mainId, ...policies.channel, "*": { allow: ["*"] } },
+        ...sender,
+      }),
+    ).toEqual({ deny: ["exec"] });
+    expect(
+      resolveToolsBySender({ toolsBySender: { ...policies.alias, ...policies.mainId }, ...sender }),
+    ).toEqual({ allow: ["exec"] });
+    expect(
+      resolveToolsBySender({ toolsBySender: { ...policies.alias, "*": {} }, ...sender }),
+    ).toEqual({ deny: ["read"] });
   });
 });

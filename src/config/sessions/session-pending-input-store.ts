@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
-import type { SessionInputLifecycleAdmission } from "./restart-resume.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import {
@@ -18,16 +19,18 @@ import { runSessionActorCommand } from "./session-actor-scope.js";
 import { acquireSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { getSessionInputActor, throwSessionInputActorFailure } from "./session-input-actor.js";
+import type { SessionInputLifecycleAdmission } from "./session-input-lifecycle.js";
 import { prepareMemoryPendingInputStore } from "./session-pending-input-memory-store.js";
 import {
   readPendingInputMutationReceipt,
   type PendingInputCustodyGrant,
   type PendingInputMutation,
+  type PendingInputMutationGuard,
   type PendingInputMutationReceipt,
   type PendingInputRead,
 } from "./session-pending-input-operations.types.js";
 import { captureSessionStoreReadTarget } from "./session-store-read-target.js";
-import { buildRestartRecoveryExpectedState } from "./session-transcript-turn-state.js";
+import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import {
   settleSessionWorkerReceipt,
   type SessionWorkerReceiptAdmission,
@@ -54,8 +57,9 @@ export async function preparePendingInputStore(
     throw new Error("Restart resume requires a durable session.");
   }
   if (memoryOwner) {
+    assertCurrent();
     const acquired = await acquireSessionActorStorage(scope, {
-      lifetime: { assertCurrent, assertReadable: assertCurrent },
+      lifetime: { assertCurrent() {}, assertReadable() {} },
       authority: { assertCurrent, authorize: assertCurrent },
     });
     if (!acquired) {
@@ -73,7 +77,7 @@ export async function preparePendingInputStore(
     throw new Error("Restart resume requires the current input actor.");
   }
   const logical = resolveSqliteScope({ ...captured, storePath: undefined });
-  const target = captureSessionStoreReadTarget(
+  const target = await captureSessionStoreReadTarget(
     captured,
     "Pending input changed its captured database owner",
   );
@@ -97,7 +101,8 @@ export async function preparePendingInputStore(
   ) {
     throw new Error("Input actor changed the pending input's physical target");
   }
-  const readTarget = target.resolve(resolved);
+  const readTarget = await target.resolve(resolved);
+  assertCurrent();
   const identity = readTarget.identity;
   if (!identity.key.startsWith("file:")) {
     throw new Error("Pending input changed its captured database owner");
@@ -109,7 +114,7 @@ export async function preparePendingInputStore(
   let revoked = false;
   let revokeCustody = () => {};
   const pending = new Set<Promise<unknown>>();
-  const failures: unknown[] = [];
+  const failures = new Set<unknown>();
   const drain = async () => {
     while (pending.size) {
       await Promise.allSettled(pending);
@@ -117,9 +122,7 @@ export async function preparePendingInputStore(
   };
   const settled = async () => {
     await drain();
-    if (failures.length) {
-      throw failures[0];
-    }
+    throwSqliteLifecycleErrors([...failures], "Pending input settlement failed");
   };
   const unregister = registerOpenClawAgentDatabaseAsyncResource({
     agentId: options.agentId ?? resolved.agentId,
@@ -130,10 +133,29 @@ export async function preparePendingInputStore(
     },
     close: drain,
   });
-  const assertOpen = () => {
+  const assertLifetimeCurrent = () => {
     if (revoked) {
       throw new Error("Pending input database owner has closed");
     }
+  };
+  const prepareExistingWorker = async () => {
+    const assertOwner = () => {
+      assertLifetimeCurrent();
+      assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
+    };
+    assertOwner();
+    await withSessionEntryWorker(
+      options,
+      identity.key.slice(5),
+      assertOwner,
+      async (execution, source) => {
+        await execution.runExisting(source, async () => true);
+      },
+    );
+    assertOwner();
+  };
+  const assertOpen = () => {
+    assertLifetimeCurrent();
     assertSource();
   };
   const track = <T>(operation: Promise<T>): Promise<T> => {
@@ -141,7 +163,7 @@ export async function preparePendingInputStore(
     void operation.then(
       () => pending.delete(operation),
       (error: unknown) => {
-        failures.push(error);
+        failures.add(error);
         pending.delete(operation);
       },
     );
@@ -168,7 +190,16 @@ export async function preparePendingInputStore(
   };
   return {
     sessionActor: undefined,
+    preparePendingClaim: () => readTarget.preparePendingClaim(prepareExistingWorker),
     assertCurrent: assertOpen,
+    assertReadCurrent() {
+      assertLifetimeCurrent();
+      const operation = readTarget.assertCurrentAsync().then(assertLifetimeCurrent);
+      pending.add(operation);
+      const untrack = () => pending.delete(operation);
+      void operation.then(untrack, untrack);
+      return operation;
+    },
     async withAdmission<T>(operation: () => Promise<T>, reentrant: boolean): Promise<T> {
       let entered = false;
       const run = () =>
@@ -237,11 +268,10 @@ export async function preparePendingInputStore(
         })(),
       );
     },
-    // Released SDK completion retains immediate transaction semantics; stage/finish use workers.
     nativeMutation,
     mutate(
       input: PendingInputMutation,
-      guard: (stage: "transaction" | "commit", facts?: PendingInputCustodyGrant) => void,
+      guard: PendingInputMutationGuard,
       publish?: (
         facts: PendingInputCustodyGrant | undefined,
         assertSourceCurrent: () => void,
@@ -249,7 +279,23 @@ export async function preparePendingInputStore(
     ) {
       return track(
         (async () => {
-          assertOpen();
+          const renewal =
+            input.kind === "stage"
+              ? undefined
+              : readTarget.preparePendingSettlement(
+                  input.kind === "complete" ||
+                    (input.kind === "finish" && input.disposition === "cancelled")
+                    ? prepareExistingWorker
+                    : undefined,
+                );
+          const renewed = renewal && (await renewal);
+          const assertMutationOpen = renewed
+            ? () => {
+                assertLifetimeCurrent();
+                renewed();
+              }
+            : assertOpen;
+          assertMutationOpen();
           if (inputActor && input.kind === "stage") {
             let committedFacts: PendingInputCustodyGrant | undefined;
             let authorityFailure: unknown;
@@ -263,7 +309,7 @@ export async function preparePendingInputStore(
                   ) {
                     // SAFETY: The actor delegates the same pending-input kernel and grant.
                     committedFacts = publication as PendingInputCustodyGrant;
-                    guard(stage, committedFacts);
+                    guard(stage, committedFacts, assertOpen);
                   }
                   assertOpen();
                 } catch (error) {
@@ -272,7 +318,9 @@ export async function preparePendingInputStore(
                 }
               },
             };
-            let expectedState: ReturnType<typeof buildRestartRecoveryExpectedState> | undefined;
+            let expectedState:
+              | ReturnType<typeof buildSessionTranscriptTurnExpectedState>
+              | undefined;
             let receipt: PendingInputMutationReceipt | undefined;
             const outcome = await runSessionActorCommand(
               inputActor.actor,
@@ -287,9 +335,9 @@ export async function preparePendingInputStore(
                 if (!entry) {
                   throw new Error("Input actor lost its staged session");
                 }
-                // Select lifecycle facts inside the FIFO, then retain them across version rebasing.
                 const resume = input.expected.existing ? undefined : lifecycleAdmission;
-                expectedState ??= resume?.expectedState ?? buildRestartRecoveryExpectedState(entry);
+                expectedState ??=
+                  resume?.expectedState ?? buildSessionTranscriptTurnExpectedState(entry);
                 return inputActor.actor.acceptInput(
                   {
                     commandId: randomUUID(),
@@ -337,12 +385,12 @@ export async function preparePendingInputStore(
             }
             // SAFETY: The paired kernel sends bounded row facts, never host authority.
             committedFacts = facts.publication as PendingInputCustodyGrant;
-            guard(stage, committedFacts);
+            guard(stage, committedFacts, assertMutationOpen);
           };
           return withSessionEntryWorker(
             options,
             identity?.key.slice(5),
-            assertOpen,
+            assertMutationOpen,
             async (execution, source) => {
               const result = await execution.runExisting(source, async (worker) => {
                 const receipt = await settleSessionWorkerReceipt(
@@ -353,8 +401,8 @@ export async function preparePendingInputStore(
                   "Pending input native commitment is unknown; do not replay",
                 );
                 if (publish) {
-                  assertOpen();
-                  publish(committedFacts, assertOpen);
+                  assertMutationOpen();
+                  publish(committedFacts, assertMutationOpen);
                 }
                 return receipt;
               });

@@ -1,14 +1,31 @@
 import { isDeepStrictEqual } from "node:util";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ProviderPlugin } from "../../../plugins/types.js";
+import { accessProgramLabels } from "../../../shared/model-access-program.js";
+import { recordAccessProgramFallback } from "../../access-program-fallback.js";
+import {
+  assertRunAccessProgramAllowed,
+  readRunAccessProgramPolicy,
+} from "../../admitted-run-context.js";
 import type { AuthProfileCredential } from "../../auth-profiles/types.js";
 import { FailoverError } from "../../failover-error.js";
+import { resolveAgentHarnessPreparedAuthSupport } from "../../harness/support.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
-import { resolveModelCatalogAccessPrograms } from "../../model-catalog-access-programs.js";
+import {
+  consumesCyberAccessPrograms,
+  resolveModelCatalogAccessPrograms,
+  resolveOperatorCompatibleCyberAccessProgram,
+} from "../../model-catalog-access-programs.js";
 import { getPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-auth.js";
+import {
+  isPreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeSupersededBeforeRequestError,
+} from "../../prepared-model-runtime.errors.js";
+import type { AgentRuntimeAuthPlan } from "../../runtime-plan/types.js";
+import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-// OAuth refresh rotates tokens without changing the account that discovery observed.
-// The provider owns account-and-user identity; workspace ids or optional emails are not enough.
 function isSameDiscoveredAccount(
   discovered: AuthProfileCredential | undefined,
   credential: AuthProfileCredential,
@@ -31,32 +48,41 @@ function isSameDiscoveredAccount(
   );
 }
 
-/** Session overrides need current account evidence; model configuration remains explicit policy. */
-export async function prepareEmbeddedAccessProgramGuard(
+export async function prepareAttemptAccessPrograms(
   attempt: Pick<
     EmbeddedRunAttemptParams,
-    | "cyberAccessProgram"
-    | "preparedModelRuntime"
-    | "authProfileId"
-    | "authProfileStore"
-    | "provider"
-    | "modelId"
-    | "runtimePlan"
-  >,
-): Promise<(() => void) | undefined> {
-  const program = attempt.cyberAccessProgram;
-  if (program === undefined || program === "standard") {
-    return undefined;
+    "preparedModelRuntime" | "authProfileId" | "authProfileStore" | "provider" | "modelId"
+  > & { auth?: AgentRuntimeAuthPlan; runtimeId: string },
+  requiredProgram?: CyberAccessProgram,
+): Promise<() => CyberAccessProgram[] | undefined> {
+  const route = attempt.auth?.modelRoute;
+  if (
+    !consumesCyberAccessPrograms({
+      provider: attempt.provider,
+      runtimeId: attempt.runtimeId,
+      route,
+    })
+  ) {
+    return () => undefined;
   }
   const runtime = attempt.preparedModelRuntime;
   const profileId = attempt.authProfileId;
-  const credential = profileId ? attempt.authProfileStore?.profiles[profileId] : undefined;
+  const authStore = attempt.authProfileStore;
+  const credential = profileId ? authStore?.profiles[profileId] : undefined;
+  const provider = runtime?.pluginRegistry?.providers.find(
+    (entry) => entry.provider.id === attempt.provider,
+  )?.provider;
+  const runtimeAuth =
+    resolveAgentHarnessPreparedAuthSupport({ plan: attempt.auth })?.source === "harness"
+      ? { id: attempt.runtimeId, source: "native" as const }
+      : undefined;
   const selectedCredential = resolveSelectedModelCredential({
     provider: attempt.provider,
     profileId,
-    mode: credential?.type ?? attempt.runtimePlan?.auth.selectedAuthMode,
+    mode: credential?.type ?? attempt.auth?.selectedAuthMode,
+    runtimeAuth,
   });
-  const account =
+  let account =
     runtime?.accountCatalog && profileId && credential
       ? await runtime.accountCatalog.acquire({
           profileId,
@@ -65,11 +91,11 @@ export async function prepareEmbeddedAccessProgramGuard(
           load: async () => [],
         })
       : undefined;
-  const check = () => {
+  const read = () => {
+    if (runtime && !runtime.isCurrent()) {
+      return undefined;
+    }
     const snapshot = runtime?.readFullModelCatalog?.() ?? runtime?.modelCatalog;
-    // Direct discovery belongs to the current prepared runtime generation.
-    // A cold private catalog can reuse shared discovery only for the same account.
-    // A published empty private catalog is authoritative and must not fall back.
     const providerOutcomes =
       selectedCredential?.source === "direct"
         ? (snapshot?.providerOutcomes ?? [])
@@ -81,31 +107,195 @@ export async function prepareEmbeddedAccessProgramGuard(
               isSameDiscoveredAccount(
                 getPreparedModelFullCatalogAuth(snapshot)?.authStore.profiles[profileId],
                 credential,
-                runtime?.pluginRegistry?.providers.find(
-                  ({ provider }) => provider.id === attempt.provider,
-                )?.provider,
+                provider,
               )
             ? snapshot.providerOutcomes
             : [];
-    const programs =
-      snapshot &&
-      resolveModelCatalogAccessPrograms({
-        snapshot: { ...snapshot, providerOutcomes },
-        entry: { provider: attempt.provider, id: attempt.modelId },
-        evaluation: {
-          availability: true,
-          routeResolution: null,
-          selectedCredential,
-          selectedRoute: attempt.runtimePlan?.auth.modelRoute,
-        },
-        runtimeId: "openclaw",
-        isCurrent: () => runtime?.isCurrent() === true && account?.isCurrent() !== false,
+    return snapshot
+      ? resolveModelCatalogAccessPrograms({
+          snapshot: { ...snapshot, providerOutcomes },
+          entry: { provider: attempt.provider, id: attempt.modelId },
+          evaluation: {
+            availability: true,
+            routeResolution: null,
+            selectedCredential,
+            selectedRoute: attempt.auth?.modelRoute,
+            ...(runtimeAuth ? { runtimeAuth } : {}),
+          },
+          runtimeId: attempt.runtimeId,
+          isCurrent: () => runtime?.isCurrent() === true && account?.isCurrent() !== false,
+        })
+      : undefined;
+  };
+  if (
+    requiredProgram &&
+    runtime?.isCurrent() &&
+    account?.isCurrent() !== false &&
+    route?.requestTransportOverrides !== "present" &&
+    !read()?.includes(requiredProgram)
+  ) {
+    if (selectedCredential?.source === "direct") {
+      await runtime.loadFullModelCatalog?.({
+        providerIds: [attempt.provider],
+        includeNative: false,
+        refresh: true,
+        wait: true,
       });
+    } else if (
+      selectedCredential?.source === "profile" &&
+      credential &&
+      authStore &&
+      provider?.catalog &&
+      runtime.accountCatalog
+    ) {
+      const workspaceDir = runtime.workspaceDir ?? runtime.catalogOwner?.workspaceDir;
+      if (workspaceDir) {
+        account = await runtime.accountCatalog.acquire({
+          profileId: selectedCredential.profileId,
+          credential,
+          refresh: true,
+          allowDiscovery: true,
+          load: async (assertCurrent) => {
+            const { loadSelectedProviderAccountCatalog } =
+              await import("../../models-config.providers.catalog-context.js");
+            return loadSelectedProviderAccountCatalog({
+              provider,
+              providerId: attempt.provider,
+              profileId: selectedCredential.profileId,
+              authStore,
+              config: runtime.config,
+              agentDir: runtime.agentDir,
+              workspaceDir,
+              refresh: true,
+              isCurrent: runtime.isCurrent,
+              assertCurrent,
+            });
+          },
+        });
+      }
+    }
+  }
+  return read;
+}
+
+export async function readDispatchAccessPrograms(
+  input: {
+    runInput: Pick<PreparedEmbeddedAttemptDispatchInput["runInput"], "preparedModelRuntime">;
+    preparedRuntime: Pick<
+      PreparedEmbeddedAttemptDispatchInput["preparedRuntime"],
+      "provider" | "modelId" | "resolveRunAttemptAuthProfileStore"
+    >;
+  },
+  runtime: Pick<
+    ReturnType<PreparedEmbeddedAttemptDispatchInput["preparedRuntime"]["snapshot"]>,
+    "activePreparedAuthPlan" | "lastProfileId"
+  > & {
+    agentHarness: Pick<
+      ReturnType<
+        PreparedEmbeddedAttemptDispatchInput["preparedRuntime"]["snapshot"]
+      >["agentHarness"],
+      "id"
+    >;
+  },
+  program: CyberAccessProgram | undefined,
+): Promise<CyberAccessProgram[] | undefined> {
+  const { preparedModelRuntime } = input.runInput;
+  const { provider, modelId } = input.preparedRuntime;
+  const auth = runtime.activePreparedAuthPlan;
+  const runtimeId = runtime.agentHarness.id;
+  if (
+    !consumesCyberAccessPrograms({ provider, runtimeId, route: auth.modelRoute }) ||
+    preparedModelRuntime?.isCurrent() !== true
+  ) {
+    return undefined;
+  }
+  const read = await prepareAttemptAccessPrograms(
+    {
+      preparedModelRuntime,
+      authProfileId: runtime.lastProfileId,
+      authProfileStore: input.preparedRuntime.resolveRunAttemptAuthProfileStore(),
+      provider,
+      modelId,
+      auth,
+      runtimeId,
+    },
+    program === "standard" ? undefined : program,
+  ).catch((error: unknown) => {
+    throw isPreparedModelRuntimePublicationSupersededError(error)
+      ? new PreparedModelRuntimeSupersededBeforeRequestError(error)
+      : error;
+  });
+  return read();
+}
+
+export async function prepareEmbeddedAccessProgramGuard(
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    | "cyberAccessProgram"
+    | "preparedModelRuntime"
+    | "authProfileId"
+    | "authProfileStore"
+    | "provider"
+    | "modelId"
+    | "runtimePlan"
+    | "admittedRunContext"
+  >,
+  extraParams?: Record<string, unknown>,
+): Promise<(() => void) | undefined> {
+  const selected =
+    attempt.cyberAccessProgram ?? asOptionalRecord(extraParams?.accessPrograms)?.cyber;
+  if (
+    selected !== undefined &&
+    selected !== "standard" &&
+    selected !== "daybreak_blue" &&
+    selected !== "daybreak_red"
+  ) {
+    throw new Error("Invalid OpenAI cyber access program.");
+  }
+  const readPrograms = await prepareAttemptAccessPrograms(
+    { ...attempt, auth: attempt.runtimePlan?.auth, runtimeId: "openclaw" },
+    selected === "standard" ? undefined : selected,
+  );
+  const initialPrograms = readPrograms();
+  const program = resolveOperatorCompatibleCyberAccessProgram(
+    readRunAccessProgramPolicy(attempt),
+    initialPrograms,
+    selected,
+  );
+  if (program !== selected && extraParams) {
+    extraParams.accessPrograms = { cyber: program };
+    if (selected !== undefined && program !== undefined) {
+      recordAccessProgramFallback(extraParams, selected, program);
+    }
+  }
+  const assertRole = () => assertRunAccessProgramAllowed(attempt, program);
+  assertRole();
+  if (
+    program === undefined ||
+    (program === "standard" &&
+      (initialPrograms === undefined ||
+        initialPrograms.length === 0 ||
+        initialPrograms.includes("standard")))
+  ) {
+    return undefined;
+  }
+  const check = () => {
+    assertRole();
+    const programs = readPrograms();
+    if (program === "standard" && (programs === undefined || programs.length === 0)) {
+      return;
+    }
     if (!programs?.includes(program)) {
+      const supported = programs?.map((value) => accessProgramLabels[value]);
+      const daybreak = programs?.find((value) => value !== "standard");
+      const guidance = !daybreak
+        ? "Turn Daybreak off for this chat."
+        : `Turn on Daybreak for this chat to use ${accessProgramLabels[daybreak]}.`;
       throw new FailoverError(
-        "This Daybreak program is not advertised for the current account, model, and runtime. Reset Access to the model default or refresh account capabilities.",
+        supported?.length
+          ? `${attempt.modelId} supports ${supported.join(" and ")}${supported.length === 1 ? " only" : ""}. This chat requested ${accessProgramLabels[program]}. ${guidance}`
+          : "This Daybreak program is not advertised for the current account, model, and runtime. Turn Daybreak off for this chat or refresh account capabilities.",
         {
-          // A stale session choice says nothing about shared credential health.
           reason: "format",
           provider: attempt.provider,
           model: attempt.modelId,

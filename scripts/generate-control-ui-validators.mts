@@ -36,6 +36,7 @@ import {
 import {
   SessionNarrationEventSchema,
   SessionObserverDigestSchema,
+  SessionsFilesGetResultSchema,
 } from "../packages/gateway-protocol/src/schema/sessions.js";
 import { TalkVoiceChangeEventSchema } from "../packages/gateway-protocol/src/schema/talk-voice.js";
 import { CHAT_TRANSCRIPT_METADATA_KEYS } from "../ui/src/pages/chat/chat-transcript-metadata.ts";
@@ -128,14 +129,21 @@ const validators: Array<[name: string, schema: TSchema, type: string, group: Gro
     'import("' + schemaRoot + 'sessions-goal.js").SessionsGoalClearParams',
     "session-input",
   ],
-  ...(["worktreeSource", "deviceFolder", "repository", "fastMode", "titleSource"] as const).map(
-    (key): [string, TSchema, string, Group] => [
-      `Session${key.charAt(0).toUpperCase()}${key.slice(1)}`,
-      SessionsCreateParamsSchema.properties[key],
-      `import("${schemaRoot}sessions-create.js").SessionsCreateParams["${key}"]`,
-      "session-input",
-    ],
-  ),
+  ...(
+    [
+      "worktreeSource",
+      "deviceFolder",
+      "repository",
+      "fastMode",
+      "cyberAccessProgram",
+      "titleSource",
+    ] as const
+  ).map((key): [string, TSchema, string, Group] => [
+    `Session${key.charAt(0).toUpperCase()}${key.slice(1)}`,
+    SessionsCreateParamsSchema.properties[key],
+    `import("${schemaRoot}sessions-create.js").SessionsCreateParams["${key}"]`,
+    "session-input",
+  ]),
   [
     "SessionPermissionMode",
     SessionPermissionModeSchema,
@@ -186,6 +194,12 @@ const validators: Array<[name: string, schema: TSchema, type: string, group: Gro
     'import("' + schemaRoot + 'talk-voice.js").TalkVoiceChangeEvent',
     "session-input",
   ],
+  [
+    "SessionFileReadMetadata",
+    Type.Pick(SessionsFilesGetResultSchema, ["root", "source"]),
+    'Pick<import("' + schemaRoot + 'sessions.js").SessionsFilesGetResult, "root" | "source">',
+    "session-input",
+  ],
 ];
 
 async function main() {
@@ -193,7 +207,6 @@ async function main() {
   if (args.some((arg) => arg !== "--check")) {
     throw new Error("Usage: pnpm ui:validators:gen [--check]");
   }
-  // Activity receipts are the only nested record; keep their cleaner schema-derived too.
   for (const schema of [AgentActivityItemSchema, AgentActivityDelegationSchema]) {
     if (ObjectOptions(schema).additionalProperties !== false) {
       throw new Error("Activity cleaners require closed records");
@@ -225,7 +238,6 @@ async function main() {
     "board",
   ] as const) {
     const selected = validators.filter((entry) => entry[3] === group);
-    // Share repeated shapes only within each existing lazy boundary.
     const shareSchemaFunctions = ["activity", "approvals", "session-input"].includes(group);
     const compiled = await compileStandaloneValidators(
       selected.map(([name, schema]) => ({
@@ -246,8 +258,6 @@ async function main() {
       target: "es2022",
       write: false,
       minifySyntax: true,
-      // Remove esbuild's physical input-path banners before canonical formatting.
-      // The TypeBox license is retained explicitly below.
       minifyWhitespace: true,
       legalComments: "none",
     });

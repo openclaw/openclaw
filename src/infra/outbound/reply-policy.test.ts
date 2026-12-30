@@ -1,5 +1,3 @@
-// Covers reply-to fanout and delivery policy consumption for explicit,
-// implicit, single-use, and disabled reply modes.
 import { describe, expect, it } from "vitest";
 import { createReplyToModeFilterForChannel } from "../../auto-reply/reply/reply-threading.js";
 import {

@@ -1,5 +1,5 @@
-// Registered executable surfaces retain receiver binding and instance lifetime.
 import { types } from "node:util";
+import { retainPluginOwnerWork } from "./plugin-instance-invocation.js";
 import {
   createPluginIteratorBindings,
   type PluginIteratorBindingOwner,
@@ -10,6 +10,7 @@ import {
   pluginInstanceState,
   setPluginOriginalValue,
 } from "./plugin-instance-scope.js";
+import type { PluginInstanceCallLease } from "./plugin-instance.types.js";
 import { mapPluginReturnPromise, resolvePluginReturnPromise } from "./plugin-return-value.js";
 import { createPluginToolExecutionBinding } from "./plugin-tool-execution.js";
 
@@ -40,7 +41,6 @@ const arrayCallbacks = new Set([
   "toSorted",
 ]);
 
-/** Native signatures distinguish callbacks, stored callables, and function invocation helpers. */
 function getPluginMethodArgumentKind(
   object: object,
   key: PropertyKey,
@@ -68,8 +68,6 @@ function getPluginMethodArgumentKind(
     prototype = Object.getPrototypeOf(prototype);
   }
   const parent = prototype && Object.getPrototypeOf(prototype);
-  // Intrinsic collection prototypes directly inherit their realm's Object.prototype.
-  // Own/subclass overrides remain ordinary plugin methods, including custom higher-order methods.
   if (!parent || Object.getPrototypeOf(parent) !== null) {
     return undefined;
   }
@@ -120,14 +118,15 @@ function bindNativeReceiver<T, R>(invoke: (receiver: T, args: unknown[]) => R) {
   };
 }
 
-type PluginInstanceBindingOwner = PluginIteratorBindingOwner & {
-  invoke: <T>(run: () => T) => T;
+type PluginInstanceBindingOwner = Omit<PluginIteratorBindingOwner, "lease"> & {
+  invoke: <T>(run: () => T, lease?: PluginInstanceCallLease) => T;
+  lease: (options?: { joinDisposal?: boolean; ownerLifetime?: true }) => PluginInstanceCallLease;
 };
 
-/** Registration facts and captured stream scopes share the instance's lifetime. */
 export function createPluginInstanceBindings(bindings: PluginInstanceBindingOwner) {
   const factories = new WeakMap<object, true | "tool" | readonly PropertyKey[]>();
   return {
+    retainOwnerWork: () => retainPluginOwnerWork(bindings),
     admitFactory: (
       factory: (...args: never[]) => unknown,
       resultCallbacks?: "tool" | readonly PropertyKey[],
@@ -136,7 +135,6 @@ export function createPluginInstanceBindings(bindings: PluginInstanceBindingOwne
       admit: <T>(run: () => T) => T,
       admitCallback: <T>(run: () => T) => T = (run) => admit(() => bindings.invoke(run)),
     ) {
-      // Unused custody needs no callable cache; each admission still owns its views.
       let wrap: ReturnType<typeof createPluginBindings> | undefined;
       return <T>(value: T): T =>
         (wrap ??= createPluginBindings(bindings, factories, admit, admitCallback))(value);
@@ -169,7 +167,6 @@ function createPluginBindings(
   const derivedReceivers = new WeakSet<object>();
   const prototypeReceivers = new WeakMap<object, WeakMap<object, object>>();
   const { iterators, admitIterator } = createPluginIteratorBindings(bindings, factory, admit);
-  /** Preserves caller data and caches callback views within one instance. */
   const restoreHandle = (value: unknown): unknown => {
     if (value === null || typeof value !== "object") {
       return value;
@@ -205,8 +202,6 @@ function createPluginBindings(
       if (typeof value !== "function" || (callbackIndex !== undefined && index !== callbackIndex)) {
         return restoreHandle(value);
       }
-      // Returned handles regain identity only in their own instance. One hop preserves
-      // the guarded callback when the plugin returned an incoming caller callback.
       if (callbackIndex === undefined && PluginFactoryBinding.belongsTo(value, factory)) {
         return originalValue(value) ?? value;
       }
@@ -216,11 +211,9 @@ function createPluginBindings(
           ? value
           : argumentCallbacks.get(value);
       if (!callback) {
-        // Callback delivery retains its invocation; arguments and receivers stay native.
         callback = new Proxy(value, {
           apply: (target, receiver, values) => {
             const result = admitCallback(() => Reflect.apply(target, receiver, values));
-            // Native reducers deliver this exact caller value as the next and final accumulator.
             if (callerData) {
               callerData[0] = result;
             }
@@ -241,7 +234,6 @@ function createPluginBindings(
     });
     return { args: prepared, callerData };
   };
-  // Executable return contracts keep admission; ordinary result graphs are never inspected.
   const passResult = <T>(value: T): T =>
     typeof value === "function" ||
     (value !== null &&
@@ -249,7 +241,6 @@ function createPluginBindings(
       typeof Reflect.get(value, Symbol.asyncIterator) === "function")
       ? wrap(value)
       : value;
-  // Factory arrays contain executable registrations, not ordinary result payloads.
   const bindFactoryResult = <T>(value: T, binding: true | "tool" | readonly PropertyKey[]): T => {
     if (binding === "tool") {
       return bindTool(value);
@@ -307,7 +298,6 @@ function createPluginBindings(
     },
   });
 
-  /** Callables retain their instance; schemas remain data for host validators. */
   const wrap = <T>(
     value: T,
     field = "",
@@ -317,7 +307,6 @@ function createPluginBindings(
     if ((!value || typeof value !== "object") && typeof value !== "function") {
       return value;
     }
-    // Native APIs and structuredClone reject Proxy data, including byte views.
     if (DATA_FIELDS.has(field) || (typeof value === "object" && isNativePluginData(value))) {
       return value;
     }
@@ -328,7 +317,6 @@ function createPluginBindings(
     return (wrapped.get(value) ?? createView(value, field, callbackIndex, resultCallbacks)) as T;
   };
 
-  // Keep closure contexts off primitive reads and already-bound value lookups.
   const createView = <T extends object>(
     value: T,
     field: string,
@@ -361,7 +349,6 @@ function createPluginBindings(
         const original = originalValue(receiver) ?? receiver;
         return receivers.get(original) ?? original;
       }
-      // Inherited access belongs to the child; exact-view access keeps private fields on the original.
       if (receiver !== object && receiver !== result) {
         return originalValue(receiver) ?? receiver;
       }
@@ -406,7 +393,6 @@ function createPluginBindings(
           iteration.close();
         }
       }
-      // Mixed result envelopes declare their executable slots; all other values remain data.
       if (resultCallbacks && !resultCallbacks.includes(key)) {
         return property;
       }
@@ -511,7 +497,6 @@ function createPluginBindings(
         pluginMemberNeedsAdmission(object, key, false)
           ? invoke(() => Reflect.has(object, key))
           : Reflect.has(object, key),
-      // Ordinary prototype identity stays native; user-defined Proxy traps remain admitted code.
       getPrototypeOf: () =>
         prototypeReceivers.has(object) ? object : reflect(() => Object.getPrototypeOf(object)),
       ownKeys: () => reflect(() => Reflect.ownKeys(object)),
@@ -526,7 +511,6 @@ function createPluginBindings(
           return "value" in fixed && fixed.writable ? { ...fixed, value: read(key) } : fixed;
         }
         if (!configurable) {
-          // Array length is fixed on the target too; otherwise frozen-array reflection throws.
           Object.defineProperty(target, key, original);
         }
         return "value" in original
@@ -552,14 +536,12 @@ function createPluginBindings(
             object,
             key,
             next,
-            // Inherited and derived data writes must reach their owning view's defineProperty.
             (receiver === result && !derivedReceivers.has(object)) ||
               pluginMemberDescriptor(object, key)?.set
               ? resolveReceiver(key, receiver)
               : receiver,
           ),
         ),
-      // Freezing only the shadow would invalidate its live original-property projection.
       preventExtensions: () => false,
       defineProperty: (target, key, attributes) =>
         invoke(() => {
@@ -568,8 +550,6 @@ function createPluginBindings(
             return false;
           }
           derivedFields.add(key);
-          // Fixed descriptors must exist on the target, retaining projected plugin methods
-          // and the exact identity of any explicitly supplied caller-owned member.
           if (current) {
             Object.defineProperty(target, key, current);
           }
@@ -587,8 +567,6 @@ function createPluginBindings(
       if (receivers) {
         prototypeReceivers.set(prototype, receivers);
       }
-      // A bound target has no fixed static properties, so frozen exports can
-      // expose fenced members without violating Proxy descriptor invariants.
       const bind = () => Function.prototype.bind.call(value, undefined);
       result = new Proxy(
         pluginMemberNeedsAdmission(value, "length") || pluginMemberNeedsAdmission(value, "name")
@@ -613,8 +591,6 @@ function createPluginBindings(
                 newTarget === result ? value : newTarget,
               );
               receivers?.set(originalValue(constructed) ?? constructed, constructed);
-              // Derived private fields are installed on super()'s returned view;
-              // base prototype methods still require the original branded receiver.
               if (newTarget !== result) {
                 derivedReceivers.add(constructed);
               }
@@ -623,8 +599,6 @@ function createPluginBindings(
         },
       );
     } else {
-      // A view preserves class/private-field receivers and live properties. A plain
-      // record copy loses both; proxying a frozen original forbids wrapped methods.
       result = new Proxy(
         Array.isArray(value) ? [] : Object.create(reflect(() => Object.getPrototypeOf(object))),
         handlers,

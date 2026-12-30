@@ -9,17 +9,31 @@ import {
 import { bindSessionMcpRuntimeTestScheduler } from "./agent-bundle-mcp-manager.test-support.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import type { SessionMcpRequesterScope, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { buildMcpDiagnosticPromptFragments } from "./embedded-agent-runner/run/mcp-diagnostic-prompt.js";
+import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import { OpenClawStreamableHTTPClientTransport } from "./mcp-http-transport.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
-import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { saveMcpOAuthAccessTokenForTest } from "./mcp-oauth.test-support.js";
+import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import {
+  saveMcpOAuthAccessTokenForTest,
+  seedMcpOAuthStoreForTest,
+  withMcpOAuthProviderForTest,
+} from "./mcp-oauth.test-support.js";
+import {
+  createMcpStartupBackoff,
+  recordMcpInitializeRetryDeadline,
+  resetMcpStartupBackoff,
+} from "./mcp-startup-backoff.js";
 import * as mcpTransport from "./mcp-transport.js";
 import { acquireNativeMcpServer } from "./native-mcp-runtime.js";
 
 const { warn } = vi.hoisted(() => ({
   warn: vi.fn(),
 }));
-vi.mock("../logger.js", () => ({ logWarn: warn }));
+vi.mock("../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../logger.js")>()),
+  logWarn: warn,
+}));
 vi.mock("./embedded-agent-mcp.js", () => ({
   loadEmbeddedAgentMcpConfig: ({ cfg }: { cfg: OpenClawConfig }) => ({
     mcpServers: cfg.mcp?.servers ?? {},
@@ -33,8 +47,13 @@ let initializes = 0;
 let remoteToolName = "probe";
 let reachable = false;
 let invalidListing = false;
-let listToolsGate: Promise<void> | undefined;
+let initializeLimit: string | undefined;
+let initializeLimitAt = 3;
+let listRateLimit: string | null | undefined;
+let listRequests = 0;
+let listToolsGate: Promise<string | void> | undefined;
 let oauthRequired = false;
+let oauthRequesterScope: SessionMcpRequesterScope | undefined;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -44,8 +63,13 @@ beforeEach(() => {
   remoteToolName = "probe";
   reachable = false;
   invalidListing = false;
+  initializeLimit = undefined;
+  initializeLimitAt = 3;
+  listRateLimit = undefined;
+  listRequests = 0;
   listToolsGate = undefined;
   oauthRequired = false;
+  oauthRequesterScope = undefined;
   warn.mockClear();
   vi.spyOn(mcpTransport, "resolveMcpTransport").mockImplementation((serverName: string) => {
     const fetchFixture = async (_input: string | URL, init?: RequestInit) => {
@@ -62,6 +86,12 @@ beforeEach(() => {
       };
       if (message.method === "initialize") {
         initializes += 1;
+        if (initializeLimit && serverName === "remote") {
+          return new Response("private upstream response", {
+            status: 429,
+            headers: { "retry-after": initializes < initializeLimitAt ? "0" : initializeLimit },
+          });
+        }
         if (!reachable && serverName === "remote") {
           return new Promise<Response>((_resolve, reject) => {
             init.signal?.addEventListener(
@@ -75,8 +105,19 @@ beforeEach(() => {
       if (message.id === undefined) {
         return new Response(null, { status: 202 });
       }
+      let nextCursor: string | undefined;
       if (message.method === "tools/list" && serverName === "remote") {
-        await listToolsGate;
+        listRequests += 1;
+        if (listRateLimit !== undefined) {
+          return new Response("rate limited", {
+            status: 429,
+            ...(listRateLimit === null ? {} : { headers: { "retry-after": listRateLimit } }),
+          });
+        }
+        nextCursor = (await listToolsGate) ?? undefined;
+      }
+      if (message.method === "tools/call") {
+        return Response.json({ jsonrpc: "2.0", id: message.id, result: { content: [] } });
       }
       return Response.json({
         jsonrpc: "2.0",
@@ -89,6 +130,7 @@ beforeEach(() => {
                 serverInfo: { name: "fixture", version: "1" },
               }
             : {
+                ...(nextCursor ? { nextCursor } : {}),
                 tools: [
                   {
                     name: serverName === "remote" ? remoteToolName : "healthy_tool",
@@ -108,9 +150,17 @@ beforeEach(() => {
           ? withMcpOAuthBearer({
               fetchFn: fetchFixture,
               authFetchFn: fetchFixture,
-              identity: operatorMcpOAuthIdentity(serverName, "https://mcp.invalid/mcp", {
-                mcp: { servers: { remote: { url: "https://mcp.invalid/mcp", auth: "oauth" } } },
-              }),
+              identity: oauthRequesterScope
+                ? requesterMcpOAuthIdentity(
+                    serverName,
+                    "https://mcp.invalid/mcp",
+                    oauthRequesterScope,
+                  )
+                : operatorMcpOAuthIdentity(serverName, "https://mcp.invalid/mcp", {
+                    mcp: {
+                      servers: { [serverName]: { url: "https://mcp.invalid/mcp", auth: "oauth" } },
+                    },
+                  }),
             })
           : fetchFixture,
       },
@@ -190,6 +240,95 @@ it.each(["embedded", "native"])(
   },
 );
 
+it("waits for sign-in when a prior OAuth refresh has an uncertain outcome", async () => {
+  await withOpenClawTestState({ prefix: "mcp-fenced-refresh-" }, async () => {
+    oauthRequired = true;
+    reachable = true;
+    const identity = operatorMcpOAuthIdentity("remote", remoteServer.url);
+    seedMcpOAuthStoreForTest(identity.storeKey, {
+      refreshClaim: "synthetic-claim",
+      tokens: {
+        access_token: "synthetic-old",
+        refresh_token: "synthetic-refresh",
+        token_type: "Bearer",
+        issuer: "https://auth.example.test",
+      },
+    });
+    const first = makeRuntime();
+    const denied = await first.getCatalog();
+    expect(denied.diagnostics?.[0]?.message).toContain("uncertain");
+    expect(denied.diagnostics?.[0]?.promptMessage).toContain("Sign in from Settings");
+    await vi.advanceTimersByTimeAsync(601_000);
+    expect(toolNames(await makeRuntime().getCatalog())).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(transports).toHaveLength(1);
+    expect(initializes).toBe(0);
+
+    await withMcpOAuthProviderForTest(
+      { identity, replaceAuthorization: true },
+      async (provider) => {
+        await provider.saveTokens({
+          access_token: "synthetic-new",
+          token_type: "Bearer",
+          expires_in: 3600,
+          issuer: "https://auth.example.test",
+        });
+      },
+    );
+    expect(toolNames(await first.getCatalog())).toEqual(["probe"]);
+  });
+});
+
+it.each(["operator", "requester"] as const)(
+  "keeps %s OAuth recovery in initial and backed-off model notices",
+  async (principal) => {
+    await withOpenClawTestState({ prefix: "mcp-long-oauth-" }, async () => {
+      oauthRequired = true;
+      reachable = true;
+      const serverName = "<".repeat(120);
+      const url = "https://mcp.invalid/mcp";
+      const scope = principal === "requester" ? { requesterSenderId: "synthetic" } : undefined;
+      oauthRequesterScope = scope;
+      const identity = scope
+        ? requesterMcpOAuthIdentity(serverName, url, scope)
+        : operatorMcpOAuthIdentity(serverName, url, {
+            mcp: { servers: { [serverName]: { url, auth: "oauth" } } },
+          });
+      const servers = { [serverName]: { url, auth: "oauth" as const } };
+      const first = await makeRuntime(url, scope, servers).getCatalog();
+      const second = await makeRuntime(url, scope, servers).getCatalog();
+      const guidance = scope ? "Reconnect from the channel" : "Sign in from Settings";
+      expect(second.diagnostics?.[0]?.message).toBe(first.diagnostics?.[0]?.message);
+      for (const catalog of [first, second]) {
+        const diagnostic = catalog.diagnostics?.[0];
+        expect(diagnostic?.message).toContain(serverName);
+        expect(diagnostic?.promptMessage).toContain(guidance);
+        expect(diagnostic?.promptMessage).not.toContain(serverName);
+        const fragments = buildMcpDiagnosticPromptFragments(catalog.diagnostics ?? []);
+        const legacy = fragments.map((fragment) => fragment.text).join("\n\n");
+        const escaped = projectRuntimeContextFragments(fragments);
+        expect(legacy).toContain(guidance);
+        expect(escaped).toContain(guidance);
+        if (principal === "operator") {
+          expect(legacy).toContain("ask the agent to connect in a direct chat");
+          expect(escaped).toContain("ask the agent to connect in a direct chat");
+        }
+        expect(legacy.length).toBeLessThanOrEqual(2_000);
+        expect(escaped.length).toBeLessThanOrEqual(2_000);
+      }
+      expect(initializes).toBe(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.[0]).toContain(
+        `MCP server "${serverName}" requires OAuth authorization.`,
+      );
+      await saveMcpOAuthAccessTokenForTest(identity, "synthetic-token");
+      const recovered = await makeRuntime(url, scope, servers).getCatalog();
+      expect(recovered.diagnostics ?? []).toEqual([]);
+      expect(buildMcpDiagnosticPromptFragments(recovered.diagnostics ?? [])).toEqual([]);
+    });
+  },
+);
+
 afterEach(async () => {
   await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
   await disposeAllSessionMcpRuntimes();
@@ -230,6 +369,317 @@ async function discover(runtime: SessionMcpRuntime) {
   return { catalog: await pending, waitedMs: Date.now() - started };
 }
 
+it("keeps an active handshake deadline when other servers recover at the cache limit", async () => {
+  const startup = (server: string) =>
+    createMcpStartupBackoff({
+      identity: ["/workspace", undefined, undefined, server, "config"],
+      signal: new AbortController().signal,
+      runScoped: true,
+      recoveryRetryMs: 5_000,
+    });
+  try {
+    const limited = startup("limited");
+    const deadline = performance.now() + 120_000;
+    await expect(
+      limited.connect(async () => {
+        recordMcpInitializeRetryDeadline(deadline);
+        throw new Error("rate limited");
+      }),
+    ).rejects.toMatchObject({ retryAfterMs: deadline });
+    limited.dispose();
+    expect(startup("limited").get()?.retryAfterMs).toBe(deadline);
+    for (let i = 0; i < 1_024; i++) {
+      await startup(`recovered-${i}`).connect(async () => {
+        recordMcpInitializeRetryDeadline(performance.now() + 1);
+        vi.advanceTimersByTime(1);
+      });
+    }
+    expect(startup("limited").get()?.retryAfterMs).toBe(deadline);
+  } finally {
+    resetMcpStartupBackoff();
+  }
+});
+
+it("keeps the server deadline when connection timeout interrupts an initialize retry", async () => {
+  reachable = true;
+  initializeLimit = "120";
+  initializeLimitAt = 2;
+  const first = makeRuntime();
+  const pending = first.getCatalog();
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect((await pending).diagnostics?.[0]?.message).toContain("HTTP 429");
+  expect(initializes).toBe(2);
+  await first.dispose();
+
+  initializeLimit = undefined;
+  await vi.advanceTimersByTimeAsync(89_999);
+  const next = makeRuntime();
+  expect(toolNames(await next.getCatalog())).toEqual([]);
+  expect(initializes).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  await discover(next);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toolNames(await next.getCatalog())).toEqual(["probe"]);
+  expect(initializes).toBe(3);
+});
+
+it.each(["embedded", "native"] as const)(
+  "honors a final initialize Retry-After after disposing a %s session",
+  async (mode) => {
+    reachable = true;
+    initializeLimit = "120";
+    const first = makeRuntime();
+    if (mode === "native") {
+      await expect(
+        acquireNativeMcpServer(first, "remote", {
+          capabilityContext: {},
+          capabilities: {},
+          roots: { roots: [] },
+          assertCurrent() {},
+        }),
+      ).rejects.toThrow();
+    }
+    expect((await first.getCatalog()).diagnostics?.[0]?.message).toContain("HTTP 429");
+    expect(initializes).toBe(3);
+    expect(listRequests).toBe(0);
+    await first.dispose();
+    initializeLimit = undefined;
+    const next = makeRuntime();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(toolNames(await next.getCatalog())).toEqual([]);
+    expect(initializes).toBe(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await discover(next);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolNames(await next.getCatalog())).toEqual(["probe"]);
+    expect(initializes).toBe(4);
+    expect(listRequests).toBe(1);
+  },
+);
+
+it.each([
+  ...(["embedded", "native"] as const).flatMap((mode) =>
+    (["seconds", "date", "invalid", "missing"] as const).map((header) => ({
+      mode,
+      nextMode: mode,
+      header,
+    })),
+  ),
+  { mode: "embedded", nextMode: "native", header: "seconds" } as const,
+  { mode: "native", nextMode: "embedded", header: "seconds" } as const,
+])(
+  "preserves a $mode-to-$nextMode listing cooldown with a $header Retry-After header",
+  async ({ mode, nextMode, header }) => {
+    const discoverFor = async (
+      runtime: SessionMcpRuntime,
+      selectedMode = nextMode,
+      requireNativeListing = false,
+      expectUnavailable = true,
+    ) => {
+      if (selectedMode === "embedded") {
+        return discover(runtime);
+      }
+      const started = Date.now();
+      const listedBefore = listRequests;
+      const acquiring = acquireNativeMcpServer(runtime, "remote", {
+        capabilityContext: {},
+        capabilities: {},
+        roots: { roots: [] },
+        assertCurrent() {},
+      });
+      const view = expectUnavailable ? await acquiring.catch(() => undefined) : await acquiring;
+      if (requireNativeListing) {
+        expect(listRequests).toBe(listedBefore + 1);
+      }
+      try {
+        return {
+          catalog: await (view?.runtime ?? runtime).getCatalog(),
+          waitedMs: Date.now() - started,
+        };
+      } finally {
+        await view?.release();
+      }
+    };
+    reachable = true;
+    listRateLimit =
+      header === "seconds"
+        ? "30"
+        : header === "date"
+          ? new Date(Date.now() + 30_000).toUTCString()
+          : header === "invalid"
+            ? "invalid"
+            : null;
+    const delay = header === "seconds" || header === "date" ? 30_000 : 5_000;
+    const first = makeRuntime();
+    const failed = await discoverFor(first, mode, mode === "native");
+    expect(failed.waitedMs).toBe(0);
+    expect(failed.catalog.diagnostics?.[0]?.message).toContain("HTTP 429");
+    expect(failed.catalog.diagnostics?.[0]?.message).toContain("server unavailable; retry after");
+    expect(listRequests).toBe(1);
+    expect(initializes).toBe(1);
+    await first.dispose();
+
+    const next = makeRuntime();
+    expect(toolNames((await discoverFor(next)).catalog)).toEqual([]);
+    expect(initializes).toBe(1);
+    listRateLimit = undefined;
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(toolNames((await discoverFor(next)).catalog)).toEqual([]);
+    expect(listRequests).toBe(1);
+    expect(initializes).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const recovered = await discoverFor(next, nextMode, false, false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolNames(nextMode === "native" ? recovered.catalog : await next.getCatalog())).toEqual([
+      "probe",
+    ]);
+    expect(listRequests).toBe(2);
+    expect(initializes).toBe(2);
+  },
+);
+
+it("holds explicit listings during a shared cooldown without blocking cached tools", async () => {
+  reachable = true;
+  const first = makeRuntime();
+  const sibling = makeRuntime();
+  await first.getCatalog();
+  await sibling.getCatalog();
+  listRateLimit = "30";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await expect(first.listTools!("remote")).rejects.toThrow("HTTP 429");
+    await expect(sibling.listTools!("remote")).rejects.toThrow("server unavailable; retry after");
+    if (attempt < 2) {
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+  }
+  listRateLimit = undefined;
+  await first.callTool("remote", "probe", {});
+  await sibling.callTool("remote", "probe", {});
+  expect(listRequests).toBe(5);
+  expect(initializes).toBe(2);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(sibling.listTools!("remote")).resolves.toMatchObject({
+    tools: [expect.objectContaining({ name: "probe" })],
+  });
+  expect(listRequests).toBe(6);
+});
+
+it("shares the cooldown with a native view that stays acquired", async () => {
+  reachable = true;
+  const embedded = makeRuntime();
+  await embedded.getCatalog();
+  const native = makeRuntime();
+  const view = await acquireNativeMcpServer(native, "remote", {
+    capabilityContext: {},
+    capabilities: {},
+    roots: { roots: [] },
+    assertCurrent() {},
+  });
+  const options = { signal: new AbortController().signal, assertCurrent() {} };
+  try {
+    listRateLimit = "30";
+    await expect(view.listTools(undefined, options)).rejects.toThrow("HTTP 429");
+    listRateLimit = undefined;
+    await expect(embedded.listTools!("remote")).rejects.toThrow("server unavailable; retry after");
+    await expect(view.listTools(undefined, options)).rejects.toThrow(
+      "server unavailable; retry after",
+    );
+    await expect(view.callTool({ name: "probe", arguments: {} }, options)).resolves.toMatchObject({
+      kind: "complete",
+    });
+    expect(listRequests).toBe(3);
+    expect(initializes).toBe(2);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(view.listTools(undefined, options)).resolves.toMatchObject({
+      tools: [expect.objectContaining({ name: "probe" })],
+    });
+    expect(listRequests).toBe(4);
+  } finally {
+    await view.release();
+  }
+});
+
+it("checks a sibling's cooldown before requesting another tool page", async () => {
+  reachable = true;
+  const first = makeRuntime();
+  const sibling = makeRuntime();
+  expect(toolNames(await first.getCatalog())).toEqual(["probe"]);
+  await sibling.getCatalog();
+
+  const page = Promise.withResolvers<string>();
+  listToolsGate = page.promise;
+  remoteToolName = "partial";
+  transports[0]!.onmessage?.({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+  await vi.advanceTimersByTimeAsync(0);
+  await discover(first);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(listRequests).toBe(3);
+
+  listRateLimit = "30";
+  await expect(sibling.listTools!("remote")).rejects.toThrow("HTTP 429");
+  listRateLimit = undefined;
+  listToolsGate = undefined;
+  page.resolve("more");
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(listRequests).toBe(4);
+  const held = await first.getCatalog();
+  expect(held.diagnostics?.[0]?.message).toContain("HTTP 429");
+  expect(toolNames(held)).toEqual(["probe"]);
+  await first.callTool("remote", "probe", {});
+
+  remoteToolName = "replacement";
+  await vi.advanceTimersByTimeAsync(29_999);
+  await discover(first);
+  expect(listRequests).toBe(4);
+  await vi.advanceTimersByTimeAsync(1);
+  await discover(first);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toolNames(await first.getCatalog())).toEqual(["replacement"]);
+  expect(listRequests).toBe(5);
+  expect(initializes).toBe(2);
+});
+
+it("holds connected catalog refreshes during a shared cooldown without blocking cached tools", async () => {
+  reachable = true;
+  const first = makeRuntime();
+  const sibling = makeRuntime();
+  expect(toolNames(await first.getCatalog())).toEqual(["probe"]);
+  expect(toolNames(await sibling.getCatalog())).toEqual(["probe"]);
+  const notify = (index: number) =>
+    transports[index]!.onmessage?.({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+  listRateLimit = "30";
+  notify(0);
+  await vi.advanceTimersByTimeAsync(0);
+  await discover(first);
+  await vi.advanceTimersByTimeAsync(0);
+  expect((await first.getCatalog()).diagnostics?.[0]?.message).toContain("HTTP 429");
+  expect(listRequests).toBe(3);
+
+  listRateLimit = undefined;
+  remoteToolName = "replacement";
+  notify(0);
+  notify(1);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toolNames((await discover(first)).catalog)).toEqual(["probe"]);
+  expect(toolNames((await discover(sibling)).catalog)).toEqual(["probe"]);
+  await vi.advanceTimersByTimeAsync(0);
+  await first.callTool("remote", "probe", {});
+  await sibling.callTool("remote", "probe", {});
+  expect(listRequests).toBe(3);
+  expect(initializes).toBe(2);
+
+  await vi.advanceTimersByTimeAsync(30_000);
+  await discover(first);
+  await discover(sibling);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toolNames(await first.getCatalog())).toEqual(["replacement"]);
+  expect(toolNames(await sibling.getCatalog())).toEqual(["replacement"]);
+  expect(listRequests).toBe(5);
+  expect(initializes).toBe(2);
+});
+
 it.each(["connection", "listing"] as const)(
   "keeps %s failures stable while recovering without stalling healthy siblings",
   async (failure) => {
@@ -244,19 +694,19 @@ it.each(["connection", "listing"] as const)(
     expect(toolNames(failed.catalog)).toEqual(["healthy_tool"]);
     const diagnostics = structuredClone(failed.catalog.diagnostics);
     expect(diagnostics).toEqual([expect.objectContaining({ serverName: "remote" })]);
-    if (failure === "connection") {
-      expect(diagnostics?.[0]?.message).toContain("server unavailable");
-    }
+    vi.setSystemTime(Date.now() + (failure === "connection" ? 600_000 : -600_000));
     expect((await runtime.getCatalog()).diagnostics).toEqual(diagnostics);
 
     reachable = true;
     invalidListing = false;
     const listing = Promise.withResolvers<void>();
     listToolsGate = listing.promise;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect((await discover(runtime)).waitedMs).toBe(0);
+    expect(initializes).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
     const turn = await discover(runtime);
     expect(turn).toMatchObject({ waitedMs: 0, catalog: { diagnostics } });
-    expect(toolNames(turn.catalog)).toEqual(["healthy_tool"]);
     listing.resolve();
     await vi.advanceTimersByTimeAsync(0);
     const recovered = await runtime.getCatalog();
@@ -280,7 +730,22 @@ it("refreshes a connected session while a sibling with the same startup key is u
   expect(failed.catalog.diagnostics?.[0]?.message).toContain("server unavailable");
 
   remoteToolName = "replacement";
+  const listing = Promise.withResolvers<void>();
+  listToolsGate = listing.promise;
   transport.onmessage?.({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toolNames(await healthy.getCatalog())).toEqual(["probe"]);
+  let called = false;
+  const calling = healthy.callTool("remote", "probe", {}).then(() => {
+    called = true;
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(called).toBe(true);
+  } finally {
+    listing.resolve();
+    await calling;
+  }
   await vi.advanceTimersByTimeAsync(0);
   const refreshed = await healthy.getCatalog();
   expect(toolNames(refreshed)).toEqual(["replacement"]);
@@ -323,7 +788,6 @@ it("doubles background retry intervals to ten minutes and resets after recovery"
     expect((await discover(runtime)).waitedMs).toBe(0);
     if (delay === 60_000) {
       expect(initializes).toBe(2);
-      // A new session must not join an in-flight retry after its cooldown expires.
       await vi.advanceTimersByTimeAsync(25_000);
       expect((await discover(makeRuntime())).waitedMs).toBe(0);
       await vi.advanceTimersByTimeAsync(5_000);

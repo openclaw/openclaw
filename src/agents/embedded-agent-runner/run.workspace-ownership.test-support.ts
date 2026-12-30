@@ -3,11 +3,10 @@ import { isPathInside } from "../../infra/path-guards.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
 export async function createRunWorkspaceMock() {
-  const { resolveCanonicalRunRuntimeWorkspace, resolveRootedRunRuntimeWorkspace } =
+  const workspace =
     await vi.importActual<typeof import("../workspace-run.js")>("../workspace-run.js");
   return {
-    resolveCanonicalRunRuntimeWorkspace,
-    resolveRootedRunRuntimeWorkspace,
+    ...workspace,
     resolveRunWorkspaceDir: vi.fn((params: { workspaceDir: string; agentId?: string }) => ({
       workspaceDir: params.workspaceDir,
       usedFallback: false,
@@ -19,11 +18,9 @@ export async function createRunWorkspaceMock() {
   };
 }
 
-/** Guard the real consumers before discovery can touch an unowned workspace. */
 export async function guardRunWorkspaceOwnership(
   state: Pick<OpenClawTestState, "root" | "home" | "stateDir">,
 ) {
-  // Import after the harness reset so the spies intercept the runner's graph.
   const metadata = await import("../../plugins/plugin-metadata-snapshot.js");
   const repository = await import("../system-prompt-params.js");
   const requests: string[] = [];
@@ -38,7 +35,6 @@ export async function guardRunWorkspaceOwnership(
       state.stateDir,
     );
     if (!isPathInside(state.root, workspaceDir)) {
-      // Discovery can swallow filesystem errors; retain independent evidence.
       forbidden.push(workspaceDir);
       throw new Error("embedded-run fixture requested an unowned workspace");
     }

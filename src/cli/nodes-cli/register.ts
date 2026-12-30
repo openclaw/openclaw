@@ -6,11 +6,11 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { type Command, Option } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
-import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { getTerminalTableWidth, renderTable } from "../../../packages/terminal-core/src/table.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { defaultRuntime } from "../../runtime.js";
-import { shortenHomePath } from "../../utils.js";
+import { displayPath } from "../../utils.js";
 import { resolveCliArgvInvocation } from "../argv-invocation.js";
 import { hasFlag } from "../argv.js";
 import { formatHelpExamples } from "../help-format.js";
@@ -32,7 +32,7 @@ import {
   writeScreenRecordToFile,
 } from "../nodes-screen.js";
 import { setCommandJsonMode } from "../program/json-mode.js";
-import { runNodesCommand, getNodesTheme } from "./cli-utils.js";
+import { runNodesCommand, runNodesReadCommand, getNodesTheme } from "./cli-utils.js";
 import { isNodesMachineOutput } from "./output-mode.js";
 import { registerNodesPairingCommands } from "./register.pairing.js";
 import { registerNodesStatusCommands } from "./register.status.js";
@@ -48,9 +48,15 @@ import {
 } from "./rpc.js";
 import type { NodesRpcOpts } from "./types.js";
 
-// Generic node.invoke command with shell-exec commands intentionally blocked.
-
 const BLOCKED_NODE_INVOKE_COMMANDS = new Set(["system.run", "system.run.prepare"]);
+
+function parseCameraDeviceId(value: unknown) {
+  const id = normalizeOptionalString(value);
+  if (value !== undefined && !id) {
+    throw new Error("--device-id must not be blank");
+  }
+  return id;
+}
 
 function parseNodeInvokeParams(value = "{}"): unknown {
   try {
@@ -60,7 +66,6 @@ function parseNodeInvokeParams(value = "{}"): unknown {
   }
 }
 
-/** Register the `nodes` command group and lazy plugin-provided node commands. */
 export async function registerNodesCli(program: Command, argv: readonly string[] = process.argv) {
   const nodes = program
     .command("nodes")
@@ -222,7 +227,6 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
             }
           }
           if (!ok) {
-            // Defer termination so the complete human/JSON result reaches stdout.
             process.exitCode = 1;
           }
         });
@@ -237,7 +241,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
       .description("List available cameras on a node")
       .requiredOption("--node <idOrNameOrIp>", "Node id, name, or IP")
       .action(async (opts: NodesRpcOpts) => {
-        await runNodesCommand("camera list", async () => {
+        await runNodesReadCommand("camera list", async (signal) => {
           const nodeId = await resolveCliNodeId(opts, opts.node ?? "");
           const raw = await callNodesGatewayCli(
             "node.invoke",
@@ -247,27 +251,33 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
               command: "camera.list",
               params: {},
             }),
+            { signal },
           );
 
           const payload = asRecord(asRecord(raw).payload);
-          const devices = Array.isArray(payload.devices) ? payload.devices.filter(isRecord) : [];
+          const devices = Array.isArray(payload.devices)
+            ? payload.devices.filter(isRecord)
+            : Array.isArray(payload.cameras)
+              ? payload.cameras
+                  .filter(isRecord)
+                  .map(({ DeviceId: id, Name: name, ...device }) =>
+                    Object.assign({ id, name }, device),
+                  )
+              : [];
 
           if (opts.json) {
             defaultRuntime.writeJson(devices);
             return;
           }
 
+          const { heading, muted } = getNodesTheme();
           if (devices.length === 0) {
-            const { muted } = getNodesTheme();
             defaultRuntime.log(muted("No cameras reported."));
             return;
           }
 
-          const { heading, muted } = getNodesTheme();
-          const tableWidth = getTerminalTableWidth();
-          // Device fields come from the node; keep its control bytes off the operator's terminal.
           const text = (value: unknown, fallback: string) =>
-            typeof value === "string" ? sanitizeTerminalText(value) : fallback;
+            typeof value === "string" ? terminalText`${value}` : fallback;
           const rows = devices.map((device) => ({
             Name: text(device.name, "Unknown Camera"),
             Position: text(device.position, muted("unspecified")),
@@ -276,7 +286,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           defaultRuntime.log(heading("Cameras"));
           defaultRuntime.log(
             renderTable({
-              width: tableWidth,
+              width: getTerminalTableWidth(),
               columns: [
                 { key: "Name", header: "Name", minWidth: 14, flex: true },
                 { key: "Position", header: "Position", minWidth: 10 },
@@ -320,7 +330,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
             maxInclusive: 1,
           });
           const delayMs = parseOptionalNodeInteger(opts.delayMs, "--delay-ms", "non-negative");
-          const deviceId = normalizeOptionalString(opts.deviceId);
+          const deviceId = parseCameraDeviceId(opts.deviceId);
           const timeoutMs = parseOptionalNodeInteger(opts.invokeTimeout, "--invoke-timeout");
           const node = await resolveCliNode(opts, opts.node ?? "");
           const nodeId = node.nodeId;
@@ -394,7 +404,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
                 defaultRuntime.writeJson({ files: results });
                 return;
               }
-              defaultRuntime.log(results.map((r) => shortenHomePath(r.path)).join("\n"));
+              defaultRuntime.log(results.map((r) => displayPath(r.path)).join("\n"));
             },
           );
         });
@@ -426,7 +436,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           const durationMs = parseNodeDurationMs(opts.duration ?? "3000");
           const includeAudio = opts.audio !== false;
           const timeoutMs = parseOptionalNodeInteger(opts.invokeTimeout, "--invoke-timeout");
-          const deviceId = normalizeOptionalString(opts.deviceId);
+          const deviceId = parseCameraDeviceId(opts.deviceId);
           const node = await resolveCliNode(opts, opts.node ?? "");
           const nodeId = node.nodeId;
           const target = resolveCameraClipTarget({ facing, platform: node.platform });
@@ -463,7 +473,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
             });
             return;
           }
-          defaultRuntime.log(shortenHomePath(filePath));
+          defaultRuntime.log(displayPath(filePath));
         });
       }),
     { timeoutMs: 90_000 },
@@ -527,7 +537,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
             });
             return;
           }
-          defaultRuntime.log(shortenHomePath(written.path));
+          defaultRuntime.log(displayPath(written.path));
         });
       }),
     { timeoutMs: 180_000 },
@@ -547,7 +557,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
       .option("--location-timeout <ms>", "Location fix timeout (ms)", "10000")
       .option("--invoke-timeout <ms>", "Node invoke timeout in ms (default 20000)", "20000")
       .action(async (opts: NodesRpcOpts) => {
-        await runNodesCommand("location get", async () => {
+        await runNodesReadCommand("location get", async (signal) => {
           const desiredAccuracyRaw = normalizeOptionalLowercaseString(opts.accuracy);
           const desiredAccuracy =
             desiredAccuracyRaw === "coarse" ||
@@ -574,7 +584,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
             timeoutMs: invokeTimeoutMs,
           });
 
-          const raw = await callNodesGatewayCli("node.invoke", opts, invokeParams);
+          const raw = await callNodesGatewayCli("node.invoke", opts, invokeParams, { signal });
           const payload = asRecord(asRecord(raw).payload);
 
           if (opts.json) {
@@ -597,8 +607,6 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
   );
   setCommandJsonMode(nodes, "output", ({ argv: commandArgv }) => isNodesMachineOutput(commandArgv));
 
-  // Built-ins and completion must not load the plugin runtime. Bare/root help
-  // still needs plugin-provided subcommands.
   const { commandPath } = resolveCliArgvInvocation([...argv]);
   if (
     commandPath[0] === "completion" ||

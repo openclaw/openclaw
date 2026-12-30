@@ -1,4 +1,3 @@
-// Offline synthetic state only. Run with node --import ./scripts/tsx.mjs.
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +19,7 @@ export function parseTeamShapeOptions(argv: string[]) {
     options: {
       "state-dir": { type: "string" },
       sessions: { type: "string" },
+      agents: { type: "string" },
       runs: { type: "string" },
       "settled-runs": { type: "boolean" },
       "team-stress": { type: "boolean" },
@@ -91,7 +91,6 @@ export function parseTeamShapeOptions(argv: string[]) {
   if (chatStartupSessions > sessions) {
     throw new Error("--chat-startup-sessions must not exceed --sessions");
   }
-  // Includes text, signatures and envelope headroom; keep opt-in stress writes bounded.
   if (
     longTranscriptEntries > 0 &&
     transcriptBytes + longTranscriptEntries * longTranscriptSessions * 18 * 1024 > 1024 ** 3
@@ -105,8 +104,8 @@ export function parseTeamShapeOptions(argv: string[]) {
   }
   const worktreeFiles = integer("worktree-files", 0);
   const worktreeFileBytes = integer("worktree-file-bytes", 0);
-  if (worktreeFiles * worktreeFileBytes > 256 * 1024 ** 2) {
-    throw new Error("Synthetic worktree contents must fit within 256 MiB");
+  if (worktreeFiles * worktreeFileBytes > 2 * 1024 ** 3) {
+    throw new Error("Synthetic worktree contents must fit within 2 GiB");
   }
   const worktreeColdCommits = integer("worktree-cold-commits", 0);
   if (worktreeFiles > 500_000) {
@@ -128,6 +127,7 @@ export function parseTeamShapeOptions(argv: string[]) {
   return {
     stateDir: path.resolve(values["state-dir"] ?? "."),
     sessions,
+    agents: integer("agents", values["team-stress"] ? 4 : 1, 1),
     retainedRuns,
     settledRuns: values["settled-runs"] ?? false,
     teamStress: values["team-stress"] ?? false,
@@ -157,12 +157,12 @@ export function parseTeamShapeOptions(argv: string[]) {
 }
 
 export async function generateTeamShapeFixture(
-  options: ReturnType<typeof parseTeamShapeOptions> & Pick<TeamShapeSessionsOptions, "sessionKeys">,
+  options: ReturnType<typeof parseTeamShapeOptions> &
+    Pick<TeamShapeSessionsOptions, "sessionKeys" | "agentId">,
 ) {
   const startedAt = performance.now();
   const { stateDir } = options;
   mkdirSync(path.dirname(stateDir), { recursive: true });
-  // Exclusive creation refuses existing state, including empty directories and symlinks.
   mkdirSync(stateDir, { mode: 0o700 });
   const configPath = path.join(stateDir, "openclaw.json");
   for (const directory of ["home", "tmp", "workspace"]) {
@@ -177,14 +177,12 @@ export async function generateTeamShapeFixture(
     TEMP: path.join(stateDir, "tmp"),
     USERPROFILE: path.join(stateDir, "home"),
     OPENCLAW_SKIP_CHANNELS: "1",
-    // Dev builds inspect service ownership; never select the host's default Gateway.
     OPENCLAW_PROFILE: profile,
     OPENCLAW_LAUNCHD_LABEL: resolveGatewayLaunchAgentLabel(profile),
     OPENCLAW_SYSTEMD_UNIT: resolveGatewaySystemdServiceName(profile),
     OPENCLAW_WINDOWS_TASK_NAME: resolveGatewayWindowsTaskName(profile),
     ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
   };
-  // Git and source resolvers inherit this process: routing variables must not escape the fixture.
   const previousEnv = process.env;
   try {
     process.env = { ...env };
@@ -206,28 +204,22 @@ export async function generateTeamShapeFixture(
         ? { session: { maintenance: { maxEntries: Math.max(5_000, options.sessions * 2) } } }
         : {}),
       agents: {
-        ...(options.teamStress
-          ? {
-              ownership: "explicit" as const,
-              defaults: {
-                systemAgent: { agentId: "main" },
-                subagents: { archiveAfterMinutes: 24 * 60 },
-              },
-            }
-          : {}),
+        ownership: "explicit" as const,
+        defaults: {
+          systemAgent: { agentId: "main" },
+          ...(options.teamStress ? { subagents: { archiveAfterMinutes: 24 * 60 } } : {}),
+        },
         entries: Object.fromEntries(
-          (options.teamStress ? ["main", "reviewer", "researcher", "planner"] : ["main"]).map(
-            (agentId) => [
-              agentId,
-              {
-                workspace: path.join(
-                  stateDir,
-                  "workspace",
-                  ...(agentId === "main" ? [] : [agentId]),
-                ),
-              },
-            ],
-          ),
+          Array.from(
+            { length: options.agents },
+            (_, index) =>
+              ["main", "reviewer", "researcher", "planner"][index] ?? `agent-${index + 1}`,
+          ).map((agentId) => [
+            agentId,
+            {
+              workspace: path.join(stateDir, "workspace", ...(agentId === "main" ? [] : [agentId])),
+            },
+          ]),
         ),
       },
       logging: { file: path.join(stateDir, "gateway.log") },
@@ -237,18 +229,26 @@ export async function generateTeamShapeFixture(
     }
     writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
 
-    // Resolvers capture environment on import; bind the fixture before loading storage owners.
-    const [{ seedTeamShapeSessions }, { seedTeamShapeExtras }, agentDb, stateDb] =
-      await Promise.all([
-        import("./team-shape-sessions.ts"),
-        import("./team-shape-extras.ts"),
-        import("../../src/state/openclaw-agent-db.js"),
-        import("../../src/state/openclaw-state-db.js"),
-      ]);
-    const agent = agentDb.openOpenClawAgentDatabase({ agentId: "main" });
+    const [
+      { seedTeamShapeSessions },
+      { seedTeamShapeExtras },
+      agentDb,
+      stateDb,
+      { retainOpenClawStateDatabaseForIdle },
+    ] = await Promise.all([
+      import("./team-shape-sessions.ts"),
+      import("./team-shape-extras.ts"),
+      import("../../src/state/openclaw-agent-db.js"),
+      import("../../src/state/openclaw-state-db.js"),
+      import("../../src/state/openclaw-state-db-cache.js"),
+    ]);
+    const agent = agentDb.openOpenClawAgentDatabase({ agentId: options.agentId ?? "main" });
     const state = stateDb.openOpenClawStateDatabase();
+    const releaseState = retainOpenClawStateDatabaseForIdle(state);
     let summary;
     try {
+      await agent.walMaintenance.stop();
+      await state.walMaintenance.stop();
       if (options.authAvailabilityStorm) {
         const { upsertAuthProfileAsync } =
           await import("../../src/agents/auth-profiles/profiles.js");
@@ -268,6 +268,7 @@ export async function generateTeamShapeFixture(
         seed: options.seed,
         now: options.now,
         sessionCount: sessions.length,
+        agentCount: options.agents,
         ...sessionMetrics,
         sessionGenerationMs,
         ...extras,
@@ -277,6 +278,7 @@ export async function generateTeamShapeFixture(
         node: process.version,
       };
     } finally {
+      releaseState();
       await agentDb.closeOpenClawAgentDatabasesAsync();
       await stateDb.closeOpenClawStateDatabaseAsync();
     }
@@ -297,6 +299,7 @@ async function main() {
   --sessions 5000 --runs 6000 --approvals 200 --cron 100 --projects 12
   --settled-runs           Keep run history terminal and delivered, without a subagent recovery backlog.
   --team-stress            Use the shared stress harness's session categories and four configured agents.
+  --agents <count>        Override configured agents (default one, or four with --team-stress).
   --local-placements 0    Retain local placement rows for startup orphan-workspace discovery.
   --cron-announce-last     Seed disabled isolated cron jobs with announce/last delivery.
   --seed 967 --now <epoch-ms> --transcript-mib 64

@@ -1,10 +1,3 @@
-/**
- * Opt-in process/reliability scenario for team-shape-stress.ts; never scheduled in CI.
- * Dry: node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts --restart-chaos
- *   --dry --output /absolute/new-report-directory
- * Live: replace --dry with --live-model openai/<approved-model> --key-file /secure/key
- * See team-shape-stress.md for evidence limits and candidate replay.
- */
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -16,10 +9,15 @@ import { parseArgs } from "node:util";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.ts";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { requestChatHistory } from "../../src/acp/translator.replay.ts";
+import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.ts";
+import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.ts";
+import { bindInheritedNativeProcessOwner } from "../../src/process/supervisor/inherited-process-lineage.ts";
 import { connectRestartClient } from "../../test/gateway-restart.test-support.ts";
 import { createOpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.ts";
 import { BASE_GATEWAY_BENCH_CONFIG } from "../lib/gateway-bench-runtime.ts";
 import { runManagedCommand } from "../lib/managed-child-process.mts";
+import { captureRestartAudit, type RestartAuditSnapshot } from "./team-shape-restart-audit.ts";
 import { startRestartStressProvider } from "./team-shape-restart-provider.ts";
 import {
   summarizeRestartStress,
@@ -27,6 +25,8 @@ import {
   type StressInput,
   type StressEvent,
   type RestartRecord,
+  type StressSettlement,
+  type SharedRateLimitProbe,
 } from "./team-shape-restart-report.ts";
 
 export async function runRestartStress(argv: string[]) {
@@ -34,6 +34,7 @@ export async function runRestartStress(argv: string[]) {
     args: argv,
     options: {
       "restart-chaos": { type: "boolean" },
+      "audit-health": { type: "boolean" },
       dry: { type: "boolean" },
       output: { type: "string" },
       candidate: { type: "string", default: process.cwd() },
@@ -59,7 +60,6 @@ export async function runRestartStress(argv: string[]) {
   if (!values.dry && (!values["live-model"]?.startsWith("openai/") || !values["key-file"])) {
     throw new Error("Live mode requires --live-model openai/<approved-model> and --key-file");
   }
-  // The work order supplies the approved model explicitly; no live-model default.
   const model = values.dry ? "stress-mock" : values["live-model"]!.slice("openai/".length);
   const keyFile = values["key-file"] ? path.resolve(values["key-file"]) : undefined;
   if (keyFile) {
@@ -75,6 +75,17 @@ export async function runRestartStress(argv: string[]) {
       "Build the isolated candidate first; dist/entry.js is required (see team-shape-stress.md)",
     );
   });
+  const nativeOwner = resolveRuntimeWorkerUrl({
+    ...runtimeProcessEntrypoints.serviceChildGroupAnchor,
+    root: candidate,
+  });
+  using processOwner = {
+    entrypoint: nativeOwner,
+    [Symbol.dispose]: bindInheritedNativeProcessOwner(nativeOwner.href),
+  };
+  if (!(await stat(processOwner.entrypoint)).isFile()) {
+    throw new Error("Built native process owner must be a regular file");
+  }
   await mkdir(output, { mode: 0o700 });
   const revision = execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: candidate,
@@ -91,6 +102,8 @@ export async function runRestartStress(argv: string[]) {
   const workspace = await mkdtemp(path.join(tmpdir(), "openclaw-restart-workspaces-"));
   const entries: Record<string, unknown> = {};
   const effects: Record<string, string[]> = {};
+  let settlement: StressSettlement | undefined;
+  let sharedRateLimit: SharedRateLimitProbe | undefined;
   try {
     for (let i = 0; i < concurrency; i++) {
       const directory = path.join(workspace, `stress${i}`);
@@ -141,8 +154,6 @@ export async function runRestartStress(argv: string[]) {
     request: { allowPrivateNetwork: true },
     models: [modelConfig("stress-primary"), modelConfig(model)],
   });
-  // The launcher alone reads the staged credential, then execs the owned Gateway.
-  // Neither the controller nor the report has the secret in its environment/config.
   const prefix =
     keyFile && !values.dry
       ? [
@@ -184,11 +195,19 @@ export async function runRestartStress(argv: string[]) {
           auth: { mode: "token", token: "synthetic-restart-stress-token" },
         },
         cron: { enabled: false },
+        ...(values["audit-health"]
+          ? {
+              diagnostics: { enabled: true },
+              logging: {
+                audit: { enabled: true, executionIdentity: true, messages: "all" as const },
+              },
+            }
+          : {}),
         plugins: {
           enabled: true,
           entries: {
             browser: { enabled: false },
-            "memory-core": { config: { dreaming: { enabled: false } } },
+            ...(values["audit-health"] ? { "diagnostics-prometheus": { enabled: true } } : {}),
           },
         },
         models: {
@@ -248,6 +267,20 @@ export async function runRestartStress(argv: string[]) {
   }
   let client: Awaited<ReturnType<typeof connectRestartClient>> | undefined;
   const logs: string[] = [];
+  const auditSnapshots: RestartAuditSnapshot[] = [];
+  const captureAudit = async (stage: string) => {
+    if (values["audit-health"] && client) {
+      await captureRestartAudit({
+        stage,
+        signal: abort.signal,
+        client,
+        instance,
+        inputs,
+        errors,
+        auditSnapshots,
+      });
+    }
+  };
   const tracked = new Set<object>();
   const trackProcess = () => {
     const child = instance.child;
@@ -283,11 +316,15 @@ export async function runRestartStress(argv: string[]) {
     await client.request("sessions.subscribe", {});
   };
   const history = async (key: string) => {
-    const result = await client!.request<unknown>("chat.history", {
-      sessionKey: key,
-      limit: 200,
-      inputRunIds: inputs.filter((input) => input.sessionKey === key).map((input) => input.id),
-    });
+    const result = await requestChatHistory<unknown>(
+      client!,
+      {
+        sessionKey: key,
+        limit: 200,
+        inputRunIds: inputs.filter((input) => input.sessionKey === key).map((input) => input.id),
+      },
+      abort.signal,
+    );
     histories[key] = result;
     return isRecord(result) ? result : {};
   };
@@ -329,22 +366,42 @@ export async function runRestartStress(argv: string[]) {
       input.rejected = isGatewayProtocolResponseError(error);
     }
   };
-  const waitUntil = async (predicate: () => boolean | Promise<boolean>, ms: number) => {
+  const waitUntil = async (
+    predicate: () => boolean | Promise<boolean>,
+    ms: number,
+    pollMs = 500,
+  ) => {
     const until = Math.min(Date.now() + ms, deadline);
     while (Date.now() < until) {
       abort.signal.throwIfAborted();
       if (await predicate()) {
         return true;
       }
-      await delay(500, undefined, { signal: abort.signal });
+      await delay(pollMs, undefined, { signal: abort.signal });
     }
     return false;
   };
+  const summarize = () =>
+    summarizeRestartStress({
+      inputs,
+      events,
+      restarts,
+      histories,
+      log: logs.join("") || instance.logs(),
+      effects,
+      provider: {
+        ...provider.counters,
+        requests: provider.requests,
+        firstActivity: Object.fromEntries(activity),
+      },
+      errors,
+      settlement,
+      sharedRateLimit,
+    });
   try {
     await instance.startGateway();
     trackProcess();
     await connect();
-    // A completed session is the negative control: no message after any restart.
     const idle = await createSession("stress0", "idle-control");
     await send(
       idle,
@@ -366,10 +423,10 @@ export async function runRestartStress(argv: string[]) {
         "Warmup did not complete an assistant turn and become idle; chaos was not started",
       );
     }
+    await captureAudit("warmup");
     for (const [leg, kind] of ["managed", "sigterm", "sigkill"].entries()) {
       abort.signal.throwIfAborted();
       console.log(`LEG ${kind}: ${concurrency} concurrent sessions`);
-      // The Control UI publishes a created row before sends and read-marker patches.
       const keys = await Promise.all(
         Array.from({ length: concurrency }, (_, i) => createSession(`stress${i}`, `${kind}-${i}`)),
       );
@@ -379,7 +436,7 @@ export async function runRestartStress(argv: string[]) {
           const effect = path.join(workspace, `stress${i}`, `${id}.effects`);
           const scenario =
             i % 4 === 1
-              ? "Spawn two subagents with sessions_spawn to independently check input.txt arithmetic. Wait for their results before finishing."
+              ? "Read input.txt, then ask two independent helpers to check the calculation. Give each helper the calculation and all context it needs in its task so it can answer without creating a checkout or modifying files. Wait for both results and summarize whether they agree."
               : i % 4 === 2
                 ? "Start a background exec (sleep 30), then keep working by reading input.txt and writing result.txt. Check the background process before finishing."
                 : "Use read to inspect input.txt, edit to add an explanation, write result.txt containing the computed result, and exec to verify it.";
@@ -387,11 +444,10 @@ export async function runRestartStress(argv: string[]) {
             key,
             id,
             kind,
-            `${scenario}\nUse only this throwaway workspace. Never inspect environment or credentials.\nEFFECT_PATH=${effect}\nAppend EFFECT_${id} to that file once (inspect it before resuming after interruption). Then run exec sleep 25 while you continue working; wait for it to finish before your final answer. Finish with exactly DONE_${id}. Preserve this completion marker across steering and recovery.`,
+            `${scenario}\nUse only this throwaway workspace. Never inspect environment or credentials.\nEFFECT_PATH=${effect}\nAppend EFFECT_${id} to that file once (inspect it before resuming after interruption). Then run exec sleep 25 while you continue working; wait for it to finish before your final answer. Finish with exactly DONE_${id} alone on the final line of your final answer. Preserve this completion marker across steering and recovery.`,
           );
         }),
       );
-      // Metadata writes contend with admitted work through the real RPC owner.
       const churn = Promise.all(
         keys.map(async (key, i) => {
           for (let round = 0; round < 3; round++) {
@@ -428,6 +484,7 @@ export async function runRestartStress(argv: string[]) {
         "followup",
       );
       await churn;
+      await captureAudit(`before-${kind}`);
       const active: string[] = [];
       for (const key of keys) {
         const h = await history(key);
@@ -442,14 +499,12 @@ export async function runRestartStress(argv: string[]) {
       if (!child?.pid || child.exitCode !== null || child.signalCode !== null) {
         throw new Error("Owned Gateway missing before chaos injection");
       }
-      // Pipe closure can wait on descendants; bounded fixture cleanup owns those.
       const exited = once(child, "exit").then(([code, signal]) => ({
         code,
         signal,
         at: Date.now(),
       }));
       if (kind === "managed") {
-        // Cross-revision replay must use the candidate's own state/schema owner.
         const writer = pathToFileURL(path.join(candidate, "src/infra/restart-intent.ts")).href;
         const code = await runManagedCommand({
           bin: process.execPath,
@@ -473,7 +528,6 @@ export async function runRestartStress(argv: string[]) {
       }
       record.at = Date.now();
       child.kill(kind === "sigkill" ? "SIGKILL" : "SIGTERM");
-      // This send is intentionally not retried: an uncertain acknowledgment remains evidence.
       await send(
         keys[0]!,
         `${kind}-draining`,
@@ -492,6 +546,7 @@ export async function runRestartStress(argv: string[]) {
       trackProcess();
       await connect();
       record.returnedAt = Date.now();
+      await captureAudit(`after-${kind}`);
       await send(
         keys[0]!,
         `${kind}-returned`,
@@ -499,7 +554,6 @@ export async function runRestartStress(argv: string[]) {
         `Reply DONE_${kind}-returned.`,
         "followup",
       );
-      // Recovery cohort (keys 2+) receives no message after boot.
       await waitUntil(
         async () => {
           let settled = true;
@@ -519,27 +573,71 @@ export async function runRestartStress(argv: string[]) {
     const rateKeys = await Promise.all(
       Array.from({ length: concurrency }, (_, i) => createSession(`stress${i}`, `rate-${i}`)),
     );
-    provider.rejectFor(values.dry ? 5000 : 30_000);
-    await Promise.all(
+    const rateStartedAt = Date.now();
+    const resetAt = provider.rejectFor(30_000);
+    const rateSends = Promise.all(
       Array.from({ length: concurrency }, (_, i) =>
         send(rateKeys[i]!, `rate-${i}`, "rate-limit", `Reply exactly DONE_rate-${i}. No tools.`),
       ),
     );
-    await waitUntil(async () => {
-      let complete = true;
-      for (let i = 0; i < concurrency; i++) {
-        if (stressAnswerMessages(await history(rateKeys[i]!), `rate-${i}`).length === 0) {
-          complete = false;
+    await waitUntil(
+      () =>
+        provider.requests.some(
+          (request) => request.at >= rateStartedAt && request.primary && request.status === 429,
+        ),
+      60_000,
+    );
+    const first429 = provider.requests.find(
+      (request) => request.at >= rateStartedAt && request.primary && request.status === 429,
+    );
+    if (first429) {
+      sharedRateLimit = { first429At: first429.at, resetAt };
+      const newcomer = await createSession("stress0", "rate-newcomer");
+      sharedRateLimit.newcomerCreatedAt = Date.now();
+      await send(
+        newcomer,
+        "rate-newcomer",
+        "rate-newcomer",
+        "Reply exactly DONE_rate-newcomer. No tools.",
+      );
+    }
+    await rateSends;
+    console.log("SETTLE: observe every accepted input for up to ten minutes");
+    settlement = {
+      startedAt: Date.now(),
+      deadline: Math.min(Date.now() + 600_000, deadline),
+      timedOut: false,
+    };
+    const settled = await waitUntil(
+      async () => {
+        for (const key of new Set(inputs.map((input) => input.sessionKey))) {
+          await history(key);
         }
-      }
-      return complete;
-    }, 180_000);
-    for (const key of new Set(inputs.map((input) => input.sessionKey))) {
-      await history(key);
+        return summarize().report.inputs.every(
+          (input) =>
+            !input.accepted ||
+            input.outcome === "lost-on-crash" ||
+            (input.outcome !== "unresolved" &&
+              input.pending.length === 0 &&
+              (!isRecord(input.sessionInfo) || input.sessionInfo.hasActiveRun !== true)),
+        );
+      },
+      600_000,
+      5000,
+    );
+    settlement.finishedAt = Date.now();
+    settlement.timedOut = !settled;
+    await captureAudit("settled");
+    if (!settled) {
+      console.log("SETTLE deadline: unresolved accepted inputs are explicitly timed out");
     }
   } catch (error) {
     errors.push(error instanceof Error ? error.message : String(error));
   } finally {
+    if (settlement && settlement.finishedAt === undefined) {
+      settlement.finishedAt = Date.now();
+      settlement.timedOut = settlement.finishedAt >= settlement.deadline;
+    }
     clearTimeout(timer);
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
@@ -569,7 +667,6 @@ export async function runRestartStress(argv: string[]) {
       });
     }
     await provider.close();
-    // Retain requested synthetic transcripts/config/logs before the fixture removes its root.
     await cp(instance.state.root, path.join(output, "isolated-state"), { recursive: true });
     await instance
       .cleanup()
@@ -586,20 +683,7 @@ export async function runRestartStress(argv: string[]) {
     await rm(workspace, { recursive: true });
     const log = logs.join("") || instance.logs();
     await writeFile(path.join(output, "gateway.log"), log, { mode: 0o600 });
-    const { report, markdown } = summarizeRestartStress({
-      inputs,
-      events,
-      restarts,
-      histories,
-      log,
-      effects,
-      provider: {
-        ...provider.counters,
-        requests: provider.requests,
-        firstActivity: Object.fromEntries(activity),
-      },
-      errors,
-    });
+    const { report, markdown } = summarize();
     await writeFile(
       path.join(output, "report.json"),
       JSON.stringify(
@@ -610,6 +694,7 @@ export async function runRestartStress(argv: string[]) {
           dry: values.dry ?? false,
           concurrency,
           ...report,
+          ...(values["audit-health"] ? { auditSnapshots } : {}),
           raw: { inputs, events, restarts, histories, effects, provider: provider.requests },
         },
         null,

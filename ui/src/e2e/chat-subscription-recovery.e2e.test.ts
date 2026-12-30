@@ -50,6 +50,7 @@ suite.define(() => {
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
         await gateway.waitForRequest("sessions.messages.subscribe", { match: { key } });
+        await page.locator(".agent-chat__input textarea").waitFor({ state: "visible" });
         await pauseVirtualClock(page);
         await gateway.setMethodResponse("sessions.messages.subscribe", {
           key,

@@ -55,7 +55,7 @@ const twoQuestions: AsyncQuestions = {
 };
 
 function liveRegions(): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>('[aria-live="polite"]'));
+  return Array.from(container.querySelectorAll<HTMLElement>('[role="status"][aria-live="polite"]'));
 }
 
 function draw(questions: AsyncQuestions, overrides: Partial<AsyncQuestionPresentation> = {}) {
@@ -80,6 +80,17 @@ const failedDelivery = () =>
       },
     ],
   ]);
+
+it("keeps Markdown links out of async question announcement regions", () => {
+  draw({
+    itemId: "markdown-title",
+    questions: [{ title: "Use [docs](https://example.test/docs)?" }],
+  });
+  const regions = liveRegions();
+  expect(regions).toHaveLength(1);
+  expect(regions[0]!.textContent).toContain("Use [docs](https://example.test/docs)?");
+  expect(regions[0]!.querySelector("a, button, input")).toBeNull();
+});
 
 it("keeps delivery status and error announced while Retry stays out of every live region", () => {
   draw(twoQuestions, { delivery: failedDelivery(), retry: vi.fn() });
@@ -117,7 +128,6 @@ it("keeps Retry inline beside the delivery label, above the error", () => {
   const button = retry!.getBoundingClientRect();
   const error = errorRegion!.getBoundingClientRect();
 
-  // Main has always rendered the label and Retry on one line, with the error beneath.
   expect(button.top).toBeLessThan(label.bottom);
   expect(button.bottom).toBeGreaterThan(label.top);
   expect(error.top).toBeGreaterThanOrEqual(Math.max(label.bottom, button.bottom) - 1);
@@ -132,11 +142,9 @@ it("keeps the grid row gap between multiple questions", () => {
 
   const region = container.querySelector<HTMLElement>('[aria-live="polite"]');
   expect(region).toBeTruthy();
-  // The live region wraps the question lines, so it must keep participating in the grid.
   expect(getComputedStyle(region!).display).toBe("grid");
   expect(getComputedStyle(region!).rowGap).toBe("3px");
 
-  // Measured in layout, not inferred from CSS: the two question blocks must not touch.
   const blocks = Array.from(region!.children).filter(
     (child): child is HTMLElement => child instanceof HTMLElement,
   );
@@ -145,3 +153,37 @@ it("keeps the grid row gap between multiple questions", () => {
   const second = blocks[1]!.getBoundingClientRect();
   expect(second.top - first.bottom).toBeGreaterThan(0);
 });
+
+it.each([256, 326, 620])(
+  "contains unbroken answer-summary text in a %i px chat column",
+  async (width) => {
+    container.style.width = `${width}px`;
+    const title = `Question_${"T".repeat(130)}`;
+    const answer = `Audience_${"A".repeat(80)}`;
+    const delivery = failedDelivery();
+    const queued = delivery.get("question-1")!;
+    queued.text = `> ${title}\n\n${answer}`;
+    queued.sendError = `Synthetic rejection: ${"UNBROKEN".repeat(35)}`;
+    draw({ itemId: "question-1", questions: [{ title }] }, { delivery, retry: vi.fn() });
+    await document.fonts.ready;
+
+    const summary = container.querySelector<HTMLElement>(".chat-question-summary")!;
+    const bounds = summary.getBoundingClientRect();
+    expect(summary.scrollWidth).toBeLessThanOrEqual(summary.clientWidth);
+    const walker = document.createTreeWalker(summary, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) {
+        continue;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const line of range.getClientRects()) {
+        expect(line.left).toBeGreaterThanOrEqual(bounds.left - 1);
+        expect(line.right).toBeLessThanOrEqual(bounds.right + 1);
+      }
+    }
+    expect(summary.textContent).toContain(title);
+    expect(summary.textContent).toContain(answer);
+    expect(summary.textContent).toContain(queued.sendError);
+  },
+);

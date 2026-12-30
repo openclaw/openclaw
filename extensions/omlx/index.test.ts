@@ -121,6 +121,25 @@ describe("oMLX registered embedding provider", () => {
     });
   });
 
+  it.each([
+    ["fixture-embedding", "fixture-embedding"],
+    ["  omlx/team/embedding  ", "team/embedding"],
+    ["openai-compatible/team/embedding", "team/embedding"],
+    ["omlx/omlx/embedding", "omlx/embedding"],
+    ["other/embedding", "other/embedding"],
+  ])("shares the cold and request identity for %j", async (model, expected) => {
+    const adapter = embeddingAdapter();
+    const { requests } = embeddingFetch();
+    const cold = adapter.resolveIndexModel?.(model, "omlx") ?? model.trim();
+    expect(requests).toHaveLength(0);
+    const { provider, runtime } = await adapter.create({ config: {}, model });
+    await provider?.embed("orchard");
+    await expect(requests[0]?.json()).resolves.toMatchObject({ model: expected });
+    expect(provider?.model).toBe(expected);
+    expect(runtime?.cacheKeyData).toMatchObject({ model: expected });
+    expect(cold).toBe(expected);
+  });
+
   it("registers keyless embeddings, strips the model prefix, and restores batch order", async () => {
     vi.stubEnv("OMLX_API_KEY", undefined);
     const { requests } = embeddingFetch([
@@ -297,7 +316,9 @@ it("connects the registered setup and catalog hooks to the inference models endp
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => {
-      return Response.json({ data: [{ id: "Qwen2.5-3B-Instruct-4bit", max_model_len: 32768 }] });
+      return Response.json({
+        data: [{ id: "Qwen2.5-3B-Instruct-4bit", model_type: "llm", max_model_len: 32768 }],
+      });
     }),
   );
   const provider = capturePluginRegistration(plugin).providers[0];
@@ -337,6 +358,7 @@ function runtimeContext(
   model = chatModel(providerConfig.baseUrl),
 ) {
   return {
+    capability: "chat" as const,
     config: { models: { providers: { omlx: providerConfig } } },
     env: {},
     provider: "omlx",
@@ -416,9 +438,9 @@ it.each<
       baseUrl,
       ...configured,
     });
-    expect(await provider?.prepareRuntimeAuth?.(runtimeContext(providerConfig, sourceKey))).toEqual(
-      { apiKey: runtimeKey },
-    );
+    expect(
+      await provider?.prepareRuntimeAuthV2?.(runtimeContext(providerConfig, sourceKey)),
+    ).toEqual({ apiKey: runtimeKey });
   },
 );
 
@@ -464,7 +486,7 @@ it.each<{
   );
 
   await expect(
-    provider?.prepareRuntimeAuth?.(runtimeContext(providerConfig, "fixture-profile-key", model)),
+    provider?.prepareRuntimeAuthV2?.(runtimeContext(providerConfig, "fixture-profile-key", model)),
   ).resolves.toEqual(scenario.expectedAuth);
 });
 
@@ -495,7 +517,7 @@ it("keeps configured keys and unoverridden profile credentials authoritative", a
     chatProvider({ request: { auth: { mode: "provider-default" } } }),
   ]) {
     expect(
-      await provider?.prepareRuntimeAuth?.(runtimeContext(providerConfig, "fixture-profile-key")),
+      await provider?.prepareRuntimeAuthV2?.(runtimeContext(providerConfig, "fixture-profile-key")),
     ).toBeUndefined();
   }
 });

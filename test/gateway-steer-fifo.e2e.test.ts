@@ -30,6 +30,10 @@ import { createDeferred } from "./helpers/promise.js";
 
 type FirstResponseKind = "final" | "sequential-tools" | "tool";
 type ModelRequest = { body: Record<string, unknown> };
+type ToolCallScript = [key: string, name: string, args?: Record<string, unknown>][];
+type ModelScript = (
+  request: ModelRequest,
+) => ToolCallScript | undefined | Promise<ToolCallScript | undefined>;
 type MockModelServer = Awaited<ReturnType<typeof startMockModelServer>>;
 type AgentEvent = {
   runId?: string;
@@ -64,7 +68,6 @@ const modelServers: MockModelServer[] = [];
 
 afterEach(async () => {
   const failures: unknown[] = [];
-  // Finish each ownership layer before closing the resources beneath it.
   for (const tasks of [
     () => clients.splice(0).map((client) => client.stop()),
     () => diagnosticsClients.splice(0).map((client) => client.stopAndWait()),
@@ -82,19 +85,19 @@ afterEach(async () => {
   }
 });
 
-function writeToolsResponse(res: ServerResponse, id: string, tools: [string, string][]): void {
-  const items = tools.map(([key, name]) => ({
+function writeToolsResponse(res: ServerResponse, id: string, tools: ToolCallScript): void {
+  const items = tools.map(([key, name, args = {}]) => ({
     type: "function_call",
     id: `fc_${key}`,
     call_id: `call_${key}`,
     name,
-    arguments: "{}",
+    arguments: JSON.stringify(args),
     status: "completed",
   }));
   writeRestartToolCalls(res, id, items, { argumentEvent: "done" });
 }
 
-async function startMockModelServer(holdSecondResponse = false) {
+async function startMockModelServer(holdSecondResponse = false, script?: ModelScript) {
   const requests: ModelRequest[] = [];
   const firstResponse = createDeferred();
   const secondResponse = createDeferred();
@@ -106,7 +109,13 @@ async function startMockModelServer(holdSecondResponse = false) {
       const body = await readRequestText(req);
       requests.push({ body: body ? (JSON.parse(body) as Record<string, unknown>) : {} });
       const requestIndex = requests.length;
-      if (requestIndex === 1) {
+      const request = requests[requestIndex - 1];
+      const scripted = request && (await script?.(request));
+      if (scripted) {
+        writeToolsResponse(res, `resp_steer_fifo_${requestIndex}`, scripted);
+        return;
+      }
+      if (requestIndex === 1 && !script) {
         await firstResponse.promise;
         if (res.destroyed) {
           return;
@@ -233,7 +242,6 @@ async function writeSteeringAdmissionPlugin(
   fixtureDir: string,
   marker: string,
 ): Promise<SteeringAdmissionFixture> {
-  // The isolated Gateway child owns this observer of the real, successful admission.
   const pluginDir = path.join(fixtureDir, "steering-admission-plugin");
   const receiptPath = path.join(fixtureDir, "steering-admission.trace");
   await writeRestartPlugin(
@@ -271,6 +279,7 @@ function createConfig(params: {
   modelServer: MockModelServer;
   steeringTools?: SteeringToolsFixture;
   steeringAdmission?: SteeringAdmissionFixture;
+  sessionSender?: boolean;
 }): OpenClawConfig {
   const provider = buildMockOpenAiResponsesProvider(
     `${params.modelServer.baseUrl}/v1`,
@@ -305,10 +314,27 @@ function createConfig(params: {
     tools: steeringTools
       ? {
           profile: "minimal",
-          // This scripted provider emits direct calls to the steering fixture tools.
           codeMode: false,
           toolSearch: false,
-          alsoAllow: [STEERING_GATE_TOOL, STEERING_TAIL_TOOL],
+          alsoAllow: [
+            STEERING_GATE_TOOL,
+            STEERING_TAIL_TOOL,
+            ...(params.sessionSender
+              ? ["sessions_send", "sessions_spawn", "agents_wait", "exec", "process"]
+              : []),
+          ],
+          ...(params.sessionSender
+            ? {
+                sessions: { visibility: "all" as const },
+                swarm: true,
+                exec: {
+                  host: "gateway" as const,
+                  security: "full" as const,
+                  ask: "off" as const,
+                  notifyOnExit: false,
+                },
+              }
+            : {}),
         }
       : { profile: "minimal" },
     messages: { queue: { mode: "steer", debounceMsByChannel: { webchat: 0 } } },
@@ -323,7 +349,6 @@ async function connectDiagnosticsClient(
   const hello = createDeferred();
   const gatewayUrl = new URL(instance.url);
   gatewayUrl.protocol = gatewayUrl.protocol === "wss:" ? "https:" : "http:";
-  // UI diagnostics share the TUI identity; CLI requests own a separate connection.
   const options: GatewayClientOptions = {
     url: instance.url,
     origin: cliMode ? undefined : gatewayUrl.origin,
@@ -362,6 +387,7 @@ async function createGatewayFixture(
     cliMode?: boolean;
     holdSecondResponse?: boolean;
     observeSteering?: string;
+    script?: ModelScript;
   } = {},
 ) {
   const fixtureDir = await mkdtemp(path.join(tmpdir(), `openclaw-${name}-`));
@@ -372,12 +398,18 @@ async function createGatewayFixture(
   const steeringAdmission = options.observeSteering
     ? await writeSteeringAdmissionPlugin(fixtureDir, options.observeSteering)
     : undefined;
-  const modelServer = await startMockModelServer(options.holdSecondResponse);
+  const modelServer = await startMockModelServer(options.holdSecondResponse, options.script);
   modelServers.push(modelServer);
   const instance = await createOpenClawTestInstance({
     name,
     gatewayToken: "steer-fifo-token",
-    config: createConfig({ fixtureDir, modelServer, steeringTools, steeringAdmission }),
+    config: createConfig({
+      fixtureDir,
+      modelServer,
+      steeringTools,
+      steeringAdmission,
+      sessionSender: options.script !== undefined,
+    }),
     env: {
       OPENCLAW_LOG_LEVEL: "debug",
       OPENCLAW_SKIP_PROVIDERS: undefined,
@@ -474,8 +506,6 @@ function redactedFixtureLogs(instance: OpenClawTestInstance): string {
 }
 
 async function sendHeldTurn(fixture: GatewayFixture, directSteer = false) {
-  // Direct chat.send steering retains this connection's admitted authority.
-  // The TUI path below exercises follow-up queue admission instead.
   const first = directSteer
     ? await directChat(fixture, "INITIAL_HELD_TURN", "initial-held-turn")
     : await sendChat(fixture, "INITIAL_HELD_TURN", "initial-held-turn");
@@ -519,7 +549,6 @@ async function queueSteer(fixture: GatewayFixture, marker = "QUEUED_STEER_A") {
       expect.objectContaining({ type: "message.queued", source: "followup-queue-steer" }),
     );
     if (fixture.steeringAdmission) {
-      // Parking precedes async authority preparation; release tools only after runtime admission.
       expect(await readTrace(fixture.steeringAdmission.receiptPath)).toContain(marker);
     }
     expect(fixture.modelServer.requests).toHaveLength(1);
@@ -603,7 +632,6 @@ function userInputs(request: ModelRequest | undefined): string[] {
 }
 
 function currentUserInput(request: ModelRequest | undefined): string {
-  // Conversation metadata can follow the user message as a separate protected block.
   return userInputs(request).findLast((text) => !text.startsWith(RUNTIME_CONTEXT_HEADER)) ?? "";
 }
 
@@ -641,11 +669,11 @@ describe("Gateway steer FIFO", () => {
         {
           withSteeringTools: true,
           steeringGateMode: mode,
-          observeSteering: preflight ? steerMarker : undefined,
+          observeSteering: steerMarker,
         },
       );
-      const steeringTools = fixture.steeringTools;
-      if (!steeringTools) {
+      const { steeringTools, steeringAdmission } = fixture;
+      if (!steeringTools || !steeringAdmission) {
         throw new Error("steering tool fixture was not configured");
       }
       const first = await sendHeldTurn(fixture, !preflight);
@@ -663,7 +691,11 @@ describe("Gateway steer FIFO", () => {
           const steerResult = await directChat(fixture, steerMarker, steerRunId, "steer");
           expect(steerResult).toMatchObject({ runId: steerRunId, status: "started" });
           expect(fixture.modelServer.requests).toHaveLength(1);
-          await setImmediate();
+          await vi.waitFor(
+            async () =>
+              expect(await readTrace(steeringAdmission.receiptPath)).toContain(steerMarker),
+            WAIT_OPTS,
+          );
           expect(fixture.chatFinalRunIds).not.toContain(steerRunId);
         }
       } finally {
@@ -690,6 +722,214 @@ describe("Gateway steer FIFO", () => {
         expect(redactedFixtureLogs(fixture.instance)).not.toContain("active run changed");
       }
       expect(fixture.modelServer.requests).toHaveLength(2);
+      expect(fixture.chatErrors).toEqual([]);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "lets a session's steer to itself skip the rest of its step",
+    async () => {
+      const name = "steer-to-itself";
+      const marker = "REPLAN_NOW";
+      const fixture = await createGatewayFixture(name, {
+        withSteeringTools: true,
+        script: (request) =>
+          responseInputItems(request).some((item) => item.type === "function_call_output")
+            ? undefined
+            : [
+                [
+                  "send",
+                  "sessions_send",
+                  {
+                    sessionKey: `agent:main:${name}`,
+                    message: marker,
+                    mode: "steer",
+                    timeoutSeconds: 0,
+                  },
+                ],
+                ["steering_tail", STEERING_TAIL_TOOL],
+              ],
+      });
+      const run = await sendChat(fixture, "TARGET_TURN", "target-turn");
+      await waitForRunTerminal(fixture, run.runId);
+
+      const items = responseInputItems(fixture.modelServer.requests[1]);
+      const output = (key: string) =>
+        contentText(
+          items.find((item) => item.call_id === `call_${key}` && "output" in item)?.output,
+        );
+      expect(output("send")).toContain("steered");
+      expect(output("steering_tail")).toContain("Skipped to process an incoming message.");
+      expect(currentUserInput(fixture.modelServer.requests[1])).toContain(marker);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it.each(["tools", "wait"] as const)(
+    "finishes a step with %s before reading another session's message",
+    async (step) => {
+      const name = `steer-from-session-${step}`;
+      const targetKey = `agent:main:${name}`;
+      const marker = "REPORT_FROM_ANOTHER_SESSION";
+      const senderPrompt = "SENDER_TURN";
+      let releasePath = "";
+      const outputs = (request: ModelRequest) =>
+        responseInputItems(request).filter((item) => item.type === "function_call_output");
+      const isSender = (request: ModelRequest) =>
+        userInputs(request).some((text) => text.includes(senderPrompt));
+      const fixture = await createGatewayFixture(name, {
+        withSteeringTools: true,
+        script: (request) => {
+          const results = outputs(request);
+          if (isSender(request)) {
+            return results.length > 0
+              ? undefined
+              : [
+                  [
+                    "send",
+                    "sessions_send",
+                    { sessionKey: targetKey, message: marker, mode: "steer" },
+                  ],
+                ];
+          }
+          if (step === "tools") {
+            return results.length > 0
+              ? undefined
+              : [
+                  ["steering_gate", STEERING_GATE_TOOL],
+                  ["steering_tail", STEERING_TAIL_TOOL],
+                ];
+          }
+          if (results.length === 0) {
+            const command = `while [ ! -f '${releasePath}' ]; do sleep 0.05; done; echo WAIT_FINISHED`;
+            return [["start", "exec", { command, background: true }]];
+          }
+          const sessionId = /\(session ([^,)]+)/u.exec(contentText(results[0]?.output))?.[1];
+          return results.length === 1
+            ? [["poll", "process", { action: "poll", sessionId, timeout: 30_000 }]]
+            : undefined;
+        },
+      });
+      const { steeringTools, modelServer } = fixture;
+      if (!steeringTools) {
+        throw new Error("steering tool fixture was not configured");
+      }
+      releasePath = steeringTools.releasePath;
+      const targetRequests = () => modelServer.requests.filter((request) => !isSender(request));
+      const senderRequests = () => modelServer.requests.filter(isSender);
+      const first = await sendChat(fixture, "TARGET_TURN", "target-turn");
+      try {
+        await vi.waitFor(async () => {
+          if (step === "tools") {
+            expect(await readTrace(steeringTools.tracePath)).toEqual(["gate-execute-start"]);
+          } else {
+            expect(targetRequests()).toHaveLength(2);
+          }
+        }, WAIT_OPTS);
+        await fixture.client.sendChat({
+          sessionKey: `${targetKey}-sender`,
+          message: senderPrompt,
+          deliver: false,
+          runId: "sender-turn",
+        });
+        await vi.waitFor(() => expect(senderRequests()).toHaveLength(2), WAIT_OPTS);
+        expect(JSON.stringify(outputs(senderRequests()[1]!))).toContain("steered");
+      } finally {
+        await writeFile(releasePath, "release\n", "utf8");
+      }
+      await waitForRunTerminal(fixture, first.runId);
+
+      const items = responseInputItems(targetRequests().at(-1));
+      const lastOutput = items.findLastIndex((item) => item.type === "function_call_output");
+      const report = items.findIndex(
+        (item) => item.role === "user" && contentText(item.content).includes(marker),
+      );
+      expect(contentText(items[lastOutput]?.output)).toContain(
+        step === "tools" ? "steering tail executed" : "WAIT_FINISHED",
+      );
+      expect(report).toBeGreaterThan(lastOutput);
+      expect(targetRequests()).toHaveLength(step === "tools" ? 2 : 3);
+      expect(fixture.chatErrors).toEqual([]);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "ends agents_wait when a visible child asks the parent a question",
+    async () => {
+      const name = "steer-from-child";
+      const question = "QUESTION_FROM_CHILD";
+      const waiting = createDeferred();
+      const release = createDeferred();
+      const outputs = (request: ModelRequest) =>
+        responseInputItems(request).filter((item) => item.type === "function_call_output");
+      const hasPrompt = (request: ModelRequest, prompt: string) =>
+        userInputs(request).some((text) => text.includes(prompt));
+      const fixture = await createGatewayFixture(name, {
+        withSteeringTools: true,
+        script: async (request) => {
+          const results = outputs(request);
+          if (hasPrompt(request, "PARENT_TURN")) {
+            if (results.length === 0) {
+              return [
+                ["held", "sessions_spawn", { task: "HELD_CHILD", collect: true }],
+                [
+                  "asking",
+                  "sessions_spawn",
+                  { task: "ASKING_CHILD", visible: true, expectsCompletionMessage: false },
+                ],
+              ];
+            }
+            if (results.length > 2) {
+              return undefined;
+            }
+            const runId = /"runId":\s*"([^"]+)"/u.exec(contentText(results[0]?.output))?.[1];
+            waiting.resolve();
+            return [
+              ["wait", "agents_wait", { ids: [runId], awaitResults: true, timeoutSeconds: 15 }],
+            ];
+          }
+          if (hasPrompt(request, "HELD_CHILD")) {
+            await release.promise;
+            return undefined;
+          }
+          await waiting.promise;
+          return results.length > 0
+            ? undefined
+            : [
+                [
+                  "ask",
+                  "sessions_send",
+                  { sessionKey: `agent:main:${name}`, message: question, mode: "steer" },
+                ],
+              ];
+        },
+      });
+      const first = await sendChat(fixture, "PARENT_TURN", "parent-turn");
+      try {
+        await waitForRunTerminal(fixture, first.runId);
+      } finally {
+        waiting.resolve();
+        release.resolve();
+      }
+
+      const { requests } = fixture.modelServer;
+      const asked = requests.find(
+        (request) => hasPrompt(request, "ASKING_CHILD") && outputs(request).length === 1,
+      );
+      expect(contentText(outputs(asked!)[0]?.output)).toContain('"targetDisposition":"steered"');
+      const answered = requests.find(
+        (request) => hasPrompt(request, "PARENT_TURN") && outputs(request).length === 3,
+      );
+      const items = responseInputItems(answered);
+      const wait = items.findIndex((item) => item.call_id === "call_wait" && "output" in item);
+      expect(contentText(items[wait]?.output)).toContain("Interrupted by a new message.");
+      expect(
+        items.findIndex(
+          (item) => item.role === "user" && contentText(item.content).includes(question),
+        ),
+      ).toBeGreaterThan(wait);
       expect(fixture.chatErrors).toEqual([]);
     },
     TEST_TIMEOUT_MS,
@@ -740,14 +980,18 @@ describe("Gateway steer FIFO", () => {
   it(
     "withdraws a canceled CLI steer before the active run consumes it",
     async () => {
+      const steerMarker = "CANCELED_STEER_SENTINEL";
       const fixture = await createGatewayFixture("steer-cancellation", {
         cliMode: true,
         holdSecondResponse: true,
+        observeSteering: steerMarker,
       });
-      const { diagnosticsClient: client, modelServer, sessionKey } = fixture;
+      const { diagnosticsClient: client, modelServer, sessionKey, steeringAdmission } = fixture;
+      if (!steeringAdmission) {
+        throw new Error("steering admission observer was not configured");
+      }
       const firstRunId = "initial-held-turn";
       const steerRunId = "canceled-steer";
-      const steerMarker = "CANCELED_STEER_SENTINEL";
       const steerParams = {
         sessionKey,
         message: steerMarker,
@@ -758,6 +1002,7 @@ describe("Gateway steer FIFO", () => {
       const historyWithoutSteer = async () => {
         const history = await client.request<{
           messages: Array<{ role: string; content?: unknown }>;
+          pendingInputs?: ChatPendingInputsPage;
           sessionInfo: { hasActiveRun: boolean; status?: string };
         }>("chat.history", { sessionKey, limit: 100 });
         expect(
@@ -786,12 +1031,24 @@ describe("Gateway steer FIFO", () => {
           runId: steerRunId,
           status: "started",
         });
+        await vi.waitFor(
+          async () => expect(await readTrace(steeringAdmission.receiptPath)).toContain(steerMarker),
+          WAIT_OPTS,
+        );
         await historyWithoutSteer();
 
-        expect(await client.request("chat.abort", { sessionKey, runId: steerRunId })).toEqual({
+        const abort = await client.request("chat.abort", {
+          sessionKey,
+          runId: steerRunId,
+        });
+        expect(abort).toEqual({
           ok: true,
           aborted: true,
           runIds: [steerRunId],
+        });
+        await expect(client.request("chat.send", steerParams)).rejects.toMatchObject({
+          gatewayCode: "INVALID_REQUEST",
+          details: { reason: "chat-input-cancelled", endCause: "user-stop" },
         });
         expect((await historyWithoutSteer()).sessionInfo).toMatchObject({
           hasActiveRun: true,
@@ -803,9 +1060,18 @@ describe("Gateway steer FIFO", () => {
           limit: 1,
         });
 
-        // No response bytes are released until the steer cancellation is acknowledged.
         modelServer.releaseFirst("tool");
-        await vi.waitFor(() => expect(modelServer.requests).toHaveLength(2), WAIT_OPTS);
+        await vi.waitFor(async () => {
+          expect(modelServer.requests).toHaveLength(2);
+          const history = await historyWithoutSteer();
+          expect(history.pendingInputs?.items).toContainEqual(
+            expect.objectContaining({
+              runId: steerRunId,
+              state: "cancelled",
+              endCause: "user-stop",
+            }),
+          );
+        }, WAIT_OPTS);
         const continuation = modelServer.requests[1];
         expect(userInputs(continuation).join("\n")).not.toContain(steerMarker);
         const statusResult = responseInputItems(continuation).find(
@@ -829,16 +1095,10 @@ describe("Gateway steer FIFO", () => {
           ),
         ).toEqual([]);
 
-        expect(await client.request("chat.send", steerParams)).toMatchObject({
-          runId: steerRunId,
-          status: "timeout",
-          summary: "aborted",
-        });
         modelServer.releaseSecond();
         await waitForRunTerminal(fixture, firstRunId);
         await vi.waitFor(() => expect(fixture.chatFinalRunIds).toContain(firstRunId), WAIT_OPTS);
         await waitForSessionIdle(fixture, idleBaseline.lastSeq ?? 0);
-        // Runtime terminal/idle events can precede reply accounting and dispatch cleanup.
         expect(
           await client.request("agent.wait", { runId: firstRunId, timeoutMs: WAIT_OPTS.timeout }),
         ).toMatchObject({ runId: firstRunId, status: "ok" });
@@ -857,13 +1117,11 @@ describe("Gateway steer FIFO", () => {
   it(
     "hands steered document attachments to the active run as extracted file context",
     async () => {
-      const fixture = await createGatewayFixture("steer-document-context");
+      const fixture = await createGatewayFixture("steer-document-context", {
+        observeSteering: "QUEUED_STEER_DOCUMENT",
+      });
       const first = await sendHeldTurn(fixture, true);
 
-      // Real gateway protocol send with a file attachment while the initial
-      // run is still live: admission must steer the active run instead of
-      // dispatching a reply, and the extracted document context must reach
-      // the prompt the run actually sends to the model.
       const steer = await fixture.diagnosticsClient.request<{ runId?: unknown; status?: unknown }>(
         "chat.send",
         {
@@ -885,12 +1143,20 @@ describe("Gateway steer FIFO", () => {
       );
       expect(steer).toMatchObject({ status: "started" });
 
+      const admission = fixture.steeringAdmission;
+      if (!admission) {
+        throw new Error("steering admission observer was not configured");
+      }
+      await vi.waitFor(
+        async () =>
+          expect(await readTrace(admission.receiptPath)).toContain("QUEUED_STEER_DOCUMENT"),
+        WAIT_OPTS,
+      );
       fixture.modelServer.releaseFirst("final");
 
       await vi.waitFor(() => expect(fixture.modelServer.requests).toHaveLength(2), WAIT_OPTS);
       const currentSteer = currentUserInput(fixture.modelServer.requests[1]);
       expect(currentSteer).toContain("QUEUED_STEER_DOCUMENT");
-      // Extraction preserves the sender's filename, not the media-store basename.
       expect(currentSteer).toContain('<file name="notes.txt" mime="text/plain">');
       expect(currentSteer).toContain("steered document body");
       await waitForRunTerminal(fixture, first.runId);

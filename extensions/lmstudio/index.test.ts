@@ -202,6 +202,7 @@ describe("lmstudio plugin", () => {
     });
     await expect(prepareDynamicModel(context)).resolves.toBeUndefined();
     expect(discoverLmstudioModelsMock).toHaveBeenCalledWith({
+      modelKey: context.modelId,
       baseUrl,
       apiKey: "",
       headers: { Authorization: "Bearer first-profile" },
@@ -346,8 +347,8 @@ describe("lmstudio plugin", () => {
           supportsUsageInStreaming: true,
           codeMode: "preferred",
           supportsReasoningEffort: true,
-          supportedReasoningEfforts: ["none", "minimal", "low", "medium", "high", "xhigh"],
-          reasoningEffortMap: { off: "none", none: "none", adaptive: "xhigh", max: "xhigh" },
+          supportedReasoningEfforts: ["off", "on"],
+          reasoningEffortMap: { off: "off", high: "on" },
         },
       },
       ...["phi-4", "fractional-window"].map((id) => ({

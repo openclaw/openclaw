@@ -1,6 +1,9 @@
-import { isValidWorkboardBoardId } from "@openclaw/workboard-contract";
-import { parseSidebarSessionReference } from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";
-import type { RouteId } from "./app-route-paths.ts";
+import {
+  pluginTabForLocation,
+  type PluginTab,
+  type RouteId,
+  isSessionRouteId,
+} from "./app-route-paths.ts";
 import type {
   NativeDeviceSettingsCapability,
   NativeDeviceSettingsSnapshot,
@@ -9,155 +12,85 @@ import type { IconName } from "./components/icon-data.ts";
 import { t } from "./i18n/index.ts";
 
 export type NavigationRouteId = RouteId;
+export type ShellNavigationIntent = "sidebar-section";
 
-type NavigationPresentation = readonly [icon: IconName, titleKey: string, subtitleKey: string];
+type NavigationPresentation = readonly [icon: IconName, titleKey: string, subtitleKey?: string];
 
-// Pages derives its built-in catalog from these destinations. Personal rail
-// pins reference the catalog without changing its availability. Chat has the
-// Sessions view; Settings/Docs remain in the profile menu.
-// Skills and Skill Workshop are reached from the Plugins workspace, not sidebar items.
-// Worktrees is a tab of the Sessions hub, so it is not listed either.
-// Workboard is plugin-owned and enters the zone through its Control UI descriptor.
-export const SIDEBAR_NAV_ROUTES = [
-  "claws",
-  "dashboards",
-  "usage",
-  "cron",
-  "sessions",
-  "systems",
-  "activity",
-  "meetings",
-  "plugins",
-  "apps",
-  "portals",
-] as const satisfies readonly NavigationRouteId[];
+export {
+  DEFAULT_SIDEBAR_ENTRIES,
+  parseSidebarEntry,
+  serializeSidebarEntry,
+  sidebarEntriesByKey,
+  SIDEBAR_NAV_ROUTES,
+  type SidebarZoneEntry,
+} from "./sidebar-entries.ts";
 
-// Routes presented as tabs of the Plugins hub. The sidebar highlights the
-// Plugins entry for all of them, mirroring how config covers settings routes.
 export function isPluginsHubRoute(routeId: NavigationRouteId): boolean {
-  return routeId === "plugins" || routeId === "skills" || routeId === "skill-workshop";
+  return (
+    routeId === "plugins" ||
+    routeId === "skills" ||
+    routeId === "skill-workshop" ||
+    routeId === "templates"
+  );
 }
 
-// Worktrees renders as a tab of the Sessions hub; the sidebar highlights the
-// Sessions entry for both routes, mirroring the Plugins hub behavior.
+export const SIDEBAR_NAVIGATION_VIEWS = [
+  "dashboards",
+  "automations",
+  "portals",
+  "customize",
+  "sessions",
+  "online",
+  "plugin",
+] as const;
+export type SidebarNavigationView = (typeof SIDEBAR_NAVIGATION_VIEWS)[number];
+
+export function sidebarSectionForRoute(
+  route: NavigationRouteId,
+): "automations" | "portals" | "customize" | "online" | undefined {
+  if (route === "portals") {
+    return "portals";
+  }
+  return route === "cron"
+    ? "automations"
+    : isPluginsHubRoute(route)
+      ? "customize"
+      : route === "activity" || route === "access"
+        ? "online"
+        : undefined;
+}
+
+export function sidebarViewForPage(
+  route: NavigationRouteId,
+  pluginSection = false,
+): ReturnType<typeof sidebarSectionForRoute> | "sessions" | "plugin" {
+  const section = sidebarSectionForRoute(route);
+  if (section) {
+    return section;
+  }
+  if (pluginSection) {
+    return "plugin";
+  }
+  return isSessionRouteId(route) ||
+    route === "new-session" ||
+    route === "terminal" ||
+    route === "systems" ||
+    isSessionsHubRoute(route)
+    ? "sessions"
+    : undefined;
+}
+
 export function isSessionsHubRoute(routeId: NavigationRouteId): boolean {
-  return routeId === "sessions" || routeId === "worktrees";
+  return routeId === "sessions" || routeId === "projects" || routeId === "worktrees";
 }
 
-export type PersistedSidebarRoute = (typeof SIDEBAR_NAV_ROUTES)[number];
-
-function isPersistedSidebarRoute(value: unknown): value is PersistedSidebarRoute {
-  return SIDEBAR_NAV_ROUTES.includes(value as PersistedSidebarRoute);
+export function isRailSectionPin(entry: string): boolean {
+  return entry.startsWith("route:") || entry.startsWith("portal:");
 }
 
-export type SidebarZoneEntry =
-  | { type: "route"; route: PersistedSidebarRoute }
-  | { type: "plugin"; key: string }
-  | { type: "session"; key: string; rail?: true }
-  | { type: "person"; profileId: string };
-
-// The rail starts clean; only user-added shortcuts occupy the pins region.
-export const DEFAULT_SIDEBAR_ENTRIES: string[] = [];
-
-/**
- * Parse the compact persisted representation used by browser and synced prefs.
- */
-export function parseSidebarEntry(value: unknown): SidebarZoneEntry | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  if (value.startsWith("route:")) {
-    const route = value.slice("route:".length);
-    if (route === "workboard") {
-      return { type: "plugin", key: "workboard/workboard" };
-    }
-    return isPersistedSidebarRoute(route) ? { type: "route", route } : null;
-  }
-  if (value.startsWith("person:")) {
-    const profileId = value.slice("person:".length).trim();
-    if (!profileId || /\s/u.test(profileId)) {
-      return null;
-    }
-    for (let index = 0; index < profileId.length; index += 1) {
-      if (profileId.charCodeAt(index) < 32) {
-        return null;
-      }
-    }
-    return { type: "person", profileId };
-  }
-  if (value.startsWith("session-rail:")) {
-    const key = parseSidebarSessionReference(value);
-    return key ? { type: "session", key, rail: true } : null;
-  }
-  if (value.startsWith("session:")) {
-    const key = parseSidebarSessionReference(value);
-    return key ? { type: "session", key } : null;
-  }
-  if (value.startsWith("workboard:")) {
-    const boardId = value.slice("workboard:".length).trim();
-    // Normalize the shipped Workboard pin format at the preference boundary.
-    return isValidWorkboardBoardId(boardId)
-      ? { type: "plugin", key: `workboard/board-${boardId}` }
-      : null;
-  }
-  if (value.startsWith("plugin:")) {
-    const key = value.slice("plugin:".length);
-    // Descriptor ids are opaque, unlike native registration ids. The catalog
-    // controls availability; preserving a key never grants access to a plugin.
-    const separator = key.indexOf("/");
-    return separator > 0 && separator < key.length - 1 ? { type: "plugin", key } : null;
-  }
-  return null;
-}
-
-export function serializeSidebarEntry(entry: SidebarZoneEntry): string {
-  if (entry.type === "route") {
-    return `route:${entry.route}`;
-  }
-  if (entry.type === "person") {
-    return `person:${entry.profileId}`;
-  }
-  return entry.type === "plugin"
-    ? `plugin:${entry.key}`
-    : `${entry.rail ? "session-rail" : "session"}:${entry.key}`;
-}
-
-/** Personal session pins render in the Sessions list's Pinned section, not the rail. */
-export function personalSessionPinKeys(entries: readonly string[]): Set<string> {
-  const keys = new Set<string>();
-  for (const value of entries) {
-    const entry = parseSidebarEntry(value);
-    if (entry?.type === "session" && !entry.rail) {
-      keys.add(entry.key);
-    }
-  }
-  return keys;
-}
-
-/**
- * Normalize a persisted sidebar-zone list. Returns null when the value is not a
- * list; malformed and duplicate entries are dropped.
- */
-export function normalizeSidebarEntries(value: unknown): string[] | null {
-  if (!Array.isArray(value)) {
-    return null;
-  }
-  const normalized: string[] = [];
-  for (const valueEntry of value) {
-    const parsed = parseSidebarEntry(valueEntry);
-    if (!parsed) {
-      continue;
-    }
-    const entry = serializeSidebarEntry(parsed);
-    if (!normalized.includes(entry)) {
-      normalized.push(entry);
-    }
-  }
-  return normalized;
-}
+export { personalSessionPinKeys } from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.ts";
 
 type SettingsNavigationGroup = {
-  /** i18n key for the group heading; null renders the group without a label. */
   labelKey: string | null;
   routes: readonly NavigationRouteId[];
 };
@@ -170,12 +103,11 @@ export type SettingsSearchBlock = {
   hash: string;
 };
 
-// Grouping feeds the full-page settings sidebar (settings-sidebar.ts). Ordered
-// by user attention: personal/look-and-feel first, system plumbing last.
-// Management surfaces (sessions, worktrees, activity, memory import) are
-// workspace destinations, not settings; model setup is a subpage of Models.
+export const DEFAULT_SETTINGS_ROUTE = "profile";
+
 const SETTINGS_NAVIGATION_GROUPS = [
-  { labelKey: null, routes: ["custodian", "profile", "appearance", "notifications"] },
+  { labelKey: null, routes: ["custodian"] },
+  { labelKey: "nav.settingsGroupPreferences", routes: ["profile", "appearance", "notifications"] },
   { labelKey: "nav.settingsGroupDevice", routes: ["device", "device-permissions"] },
   {
     labelKey: "nav.settingsGroupConnections",
@@ -194,6 +126,7 @@ const SETTINGS_NAVIGATION_GROUPS = [
       "automation",
     ],
   },
+  { labelKey: "nav.settingsGroupTeam", routes: ["roles"] },
   {
     labelKey: "nav.settingsGroupSecurity",
     routes: ["security", "secrets", "approvals"],
@@ -272,8 +205,9 @@ export function deviceSettingsGroupLabelKey(
 export function visibleSettingsNavigationGroups(
   canAdmin: boolean,
   nativeDeviceSettings: NativeDeviceSettingsCapability | null = null,
-): readonly SettingsNavigationGroup[] {
+): readonly (SettingsNavigationGroup & { key: NavigationRouteId })[] {
   return SETTINGS_NAVIGATION_GROUPS.map((group) => ({
+    key: group.routes[0],
     labelKey:
       group.labelKey === "nav.settingsGroupDevice"
         ? deviceSettingsGroupLabelKey(nativeDeviceSettings?.snapshot)
@@ -284,11 +218,7 @@ export function visibleSettingsNavigationGroups(
   })).filter((group) => group.routes.length > 0);
 }
 
-// Settings subpages render with settings chrome but stay out of the sidebar.
-// Subpages with a visible owner keep that owner selected so users retain
-// location context while completing the nested flow.
 const SETTINGS_SUBPAGE_ROUTES: readonly NavigationRouteId[] = [
-  // Legacy General redirects remain Settings-owned during router transitions.
   "config",
   "ai-agents",
   "model-setup",
@@ -307,24 +237,27 @@ function navigationPresentation(icon: IconName, key: string): NavigationPresenta
 
 const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation> = {
   settings: ["settings", "nav.settings", "common.settingsSections"],
-  claws: navigationPresentation("bot", "claws"),
+  templates: navigationPresentation("blobster", "templates"),
   agents: navigationPresentation("bot", "agents"),
   activity: navigationPresentation("activity", "activity"),
-  meetings: navigationPresentation("book", "meetings"),
+  access: navigationPresentation("access", "access"),
+  meetings: navigationPresentation("meetings", "meetings"),
   apps: navigationPresentation("layoutGrid", "apps"),
-  portals: navigationPresentation("monitor", "portals"),
+  portals: navigationPresentation("portals", "portals"),
   approvals: navigationPresentation("badgeCheck", "approvals"),
-  workboard: navigationPresentation("kanban", "workboard"),
+  roles: navigationPresentation("users", "roles"),
+  workboard: navigationPresentation("workboard", "workboard"),
   worktrees: navigationPresentation("folder", "worktrees"),
+  projects: navigationPresentation("folders", "projects"),
   channels: navigationPresentation("link", "channels"),
   connection: navigationPresentation("radio", "connection"),
-  sessions: navigationPresentation("fileText", "sessions"),
-  systems: navigationPresentation("monitor", "systems"),
-  usage: navigationPresentation("coins", "usage"),
-  cron: navigationPresentation("calendarClock", "cron"),
+  sessions: navigationPresentation("sessions", "sessions"),
+  systems: navigationPresentation("systems", "systems"),
+  usage: navigationPresentation("usage", "usage"),
+  cron: navigationPresentation("automations", "cron"),
   skills: navigationPresentation("bookOpenText", "skills"),
   "skill-settings": navigationPresentation("bookOpenText", "skills"),
-  plugins: navigationPresentation("plug", "plugins"),
+  plugins: ["customize", "tabs.customize", "subtitles.plugins"],
   "plugin-settings": navigationPresentation("plug", "plugins"),
   "skill-workshop": navigationPresentation("wrench", "skillWorkshop"),
   device: navigationPresentation("monitor", "device"),
@@ -334,7 +267,7 @@ const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation>
   chat: navigationPresentation("messageSquare", "chat"),
   terminal: ["terminal", "terminal.title", "terminal.open"],
   dashboard: navigationPresentation("layoutDashboard", "chat"),
-  dashboards: navigationPresentation("layoutDashboard", "dashboards"),
+  dashboards: navigationPresentation("dashboards", "dashboards"),
   custodian: navigationPresentation("lobster", "custodian"),
   config: ["settings", "nav.settings", "subtitles.config"],
   profile: navigationPresentation("circleUser", "profile"),
@@ -361,15 +294,24 @@ const NAVIGATION_PRESENTATION: Record<NavigationRouteId, NavigationPresentation>
   debug: navigationPresentation("bug", "debug"),
   logs: navigationPresentation("scrollText", "logs"),
   plugin: navigationPresentation("plug", "plugin"),
-  "new-session": ["plus", "newSession.title", "newSession.hint"],
+  "new-session": ["plus", "newSession.title"],
 };
 
 export function isSettingsNavigationRoute(routeId: NavigationRouteId): boolean {
   return SETTINGS_NAVIGATION_ROUTES.has(routeId);
 }
 
-export function isSettingsTakeover(routeId: RouteId | undefined): boolean {
-  return routeId !== undefined && isSettingsNavigationRoute(routeId);
+export function isSettingsTakeover(
+  routeId: RouteId | undefined,
+  tabs?: readonly PluginTab[],
+  location?: { pathname: string; search: string },
+  basePath = "",
+): boolean {
+  return (
+    (routeId !== undefined && isSettingsNavigationRoute(routeId)) ||
+    (routeId === "plugin" &&
+      pluginTabForLocation(tabs, location, basePath)?.placement === "settings")
+  );
 }
 
 export function navigationIconForRoute(routeId: NavigationRouteId): IconName {
@@ -381,8 +323,17 @@ export function titleForRoute(routeId: NavigationRouteId, translate = t): string
   return translate(titleKey);
 }
 
-/** Window/tab title, attention leftmost because tabs truncate from the right.
- * Titles already ending in the brand skip the suffix to avoid duplication. */
+export function pageTitleForRoute(
+  routeId: NavigationRouteId,
+  deviceSnapshot?: NativeDeviceSettingsSnapshot | null,
+  pluginPageLabel?: () => string | undefined,
+): string {
+  if (routeId === "device") {
+    return t(deviceSettingsGroupLabelKey(deviceSnapshot));
+  }
+  return (routeId === "plugin" && pluginPageLabel?.()) || titleForRoute(routeId);
+}
+
 export function formatDocumentTitle(options: {
   context: string;
   attentionCount?: number;
@@ -400,5 +351,5 @@ export function formatDocumentTitle(options: {
 
 export function subtitleForRoute(routeId: NavigationRouteId, translate = t): string {
   const subtitleKey = NAVIGATION_PRESENTATION[routeId][2];
-  return translate(subtitleKey);
+  return subtitleKey ? translate(subtitleKey) : "";
 }

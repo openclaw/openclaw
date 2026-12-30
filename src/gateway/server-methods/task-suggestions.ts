@@ -218,8 +218,6 @@ async function createSuggestedTaskSession(
   const cwd = params.cwd ?? params.suggestion.cwd;
   if (params.mode === "worktree") {
     try {
-      // Validate before persisting deferred setup: otherwise acceptance succeeds
-      // and the first turn fails before the agent can help select a repository.
       await resolveProjectCheckout(cwd);
     } catch {
       return restoreSuggestedTaskClaim({
@@ -233,7 +231,6 @@ async function createSuggestedTaskSession(
       });
     }
   }
-  // Starting a follow-up authorizes the task, not a change of workspace.
   const task =
     params.mode === "local"
       ? `Start by addressing this task in the current folder. If an isolated Git worktree is needed, explain why and ask the user before creating or switching to it.\n\n${params.suggestion.prompt}`
@@ -401,8 +398,14 @@ export const taskSuggestionsHandlers: GatewayRequestHandlers = {
         const visibilityFilter = createSessionListEntryFilter({ client, cfg: currentConfig });
         const visible = visibilityFilter
           ? suggestions.filter((suggestion) => {
-              const target = reads.get(sourceKey(suggestion))?.readCurrent(currentConfig).target;
-              return Boolean(target && visibilityFilter(target.storeKey, target.entry));
+              const facts = reads.get(sourceKey(suggestion))?.readCurrent(currentConfig);
+              const target = facts?.target;
+              const currentFilter = createSessionListEntryFilter({
+                client,
+                cfg: currentConfig,
+                membership: facts?.membership,
+              });
+              return Boolean(target && currentFilter?.(target.storeKey, target.entry) !== false);
             })
           : suggestions;
         respond(true, { suggestions: visible }, undefined);
@@ -444,8 +447,6 @@ export const taskSuggestionsHandlers: GatewayRequestHandlers = {
         return;
       }
       const { suggestion } = created;
-      // The registry is ephemeral; live events keep open Control UI tabs in sync
-      // without turning suggestions into durable task state.
       for (const evicted of created.evictedPendingSuggestions) {
         broadcastResolvedTaskSuggestion(context, evicted, "expired");
       }
@@ -464,8 +465,6 @@ export const taskSuggestionsHandlers: GatewayRequestHandlers = {
           outcome.ok ? outcome.result : undefined,
           outcome.ok ? undefined : outcome.error,
         );
-      // Shipped RPC clients omit mode for an explicit worktree choice. Bundled
-      // clients always send local; retain this wire contract for those callers.
       const mode = params.mode ?? "worktree";
       if (params.cwd !== undefined && (mode !== "worktree" || !path.isAbsolute(params.cwd))) {
         respondError(

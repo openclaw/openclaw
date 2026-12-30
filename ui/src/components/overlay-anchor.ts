@@ -91,6 +91,7 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
   let trackedAnchor: AnchorElement | undefined;
   let releaseTracking: (() => void) | undefined;
   let refreshIntersection: (() => void) | undefined;
+  let refreshAnimations: (() => void) | undefined;
   let animations: Animation[] = [];
   let positionedCrossRoot: boolean | undefined;
   let proxyLeft = Number.NaN;
@@ -147,6 +148,7 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
     releaseTracking?.();
     releaseTracking = undefined;
     refreshIntersection = undefined;
+    refreshAnimations = undefined;
     trackedAnchor = undefined;
     animations = [];
   };
@@ -167,7 +169,9 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
         stop();
         return;
       }
-      // A live cross-root binding can move into the surface root between frames.
+      const refresh = refreshAnimations;
+      refreshAnimations = undefined;
+      refresh?.();
       if (crossRoot(activeBinding) !== positionedCrossRoot) {
         apply();
       } else if (positionedCrossRoot) {
@@ -196,13 +200,11 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
     let observedHeight = Number.NaN;
     let viewportWidth = doc.documentElement.clientWidth;
     let viewportHeight = doc.documentElement.clientHeight;
-    const captureAnimations = () => {
+    const readAnimations = () => {
       animations = anchorAncestors
         .flatMap((element) => element.getAnimations())
         .filter((animation) => {
           const effect = animation.effect;
-          // Layout changes remain observed. Only transforms and motion paths need
-          // continuous sampling; decorative paint and pseudo-elements do not.
           return (
             effect instanceof KeyframeEffect &&
             !effect.pseudoElement &&
@@ -228,6 +230,10 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
               )
           );
         });
+    };
+    const captureAnimations = () => {
+      refreshAnimations = readAnimations;
+      queueFrame();
     };
     const invalidate = () => {
       if (!active) {
@@ -304,7 +310,6 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
       ancestors = next;
       anchorAncestors = anchorNodes.filter((node): node is Element => node instanceof Element);
       for (const node of ancestors) {
-        // Observe the chain, not its subtrees: decorative child updates cannot move it.
         mutations.observe(node, { childList: true, attributes: node instanceof Element });
         if (node instanceof Document || node instanceof ShadowRoot) {
           ancestorListeners.push(listen(node, "scroll", invalidate, true));
@@ -353,8 +358,6 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
         listen(doc.defaultView.visualViewport, "scroll", invalidate),
       );
     }
-    // DOM/style/resize starts cover current motion owners. An unannounced pure-scale
-    // WAAPI start on an unchanged node is picked up by the next invalidation.
     captureAnimations();
     observePosition();
     releaseTracking = () => {
@@ -416,7 +419,6 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
       if (!current()?.anchor) {
         return;
       }
-      // Solid template nodes can be adopted into the live document after binding.
       const doc = surface.ownerDocument;
       win = doc.defaultView;
       if (sameRoot) {
@@ -428,8 +430,6 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
         source = doc.createElement("span");
         source.setAttribute("aria-hidden", "true");
         source.popover = "manual";
-        // A spatial proxy has no focus or dismissal policy. Its top-layer box
-        // escapes transformed ancestors while its name stays in the surface's root.
         source.style.cssText =
           "position:fixed;inset:auto;left:0;top:0;width:0;height:0;margin:0;padding:0;border:0;opacity:0;pointer-events:none;";
         source.style.setProperty("anchor-name", sourceName);
@@ -461,7 +461,6 @@ function createSurfaceAnchor(surface: HTMLElement, sameRoot: boolean): SurfaceAn
   return state;
 }
 
-/** The first binding fixes whether a surface can cross DOM roots during its lifetime. */
 export function createOverlayAnchor(
   surface: HTMLElement,
   { sameRoot = false }: { sameRoot?: boolean } = {},
@@ -504,7 +503,6 @@ export function createOverlayAnchor(
   };
 }
 
-/** CSS owns placement, flip, and sizing; cross-root anchors mirror only their rectangle. */
 export function bindOverlayAnchor(
   surface: HTMLElement,
   anchor: AnchorElement,
@@ -515,12 +513,10 @@ export function bindOverlayAnchor(
   return () => binding.dispose();
 }
 
-/** Called only after opening authority is accepted, before the visible surface opens. */
 export function showOverlayAnchor(surface: HTMLElement): void {
   surfaces.get(surface)?.show();
 }
 
-/** Exit transitions still need geometry after the native surface begins hiding. */
 export function hideOverlayAnchor(surface: HTMLElement): void {
   surfaces.get(surface)?.hide();
 }

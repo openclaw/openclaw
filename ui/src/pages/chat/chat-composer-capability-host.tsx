@@ -1,10 +1,15 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
-import { createMemo, lazy, Show } from "solid-js";
+import { createMemo, lazy, onSettled, Show } from "solid-js";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ConfigSnapshot, GatewaySessionRow, ToolsEffectiveResult } from "../../api/types.ts";
+import type {
+  ConfigSnapshot,
+  GatewaySessionRow,
+  SessionsListResult,
+  ToolsEffectiveResult,
+} from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import type { McpServerForm } from "../../components/mcp-server-form.ts";
 import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
@@ -15,10 +20,9 @@ import {
   MCP_SERVER_NAME_PATTERN,
   parseMcpTarget,
   patchMcpServers,
-  summarizeMcpServers,
 } from "../../lib/config/mcp-servers.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
-import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { canCallGatewayMethod, canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import {
@@ -29,21 +33,20 @@ import type { SessionToolOverrides } from "../../lib/sessions/patch.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { nextBooleanToolOverrides } from "../../lib/sessions/tool-overrides.ts";
 import { showToast } from "../../lib/toast.ts";
-import { refreshCurrentChatSessionList } from "./chat-session.ts";
+import { refreshCurrentChatSessionList, type ChatModelSettingsHost } from "./chat-session.ts";
 import { patchChatSessionSettings } from "./chat-settings-patches.ts";
-import type { ChatPageHost } from "./chat-state-host.ts";
-import type { ChatComposerCapabilityMenuProps } from "./components/chat-composer-plus-menu.types.ts";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
 import {
   ComposerSkillCatalog,
+  composerMcpServers,
   composerWebSearchBaseEnabled,
 } from "./composer-capability-catalog.ts";
-import { ComposerLibrarySession } from "./composer-library-session.ts";
+import type { ChatComposerCapabilityMenuProps } from "./composer-capability-types.ts";
+import type { ComposerLibrarySession } from "./composer-library-session.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 registerMcpEnglish();
 
-// Capability dialogs are interaction-only; ordinary chat boot needs neither renderer.
 const LibraryPinRead = lazy(() => import("../skills/library-detail.tsx"), {
   export: "LibraryPinRead",
 });
@@ -56,13 +59,20 @@ const ComposerAddServerDialog = lazy(
 
 type ComposerMcpServerScope = "session" | "everywhere";
 
+type ComposerCapabilityState = ChatModelSettingsHost &
+  Parameters<typeof hasDirectSessionRun>[0] & {
+    client: GatewayBrowserClient | null;
+    connectionEpoch: number;
+    basePath: string;
+    sessionsResult: SessionsListResult | null;
+  };
+
 function activeConfigFingerprint(
   snapshot: ConfigSnapshot | null,
   bootstrap: Record<string, unknown> | null,
 ): string {
   const revision =
     snapshot?.appliedConfigHash ?? snapshot?.configRevisionHash ?? snapshot?.hash ?? null;
-  // Without a revision hash, connector edits still invalidate the effective tools.
   return (
     revision ||
     JSON.stringify(asRecord(asRecord(snapshot?.runtimeConfig ?? bootstrap)?.mcp)?.servers ?? null)
@@ -72,7 +82,7 @@ function activeConfigFingerprint(
 export class ChatComposerCapabilityHost {
   private readonly listeners = createChangeListeners();
   private readonly skillCatalog = new ComposerSkillCatalog(() => this.publish());
-  private readonly library = new ComposerLibrarySession(() => this.publish());
+  private readonly library: ComposerLibrarySession;
   private readonly patchTokens = new Map<string, symbol>();
   private effectiveTools: {
     key: string;
@@ -94,9 +104,13 @@ export class ChatComposerCapabilityHost {
   readonly subscribe = this.listeners.subscribe;
   private readonly publish = this.listeners.publish;
 
+  constructor(LibrarySession: typeof ComposerLibrarySession) {
+    this.library = new LibrarySession(this.publish);
+  }
+
   private effectiveToolsKeys(
     context: ApplicationContext,
-    state: ChatPageHost,
+    state: ComposerCapabilityState,
     agentId: string,
   ): string {
     const requestKey = buildToolsEffectiveRequestKey(
@@ -116,10 +130,14 @@ export class ChatComposerCapabilityHost {
 
   private loadEffectiveTools(
     context: ApplicationContext,
-    state: ChatPageHost,
+    state: ComposerCapabilityState,
     agentId: string,
     refresh = false,
   ): void {
+    if (!canCallGatewayMethod(context.gateway.snapshot, "tools.effective", "operator.read")) {
+      this.retireEffectiveTools();
+      return;
+    }
     const client = state.client;
     const sessionKey = state.sessionKey;
     const cacheKey = this.effectiveToolsKeys(context, state, agentId);
@@ -144,6 +162,7 @@ export class ChatComposerCapabilityHost {
       this.client === client &&
       state.client === client &&
       state.connected &&
+      canCallGatewayMethod(context.gateway.snapshot, "tools.effective", "operator.read") &&
       this.connectionEpoch === connectionEpoch &&
       state.connectionEpoch === connectionEpoch &&
       state.sessionKey === sessionKey &&
@@ -175,7 +194,13 @@ export class ChatComposerCapabilityHost {
       });
   }
 
-  private trackRunSettlement(state: ChatPageHost): void {
+  private retireEffectiveTools() {
+    this.effectiveTools = null;
+    this.effectiveToolsErrorKey = null;
+    this.effectiveToolsRequest = null;
+  }
+
+  private trackRunSettlement(state: ComposerCapabilityState): void {
     const runActive = hasDirectSessionRun(state);
     if (this.runActive && !runActive && this.runSessionKey === state.sessionKey) {
       this.settledRuns += 1;
@@ -186,7 +211,7 @@ export class ChatComposerCapabilityHost {
 
   private async patch(
     context: ApplicationContext,
-    state: ChatPageHost,
+    state: ComposerCapabilityState,
     next: SessionToolOverrides | null,
   ): Promise<string | undefined> {
     if (!state.connected || !state.client) {
@@ -230,9 +255,7 @@ export class ChatComposerCapabilityHost {
       if (isCurrentPatch()) {
         try {
           await refreshCurrentChatSessionList(state);
-        } catch {
-          // The unchanged session row remains authoritative if refresh also fails.
-        }
+        } catch {}
         if (isCurrentPatch()) {
           state.lastError = message;
           state.chatError = message;
@@ -251,7 +274,7 @@ export class ChatComposerCapabilityHost {
 
   private addServerBlockedReason(
     context: ApplicationContext,
-    state: ChatPageHost,
+    state: ComposerCapabilityState,
     session: GatewaySessionRow | undefined,
     scope: ComposerMcpServerScope,
   ): string | null {
@@ -272,7 +295,7 @@ export class ChatComposerCapabilityHost {
   }
 
   private async loadCurrentSessionOverrides(
-    state: ChatPageHost,
+    state: ComposerCapabilityState,
     sessionKey: string,
     agentId: string | undefined,
   ) {
@@ -301,7 +324,7 @@ export class ChatComposerCapabilityHost {
 
   private async submitAddServer(
     context: ApplicationContext,
-    state: ChatPageHost,
+    state: ComposerCapabilityState,
     session: GatewaySessionRow | undefined,
     form: McpServerForm,
   ): Promise<void> {
@@ -363,7 +386,7 @@ export class ChatComposerCapabilityHost {
 
   dialogView(
     context: ApplicationContext,
-    state: ChatPageHost,
+    state: ComposerCapabilityState,
     session: GatewaySessionRow | undefined,
   ) {
     return {
@@ -406,20 +429,13 @@ export class ChatComposerCapabilityHost {
     };
   }
 
-  props(
-    context: ApplicationContext,
-    state: ChatPageHost,
-    session: GatewaySessionRow | undefined,
-    agentId: string,
-  ): ChatComposerCapabilityMenuProps {
+  synchronize(state: ComposerCapabilityState, agentId: string): () => boolean {
     if (this.client !== state.client || this.connectionEpoch !== state.connectionEpoch) {
       this.client = state.client;
       this.connectionEpoch = state.connectionEpoch;
       this.skillCatalog.synchronize(state.client, state.connectionEpoch);
       this.patchTokens.clear();
-      this.effectiveTools = null;
-      this.effectiveToolsErrorKey = null;
-      this.effectiveToolsRequest = null;
+      this.retireEffectiveTools();
     }
     this.trackRunSettlement(state);
     const client = state.client;
@@ -435,19 +451,37 @@ export class ChatComposerCapabilityHost {
         ? { client, connectionEpoch, sessionKey, agentId, isCurrent: current }
         : null,
     );
+    return current;
+  }
+
+  props(
+    context: ApplicationContext,
+    state: ComposerCapabilityState,
+    session: GatewaySessionRow | undefined,
+    agentId: string,
+  ): ChatComposerCapabilityMenuProps {
+    const current = this.synchronize(state, agentId);
     const canWriteLibrary = canCallGatewayMethod(
       context.gateway.snapshot,
       "skills.library.activate",
       "operator.write",
       { requireAdvertisement: false },
     );
-    // Sparse session overrides resolve against active runtime defaults, so display and key
-    // removal decisions must use the same runtime snapshot that executes the session.
+    const canReadSkills = () =>
+      canCallGatewayMethod(context.gateway.snapshot, "skills.status", "operator.read", {
+        requireAdvertisement: false,
+      });
     const runtimeConfig = currentDisplayRuntimeConfig(context.runtimeConfig.state);
     const access = readGatewayOperatorAccess(context.gateway.snapshot);
     const gatewayAvailable = state.connected && Boolean(state.client);
-    const effectiveToolsAvailable =
-      isGatewayMethodAdvertised(context.gateway.snapshot, "tools.effective") === true;
+    const effectiveToolsAvailable = canPresentGatewayMethod(
+      context.gateway.snapshot,
+      "tools.effective",
+      "operator.read",
+    );
+    if (!effectiveToolsAvailable) {
+      this.retireEffectiveTools();
+    }
     const effectiveToolsKey = effectiveToolsAvailable
       ? this.effectiveToolsKeys(context, state, agentId)
       : null;
@@ -487,9 +521,13 @@ export class ChatComposerCapabilityHost {
         : null;
     return {
       basePath: state.basePath,
+      skillsRestricted: !hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null),
       skills: this.skillCatalog.rows(agentId, session?.toolOverrides),
       skillsRead: this.skillCatalog.read(agentId),
-      mcpServers: summarizeMcpServers(runtimeConfig) ?? [],
+      ...composerMcpServers(runtimeConfig, {
+        auth: context.gateway.snapshot.hello?.auth ?? null,
+        loading: context.runtimeConfig.state.configLoading,
+      }),
       toolsEffectiveResult,
       toolsEffectiveLoading,
       toolsEffectiveError,
@@ -499,9 +537,9 @@ export class ChatComposerCapabilityHost {
       canAdmin: access.canAdmin && gatewayAvailable,
       adminBlockedReason,
       library: {
-        result: this.library.result,
+        result: this.library.displayResult,
         loading: this.library.loading,
-        busy: this.library.busy,
+        busy: this.library.actionsBlocked,
         error: this.library.error,
         canWrite: canWriteLibrary,
         onReload: () => {
@@ -518,7 +556,7 @@ export class ChatComposerCapabilityHost {
           if (current() && canWriteLibrary) {
             void this.library.activate(action, skillId, revision).then((message) => {
               if (message && current()) {
-                showToast({ message });
+                showToast({ severity: undefined, message });
               }
             });
           }
@@ -531,6 +569,9 @@ export class ChatComposerCapabilityHost {
         const config = context.runtimeConfig.state;
         if (!config.configSnapshot && !config.configLoading) {
           void context.runtimeConfig.ensureLoaded().catch(() => undefined);
+        }
+        if (!canReadSkills()) {
+          return;
         }
         const skillClient = state.client;
         const skillEpoch = state.connectionEpoch;
@@ -549,13 +590,18 @@ export class ChatComposerCapabilityHost {
         }
         if (
           (view === "skills" || view === "libraries" || view.startsWith("library:")) &&
+          canReadSkills() &&
           !this.library.result &&
           !this.library.loading &&
           !this.library.error
         ) {
           void this.library.load();
         }
-        if (effectiveToolsAvailable && view === "connectors") {
+        if (
+          effectiveToolsAvailable &&
+          (view === "connectors" ||
+            (view === "session-tools" && session?.toolOverrides?.mcpToolsDeny))
+        ) {
           this.loadEffectiveTools(context, state, agentId);
         }
       },
@@ -577,6 +623,15 @@ export class ChatComposerCapabilityHost {
         : {}),
     };
   }
+}
+
+export function ChatComposerCapabilityInitializer(props: {
+  initialize: (Host: typeof ChatComposerCapabilityHost) => void;
+}) {
+  onSettled(() => {
+    props.initialize(ChatComposerCapabilityHost);
+  });
+  return null;
 }
 
 export type ChatComposerCapabilityDialogsProps = {

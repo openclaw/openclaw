@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
-  type ChannelIngressQueue,
   type ChannelIngressMonitorDeliveryResult,
   type ChannelIngressMonitorLifecycle,
 } from "openclaw/plugin-sdk/channel-outbound";
@@ -123,7 +122,6 @@ function inspectIrcIngress(
     return { eventId: raw.body.eventId, laneKey: projection.laneKey };
   } catch (error) {
     if (phase === "admission" && error instanceof IrcIngressPayloadError) {
-      // IRC cannot replay a rejected socket line; persist it for claim-side dead-lettering.
       return { eventId: raw.body.eventId, laneKey: `invalid:${raw.body.eventId}` };
     }
     throw error;
@@ -140,17 +138,14 @@ export type IrcIngressMonitor = ReturnType<typeof createIrcIngressMonitor>;
 
 export function createIrcIngressMonitor(options: {
   accountId: string;
-  queue?: ChannelIngressQueue<IrcIngressPayload>;
   dispatch: IrcIngressDispatch;
   runtime: Pick<RuntimeEnv, "error" | "log">;
 }) {
   const monitor = createChannelIngressMonitor<IrcIngressRaw, IrcIngressBody, IrcIngressPayload>({
-    queue:
-      options.queue ??
-      (() =>
-        getIrcRuntime().state.openChannelIngressQueue<IrcIngressPayload>({
-          accountId: options.accountId,
-        })),
+    queue: () =>
+      getIrcRuntime().state.openChannelIngressQueue<IrcIngressPayload>({
+        accountId: options.accountId,
+      }),
     inspect: (raw, context) => inspectIrcIngress(raw, context.phase),
     payload: {
       version: IRC_INGRESS_PAYLOAD_VERSION,
@@ -162,8 +157,6 @@ export function createIrcIngressMonitor(options: {
         new IrcIngressPayloadError(`IRC ingress row ${claim.id} has invalid metadata.`),
     },
     deliver: (raw, lifecycle, claim) => {
-      // Claim inspection populates this on the same transient raw object immediately before
-      // delivery; malformed or identity-mismatched rows exit before reaching this callback.
       const projection = raw.claimedProjection!;
       const message: IrcInboundMessage = {
         ...projection.message,
@@ -202,8 +195,6 @@ export function createIrcIngressMonitor(options: {
             return Promise.reject(new Error("IRC ingress is stopped."));
           }
           sequence += 1;
-          // IRC supplies no delivery id. This local id is stable after append,
-          // monotonic within one TCP connection, and never derived from content.
           const eventId = `local:${epoch}:${String(sequence).padStart(12, "0")}`;
           const receivedAt = Date.now();
           const normalizedNick = connectedNick.trim();

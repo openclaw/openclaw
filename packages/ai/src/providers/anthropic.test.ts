@@ -1,4 +1,4 @@
-// Anthropic provider tests cover stream events, tools, and message mapping.
+import Anthropic, { type ClientOptions } from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost } from "../host.js";
 import type { AssistantMessage, Context, Model, Tool } from "../types.js";
@@ -8,9 +8,10 @@ import {
   SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
 } from "../utils/system-prompt-cache-boundary.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
+import { sseResponse as createSseResponse } from "./provider-stream.test-support.js";
 
 const anthropicMockState = vi.hoisted(() => ({
-  configs: [] as unknown[],
+  configs: [] as ClientOptions[],
   requestOptions: [] as unknown[],
 }));
 
@@ -23,7 +24,7 @@ vi.mock("@anthropic-ai/sdk", () => ({
       }),
     };
 
-    constructor(config: unknown) {
+    constructor(config: ClientOptions) {
       anthropicMockState.configs.push(config);
     }
   },
@@ -52,16 +53,6 @@ function thinking(
   thinkingSignature: string,
 ): Extract<AssistantMessage["content"][number], { type: "thinking" }> {
   return { type: "thinking", thinking: text, thinkingSignature };
-}
-
-function createSseResponse(events: Record<string, unknown>[] = []): Response {
-  const body = events
-    .map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
-    .join("");
-  return new Response(body, {
-    status: 200,
-    headers: { "content-type": "text/event-stream" },
-  });
 }
 
 function createAnthropicSseClient(events: Record<string, unknown>[] | string) {
@@ -248,9 +239,9 @@ describe("Anthropic provider", () => {
     configureAiTransportHost({});
   });
 
-  it("keeps Cloudflare upstream auth on the Anthropic API key", async () => {
-    const hostFetch: typeof fetch = async () => new Response(null, { status: 500 });
-    configureAiTransportHost({ buildModelFetch: () => hostFetch });
+  it.each([false, true])("keeps auth with host fetch=%s", async (managedFetch) => {
+    const hostFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 500 }));
+    configureAiTransportHost({ buildModelFetch: () => (managedFetch ? hostFetch : undefined) });
     await streamAnthropic(
       makeAnthropicModel({
         provider: "cloudflare-ai-gateway",
@@ -264,11 +255,36 @@ describe("Anthropic provider", () => {
     expect(anthropicMockState.configs[0]).toMatchObject({
       apiKey: "sk-ant-provider",
       authToken: null,
-      fetch: hostFetch,
+      fetch: managedFetch ? expect.any(Function) : undefined,
       defaultHeaders: { "cf-aig-authorization": "Bearer gateway-token" },
     });
     expect(anthropicMockState.configs[0]).not.toHaveProperty("defaultHeaders.x-api-key");
+    const input = "https://provider.invalid";
+    const init = { method: "POST", body: '{"text":"🦞"}' };
+    if (managedFetch) {
+      await anthropicMockState.configs[0]?.fetch?.(input, init);
+      expect(hostFetch).toHaveBeenCalledWith(input, init);
+    }
   });
+  it("builds createClient clients on the host model fetch", async () => {
+    const hostFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 500 }));
+    configureAiTransportHost({ buildModelFetch: () => hostFetch });
+    const model = makeAnthropicModel({ provider: "anthropic-vertex" });
+    const createClient = vi.fn(
+      (options: { baseURL: string; fetch: typeof fetch | undefined; maxRetries: 0 }) =>
+        new Anthropic({ apiKey: "vertex", ...options }),
+    );
+    await streamAnthropic(model, conversation(user("hello", 1)), { createClient }).result();
+    expect(createClient).toHaveBeenCalledWith({
+      baseURL: model.baseUrl,
+      fetch: expect.any(Function),
+      maxRetries: 0,
+    });
+    const input = "https://vertex.invalid";
+    await anthropicMockState.configs[0]?.fetch?.(input, { method: "POST" });
+    expect(hostFetch).toHaveBeenCalledWith(input, expect.objectContaining({ method: "POST" }));
+  });
+
   it("keeps sentinel-backed Foundry headers on bearer routing", async () => {
     const sentinel = "oc-sent-v2.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.end";
     configureAiTransportHost({
@@ -347,124 +363,47 @@ describe("Anthropic provider", () => {
     expect(result.usage.cost).not.toHaveProperty("totalOrigin");
   });
 
-  it("includes compaction iterations in billed usage while keeping final context usage", async () => {
-    const client = createAnthropicSseClient([
-      messageStart(wireUsage(12, 0, 120_000, null), "claude-sonnet-4-6"),
-      blockStart(0, { type: "text", text: "" }),
-      blockDelta(0, { type: "text_delta", text: "Done." }),
-      blockStop(0),
-      messageDelta(
-        { stop_reason: "end_turn" },
-        {
-          ...wireUsage(12, 15_104, 819_661, 93_130),
-          iterations: [
-            {
-              type: "compaction",
-              input_tokens: 12,
-              output_tokens: 1_000,
-              cache_read_input_tokens: 819_661,
-              cache_creation_input_tokens: 93_130,
-            },
-            {
-              type: "message",
-              input_tokens: 12,
-              output_tokens: 15_104,
-              cache_read_input_tokens: 148_862,
-              cache_creation_input_tokens: 0,
-            },
-          ],
-        },
-      ),
-      { type: "message_stop" },
-    ]);
-
-    const result = await startStream(client, {
-      id: "claude-sonnet-4-6",
-      name: "Claude Sonnet 4.6",
-      cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-    }).result();
-
-    expect(result.usage).toMatchObject({
-      input: 24,
-      output: 16_104,
-      cacheRead: 968_523,
-      cacheWrite: 93_130,
-      contextUsage: {
-        state: "available",
-        promptTokens: 148_874,
-        totalTokens: 163_978,
-      },
-      totalTokens: 1_077_781,
-    });
-    expect(result.usage.cost.total).toBeCloseTo(1.469044, 6);
-  });
-
-  it("captures streamed Anthropic compaction deltas and replays final opaque metadata", async () => {
-    const firstClient = createAnthropicSseClient([
-      messageStart({ input_tokens: 50_001, output_tokens: 0 }, "claude-sonnet-4-6"),
-      blockStart(0, {
-        type: "compaction",
-        content: null,
-        encrypted_content: "opaque-initial-compaction",
-      }),
-      blockDelta(0, {
-        type: "compaction_delta",
-        content: "summary ",
-        encrypted_content: "opaque-partial-compaction",
-      }),
-      blockDelta(0, {
-        type: "compaction_delta",
-        content: "checkpoint",
-        encrypted_content: null,
-      }),
-      blockStop(0),
-      ...textBlock(1, "Done."),
-      ...messageEnd({ input_tokens: 1, output_tokens: 1 }, "compaction"),
-    ]);
-    const replayOptions = {
-      anthropicServerCompaction: true,
-      authProfileId: "anthropic:work",
-      sessionId: "session-1",
-    } as const;
-    const firstUser = { role: "user" as const, content: "old question", timestamp: 0 };
-    const first = await startStream(firstClient, {}, conversation(firstUser), {
-      ...replayOptions,
-    }).result();
-
-    expect(first.stopReason).toBe("stop");
-    expect(first.providerReplay).toMatchObject({
-      type: "anthropic-compaction",
-      data: "summary checkpoint",
-      replayIndex: 0,
-    });
-
-    const secondClient = createAnthropicSseClient([
-      messageStart({ input_tokens: 1 }, "claude-sonnet-4-6"),
-      ...messageEnd({ input_tokens: 1, output_tokens: 1 }),
-    ]);
-    // oxlint-disable-next-line unicorn/prefer-structured-clone -- Verify persisted provider replay after JSON transcript reload.
-    const savedMessages: Context["messages"] = JSON.parse(
-      JSON.stringify([firstUser, first, user("new question", 2)]),
-    );
-    const { payload: replayPayload } = await captureSimpleAnthropicPayload(
-      {},
-      { mode: "raw", ...replayOptions, client: secondClient as never },
-      { messages: savedMessages },
-    );
-
-    const replayMessages = replayPayload?.messages as Array<Record<string, unknown>>;
-    expect(replayMessages.map((message) => message.role)).toEqual(["assistant", "user"]);
-    expect(replayMessages[0]?.content).toEqual([
-      {
-        type: "compaction",
-        content: "summary checkpoint",
-        encrypted_content: null,
-      },
-      { type: "text", text: "Done." },
-    ]);
-  });
+  it.each([20, 25])(
+    "keeps split Anthropic iteration counters across nulls through output %i",
+    async (output) => {
+      const client = createAnthropicSseClient([
+        messageStart(wireUsage(50, 0, 6000, 0), "claude-fable-5"),
+        messageDelta({}, { output_tokens: 8, iterations: [wireUsage(50, 8, 6000, 0)] }),
+        messageDelta(
+          {},
+          {
+            input_tokens: null,
+            cache_read_input_tokens: null,
+            cache_creation_input_tokens: null,
+            output_tokens: 20,
+          },
+        ),
+        messageDelta({}, { output_tokens: 20 }),
+        ...messageEnd({ output_tokens: output }),
+      ]);
+      const result = await startStream(client, {
+        id: "claude-fable-5",
+        name: "Claude Fable 5",
+      }).result();
+      expect(result.usage).toMatchObject({
+        input: 50,
+        output,
+        cacheRead: 6000,
+        cacheWrite: 0,
+        totalTokens: 6050 + output,
+        contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6050 + output },
+      });
+    },
+  );
 
   it.each([
+    {
+      name: "advances matching single-iteration context with terminal output",
+      initial: { ...wireUsage(50, 8, 6000, 0), iterations: [wireUsage(50, 8, 6000, 0)] },
+      final: { output_tokens: 20 },
+      expectedUsage: { output: 20, totalTokens: 6070 },
+      contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6070 },
+    },
     {
       name: "keeps final context unavailable for a malformed final iteration",
       initial: wireUsage(12, 0, 120_000, 0),
@@ -510,32 +449,40 @@ describe("Anthropic provider", () => {
     expect(result.usage.contextUsage).toEqual(contextUsage);
   });
 
-  it("prices reported 1-hour cache writes at twice the input rate", async () => {
-    const client = createAnthropicSseClient([
-      messageStart(
-        {
-          ...wireUsage(100, 0, 0, 1_000_000),
-          cache_creation: {
-            ephemeral_5m_input_tokens: 600_000,
-            ephemeral_1h_input_tokens: 400_000,
+  it.each([1_000_000, null])(
+    "prices reported 1-hour cache writes at twice the input rate with aggregate %s",
+    async (aggregate) => {
+      const client = createAnthropicSseClient([
+        messageStart(
+          {
+            ...wireUsage(100, 0, 0, aggregate),
+            cache_creation: {
+              ephemeral_5m_input_tokens: 600_000,
+              ephemeral_1h_input_tokens: 400_000,
+            },
           },
-        },
-        "claude-sonnet-4-6",
-      ),
-      ...messageEnd({ output_tokens: 5 }),
-    ]);
+          "claude-sonnet-4-6",
+        ),
+        ...messageEnd({ output_tokens: 5 }),
+      ]);
 
-    const result = await startStream(client, {
-      cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-    }).result();
+      const result = await startStream(client, {
+        cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+      }).result();
 
-    expect(result.usage).toMatchObject({
-      cacheWrite: 1_000_000,
-      cacheWrite1h: 400_000,
-      cacheWrite5m: 600_000,
-    });
-    expect(result.usage.cost.cacheWrite).toBeCloseTo(7.75, 10);
-  });
+      expect(result.usage).toMatchObject({
+        cacheWrite: 1_000_000,
+        cacheWrite1h: 400_000,
+        cacheWrite5m: 600_000,
+      });
+      expect(result.usage.contextUsage).toEqual({
+        state: "available",
+        promptTokens: 1_000_100,
+        totalTokens: 1_000_105,
+      });
+      expect(result.usage.cost.cacheWrite).toBeCloseTo(7.75, 10);
+    },
+  );
 
   it("pins Anthropic SDK retries to zero", async () => {
     const model = makeAnthropicModel();
@@ -733,6 +680,8 @@ describe("Anthropic provider", () => {
 
   it.each([
     { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+    { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6" },
+    { id: "claude-opus-5-6", name: "Claude Opus 5.6" },
     {
       id: "claude-opus-5-5",
       name: "Opus 5.5 with model betas",
@@ -784,8 +733,6 @@ describe("Anthropic provider", () => {
     });
     const { eventTypes, result } = await consumeStream(stream);
 
-    // Pre-boundary thinking/tool blocks must not replay or execute; text is
-    // the continuation prefix the fallback model built on.
     expect(result.stopReason).toBe("stop");
     expect(eventTypes).not.toContain("thinking_start");
     expect(eventTypes).not.toContain("toolcall_start");
@@ -833,12 +780,8 @@ describe("Anthropic provider", () => {
   });
 
   it("terminates the stream when the thrown error is a circular structure", async () => {
-    // Socket/HTTP layers raise self-referential error objects; a bare
-    // JSON.stringify in stream teardown throws and strands the run (#106568).
     const circular: Record<string, unknown> = { code: "ECONNRESET" };
     circular.self = circular;
-    // Transport layers reject with plain objects, not Error instances, which is
-    // what sends the formatter down the JSON.stringify branch.
     const asResponse = vi.fn().mockRejectedValue(circular);
     const client = {
       messages: {
@@ -850,8 +793,6 @@ describe("Anthropic provider", () => {
 
     expect(eventTypes).toEqual(["error"]);
     expect(result.stopReason).toBe("error");
-    // Keep salient transport fields while replacing the cycle, so the terminal
-    // diagnostic remains actionable without stranding the stream.
     expect(result.errorMessage).toBe('{"code":"ECONNRESET","self":"[Circular]"}');
   });
 
@@ -1001,34 +942,37 @@ describe("Anthropic provider", () => {
     expect(first[0]).not.toHaveProperty("cache_control");
   });
 
-  it("keeps the relocatable marker out of native Anthropic system blocks", async () => {
-    // Native Anthropic relocates nothing, so the marker must not survive into
-    // the payload while the cache breakpoint still lands on the stable prefix.
-    const { payload: capturedPayload, result } = await captureSimpleAnthropicPayload(
-      {},
-      { stopBeforeNetwork: true },
-      {
-        systemPrompt: `Stable prefix${SYSTEM_PROMPT_CACHE_BOUNDARY}Reactions guidance${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: session=alpha${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`,
-        messages: [user("hello")],
-      },
-    );
-
-    expect(result.stopReason).toBe("error");
-    const system = (capturedPayload as { system?: unknown }).system;
-    const serialized = JSON.stringify(system);
-    expect(serialized).not.toContain("OPENCLAW-RELOCATABLE-BOUNDARY");
-    expect(serialized).not.toContain("OPENCLAW_CACHE_BOUNDARY");
-    expect(system).toEqual([
-      {
-        type: "text",
-        text: "Stable prefix",
-        cache_control: { type: "ephemeral" },
-      },
-      {
-        type: "text",
-        text: "Reactions guidance\nRuntime: session=alpha",
-      },
+  it("checkpoints the system text before the Runtime facts only on a session's opening request", async () => {
+    const systemPrompt = (session: string) =>
+      `Stable prefix${SYSTEM_PROMPT_CACHE_BOUNDARY}Reactions guidance${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: session=${session}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
+    const capture = async (session: string, messages: Context["messages"]) =>
+      (
+        await captureSimpleAnthropicPayload(
+          {},
+          { stopBeforeNetwork: true },
+          { systemPrompt: systemPrompt(session), messages },
+        )
+      ).payload as { system: unknown[]; messages: unknown[] };
+    const opening = await capture("alpha", [user("hello")]);
+    expect(opening.system).toEqual([
+      { type: "text", text: "Stable prefix", cache_control: { type: "ephemeral" } },
+      { type: "text", text: "\nReactions guidance", cache_control: { type: "ephemeral" } },
+      { type: "text", text: "\nRuntime: session=alpha" },
     ]);
+    const shared = opening.system[1] as { text: string };
+    const owned = opening.system[2] as { text: string };
+    expect(shared.text + owned.text).toBe("\nReactions guidance\nRuntime: session=alpha");
+    expect((opening.system as Array<{ text: string }>).map((block) => block.text).join("")).toBe(
+      "Stable prefix\nReactions guidance\nRuntime: session=alpha",
+    );
+    const another = await capture("beta", [user("hello")]);
+    expect(another.system.slice(0, 2)).toEqual(opening.system.slice(0, 2));
+    expect(another.system[2]).toEqual({ type: "text", text: "\nRuntime: session=beta" });
+    expect(JSON.stringify(opening.messages).split('"cache_control"')).toHaveLength(2);
+    const reply = makeAnthropicAssistantMessage([{ type: "text", text: "hi" }]);
+    const later = await capture("alpha", [user("hello"), reply, user("again")]);
+    expect(later.system[1]).toEqual({ type: "text", text: "\nReactions guidance" });
+    expect(JSON.stringify(later.messages).split('"cache_control"')).toHaveLength(3);
   });
 
   it("emits error without a preceding start event when SSE error arrives before message_start", async () => {

@@ -25,7 +25,14 @@ export const CHAT_TRANSCRIPT_METADATA_KEYS = [
   "lastRunId",
   "status",
   "runtimeMs",
+  "abortedLastRun",
   "contextTokens",
+  "sessionId",
+  "forkSource",
+  "archived",
+  "archivedAt",
+  "archivedBy",
+  "archiveReason",
 ] as const;
 export type ChatTranscriptMetadata = Pick<
   GatewaySessionRow,

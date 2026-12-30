@@ -11,6 +11,7 @@ import {
   createDispatchEnvironmentFixtures,
   type DispatchStage,
   MANIFEST_REF,
+  PLACEMENT_CREATED_AT_MS,
   type PlacementStore,
   REQUEST,
   seedActivePlacement,
@@ -25,14 +26,12 @@ import {
   seedAttachedPlacementEnvironment,
   writePlacementEnvironmentFixture,
 } from "./placement-test-fixtures.js";
-import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import {
   WorkerTunnelOwnerDisconnectedError,
-  type WorkerTurnTunnelHandle,
+  type WorkerTunnelHandle,
   type WorkerWorkspaceReconcileRequest,
 } from "./tunnel-contract.js";
-import { readLaunchToolNames } from "./worker-turn-launcher.test-support.js";
 import {
   projectWorkspaceResultConflict,
   type WorkspaceResultConflictLookup,
@@ -48,6 +47,20 @@ import {
 } from "./workspace-recovery.test-support.js";
 
 type DispatchOptions = Parameters<typeof createWorkerPlacementDispatchService>[0];
+
+export function seedAttachedActivePlacement(
+  database: OpenClawStateDatabase,
+  store: PlacementStore,
+  params: Parameters<typeof seedActivePlacement>[1],
+) {
+  const { environmentId, ownerEpoch } = params;
+  seedAttachedPlacementEnvironment(database, {
+    environmentId,
+    sessionId: REQUEST.sessionId,
+    ownerEpoch,
+  });
+  return seedActivePlacement(store, params);
+}
 
 export async function createHarness(
   database: OpenClawStateDatabase,
@@ -87,7 +100,6 @@ export async function createHarness(
     environmentGeneration?: number;
     failMoveAfterBegin?: boolean;
     runMoveBarrier?: DispatchOptions["runMoveBarrier"];
-    recoveryBarrierError?: Error;
     isShuttingDown?: () => boolean;
     prepareAcceptedWorkspacePublication?: DispatchOptions["prepareAcceptedWorkspacePublication"];
     publishAcceptedWorkspace?: DispatchOptions["publishAcceptedWorkspace"];
@@ -95,9 +107,9 @@ export async function createHarness(
     afterMoveBegin?: () => Promise<void> | void;
     afterDestroy?: () => Promise<void> | void;
     afterReconcile?: () => Promise<void> | void;
-    afterStopTunnel?: () => Promise<void> | void;
     deviceRunnerAvailable?: boolean;
     isCurrentNodePlacement?: DispatchOptions["isCurrentNodePlacement"];
+    waitForDevice?: DispatchOptions["waitForDevice"];
   } = {},
 ) {
   const reconciledManifestRef = MANIFEST_REF.replaceAll("b", "c");
@@ -150,9 +162,10 @@ export async function createHarness(
       log.push("placement:reconciling", "placement:failed");
       return placementStore.failWorkspaceResultAndReleaseTurn(pending, error, assertCurrent);
     },
-    startDispatch: (params, dispatchOptions) => {
+    startDispatch: async (params, dispatchOptions) => {
       log.push("placement:requested");
-      return placementStore.startDispatch(params, dispatchOptions);
+      const placement = await placementStore.startDispatch(params, dispatchOptions);
+      return { ...placement, createdAtMs: PLACEMENT_CREATED_AT_MS };
     },
     transition: (params, assertCurrent) => {
       log.push(`placement:${params.to}`);
@@ -201,19 +214,15 @@ export async function createHarness(
     writePlacementEnvironmentFixture(database, environment);
   };
   const seedActive = (ownerEpoch: number, executionMode?: "worker-turn" | "remote-exec") => {
-    seedAttachedPlacementEnvironment(database, {
+    return seedAttachedActivePlacement(database, placementStore, {
       environmentId,
-      sessionId: REQUEST.sessionId,
       ownerEpoch,
+      executionMode,
     });
-    return seedActivePlacement(placementStore, { environmentId, ownerEpoch, executionMode });
   };
-  const tunnelHandle = (ownerEpoch: number): WorkerTurnTunnelHandle => ({
+  const tunnelHandle = (ownerEpoch: number): WorkerTunnelHandle => ({
     environmentId: ready.environmentId,
     ownerEpoch,
-    measureLaunchTurn: vi.fn(),
-    readLaunchToolNames,
-    launchTurn: vi.fn(),
     quiesceWorkspace: vi.fn(async () => {
       log.push("workspace:quiesce");
       return {
@@ -358,12 +367,13 @@ export async function createHarness(
       WorkerEnvironmentService,
       "recordError" | "requestDestroy" | "requiresNodeEnrollment" | "readMachineShape"
     > = {
-    fenceWorkerTurnForRecovery:
-      createWorkerSessionPlacementGate(placementStore).fenceWorkerTurnForRecovery,
     requiresNodeEnrollment: vi.fn(() => options.requiresNodeEnrollment === true),
     readMachineShape: () => undefined,
     recordError: vi.fn((record) => record),
     supportsProviderExecutionMode: vi.fn(() => true),
+    fenceWorkerTurnForRecovery: vi.fn(),
+    ensureRetainedRunning: vi.fn(async () => {}),
+    recoverDisconnectedNode: vi.fn(async () => undefined),
     assertPreparedIntentCurrent: vi.fn(),
     prepareProjectIntent: vi.fn(async (_profileId, request) => {
       const {
@@ -377,6 +387,14 @@ export async function createHarness(
       };
     }),
     getPreparedCandidates: vi.fn(() => []),
+    refreshPreparedEnvironment: vi.fn(async (request) => {
+      request.assertCurrent();
+      const environment = environments.get(request.environmentId);
+      if (!environment) {
+        throw new Error("Missing prepared test environment");
+      }
+      return environment;
+    }),
     bindPreparedWorkspace: vi.fn(async (request) => ({
       assertCurrent: request.assertCurrent,
       gatewayNamespace: "dispatch-fixture",
@@ -412,7 +430,6 @@ export async function createHarness(
     }),
     stopTunnel: vi.fn(async () => {
       log.push("teardown:stop");
-      await options.afterStopTunnel?.();
     }),
     destroy: vi.fn<WorkerDispatchEnvironmentService["destroy"]>(
       async (_environmentId, _abandonment, forceAbandon) => {
@@ -476,13 +493,6 @@ export async function createHarness(
       }
       return placement;
     },
-    runRecoveryBarrier: async ({ run }) => {
-      log.push("recovery-barrier");
-      if (options.recoveryBarrierError) {
-        throw options.recoveryBarrierError;
-      }
-      await run({ kind: "local", path: options.workspacePath ?? "/gateway/workspace" });
-    },
     runActivationBarrier: async ({ authorize, activate }) => {
       authorize?.();
       fail("activation");
@@ -525,6 +535,7 @@ export async function createHarness(
           }
         : { requiredNodeCommands: [], consumesWorkerSlot: true },
     isCurrentNodePlacement: options.isCurrentNodePlacement ?? (() => true),
+    waitForDevice: options.waitForDevice,
     runReclaimBarrier:
       options.runReclaimBarrier ??
       (async ({ sessionId, sessionKey, authorize, beforeDrain, begin, reclaim }) =>
@@ -636,7 +647,13 @@ export async function createHarness(
       });
     },
     markEnvironmentNodeDeviceId: (nodeDeviceId: string) => {
-      setEnvironment({ ...attached, providerId: "device", nodeDeviceId, sshEndpoint: null });
+      setEnvironment({
+        ...attached,
+        providerId: "device",
+        nodeDeviceId,
+        sharedHost: true,
+        sshEndpoint: null,
+      });
     },
     markEnvironmentAttachments: (attachedSessionIds: string[]) =>
       setEnvironment({ ...attached, attachedSessionIds }),
@@ -668,7 +685,6 @@ export const createRecoveryService = async (
     runnerAvailability: { read: () => undefined, version: () => 0 },
     workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
     runLocalBarrier: async ({ startDispatch }) => startDispatch(),
-    runRecoveryBarrier: async ({ run }) => await run({ kind: "local", path: "/gateway/workspace" }),
     runActivationBarrier: async ({ activate }) => activate(),
     runMoveBarrier: async ({ begin }) => begin(),
     resolveMoveDestination: async () => undefined,

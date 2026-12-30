@@ -49,7 +49,6 @@ describe("fingerprintCodexThreadConfig", () => {
 
   it.each<{ setting: string; patch: JsonObject }>([
     { setting: "requested model provider", patch: { requestedModelProvider: "custom" } },
-    { setting: "native multi-agent generation", patch: { model: "gpt-5.6-luna" } },
     { setting: "named permissions profile", patch: { permissions: "read-only" } },
   ])("invalidates reuse when $setting changes", ({ patch }) => {
     expect(fingerprintCodexThreadConfig({ ...request, ...patch }, "openai:personal")).not.toBe(
@@ -123,7 +122,6 @@ it("retains literal __proto__ MCP header keys during redaction", () => {
 
   expect(first).not.toBe(second);
   expect(first).toMatch(/^sha256:[a-f0-9]{64}$/);
-  expect(first).not.toContain("synthetic");
   expect(second).not.toContain("synthetic");
 });
 

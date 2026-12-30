@@ -1,6 +1,6 @@
 import { expect, vi } from "vitest";
 import type { CodeModeConfig as CodeModeToolsConfig } from "../config/types.tools.js";
-import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { MCP_LISTED_INPUT_SCHEMA, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
 import type { CodeModeExecutorContinuation } from "./code-mode-executor-types.js";
 import { runCodeModeExecutor } from "./code-mode-executor.js";
@@ -95,11 +95,12 @@ export function mcpTool(params: {
   instructions?: string;
   execute?: AnyAgentTool["execute"];
 }): AnyAgentTool {
+  const parameters = params.parameters ?? { type: "object", properties: {} };
   const tool: AnyAgentTool = {
     name: params.name,
     label: params.toolName,
     description: params.description ?? `MCP ${params.toolName}`,
-    parameters: params.parameters ?? { type: "object", properties: {} },
+    parameters,
     execute:
       params.execute ??
       vi.fn(async (_toolCallId, input) =>
@@ -110,6 +111,7 @@ export function mcpTool(params: {
     pluginId: "bundle-mcp",
     optional: false,
     mcp: {
+      [MCP_LISTED_INPUT_SCHEMA]: params.parameters,
       serverName: params.serverName,
       safeServerName: params.safeServerName ?? params.serverName,
       toolName: params.toolName,
@@ -134,16 +136,22 @@ export function resultText(
     .join("\n");
 }
 
-/** Compare public summaries to independently constructed, normalized guest data. */
 export function expectOriginalCodeModeMarker(marker: unknown, original: unknown): void {
   expect(marker).toMatchObject({
     truncated: true,
     guidance: "Output truncated; rerun with narrower args.",
   });
-  const { prefix, omittedBytes } = marker as { prefix: string; omittedBytes: number };
+  const { prefix, omittedBytes, suffix } = marker as {
+    prefix: string;
+    omittedBytes: number;
+    suffix: string;
+  };
   const serialized = JSON.stringify(original);
   expect(serialized.startsWith(prefix), "summary must retain the original JSON prefix").toBe(true);
-  expect(omittedBytes).toBe(Buffer.byteLength(serialized) - Buffer.byteLength(prefix));
+  expect(serialized.endsWith(suffix), "summary must retain the original JSON suffix").toBe(true);
+  expect(omittedBytes).toBe(
+    Buffer.byteLength(serialized) - Buffer.byteLength(prefix) - Buffer.byteLength(suffix),
+  );
   expect(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(prefix))).toBe(prefix);
 }
 
@@ -187,7 +195,6 @@ export function createCodeModeHarness(
     catalogRef?: ToolSearchCatalogRef;
     codeModeSkills?: readonly CodeModeSkill[];
     codeMode?: CodeModeToolsConfig;
-    forceRestartSafeTools?: boolean;
     abortSignal?: AbortSignal;
     modelContextWindowTokens?: number;
   } = {},
@@ -209,7 +216,6 @@ export function createCodeModeHarness(
     sessionKey: params.agentId ? `agent:${params.agentId}:main` : "agent:main:main",
     runId: "run-code-mode",
     catalogRef,
-    forceRestartSafeTools: params.forceRestartSafeTools,
     codeModeSkills: params.codeModeSkills,
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     ...(params.modelContextWindowTokens === undefined
@@ -250,11 +256,8 @@ export async function runUntilCompleted(params: {
   execTool: AnyAgentTool;
   waitTool: AnyAgentTool;
   code: string;
-  restartSafe?: boolean;
 }) {
-  const details = await codeModeRunner([params.execTool]).run(params.code, "code-call-1", {
-    restartSafe: params.restartSafe,
-  });
+  const details = await codeModeRunner([params.execTool]).run(params.code, "code-call-1");
   return await waitUntilCompleted({ details, waitTool: params.waitTool });
 }
 
@@ -262,7 +265,6 @@ export async function waitUntilCompleted(params: {
   details: Record<string, unknown>;
   waitTool: AnyAgentTool;
 }) {
-  // Resume the existing run through public waits; never replay its actions.
   let details = params.details;
   for (let index = 0; index < 8 && details.status === "waiting"; index += 1) {
     const runId = details.runId;

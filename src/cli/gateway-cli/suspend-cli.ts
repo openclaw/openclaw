@@ -6,7 +6,10 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import type { OutputRuntimeEnv } from "../../runtime.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
 import { formatCliCommand } from "../command-format.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import type { callGatewayFromCliWithTransport } from "../gateway-rpc.js";
 
 type SuspendRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1];
@@ -48,14 +51,16 @@ export async function runGatewaySuspend(
       throw new Error("--wait is too large");
     }
   }
-  const deadlineMs = waitMs === undefined ? undefined : Date.now() + waitMs;
+  const deadlineMs = waitMs === undefined ? undefined : monotonicNow() + waitMs;
   const maxAttempts = waitMs === undefined ? 1 : Math.ceil(waitMs / MIN_SUSPEND_POLL_DELAY_MS) + 1;
   let latest: GatewaySuspendPrepareResult | undefined;
+  const signal = getAsyncWorkSignal();
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    // A sleep can overshoot the deadline; never issue a prepare that could
-    // suspend the Gateway after the operator's advertised --wait window.
-    if (attempt > 0 && deadlineMs !== undefined && Date.now() >= deadlineMs) {
+    if (signal?.aborted) {
+      return;
+    }
+    if (attempt > 0 && deadlineMs !== undefined && monotonicNow() >= deadlineMs) {
       break;
     }
     latest = (await deps.callGateway("gateway.suspend.prepare", options.rpcOpts, {
@@ -74,9 +79,18 @@ export async function runGatewaySuspend(
       );
       const port = options.rpcOpts.localPortOverride;
       const command = `openclaw gateway resume ${latest.suspensionId}`;
-      deps.runtime.log(
-        `Resume with: ${formatCliCommand(port === undefined ? command : `${command} --port ${port}`)}`,
-      );
+      if (options.rpcOpts.url?.trim()) {
+        deps.runtime.log(
+          `To resume this remote Gateway, run ${formatCliCommand(command)} with the same --url and authentication options used for suspend.`,
+        );
+      } else {
+        deps.runtime.log(
+          `Resume with: ${formatCliCommand(port === undefined ? command : `${command} --port ${port}`)}`,
+        );
+      }
+      return;
+    }
+    if (signal?.aborted) {
       return;
     }
     if (latest.status === "draining") {
@@ -87,12 +101,19 @@ export async function runGatewaySuspend(
       break;
     }
 
-    const remainingMs = deadlineMs - Date.now();
+    const remainingMs = deadlineMs - monotonicNow();
     if (remainingMs <= 0) {
       break;
     }
     const delayMs = Math.min(remainingMs, Math.max(MIN_SUSPEND_POLL_DELAY_MS, latest.retryAfterMs));
-    await sleep(delayMs);
+    try {
+      await sleep(delayMs, undefined, { signal });
+    } catch (error) {
+      if (!signal?.aborted) {
+        throw error;
+      }
+      return;
+    }
   }
 
   if (!latest || latest.status !== "busy") {
@@ -122,6 +143,11 @@ export async function runGatewayResume(
   const result = (await deps.callGateway("gateway.suspend.resume", options.rpcOpts, {
     suspensionId: options.suspensionId,
   })) as GatewaySuspendResumeResult;
+  if (typeof result?.resumed !== "boolean") {
+    throwExpectedCliError(
+      "The Gateway reply didn’t confirm whether it resumed. Try again, or contact the Gateway admin if the problem persists.",
+    );
+  }
   if (options.json) {
     deps.runtime.writeJson(result);
     return;

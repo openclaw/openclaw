@@ -64,6 +64,7 @@ internal object AndroidScreenshotFixture {
 
   fun createRequester(
     branchesEnabled: Boolean = this.branchesEnabled,
+    sessionListOverride: () -> String? = { null },
     onEvent: (String, String) -> Unit = { _, _ -> },
   ): (String, String?) -> String {
     val fixtureNowMs = System.currentTimeMillis()
@@ -233,7 +234,7 @@ internal object AndroidScreenshotFixture {
         }
 
         "sessions.list" -> {
-          if (branchesEnabled) branchSessionList(paramsJson, activeLeaf.get()) else sessionList(paramsJson, fixtureNowMs)
+          sessionListOverride() ?: if (branchesEnabled) branchSessionList(paramsJson, activeLeaf.get()) else sessionList(paramsJson, fixtureNowMs)
         }
 
         "sessions.branches.list" -> {
@@ -897,7 +898,8 @@ internal object AndroidScreenshotFixture {
             role = "assistant",
             content =
               "The Android release is close. Two review follow-ups and one localization pass remain; once those land, " +
-                "the changelog can be reviewed and the tag can go out.",
+                "the changelog can be reviewed and the tag can go out.\n\n" +
+                "A small release workflow:\n\n```mermaid\nflowchart TD\n  Draft --> Review\n  Review --> Ship\n```",
             timestamp = 1_783_555_320_000,
             marker = buildJsonObject { put("id", "screenshot-message-1783555320000") },
             provider = "openai",
@@ -1061,7 +1063,7 @@ internal object AndroidScreenshotFixture {
     session("agent:main:subagent:$key", label, 1_783_555_320_000).forEach { (field, value) -> put(field, value) }
     put("parentSessionKey", JsonPrimitive(parentKey))
     put("spawnedBy", JsonPrimitive(parentKey))
-    put("swarmGroupId", JsonPrimitive("swarm:$parentKey:research"))
+    put("swarmGroupId", JsonPrimitive("research"))
     put("swarmPhase", JsonPrimitive("Research"))
     put("swarmPhaseRank", JsonPrimitive(0))
     put("swarmLog", JsonPrimitive("Comparing labor, education, health, trust, and media signals."))

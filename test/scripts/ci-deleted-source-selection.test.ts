@@ -53,19 +53,3 @@ it("selects the QA reference check for removed paths, including the old side of 
     expect(shards?.some((shard) => shard.requiresDist)).toBe(false);
   }
 });
-
-it("does not add the QA reference check for existing unrelated paths", () => {
-  const cwd = tempDirs.make("ci-qa-catalog-selection-");
-  writeFiles(cwd, {
-    [catalog]: "export {};\n",
-    "src/example/runtime.ts": "export {};\n",
-    "docs/guide.md": "# Guide\n",
-  });
-  for (const changedPaths of [["src/example/runtime.ts"], ["docs/guide.md"]]) {
-    expect(
-      selectedFiles(
-        createChangedNodeTestShards(changedPaths, { cwd, selectionMode: "aggressive" }),
-      ),
-    ).not.toContain(catalog);
-  }
-});

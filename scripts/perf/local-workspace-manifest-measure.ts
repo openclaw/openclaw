@@ -1,33 +1,3 @@
-/**
- * Real state-read worker manifest benchmark, using synthetic repository-shaped files.
- * Node 26.12: node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-measure.ts prepare .local/buf28 [count=24000]
- * Use `prepare-edited` instead of `prepare` to edit 1% of admitted files after
- * storing their original stat hints. Read-only runs repeatedly scan those edits;
- * publication runs accept them during warmup.
- * Run: node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-measure.ts run .local/buf28 <label> <canonical|projection|materialize|replace> [allocation|cpu]
- * `cpu` writes a worker .cpuprofile; `allocation` writes a full .heapprofile.
- * Alternate baseline/candidate labels at least five times. Baseline runs set
- * OPENCLAW_BENCH_BASELINE_DIR to a directory containing the original source paths.
- * Set that variable during prepare too: each version seeds its own schema/state
- * through its public store before edits. Schema fencing forbids sharing one DB.
- * The controller's internal `seed-baseline` subprocess runs only during prepare.
- * OPENCLAW_BENCH_TRACE_GC=1 selects a separate promotion pass, never timing gates.
- * Batch: OPENCLAW_BENCH_BASELINE_DIR=<original-source-dir> node --import ./scripts/tsx.mjs scripts/perf/local-workspace-manifest-measure.ts batch .local/buf28 <label>
- * Batch retains disjoint baseline/candidate processes per instrumentation pass,
- * warms each action once, then runs nine canonical/projection pairs and five others serially.
- * Append `<action> control [calls=1]` for five same-source A/A timing pairs,
- * or `<action> control-all [calls=1]` for five A/A pairs in all three passes,
- * or `<action> timing [calls=1]` for A/B timing pairs. A block's calls run
- * consecutively without forced GC between them; normalize work totals by calls.
- * OPENCLAW_BENCH_COMMIT=1 additionally publishes through one retained store lease:
- * scans accept observations/stat deltas; replacements accept their prepared update.
- * Report this separately from read-action timing. `all work` counts SQL/transaction
- * holds in a separate instrumented pass; `all timing` excludes that instrumentation.
- * `<action> extra [calls=1]` runs only the predeclared sixth A/B pair, candidate first.
- * Timings exclude startup, warmup and forced GC. Heap peak is sampled (5 ms plus
- * GC boundaries), a lower bound. Allocation includes objects collected by both
- * minor and major GC. Fixture content is synthetic; only tracked path shape is reused.
- */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -37,8 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { serialize } from "node:v8";
-import type { LocalWorkspaceManifestAction } from "../../src/gateway/worker-environments/local-workspace-manifest-scan.js";
 import type { LocalWorkspaceStore } from "../../src/gateway/worker-environments/local-workspace-store.js";
+import type { LocalWorkspaceManifestAction } from "../../src/gateway/worker-environments/local-workspace-store.types.js";
 import type { WorkerWorkspaceManifest } from "../../src/gateway/worker-environments/workspace-manifest.js";
 
 const [mode, scratchArgument, label, actionName, instrument, callsArgument] = process.argv.slice(2);
@@ -121,7 +91,6 @@ async function seedState(rawManifest: string, paths: string[]) {
         paused_runtimes_json: null,
         created_at_ms: 1,
       };
-      // The explicit historical overlay supplies the v31 create contract, without CAS columns.
       const createLegacy = store.create as (
         row: LegacyProjectionSeed,
       ) => ReturnType<LocalWorkspaceStore["create"]>;
@@ -151,7 +120,6 @@ async function seedState(rawManifest: string, paths: string[]) {
         if (scan.observation) {
           await store.accept(scan.observation);
         }
-        // Match v31 synchronization: a stable root can still carry stat-only record updates.
         if (historical && (scan.records.length || scan.removed.length)) {
           await store.update(store.get()!, {}, undefined, scan);
         }
@@ -260,7 +228,6 @@ if (mode === "seed-candidate") {
     }),
   );
   if (process.env.OPENCLAW_BENCH_BASELINE_DIR) {
-    // A separate process loads the historical store before any source owner is imported.
     execFileSync(
       process.execPath,
       ["--import", "./scripts/tsx.mjs", process.argv[1]!, "seed-baseline", scratch],
@@ -482,14 +449,13 @@ if (mode === "seed-candidate") {
       : name === "materialize"
         ? { kind: "materialize" }
         : { kind: "scan", target: name, canonicalRoot: root };
-  const { executeExistingOpenClawStateRead } =
-    await import("../../src/state/openclaw-state-db-readonly.js");
   const { drainGlobalSingletonLifecycleState } =
     await import("../../src/shared/global-singleton.js");
   let store: LocalWorkspaceStore | undefined;
   let releaseStore: (() => void) | undefined;
   let storeTask: Promise<void> | undefined;
-  if (process.env.OPENCLAW_BENCH_COMMIT === "1") {
+  const committing = process.env.OPENCLAW_BENCH_COMMIT === "1";
+  {
     const { openOpenClawStateDatabase } = await import("../../src/state/openclaw-state-db.js");
     const { withLocalWorkspaceStore } =
       await import("../../src/gateway/worker-environments/local-workspace-store.js");
@@ -506,8 +472,9 @@ if (mode === "seed-candidate") {
     store = await ready.promise;
   }
   const invoke = async (name: ActionName) => {
-    if (store) {
-      const value = await store.manifest(store.get()!, actionFor(name));
+    assert.ok(store);
+    const value = await store.manifest(store.get()!, actionFor(name));
+    if (committing) {
       if (value.kind === "replace") {
         await store.accept(value.update);
       } else if (value.kind === "scan") {
@@ -521,16 +488,8 @@ if (mode === "seed-candidate") {
           await store.update(store.get()!, {}, undefined, value);
         }
       }
-      return { type: "localWorkspace.manifest" as const, value };
     }
-    return await executeExistingOpenClawStateRead(
-      { env },
-      {
-        type: "localWorkspace.manifest",
-        input: { id, revision, action: actionFor(name) },
-      },
-      { current: true, live: true },
-    );
+    return { type: "localWorkspace.manifest" as const, value };
   };
   try {
     await invoke(actionName as ActionName);
@@ -565,14 +524,13 @@ if (mode === "seed-candidate") {
     };
     const measure = async (name: ActionName, resultLabel: string) => {
       const before = await command("collect");
-      const otherWorkers =
-        instrument === "work" ? identities.filter((identity) => identity !== worker) : [];
+      const otherWorkers = identities.filter((identity) => identity !== worker);
       for (const other of otherWorkers) {
         await command("start", other);
       }
       await command("start");
       const start = performance.now();
-      let reply: Awaited<ReturnType<typeof invoke>> = undefined;
+      let reply: Awaited<ReturnType<typeof invoke>> | undefined = undefined;
       for (let index = 0; index < operations; index++) {
         reply = await invoke(name);
       }
@@ -581,7 +539,7 @@ if (mode === "seed-candidate") {
       const otherWork = [];
       for (const other of otherWorkers) {
         const result = await command("stop", other);
-        otherWork.push({ script: other.script, sql: result.sql, fileCalls: result.fileCalls });
+        otherWork.push({ script: other.script, ...result });
       }
       const after = await command("collect");
       assert.ok(reply && reply.type === "localWorkspace.manifest");
@@ -598,7 +556,7 @@ if (mode === "seed-candidate") {
         editedFiles: fixture.editedFiles ?? 0,
         records: fixture.records,
         operations,
-        boundary: store ? "store-publication" : "read-action",
+        boundary: committing ? "store-publication" : "store-preparation",
         otherWork,
         load: os.loadavg(),
         requestElapsedMs: elapsedMs,
@@ -619,7 +577,6 @@ if (mode === "seed-candidate") {
       assert.ok(typeof process.send === "function", "serve is a batch subprocess");
       process.send({ ready: true });
       while (true) {
-        // The batch controller is the only writer on this private IPC channel.
         const [request] = (await once(process, "message")) as [MeasurementRequest];
         if (request.kind === "stop") {
           break;

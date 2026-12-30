@@ -20,4 +20,5 @@ export type DevicePairingAdmissionFacts =
   | { kind: "pairing-token-issuance" }
   | ({ kind: "node-pending" } & NodePairingPendingSnapshot)
   | { kind: "node-surface"; nodeId: string; pairingGeneration?: string }
+  | { kind: "browser-pair.decision"; expiresAtMs: number }
   | DeviceBootstrapMutationAdmission;

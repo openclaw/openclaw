@@ -1,5 +1,24 @@
-// Prepare native process probes before their liveness, readiness, and retention deadlines.
 export const agentProcessTestEntrypoints = {
+  inlineAuthFailure: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "auth-profiles/inline-usage.postgres.test-support",
+    distWorkerPath: "agents/auth-profiles/inline-usage.postgres.test-support.js",
+  },
+  durableProcesses: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "bash-process-durable.test-support",
+    distWorkerPath: "agents/bash-process-durable.test-support.js",
+  },
+  durableProcessStore: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "bash-durable-process-store.test-support",
+    distWorkerPath: "agents/bash-durable-process-store.test-support.js",
+  },
+  execRetention: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "bash-tools.exec-retention.test-support",
+    distWorkerPath: "agents/bash-tools.exec-retention.test-support.js",
+  },
   blockChunker: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "embedded-agent-block-chunker",
@@ -25,10 +44,20 @@ export const agentProcessTestEntrypoints = {
     sourceWorkerName: "provider-local-service",
     distWorkerPath: "agents/provider-local-service.js",
   },
+  sandboxReservationHolder: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "sandbox/runtime-reservation-holder.test-support",
+    distWorkerPath: "agents/sandbox/runtime-reservation-holder.test-support.js",
+  },
   lifecycleCreationRetention: {
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "lifecycle-creation.retention.test-support",
     distWorkerPath: "agents/lifecycle-creation.retention.test-support.js",
+  },
+  toolAuthorityRetention: {
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "harness/tool-authority.runtime.retention.test-support",
+    distWorkerPath: "agents/harness/tool-authority.runtime.retention.test-support.js",
   },
   modelGenerationRetention: {
     currentModuleUrl: import.meta.url,

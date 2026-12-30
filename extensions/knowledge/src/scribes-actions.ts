@@ -1,29 +1,38 @@
-/** Gateway writes behind the Scribes controls: start, run now, pause, turn off and repair. */
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { t } from "./i18n/index.js";
+import type { Page } from "./page-context.js";
 import {
+  checkRunMessage,
   defaultOptions,
-  repairMessage,
+  rescheduledRunMessage,
+  ongoingPrompt,
+  runPrompt,
+  SCRIBE_SESSION_TARGET,
+  scribeAutomationName,
+  scribeById,
+  scribeDeclarationKey,
   scribeLabel,
   scribeSetup,
   setupIdempotencyKey,
-  setupMessage,
   type ScribeSetup,
 } from "./scribes-catalog.js";
-import type { ScribeJob, ScribeSnapshot } from "./scribes-state.js";
+import {
+  hasScribeSetup,
+  jobConversationKey,
+  type ScribeJob,
+  type ScribeSnapshot,
+} from "./scribes-state.js";
+import { storeOf } from "./store-entries.js";
 
 type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
-/**
- * The scribe's conversation, ready for a message: its existing session (restored from the
- * archive if needed), or a new one titled with the scribe's name, recorded on the snapshot. A
- * scribe keeps one conversation, so its automation and history stay in one place.
- */
+export class ScribeActionError extends Error {}
+
 async function conversation(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string) {
   const existing = snapshot.session;
   if (existing) {
     if (existing.archived) {
-      // Lifecycle patches name the incarnation they restore.
       await host.request("sessions.patch", {
         key: existing.key,
         agentId,
@@ -39,74 +48,231 @@ async function conversation(host: ScribeHost, snapshot: ScribeSnapshot, agentId:
     surface: "plugin-dock",
   });
   if (!key) {
-    throw new Error("The scribe’s conversation could not be created.");
+    throw new ScribeActionError(t("knowledge.scribes.sessionNotCreated"));
   }
-  // A retry after a failed send reuses this conversation instead of creating another.
   snapshot.session = { key, displayName: scribeLabel(snapshot.scribe) };
   return key;
 }
 
-/**
- * Start a scribe: find or create its conversation, then send the fixed setup message.
- * `attempt` identifies one start attempt so a retried send is not delivered twice.
- */
-export async function startScribe(
-  host: ScribeHost,
-  snapshot: ScribeSnapshot,
-  setup: ScribeSetup,
-  attempt: string,
-) {
-  const sessionKey = await conversation(host, snapshot, setup.agentId);
-  await host.request("chat.send", {
-    sessionKey,
-    agentId: setup.agentId,
-    message: setupMessage(setup),
-    idempotencyKey: setupIdempotencyKey(setup.scribe, sessionKey, attempt),
-  });
-  return sessionKey;
-}
+const isTurnCreated = (job: ScribeJob) => job.scheduledToolPolicy?.mode === "account";
 
-/**
- * Ask the scribe's conversation to re-check its setup and recreate its automation. Uses the
- * options of its latest setup message, or the defaults when the transcript no longer shows one.
- */
-export async function repairScribe(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string) {
-  const { scribe } = snapshot;
-  const setup =
-    snapshot.setup ?? scribeSetup(scribe.id, scribe.modes[0]!, defaultOptions(scribe.id), agentId);
-  const sessionKey = await conversation(host, snapshot, agentId);
-  await host.request("chat.send", {
-    sessionKey,
-    agentId,
-    message: repairMessage(setup),
-    idempotencyKey: `knowledge:scribe:${scribe.id}:repair:${crypto.randomUUID()}`,
-  });
-  return sessionKey;
-}
+export const needsUpgrade = (snapshot: ScribeSnapshot) =>
+  snapshot.status !== "missing" && replacesTurnCreated(snapshot);
 
-/**
- * Send a one-time scribe's setup message again in its conversation, as a new start attempt. Uses
- * the options of its latest setup message, or the defaults when the transcript no longer shows one.
- */
-export function retryScribe(host: ScribeHost, snapshot: ScribeSnapshot, agentId: string) {
-  const { scribe } = snapshot;
-  const setup =
-    snapshot.setup ?? scribeSetup(scribe.id, "once", defaultOptions(scribe.id), agentId);
-  return startScribe(host, snapshot, setup, crypto.randomUUID());
-}
+export const replacesTurnCreated = (snapshot: ScribeSnapshot) => snapshot.jobs.some(isTurnCreated);
 
-// What a refused run means for the operator, by the scheduler's reason.
-const RUN_REFUSALS: Record<string, string> = {
-  stopped: "the scheduler is stopped",
-  disabled: "the automation is paused",
-  ownerless: "the automation lost its owner; open the conversation and ask it to repair its setup",
-  "invalid-spec": "its schedule is invalid; open the conversation and ask it to repair its setup",
+type Declaration = {
+  schedule: ScribeJob["schedule"];
+  runMessage: string;
+  saved?: ReturnType<typeof savedOptions>;
+  enabled?: boolean;
 };
 
-/**
- * Run the scribe's automation now, even when it is not due. Rejects unless the scheduler queued
- * or ran it (or one is already running): it can answer `ok` without running.
- */
+async function declareScribe(
+  host: ScribeHost,
+  snapshot: ScribeSnapshot,
+  agentId: string,
+  declaration: Declaration,
+): Promise<ScribeJob | undefined> {
+  const { scribe } = snapshot;
+  const sessionKey = await conversation(host, snapshot, agentId);
+  const keep = snapshot.jobs.find(
+    (job) => !isTurnCreated(job) && jobConversationKey(job) === sessionKey,
+  );
+  const replaced = snapshot.jobs.filter((job) => job !== keep);
+  for (const job of replaced) {
+    await turnOffScribe(host, job);
+  }
+  const enabled = declaration.enabled ?? keep?.enabled ?? !replaced.some((job) => !job.enabled);
+  const definition = {
+    name: scribeAutomationName(scribe),
+    sessionKey,
+    sessionTarget: SCRIBE_SESSION_TARGET,
+    enabled,
+    schedule: declaration.schedule,
+  };
+  const result = keep
+    ? await host.request("cron.update", {
+        id: keep.id,
+        patch: { ...definition, payload: { kind: "agentTurn", message: declaration.runMessage } },
+        ...(keep.configRevision ? { expectedConfigRevision: keep.configRevision } : {}),
+      })
+    : await host.request("cron.add", {
+        delivery: { mode: "none" },
+        failureAlert: { after: 2 },
+        ...declaration.saved?.job,
+        ...definition,
+        agentId,
+        declarationKey: scribeDeclarationKey(scribe.id),
+        payload: {
+          toolsAllow: ["*"],
+          ...declaration.saved?.payload,
+          kind: "agentTurn",
+          message: declaration.runMessage,
+        },
+      });
+  const job = isRecord(result) && isRecord(result.job) ? result.job : result;
+  // SAFETY: both answer with the written job.
+  return isRecord(job) && typeof job.id === "string" ? (job as ScribeJob) : undefined;
+}
+
+export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Page["base"]) {
+  if (!host.connection.canAdmin) {
+    return;
+  }
+  const id = "claim-consolidation";
+  const scribe = scribeById(id)!;
+  const snapshot = await base.invoke("stores_snapshot", { includeRecordCounts: false });
+  const agent = snapshot.defaultAgent;
+  if (!agent) {
+    return;
+  }
+  const store = storeOf(snapshot, agent);
+  if (!store || (await hasScribeSetup(host, agent, scribe, store.members))) {
+    return;
+  }
+  const status = await base.invoke("status", {});
+  if (!status.writesEnabled || status.agent !== agent) {
+    return;
+  }
+  const { missing } = await base.invoke("scribe_preflight", { agent, scribe: id });
+  if (missing.length) {
+    return;
+  }
+  const displayName = scribeLabel(scribe);
+  const { key } = await host.request<{ key: string }>("sessions.create", {
+    agentId: agent,
+    displayName,
+    surface: "plugin-dock",
+    idempotencyKey: `${scribeDeclarationKey(id)}:default:${agent}`,
+  });
+  const options = defaultOptions(id);
+  const setup = scribeSetup(id, "ongoing", options);
+  await declareScribe(
+    host,
+    { scribe, status: "available", jobs: [], session: { key, displayName } },
+    agent,
+    {
+      schedule: { kind: "cron", expr: options.schedule, tz: setup.timezone },
+      runMessage: ongoingPrompt(setup),
+      saved: { job: {}, payload: { toolsAllow: ["skills_read", "knowledge_*"] } },
+    },
+  );
+}
+
+export async function startScribe(
+  host: ScribeHost,
+  base: Page["base"],
+  snapshot: ScribeSnapshot,
+  agentId: string,
+  setup: ScribeSetup,
+  text: string,
+  attempt: string,
+) {
+  if (snapshot.scribe.requiredTools) {
+    const { missing } = await base.invoke("scribe_preflight", {
+      agent: agentId,
+      scribe: snapshot.scribe.id,
+    });
+    if (missing.length) {
+      throw new ScribeActionError(
+        t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
+      );
+    }
+  }
+  if (setup.mode === "once") {
+    const sessionKey = await conversation(host, snapshot, agentId);
+    const scope =
+      setup.scribe === "memory" && "sources" in setup.options
+        ? { kind: "memory", sources: setup.options.sources }
+        : setup.scribe;
+    return host.request<{ runId: string }>("chat.send", {
+      sessionKey,
+      agentId,
+      message: text,
+      ...(setup.scribe === "conversations" || setup.scribe === "memory"
+        ? { toolBindings: { knowledge_scribe: scope } }
+        : {}),
+      idempotencyKey: setupIdempotencyKey(snapshot.scribe.id, sessionKey, attempt),
+    });
+  }
+  const expr = "schedule" in setup.options ? setup.options.schedule : undefined;
+  if (!expr) {
+    throw new ScribeActionError(t("knowledge.scribes.scheduleRequired"));
+  }
+  const job = await declareScribe(host, snapshot, agentId, {
+    schedule: { kind: "cron", expr, tz: setup.timezone },
+    runMessage: text,
+  });
+  if (job?.enabled) {
+    try {
+      await runScribeNow(host, job);
+    } catch {
+      throw new ScribeActionError(t("knowledge.scribeDialog.firstRunFailed"));
+    }
+  }
+  return undefined;
+}
+
+function keptRunMessage(snapshot: ScribeSnapshot, job: ScribeJob) {
+  const message = job.payload?.message;
+  if (message === undefined) {
+    const { scribe } = snapshot;
+    return runPrompt(scribeSetup(scribe.id, "ongoing", defaultOptions(scribe.id), job.schedule.tz));
+  }
+  const check = checkRunMessage(snapshot.scribe.id, message, job.schedule);
+  return check.state === "outdated" ? check.current : message;
+}
+
+export async function repairScribe(
+  host: ScribeHost,
+  snapshot: ScribeSnapshot,
+  job: ScribeJob,
+  agentId: string,
+) {
+  if (snapshot.status === "missing" && snapshot.session?.archived && !isTurnCreated(job)) {
+    await conversation(host, snapshot, agentId);
+    if (!job.enabled) {
+      await setScribePaused(host, job, false);
+    }
+    return;
+  }
+  await declareScribe(host, snapshot, agentId, {
+    schedule: job.schedule,
+    runMessage: keptRunMessage(snapshot, job),
+    saved: savedOptions(job),
+    enabled: true,
+  });
+}
+
+const DECLARED_PAYLOAD = new Set(["kind", "message", "toolsAllowIsDefault"]);
+
+function savedOptions(job: ScribeJob) {
+  const payload: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(job.payload ?? {})) {
+    const generatedTools = field === "toolsAllow" && job.payload?.toolsAllowIsDefault === true;
+    if (!DECLARED_PAYLOAD.has(field) && !generatedTools && value !== undefined) {
+      payload[field] = value;
+    }
+  }
+  const saved: Record<string, unknown> = {};
+  for (const field of [
+    "activeHours",
+    "pacing",
+    "idleOnly",
+    "trigger",
+    "delivery",
+    "failureAlert",
+  ] as const) {
+    if (job[field] !== undefined) {
+      saved[field] = job[field];
+    }
+  }
+  return { payload, job: saved };
+}
+
+const RUN_REFUSALS = new Set(["stopped", "disabled", "ownerless", "invalid-spec"]);
+
 export async function runScribeNow(host: ScribeHost, job: ScribeJob) {
   const answer = await host.request("cron.run", { id: job.id, mode: "force" });
   if (
@@ -116,10 +282,15 @@ export async function runScribeNow(host: ScribeHost, job: ScribeJob) {
     return;
   }
   const reason = isRecord(answer) && typeof answer.reason === "string" ? answer.reason : "";
-  throw new Error(`The run did not start: ${(RUN_REFUSALS[reason] ?? reason) || "not accepted"}.`);
+  throw new ScribeActionError(
+    t(
+      RUN_REFUSALS.has(reason)
+        ? `knowledge.scribes.refusals.${reason}`
+        : "knowledge.scribes.refusals.other",
+    ),
+  );
 }
 
-/** Pause or resume the scribe's automation; rejected if it changed since it was read. */
 export const setScribePaused = (host: ScribeHost, job: ScribeJob, paused: boolean) =>
   host.request("cron.update", {
     id: job.id,
@@ -127,7 +298,45 @@ export const setScribePaused = (host: ScribeHost, job: ScribeJob, paused: boolea
     ...(job.configRevision ? { expectedConfigRevision: job.configRevision } : {}),
   });
 
-/** Turn the scribe off: remove its automation and keep its conversation. */
+export function needsUpdate(snapshot: ScribeSnapshot) {
+  const { job, runMessage } = snapshot;
+  if (!job || !snapshot.session || snapshot.status === "missing" || job.state.runningAtMs) {
+    return false;
+  }
+  if (!snapshot.jobs.every((entry) => entry.payload?.kind === "agentTurn")) {
+    return false;
+  }
+  if (snapshot.jobs.some(isTurnCreated)) {
+    return false;
+  }
+  return (
+    snapshot.jobs.length > 1 ||
+    (Boolean(job.sessionKey) && job.sessionTarget === `session:${job.sessionKey}`) ||
+    runMessage?.state === "outdated"
+  );
+}
+
+export async function updateScribe(
+  host: ScribeHost,
+  snapshot: ScribeSnapshot,
+  job: ScribeJob,
+  agentId: string,
+  change: { runMessage?: string; schedule?: ScribeJob["schedule"] } = {},
+) {
+  const { schedule } = change;
+  const saved = job.payload?.message;
+  const runMessage =
+    change.runMessage ??
+    (schedule && saved
+      ? rescheduledRunMessage(snapshot.scribe.id, saved, job.schedule, schedule)
+      : keptRunMessage(snapshot, job));
+  await declareScribe(host, snapshot, agentId, {
+    schedule: schedule ?? job.schedule,
+    runMessage,
+    saved: savedOptions(job),
+  });
+}
+
 export const turnOffScribe = (host: ScribeHost, job: ScribeJob) =>
   host.request("cron.remove", {
     id: job.id,

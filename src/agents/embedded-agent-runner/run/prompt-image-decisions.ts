@@ -11,11 +11,10 @@ type ImageResolution = {
 type ImageDecision = {
   media: Map<number, MediaFact>;
   hashes: Map<number | null, Set<string>>;
+  includedCount: number;
   failedMediaCount: number;
 };
 
-// Only identities and hashes survive a request, never image bytes. Restarting the
-// Gateway or LRU eviction recomputes decisions once; disappearing sources can still miss cache.
 const MAX_IMAGE_DECISION_SESSIONS = 1_000;
 const sessions = new Map<string, Map<string, ImageDecision>>();
 
@@ -37,7 +36,6 @@ function imageHash(image: ImageContent): string {
   return sha256Hex(`${image.mimeType}\0${image.data}`);
 }
 
-/** Pin inclusion per session, user identity, and media part without transcript writes. */
 export async function resolvePromptImageDecisions(params: {
   sessionKey: string;
   message: UserMessage;
@@ -74,11 +72,7 @@ export async function resolvePromptImageDecisions(params: {
             : fact,
         )
       : params.media,
-    previous
-      ? params.existingImages.filter((image) =>
-          [...previous.hashes.values()].some((hashes) => hashes.has(imageHash(image))),
-        )
-      : params.existingImages,
+    params.existingImages,
   );
   if (!previous) {
     const hashes = new Map<number | null, Set<string>>();
@@ -93,24 +87,33 @@ export async function resolvePromptImageDecisions(params: {
         isImageMediaFact(fact) && hashes.has(index) ? [[index, fact] as const] : [],
       ),
     );
-    decisions.set(key, { media, hashes, failedMediaCount: result.failedMediaCount });
+    decisions.set(key, {
+      media,
+      hashes,
+      includedCount: result.images.length,
+      failedMediaCount: result.failedMediaCount,
+    });
     return result;
   }
   const images: ImageContent[] = [];
   const imageFactIndexes: (number | null)[] = [];
-  let changed = 0;
   result.images.forEach((image, index) => {
     const part = result.imageFactIndexes[index] ?? null;
     if (previous.hashes.get(part)?.has(imageHash(image))) {
       images.push(image);
       imageFactIndexes.push(part);
-    } else {
-      changed++;
     }
   });
+  const retainedParts = new Set(imageFactIndexes);
+  for (const part of previous.hashes.keys()) {
+    if (!retainedParts.has(part)) {
+      previous.hashes.delete(part);
+    }
+  }
   return {
     images,
     imageFactIndexes,
-    failedMediaCount: previous.failedMediaCount + result.failedMediaCount + changed,
+    failedMediaCount:
+      previous.failedMediaCount + Math.max(0, previous.includedCount - images.length),
   };
 }

@@ -1,6 +1,5 @@
 import { findCodeRegions } from "./code-ranges.js";
 
-/** Trim surrounding padding without removing Markdown block indentation. */
 export function trimTextPreservingCode(
   text: string,
   mode: "start" | "both" = "both",
@@ -27,4 +26,21 @@ export function trimTextPreservingCode(
     return trimmed.trimEnd();
   }
   return trimmed;
+}
+
+export function combineNonStreamingReplyParts(parts: readonly string[]): string {
+  let combined = "";
+  for (const part of parts) {
+    if (!part.trim()) {
+      continue;
+    }
+    const separator =
+      !combined || /[\r\n]$/.test(combined) || /^[\r\n]/.test(part)
+        ? ""
+        : /^[\t ]+\S/.test(part)
+          ? "\n"
+          : "\n\n";
+    combined += separator + part;
+  }
+  return trimTextPreservingCode(combined);
 }

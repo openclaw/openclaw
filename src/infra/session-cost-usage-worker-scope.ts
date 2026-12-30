@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import type { SessionCostWorkerLane } from "../config/sessions/session-transcript-read-pools.js";
 import {
   acquireHistoryDatabaseResource,
   armDatabaseWorkerIdleRetirement,
@@ -11,7 +12,6 @@ import {
   releaseRetiredDatabaseCustody,
   rotateDatabaseWorkers,
   type HistoryDatabaseResource,
-  type SessionCostWorkerLane,
   type SessionDatabaseCleanup,
 } from "../config/sessions/session-transcript-worker-resources.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -30,7 +30,6 @@ import { withSqliteWorkerCleanupFailure } from "./sqlite-worker-broker-reply.js"
 import { WorkerTaskError } from "./worker-task-pool.js";
 import type { WorkerTaskResponse } from "./worker-task-pool.types.js";
 
-/** Usage reads retain every physical store while compute and its admitted host effects settle. */
 export async function withSessionCostUsageWorkerDatabases<T>(
   options: readonly OpenClawAgentDatabaseOptions[],
   operation: (owner: SessionCostUsageWorkerScope) => Promise<T>,
@@ -57,7 +56,6 @@ export async function withSessionCostUsageWorkerDatabases<T>(
   const pending = new Set<Promise<UsageCostWorkerResult>>();
   const track = createPendingPromiseTracker(pending);
   const cleanups = new Set<SessionDatabaseCleanup>();
-  // Failed native stops remain retryable after the task's original failure is observed.
   const lanes = new Map<SessionCostWorkerLane, { native: boolean; retry: boolean }>();
   let phase: "open" | "closing" | "closed" = "open";
   const assertCurrent = () => {
@@ -148,7 +146,6 @@ export async function withSessionCostUsageWorkerDatabases<T>(
     const task = (async (): Promise<UsageCostWorkerResult> => {
       try {
         const reply = await runWithSqliteDatabaseAdmissionTurn(
-          // Incognito reads use actor IPC; its sentinel has no physical schema to admit.
           [...resources]
             .filter(
               ({ database }) =>
@@ -177,7 +174,7 @@ export async function withSessionCostUsageWorkerDatabases<T>(
                 signal,
                 onExecutionSettled: ({ retired }) => {
                   executionSettled = true;
-                  if (retired && dispatched) {
+                  if (retired && dispatched && lane.pool.getSnapshot().maxWorkers === 1) {
                     custody.native = false;
                     releaseRetiredDatabaseCustody(lane);
                   }
@@ -208,6 +205,8 @@ export async function withSessionCostUsageWorkerDatabases<T>(
                   : undefined,
               },
             ),
+          [],
+          signal,
         );
         if (!reply.ok) {
           throw new UsageCostWorkerReplyError(reply.error);
@@ -230,7 +229,6 @@ export async function withSessionCostUsageWorkerDatabases<T>(
         }
         throw error;
       } finally {
-        // Native worker exit does not settle an already admitted host write.
         await Promise.allSettled(hostEffects);
         for (const resource of resources) {
           resource.aborters.delete(abort);

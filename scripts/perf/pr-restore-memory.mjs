@@ -1,17 +1,3 @@
-/**
- * Cold journaled PR transition; fixture preparation: pr-restore-memory.md.
- * node scripts/perf/pr-restore-memory.mjs --fixture /path/to/cold-checkout
- *   --base /path/to/base-tooling --candidate /path/to/candidate-tooling
- *   --source <oid> --target <oid> --output /path/to/results --pairs 5
- *
- * The fixture must be clean at source, with target trees present and blobs missing.
- * Use a local file:// promisor for repeatable CPU/RSS measurements; keep network
- * timings separate. Each arm gets a private copy, removed after verification.
- * macOS /usr/bin/time -l and Linux /usr/bin/time -v report descendant peak RSS
- * and total child CPU. Git Trace2 counts fetches. No Gateway or live state is used.
- * Add --git-metrics for a separate pass measuring each selected Git invocation,
- * excluding the Node containment validator from Git's peak-RSS measurement.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";

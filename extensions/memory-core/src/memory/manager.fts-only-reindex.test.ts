@@ -103,6 +103,7 @@ describe("memory manager FTS-only reindex", () => {
   });
 
   beforeEach(async () => {
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     createEmbeddingProviderMock.mockClear();
     providerConstructionError = null;
     providerConstructionGate = null;
@@ -131,8 +132,6 @@ describe("memory manager FTS-only reindex", () => {
 
   afterAll(async () => {
     await closeAllMemorySearchManagers();
-    // The agent close releases its leases through shared state and reopens it, so the
-    // shared handle is released second; otherwise Windows fails the removal with EBUSY.
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
     resetPluginStateStoreForTests();
@@ -154,7 +153,6 @@ describe("memory manager FTS-only reindex", () => {
         ? undefined
         : { vector: { enabled: params.vectorEnabled } };
     const cfg = {
-      // Provider construction is mocked here; avoid cold-loading real plugins during config resolution.
       plugins: { enabled: false },
       memory: {
         backend: "builtin",
@@ -285,7 +283,7 @@ describe("memory manager FTS-only reindex", () => {
     ]);
   });
 
-  it.each(["watch", "search maintenance"])(
+  it.each(["watch", "recovery"])(
     "retains the original embedding cooldown after a quota failure in %s",
     async (origin) => {
       providerAvailable = true;
@@ -296,15 +294,15 @@ describe("memory manager FTS-only reindex", () => {
       const clock = vi.spyOn(Date, "now").mockReturnValue(now);
       providerEmbeddingError = providerQueryError = quotaError();
       await writeMemory("Alpha topic\n\nPending quota update.");
-      // The observation fixture leaves dirty notification to the test.
       Reflect.set(memoryManager, "dirty", true);
       if (origin === "watch") {
         await expect(memoryManager.sync({ reason: "watch" })).rejects.toThrow(
           "embedding quota exhausted",
         );
       } else {
-        await expect(memoryManager.search("Alpha topic")).resolves.toHaveLength(1);
-        await idle.awaitManagerIdle();
+        await expect(
+          memoryManager["syncPublishedIndexInBackground"]({ reason: "reconcile" }),
+        ).rejects.toThrow("embedding quota exhausted");
       }
       const requestsAfterFailure = providerBatchCalls + providerQueryCalls;
 
@@ -320,6 +318,7 @@ describe("memory manager FTS-only reindex", () => {
       providerEmbeddingError = null;
       providerQueryError = null;
       clock.mockReturnValue(now + 30_000);
+      await memoryManager["syncPublishedIndexInBackground"]({ reason: "reconcile" });
       await expect(memoryManager.search("Alpha topic")).resolves.toHaveLength(1);
       await idle.awaitManagerIdle();
       expect(providerBatchCalls + providerQueryCalls).toBeGreaterThan(requestsAfterFailure);
@@ -349,7 +348,7 @@ describe("memory manager FTS-only reindex", () => {
       clock.mockReturnValue(now + elapsed);
       await writeMemory(`${marker}\n\nKeep this note.`);
       Reflect.set(memoryManager, "dirty", true);
-      await memoryManager.search(marker);
+      await memoryManager.sync({ reason: "watch" });
       await idle.awaitManagerIdle();
       expect(providerBatchCalls + providerQueryCalls).toBe(requestsAfterFailure);
       expect(countChunksContaining(marker)).toBeGreaterThan(0);
@@ -715,9 +714,6 @@ describe("memory manager FTS-only reindex", () => {
       }
     }
     expect(countRows("memory_index_sources", "sessions/excluded.jsonl")).toEqual({ count: 1 });
-    // Cleanup ran while vectors were disabled. Keep the old table untouched and
-    // persist a rebuild marker; one-sided orphan pruning would still miss vector
-    // rows that should exist but were never written.
     expect(
       db
         .prepare("SELECT value FROM memory_index_meta WHERE key = 'memory_vector_rebuild_v1'")

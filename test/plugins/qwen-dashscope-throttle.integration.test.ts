@@ -41,10 +41,10 @@ const model = makeProviderModelFixture<"openai-completions">({
 });
 
 const registeredProviders = new Map<string, ProviderPlugin[]>();
-let availabilitySnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
+let availabilityRegistry: ReturnType<typeof loadPluginManifestRegistryCore>;
 
 beforeAll(async () => {
-  const registry = loadPluginManifestRegistryCore({
+  availabilityRegistry = loadPluginManifestRegistryCore({
     installRecords: {},
     candidates: ["qwen", "openrouter"].map((id) => ({
       idHint: id,
@@ -53,7 +53,6 @@ beforeAll(async () => {
       origin: "bundled" as const,
     })),
   });
-  availabilitySnapshot = createPluginMetadataSnapshotFixture(registry);
   for (const pluginId of ["qwen", "openrouter"]) {
     const plugin = await loadBundledProviderPlugin(pluginId);
     const { providers } = await registerProviderPlugin({ plugin, id: pluginId, name: pluginId });
@@ -72,10 +71,10 @@ async function runThroughFailureRecovery(
   provider: string,
   fixture: ErrorFixture,
   providerOwner?: ProviderPlugin,
-  snapshot = availabilitySnapshot,
+  registry: Parameters<typeof createPluginMetadataSnapshotFixture>[0] = availabilityRegistry,
 ) {
   return withPluginMetadataSnapshotScope(
-    snapshot,
+    createPluginMetadataSnapshotFixture(registry),
     async () => {
       const server = createServer((request, response) => {
         request.resume();
@@ -122,17 +121,13 @@ async function runThroughFailureRecovery(
             fallbackConfigured: false,
           });
           const { runInput, preparedRuntime, runtime, normalizedAttempt } = input;
-          Object.assign(runInput.runParams, {
-            sessionFile: `${agentDir}/session.jsonl`,
-            config: {},
-          });
+          runInput.runParams.sessionFile = `${agentDir}/session.jsonl`;
+          runInput.runParams.config = {};
           const suspensionReasons: string[] = [];
-          Object.assign(runInput, {
-            agentDir,
-            suspendForFailure: ({ reason }: { reason: string }) => {
-              suspensionReasons.push(reason);
-            },
-          });
+          runInput.agentDir = agentDir;
+          runInput.suspendForFailure = ({ reason }) => {
+            suspensionReasons.push(reason);
+          };
           runtime.thinkLevel = "off";
           const controllerRuntime = Object.assign(preparedRuntime, {
             attemptedThinking: new Set([runtime.thinkLevel]),
@@ -146,7 +141,11 @@ async function runThroughFailureRecovery(
           input.providerOwner = providerOwner;
           input.getThinkLevel = () => "off";
           input.failover = createEmbeddedRunFailoverRetryController({
-            runInput: { ...runInput, globalLane: "qwen-dashscope-throttle-test" },
+            runInput: {
+              ...runInput,
+              startedAtMs: Date.now(),
+              globalLane: "qwen-dashscope-throttle-test",
+            },
             preparedRuntime: controllerRuntime,
             getSessionId: () => runInput.runParams.sessionId,
           });
@@ -218,11 +217,11 @@ function expectFailureState(
 }
 
 const selfManagedProvider = "self-managed-fixture";
-const snapshot = createPluginMetadataSnapshotFixture({
+const selfManagedRegistry = {
   plugins: [
     { id: selfManagedProvider, providers: [selfManagedProvider], managesOwnAvailability: true },
   ],
-});
+};
 it.each([
   { status: 429, message: "Too many requests", reason: "rate_limit" },
   { status: 503, message: "Provider overloaded", reason: "overloaded" },
@@ -235,7 +234,7 @@ it.each([
       selfManagedProvider,
       { status, code: status, message },
       undefined,
-      snapshot,
+      selfManagedRegistry,
     );
     expectFailureState(result, reason, selfManagedProvider);
   },

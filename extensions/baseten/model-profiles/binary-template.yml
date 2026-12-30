@@ -1,0 +1,23 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: baseten-binary-template
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/47e41e0d254f9b369c4ca480359456d8e49995b0/extensions/baseten/models.ts#L40-L51
+      revision: 47e41e0d254f9b369c4ca480359456d8e49995b0
+    - uri: https://github.com/openclaw/openclaw/blob/47e41e0d254f9b369c4ca480359456d8e49995b0/docs/providers/baseten.md#L98-L103
+      revision: 47e41e0d254f9b369c4ca480359456d8e49995b0
+extends: openclaw/base
+appliesTo:
+  providers: [baseten]
+  runtimes: [embedded]
+  tasks: [chat]
+  classes: ["openclaw:baseten-binary-template"]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: "off"

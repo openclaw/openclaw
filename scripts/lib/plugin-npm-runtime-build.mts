@@ -1,4 +1,3 @@
-// Builds package-local runtime dist files for publishable bundled plugins.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,14 +11,17 @@ import {
 import {
   collectPluginSourceEntries,
   collectTopLevelPublicSurfaceEntries,
+  normalizePackageEntry,
   pluginRuntimeExtension,
   resolvePluginRuntimeFormat,
+  toPackageRuntimeEntry,
 } from "./bundled-plugin-build-entries.mjs";
 import { assertRealOutputRoot } from "./output-root-guard.mjs";
 import { createPluginInventoryModuleRefsPlugin } from "./plugin-inventory-module-refs.mts";
 import { preparePackageRuntimeAssets } from "./plugin-npm-runtime-assets.mts";
 import { collectPluginThemeAssetPaths } from "./plugin-theme-assets.mts";
 import { isRecord } from "./record-shared.mjs";
+import { standaloneRuntimeProcessBuildEntries } from "./runtime-process-core-build-entries.mts";
 import {
   createStandaloneSourceModuleUrlPlugin,
   updateStandaloneSourceModuleUrlChunks,
@@ -30,12 +32,9 @@ const env = {
   NODE_ENV: "production",
 };
 
-// Supported hosts lack this binding; publish the canonical pure implementation with the plugin.
 const BUNDLED_GRAPHEME_SDK_IMPORT = "openclaw/plugin-sdk/text-grapheme";
 const QA_PROTOCOL_SDK_IMPORT = "openclaw/plugin-sdk/qa-channel-protocol";
 
-// Only pure helpers missing from supported hosts belong here; runtime owners stay external.
-// Retire each bundled binding once the declared host floor includes its SDK export.
 const BUNDLED_SDK_EXPORTS: Record<string, Record<string, string[]>> = {
   "openclaw/plugin-sdk/runtime-doctor-migrations": {
     "src/plugin-sdk/legacy-webhook-listener-migration.ts": [
@@ -48,6 +47,9 @@ const BUNDLED_SDK_EXPORTS: Record<string, Record<string, string[]>> = {
       "resolvePluginRoutePathContext",
       "isProtectedPluginRoutePathFromContext",
     ],
+  },
+  "openclaw/plugin-sdk/provider-http": {
+    "packages/ai/src/providers/google-vertex-endpoint.ts": ["resolveGoogleVertexOrigin"],
   },
   "openclaw/plugin-sdk/channel-mention-gating": {
     "src/channels/mention-gating.ts": ["resolveBotThreadMentionPolicy"],
@@ -93,8 +95,6 @@ function selectAvailableBundledSdkExports(
 ) {
   return Object.fromEntries(
     Object.entries(bundledSdkExports).flatMap(([specifier, sources]) => {
-      // Trusted current tooling also builds immutable older source roots. Only
-      // inject bindings owned by that root; later files and exports stay host-owned.
       const availableSources = Object.fromEntries(
         Object.entries(sources).flatMap(([source, names]) => {
           const sourcePath = path.join(repoRoot, source);
@@ -119,7 +119,6 @@ function createBundledSdkExportsPlugin(
   return {
     name: "openclaw:bundled-sdk-exports",
     resolveId(id, importer) {
-      // Partial-delivery errors must use the host's configured redactor and secret registry.
       if (
         bundleTelegramLifecycle &&
         id === "../../infra/errors.js" &&
@@ -154,7 +153,6 @@ function createBundledSdkExportsPlugin(
           ([source, names]) =>
             `export { ${names.join(", ")} } from ${JSON.stringify(path.join(repoRoot, source))};`,
         ),
-        // The distinct ID avoids resolving the host passthrough back into this facade.
         `export * from ${JSON.stringify(`${HOST_SDK_PREFIX}${specifier}`)};`,
       ].join("\n");
     },
@@ -198,21 +196,11 @@ function readJsonFile(filePath: string) {
   return JSON.parse(fs.readFileSync(filePath, "utf8")) as PluginPackageJson;
 }
 
-/** Return whether a plugin package publishes through an artifact release workflow. */
 function isPublishablePluginPackage(packageJson: PluginPackageJson) {
   return (
     packageJson.openclaw?.release?.publishToNpm === true ||
     packageJson.openclaw?.release?.publishToClawHub === true
   );
-}
-
-function normalizePackageEntry(value: unknown) {
-  return typeof value === "string" ? value.trim().replaceAll("\\", "/") : "";
-}
-
-export function toPackageRuntimeEntry(entry: string, runtimeFormat: RuntimeBuildFormat = "esm") {
-  const normalized = normalizePackageEntry(entry).replace(/^\.\//u, "");
-  return `./dist/${normalized.replace(/\.[^.]+$/u, pluginRuntimeExtension(runtimeFormat))}`;
 }
 
 function collectExternalDependencyNames(packageJson: PluginPackageJson) {
@@ -336,7 +324,6 @@ export function listPublishablePluginPackageDirs(params: { repoRoot?: string } =
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** List package-local runtime output files expected from a runtime build plan. */
 export function listPluginNpmRuntimeBuildOutputs(plan: {
   runtimeFormat: RuntimeBuildFormat;
   entry: Record<string, string>;
@@ -362,8 +349,6 @@ export function rewritePluginNpmRuntimeSpecifiers(
     }),
   );
 
-  // Source entries stay .js for the root bundled build; package-local CJS
-  // artifacts must point at their generated .cjs sidecars instead.
   for (const [fromSpecifier, toSpecifier] of specifierRewrites) {
     text = text.replaceAll(
       `specifier: ${JSON.stringify(fromSpecifier)}`,
@@ -390,7 +375,6 @@ function rewriteCommonJsRuntimeSpecifiers(plan: PluginNpmRuntimeBuildPlan) {
   updateStandaloneSourceModuleUrlChunks({ outputRoot: plan.outDir, rewrites });
 }
 
-/** Resolve package `files` entries needed for runtime build outputs and plugin metadata. */
 function resolvePluginNpmRuntimePackageFiles(plan: {
   packageJson: PluginPackageJson;
   packageDir: string;
@@ -448,7 +432,6 @@ function resolveOpenClawPeerRange(
   );
 }
 
-/** Resolve package peer dependency metadata for the OpenClaw plugin API. */
 function resolvePluginNpmRuntimePackagePeerMetadata(plan: {
   packageJson: PluginPackageJson;
   rootPackageJson: PluginPackageJson | undefined;
@@ -534,7 +517,6 @@ function projectQaGatewayFixture(
       openclaw: { ...openclaw, extensions: [entry], ...(setupEntry ? { setupEntry } : {}) },
     },
     manifest: gatewayManifest,
-    // The channel entry stores these module names as data rather than import edges.
     sourceEntries:
       id === "qa-lab"
         ? [entry]
@@ -548,7 +530,6 @@ function projectQaGatewayFixture(
   };
 }
 
-/** Resolve the package-local runtime build plan for one plugin package. */
 export function resolvePluginNpmRuntimeBuildPlan(params: PluginNpmRuntimeBuildParams) {
   const repoRoot = path.resolve(params.repoRoot ?? ".");
   const packageDir = resolvePackageDir(repoRoot, params.packageDir);
@@ -558,8 +539,6 @@ export function resolvePluginNpmRuntimeBuildPlan(params: PluginNpmRuntimeBuildPa
   const rootPackageJson = fs.existsSync(rootPackageJsonPath)
     ? readJsonFile(rootPackageJsonPath)
     : undefined;
-  // Compilation also serves private source-checkout plugins. Publication selection
-  // belongs to listPublishablePluginPackageDirs, not the runtime graph builder.
   if (!Array.isArray(sourcePackageJson.openclaw?.extensions)) {
     return null;
   }
@@ -597,8 +576,6 @@ export function resolvePluginNpmRuntimeBuildPlan(params: PluginNpmRuntimeBuildPa
     ]),
   );
   const setupEntry = normalizePackageEntry(packageJson.openclaw?.setupEntry);
-  // The selected source root owns compatibility bindings, including ones that
-  // are currently absent and may become available in a later checkout.
   const bundleTelegramLifecycle = packageJson.name === "@openclaw/telegram";
   const bundledSdkSources = {
     ...BUNDLED_SDK_EXPORTS,
@@ -662,7 +639,6 @@ export type PluginNpmRuntimeBuildPlan = NonNullable<
   ReturnType<typeof resolvePluginNpmRuntimeBuildPlan>
 >;
 
-/** Create the canonical options without building or changing package artifacts. */
 export function createPluginNpmRuntimeBuildOptions(
   plan: PluginNpmRuntimeBuildPlan,
   {
@@ -670,57 +646,63 @@ export function createPluginNpmRuntimeBuildOptions(
     logLevel = "info",
   }: { inputFiles?: Set<string>; logLevel?: PluginNpmRuntimeBuildParams["logLevel"] } = {},
 ) {
-  // The 9.6 host lacks Telegram's final-observation contract. This canonical factory
-  // owns isolated per-turn state; its host error formatter stays external below.
-  // Retire this binding when Telegram's declared host floor includes that contract.
   const { bundleTelegramLifecycle, bundledSdkExports, bundledSdkImports } = plan;
   const bundledSdkSpecifiers = new Set([
     ...Object.keys(bundledSdkImports),
     ...Object.keys(bundledSdkExports),
   ]);
-  return {
-    clean: false,
-    config: false,
-    dts: false,
-    alias: bundledSdkImports,
-    deps: {
-      alwaysBundle: (id) => bundledSdkSpecifiers.has(id),
-      neverBundle: createNeverBundleDependencyMatcher(plan.packageJson, bundledSdkSpecifiers),
-    },
-    entry: plan.entry,
-    plugins: [
-      createStandaloneSourceModuleUrlPlugin({ rootDir: plan.repoRoot }),
-      {
-        name: "openclaw:runtime-build-inputs",
-        moduleParsed({ id }) {
-          if (path.isAbsolute(id) && !id.split(path.sep).includes("node_modules")) {
-            inputFiles.add(path.relative(plan.repoRoot, id).split(path.sep).join("/"));
-          }
+  const privateWorkers = Object.entries(plan.entry).filter(([name]) =>
+    Object.hasOwn(standaloneRuntimeProcessBuildEntries, `extensions/${plan.pluginDir}/${name}`),
+  );
+  const sharedEntries = { ...plan.entry };
+  for (const [name] of privateWorkers) {
+    delete sharedEntries[name];
+  }
+  return [sharedEntries, ...privateWorkers.map(([name, source]) => ({ [name]: source }))].map(
+    (entry) =>
+      ({
+        clean: false,
+        config: false,
+        dts: false,
+        alias: bundledSdkImports,
+        deps: {
+          alwaysBundle: (id) => bundledSdkSpecifiers.has(id),
+          neverBundle: createNeverBundleDependencyMatcher(plan.packageJson, bundledSdkSpecifiers),
         },
-      },
-      createBundledSdkExportsPlugin(plan.repoRoot, bundledSdkExports, bundleTelegramLifecycle),
-      createPluginInventoryModuleRefsPlugin(plan.packageDir),
-      createStateSchemaInlinePlugin(plan.repoRoot),
-    ],
-    outputOptions: {
-      // Published plugins still support hosts predating these private source facades.
-      paths: {
-        "openclaw/plugin-sdk/media-ffmpeg": "openclaw/plugin-sdk/media-runtime",
-        "openclaw/plugin-sdk/realtime-voice-playback": "openclaw/plugin-sdk/realtime-voice",
-      },
-      chunkFileNames: `.setup/[name]-[hash]${plan.runtimeFormat === "cjs" ? ".cjs" : ".mjs"}`,
-      entryFileNames: (chunk) =>
-        Object.hasOwn(plan.entry, chunk.name)
-          ? `[name]${pluginRuntimeExtension(plan.runtimeFormat)}`
-          : `.setup/[name]-[hash]${plan.runtimeFormat === "cjs" ? ".cjs" : ".mjs"}`,
-    },
-    env,
-    fixedExtension: plan.runtimeFormat === "cjs",
-    format: plan.runtimeFormat,
-    logLevel,
-    outDir: plan.outDir,
-    platform: "node",
-  } satisfies InlineConfig;
+        entry,
+        plugins: [
+          createStandaloneSourceModuleUrlPlugin({ rootDir: plan.repoRoot }),
+          {
+            name: "openclaw:runtime-build-inputs",
+            moduleParsed({ id }) {
+              if (path.isAbsolute(id) && !id.split(path.sep).includes("node_modules")) {
+                inputFiles.add(path.relative(plan.repoRoot, id).split(path.sep).join("/"));
+              }
+            },
+          },
+          createBundledSdkExportsPlugin(plan.repoRoot, bundledSdkExports, bundleTelegramLifecycle),
+          createPluginInventoryModuleRefsPlugin(plan.packageDir),
+          createStateSchemaInlinePlugin(plan.repoRoot),
+        ],
+        outputOptions: {
+          paths: {
+            "openclaw/plugin-sdk/media-ffmpeg": "openclaw/plugin-sdk/media-runtime",
+            "openclaw/plugin-sdk/realtime-voice-playback": "openclaw/plugin-sdk/realtime-voice",
+          },
+          chunkFileNames: `.setup/[name]-[hash]${plan.runtimeFormat === "cjs" ? ".cjs" : ".mjs"}`,
+          entryFileNames: (chunk) =>
+            Object.hasOwn(entry, chunk.name)
+              ? `[name]${pluginRuntimeExtension(plan.runtimeFormat)}`
+              : `.setup/[name]-[hash]${plan.runtimeFormat === "cjs" ? ".cjs" : ".mjs"}`,
+        },
+        env,
+        fixedExtension: plan.runtimeFormat === "cjs",
+        format: plan.runtimeFormat,
+        logLevel,
+        outDir: plan.outDir,
+        platform: "node",
+      }) satisfies InlineConfig,
+  );
 }
 
 /**
@@ -734,14 +716,9 @@ export async function buildPluginNpmRuntime(params: PluginNpmRuntimeBuildParams)
   }
 
   const inputFiles = new Set<string>();
-  const options = createPluginNpmRuntimeBuildOptions(plan, {
-    inputFiles,
-    logLevel: params.logLevel,
-  });
   const { build } = await import("tsdown");
   assertRealOutputRoot(plan.outDir);
   if (params.controlUiAssetsPrepared && fs.existsSync(plan.outDir)) {
-    // The composed root build already published these source-owned browser assets.
     for (const entry of fs.readdirSync(plan.outDir)) {
       if (entry !== "control-ui" && entry !== "openclaw.plugin.json") {
         fs.rmSync(path.join(plan.outDir, entry), { recursive: true, force: true });
@@ -750,7 +727,12 @@ export async function buildPluginNpmRuntime(params: PluginNpmRuntimeBuildParams)
   } else {
     fs.rmSync(plan.outDir, { recursive: true, force: true });
   }
-  await build(options);
+  for (const options of createPluginNpmRuntimeBuildOptions(plan, {
+    inputFiles,
+    logLevel: params.logLevel,
+  })) {
+    await build(options);
+  }
   const missingHostExports = listMissingPluginNpmRuntimeHostExports(plan);
   if (missingHostExports.length > 0) {
     throw new Error(
@@ -768,7 +750,6 @@ export async function buildPluginNpmRuntime(params: PluginNpmRuntimeBuildParams)
 }
 
 async function preparePluginNativeImport(params: PluginNpmRuntimeBuildParams) {
-  // Source setup is opt-in; publication and root builds must remain artifact-only.
   const { readRootJsonObjectSync } = await import("../../src/infra/json-files.js");
   const { linkOpenClawPeerDependencies, resolveOpenClawHostDependency } =
     await import("../../src/plugins/plugin-peer-link.js");

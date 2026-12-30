@@ -1,74 +1,19 @@
 import fs from "node:fs";
 import { expect, it } from "vitest";
-import type { InternalSessionEntry, SessionEntry } from "../../../config/sessions.js";
+import type { SessionEntry } from "../../../config/sessions.js";
 import {
   listSessionEntriesReadOnly,
   replaceSessionEntrySync,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { setGatewayDedupeEntry } from "../../../gateway/agent-turn/agent-job.js";
-import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
-import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import {
   loadSubagentSessionEntry as loadEntry,
   resolveSubagentSessionCompletion as readCompletion,
   resolveSubagentSessionStartedAt as readStartedAt,
-  resolveCompletionForSubagentRun,
 } from "./subagent-session-reconciliation.js";
-
-it("keeps a yielded collector's exact terminal result after its session advances", async () => {
-  const runId = "yielded-collector-session-reconciliation";
-  const sessionKey = "agent:main:subagent:yielded-collector";
-  const session: InternalSessionEntry = {
-    sessionId: "collector-session",
-    lifecycleRevision: "collector-revision",
-    lifecycleRunId: "later-collector-followup",
-    status: "done",
-    startedAt: 300,
-    endedAt: 500,
-    updatedAt: 500,
-  };
-  const entry = createSubagentRunRecord({
-    runId,
-    childSessionKey: sessionKey,
-    childSessionIdentity: session,
-    collect: true,
-    createdAt: 100,
-    startedAt: 100,
-  });
-  setGatewayDedupeEntry({
-    dedupe: new Map(),
-    key: `agent:${runId}`,
-    entry: {
-      ts: 200,
-      ok: true,
-      payload: {
-        status: "completed",
-        startedAt: 100,
-        endedAt: 200,
-        stopReason: "aborted",
-        yielded: true,
-        terminalReply: { disposition: "visible", text: "Collector result." },
-      },
-    },
-    session: {
-      sessionKey,
-      sessionId: session.sessionId,
-      agentId: "main",
-      lifecycleGeneration: getAgentEventLifecycleGeneration(),
-    },
-  });
-  expect(await resolveCompletionForSubagentRun(entry, session, () => {})).toEqual({
-    startedAt: 100,
-    endedAt: 200,
-    terminalReply: { disposition: "visible", text: "Collector result." },
-    outcome: { status: "ok" },
-    reason: "subagent-complete",
-  });
-});
 
 const terminalSession: SessionEntry = {
   sessionId: "sibling-session",
@@ -80,17 +25,19 @@ const terminalSession: SessionEntry = {
 
 async function expectCompletion(target: Parameters<typeof loadEntry>[0], sessionId: string) {
   expect((await loadEntry(target))?.sessionId).toBe(sessionId);
-  expect(await readCompletion({ ...target, fallbackEndedAt: 3_000 })).toMatchObject({
+  const read = { ...target, runId: "child-run" };
+  expect(await readCompletion({ ...read, fallbackEndedAt: 3_000 })).toMatchObject({
     endedAt: 2_000,
     outcome: { status: "ok" },
   });
-  expect(await readStartedAt(target)).toBe(1_000);
+  expect(await readStartedAt(read)).toBe(1_000);
 }
 
 async function completionFor(childKey: string, storedKey: string, entry = terminalSession) {
   return withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     replaceSessionEntrySync({ sessionKey: storedKey, env: state.env }, entry);
     return readCompletion({
+      runId: "child-run",
       childSessionKey: childKey,
       fallbackEndedAt: 3_000,
       notBeforeMs: 0,
@@ -160,7 +107,6 @@ it.each([undefined, "sessions.json", "custom-sessions.json", "shared.sqlite"])(
       }
       for (const { agentId: childAgentId, sessionKey: childSessionKey } of targets) {
         const target = { childSessionKey, childAgentId, cfg };
-        // An explicit shared database has one raw-key namespace; the last global write wins.
         const expectedAgent =
           file === "shared.sqlite" && childSessionKey === "global" ? "worker" : childAgentId;
         await expectCompletion(target, `${expectedAgent}-child`);
@@ -207,3 +153,26 @@ it.each(["main", "worker"])(
     });
   },
 );
+
+it("does not read a newer run of an independent session as an earlier run's result", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const childSessionKey = "agent:main:dashboard:independent";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: childSessionKey },
+      {
+        ...terminalSession,
+        createdVia: "spawn",
+        createdIndependently: true,
+        lastRunId: "newer-follow-up",
+      },
+    );
+    const read = (runId: string) => {
+      const target = { runId, childSessionKey, cfg: {}, notBeforeMs: 500 };
+      return Promise.all([
+        readCompletion({ ...target, fallbackEndedAt: 3_000 }),
+        readStartedAt(target),
+      ]);
+    };
+    expect(await read("earlier-follow-up")).toEqual([null, undefined]);
+    expect(await read("newer-follow-up")).toMatchObject([{ outcome: { status: "ok" } }, 1_000]);
+  }));

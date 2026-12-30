@@ -1,6 +1,3 @@
-/**
- * Shared failover policy helpers for auth profile cooldown probing.
- */
 import type { FailoverReason } from "./failover/signal.js";
 
 export function shouldAllowCooldownProbeForReason(
@@ -23,12 +20,12 @@ export function shouldUseTransientCooldownProbeSlot(
   );
 }
 
-/** Returns true when a non-transient failure should leave transient probe budget intact. */
 export function shouldPreserveTransientCooldownProbeSlot(
   reason: FailoverReason | null | undefined,
 ): boolean {
   return (
     reason === "model_not_found" ||
+    reason === "route_unavailable" ||
     reason === "format" ||
     reason === "auth" ||
     reason === "auth_permanent" ||

@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Parser } from "htmlparser2";
 import pLimit from "p-limit";
+import { sniffCharset } from "../agents/tools/web-shared.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withResponseBodyTimeout } from "../infra/http-response-body-timeout.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
@@ -9,10 +10,13 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { fetchWithSsrFGuard, withStrictGuardedFetchMode } from "../infra/net/fetch-guard.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
 import { isBlockedHostnameOrIp } from "../infra/net/ssrf.js";
-import { createImageProcessor, readImageMetadataFromHeader } from "../media/image-ops.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
+import { createImageProcessor } from "../media/image-ops.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import type { ControlUiLinkPreview } from "./control-ui-contract.js";
 
 const HTML_MAX_BYTES = 64 * 1024;
+const CHARSET_SNIFF_SCAN_BYTES = 4096;
 const IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 const ICON_MAX_BYTES = 64 * 1024;
 const IMAGE_OUTPUT_MAX_BYTES = 256 * 1024;
@@ -29,7 +33,6 @@ const principals = new WeakMap<object, number>();
 let nextPrincipal = 0;
 const cache = new Map<string, CacheEntry>();
 
-/** Public presentation only: never reuse browser credentials or private-network policy. */
 export function parseControlUiLinkPreviewUrl(value: unknown, base?: string): URL | null {
   if (typeof value !== "string" || !value.trim() || value.length > 2_048) {
     return null;
@@ -49,47 +52,86 @@ export function parseControlUiLinkPreviewUrl(value: unknown, base?: string): URL
   return url;
 }
 
-async function readPageMetadata(response: Response, finalUrl: string, signal: AbortSignal) {
-  const metadata = new Map<string, string>();
-  const links: Record<string, string>[] = [];
-  let baseHref: string | undefined;
-  let titleText: string | undefined;
-  let inTitle = false;
-  let finished = false;
-  const parser = new Parser({
-    onopentag(name, attrs) {
-      if (name === "body") {
-        finished = true;
-        parser.pause();
-      } else if (name === "base") {
-        baseHref ??= attrs.href;
-      } else if (name === "title" && titleText === undefined) {
-        titleText = "";
-        inTitle = true;
-      } else if (name === "meta") {
-        const key = (attrs.property ?? attrs.name)?.toLowerCase();
-        const value = attrs.content?.trim();
-        if (key && value && !metadata.has(key)) {
-          metadata.set(key, value);
+function isPartialBomPrefix(bytes: Uint8Array): boolean {
+  if (bytes.byteLength === 1) {
+    return bytes[0] === 0xef || bytes[0] === 0xff || bytes[0] === 0xfe;
+  }
+  return bytes.byteLength === 2 && bytes[0] === 0xef && bytes[1] === 0xbb;
+}
+
+function concatBytes(parts: Uint8Array[], length: number): Uint8Array {
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+interface PreviewExtractionState {
+  metadata: Map<string, string>;
+  links: Record<string, string>[];
+  baseHref: string | undefined;
+  titleText: string | undefined;
+  inTitle: boolean;
+  finished: boolean;
+  parser: Parser;
+}
+
+function createPreviewExtraction(): PreviewExtractionState {
+  const state: PreviewExtractionState = {
+    metadata: new Map<string, string>(),
+    links: [],
+    baseHref: undefined,
+    titleText: undefined,
+    inTitle: false,
+    finished: false,
+    parser: new Parser({
+      onopentag(name, attrs) {
+        if (name === "body") {
+          state.finished = true;
+          state.parser.pause();
+        } else if (name === "base") {
+          state.baseHref ??= attrs.href;
+        } else if (name === "title" && state.titleText === undefined) {
+          state.titleText = "";
+          state.inTitle = true;
+        } else if (name === "meta") {
+          const key = (attrs.property ?? attrs.name)?.toLowerCase();
+          const value = attrs.content?.trim();
+          if (key && value && !state.metadata.has(key)) {
+            state.metadata.set(key, value);
+          }
+        } else if (name === "link") {
+          state.links.push(attrs);
         }
-      } else if (name === "link") {
-        links.push(attrs);
-      }
-    },
-    ontext(text) {
-      if (inTitle) {
-        titleText += text;
-      }
-    },
-    onclosetag(name) {
-      if (name === "title") {
-        inTitle = false;
-      } else if (name === "head") {
-        finished = true;
-        parser.pause();
-      }
-    },
-  });
+      },
+      ontext(text) {
+        if (state.inTitle) {
+          state.titleText += text;
+        }
+      },
+      onclosetag(name) {
+        if (name === "title") {
+          state.inTitle = false;
+        } else if (name === "head") {
+          state.finished = true;
+          state.parser.pause();
+        }
+      },
+    }),
+  };
+  return state;
+}
+
+async function readPageMetadata(
+  response: Response,
+  finalUrl: string,
+  signal: AbortSignal,
+  allowSvgIcons: boolean,
+) {
+  let state = createPreviewExtraction();
   const reader = response.body?.getReader();
   if (reader) {
     try {
@@ -99,38 +141,61 @@ async function readPageMetadata(response: Response, finalUrl: string, signal: Ab
         onTimeout: undefined,
         cancel: (error) => reader.cancel(error),
         read: async (refreshTimeout) => {
-          const decoder = new TextDecoder();
+          const sniffParts: Uint8Array[] = [];
+          let sniffLen = 0;
+          let decoder: TextDecoder | undefined;
+          const utf8 = new TextDecoder("utf-8");
           let remaining = HTML_MAX_BYTES;
           while (remaining > 0) {
             refreshTimeout?.();
             const { done, value } = await reader.read();
             if (done) {
-              parser.end(decoder.decode());
+              state.parser.end((decoder ?? utf8).decode());
               return;
             }
-            const chunk = value.subarray(0, remaining);
-            remaining -= chunk.byteLength;
-            parser.write(decoder.decode(chunk, { stream: true }));
-            if (finished) {
+            if (!value || value.byteLength === 0) {
+              continue;
+            }
+            const bounded = value.subarray(0, remaining);
+            remaining -= bounded.byteLength;
+            let feed = bounded;
+            if (decoder === undefined && sniffLen < CHARSET_SNIFF_SCAN_BYTES) {
+              const take = Math.min(bounded.byteLength, CHARSET_SNIFF_SCAN_BYTES - sniffLen);
+              sniffParts.push(bounded.subarray(0, take));
+              sniffLen += take;
+              const prefix = concatBytes(sniffParts, sniffLen);
+              const charset = sniffCharset(response.headers.get("content-type"), prefix);
+              if (charset && !isPartialBomPrefix(prefix)) {
+                try {
+                  decoder = new TextDecoder(charset);
+                } catch {
+                  decoder = new TextDecoder("utf-8");
+                }
+                state = createPreviewExtraction();
+                state.parser.write(decoder.decode(prefix, { stream: true }));
+                feed = bounded.subarray(take, bounded.byteLength);
+              }
+            }
+            state.parser.write((decoder ?? utf8).decode(feed, { stream: true }));
+            if (state.finished) {
               return;
             }
           }
-          parser.end();
+          state.parser.end((decoder ?? utf8).decode());
         },
       });
     } finally {
-      // Do not await cancellation: a response-capture tee may still own its other branch.
       void reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
   }
-  // Resolve after parsing: the first base can follow the metadata it governs.
-  const baseUrl = URL.parse(baseHref ?? "", finalUrl)?.href ?? finalUrl;
-  const title = metadata.get("og:title") ?? metadata.get("twitter:title") ?? titleText;
+  const baseUrl = URL.parse(state.baseHref ?? "", finalUrl)?.href ?? finalUrl;
+  const title =
+    state.metadata.get("og:title") ?? state.metadata.get("twitter:title") ?? state.titleText;
   const description =
-    metadata.get("og:description") ??
-    metadata.get("twitter:description") ??
-    metadata.get("description");
+    state.metadata.get("og:description") ??
+    state.metadata.get("twitter:description") ??
+    state.metadata.get("description");
   const image = [
     "og:image:secure_url",
     "og:image",
@@ -138,17 +203,16 @@ async function readPageMetadata(response: Response, finalUrl: string, signal: Ab
     "twitter:image",
     "twitter:image:src",
   ]
-    .map((key) => parseControlUiLinkPreviewUrl(metadata.get(key), baseUrl)?.href)
+    .map((key) => parseControlUiLinkPreviewUrl(state.metadata.get(key), baseUrl)?.href)
     .find(Boolean);
   const icons: string[] = [];
-  for (const attrs of links) {
+  for (const attrs of state.links) {
     const rel = attrs.rel?.toLowerCase().split(/\s+/u) ?? [];
     if (!rel.includes("icon") && !rel.includes("apple-touch-icon")) {
       continue;
     }
     const url = parseControlUiLinkPreviewUrl(attrs.href, baseUrl)?.href;
-    // The presentation contract carries raster/ICO only; unsupported vectors fall back to /favicon.ico.
-    if (url && attrs.type !== "image/svg+xml" && !icons.includes(url)) {
+    if (url && (allowSvgIcons || attrs.type !== "image/svg+xml") && !icons.includes(url)) {
       icons.push(url);
       if (icons.length === 2) {
         break;
@@ -171,6 +235,7 @@ async function fetchPreviewResource<T>(
   signal: AbortSignal,
   isEnabled: () => boolean,
   read: (response: Response, finalUrl: string) => Promise<T>,
+  requireHttps = false,
 ): Promise<T | undefined> {
   try {
     const { response, finalUrl, release } = await fetchWithSsrFGuard(
@@ -180,16 +245,17 @@ async function fetchPreviewResource<T>(
         timeoutMs: REQUEST_TIMEOUT_MS,
         signal,
         init: { headers: { Accept: accept }, credentials: "omit" },
-        // This callback runs after DNS/transport preparation, immediately before every hop.
         beforeRequest: () => {
           signal.throwIfAborted();
           if (!isEnabled()) {
             throw new Error("Link previews disabled");
           }
         },
-        // Preserve the anonymous public URL contract on redirects as well as initial requests.
         resolveDispatcherPolicy: (target) => {
-          if (!parseControlUiLinkPreviewUrl(target.href)) {
+          if (
+            !parseControlUiLinkPreviewUrl(target.href) ||
+            (requireHttps && target.protocol !== "https:")
+          ) {
             throw new Error("Not a public preview URL");
           }
           return undefined;
@@ -202,7 +268,6 @@ async function fetchPreviewResource<T>(
       await release();
     }
   } catch {
-    // Presentation failure never turns a usable browser-tab link into a failed tool result.
     return undefined;
   }
 }
@@ -242,15 +307,13 @@ async function loadImage(bytes: Buffer | undefined, icon: boolean, signal: Abort
   }
 }
 
-async function loadPreview(
+export function loadControlUiLinkMetadata(
   url: URL,
   isEnabled: () => boolean,
   signal: AbortSignal,
-): Promise<ControlUiLinkPreview> {
-  if (signal.aborted || !isEnabled()) {
-    return {};
-  }
-  const page = await fetchPreviewResource(
+  options: { requireHttps?: boolean; allowSvgIcons?: boolean } = {},
+) {
+  return fetchPreviewResource(
     url.href,
     "text/html,application/xhtml+xml",
     signal,
@@ -260,14 +323,28 @@ async function loadPreview(
       if (type !== "text/html" && type !== "application/xhtml+xml") {
         return undefined;
       }
-      return { ...(await readPageMetadata(response, finalUrl, signal)), finalUrl };
+      return {
+        ...(await readPageMetadata(response, finalUrl, signal, options.allowSvgIcons === true)),
+        finalUrl,
+      };
     },
+    options.requireHttps,
   );
+}
+
+async function loadPreview(
+  url: URL,
+  isEnabled: () => boolean,
+  signal: AbortSignal,
+): Promise<ControlUiLinkPreview> {
+  if (signal.aborted || !isEnabled()) {
+    return {};
+  }
+  const page = await loadControlUiLinkMetadata(url, isEnabled, signal);
   const iconUrls = new Set([
     ...(page?.icons ?? []),
     new URL("/favicon.ico", page?.finalUrl ?? url.href).href,
   ]);
-  // A page may advertise the same resource as its social image and favicon.
   const images = new Map<string, Promise<Buffer | undefined>>();
   const imageBytes = (target: string) => {
     let pending = images.get(target);
@@ -306,7 +383,6 @@ async function loadPreview(
     : {};
 }
 
-/** Anonymous requests, isolated to the requesting principal and owner revision. */
 export async function loadControlUiLinkPreview(
   url: URL,
   isEnabled: () => boolean,
@@ -321,7 +397,7 @@ export async function loadControlUiLinkPreview(
     principals.set(scope.principal, principal);
   }
   const key = JSON.stringify([principal, scope.revision, url.href]);
-  const now = Date.now();
+  const now = monotonicNow();
   const existing = cache.get(key);
   if (existing && existing.expiresAt > now) {
     const result = await existing.promise;
@@ -330,7 +406,6 @@ export async function loadControlUiLinkPreview(
   if (loads.activeCount + loads.pendingCount >= 32) {
     return {};
   }
-  // Queue time belongs to the same deadline as network and image work.
   const signal = AbortSignal.timeout(PREVIEW_TIMEOUT_MS);
   const entry = {
     expiresAt: Number.POSITIVE_INFINITY,
@@ -343,6 +418,6 @@ export async function loadControlUiLinkPreview(
   cache.set(key, entry);
   pruneMapToMaxSize(cache, CACHE_MAX_ENTRIES);
   const result = await entry.promise;
-  entry.expiresAt = Date.now() + (Object.keys(result).length ? SUCCESS_TTL_MS : FAILURE_TTL_MS);
+  entry.expiresAt = monotonicNow() + (Object.keys(result).length ? SUCCESS_TTL_MS : FAILURE_TTL_MS);
   return isEnabled() ? result : {};
 }

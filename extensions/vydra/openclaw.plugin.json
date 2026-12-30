@@ -1,12 +1,16 @@
 {
   "id": "vydra",
   "categories": ["media"],
+  "homepage": "https://www.vydra.ai/",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["vydra"],
+  "providerNames": {
+    "vydra": "Vydra"
+  },
   "setup": {
     "providers": [
       {

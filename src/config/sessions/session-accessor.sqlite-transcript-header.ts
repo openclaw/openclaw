@@ -4,14 +4,14 @@ import type { TranscriptAppendCursor } from "./session-accessor.sqlite-transcrip
 import { hasStoredTranscriptEvents } from "./session-accessor.sqlite-transcript-presence.js";
 import { appendTranscriptEventInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
-import { SessionTranscriptColdError } from "./session-cold-storage-state.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { createSessionTranscriptHeader } from "./transcript-header.js";
 
 export function ensureTranscriptHeader(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
   cwd: string | undefined,
-  projection?: {
+  options?: {
     scheduleProjectionReconcile?: boolean;
     onProjectionReconcileNeeded?: () => void;
     onPlaceholderInserted?: (placeholder: { sessionKey: string; sessionId: string }) => void;
@@ -36,9 +36,8 @@ export function ensureTranscriptHeader(
     database,
     scope,
     createSessionTranscriptHeader({ cwd, sessionId: scope.sessionId }),
-    projection,
+    options,
   );
-  // A newly inserted header changes sequence, generation, and projection facts.
   if (cursor) {
     cursor.initialState = undefined;
   }

@@ -1,23 +1,3 @@
-/**
- * Canonical validation through the real archive pool, with 10k synthetic pending rows.
- * node --import ./scripts/tsx.mjs scripts/perf/archive-canonical-worker-measure.ts \
- *   --output .local/canonical-candidate --sessions 10000 --iterations 5
- * --operation reclaim deletes one freshly seeded transcript-bearing target among
- * the 10k background rows, samples its retained worker, then closes its database.
- * Add --owner-dir <source-overlay> for baseline bytes at repository-relative paths.
- * Or use --entry <built-repo>/dist/config/sessions/session-accessor.sqlite-archive.worker.js
- * to measure its built worker with package aliases disabled, as in Gateway stress.
- * Run fresh baseline/candidate processes serially in AB/BA order. Every iteration
- * creates a fresh pool, certifies the same rows, samples its idle heap, then joins it.
- * Startup counters begin after the loader/probe prelude, before worker entry imports.
- * Task latency/CPU/allocation stop before forced GC; allocation uses Node 26.12+ counters.
- * Worker CPU/allocation includes entry imports and the real certification task.
- * Owner latency includes the identical preload counter-start handshake. RSS is
- * process-wide. Instrumented owner/isolate durations include post-task probes and
- * forced GC, so they are not production lifetime comparisons. Heap code
- * statistics identify code bytes, not all module-retained objects. This is an owner
- * probe, not whole-Gateway stress. Output directories must be new and task-owned.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -43,7 +23,7 @@ async function waitJson(file: string): Promise<Record<string, unknown>> {
 async function probe(
   prefix: string,
   id: string,
-  operation: "start" | "stop" | "collect",
+  operation: "start" | "stop" | "collect" | "snapshot",
 ): Promise<Record<string, unknown>> {
   await waitJson(`${prefix}.ready.json`);
   const command = `${prefix}.command.json`;
@@ -57,7 +37,6 @@ async function probe(
 if (!isMainThread) {
   const output = process.env.OPENCLAW_BENCH_RETAINED_WORKER_DIR;
   assert(output);
-  // This script is a preload only for the measured archive worker, never its entrypoint.
   await probe(path.join(output, `worker-${process.pid}-${threadId}`), "startup-start", "start");
 } else {
   const { values } = parseArgs({
@@ -68,6 +47,8 @@ if (!isMainThread) {
       sessions: { type: "string", default: "10000" },
       iterations: { type: "string", default: "5" },
       operation: { type: "string", default: "canonical" },
+      "entry-mib": { type: "string", default: "0" },
+      snapshot: { type: "boolean", default: false },
     },
   });
   assert(values.output, "--output is required");
@@ -79,8 +60,11 @@ if (!isMainThread) {
   const workerOperation = operation === "canonical" ? "canonical-validation-pool" : "reclaim";
   const sessions = Number(values.sessions);
   const iterations = Number(values.iterations);
+  const entryMiB = Number(values["entry-mib"]);
   assert(Number.isSafeInteger(sessions) && sessions > 0);
   assert(Number.isSafeInteger(iterations) && iterations > 0);
+  assert(Number.isSafeInteger(entryMiB) && entryMiB >= 0);
+  assert(entryMiB === 0 || operation === "reclaim", "--entry-mib requires --operation reclaim");
   assert(!fs.existsSync(root), "Refusing to overwrite an existing output directory");
   fs.mkdirSync(root, { recursive: true });
   const output = path.join(root, "workers");
@@ -199,8 +183,21 @@ if (!isMainThread) {
         markCanonicalSessionValidationPending(database);
       } else {
         assert(creation);
-        creation.ensureSessionEntrySync({ ...options, sessionKey }, { sessionId, updatedAt: 1 });
-        // Empty transcripts use the ordinary writer, so seed real reclamation work.
+        creation.ensureSessionEntrySync(
+          { ...options, sessionKey },
+          {
+            sessionId,
+            updatedAt: 1,
+            ...(entryMiB
+              ? {
+                  skillsSnapshot: {
+                    prompt: "synthetic-retained-entry".padEnd(entryMiB * 1024 * 1024, "x"),
+                    skills: [],
+                  },
+                }
+              : {}),
+          },
+        );
         agentDb.runOpenClawAgentWriteTransaction(({ db }) => {
           db.prepare(
             "INSERT INTO transcript_rewrite_watermarks (session_id,generation,updated_at) VALUES (?,?,1)",
@@ -221,7 +218,11 @@ if (!isMainThread) {
         assert.equal(observed.length, 1, "One store must use one measured archive worker");
         const observation = observed[0]!;
         observation.task = await probe(observation.prefix, "task-stop", "stop");
-        observation.idleHeap = await probe(observation.prefix, "idle-heap", "collect");
+        observation.idleHeap = await probe(
+          observation.prefix,
+          "idle-heap",
+          values.snapshot ? "snapshot" : "collect",
+        );
         assert.equal(
           database.db.prepare("SELECT COUNT(*) AS count FROM session_nodes").get()?.count,
           sessions,
@@ -255,7 +256,6 @@ if (!isMainThread) {
             0,
           );
         });
-        // Close the real retained owner and its native lease, never terminate for success.
         await agentDb.closeOpenClawAgentDatabasesAsync();
       }
       const observation = observations[previous]!;
@@ -294,6 +294,8 @@ if (!isMainThread) {
       node: process.version,
       sessions,
       iterations,
+      entryMiB,
+      snapshots: values.snapshot,
       operation,
       workerOperation,
       owner: values["owner-dir"] ?? null,

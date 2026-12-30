@@ -21,7 +21,7 @@ export async function installedPackagePath(
   name: string,
 ): Promise<string | undefined> {
   validateBundledPackageName(name);
-  const search = createRequire(path.join(owner, "package.json")).resolve.paths(name) ?? [];
+  const search = createRequire(path.join(owner, "package.json")).resolve.paths(`${name}/`) ?? [];
   for (const modules of search) {
     const candidate = path.join(modules, name);
     try {
@@ -67,11 +67,11 @@ export function hasInstalledPackageAncestor(
   ancestors: ReadonlyMap<string, string>,
 ): boolean {
   const search =
-    createRequire(path.join(destination, "package.json")).resolve.paths(dependency.name) ?? [];
+    createRequire(path.join(destination, "package.json")).resolve.paths(`${dependency.name}/`) ??
+    [];
   for (const modules of search) {
     const root = ancestors.get(path.join(modules, dependency.name));
     if (root !== undefined) {
-      // A nearer package shadows an outer match, just as it does in Node.
       return root === dependency.root;
     }
   }

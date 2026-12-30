@@ -33,7 +33,7 @@ function terminate(options: Partial<Parameters<typeof terminateAcceptedCollector
 
 function setupCleanup(dispatchSessionMethod: () => Promise<unknown>) {
   const context = Object.assign({} as GatewayRequestContext, {
-    recoveryRuntime: { dispatchSessionMethod },
+    lifecycleRuntime: { dispatchSessionMethod },
   });
   const target = captureSessionTarget({
     storeScope: "/synthetic/spawn-cleanup.db",
@@ -162,6 +162,7 @@ it.each([
   expect(callGateway).toHaveBeenCalledTimes(2);
   expect(callGateway).toHaveBeenNthCalledWith(2, {
     method: "sessions.delete",
+    onDispatch: expect.any(Function),
     params: {
       key: "agent:main:subagent:child",
       agentId: "main",

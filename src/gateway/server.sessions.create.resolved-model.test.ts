@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, test } from "vitest";
 import * as admittedRuns from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
@@ -11,6 +12,7 @@ import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import * as runtimeIdentity from "./agent-runtime-identity-token.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { createSessionMutationTestClient } from "./server-methods/sessions-mutations.owner.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -47,10 +49,10 @@ const operatorAuthority = (
   profileId: string,
   policy: Parameters<typeof prepareOperatorModelPolicy>[0]["policy"],
 ) =>
-  admittedRuns.createAdmittedRunOperatorAuthority({
+  createTestOperatorAuthority({
     profileId,
     scopes: ["operator.write"],
-    assertCurrent: () => {},
+    rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: "*" },
     modelPolicy: prepareOperatorModelPolicy({ cfg, policy }),
   });
 
@@ -291,4 +293,68 @@ test.each([
   } finally {
     runs.releaseAgentRunDelegatedAuthority(delegatedAuthority);
   }
+});
+
+test("saved and requested Access require explicit grants despite wildcard model access", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const cfg = await modelConfig(
+    { model: "openai/fixture", models: { "openai/fixture": {}, "openai/target": {} } },
+    {
+      openai: {
+        api: "openai-responses",
+        baseUrl: "https://fixture.invalid/v1",
+        models: [makeModel("fixture"), makeModel("target")],
+      },
+    },
+  );
+  const client = createSessionMutationTestClient();
+  client.internal = {
+    operatorRunAuthority: operatorAuthority(cfg, "limited-operator", {
+      allow: ["openai/*"],
+    }),
+  };
+  const context = { getRuntimeConfig: () => cfg, getCommittedRuntimeConfig: () => cfg };
+  const key = "agent:main:dashboard:access-role";
+  const request = (method: string, params: Record<string, unknown>) =>
+    sessions.directSessionReq(method, { key, ...params }, { client, context });
+  expect(
+    await request("sessions.create", { agentId: "main", cyberAccessProgram: "daybreak_red" }),
+  ).toMatchObject({ ok: false, error: { code: "FORBIDDEN" } });
+  expect(loadSessionEntry({ agentId: "main", sessionKey: key, storePath })).toBeUndefined();
+  await writeSessionStore({
+    entries: {
+      [key]: sessions.sessionStoreEntry("access-role", { cyberAccessProgram: "daybreak_blue" }),
+    },
+  });
+  expectRpcFailure(await request("sessions.patch", { model: "openai/target" }), {
+    code: "FORBIDDEN",
+    message:
+      "Changing the model would keep this session’s Daybreak Blue access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you Daybreak Blue.",
+  });
+  expectRpcFailure(await request("sessions.patch", { cyberAccessProgram: "daybreak_red" }), {
+    code: "FORBIDDEN",
+    message:
+      "Your role doesn’t allow Daybreak Red. Choose Standard, or ask an admin to grant you Daybreak Red.",
+  });
+  expect(
+    loadSessionEntry({ agentId: "main", sessionKey: key, storePath })?.cyberAccessProgram,
+  ).toBe("daybreak_blue");
+  await writeSessionStore({
+    entries: {
+      [key]: sessions.sessionStoreEntry("access-role", { cyberAccessProgram: "daybreak_red" }),
+    },
+  });
+  expectRpcFailure(await request("sessions.reset", { reason: "new" }), { code: "FORBIDDEN" });
+  await writeSessionStore({ entries: {} });
+  expect(
+    await request("sessions.create", { agentId: "main", cyberAccessProgram: "standard" }),
+  ).toMatchObject({ ok: true });
+  expect(
+    loadSessionEntry({ agentId: "main", sessionKey: key, storePath })?.cyberAccessProgram,
+  ).toBe("standard");
+  expect(await request("sessions.patch", { cyberAccessProgram: null })).toMatchObject({ ok: true });
+  expect(await request("sessions.reset", { reason: "new" })).toMatchObject({ ok: true });
+  expect(
+    loadSessionEntry({ agentId: "main", sessionKey: key, storePath })?.cyberAccessProgram,
+  ).toBeUndefined();
 });

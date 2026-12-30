@@ -1,4 +1,6 @@
+import { hasUpdateGatewayStopIntent } from "./update-run-gateway-stop.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
+import { upsertStep } from "./update-run-step-upsert.js";
 
 export function isUpdateRunVerificationConfirmed(
   verification: UpdateRunRecord["verification"],
@@ -18,12 +20,16 @@ export function recordUpdateRunVerificationRecord(
   verification: UpdateRunRecord["verification"],
   options: { onlyIfRunning?: true } = {},
 ): void {
-  // Startup observations cannot revise a terminal result, including one
-  // committed after the Gateway read the run but before this transaction.
   if (options.onlyIfRunning && record.status !== "running") {
     return;
   }
-  // A skipped observer cannot revoke the durable receipt of a delivered notice.
+  if (verification.serviceRunning === true && hasUpdateGatewayStopIntent(record)) {
+    upsertStep(record, {
+      step: "service-running",
+      status: "completed",
+      endedAtMs: Date.now(),
+    });
+  }
   let observedVerification = verification;
   if (record.verification.noticeDelivered === true && verification.noticeDelivered === false) {
     observedVerification = { ...verification };
@@ -31,7 +37,6 @@ export function recordUpdateRunVerificationRecord(
   }
   record.verification = {
     ...record.verification,
-    // A released observer's readiness verdict cannot inherit a newer core proof.
     ...(verification.readyz !== undefined && verification.coreReady === undefined
       ? { coreReady: undefined }
       : {}),

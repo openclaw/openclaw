@@ -49,9 +49,9 @@ const mockFsModule = () => ({
 
 const mockFsPromisesModule = () => ({
   ...actualFsPromises,
-  readFile: async (p: string, encoding?: BufferEncoding) => {
+  readFile: async (p: string, options?: Parameters<typeof actualFsPromises.readFile>[1]) => {
     if (!isFixturePath(p)) {
-      return await actualFsPromises.readFile(p, { encoding });
+      return await actualFsPromises.readFile(p, options ?? null);
     }
     return readFixture(p);
   },
@@ -77,6 +77,18 @@ describe("resolveOpenClawPackageRoot", () => {
   beforeAll(async () => {
     ({ resolveOpenClawPackageRoot, resolveOpenClawPackageRootSync } =
       await import("./openclaw-root.js"));
+  });
+
+  it("stops before reading a parent manifest when the child lookup spends the budget", async () => {
+    const cwd = path.join(setPackageRoot(fx("expired")), "dist");
+    using reads = vi.spyOn(state.entries, "get");
+    const checkDeadline = () => {
+      if (reads.mock.calls.length) {
+        throw new Error("expired");
+      }
+    };
+    await expect(resolveOpenClawPackageRoot({ cwd, checkDeadline })).rejects.toThrow("expired");
+    expect(reads).toHaveBeenCalledExactlyOnceWith(path.join(cwd, "package.json"));
   });
 
   function binScenario(name: string, target?: string | false) {

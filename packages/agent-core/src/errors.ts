@@ -2,12 +2,16 @@ import type { AgentMessage } from "./types.js";
 
 export const TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE = "openclaw_transcript_not_continuable";
 export const REPETITIVE_OUTPUT_ERROR_MESSAGE =
-  "Repetitive output stopped. Try a larger model or shorten your request before retrying.";
-export const REPEATED_TOOL_ERROR_CODE = "openclaw_repeated_tool_error";
-export const REPEATED_TOOL_ERROR_MESSAGE =
-  "OpenClaw stopped this turn after 3 consecutive identical tool failures. Check the tool arguments or switch to a model with native tool calling before retrying.";
+  "Repetitive output stopped. Shorten or rephrase your request before retrying.";
+export const REPETITIVE_OUTPUT_STOPPED_TEXT = "[Repetitive output stopped]";
 
-/** A tool rejected model-authored arguments during prepareArguments, before execution. */
+export function temporaryAuthorizationFailureKind(code: unknown) {
+  if (code === "MCP_AUTHORIZATION_UNAVAILABLE") {
+    return "auth_unavailable" as const;
+  }
+  return code === "refresh_contention" ? ("refresh_contention" as const) : undefined;
+}
+
 export class ToolArgumentValidationError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);

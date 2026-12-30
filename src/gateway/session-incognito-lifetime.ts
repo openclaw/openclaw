@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveStateDir } from "../config/paths.js";
+import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { createMemorySessionActorOwner } from "../config/sessions/session-actor-memory.js";
 import {
@@ -17,6 +18,25 @@ import type { GatewayPostReadySidecarHandle } from "./server-startup-sidecar-sch
 
 const CLEANUP_RETRY_MS = 60_000;
 
+export async function deleteIncognitoSession(
+  context: GatewayRequestContext,
+  target: Pick<MemoryDeadline, "sessionKey" | "agentId" | "sessionId">,
+) {
+  const { deleteGatewaySession } = await import("./server-methods/sessions-delete.js");
+  const result = await deleteGatewaySession({
+    params: {
+      key: target.sessionKey,
+      ...(isInternalSessionEffectsKey(target.sessionKey) ? {} : { agentId: target.agentId }),
+      expectedSessionId: target.sessionId,
+    },
+    client: null,
+    context,
+  });
+  if (!result.ok) {
+    throw new Error(result.error.message);
+  }
+}
+
 type MemoryOwner = ReturnType<typeof createMemorySessionActorOwner>;
 type MemoryDeadline = {
   sessionKey: string;
@@ -25,7 +45,6 @@ type MemoryDeadline = {
   expiresAt: number;
 };
 
-/** Deadlines come from committed actor state; deletion owns transport and session cleanup. */
 function startIncognitoActorSessionLifetime(params: {
   owner: MemoryOwner;
   scheduler: GatewayScheduler;
@@ -61,7 +80,6 @@ function startIncognitoActorSessionLifetime(params: {
             return;
           }
           const binding = { actor, authority, agentId: owner.agentId, path: owner.path };
-          // Deletion checks expectedSessionId at its effect; metadata edits do not renew expiry.
           await runWithSessionActorStorage(binding, () => params.deleteSession(deadline, binding));
           if (deadlines.get(deadline.sessionKey) === retained) {
             forget(deadline.sessionKey);
@@ -70,9 +88,7 @@ function startIncognitoActorSessionLifetime(params: {
           let entry: SessionEntry | undefined;
           try {
             entry = owner.readSession(deadline.sessionKey, authority)?.entry;
-          } catch {
-            // Closing the memory owner already discarded these sessions.
-          }
+          } catch {}
           if (deadlines.get(deadline.sessionKey) !== retained) {
             return;
           }
@@ -137,7 +153,6 @@ function startIncognitoActorSessionLifetime(params: {
   };
 }
 
-/** Follow existing memory owners without creating sessions or retaining database workers. */
 export function startIncognitoSessionLifetime(params: {
   context: GatewayRequestContext;
   scheduler: GatewayScheduler;
@@ -179,21 +194,7 @@ export function startIncognitoSessionLifetime(params: {
         startIncognitoActorSessionLifetime({
           ...params,
           owner,
-          async deleteSession(deadline) {
-            const { deleteGatewaySession } = await import("./server-methods/sessions-delete.js");
-            const result = await deleteGatewaySession({
-              params: {
-                key: deadline.sessionKey,
-                agentId: deadline.agentId,
-                expectedSessionId: deadline.sessionId,
-              },
-              client: null,
-              context: params.context,
-            });
-            if (!result.ok) {
-              throw new Error(result.error.message);
-            }
-          },
+          deleteSession: (deadline) => deleteIncognitoSession(params.context, deadline),
         }),
       );
     }
@@ -202,6 +203,7 @@ export function startIncognitoSessionLifetime(params: {
   const unsubscribe = sessionChanges.subscribeProjection(() => runInOwner(observe));
   observe();
   return {
+    name: "incognito-sessions",
     async stop() {
       unsubscribe();
       for (const [owner, sidecar] of retained) {

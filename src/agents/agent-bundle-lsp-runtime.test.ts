@@ -6,11 +6,23 @@ import * as bundleLspConfig from "../plugins/bundle-lsp.js";
 import * as ownedStdio from "../process/owned-stdio.js";
 import { OwnedStdioCleanupError, type OwnedStdioProcess } from "../process/owned-stdio.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveLspServerEnv } from "./agent-bundle-lsp-env.js";
 import {
   createBundleLspToolRuntime as createLspRuntime,
   disposeAllBundleLspRuntimes,
 } from "./agent-bundle-lsp-runtime.js";
 import { createAgentCleanupScope } from "./run-cleanup-timeout.js";
+
+it("uses the configured Docker directory without inheriting the launcher directory", () => {
+  const parent = { DOCKER_CONFIG: "/launcher/docker" };
+  expect(resolveLspServerEnv(undefined, parent).DOCKER_CONFIG).toBeUndefined();
+  const env = resolveLspServerEnv(
+    { DOCKER_CONFIG: "/bundle/docker", DOCKER_HOST: "ignored" },
+    parent,
+  );
+  expect(env.DOCKER_CONFIG).toBe("/bundle/docker");
+  expect(env.DOCKER_HOST).toBeUndefined();
+});
 
 const spawnMock = vi.fn();
 const loadLspConfigMock = vi.fn();
@@ -391,7 +403,7 @@ describe("bundle LSP runtime", () => {
     }
 
     expect((await Promise.all(requests)).map((result) => result.content)).toEqual(
-      results.map((result) => [{ type: "text", text: JSON.stringify(result, null, 2) }]),
+      results.map((result) => [{ type: "text", text: JSON.stringify(result) }]),
     );
   });
 
@@ -518,7 +530,6 @@ describe("bundle LSP runtime", () => {
     const runtime = await startRuntime(child);
     const cleanupScope = createAgentCleanupScope();
 
-    // Global/manual cleanup can precede an automatic owner joining the same resources.
     await runtime.dispose();
     await cleanupScope.run(() => runtime.dispose());
 

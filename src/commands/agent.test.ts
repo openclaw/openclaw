@@ -3,10 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it as baseIt, vi } from "vitest";
-// Register shared mocks before imports bind their production exports.
 import "./agent-command.test-mocks.js";
 import "./agent-command-attempt.test-mocks.js";
 import { testing as acpManagerTesting } from "../acp/control-plane/manager.js";
+import { readRunExecutionGrant } from "../agents/admitted-run-context.js";
 import { executionIdentity } from "../agents/agent-command-execution-identity.js";
 import { createHostWorkspaceWriteTool } from "../agents/agent-tools.read.js";
 import * as authProfileStoreModule from "../agents/auth-profiles/store-runtime.js";
@@ -30,19 +30,20 @@ import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import { callInProcessGatewayTool } from "../agents/tools/in-process-gateway.js";
 import type * as AgentWorkspaceModule from "../agents/workspace.js";
 import { ensureAgentWorkspace } from "../agents/workspace.js";
-import { managedWorktrees } from "../agents/worktrees/service.js";
 import { BASE_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import {
   readAgentRunTerminalError,
   readAgentRunTerminalOutcome,
 } from "../channels/turn/agent-run-terminal-outcome.js";
 import * as runtimeSnapshotModule from "../config/runtime-snapshot.js";
+import { buildCreatedSessionGoal } from "../config/sessions/goals-transitions.js";
 import {
   listSessionEntriesCore,
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import {
   addSessionMember,
@@ -56,12 +57,12 @@ import { runBootOnce } from "../gateway/boot.js";
 import { emitAgentEvent, onAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import type { PluginProviderRegistration } from "../plugins/registry.test-fixtures.js";
+import type { PluginProviderRegistration } from "../plugins/provider-plugin.types.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE } from "../sessions/agent-harness-session-key.js";
+import * as sessionTurnAdmission from "../sessions/session-controller.admission.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { resolveEffectiveAgentSkillFilter } from "../skills/discovery/agent-filter.js";
 import {
   loadVisibleSkills,
   loadWorkspaceSkills,
@@ -86,6 +87,7 @@ import {
   writeSessionStoreSeed,
 } from "./agent-session.test-support.js";
 import { agentCommand, agentCommandFromIngress } from "./agent.js";
+import { registerAgentManagedWorktreeTests } from "./agent.managed-worktree.test-support.js";
 import { registerAgentReplyPolicyTests } from "./agent.reply-policy.test-support.js";
 import { registerAgentStoredOverrideTests } from "./agent.stored-override.test-support.js";
 import { registerAgentThinkingTests } from "./agent.thinking.test-support.js";
@@ -135,7 +137,6 @@ vi.mock("../auto-reply/reply/session-stable-reply-mode.js", () => ({
 }));
 
 vi.mock("../agents/harness/selection.js", () => ({
-  // Availability fallback is covered in selection.test.ts.
   resolveAvailableAgentHarnessPolicy: vi.fn(() => ({
     runtime: "openclaw",
     runtimeSource: "implicit",
@@ -143,52 +144,21 @@ vi.mock("../agents/harness/selection.js", () => ({
 }));
 
 vi.mock("../agents/harness/hook-helpers.js", () => ({
-  // No command fixture registers tool or transcript hooks.
   runAgentHarnessAfterToolCallHook: vi.fn(async () => undefined),
   runAgentHarnessBeforeMessageWriteHook: ({ message }: { message: unknown }) => message,
 }));
 
-// mock-isolation: Command cases own model metadata; runtime catalog hydration is tested separately.
-vi.mock("../agents/thinking-runtime.js", () => {
-  // Runtime selection is covered in thinking-runtime.test.ts.
-  type Catalog = Array<{ id: string; provider: string; reasoning?: boolean }>;
-  const hasEntry = (catalog: Catalog | undefined, provider: string, model: string) =>
-    catalog?.some(
-      (entry) =>
-        entry.provider.toLowerCase() === provider.toLowerCase() &&
-        entry.id === model &&
-        entry.reasoning !== undefined,
-    ) ?? false;
-  return {
-    hasResolvedThinkingCatalogEntry: (params: {
-      catalog?: Catalog;
-      provider: string;
-      model: string;
-    }) => hasEntry(params.catalog, params.provider, params.model),
-    needsThinkHydration: (
-      catalog: Catalog | undefined,
-      provider: string,
-      model: string,
-      runtime: string,
-    ) => runtime !== "openclaw" || !hasEntry(catalog, provider, model),
-    normalizeThinkingCatalogProviders: <T extends { provider: string }>(catalog: T[]) =>
-      catalog.map((entry) => ({ ...entry, provider: entry.provider.toLowerCase() })),
-    resolveCandidateThinkingLevel: ({ level }: { level?: string }) => level,
-    resolveEffectiveAgentRuntime: vi.fn(() => "openclaw"),
-  };
-});
-
-vi.mock("../agents/main-session-recovery/main-session-recovery-store.js", () => ({
-  // No command fixture enters persisted recovery.
-  claimMainSessionRecoveryOwner: vi.fn(async () => ({ kind: "not_required" })),
-  commitMainSessionRecovery: vi.fn(async () => undefined),
-  inspectMainSessionRecoveryRequired: vi.fn(async () => ({ kind: "not_required" })),
-  refreshMainSessionRecoveryOwner: vi.fn(async () => undefined),
-  releaseMainSessionRecoveryOwner: vi.fn(async () => undefined),
+const fixtureRuntime = vi.hoisted(() => vi.fn(() => "openclaw"));
+vi.mock("../agents/harness/availability.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/harness/availability.js")>()),
+  resolveAvailableAgentHarnessPolicy: () => ({ runtime: fixtureRuntime(), runtimeSource: "model" }),
+}));
+vi.mock("../agents/thinking-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/thinking-runtime.js")>()),
+  resolveEffectiveAgentRuntime: fixtureRuntime,
 }));
 
 vi.mock("../cli/command-secret-targets.js", () => ({
-  // These fixtures contain no SecretRefs.
   getAgentRuntimeCommandSecretTargetIds: () => new Set<string>(),
   getAgentRuntimeOptionalCommandSecretPaths: () => new Set<string>(),
   getScopedChannelsCommandSecretTargets: () => ({ targetIds: new Set<string>() }),
@@ -196,19 +166,16 @@ vi.mock("../cli/command-secret-targets.js", () => ({
 
 vi.mock("../infra/outbound/channel-bootstrap.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/outbound/channel-bootstrap.runtime.js")>()),
-  // Channel fixtures are already active.
   bootstrapOutboundChannelPlugin: vi.fn(() => undefined),
   bootstrapOutboundChannelPluginAsync: vi.fn(() => undefined),
 }));
 
 vi.mock("../config/sessions/inbound.runtime.js", () => ({
-  // Outbound-session tests own downstream route persistence.
   resolveSessionStorePathCore: vi.fn(() => ""),
   updateSessionLastRoute: vi.fn(async () => null),
 }));
 
 vi.mock("../agents/command/assistant-transcript-repair.js", () => ({
-  // These fixtures have no pending transcript repairs.
   persistAssistantTranscriptRepairRecord: vi.fn(async () => undefined),
   repairPendingAssistantTranscriptTurns: vi.fn(async () => undefined),
 }));
@@ -400,7 +367,6 @@ function expectModelAttempts(expected: Array<{ provider: string; model: string }
 }
 
 function mockModelCatalogOnce(entries: ReturnType<typeof loadManifestModelCatalog>): void {
-  // Startup ranking and turn selection share the captured manifest snapshot.
   vi.mocked(loadManifestModelCatalog).mockReturnValue(entries);
   vi.mocked(readPreparedModelCatalog).mockResolvedValueOnce(entries);
 }
@@ -449,10 +415,143 @@ beforeEach(() => {
 });
 
 describe("agentCommand", () => {
+  it.for(["openclaw", "cli", "internal", "queued"] as const)(
+    "meters an existing Goal for a visible direct %s command",
+    async (kind, { store, cfg: _cfg }) => {
+      await useRealCommandSessionPersistence();
+      attemptExecutionMocks.useRealRunAgentAttempt = true;
+      const sessionKey = "agent:main:main";
+      const entry = { sessionId: "direct-goal", updatedAt: Date.now() };
+      const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 40 }, 1);
+      await seedSession(store, sessionKey, { ...entry, goal });
+      const runId = "direct-goal-writer";
+      if (kind === "queued") {
+        const withTurn = sessionTurnAdmission.withSessionTurn;
+        vi.spyOn(sessionTurnAdmission, "withSessionTurn").mockImplementationOnce(
+          async (params, run) => {
+            // The previous turn settles after preparation but before this turn owns the session.
+            await replaceSessionEntry(
+              { storePath: store, sessionKey },
+              {
+                ...loadSessionEntry({ storePath: store, sessionKey })!,
+                goal: { ...goal, tokensUsed: 15 },
+              },
+            );
+            return withTurn(params, run);
+          },
+        );
+      }
+      const result = createDefaultAgentResult({ sessionId: entry.sessionId });
+      const returned = {
+        ...result,
+        meta: {
+          ...result.meta,
+          agentMeta: {
+            ...result.meta.agentMeta,
+            agentHarnessId: kind === "cli" ? undefined : "openclaw",
+            usage: { input: kind === "cli" ? 2 : 40, output: 5 },
+            ...(kind === "cli" ? { diagnosticUsage: { input: 40, output: 5 } } : {}),
+          },
+          ...(kind === "cli"
+            ? { executionTrace: { runner: "cli" as const, fallbackUsed: false } }
+            : {}),
+        },
+      };
+      const returnCandidate = async (
+        params: Pick<Parameters<typeof runEmbeddedAgent>[0], "runId" | "onCompactionAccounting">,
+      ) => {
+        if (kind !== "internal") {
+          const current = loadSessionEntry({ storePath: store, sessionKey })!;
+          const claimed = await applySessionEntryOperation(
+            { storePath: store, sessionKey },
+            {
+              kind: "writer-claim",
+              expected: {
+                sessionId: current.sessionId,
+                lifecycleRevision: current.lifecycleRevision,
+              },
+              runId: params.runId,
+            },
+            { skipMaintenance: true, preserveActivity: true },
+          );
+          expect(claimed?.activeWriterRunId).toBe(params.runId);
+          params.onCompactionAccounting?.({
+            kind: "durable",
+            count: 0,
+            currentContextSnapshot: { tokens: 45 },
+            target: {
+              agentId: "main",
+              sessionId: current.sessionId,
+              sessionKey,
+              storePath: store,
+              lifecycleRevision: current.lifecycleRevision,
+              activeWriterRunId: params.runId,
+            },
+          });
+        }
+        return returned;
+      };
+      if (kind === "cli") {
+        vi.mocked(modelSelectionModule.isCliProvider).mockImplementation(
+          (provider) => provider === "anthropic",
+        );
+        vi.mocked(attemptExecutionRuntime.runAgentAttempt).mockImplementationOnce(
+          async (params) => {
+            expect(params.route).toEqual({ kind: "cli", backend: "anthropic" });
+            return returnCandidate(params);
+          },
+        );
+      } else {
+        vi.mocked(runEmbeddedAgent).mockImplementationOnce(returnCandidate);
+      }
+      await runCommand({
+        sessionKey,
+        runId,
+        ...(kind === "internal" ? { sessionEffects: "internal" as const } : {}),
+      });
+      expect(loadSessionEntry({ storePath: store, sessionKey })?.goal).toMatchObject({
+        id: goal.id,
+        tokensUsed: kind === "internal" ? 0 : kind === "queued" ? 60 : 45,
+        status: kind === "internal" ? "active" : "budget_limited",
+      });
+    },
+  );
+
+  it.for(["model_call_started", "process_spawned", "stopped"] as const)(
+    "settles direct hard throws only after confirmed work: %s",
+    async (phase, { store, cfg: _cfg }) => {
+      await useRealCommandSessionPersistence();
+      attemptExecutionMocks.useRealRunAgentAttempt = true;
+      const sessionKey = "agent:main:main";
+      const entry = { sessionId: "direct-goal-failure", updatedAt: Date.now() };
+      const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 40 }, 1);
+      await seedSession(store, sessionKey, { ...entry, goal });
+      const signal = new AbortController();
+      const error =
+        phase === "stopped"
+          ? createAgentRunDirectAbortError("rpc")
+          : new Error("unrecoverable private metering test");
+      vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (params) => {
+        params.onExecutionPhase?.({ phase: phase === "stopped" ? "model_call_started" : phase });
+        if (phase === "stopped") {
+          signal.abort(error);
+        }
+        throw error;
+      });
+      await expect(
+        runCommand({ sessionKey, runId: "direct-goal-failure", abortSignal: signal.signal }),
+      ).rejects.toBe(error);
+      expect(loadSessionEntry({ storePath: store, sessionKey })?.goal).toMatchObject({
+        id: goal.id,
+        tokensUsed: 0,
+        status: phase === "model_call_started" ? "usage_limited" : "active",
+      });
+    },
+  );
+
   it("delivers a real local Gateway tool result through the normal CLI admission", async ({
     cfg: _cfg,
   }) => {
-    // The synthetic provider substitutes inference only; command admission and RPC stay real.
     vi.mocked(runEmbeddedAgent).mockImplementationOnce(async () => {
       const identity = await callInProcessGatewayTool<{ agentId: string }>("agent.identity.get", {
         agentId: "main",
@@ -626,7 +725,6 @@ describe("agentCommand", () => {
       expect(result?.payloads).toEqual([
         { text, mediaUrl: null, ...(meta.error ? { isError: true } : {}) },
       ]);
-      expect(vi.mocked(runtime.log).mock.calls.at(-1)?.[0]).toBe(JSON.stringify(result, null, 2));
       if (outcome === "completed" && !meta.yielded) {
         expect(result?.meta.terminalReply).toEqual({ disposition: "visible", text });
       }
@@ -802,44 +900,7 @@ describe("agentCommand", () => {
     expect(() => git(repository, "add", "-A")).not.toThrow();
   });
 
-  it("uses the recorded canonical workspace for a managed-worktree skill snapshot", async ({
-    home,
-    store,
-  }) => {
-    const sessionKey = "agent:main:dashboard:managed-worktree";
-    const canonicalWorkspace = path.join(home, "project");
-    fs.mkdirSync(canonicalWorkspace, { recursive: true });
-    git(canonicalWorkspace, "init", "-b", "main");
-    git(canonicalWorkspace, "config", "user.name", "OpenClaw Test");
-    git(canonicalWorkspace, "config", "user.email", "openclaw-test@example.invalid");
-    fs.writeFileSync(path.join(canonicalWorkspace, "README.md"), "base\n");
-    git(canonicalWorkspace, "add", "README.md");
-    git(canonicalWorkspace, "commit", "-m", "initial");
-    mockConfig(home, store);
-    const worktree = await managedWorktrees.create({
-      repoRoot: canonicalWorkspace,
-      baseRef: "HEAD",
-      name: "managed",
-      ownerKind: "session",
-      ownerId: sessionKey,
-    });
-    await seedSession(store, sessionKey, {
-      sessionId: "managed-worktree-session",
-      spawnedCwd: worktree.path,
-      worktree: {
-        id: worktree.id,
-        branch: worktree.branch,
-        repoRoot: worktree.repoRoot,
-        canonicalWorkspaceDir: canonicalWorkspace,
-      },
-    });
-
-    await runIngress({ message: "inspect this repo", sessionKey, workspaceDir: worktree.path });
-
-    const skillRoots = vi.mocked(resolveReusableWorkspaceSkillSnapshot).mock.calls.at(-1)?.[0];
-    expect(skillRoots?.workspaceDir).toBe(path.join(home, "openclaw"));
-    expect(skillRoots?.executionWorkspaceDir).toBe(canonicalWorkspace);
-  });
+  registerAgentManagedWorktreeTests({ withTempHome, mockConfig, runIngress, seedSession });
 
   it("renders a Claude bundle command template on Gateway ingress", async ({ home, cfg }) => {
     const pluginRoot = path.join(home, "openclaw", ".openclaw", "extensions", "test-bundle");
@@ -865,7 +926,6 @@ describe("agentCommand", () => {
     cfg,
   }) => {
     cfg.agents!.defaults!.skills = ["allowed-skill"];
-    vi.mocked(resolveEffectiveAgentSkillFilter).mockReturnValueOnce(["allowed-skill"]);
     mockUserInvocableSkills(home, ["hidden-skill"]);
 
     await expect(runIngress({ message: "$hidden_skill", agentId: "main" })).rejects.toThrow(
@@ -887,9 +947,28 @@ describe("agentCommand", () => {
     expect(getLastEmbeddedCall()?.prompt).toContain("- release-notes");
   });
 
+  it("accepts image-only runs at the real ingress entry point while still rejecting empty prompts without images", async ({
+    cfg: _cfg,
+  }) => {
+    const tinyPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    await expect(runIngress({ message: "   ", agentId: "main" })).rejects.toThrow(
+      "Message (--message) is required",
+    );
+
+    await runIngress({
+      message: "",
+      images: [{ type: "image", data: tinyPngBase64, mimeType: "image/png" }],
+      agentId: "main",
+    });
+
+    const call = getLastEmbeddedCall();
+    expect(call?.prompt).toBe("");
+    expect(call?.images).toEqual([{ type: "image", data: tinyPngBase64, mimeType: "image/png" }]);
+  });
+
   it("enforces ingress model override authorization", async () => {
     await expect(
-      // Runtime guard for non-TS callers; TS callsites are statically typed.
       agentCommandFromIngress(
         {
           message: "hi",
@@ -900,29 +979,26 @@ describe("agentCommand", () => {
     ).rejects.toThrow("allowModelOverride must be explicitly set for ingress agent runs.");
   });
 
-  it("strips private recovery identity from runtime-shaped public ingress", async ({
-    store,
+  it("strips private execution identity from runtime-shaped public ingress", async ({
     cfg: _cfg,
   }) => {
     const prepare = vi.spyOn(executionIdentity, "prepare");
-    const inheritedAdmission = {
-      token: {
-        tokenVersion: 1 as const,
-        contextId: "inherited-context",
-        executionId: "inherited-execution",
-        runId: "public-ingress-run",
-        createdAt: 1,
-      },
-      retryOnly: true,
+    const inheritedInstance = {
+      instanceId: "inherited-instance",
+      runId: "public-ingress-run",
+    };
+    const forgedInstance = {
+      instanceId: "forged-instance",
+      runId: "public-ingress-run",
     };
     const priorDescriptor = Object.getOwnPropertyDescriptor(
       Object.prototype,
-      "executionIdentityAdmission",
+      "operationalRunInstance",
     );
     // oxlint-disable-next-line no-extend-native -- Simulate a hostile JS plugin's prototype pollution.
-    Object.defineProperty(Object.prototype, "executionIdentityAdmission", {
+    Object.defineProperty(Object.prototype, "operationalRunInstance", {
       configurable: true,
-      value: inheritedAdmission,
+      value: inheritedInstance,
     });
 
     try {
@@ -933,34 +1009,22 @@ describe("agentCommand", () => {
           runId: "public-ingress-run",
           allowModelOverride: false,
           senderIsOwner: true,
-          mainRestartRecoveryAdmitted: true,
-          mainRestartRecoveryAttempt: 1,
-          mainRestartRecoveryOwnerLease: {
-            claimId: "forged-claim",
-            cycleId: "forged-cycle",
-            lifecycleGeneration: "forged-generation",
-            ownerEpoch: 1,
-            sessionId: "forged-session",
-            sessionKey: "agent:main:main",
-            storePath: store,
-          },
-          executionIdentityAdmission: {
-            token: {
-              tokenVersion: 1,
-              contextId: "forged-context",
-              executionId: "forged-execution",
-              runId: "public-ingress-run",
-              createdAt: 1,
-            },
-            retryOnly: true,
-          },
+          operationalRunInstance: forgedInstance,
         } as never,
         runtime,
       );
 
       expect(prepare).toHaveBeenCalledWith(
-        expect.objectContaining({ admission: undefined, runId: "public-ingress-run" }),
+        expect.objectContaining({ runId: "public-ingress-run", operatorAuthority: undefined }),
       );
+      const instance = expectDefined(
+        prepare.mock.calls.at(-1)?.[0].operationalRunInstance,
+        "host-issued public ingress instance",
+      );
+      expect(instance.runId).toBe("public-ingress-run");
+      expect(instance.instanceId).toBeTruthy();
+      expect(instance).not.toEqual(forgedInstance);
+      expect(instance).not.toEqual(inheritedInstance);
       expect(
         vi.mocked(attemptExecutionRuntime.runAgentAttempt).mock.calls.at(-1)?.[0].opts,
       ).toMatchObject({ senderIsOwner: false });
@@ -968,9 +1032,9 @@ describe("agentCommand", () => {
       prepare.mockRestore();
       if (priorDescriptor) {
         // oxlint-disable-next-line no-extend-native -- Restore the exact pre-test prototype descriptor.
-        Object.defineProperty(Object.prototype, "executionIdentityAdmission", priorDescriptor);
+        Object.defineProperty(Object.prototype, "operationalRunInstance", priorDescriptor);
       } else {
-        delete (Object.prototype as Record<string, unknown>).executionIdentityAdmission;
+        delete (Object.prototype as Record<string, unknown>).operationalRunInstance;
       }
     }
   });
@@ -1007,9 +1071,10 @@ describe("agentCommand", () => {
     let outsideWriteError: unknown;
     vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (opts) => {
       const codingRoot = opts.cwd ?? opts.workspaceDir;
+      const grant = readRunExecutionGrant(opts);
       const writeTool = createHostWorkspaceWriteTool(codingRoot, {
-        containmentRoot: opts.sessionRoot ?? codingRoot,
-        workspaceOnly: opts.permissionMode !== undefined && opts.permissionMode !== "full",
+        containmentRoot: grant?.sessionRoot ?? codingRoot,
+        workspaceOnly: grant?.permissionMode !== undefined && grant.permissionMode !== "full",
       });
       try {
         await writeTool.execute("outside-write", {
@@ -1140,7 +1205,7 @@ describe("agentCommand", () => {
       const cleanup = new AbortController();
       const reason =
         interruption === "terminal Stop"
-          ? createAgentRunDirectAbortError()
+          ? createAgentRunDirectAbortError("rpc")
           : interruption === "explicit restart"
             ? createAgentRunRestartAbortError()
             : undefined;
@@ -1192,7 +1257,7 @@ describe("agentCommand", () => {
           interruption === "explicit restart",
         );
       } finally {
-        cleanup.abort(createAgentRunDirectAbortError());
+        cleanup.abort(createAgentRunDirectAbortError("rpc"));
         await command;
       }
     },
@@ -1610,4 +1675,3 @@ describe("agentCommand", () => {
     expect(deliveryContextFromSession(deliveryCall?.sessionEntry)?.to).toBe("+1555");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

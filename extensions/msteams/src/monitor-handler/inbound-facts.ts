@@ -1,17 +1,24 @@
+import {
+  createChannelCommandSource,
+  replaceChannelCommandSource,
+  type ChannelCommandSource,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { serializeMSTeamsAdaptiveCardActionValue } from "../adaptive-card-submit.js";
 import {
+  extractHtmlFromAttachment,
+  replaceTeamsEmojiSpriteImagesWithAltText,
   resolveMSTeamsAdvertisedMedia,
   summarizeMSTeamsHtmlAttachments,
 } from "../attachments/html.js";
-import { extractHtmlFromAttachment } from "../attachments/shared.js";
 import type { MSTeamsAttachmentLike } from "../attachments/types.js";
 import { tryNormalizeBotFrameworkServiceUrl } from "../bot-framework-service-url.js";
 import type { StoredConversationReference } from "../conversation-store.js";
 import {
   extractMSTeamsConversationMessageId,
   extractMSTeamsQuoteInfo,
-  htmlToPlainText,
+  htmlCommandSourceToPlainText,
   normalizeMSTeamsConversationId,
+  normalizeMSTeamsCommandSource,
   stripMSTeamsMentionTags,
   wasMSTeamsBotMentioned,
 } from "../inbound.js";
@@ -19,22 +26,29 @@ import type { MSTeamsIngressLifecycle } from "../msteams-ingress.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
 import { wasMSTeamsMessageSentWithPersistence } from "../sent-message-cache.js";
 
-function extractTextFromHtmlAttachments(attachments: MSTeamsAttachmentLike[]): string {
+function extractTextFromHtmlAttachments(
+  attachments: MSTeamsAttachmentLike[],
+  activity: MSTeamsTurnContext["activity"],
+): ChannelCommandSource {
   for (const attachment of attachments) {
     const raw = extractHtmlFromAttachment(attachment);
     if (!raw) {
       continue;
     }
-    const text = htmlToPlainText(
-      raw
-        .replace(/<at[^>]*>.*?<\/at>/gis, " ")
-        .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)<\/a>/gis, "$2 $1"),
+    const source = htmlCommandSourceToPlainText(
+      replaceChannelCommandSource(
+        normalizeMSTeamsCommandSource(replaceTeamsEmojiSpriteImagesWithAltText(raw), activity, {
+          preserveHtml: true,
+        }),
+        /<a\b[^>]*href=["']([^"']+)["'][^>]*>(.*?)<\/a>/gis,
+        (match) => `${match[2]} ${match[1]}`,
+      ),
     );
-    if (text) {
-      return text;
+    if (source.text) {
+      return source;
     }
   }
-  return "";
+  return createChannelCommandSource("");
 }
 
 export type MSTeamsDebounceEntry = Awaited<ReturnType<typeof prepareMSTeamsDebounceEntry>>;
@@ -49,11 +63,15 @@ export async function prepareMSTeamsDebounceEntry(params: {
     ? activity.attachments
     : [];
   const rawText = activity.text?.trim() ?? "";
-  // HTML mentions are stripped before decoding so literally typed <at> tags survive.
-  const text = rawText
-    ? stripMSTeamsMentionTags(rawText)
-    : extractTextFromHtmlAttachments(attachments) ||
-      stripMSTeamsMentionTags(serializeMSTeamsAdaptiveCardActionValue(activity.value) || "");
+  const htmlSource = rawText ? undefined : extractTextFromHtmlAttachments(attachments, activity);
+  const commandSource = rawText
+    ? normalizeMSTeamsCommandSource(rawText, activity)
+    : htmlSource?.text
+      ? htmlSource
+      : createChannelCommandSource(
+          stripMSTeamsMentionTags(serializeMSTeamsAdaptiveCardActionValue(activity.value) || ""),
+        );
+  const text = commandSource.text;
   const conversationId = normalizeMSTeamsConversationId(activity.conversation?.id ?? "");
   const replyToId = activity.replyToId;
   const implicitMentionKinds: Array<"reply_to_bot"> =
@@ -71,10 +89,43 @@ export async function prepareMSTeamsDebounceEntry(params: {
     context: params.context,
     rawText,
     text,
+    commandSource,
     attachments,
     wasMentioned: wasMSTeamsBotMentioned(activity),
     implicitMentionKinds,
     turnAdoptionLifecycle: params.turnAdoptionLifecycle,
+  };
+}
+
+export function buildMSTeamsConversationReference(
+  activity: MSTeamsTurnContext["activity"],
+  threadId?: string,
+): StoredConversationReference {
+  const conversation = activity.conversation;
+  const from = activity.from;
+  const clientInfo = activity.entities?.find((entity) => entity.type === "clientInfo") as
+    | { timezone?: string }
+    | undefined;
+  const tenantId = activity.channelData?.tenant?.id ?? conversation?.tenantId;
+  const aadObjectId = from?.aadObjectId;
+  const serviceUrl = tryNormalizeBotFrameworkServiceUrl(activity.serviceUrl);
+  return {
+    activityId: activity.id,
+    user: from ? { id: from.id, name: from.name, aadObjectId: from.aadObjectId } : undefined,
+    agent: activity.recipient,
+    conversation: {
+      id: normalizeMSTeamsConversationId(conversation?.id ?? ""),
+      conversationType: conversation?.conversationType ?? "personal",
+      tenantId,
+    },
+    ...(tenantId ? { tenantId } : {}),
+    ...(aadObjectId ? { aadObjectId } : {}),
+    teamId: activity.channelData?.team?.id,
+    channelId: activity.channelId,
+    ...(serviceUrl ? { serviceUrl } : {}),
+    locale: activity.locale,
+    ...(clientInfo?.timezone ? { timezone: clientInfo.timezone } : {}),
+    ...(threadId ? { threadId } : {}),
   };
 }
 
@@ -89,33 +140,7 @@ export function assembleMSTeamsInboundFacts(entry: MSTeamsDebounceEntry) {
   const teamId = activity.channelData?.team?.id;
   const threadId = isChannel ? (conversationMessageId ?? activity.replyToId) : undefined;
   const advertisedMedia = resolveMSTeamsAdvertisedMedia(entry.attachments);
-  const from = activity.from;
-  const clientInfo = activity.entities?.find((entity) => entity.type === "clientInfo") as
-    | { timezone?: string }
-    | undefined;
-  // Proactive sends require the tenant and normalized regional service URL
-  // captured from the original Bot Framework activity.
-  const tenantId = activity.channelData?.tenant?.id ?? conversation?.tenantId;
-  const aadObjectId = from?.aadObjectId;
-  const serviceUrl = tryNormalizeBotFrameworkServiceUrl(activity.serviceUrl);
-  const conversationRef: StoredConversationReference = {
-    activityId: activity.id,
-    user: from ? { id: from.id, name: from.name, aadObjectId: from.aadObjectId } : undefined,
-    agent: activity.recipient,
-    conversation: {
-      id: conversationId,
-      conversationType,
-      tenantId,
-    },
-    ...(tenantId ? { tenantId } : {}),
-    ...(aadObjectId ? { aadObjectId } : {}),
-    teamId,
-    channelId: activity.channelId,
-    ...(serviceUrl ? { serviceUrl } : {}),
-    locale: activity.locale,
-    ...(clientInfo?.timezone ? { timezone: clientInfo.timezone } : {}),
-    ...(threadId ? { threadId } : {}),
-  };
+  const conversationRef = buildMSTeamsConversationReference(activity, threadId);
 
   return {
     ...entry,
@@ -133,7 +158,6 @@ export function assembleMSTeamsInboundFacts(entry: MSTeamsDebounceEntry) {
     teamId,
     graphChannelId: activity.channelData?.channel?.id?.trim() || conversationId,
     threadId,
-    // Pending history must follow the channel thread through recording, reads, and cleanup.
     historyKey: threadId ? `${conversationId}:thread:${threadId}` : conversationId,
     conversationRef,
   };

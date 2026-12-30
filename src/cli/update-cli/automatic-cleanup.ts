@@ -3,17 +3,34 @@ import {
   automaticRecoveryCleanupWarning,
   recordAutomaticRecoveryCleanup,
 } from "../../infra/update-automatic-cleanup-result.js";
+import { isNeverActivatedFailedUpdate } from "../../infra/update-run-activation.js";
+import { getUpdateRun } from "../../infra/update-run-ledger.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { runWithLocalStateOwner } from "../local-state-owner.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 
-/** Route to a live Gateway rather than borrowing its lock or stopping it a second time. */
+export function failedUpdateCanCleanUp(runId: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    const record = getUpdateRun(runId, { env });
+    return (
+      record !== undefined &&
+      (isNeverActivatedFailedUpdate(record) ||
+        (record.finishedAtMs !== null &&
+          (record.status === "failed" || record.status === "rolled-back")))
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function automaticallyCleanUpdateRecovery(
   runId: string,
   env: NodeJS.ProcessEnv,
 ): Promise<UpdateStepResult | undefined> {
+  const startedAt = performance.now();
+  let result: UpdateStepResult | undefined;
   try {
-    return await withOwnedManagedUpdateEnv(env, () =>
+    result = await withOwnedManagedUpdateEnv(env, () =>
       runWithLocalStateOwner({
         method: "update.recovery.cleanup",
         params: { runId },
@@ -30,7 +47,10 @@ export async function automaticallyCleanUpdateRecovery(
       }),
     );
   } catch (error) {
-    // A refusal or uncertain RPC never authorizes offline fallback or rollback.
-    return automaticRecoveryCleanupWarning(error);
+    result = automaticRecoveryCleanupWarning(error);
   }
+  if (result) {
+    result.durationMs = Math.round(performance.now() - startedAt);
+  }
+  return result;
 }

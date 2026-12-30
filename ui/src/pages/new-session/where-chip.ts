@@ -2,6 +2,7 @@ import type {
   WorkerMachineOption,
   WorkerOperatingSystem,
 } from "../../../../packages/gateway-protocol/src/schema/environments.ts";
+import { cloudProfileLabel } from "../../components/cloud-profile-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import {
@@ -29,7 +30,7 @@ registerNewSessionSetupEnglish();
 export function draftWhereChipParams(
   place: DraftPlaceState,
   gateway: DraftGatewayState,
-  cloudProfiles = place.isAdmin() ? gateway.cloudProfiles : [],
+  cloudProfiles = gateway.cloudProfiles,
 ) {
   return {
     hostedEnvironment: place.hostedEnvironment
@@ -111,7 +112,7 @@ export function resolveWhereChip(params: {
     return {
       ...common,
       kind: "cloud",
-      label: profile?.id ?? params.cloudProfileId,
+      label: profile ? cloudProfileLabel(profile) : params.cloudProfileId,
       operatingSystems,
       selectedOsId,
       cloudMachines,

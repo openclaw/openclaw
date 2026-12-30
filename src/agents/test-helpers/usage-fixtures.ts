@@ -1,10 +1,3 @@
-/**
- * Shared usage fixtures for agent tests.
- *
- * Message builders call the factory so transcript ownership cannot freeze usage
- * belonging to another message. The shared constant remains for explicit,
- * read-only alias fixtures.
- */
 import type { Usage } from "openclaw/plugin-sdk/llm";
 
 export function createZeroUsageFixture(): Usage {
@@ -24,12 +17,10 @@ export function createZeroUsageFixture(): Usage {
   };
 }
 
-/** Complete zero-cost usage with explicit token counts; totals are never inferred. */
 export function createUsageFixture(input: number, output: number, totalTokens: number): Usage {
   return { ...createZeroUsageFixture(), input, output, totalTokens };
 }
 
-/** Shared read-only zero usage for tests that deliberately alias one fixture. */
 export const ZERO_USAGE_FIXTURE: Usage = createZeroUsageFixture();
 
 export function createRuntimeLlmUsageFixture() {

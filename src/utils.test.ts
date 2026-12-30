@@ -4,8 +4,10 @@ import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coerci
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withTestDir } from "./test-helpers/temp-dir.js";
 import { withEnv } from "./test-utils/env.js";
+import { restoreMocksAndTimers } from "./test-utils/mock-cleanup.js";
 import {
   CONFIG_DIR,
+  displayPath,
   ensureDir,
   normalizeE164,
   pinConfigDir,
@@ -24,10 +26,7 @@ it("ensureDir creates nested directories", async () => {
 });
 
 describe("sleep", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   it("clamps oversized sleep delays before scheduling", async () => {
     vi.useFakeTimers();
@@ -95,6 +94,18 @@ it.each([
 ] as const)("%s selects display prefix for %s", (shorten, home, input, expected) => {
   withEnv({ OPENCLAW_HOME: home, HOME: displayHome }, () => {
     expect(shorten(input)).toBe(expected);
+  });
+});
+
+it("escapes terminal path displays without changing raw home shortening", () => {
+  const home = path.resolve("terminal-home");
+  withEnv({ OPENCLAW_HOME: home }, () => {
+    const value = path.join(
+      home,
+      "café\u001b[31m\u001b]8;;https://example.invalid\u0007link\u001b]8;;\u0007\u009b2J\nfile",
+    );
+    expect(displayPath(value)).toBe(`$OPENCLAW_HOME${path.sep}cafélink\\nfile`);
+    expect(shortenHomePath(value)).toBe(value.replace(home, "$OPENCLAW_HOME"));
   });
 });
 

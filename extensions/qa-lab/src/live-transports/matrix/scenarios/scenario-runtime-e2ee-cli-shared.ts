@@ -17,6 +17,11 @@ import {
 } from "./scenario-runtime-e2ee-shared.js";
 import type { MatrixQaScenarioContext } from "./scenario-runtime-shared.js";
 
+const matrixQaCliFailureSchema = z.object({
+  ok: z.literal(false),
+  error: z.object({ type: z.literal("cli_error"), message: z.string() }),
+});
+
 const matrixQaCliVerificationStatusSchema = z.looseObject({
   backup: z
     .looseObject({
@@ -94,7 +99,6 @@ export function isMatrixQaCliBackupUsable(
 export function parseMatrixQaCliJson(result: MatrixQaCliRunResult): unknown {
   const stdout = result.stdout.trim();
   const stderr = result.stderr.trim();
-  // Nonempty stdout is authoritative, including malformed failure payloads.
   const payload = stdout || stderr;
   if (!payload) {
     throw new Error(`${formatMatrixQaCliCommand(result.args)} did not print JSON`);
@@ -111,8 +115,14 @@ export function parseMatrixQaCliJson(result: MatrixQaCliRunResult): unknown {
   }
 }
 
-export function parseMatrixQaCliVerificationStatus(result: MatrixQaCliRunResult) {
-  return matrixQaCliVerificationStatusSchema.parse(parseMatrixQaCliJson(result));
+export function parseMatrixQaCliVerificationStatus(
+  result: MatrixQaCliRunResult,
+): MatrixQaCliVerificationStatus {
+  const payload = parseMatrixQaCliJson(result);
+  const failure = matrixQaCliFailureSchema.safeParse(payload);
+  return failure.success
+    ? { success: false, error: failure.data.error.message }
+    : matrixQaCliVerificationStatusSchema.parse(payload);
 }
 
 export function buildMatrixQaPluginActivationConfig() {

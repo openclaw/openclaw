@@ -1,4 +1,3 @@
-/** Verifies how held plugin work reacts when a reload reserves its plugins. */
 import { describe, expect, it, vi } from "vitest";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -23,7 +22,16 @@ function createRegistryWithInstance(id = "swap", turnHandover = false) {
   return { registry, instance: addPlugin(registry, id, turnHandover) };
 }
 
-// Watchers and the handover decision each run on a microtask.
+function createRetainedTurnControl(registry: PluginRegistry) {
+  const refresh = createAgentPluginRuntimeRefresh();
+  return refresh.run(() => {
+    const captured = captureAgentPluginRuntimeRefresh();
+    captured.bindConsumer(() => true);
+    retainRuntimePluginWork([registry], "unknown", captureTurnHandoverRequest([registry]));
+    return captured;
+  });
+}
+
 const settle = () =>
   new Promise((resolve) => {
     setTimeout(resolve, 0);
@@ -80,23 +88,44 @@ describe("plugin turn handover", () => {
     expect(instance.retainedWorkCount).toBe(0);
   });
 
+  it("keeps admitted turns on their generation when both reload modes are declared", async () => {
+    const registry = createEmptyPluginRegistry();
+    const record = createPluginRecord({
+      id: "overlap",
+      turnHandover: true,
+      generationOverlap: true,
+    });
+    registry.plugins.push(record);
+    const instance = new PluginInstance(record.id, { record, registry });
+    const control = createRetainedTurnControl(registry);
+    const outer = retainRuntimePluginWork(
+      [registry],
+      "unknown",
+      captureTurnHandoverRequest([registry]),
+    );
+    const callable = instance.wrap(() => "old generation");
+    const cancel = instance.reserveReplacement();
+    try {
+      await settle();
+      expect(control.isRequested()).toBe(false);
+      expect(instance.retainedWorkCount).toBe(2);
+      expect(callable()).toBe("old generation");
+    } finally {
+      cancel();
+      outer();
+    }
+  });
+
   it("keeps every hold when one reloaded plugin can't hand over", async () => {
     const { registry, instance: swap } = createRegistryWithInstance("swap", true);
     const pinned = addPlugin(registry, "pinned");
-    const refresh = createAgentPluginRuntimeRefresh();
-    const control = refresh.run(() => {
-      const captured = captureAgentPluginRuntimeRefresh();
-      captured.bindConsumer(() => true);
-      retainRuntimePluginWork([registry], "unknown", captureTurnHandoverRequest([registry]));
-      return captured;
-    });
+    const control = createRetainedTurnControl(registry);
     const outer = retainRuntimePluginWork(
       [registry],
       "unknown",
       captureTurnHandoverRequest([registry]),
     );
 
-    // One reload reserves both plugins in a single pass.
     swap.reserveReplacement();
     pinned.reserveReplacement();
     await settle();
@@ -109,33 +138,46 @@ describe("plugin turn handover", () => {
 
   it("asks a turn to hand over at its next step while its admitted calls still run", async () => {
     const { registry, instance } = createRegistryWithInstance("swap", true);
-    const refresh = createAgentPluginRuntimeRefresh();
-    const control = refresh.run(() => {
-      // The attempt registers itself as the refresh consumer while it streams.
-      const captured = captureAgentPluginRuntimeRefresh();
-      captured.bindConsumer(() => true);
-      retainRuntimePluginWork([registry], "unknown", captureTurnHandoverRequest([registry]));
-      return captured;
-    });
+    const control = createRetainedTurnControl(registry);
 
     instance.reserveReplacement();
     await settle();
     expect(control.isPending()).toBe(true);
     expect(control.requestSource()).toBe("reload");
     expect(instance.retainedWorkCount).toBe(1);
-    // The reloading plugin keeps serving this generation until the step boundary.
     expect(() => control.assertCurrent()).not.toThrow();
+  });
+
+  it("hands over an invoked instance absent from the turn's initial registry", async () => {
+    const initial = createRegistryWithInstance("unused");
+    const { registry, instance } = createRegistryWithInstance("foreign", true);
+    const refresh = createAgentPluginRuntimeRefresh();
+    const { control, release } = refresh.run(() => {
+      const captured = captureAgentPluginRuntimeRefresh();
+      captured.bindConsumer(() => true);
+      const releaseWork = retainRuntimePluginWork(
+        [registry],
+        "prepared-generation-lease",
+        captureTurnHandoverRequest([initial.registry], () => [instance]),
+      );
+      return { control: captured, release: releaseWork };
+    });
+    const cancel = instance.reserveReplacement();
+    try {
+      await settle();
+      expect(control.isPending()).toBe(true);
+      expect(instance.retainedWorkCount).toBe(1);
+      expect(control.stopAtStep()).toBe(true);
+    } finally {
+      cancel();
+      release();
+      refresh.close();
+    }
   });
 
   it("lets the run's own tool request win the refresh source", async () => {
     const { registry, instance } = createRegistryWithInstance("swap", true);
-    const refresh = createAgentPluginRuntimeRefresh();
-    const control = refresh.run(() => {
-      const captured = captureAgentPluginRuntimeRefresh();
-      captured.bindConsumer(() => true);
-      retainRuntimePluginWork([registry], "unknown", captureTurnHandoverRequest([registry]));
-      return captured;
-    });
+    const control = createRetainedTurnControl(registry);
 
     control.request();
     instance.reserveReplacement();
@@ -146,31 +188,37 @@ describe("plugin turn handover", () => {
 
   it("continues only a turn that actually stopped at a step boundary", async () => {
     const { registry, instance } = createRegistryWithInstance("swap", true);
-    const refresh = createAgentPluginRuntimeRefresh();
-    const control = refresh.run(() => {
-      const captured = captureAgentPluginRuntimeRefresh();
-      captured.bindConsumer(() => true);
-      retainRuntimePluginWork([registry], "unknown", captureTurnHandoverRequest([registry]));
-      return captured;
-    });
+    const control = createRetainedTurnControl(registry);
 
     instance.reserveReplacement();
     await settle();
-    // The reload landed during the final, tool-free model step: no boundary followed.
     expect(control.continuesAfterAttempt()).toBe(false);
     expect(control.stopAtStep()).toBe(true);
     expect(control.continuesAfterAttempt()).toBe(true);
   });
 
+  it.each(["before", "after"] as const)(
+    "uses the last native step decision when the reservation is released %s that cutoff",
+    async (order) => {
+      const { registry, instance } = createRegistryWithInstance("swap", true);
+      const control = createRetainedTurnControl(registry);
+      const withdraw = instance.reserveReplacement();
+      await settle();
+      expect(control.stopAtStep()).toBe(true);
+      if (order === "before") {
+        withdraw();
+      }
+      expect(control.stopAtStep()).toBe(order === "after");
+      if (order === "after") {
+        withdraw();
+      }
+      expect(control.continuesAfterAttempt()).toBe(order === "after");
+    },
+  );
+
   it("drops a handover whose reload was cancelled before the next step", async () => {
     const { registry, instance } = createRegistryWithInstance("swap", true);
-    const refresh = createAgentPluginRuntimeRefresh();
-    const control = refresh.run(() => {
-      const captured = captureAgentPluginRuntimeRefresh();
-      captured.bindConsumer(() => true);
-      retainRuntimePluginWork([registry], "unknown", captureTurnHandoverRequest([registry]));
-      return captured;
-    });
+    const control = createRetainedTurnControl(registry);
 
     const cancel = instance.reserveReplacement();
     await settle();

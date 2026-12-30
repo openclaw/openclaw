@@ -1,4 +1,3 @@
-// Plans and commits package-owned uninstall state for CLI and management callers.
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { ok, err, type Result } from "@openclaw/normalization-core/result";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
@@ -44,6 +43,12 @@ import {
   loadFreshManagedPluginMetadata,
   refreshManagedPluginMetadata,
 } from "./management-service.js";
+import { loadPluginManifestRegistryForInstalledIndex } from "./manifest-registry-installed.js";
+import {
+  clearRemovedPluginMcpOAuth,
+  listPluginMcpOAuthEndpoints,
+  type PluginMcpOAuthEndpoint,
+} from "./mcp-auth-status.js";
 import { withPluginLifecycleLeaseAsync } from "./plugin-lifecycle-lease.js";
 import {
   tracePluginLifecyclePhase,
@@ -64,7 +69,12 @@ import {
   planPluginUninstall,
 } from "./uninstall.js";
 
-type UninstallRequest = { pluginId: string; env?: NodeJS.ProcessEnv; keepFiles?: boolean };
+type UninstallRequest = {
+  pluginId: string;
+  exactOnly?: boolean;
+  env?: NodeJS.ProcessEnv;
+  keepFiles?: boolean;
+};
 type UninstallPolicy = UninstallRequest & { caller: "cli" | "management" };
 export type PreparedPluginUninstall = {
   snapshot: ConfigSnapshotForInstallPersist;
@@ -75,6 +85,7 @@ export type PreparedPluginUninstall = {
   policyPluginIds: string[];
   name: string;
   channelIds: string[] | undefined;
+  mcpOAuthEndpoints: PluginMcpOAuthEndpoint[];
   plan: Extract<ReturnType<typeof planPluginUninstall>, { ok: true }>;
   planForConfig: (config: OpenClawConfig) => ReturnType<typeof planPluginUninstall>;
 };
@@ -115,7 +126,6 @@ async function readUninstallSnapshot(
   });
 }
 
-/** Read-only plan; execution always replans under its lease after confirmation. */
 export async function preparePluginUninstall(
   params: UninstallPolicy,
 ): Promise<Result<PreparedPluginUninstall, string>> {
@@ -126,7 +136,6 @@ export async function preparePluginUninstall(
     loadInstalledPluginIndexInstallRecords(cli ? {} : { env }),
   );
   const config = withPluginInstallRecords(snapshot.config, installRecords);
-  // CLI selection uses its status projection; management retains its broader metadata aliases.
   const metadata = cli ? undefined : await loadFreshManagedPluginMetadata(config, env);
   const index = metadata?.index ?? loadInstalledPluginIndex({ config, installRecords });
   const plugins = metadata
@@ -174,7 +183,6 @@ export async function preparePluginUninstall(
   if (ownership.value.kind === "orphan") {
     const normalizeId = metadata?.normalizePluginId ?? createPluginRegistryIdNormalizer(index);
     const aliasOwnerId = normalizeId(pluginId);
-    // 孤立安装记录不拥有已归属于其他插件的别名配置。
     if (aliasOwnerId !== pluginId && plugins.some((entry) => entry.id === aliasOwnerId)) {
       policyPluginIds = [];
     }
@@ -226,6 +234,18 @@ export async function preparePluginUninstall(
         : plan.error,
     );
   }
+  const mcpOAuthEndpoints = listPluginMcpOAuthEndpoints(
+    !pluginIds.length
+      ? []
+      : metadata
+        ? pluginIds.flatMap((id) => metadata.byPluginId.get(id) ?? [])
+        : loadPluginManifestRegistryForInstalledIndex({
+            index,
+            config,
+            pluginIds,
+            includeDisabled: true,
+          }).plugins,
+  );
   return ok({
     snapshot,
     installRecords,
@@ -235,15 +255,15 @@ export async function preparePluginUninstall(
     policyPluginIds,
     name: plugin?.name || pluginId,
     channelIds,
+    mcpOAuthEndpoints,
     plan,
     planForConfig,
   });
 }
 
-/** Shared leased removal; callbacks preserve CLI output at its original mutation boundaries. */
 export async function uninstallPluginWithPolicy(
   params: UninstallPolicy & {
-    clawManaged?: boolean;
+    templateManaged?: boolean;
     invalidateRuntimeCache?: boolean;
     beforePersistentApply?: () => void;
     beforePersistentEffect?: () => void | Promise<void>;
@@ -260,7 +280,6 @@ export async function uninstallPluginWithPolicy(
   const applyRuntime = params.applyRuntime
     ? capturePluginRuntimeApplications(params.applyRuntime).applyRuntime
     : undefined;
-  // Nested CLI calls inherit a Claw owner's exact database lease.
   return await withPluginLifecycleLeaseAsync(
     { ...(cli ? {} : { env }), signal: params.signal },
     async (lease) => {
@@ -283,6 +302,16 @@ export async function uninstallPluginWithPolicy(
         return preparation;
       }
       const prepared = preparation.value;
+      if (
+        params.exactOnly &&
+        (prepared.requestedPluginId !== params.pluginId ||
+          prepared.pluginId !== params.pluginId ||
+          prepared.plan.runtimePluginIds.some((id) => id !== params.pluginId))
+      ) {
+        throw new ManagedPluginLifecycleError(
+          `Uninstall would remove plugins outside the approved target. Review the package with openclaw plugins uninstall ${prepared.pluginId} --dry-run.`,
+        );
+      }
       await params.onPreview?.(prepared);
       const uninstall = async (): Promise<Result<PluginUninstallOutcome, string>> => {
         const {
@@ -303,7 +332,6 @@ export async function uninstallPluginWithPolicy(
           warnings: [],
         };
         if (initialPlan.directoryRemoval || applyRuntime) {
-          // Retain source and ownership until runtime drain succeeds, even when keeping files.
           const disabledConfig = prepareConfigForDisabledPluginSet(
             snapshot.config,
             policyPluginIds,
@@ -324,7 +352,6 @@ export async function uninstallPluginWithPolicy(
               },
             }),
           );
-          // Durable disable precedes drain; retain source files until the old runtime settles.
           await prepareEffect();
           await applyRuntime?.({
             config: disabledConfig,
@@ -347,7 +374,6 @@ export async function uninstallPluginWithPolicy(
                   if (!current.ok) {
                     throw new Error(current.error);
                   }
-                  // Keep uninstall's exact-match policy for parent and child load paths.
                   return current.actions.loadPath;
                 },
               },
@@ -478,6 +504,14 @@ export async function uninstallPluginWithPolicy(
           });
         }
         await prepareEffect();
+        for (const warning of await clearRemovedPluginMcpOAuth({
+          endpoints: prepared.mcpOAuthEndpoints,
+          config: nextConfig,
+          assertCurrent: beforePersistentApply,
+        })) {
+          warnings.push(warning);
+          params.onWarning?.(warning);
+        }
         const application = await applyRuntime?.({
           config: nextConfig,
           write: committed.configWrite,
@@ -497,7 +531,6 @@ export async function uninstallPluginWithPolicy(
           }),
           warnings: [...new Set([...warnings, ...(application?.warnings ?? [])])],
         };
-        // Report committed work before either lease fence can raise a late ownership error.
         params.onComplete?.(result);
         return ok(result);
       };
@@ -506,7 +539,7 @@ export async function uninstallPluginWithPolicy(
         record?.source === "clawhub"
           ? (record.clawhubPackage ?? parseClawHubPluginSpec(record.spec ?? "")?.name)
           : undefined;
-      if (params.clawManaged || !packageName || (!cli && !params.applyRuntime)) {
+      if (params.templateManaged || !packageName || (!cli && !params.applyRuntime)) {
         return await uninstall();
       }
       return await withClawPackageLifecycleLease(
@@ -518,16 +551,14 @@ export async function uninstallPluginWithPolicy(
   );
 }
 
-/** Preserve the management API's canonical-id admission and response shape. */
-export async function uninstallManagedPlugin(params: {
-  pluginId: string;
-  env?: NodeJS.ProcessEnv;
-  keepFiles?: boolean;
-  signal?: AbortSignal;
-  beforePersistentApply?: () => void;
-  beforePersistentEffect?: () => void | Promise<void>;
-  applyRuntime?: PluginLifecycleRuntimeApply;
-}): Promise<{
+export async function uninstallManagedPlugin(
+  params: UninstallRequest & {
+    signal?: AbortSignal;
+    beforePersistentApply?: () => void;
+    beforePersistentEffect?: () => void | Promise<void>;
+    applyRuntime?: PluginLifecycleRuntimeApply;
+  },
+): Promise<{
   pluginId: string;
   removed: string[];
   warnings?: string[];

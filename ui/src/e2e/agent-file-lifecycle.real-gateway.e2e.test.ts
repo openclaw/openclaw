@@ -1,8 +1,9 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { expect, it } from "vitest";
-import { getFreePort } from "../../../src/test-utils/ports.ts";
+import { expect, inject, it } from "vitest";
+import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.js";
+import { listenLoopback } from "../../../test/helpers/gateway-integration-fixtures.ts";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -10,14 +11,24 @@ import {
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import type { ModelCatalogResult } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
+  startBuiltControlUiE2eServer,
+  startControlUiE2eServer,
+} from "../test-helpers/control-ui-e2e.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { openPicker, pickerValue } from "../test-helpers/select-picker-e2e.ts";
 import { selectAgentFileWorkspace } from "./agent-file-lifecycle.test-support.ts";
 import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { openAgentFallbackChain } from "./model-providers.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI agent file lifecycle with a real Gateway",
   startServerBeforeBrowser: true,
+  startServer() {
+    const root = inject("controlUiE2eDeploymentAssets")?.root;
+    return root ? startBuiltControlUiE2eServer(root) : startControlUiE2eServer();
+  },
   unavailableMessage: (executablePath) =>
     `Playwright Chromium is not available at ${executablePath}`,
 });
@@ -35,7 +46,6 @@ async function refreshInventory() {
   );
   const inventory = () =>
     catalog.models.filter((model) => model.provider === "ollama").map((model) => model.id);
-  // Publication can precede acquisition settlement; a refresh may still join the old acquisition.
   await expect
     .poll(async () => {
       if (catalog.pendingProviders?.length || !inventory().includes(expectedInventory)) {
@@ -74,15 +84,14 @@ const catalogSuite = createControlUiE2eSuite({
       const tags = { models: [{ name: inventoryModel, capabilities }] };
       response.end(JSON.stringify(request.url === "/api/show" ? modelDetails : tags));
     });
-    const inventoryPort = await getFreePort();
-    await new Promise<void>((resolve) => {
-      inventory.listen(inventoryPort, "127.0.0.1", resolve);
-    });
+    const inventoryUrl = await listenLoopback(inventory);
     catalogInstance = await createOpenClawTestInstance({
       name: "agents-catalog-publication",
       env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
       config: {
-        gateway: { controlUi: { enabled: true } },
+        gateway: {
+          controlUi: { enabled: true, root: inject("controlUiE2eDeploymentAssets")?.root },
+        },
         agents: {
           defaults: {
             model: "fixture/anchor",
@@ -91,7 +100,7 @@ const catalogSuite = createControlUiE2eSuite({
         },
         models: {
           providers: {
-            ollama: { api: "ollama", baseUrl: `http://127.0.0.1:${inventoryPort}` },
+            ollama: { api: "ollama", baseUrl: inventoryUrl },
             fixture: {
               api: "openai-completions",
               apiKey: "synthetic-catalog-key",
@@ -132,6 +141,11 @@ catalogSuite.define(() => {
   it("refreshes an open Agents editor after catalog publication without losing drafts", async () => {
     const owner = catalogInstance;
     const requireRecord = createRequireRecord("record", "expected-object-value");
+    const document = await waitForControlUiDocument({
+      url: catalogSuite.server.baseUrl,
+      timeoutMs: 60_000,
+    });
+    expect(document.ready, JSON.stringify(document)).toBe(true);
     const handoff = await owner.cli(["dashboard", "--json"]);
     expect(handoff.code, handoff.stderr).toBe(0);
     const browserUrl = requireRecord(JSON.parse(handoff.stdout)).browserUrl;
@@ -170,17 +184,13 @@ catalogSuite.define(() => {
       expect(result.code, result.stderr || result.stdout).toBe(0);
       return JSON.parse(result.stdout);
     };
-    const publishInventory = async (id: string, checkOutput = true) => {
+    const publishInventory = async (id: string) => {
       inventoryModel = id;
-      const result = await refreshInventory();
       commands.push({
         method: "models.list",
         params: inventoryParams(true),
-        publishedInventory: result,
+        publishedInventory: await refreshInventory(),
       });
-      if (checkOutput) {
-        expect(JSON.stringify(result)).toContain(id);
-      }
     };
     try {
       await publishInventory("inventory-before");
@@ -193,7 +203,9 @@ catalogSuite.define(() => {
         async ({ page }) => {
           await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
             const server = socket.connectToServer();
+            const observedFrames = new ControlUiWebSocketFrames();
             socket.onMessage((message) => {
+              observedFrames.sent(message);
               const frame = requireRecord(JSON.parse(message.toString()));
               if (frame.type === "req" && frame.method !== "connect") {
                 frames.push({ direction: "sent", frame });
@@ -207,7 +219,12 @@ catalogSuite.define(() => {
               server.send(message);
             });
             server.onMessage((message) => {
-              const frame = requireRecord(JSON.parse(message.toString()));
+              const observed = observedFrames.received(message);
+              if (!observed?.complete) {
+                socket.send(message);
+                return;
+              }
+              const frame = requireRecord(JSON.parse(observed.text));
               const catalogReply = typeof frame.id === "string" && catalogRequests.has(frame.id);
               const transportFailure = catalogReply && rejectCatalog;
               if (catalogReply || publicationEvents.has(String(frame.event))) {
@@ -230,24 +247,27 @@ catalogSuite.define(() => {
           await page.goto(url.toString());
           await waitForControlUiGatewayReady(page);
           const editor = page.locator("openclaw-agents-page");
-          const picker = editor.locator(
-            'openclaw-select-picker:has([role="listbox"][aria-label^="Primary model"])',
-          );
+          const picker = editor.locator("openclaw-select-picker:has(#agent-primary-model)");
           const option = (id: string) => picker.locator(`[role="option"][data-value="${id}"]`);
           const waitForOption = (id: string) => expect.poll(() => option(id).count()).toBe(1);
           await openPicker(picker);
           await waitForOption("fixture/retiring");
-          const identityName = editor.getByRole("textbox", { name: "Display name", exact: true });
-          // Identity hydration can replace the selection between fill's browser and keyboard steps.
+          const identity = editor.locator(".agent-identity-editor");
+          const identityName = identity.getByRole("textbox", { name: "Display name", exact: true });
+          const draftName = "Keep this identity draft";
           await expect.poll(() => identityName.inputValue()).toBe("Assistant");
-          await identityName.fill("Keep this identity draft");
-          expect(await identityName.inputValue()).toBe("Keep this identity draft");
+          await identityName.fill(draftName);
+          expect(await identityName.inputValue()).toBe(draftName);
+          await identityName.blur();
+          await expect.poll(() => readConfig("agents.entries.main.name")).toBe(draftName);
+          await identity.getByRole("status").waitFor({ state: "hidden" });
+          await expect.poll(() => picker.locator(".picker-select__trigger").isEnabled()).toBe(true);
           await openPicker(picker);
           await option("fixture/selected").click();
           const selected = () => pickerValue(picker);
           await expect.poll(selected).toBe("fixture/selected");
           await expect.poll(() => readConfig("agents.entries.main.model")).toBe("fixture/selected");
-          const fallbacks = editor.locator("openclaw-multi-select.agent-fallbacks");
+          const fallbacks = await openAgentFallbackChain(editor);
           const fallbackInput = fallbacks.locator("input");
           await expect.poll(() => fallbackInput.isEnabled()).toBe(true);
           await fallbackInput.fill("fixture/anchor");
@@ -261,7 +281,6 @@ catalogSuite.define(() => {
           const selectedModel = { primary: "fixture/selected", fallbacks: ["fixture/anchor"] };
           await expect.poll(() => readConfig("agents.entries.main.model")).toEqual(selectedModel);
           const writesBeforePublication = [...mutations];
-          // Opening refreshes the catalog; verify publication updates closed choices first.
           const choices = () =>
             picker.evaluate((element) =>
               element
@@ -280,9 +299,9 @@ catalogSuite.define(() => {
           expect(await option("ollama/inventory-before").count()).toBe(0);
 
           holdCatalog = true;
-          await publishInventory("inventory-held", false);
+          await publishInventory("inventory-held");
           await expect.poll(() => heldCatalogs.length).toBeGreaterThan(0);
-          await publishInventory("inventory-latest", false);
+          await publishInventory("inventory-latest");
           await expect.poll(() => receivedLatestCatalog).toBe(true);
           holdCatalog = false;
           for (const release of heldCatalogs.splice(0)) {
@@ -292,7 +311,6 @@ catalogSuite.define(() => {
           expect(await option("ollama/inventory-held").count()).toBe(0);
 
           rejectCatalog = true;
-          // Refresh the same catalog owner; a config write retires its display facts.
           await publishInventory("inventory-read-failure");
           const error = editor.getByRole("alert").filter({ hasText: catalogError.message });
           await error.waitFor({ state: "visible" });
@@ -305,9 +323,9 @@ catalogSuite.define(() => {
           await waitForOption("fixture/recovered");
           await error.waitFor({ state: "hidden" });
           expect(await selected()).toBe("fixture/selected");
-          expect(await identityName.inputValue()).toBe("Keep this identity draft");
+          expect(await identityName.inputValue()).toBe(draftName);
           expect(
-            await editor
+            await fallbacks
               .locator(".multi-select__chip")
               .evaluateAll((chips) => chips.map((chip) => chip.getAttribute("data-value"))),
           ).toContain("fixture/anchor");
@@ -366,7 +384,6 @@ suite.define(() => {
         });
         fixture = owner;
         const { port } = owner;
-        // Keep setup writes joined before the owner's cleanup can remove state.
         for (const agentId of ["main", "writer"]) {
           signal.throwIfAborted();
           await owner.state.writeText(

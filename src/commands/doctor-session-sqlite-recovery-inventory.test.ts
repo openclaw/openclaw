@@ -193,7 +193,6 @@ it.skipIf(process.platform === "win32").each(["import", "publication"] as const)
 it("preserves the latest failed run's rollback when duplicate references are coalesced", async () => {
   await withOpenClawTestState({ label: "doctor-duplicate-restore-first" }, async (state) => {
     const { bytes, moves, recordRun, doctor, inventory } = createRetainedDuplicateArchives(state);
-    // This run owns only the later copy; another manifest retains the equivalent survivor.
     const failed = recordRun([moves[1]!], true);
 
     const recovered = await doctor("recover");
@@ -315,6 +314,36 @@ it.each(["disposal", "manifest-publication"] as const)(
   },
 );
 
+it.each([0, 1])(
+  "settles missing retained duplicate %i without losing rollback bytes",
+  async (index) => {
+    await withOpenClawTestState({ label: "doctor-missing-duplicate" }, async (state) => {
+      const { archives, bytes, doctor, inventory } = createRetainedDuplicateArchives(state);
+      const before = inventory();
+      const ordered = [...before.references.keys()].filter((file) => archives.includes(file));
+      const missing = ordered[index]!;
+      const survivor = ordered[1 - index]!;
+      fs.unlinkSync(missing);
+      const recovered = await doctor("recover");
+      expect(recovered.targets.flatMap((target) => target.issues.map(({ code }) => code))).toEqual([
+        "historical_duplicate_settled",
+      ]);
+      for (const file of before.manifestPaths) {
+        const manifest = migrationRun.readSessionSqliteMigrationManifest(file)!;
+        for (const target of manifest.targets) {
+          for (const move of [...target.plannedMoves, ...target.completedMoves]) {
+            expect(move.archivePath).toBe(survivor);
+            expect(move.artifact?.disposal).toEqual({ state: "retained" });
+          }
+        }
+      }
+      expect(fs.readFileSync(survivor, "utf8")).toBe(bytes);
+      expect((await doctor("dry-run")).totals.issues).toBe(0);
+      expect((await doctor("recover")).totals.issues).toBe(0);
+    });
+  },
+);
+
 it("protects a large historical index and all siblings within the inventory budget", () => {
   const { refs, artifacts } = recoveryGraph(10_000);
   const start = performance.now();
@@ -322,8 +351,6 @@ it("protects a large historical index and all siblings within the inventory budg
   const elapsed = performance.now() - start;
   expect(artifacts.filter((item) => item.outcome === "protected")).toHaveLength(10_000);
   expect(artifacts.at(-1)?.outcome).toBe("blocked");
-  // Ten thousand originals previously took seconds of quadratic graph rebuilding;
-  // this allowance remains orders of magnitude above the linear traversal.
   expect(elapsed).toBeLessThan(5_000);
 });
 

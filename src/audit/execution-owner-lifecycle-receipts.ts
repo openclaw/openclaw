@@ -1,5 +1,3 @@
-/** Static owner-native cron lifecycle projection for run inspection. */
-
 import type {
   DecisionReceiptV1,
   ExecutionIdentityContextV1,
@@ -18,7 +16,6 @@ type OwnerLifecycleDatabase = {
   cron_run_receipts: OpenClawStateDatabase["cron_run_receipts"];
   execution_owner_lifecycle_bindings: OpenClawStateDatabase["execution_owner_lifecycle_bindings"];
 };
-/** Captured by the connection read-open/admission owner, never discovered while paging. */
 export type OwnerLifecycleSchemaFacts = Readonly<{
   cronRunReceipts: boolean;
   executionOwnerLifecycleBindings: boolean;
@@ -56,8 +53,6 @@ function assertRetainedCursor(params: {
     .where("cursor_id", "=", params.after.rowId)
     .where("started_at_ms", "=", params.after.occurredAt);
   const owner = executeSqliteQueryTakeFirstSync(params.db, ownerQuery);
-  // Admission binds at most one cron owner to an execution. The exact execution
-  // match therefore rejects a different owner reusing this cursor id.
   const binding = owner
     ? executeSqliteQueryTakeFirstSync(
         params.db,

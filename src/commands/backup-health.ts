@@ -1,4 +1,5 @@
 import { note } from "../../packages/terminal-core/src/note.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { summarizeBackupSchedules } from "../cron/backup-command.js";
@@ -11,7 +12,6 @@ import {
   type BackupRunFreshness,
 } from "../state/backup-run-records.js";
 
-// Backups older than two weeks no longer provide a useful routine recovery point.
 const BACKUP_STALE_AFTER_MS = 14 * 24 * 60 * 60 * 1_000;
 
 export function buildBackupStatusValue(params: {
@@ -33,7 +33,7 @@ function buildBackupDoctorHint(freshness: BackupRunFreshness): string | null {
   if (latestOk?.pushFailed) {
     return [
       "The newest local Git backup succeeded, but its requested push failed.",
-      `Check the configured Git remote for ${latestOk.archivePath}, then retry the backup.`,
+      terminalText`Check the configured Git remote for ${latestOk.archivePath}, then retry the backup.`,
     ].join("\n");
   }
   const stale = !latestOk || Date.now() - latestOk.createdAt > BACKUP_STALE_AFTER_MS;
@@ -49,7 +49,6 @@ function buildBackupDoctorHint(freshness: BackupRunFreshness): string | null {
   ].join("\n");
 }
 
-/** Emit non-repairing freshness hints; configuration and ledger reads never probe destinations. */
 export async function noteBackupDoctorHint(
   env: NodeJS.ProcessEnv,
   cfg?: OpenClawConfig,
@@ -65,7 +64,6 @@ export async function noteBackupDoctorHint(
     const schedules = summarizeBackupSchedules(loaded.store.jobs);
     const targets = summarizeBackupTargets(runs);
     const now = Date.now();
-    // Report each scheduled destination independently of other successful backups.
     hints.push(
       ...schedules.flatMap((schedule) => {
         if (schedule.mode !== "offsite" || !schedule.enabled) {
@@ -83,12 +81,12 @@ export async function noteBackupDoctorHint(
           return [];
         }
         const reason = failed
-          ? `The newest offsite backup attempt to ${schedule.target} failed${target.latest.error ? `: ${target.latest.error}` : "."}`
+          ? terminalText`The newest offsite backup attempt to ${schedule.target} failed${target.latest.error ? `: ${target.latest.error}` : "."}`
           : target?.latestOk
-            ? `The newest successful offsite backup to ${schedule.target} is older than three scheduled intervals.`
-            : `No successful offsite backup to ${schedule.target} is recorded.`;
+            ? terminalText`The newest successful offsite backup to ${schedule.target} is older than three scheduled intervals.`
+            : terminalText`No successful offsite backup to ${schedule.target} is recorded.`;
         return [
-          `${reason}\nCheck the destination with ${formatCliCommand(`openclaw storage test ${schedule.target}`)}.`,
+          `${reason}\nCheck the destination with ${formatCliCommand(terminalText`openclaw storage test ${schedule.target}`)}.`,
         ];
       }),
     );

@@ -1,13 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createPermitPool, runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { listActiveMemoryPublicArtifacts } from "openclaw/plugin-sdk/memory-host-core";
 import { pathExists } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawConfig } from "../api.js";
-import { listMemoryWikiPagePaths } from "./bounded-walk.js";
+import { listMemoryWikiPageFiles } from "./bounded-walk.js";
 import { filterMemoryWikiBridgeArtifacts, resolveMemoryWikiVaultAgentId } from "./bridge.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
+import { FRONTMATTER_PATTERN } from "./frontmatter-source.js";
 import { parseWikiMarkdown } from "./markdown.js";
 import { probeObsidianCli } from "./obsidian.js";
 import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
@@ -59,41 +60,49 @@ function createEmptyVaultCounts() {
   return { pageCounts, sourceCounts };
 }
 
+const LARGE_WIKI_PAGE_BYTES = 512 * 1024;
+
 async function collectVaultCounts(vaultPath: string) {
+  const largeReads = createPermitPool(2);
   const { pageCounts, sourceCounts } = createEmptyVaultCounts();
   for (const { dir, kind } of WIKI_PAGE_GROUPS) {
     await runTasksWithConcurrency({
-      tasks: (await listMemoryWikiPagePaths(vaultPath, dir)).map((relativePath) => async () => {
-        const raw = await fs.readFile(path.join(vaultPath, relativePath), "utf8").catch(() => null);
-        if (raw === null) {
-          return;
-        }
-        let frontmatter: Record<string, unknown>;
-        try {
-          frontmatter = parseWikiMarkdown(raw).frontmatter;
-        } catch {
-          return;
-        }
-        pageCounts[kind] += 1;
-        if (kind !== "source") {
-          return;
-        }
-        const sourceType = normalizeOptionalString(frontmatter.sourceType);
-        if (sourceType === "memory-bridge-events") {
-          sourceCounts.bridgeEvents += 1;
-        } else if (sourceType === "memory-bridge") {
-          sourceCounts.bridge += 1;
-        } else if (
-          normalizeOptionalString(frontmatter.provenanceMode) === "unsafe-local" ||
-          sourceType === "memory-unsafe-local"
-        ) {
-          sourceCounts.unsafeLocal += 1;
-        } else if (!sourceType) {
-          sourceCounts.native += 1;
-        } else {
-          sourceCounts.other += 1;
-        }
-      }),
+      tasks: (await listMemoryWikiPageFiles(vaultPath, dir)).map(
+        ({ relativePath, size }) =>
+          async () => {
+            const release = size > LARGE_WIKI_PAGE_BYTES ? await largeReads.acquire() : null;
+            let frontmatter: Record<string, unknown>;
+            try {
+              const raw = await fs.readFile(path.join(vaultPath, relativePath), "utf8");
+              const markdown =
+                size > LARGE_WIKI_PAGE_BYTES ? (raw.match(FRONTMATTER_PATTERN)?.[0] ?? "") : raw;
+              frontmatter = parseWikiMarkdown(markdown).frontmatter;
+            } catch {
+              return;
+            } finally {
+              release?.();
+            }
+            pageCounts[kind] += 1;
+            if (kind !== "source") {
+              return;
+            }
+            const sourceType = normalizeOptionalString(frontmatter.sourceType);
+            if (sourceType === "memory-bridge-events") {
+              sourceCounts.bridgeEvents += 1;
+            } else if (sourceType === "memory-bridge") {
+              sourceCounts.bridge += 1;
+            } else if (
+              normalizeOptionalString(frontmatter.provenanceMode) === "unsafe-local" ||
+              sourceType === "memory-unsafe-local"
+            ) {
+              sourceCounts.unsafeLocal += 1;
+            } else if (!sourceType) {
+              sourceCounts.native += 1;
+            } else {
+              sourceCounts.other += 1;
+            }
+          },
+      ),
       limit: 16,
       errorMode: "stop",
       throwOnError: true,
@@ -203,12 +212,15 @@ export function buildMemoryWikiDoctorReport(status: MemoryWikiStatus) {
   };
 }
 
-export function renderMemoryWikiStatus(status: MemoryWikiStatus): string {
+export function renderMemoryWikiStatus(
+  status: MemoryWikiStatus,
+  text: (value: string) => string = String,
+): string {
   const lines = [
-    `Wiki vault mode: ${status.vaultMode}`,
-    `Vault scope: ${status.vaultScope}${status.agentId ? ` (${status.agentId})` : ""}`,
-    `Vault: ${status.vaultExists ? "ready" : "missing"} (${status.vaultPath})`,
-    `Render mode: ${status.renderMode}`,
+    `Wiki vault mode: ${text(status.vaultMode)}`,
+    `Vault scope: ${text(status.vaultScope)}${status.agentId ? ` (${text(status.agentId)})` : ""}`,
+    `Vault: ${status.vaultExists ? "ready" : "missing"} (${text(status.vaultPath)})`,
+    `Render mode: ${text(status.renderMode)}`,
     `Obsidian CLI: ${status.obsidianCli.available ? "available" : "missing"}${status.obsidianCli.requested ? " (requested)" : ""}`,
     `Bridge: ${status.bridge.enabled ? "enabled" : "disabled"}${status.bridgePublicArtifactCount !== null ? ` (${status.bridgePublicArtifactCount} exported artifact${status.bridgePublicArtifactCount === 1 ? "" : "s"})` : ""}`,
     `Unsafe local: ${status.unsafeLocal.allowPrivateMemoryCoreAccess ? `enabled (${status.unsafeLocal.pathCount} paths)` : "disabled"}`,
@@ -219,24 +231,27 @@ export function renderMemoryWikiStatus(status: MemoryWikiStatus): string {
   if (status.warnings.length > 0) {
     lines.push("", "Warnings:");
     for (const warning of status.warnings) {
-      lines.push(`- ${warning.message}`);
+      lines.push(`- ${text(warning.message)}`);
     }
   }
 
   return lines.join("\n");
 }
 
-export function renderMemoryWikiDoctor(report: MemoryWikiDoctorReport): string {
+export function renderMemoryWikiDoctor(
+  report: MemoryWikiDoctorReport,
+  text: (value: string) => string = String,
+): string {
   const lines = [
     report.healthy ? "Wiki doctor: healthy" : `Wiki doctor: ${report.warningCount} issue(s) found`,
     "",
-    renderMemoryWikiStatus(report.status),
+    renderMemoryWikiStatus(report.status, text),
   ];
 
   if (report.fixes.length > 0) {
     lines.push("", "Suggested fixes:");
     for (const fix of report.fixes) {
-      lines.push(`- ${fix.message}`);
+      lines.push(`- ${text(fix.message)}`);
     }
   }
 

@@ -1,12 +1,6 @@
-/**
- * Claude CLI sign-in writes `agents.*.models["anthropic/*"]` with the `claude-cli` runtime so any
- * typed Claude ID runs through Claude Code. In catalog decisions that wildcard lights up only the
- * models the Claude CLI catalog lists; authored rows keep their availability and typed refs still
- * run. Other provider wildcards are unchanged.
- */
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { modelKey } from "../shared/model-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import { resolveConfiguredModelEntries } from "./configured-model-entries.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -15,10 +9,10 @@ import { resolveModelRuntimePolicy } from "./model-runtime-policy.js";
 const CLAUDE_CLI_RUNTIME_ID = "claude-cli";
 const ANTHROPIC_WILDCARD_REF = "anthropic/*";
 
-/** Project the account menu onto canonical identities without admitting hosted-only models. */
 export function projectClaudeCliNativeCatalog(
   snapshot: ModelCatalogSnapshot,
   cliOnly: boolean,
+  loadCatalogRows: () => readonly ModelCatalogEntry[] = () => [],
 ): ModelCatalogSnapshot {
   const listing = snapshot.providerOutcomes?.find(
     (outcome) => outcome.provider === CLAUDE_CLI_RUNTIME_ID && outcome.listedModelIds !== undefined,
@@ -29,21 +23,30 @@ export function projectClaudeCliNativeCatalog(
     (entry) => entry.provider === CLAUDE_CLI_RUNTIME_ID && listed.has(entry.id),
   );
   const metadata = new Map(
-    [...(snapshot.staticEntries ?? []), ...snapshot.entries]
+    [
+      ...(nativeRows.length ? loadCatalogRows() : []),
+      ...(snapshot.staticEntries ?? []),
+      ...snapshot.entries,
+    ]
       .filter((entry) => entry.provider === "anthropic")
       .map((entry) => [entry.id, entry]),
   );
   const enrichedNativeRows: ModelCatalogEntry[] = [];
   const canonical: ModelCatalogEntry[] = [];
   for (const entry of nativeRows) {
+    const donor = metadata.get(entry.id);
     const enriched = {
       ...entry,
-      ...metadata.get(entry.id),
+      ...donor,
       id: entry.id,
       provider: CLAUDE_CLI_RUNTIME_ID,
       name: entry.name,
       reasoning: entry.reasoning,
+      // A hosted row can supply canonical metadata, but the native menu owns
+      // its selectors and capabilities even for an identical model id.
+      ...(entry.params ? { params: { ...donor?.params, ...entry.params } } : {}),
       thinkingLevelMap: entry.thinkingLevelMap,
+      input: donor?.input?.filter((item) => item !== "document") ?? entry.input,
     };
     enrichedNativeRows.push(enriched);
     if (nativeOnly) {
@@ -63,7 +66,6 @@ export function projectClaudeCliNativeCatalog(
   };
 }
 
-/** Builds one decisions-scoped check; catalog and configured refs are read once, on first use. */
 export function createUnlistedClaudeCliWildcardCheck(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -104,6 +106,6 @@ export function createUnlistedClaudeCliWildcardCheck(params: {
       cfg: params.cfg,
       agentId: params.agentId,
     }).byKey;
-    return !listed.has(modelId) && !configuredRefs.has(modelKey(provider, modelId));
+    return !listed.has(modelId) && !configuredRefs.has(buildModelCatalogRef(provider, modelId));
   };
 }

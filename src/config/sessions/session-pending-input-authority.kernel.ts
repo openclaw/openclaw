@@ -31,12 +31,10 @@ export function readSessionPendingInputAuthorityFacts(
   );
 }
 
-/** The caller already owns the coherent SQLite transaction. */
 export function readSessionPendingInputAuthorityFactsInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path" | "agentId">,
   sessionKey: string,
   agentId = database.agentId,
-  /** Exact entries (including absence) read while this same transaction holds its lock. */
   entries?: ReadonlyMap<string, SessionEntry | undefined>,
 ): SessionPendingInputAuthorityFacts {
   const identity = readOpenClawAgentDatabaseIdentity(database);
@@ -46,7 +44,6 @@ export function readSessionPendingInputAuthorityFactsInTransaction(
   return {
     agentId,
     storePath: database.path,
-    // Authority uses the logical agent key; SQLite keeps the original stored key.
     sessionKey: toAgentStoreSessionKey({ agentId, requestKey: sessionKey }),
     entry: entry ? attachSessionEntrySnapshots({ ...entry }, {}, "list") : undefined,
     readSource:

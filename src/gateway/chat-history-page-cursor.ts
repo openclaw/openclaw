@@ -10,21 +10,34 @@ import { readChatHistoryMessageId } from "./session-history-tail.js";
 const PREFIX = "history-page:";
 const MAX_CURSOR_CHARS = 4096;
 const cursorSchema = z.object({
+  historical: z.literal(true).optional(),
   sessionId: z.string().min(1).max(1024),
   source: z.string().min(1).max(128),
   messageId: z.string().min(1).max(1024),
   direction: z.enum(["older", "newer"]),
 });
+const encodedCursorSchema = z.union([
+  cursorSchema,
+  cursorSchema
+    .omit({ historical: true, direction: true })
+    .extend({ history: cursorSchema.shape.direction })
+    .transform(({ history, ...anchor }) => ({
+      ...anchor,
+      direction: history,
+      historical: true as const,
+    })),
+]);
 
 function encodeChatHistoryPageCursor(cursor: ChatHistoryPageCursor): string | undefined {
   if (!cursorSchema.safeParse(cursor).success) {
     return undefined;
   }
-  const encoded = PREFIX + Buffer.from(JSON.stringify(cursor)).toString("base64url");
+  const { historical, direction, ...anchor } = cursor;
+  const payload = historical ? { ...anchor, history: direction } : { ...anchor, direction };
+  const encoded = PREFIX + Buffer.from(JSON.stringify(payload)).toString("base64url");
   return encoded.length <= MAX_CURSOR_CHARS ? encoded : undefined;
 }
 
-/** Undefined is a delta cursor; null is a malformed page cursor. Neither grants access. */
 export function decodeChatHistoryPageCursor(
   cursor: string | undefined,
 ): ChatHistoryPageCursor | null | undefined {
@@ -35,7 +48,7 @@ export function decodeChatHistoryPageCursor(
     return null;
   }
   try {
-    const parsed = cursorSchema.safeParse(
+    const parsed = encodedCursorSchema.safeParse(
       JSON.parse(Buffer.from(cursor.slice(PREFIX.length), "base64url").toString("utf8")),
     );
     return parsed.success ? parsed.data : null;
@@ -62,7 +75,7 @@ export function resolveChatHistorySelectorError(
     return "sessionId requires messageId";
   }
   if (pageCursor && retainedSessionId && pageCursor.sessionId !== retainedSessionId) {
-    return "history page cursor does not belong to retained transcript";
+    return "history page cursor does not belong to retained chat history";
   }
   return undefined;
 }
@@ -75,20 +88,20 @@ export function resolveChatHistoryPageCursors(
   if (!anchor) {
     return {};
   }
-  const oldest = readChatHistoryMessageId(capped[0]) ?? anchor.oldestMessageId;
+  const firstCapped = readChatHistoryMessageId(capped[0]);
+  const cappedOlder = capped.length > 0 && firstCapped !== readChatHistoryMessageId(original[0]);
+  const oldest = cappedOlder ? firstCapped : (anchor.oldestMessageId ?? firstCapped);
   const newest = readChatHistoryMessageId(capped.at(-1)) ?? anchor.newestMessageId;
   const cursor = (messageId: string, direction: ChatHistoryPageCursor["direction"]) =>
     encodeChatHistoryPageCursor({
       sessionId: anchor.sessionId,
       source: anchor.source,
+      ...(anchor.historical ? { historical: true } : {}),
       messageId,
       direction,
     });
   return {
-    ...(oldest &&
-    (anchor.hasOlder || (capped.length > 0 && oldest !== readChatHistoryMessageId(original[0])))
-      ? { olderCursor: cursor(oldest, "older") }
-      : {}),
+    ...(oldest && (anchor.hasOlder || cappedOlder) ? { olderCursor: cursor(oldest, "older") } : {}),
     ...(newest &&
     (anchor.hasNewer || (capped.length > 0 && newest !== readChatHistoryMessageId(original.at(-1))))
       ? { newerCursor: cursor(newest, "newer") }

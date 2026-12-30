@@ -2,10 +2,10 @@ import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
-import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import type { SessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
 import type {
+  SessionModelContextForkRead,
   SessionModelContextLimits,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
@@ -15,6 +15,7 @@ import {
 } from "./session-transcript-anchor-read.js";
 import type { SessionTranscriptAnchorFacts } from "./session-transcript-anchor-read.types.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import { readSessionTranscriptCohort } from "./session-transcript-read-cohort.js";
 import {
   resolveSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
@@ -24,7 +25,7 @@ import {
   type SessionTranscriptWorkerReadSource,
 } from "./session-transcript-read-source.js";
 import { readSessionTranscriptModelContextInWorker } from "./session-transcript-read-worker-runtime.js";
-import { targetDiscoveryLane } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import {
   sameTranscriptEntryAnchor,
   snapshotTranscriptEntryAnchor,
@@ -36,7 +37,6 @@ import { getOwnedSessionTranscriptReader } from "./transcript-write-context.js";
 export type SessionTranscriptContextProjectionSource = {
   target: SessionTranscriptRuntimeTarget;
   admission?: UserTurnTranscriptAdmissionReceipt;
-  /** Presence pins a durable source; undefined identity means the captured file was absent. */
   physicalSource?: { expectedIdentity: DatabaseFileIdentity | undefined };
 };
 
@@ -44,7 +44,6 @@ function assertCurrentInputAnchor(
   admission: UserTurnTranscriptAdmissionReceipt,
   current: TranscriptEntryAnchor | undefined,
 ): void {
-  // The retained reader may use an alias of the admission owner's physical store.
   const admittedCurrent =
     current &&
     current.storePath !== admission.storePath &&
@@ -56,7 +55,6 @@ function assertCurrentInputAnchor(
   }
 }
 
-/** Keep a worker's bounded projection attached to its physical source until final acceptance. */
 export async function readSessionTranscriptContextProjectionAsync<T>(
   target: SessionTranscriptRuntimeTarget,
   project: (
@@ -105,11 +103,10 @@ export async function readSessionTranscriptContextProjectionAsync<T>(
       return result.value;
     },
     signal,
-    targetDiscoveryLane,
+    sessionStoreLane,
   );
 }
 
-/** Accept consumed results while the original writer FIFO and native witness remain current. */
 export function readSessionTranscriptModelContextAsync<T>(
   target: SessionTranscriptRuntimeTarget,
   consume: (context: SessionTranscriptModelContext) => T,
@@ -118,6 +115,7 @@ export function readSessionTranscriptModelContextAsync<T>(
   through?: TranscriptEntryAnchor,
   limits?: SessionModelContextLimits,
   consumeSynchronously = false,
+  forkRead?: SessionModelContextForkRead,
 ): Promise<T> {
   const capturedTarget = { ...target };
   const capturedAdmission = admission ? snapshotTranscriptTurnAdmission(admission) : undefined;
@@ -181,7 +179,6 @@ export function readSessionTranscriptModelContextAsync<T>(
         await readSessionTranscriptAnchorsAsync(scope, selection, signal, onRead);
       }
     } catch (error) {
-      // Reader cleanup still joins any write-capable consumer it already started.
       if (consumed) {
         await consumed.value.catch(() => undefined);
       }
@@ -190,7 +187,6 @@ export function readSessionTranscriptModelContextAsync<T>(
     if (!consumed) {
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
-    // The consumer owns its effects. Transcript changes after this snapshot are best effort.
     return await consumed.value;
   };
   const memory = captureSessionActorTranscriptRead(target, signal);
@@ -230,39 +226,29 @@ export function readSessionTranscriptModelContextAsync<T>(
         capturedLimits &&
         getOwnedSessionTranscriptReader(captured);
       if (selected) {
-        const { captureSessionEntryNativeMutationWitness } =
-          await import("./session-entry-read-ordered.js");
-        assertCurrent();
-        const database = selected.database;
-        return runOpenClawAgentWriteAdmission(
-          database,
-          async (_identity, assertOwner) => {
-            assertCurrent();
-            const assertNative = captureSessionEntryNativeMutationWitness([database]);
-            const context = await readSessionTranscriptModelContextInWorker(
+        return readSessionTranscriptCohort(
+          { ...selected.database, expectedIdentity: selected.identity },
+          captured,
+          () =>
+            readSessionTranscriptModelContextInWorker(
               captured,
               capturedAdmission,
               signal,
               capturedThrough,
               capturedLimits,
               expectedIdentity,
-            );
-            signal?.throwIfAborted();
-            assertOwner();
-            assertCurrent();
-            assertNative();
+              forkRead,
+            ),
+          (context) => {
             const value = consume(context);
             if (isPromiseLike(value)) {
               void Promise.resolve(value).catch(() => {});
               throw new Error("Prepared model-context consumers must remain synchronous");
             }
-            assertOwner();
             assertCurrent();
-            assertNative();
             return value;
           },
-          true,
-          undefined,
+          assertCurrent,
           signal,
           "history.model-context",
         );
@@ -274,6 +260,7 @@ export function readSessionTranscriptModelContextAsync<T>(
         capturedThrough,
         capturedLimits,
         expectedIdentity,
+        forkRead,
       );
       assertCurrent();
       return accept(

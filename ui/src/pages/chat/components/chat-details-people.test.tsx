@@ -7,11 +7,11 @@ import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { stubTargetRetainingObserver } from "../../../test-helpers/resize-observer.ts";
 import { ChatDetailsPeople } from "./chat-details-people-list.tsx";
 import { ChatDetailsPeopleSummary } from "./chat-details-people.tsx";
+import { projectChatSessionToolGrants } from "./chat-session-tool-grants-data.ts";
 import "../../../styles.css";
 
 beforeEach(async () => {
   await i18n.setLocale("en");
-  // JSDOM has no geometry. Overflow/resize behavior belongs to the browser test.
   stubTargetRetainingObserver("ResizeObserver");
 });
 afterEach(() => {
@@ -52,7 +52,7 @@ it("keeps same-name identities distinct, marks only the owner and retains focuse
   expect(view.container.querySelector("[data-viewer-id]")).toBeNull();
 });
 
-it("shows three preview identities plus the remaining count, then the controlled open total", () => {
+it("shows just the overlapping avatars and overflow without a second visible total", () => {
   const people: SessionParticipant[] = Array.from({ length: 8 }, (_, index) => ({
     identity: { type: "profile", id: `person-${index}` },
     label: `Person ${index}`,
@@ -63,33 +63,135 @@ it("shows three preview identities plus the remaining count, then the controlled
     <ChatDetailsPeopleSummary people={available()} expanded={expanded()} />
   ));
   expect(view.getByText("People: 8.")).toBeDefined();
-  expect(view.getByText("+5")).toBeDefined();
-  expect(view.container.querySelectorAll(".chat-details-people__preview-avatar")).toHaveLength(3);
+  expect(view.queryByText("8")).toBeNull();
+  expect(view.getByText("+6")).toBeDefined();
+  expect(view.container.querySelectorAll(".chat-details-people__preview-avatar")).toHaveLength(2);
   expect(view.container.querySelector("a, button")).toBeNull();
   setExpanded(true);
   flush();
-  expect(view.getByText("8")).toBeDefined();
-  expect(view.queryByText("+5")).toBeNull();
-  setAvailable(people.slice(0, 2));
+  expect(view.queryByText("8")).toBeNull();
+  expect(view.queryByText("+6")).toBeNull();
+  setAvailable(people.slice(0, 3));
   flush();
-  expect(view.getByText("2")).toBeDefined();
+  expect(view.queryByText("3")).toBeNull();
   setExpanded(false);
   flush();
   expect(view.container.querySelector(".chat-details-people__overflow")).toBeNull();
+
+  expect(view.container.querySelectorAll(".chat-details-people__preview-avatar")).toHaveLength(3);
 });
 
 it("omits count metadata for a partial People list", () => {
-  const people: SessionParticipant[] = [
-    { identity: { type: "profile", id: "owner" }, label: "Owner" },
-  ];
+  const people: SessionParticipant[] = Array.from({ length: 4 }, (_, index) => ({
+    identity: { type: "profile", id: `person-${index}` },
+    label: `Person ${index}`,
+  }));
   const [partial, setPartial] = createSignal(true);
   const view = mountSolid(() => (
-    <ChatDetailsPeopleSummary people={people} expanded partial={partial()} />
+    <ChatDetailsPeopleSummary people={people} expanded={false} partial={partial()} />
   ));
-  expect(view.container.textContent).toBe("");
-  expect(view.container.querySelector(".chat-details-people__count")).toBeNull();
+  expect(view.queryByText("People: 4.")).toBeNull();
+
   setPartial(false);
   flush();
-  expect(view.getByText("1")).toBeDefined();
-  expect(view.getByText("People: 1.")).toBeDefined();
+  expect(view.queryByText("4")).toBeNull();
+  expect(view.getByText("People: 4.")).toBeDefined();
+});
+
+it("lists each participant's session grants with their grantor and a Revoke action", () => {
+  const owner: SessionParticipant = { identity: { type: "profile", id: "alex" }, label: "Alex" };
+  const carol: SessionParticipant = { identity: { type: "profile", id: "carol" }, label: "Carol" };
+  const grants = projectChatSessionToolGrants({
+    sessionKey: "agent:main:shared",
+    owner: { type: "human", id: "alex", label: "Alex" },
+    members: [{ identityId: "carol", addedAt: 1, access: "send" }],
+    identities: [{ type: "human", id: "carol", label: "Carol" }],
+    role: "owner",
+    allowedVisibilities: ["shared"],
+    toolGrants: [
+      { identityId: "carol", tool: "write", grantedBy: "alex", grantedAt: 2, actions: ["revoke"] },
+      { identityId: "carol", tool: "exec", grantedBy: "alex", grantedAt: 3, actions: [] },
+    ],
+  });
+  const revoke = vi.fn();
+  const [disabledReason, setDisabledReason] = createSignal<string | undefined>();
+  const view = mountSolid(() => (
+    <ChatDetailsPeople
+      people={[owner, carol]}
+      ownerIdentity={owner.identity}
+      toolGrants={grants}
+      revokeToolGrantDisabledReason={disabledReason()}
+      onRevokeToolGrant={revoke}
+    />
+  ));
+  expect(view.getAllByText("Allowed for this session")).toHaveLength(1);
+  const rows = [...view.container.querySelectorAll(".chat-session-tool-grants__grant")];
+  expect(rows.map((row) => row.textContent)).toEqual([
+    "execallowed by Alex",
+    "writeallowed by AlexRevoke",
+  ]);
+  view.getByRole("button", { name: "Revoke write for Carol" }).click();
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("carol", "write");
+  setDisabledReason("Reconnect to change access.");
+  flush();
+  expect(
+    view.getByRole<HTMLButtonElement>("button", { name: "Revoke write for Carol" }).disabled,
+  ).toBe(true);
+});
+
+it("shows no grant section or Revoke action without grants or a revoke owner", () => {
+  const carol: SessionParticipant = { identity: { type: "profile", id: "carol" }, label: "Carol" };
+  const view = mountSolid(() => (
+    <ChatDetailsPeople
+      people={[carol]}
+      toolGrants={
+        new Map([
+          [
+            "carol",
+            [{ tool: "write", grantedBy: "Alex", grantedAt: 1, revocable: true, permanent: true }],
+          ],
+        ])
+      }
+    />
+  ));
+  expect(view.getByText("Allowed for this session")).toBeDefined();
+  expect(view.queryByRole("button")).toBeNull();
+  cleanupSolid();
+  const empty = mountSolid(() => <ChatDetailsPeople people={[carol]} toolGrants={new Map()} />);
+  expect(empty.queryByText("Allowed for this session")).toBeNull();
+});
+
+it("offers making a participant's grants permanent only for grants that allow it", () => {
+  const carol: SessionParticipant = { identity: { type: "profile", id: "carol" }, label: "Carol" };
+  const result = (actions: ("revoke" | "makePermanent")[]) =>
+    projectChatSessionToolGrants({
+      sessionKey: "agent:main:shared",
+      members: [{ identityId: "carol", addedAt: 1, access: "send" }],
+      identities: [{ type: "human", id: "carol", label: "Carol" }],
+      role: "owner",
+      allowedVisibilities: ["shared"],
+      toolGrants: [
+        { identityId: "carol", tool: "write", grantedBy: "alex", grantedAt: 2, actions },
+        { identityId: "carol", tool: "exec", grantedBy: "alex", grantedAt: 3, actions },
+      ],
+    });
+  const clear = vi.fn(async () => true);
+  const [grants, setGrants] = createSignal(result(["revoke"]));
+  const [canClear, setCanClear] = createSignal(true);
+  const view = mountSolid(() => (
+    <ChatDetailsPeople
+      people={[carol]}
+      toolGrants={grants()}
+      onClearToolGrants={canClear() ? clear : undefined}
+    />
+  ));
+  const label = "Make Carol’s session tools permanent with a role";
+  expect(view.queryByRole("button", { name: label })).toBeNull();
+  setGrants(result(["revoke", "makePermanent"]));
+  flush();
+  expect(view.getByRole("button", { name: label })).toBeDefined();
+  setCanClear(false);
+  flush();
+  expect(view.queryByRole("button", { name: label })).toBeNull();
+  expect(clear).not.toHaveBeenCalled();
 });

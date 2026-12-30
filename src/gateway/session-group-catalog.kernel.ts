@@ -34,7 +34,6 @@ export function readSessionGroupCatalogEntry(db: EngineConnection, name: string)
     db,
     hasDefaults(db) ? query.selectAll() : query.select(["name", "position", "created_at"]),
   ).rows[0];
-  // The captured source crosses a worker message, which normalizes SQLite's row prototype.
   return row && { ...row };
 }
 
@@ -126,7 +125,6 @@ export function mutateSessionGroupCatalogInDatabase(
           requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
           return false;
         }
-        // PG READ COMMITTED + the store advisory lock (SQLite BEGIN IMMEDIATE) serialize allocation.
         executeSqliteQuerySync(
           db,
           kysely.insertInto("session_groups").values((eb) => ({

@@ -4,14 +4,17 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as noteModule from "../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { completionInstallError as wrappedFsError } from "../cli/completion-profile.test-support.js";
 import {
   COMPLETION_SKIP_PLUGIN_COMMANDS_ENV,
   formatCompletionReloadCommand,
   resolveCompletionCachePath,
 } from "../cli/completion-runtime.js";
+import { applyCliProfileEnv } from "../cli/profile.js";
 import { createDoctorPrompterFixture as makePrompter } from "../flows/doctor-health-context.test-support.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import {
+  checkShellCompletionRepairPending,
   checkShellCompletionStatus,
   doctorShellCompletion,
   ensureCompletionCacheExists,
@@ -22,6 +25,7 @@ import {
 
 const originalEnv = captureEnv([
   "HOME",
+  "OPENCLAW_CONFIG_PATH",
   "OPENCLAW_STATE_DIR",
   "SHELL",
   "XDG_CONFIG_HOME",
@@ -31,7 +35,13 @@ const originalEnv = captureEnv([
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const originalVersions = process.versions;
 
+beforeEach(() => {
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   originalEnv.restore();
   Object.defineProperty(process, "versions", { value: originalVersions });
   vi.restoreAllMocks();
@@ -116,11 +126,6 @@ function expectCompletionNote(text: string) {
   expect(noteModule.note).toHaveBeenCalledWith(expect.stringContaining(text), "Shell completion");
 }
 
-function wrappedFsError(code: string, profilePath: string): Error {
-  const cause = Object.assign(new Error(code), { code, path: profilePath });
-  return new Error(`Failed to install completion: ${cause.message}`, { cause });
-}
-
 describe("doctorShellCompletion", () => {
   beforeEach(() => {
     installCompletionMock.mockReset();
@@ -133,6 +138,33 @@ describe("doctorShellCompletion", () => {
     await doctorShellCompletion(makePrompter(true, true));
 
     expectCompletionNote("source ~/.bash_profile");
+  });
+
+  it.each([
+    [undefined, undefined, "openclaw"],
+    ["work", undefined, "openclaw --profile work"],
+    ["default", undefined, "openclaw --profile default"],
+    ["dev", undefined, "openclaw --profile dev"],
+    [undefined, "demo", "openclaw --container demo"],
+  ])("scopes completion repairs (profile=%s, container=%s)", async (profile, container, cli) => {
+    const { profilePath } = await setupBashHome();
+    vi.stubEnv("OPENCLAW_PROFILE", profile === "default" ? "work" : profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+    if (profile === "default") {
+      applyCliProfileEnv({ profile });
+    }
+    const cache = resolveCompletionCachePath("bash", "openclaw");
+    await fs.writeFile(profilePath, `source "${cache}"`);
+    const status = await checkShellCompletionStatus();
+    const [missing] = shellCompletionStatusToHealthFindings(status);
+    const [slow] = shellCompletionStatusToHealthFindings({ ...status, usesSlowPattern: true });
+    expect(missing?.fixHint).toContain(`${cli} completion --write-state`);
+    expect(missing?.fixHint).toContain(`${cli} doctor --fix`);
+    expect(slow?.fixHint).toContain(`${cli} doctor --fix`);
+
+    spawnSyncMock.mockReturnValueOnce({ status: 1 });
+    await doctorShellCompletion(makePrompter(true, true));
+    expectCompletionNote(`${cli} completion --write-state`);
   });
 
   it.each([
@@ -162,10 +194,10 @@ describe("doctorShellCompletion", () => {
     },
   );
 
-  it("offers session recovery when completion is not installed after EPERM", async () => {
+  it.each(["EPERM", "ERR_INVALID_UTF8"])("offers session recovery after %s", async (code) => {
     const { profilePath } = await setupBashHome();
-    const failedPath = path.dirname(profilePath);
-    installCompletionMock.mockRejectedValue(wrappedFsError("EPERM", failedPath));
+    const failedPath = code === "EPERM" ? path.dirname(profilePath) : profilePath;
+    installCompletionMock.mockRejectedValue(wrappedFsError(code, failedPath));
     await expect(doctorShellCompletion(makePrompter(true, true))).resolves.not.toThrow();
 
     const command = formatCompletionReloadCommand(
@@ -175,6 +207,24 @@ describe("doctorShellCompletion", () => {
     expectCompletionNote(command);
     expectCompletionNote("session only");
     expectCompletionNote(failedPath);
+  });
+
+  it("reports pending work exactly where the repair would write", async () => {
+    await setupBashHome();
+    await expect(checkShellCompletionRepairPending({ nonInteractive: true })).resolves.toBe("none");
+    await doctorShellCompletion(makePrompter(true, false), { nonInteractive: true });
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+    expect(installCompletionMock).not.toHaveBeenCalled();
+    await expect(checkShellCompletionRepairPending({ nonInteractive: false })).resolves.toBe(
+      "work",
+    );
+
+    const { profilePath } = await setupBashHome(true);
+    const slowProfile = await fs.readFile(profilePath, "utf8");
+    await expect(checkShellCompletionRepairPending({ nonInteractive: true })).resolves.toBe("work");
+    expect(await fs.readFile(profilePath, "utf8")).toBe(slowProfile);
+    await doctorShellCompletion(makePrompter(true, false), { nonInteractive: true });
+    expect(installCompletionMock).toHaveBeenCalledTimes(1);
   });
 
   it("re-throws non-permission errors from installCompletion", async () => {

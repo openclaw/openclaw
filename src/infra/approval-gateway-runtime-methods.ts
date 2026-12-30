@@ -18,7 +18,6 @@ export function isGatewayNativeApprovalMethod(
   return gatewayNativeApprovalMethods.has(method);
 }
 
-// Dispatch classification is broader than the internal approval principal's allowlist.
 const gatewayWorkerApprovalMethods = new Set<string>([
   ...GATEWAY_NATIVE_APPROVAL_METHODS,
   "approval.get",
@@ -33,4 +32,8 @@ const gatewayWorkerApprovalMethods = new Set<string>([
 
 export function isGatewayWorkerApprovalMethod(method: string): boolean {
   return gatewayWorkerApprovalMethods.has(method);
+}
+
+export function isHostPluginApprovalMethod(method: string): boolean {
+  return method === "plugin.approval.request" || method === "plugin.approval.waitDecision";
 }

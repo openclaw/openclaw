@@ -1,24 +1,6 @@
-// Stream subscription scope workload (Node 26):
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/stream-dispatch-scope-measure.ts
-// Use --allocations for a separate collected-object sampling pass, or --trace-gc-nvp
-// on Node for a separate promotion pass; neither pass supplies timing gates.
-// Use --owner-root <frozen-source-root> to compare unchanged owner modules while
-// sharing this workload and helper dependencies. Compare >=5 alternating pairs
-// with --events 5000, on identical Node and source snapshots.
-// Models the observer's queued track() plus detached chat delivery under three ambient
-// stores, a shared context field, and the real model-transport/capacity owners.
-// The baseline has eight native frame entries, matching the common built-Gateway
-// assistant-event census; --ambient-stores varies the remaining caller context.
-// 48 interleaved streams each emit 10 deltas per batch. This is owner proof,
-// not a WebSocket/Gateway throughput benchmark. Output equality and settled drains
-// are required; apply the campaign's absolute GC/tail materiality rules to timings.
-// --tool-scopes enters the real scheduling/delivery/liveness owners for each ten
-// events (48 concurrent tool invocations per batch). --owner-root selects these
-// owners too; keep unchanged dependencies shared when freezing baseline sources.
-// --ambient-fields also widens the shared carrier to include its object-copy cost.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
@@ -36,6 +18,7 @@ import {
   getAsyncWorkSignal,
   runOutsideAsyncWorkScope,
 } from "../../src/shared/async-work-scope.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -108,7 +91,7 @@ async function inTool(run: () => void) {
       ctx: toolContext,
       entry: tool,
       execute: () =>
-        runWithToolResultDelivery(true, () =>
+        runWithToolResultDelivery("value", () =>
           invocation.run(async () => {
             await Promise.resolve();
             recordDiagnosticToolExecutionDeadline(123);
@@ -209,16 +192,12 @@ function enter(index: number, run: () => Promise<void>): Promise<void> {
         withReleasableExecutionCapacity(
           (task) => task(),
           () => {
-            // Provider setup has returned before the Gateway consumes its stream.
             withModelTransportContext({ requestId: "synthetic-stream" }, () => undefined);
             return emitter.run(run);
           },
         ),
       )
     : stores[index]!.run(index, () => enter(index + 1, run));
-}
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
 }
 const inspector = new Session();
 try {
@@ -228,12 +207,7 @@ try {
   observed.fill(0);
   delivered.fill(0);
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16384);
   }
   gc.observe({ entryTypes: ["gc"] });
   loop.enable();
@@ -297,7 +271,7 @@ try {
       deliveries: delivered.reduce((sum, count) => sum + count, 0),
       elapsedMs,
       cpuUsPerEvent: (used.user + used.system) / events,
-      allocatedBytesPerEvent: profile ? allocated(profile.head) / events : undefined,
+      allocatedBytesPerEvent: profile ? sumSampledHeapBytes(profile.head) / events : undefined,
       allocationSamples: profile?.samples.length,
       gc: gcTails,
       gcMsPerEvent: collections.reduce((sum, entry) => sum + entry.duration, 0) / events,

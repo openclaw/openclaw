@@ -10,9 +10,7 @@ import type { ControlUiSessionTaskPullRequest } from "./control-ui-contract.js";
 import { SessionRowFactsPending } from "./session-row-prepared-read.js";
 import { hasEntry, type EntryRow, type Lookup, type Row } from "./session-row-projection-record.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
-import type { createSessionListEntryFilter } from "./session-sharing.js";
-
-type PublicationFilter = ReturnType<typeof createSessionListEntryFilter>;
+type PublicationFilter = ((row: EntryRow) => boolean) | undefined;
 
 type PublicationNode = {
   query: Lookup;
@@ -23,43 +21,52 @@ type PublicationNode = {
 type PublicationRow = Pick<EntryRow, "agentId" | "key" | "storeTarget" | "generation"> & {
   entry: Pick<EntryRow["entry"], "sessionId" | "lifecycleRevision">;
 };
-// Lineage revisions own structural facts, never a viewer's permission to consume them.
 const nodesByRevision = new WeakMap<object, Map<EntryRow["generation"], PublicationNode>>();
-// Exact owner publications retire rows without evicting unrelated task audiences.
-const rowsByProjection = new WeakMap<
-  SessionRowProjection,
-  Map<string, WeakMap<PublicationNode, Row>>
->();
+type PublicationSelection = {
+  sessions: TaskPublicationRead["sessions"];
+  visits: Array<{ node: PublicationNode; duplicate: boolean; included: boolean }>;
+  revision: object;
+};
+type ProjectionPublicationCache = {
+  rows: Map<string, WeakMap<PublicationNode, Row>>;
+  unrestrictedSelections: WeakMap<object, Map<EntryRow["generation"], PublicationSelection>>;
+};
+const rowsByProjection = new WeakMap<SessionRowProjection, ProjectionPublicationCache>();
 
-function publicationRows(projection: SessionRowProjection) {
+function publicationCache(projection: SessionRowProjection) {
   if (!projection.sharingRevision) {
     return undefined;
   }
-  let rows = rowsByProjection.get(projection);
-  if (!rows) {
-    const retained = new Map<string, WeakMap<PublicationNode, Row>>();
+  let cached = rowsByProjection.get(projection);
+  if (!cached) {
+    const retained: ProjectionPublicationCache = {
+      rows: new Map(),
+      unrestrictedSelections: new WeakMap(),
+    };
     projection.onFactsChange((change) => {
       if (change.kind === "reset") {
-        retained.clear();
+        retained.rows.clear();
       } else {
-        retained.delete(change.key);
+        retained.rows.delete(change.key);
       }
+      retained.unrestrictedSelections = new WeakMap();
     });
     projection.onSelectionChange((change) => {
       if (change.kind === "reset") {
-        retained.clear();
+        retained.rows.clear();
+        retained.unrestrictedSelections = new WeakMap();
       }
     });
     rowsByProjection.set(projection, retained);
-    rows = retained;
+    cached = retained;
   }
-  return rows;
+  return cached;
 }
 
 function readPublicationRow(
   projection: SessionRowProjection,
   node: PublicationNode,
-  rows: ReturnType<typeof publicationRows>,
+  rows: ProjectionPublicationCache["rows"] | undefined,
 ) {
   let row = rows?.get(node.query.key)?.get(node);
   if (!row) {
@@ -86,19 +93,25 @@ function allowsPublicationRow(row: Row | undefined, allows: PublicationFilter): 
     hasEntry(row) &&
     !row.entry.incognito &&
     !isIncognitoSessionKey(row.key) &&
-    allows?.(row.key, row.entry) !== false
+    allows?.(row) !== false
   );
 }
 
-/** Traverse the row owner's indexed lineage; neither checkout nor transcript is evidence. */
 function selectTaskPublicationSessions(
   projection: SessionRowProjection,
   root: PublicationRow,
   allows: PublicationFilter,
-) {
+): PublicationSelection {
   const revision = projection.readTaskPublicationRevision();
+  const cache = publicationCache(projection);
+  if (allows === undefined && cache) {
+    const cached = cache.unrestrictedSelections.get(revision)?.get(root.generation);
+    if (cached) {
+      return cached;
+    }
+  }
   const nodes = getOrCreateWeakOwnerMap(nodesByRevision, revision);
-  const rows = publicationRows(projection);
+  const rows = cache?.rows;
   const prepare = (row: PublicationRow): PublicationNode => {
     const retained = nodes.get(row.generation);
     if (retained) {
@@ -132,7 +145,6 @@ function selectTaskPublicationSessions(
     }
     seen.add(identity);
     sessions.push(node.session);
-    // Qualified parents use logical membership; sentinels retain cross-store alias selection.
     node.children ??=
       row.key.startsWith("agent:") && !projection.hasLogicalChildEntries(row)
         ? []
@@ -144,16 +156,23 @@ function selectTaskPublicationSessions(
   sessions.sort(
     (a, b) => a.sessionKey.localeCompare(b.sessionKey) || a.agentId.localeCompare(b.agentId),
   );
-  return { sessions, visits, revision };
+  const result: PublicationSelection = { sessions, visits, revision };
+  if (allows === undefined && cache && revision === projection.readTaskPublicationRevision()) {
+    let byRoot = cache.unrestrictedSelections.get(revision);
+    if (!byRoot) {
+      byRoot = new Map();
+      cache.unrestrictedSelections.set(revision, byRoot);
+    }
+    byRoot.set(root.generation, result);
+  }
+  return result;
 }
 
-/** Retain structural selection facts; every assertion still checks live disclosure authority. */
 export function prepareTaskPublicationSessions(
   projection: SessionRowProjection,
   root: PublicationRow,
   getAllows: () => PublicationFilter,
 ) {
-  // Registry publications can defer parent-index updates until row preparation.
   const initialAllows = getAllows();
   void projection.state;
   let prepared = selectTaskPublicationSessions(projection, root, initialAllows);
@@ -161,16 +180,22 @@ export function prepareTaskPublicationSessions(
   return {
     sessions,
     assertCurrent: () => {
-      // Registry publication can defer the lineage update until preparation.
       const allows = getAllows();
       void projection.state;
-      if (prepared.revision === projection.readTaskPublicationRevision()) {
-        const rows = publicationRows(projection);
+      const revision = projection.readTaskPublicationRevision();
+      const cache = publicationCache(projection);
+      if (prepared.revision === revision) {
+        if (
+          allows === undefined &&
+          cache?.unrestrictedSelections.get(revision)?.get(root.generation) === prepared
+        ) {
+          return;
+        }
+        const rows = cache?.rows;
         const unchanged = prepared.visits.every(({ node, duplicate, included }) => {
           const row = readPublicationRow(projection, node, rows);
           return duplicate || allowsPublicationRow(row, allows) === included;
         });
-        // Capturing a deferred row can itself publish new lineage.
         if (unchanged && prepared.revision === projection.readTaskPublicationRevision()) {
           return;
         }
@@ -202,7 +227,6 @@ type ReceiptResult = {
   pullRequestCount: number;
 };
 const cache = createRetainedCache<Promise<ReceiptResult>>();
-// Receipt commits and database retirement, rather than a poll TTL, own this derived cache.
 githubPublicationReceipts.subscribeFacts((change) => {
   if (change.kind === "committed" || change.kind === "unknown") {
     cache.clear();

@@ -2,10 +2,10 @@ import { Show } from "solid-js";
 import type { McpServerForm } from "../../../components/mcp-server-form.ts";
 import { McpServersForm } from "../../../components/mcp-servers-form.tsx";
 import { SettingsSegmented } from "../../../components/solid/settings-ui.tsx";
-import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
+import { registerChatComposerMenuEnglish } from "../../../i18n/locales/en-chat-composer-menu.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
-registerEnglishCatalog(registerChatComposerEnglish);
+registerEnglishCatalog(registerChatComposerMenuEnglish);
 
 export function ComposerAddServerDialog(props: {
   open: boolean;
@@ -52,13 +52,11 @@ export function ComposerAddServerDialog(props: {
               disabled={props.busy || props.scopeBlockedReason !== null}
               onChange={props.onScopeChange}
             />
-            <span class="mcp-server-dialog__scope-hint">
-              {t(
-                props.scope === "session"
-                  ? "chat.composer.menu.scopeSessionHint"
-                  : "chat.composer.menu.scopeEverywhereHint",
-              )}
-            </span>
+            <Show when={props.scope === "session"}>
+              <span class="mcp-server-dialog__scope-hint">
+                {t("chat.composer.menu.scopeSessionHint")}
+              </span>
+            </Show>
           </div>
           <McpServersForm
             onNameRef={(element) => {
@@ -68,7 +66,6 @@ export function ComposerAddServerDialog(props: {
             disabled={props.submitBlockedReason !== null}
             blockedReason={props.submitBlockedReason}
             autofocus
-            presentation="modal"
             error={props.error}
             onSubmit={props.onSubmit}
             onCancel={props.onCancel}

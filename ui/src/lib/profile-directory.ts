@@ -20,11 +20,8 @@ export function profileDirectory(gateway: ApplicationGateway): ProfileDirectory 
   return directory;
 }
 
-/** Uploads and email-backed Gravatar both resolve through the versioned profile route. */
 export function profileAvatarUrl(profile: UserProfile | undefined): string | undefined {
-  return profile?.hasAvatar || profile?.emails.length
-    ? buildControlUiUserAvatarPath(profile.id, profile.updatedAt)
-    : undefined;
+  return profile ? buildControlUiUserAvatarPath(profile.id, profile.updatedAt) : undefined;
 }
 
 class ProfileDirectory {
@@ -104,11 +101,13 @@ class ProfileDirectory {
     const self = this.gateway.snapshot.selfUser;
     return {
       ...identity,
-      // Published presence/upload URLs can be newer than the cached directory.
       profileAvatarUrl:
         identity.profileAvatarUrl?.trim() ||
         (self?.identity?.id === identity.identity.id ? self.avatarUrl : undefined) ||
-        profileAvatarUrl(this.get(identity.identity.id)),
+        profileAvatarUrl(this.get(identity.identity.id)) ||
+        (!hasOperatorReadAccess(this.gateway.snapshot.hello?.auth ?? null)
+          ? buildControlUiUserAvatarPath(identity.identity.id)
+          : undefined),
     };
   }
 
@@ -155,7 +154,6 @@ class ProfileDirectory {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     this.selfAvatar = this.gateway.snapshot.selfUser?.avatarUrl;
-    // Avatars, person cards, and assignment menus share this authorized directory's Gateway lifetime.
     this.stop ??= this.gateway.subscribe(() => {
       const avatar = this.gateway.snapshot.selfUser?.avatarUrl;
       const avatarChanged = avatar !== this.selfAvatar;

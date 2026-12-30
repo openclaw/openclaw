@@ -13,8 +13,8 @@ the CLI, Gateway, and managed node host as an explicit opt-in; see
 
 Companion apps exist for Linux, Windows Hub, macOS (menu bar app), and mobile
 nodes (iOS/Android). On Windows, the native [Windows Hub](/platforms/windows#recommended-windows-hub)
-is the recommended desktop app; the cross-platform [Tauri app](/platforms/windows#backup-tauri-desktop-app)
-is the backup. Choose the native PowerShell install for terminal-first use, or
+is the recommended desktop app; stable Windows downloads for the cross-platform
+[Tauri app](/platforms/windows#backup-tauri-desktop-app) are paused. Choose the native PowerShell install for terminal-first use, or
 WSL2 for the most Linux-compatible Gateway runtime.
 
 ## Choose your OS

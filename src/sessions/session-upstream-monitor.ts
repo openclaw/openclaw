@@ -1,4 +1,3 @@
-/** Polls watched adopted sessions for direct upstream human activity. */
 import { createHash } from "node:crypto";
 import { allowsProcessHomeSessionScan } from "../config/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -38,10 +37,6 @@ type SessionUpstreamMissingCounter = {
   linkUpdatedAt: number;
 };
 
-// Stable identity of the physical upstream source (host/thread/ref). A re-Continue
-// can rebase a session onto a new source whose activity ids (e.g. Claude byte
-// offsets) collide with the old source; hashing this into dedupe keys and the CAS
-// keeps those from silently deduping genuine new activity or accepting a stale scan.
 function upstreamSourceKey(
   probe: Pick<SessionUpstreamProbe, "hostId" | "threadId" | "upstreamRef">,
 ): string {
@@ -65,7 +60,7 @@ function assertMonitorCurrent(options: SessionUpstreamMonitorOptions): void {
 }
 
 function isIdleSession(
-  entry: SessionEntry | undefined,
+  entry: Pick<SessionEntry, "sessionId"> | undefined,
   options: SessionUpstreamMonitorOptions,
 ): boolean {
   return Boolean(
@@ -76,13 +71,14 @@ function isIdleSession(
 async function loadProbeSession(
   probe: Pick<SessionUpstreamProbe, "sessionKey" | "agentId">,
   options: SessionUpstreamMonitorOptions,
-): Promise<SessionEntry | undefined> {
+): Promise<Pick<SessionEntry, "sessionId"> | undefined> {
   assertMonitorCurrent(options);
   const scope = {
     sessionKey: probe.sessionKey,
     agentId: probe.agentId,
     clone: false,
     env: options.env,
+    projection: "list" as const,
   };
   return readSessionEntryReadOnlyInWorker(scope, () => assertMonitorCurrent(options));
 }
@@ -134,7 +130,6 @@ async function runSessionUpstreamMonitorTick(
   const watchedLinkKeys = new Set(
     [...linksByCatalog.values()].flatMap((links) => links.map(upstreamMonitorLinkKey)),
   );
-  // Monitor-owned counters must follow the watched-link lifecycle or churn would leak keys.
   for (const key of missingCounts.keys()) {
     if (!watchedLinkKeys.has(key)) {
       missingCounts.delete(key);
@@ -147,7 +142,7 @@ async function runSessionUpstreamMonitorTick(
       continue;
     }
     const probes: SessionUpstreamProbe[] = [];
-    const sessionBySessionKey = new Map<string, SessionEntry>();
+    const sessionBySessionKey = new Map<string, Pick<SessionEntry, "sessionId">>();
     for (const link of links) {
       const probe = {
         sessionKey: link.sessionKey,
@@ -158,11 +153,8 @@ async function runSessionUpstreamMonitorTick(
         upstreamRef: link.upstreamRef,
         marker: link.marker,
       } satisfies Omit<SessionUpstreamProbe, "ownRecentUserTexts">;
-      // One corrupt session store must not reject the whole tick; skip that link only.
       try {
         const session = await loadProbeSession(probe, options);
-        // Active runs may still append upstream user items. Defer the scan so their
-        // marker remains available for positive transcript-provenance matching.
         if (!session || !isIdleSession(session, options)) {
           continue;
         }
@@ -210,8 +202,6 @@ async function runSessionUpstreamMonitorTick(
         }
         try {
           const expectedUpdatedAt = currentLink.updatedAt;
-          // Activity is advisory bookkeeping. One idle check after provider I/O is
-          // sufficient; a run starting after this point is observed by the next tick.
           const currentSession = await loadProbeSession(probe, options);
           if (!currentSession || currentSession.sessionId !== session.sessionId) {
             missingCounts.delete(upstreamMonitorLinkKey(probe));
@@ -297,8 +287,6 @@ async function runSessionUpstreamMonitorTick(
               ...(activity.humanTurns > 1 ? { payload: { turns: activity.humanTurns } } : {}),
               occurredAt: activity.occurredAt as number,
             },
-            // Local clock for bookkeeping: upstream occurredAt is event history only
-            // and is clamped inside the recorder against this same clock.
             {
               ...dbOptions,
               now: (options.now ?? Date.now)(),
@@ -307,7 +295,6 @@ async function runSessionUpstreamMonitorTick(
             },
           );
           if (recorded) {
-            // A failed or uncertain event insert never consumes the upstream marker.
             await settleSessionUpstreamLink(
               currentLink,
               { kind: "activity", marker: activity.nextMarker, now: (options.now ?? Date.now)() },
@@ -349,7 +336,6 @@ export function startSessionUpstreamMonitor(
       });
     return running;
   };
-  // Session catalogs own this bounded freshness exception; plugin metadata remains restart-stable.
   lifecycle.schedule({
     id: "sessions:upstream-initial-probe",
     delayMs: SESSION_UPSTREAM_MONITOR_INITIAL_DELAY_MS,

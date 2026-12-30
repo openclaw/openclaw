@@ -7,16 +7,16 @@ import {
 } from "../process/gateway-work-admission.js";
 
 export type GatewayIdleTaskHandle = {
+  name?: string;
   stop: () => void | Promise<void>;
 };
 
-/** Runs low-priority work while idle, optionally repeating after completed passes. */
 export function scheduleGatewayIdleTask(params: {
   id: string;
   scheduler: GatewayScheduler;
   delayMs: number;
   retryDelayMs: number;
-  repeatDelayMs?: number;
+  repeatDelayMs?: number | (() => number);
   isClosing: () => boolean;
   isBusy: () => boolean;
   waitForReady?: () => Promise<void>;
@@ -47,8 +47,6 @@ export function scheduleGatewayIdleTask(params: {
         if (isClosing()) {
           return undefined;
         }
-        // Optional work retries admission instead of waiting behind a suspend fence
-        // that shutdown may never reopen.
         const admission = params.isBusy()
           ? null
           : tryBeginGatewayIndependentRootWorkAdmission("idle-task");
@@ -62,7 +60,11 @@ export function scheduleGatewayIdleTask(params: {
           )
           .then(() => {
             if (params.repeatDelayMs !== undefined) {
-              schedule(params.repeatDelayMs);
+              schedule(
+                typeof params.repeatDelayMs === "function"
+                  ? params.repeatDelayMs()
+                  : params.repeatDelayMs,
+              );
             }
           })
           .catch((error: unknown) => {
@@ -81,6 +83,7 @@ export function scheduleGatewayIdleTask(params: {
   };
   schedule(params.delayMs);
   return {
+    name: params.id,
     stop: scheduler.stop,
   };
 }

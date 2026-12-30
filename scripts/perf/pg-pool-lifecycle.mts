@@ -1,6 +1,3 @@
-// Node: node --import ./scripts/tsx.mjs scripts/perf/pg-pool-lifecycle.mts --mode <case>
-// Bun: bun scripts/perf/pg-pool-lifecycle.mts --mode <case>
-// PGFOOTPRINT_DSN must name an owned synthetic PostgreSQL instance. Reports omit data and DSNs.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -228,7 +225,6 @@ async function subprocess(mode: string, extra: Record<string, string>) {
   });
   const [code] = await once(processChild, "exit");
   if (code !== 0) {
-    // Child failures are kept local; do not copy DSNs or PostgreSQL row data into reports.
     throw new Error(
       `Synthetic ${mode} child failed (${String(code)}): ${stderr.replaceAll(dsn!, "[DSN]")}`,
     );
@@ -283,8 +279,6 @@ if (child?.kind === "transfer") {
     assert.equal(Atomics.load(control!, 0), 1, "MAIN must already be inside synchronous admission");
     Atomics.store(control!, 1, 1);
   }
-  // Corrupt the private setup channel to force an actual unhandled service failure,
-  // without adding a production fault-injection API or replacing the bridge worker.
   child.port.postMessage({ connection: null }, []);
   child.port.close();
   await client?.end();
@@ -302,8 +296,6 @@ if (child?.kind === "transfer") {
         check(current.db);
         return { ok: true };
       } catch {
-        // History owners encode errors. The shared task server must still retire
-        // the failed SQL host instead of returning its stale service endpoints.
         return { ok: false, error: "query failed" };
       } finally {
         current.close();
@@ -373,8 +365,6 @@ if (child?.kind === "transfer") {
   } else if (mode === "hang" || mode === "service-hang") {
     const entered = new SharedArrayBuffer(4);
     if (mode === "service-hang") {
-      // A proof-only wrapper hangs a genuine service's event loop at one synthetic query.
-      // All connection and request handling before that point is production code.
       const native = createRequire(import.meta.url)(
         "node:worker_threads",
       ) as typeof import("node:worker_threads");
@@ -582,8 +572,6 @@ if (child?.kind === "transfer") {
     const broker = new SqliteWorkerBroker();
     const stores: SqliteWorkerStore<PoolFixtureOperations>[] = [];
     async function openBroker(sqliteOnly = false) {
-      // No installed config at the SQLite-only open: the later PG config arrives
-      // at an existing carrier, as it does during offline initialization.
       const selected = sqliteOnly ? undefined : selection;
       const openStore = () =>
         broker.open<PoolFixtureOperations>(
@@ -597,7 +585,7 @@ if (child?.kind === "transfer") {
             environment: { OPENCLAW_STATE_DIR: fixtureRoot },
           },
           undefined,
-          { sharedState: true },
+          { carrierClass: "shared-state" },
         );
       const store = await (selected
         ? withDatabaseEngineSelection(selected, openStore)

@@ -4,13 +4,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
+import { createSnapshot } from "../config/mutate.test-support.js";
 import { clearRuntimeConfigSnapshot, readRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import { writeChannelPairingStateSnapshot } from "../pairing/pairing-store-sqlite.test-helpers.js";
 import { buildPluginCapabilityConsentReview } from "../plugins/capability-summary.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnv } from "../test-utils/env.js";
 import { noteDoctorConfigPreflightIssues } from "./doctor-config-analysis.js";
 import { warmDoctorConfigFlow } from "./doctor-config-flow-warmup.test-support.js";
@@ -20,6 +20,7 @@ import {
   runDoctorConfigWithInput,
 } from "./doctor-config-flow.test-utils.js";
 import { createDoctorPrompter } from "./doctor-prompter.js";
+import type { DoctorConfigPreflightResult } from "./doctor/shared/config-migration-result.js";
 
 type TerminalNote = (message: string, title?: string) => void;
 type RepairParams = Parameters<
@@ -29,6 +30,8 @@ type RepairParams = Parameters<
 const terminalNoteMock = vi.hoisted(() => vi.fn<TerminalNote>());
 const callGatewayMock = vi.hoisted(() => vi.fn());
 const runDoctorRepairSequenceMock = vi.hoisted(() => vi.fn());
+const preflightFacts = vi.hoisted(() => ({ value: {} as Partial<DoctorConfigPreflightResult> }));
+const installRecords = vi.hoisted(() => ({ value: undefined as object | undefined }));
 const createDoctorPluginMetadataSnapshotScopeParamsMock = vi.hoisted(() => vi.fn());
 const collectDoctorPreviewNotesParamsMock = vi.hoisted(() => vi.fn());
 const collectTailscaleConfigWarningsMock = vi.hoisted(() =>
@@ -135,6 +138,7 @@ vi.mock("./doctor/shared/stale-oauth-profile-shadows.js", () => ({
 vi.mock("../plugins/setup-registry.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/setup-registry.js")>();
   return {
+    ...actual,
     resolvePluginSetupCliBackend: vi.fn(() => undefined),
     resolvePluginSetupRegistry: vi.fn(() => ({
       providers: [],
@@ -144,7 +148,7 @@ vi.mock("../plugins/setup-registry.js", async (importOriginal) => {
       diagnostics: [],
     })),
     resolvePluginSetupAutoEnableReasons: actual.resolvePluginSetupAutoEnableReasons,
-    runPluginSetupConfigMigrations: vi.fn(({ config }: { config: unknown }) => ({
+    runPluginSetupConfigMigrations: vi.fn(async ({ config }: { config: unknown }) => ({
       config,
       changes: [],
     })),
@@ -153,12 +157,12 @@ vi.mock("../plugins/setup-registry.js", async (importOriginal) => {
 
 // mock-isolation: Keep channel plugin loading and registry initialization outside config-flow repair coordination.
 vi.mock("./doctor/shared/channel-doctor.js", () => ({
-  collectChannelDoctorCompatibilityMutations: vi.fn(() => []),
+  collectChannelDoctorCompatibilityMutations: vi.fn(async () => []),
   collectChannelDoctorMutableAllowlistWarnings: vi.fn(() => []),
   collectChannelDoctorPreviewWarnings: vi.fn(async () => []),
   collectChannelDoctorRepairMutations: vi.fn(async () => []),
   collectChannelDoctorStaleConfigMutations: vi.fn(async () => []),
-  createChannelDoctorEmptyAllowlistPolicyHooks: vi.fn(() => ({
+  createChannelDoctorEmptyAllowlistPolicyHooks: vi.fn(async () => ({
     extraWarningsForAccount: () => [],
     shouldSkipDefaultEmptyGroupAllowlistWarning: ({ channelName }: { channelName: string }) =>
       channelName === "googlechat" || channelName === "telegram",
@@ -173,6 +177,17 @@ vi.mock("./doctor/shared/preview-warnings.js", () => ({
   }),
 }));
 
+// mock-isolation: The restored QQBot case needs an external plugin that isn't installed here.
+vi.mock("../plugins/installed-plugin-index-record-reader.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../plugins/installed-plugin-index-record-reader.js")>();
+  return {
+    ...actual,
+    loadInstalledPluginIndexInstallRecordsSync: (
+      ...args: Parameters<typeof actual.loadInstalledPluginIndexInstallRecordsSync>
+    ) => installRecords.value ?? actual.loadInstalledPluginIndexInstallRecordsSync(...args),
+  };
+});
 vi.mock("./doctor-config-preflight.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./doctor-config-preflight.js")>();
   const { hashConfigRaw } = await import("../config/io.read-helpers.js");
@@ -185,27 +200,27 @@ vi.mock("./doctor-config-preflight.js", async (importOriginal) => {
       const config = structuredClone(input.config);
       const raw = input.exists ? JSON.stringify(parsed) : null;
       const legacyIssues =
-        input.preflightMode === "fast" ? [] : findDoctorLegacyConfigIssues(parsed, parsed);
+        input.preflightMode === "fast" ? [] : await findDoctorLegacyConfigIssues(parsed, parsed);
       return {
         snapshot: {
+          ...createSnapshot({
+            path: input.path,
+            raw,
+            hash: hashConfigRaw(raw),
+            parsed,
+            sourceConfig: config,
+          }),
           exists: input.exists,
-          path: input.path,
-          raw,
-          hash: hashConfigRaw(raw),
-          parsed,
           agentRosterIncludeOwned: input.agentRosterIncludeOwned === true,
           ...(input.includeProvenance ? { includeProvenance: input.includeProvenance } : {}),
           sourceConfigBeforeMigrations: structuredClone(
             input.sourceConfigBeforeMigrations ?? config,
           ),
-          config,
-          runtimeConfig: config,
-          sourceConfig: config,
           valid: legacyIssues.length === 0,
-          warnings: [],
           legacyIssues,
         },
         baseConfig: config,
+        ...preflightFacts.value,
       };
     }),
   };
@@ -226,7 +241,16 @@ async function inspectConfig(...params: Parameters<typeof runConfig>) {
 }
 
 function repairResult(state: unknown, overrides: Record<string, unknown> = {}) {
-  return { state, changeNotes: [], warningNotes: [], authProfilesRepaired: false, ...overrides };
+  return {
+    state,
+    changeNotes: [],
+    warningNotes: [],
+    repairWarningNotes: overrides.warningNotes ?? [],
+    advisoryNotes: [],
+    modelRetirementBlockers: [],
+    authProfilesRepaired: false,
+    ...overrides,
+  };
 }
 
 function mockRepair(overrides: Record<string, unknown> = {}) {
@@ -267,6 +291,8 @@ describe("doctor config flow", () => {
     callGatewayMock.mockReset();
     callGatewayMock.mockResolvedValue({});
     runDoctorRepairSequenceMock.mockReset();
+    preflightFacts.value = {};
+    installRecords.value = undefined;
     createDoctorPluginMetadataSnapshotScopeParamsMock.mockClear();
     collectDoctorPreviewNotesParamsMock.mockClear();
     collectTailscaleConfigWarningsMock.mockClear();
@@ -275,15 +301,15 @@ describe("doctor config flow", () => {
 
   afterEach(() => clearRuntimeConfigSnapshot());
 
-  it.each([false, true])(
-    "preserves explicit collaborative steering %s without a repair",
+  it.each([undefined, false, true])(
+    "does not pin or overwrite collaborative steering %s during repair",
     async (value) => {
       const config: OpenClawConfig = {
         agents: { entries: { main: {} } },
         gateway: { mode: "local" },
         messages: {
           responsePrefix: "keep-prefix",
-          queue: { allowCollaborativeSteering: value, cap: 8 },
+          queue: value === undefined ? { cap: 8 } : { allowCollaborativeSteering: value, cap: 8 },
         },
       };
 
@@ -567,6 +593,27 @@ describe("doctor config flow", () => {
     expect(result.shouldWriteConfig).toBe(false);
   });
 
+  it.each([
+    ["2026.7.35", true],
+    ["2026.12.22", false],
+  ])(
+    "warns about open QQBot groups after preflight saved a config from %s",
+    async (lastTouchedVersion, warned) => {
+      installRecords.value = { "openclaw-qqbot": { source: "npm", version: "2.0.5" } };
+      const channels = { qqbot: { appId: "app-1", allowFrom: ["M1"] } };
+      preflightFacts.value = { rosterMigrationSource: { meta: { lastTouchedVersion }, channels } };
+      const saved = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
+      await inspectConfig({
+        config: { meta: { lastTouchedVersion: "2026.12.23" }, channels: { qqbot: saved } },
+      });
+
+      const notes = terminalNoteMock.mock.calls.map(([message]) => message);
+      expect(notes.some((text) => text.includes("Everyone in a group can use this bot"))).toBe(
+        warned,
+      );
+    },
+  );
+
   it("previews hooks token repair without mutation and generates a replacement on repair", async () => {
     const config = {
       gateway: { auth: { mode: "token", token: "shared-gateway-token-1234567890" } },
@@ -671,22 +718,18 @@ describe("doctor config flow", () => {
   });
 
   it('repairs dmPolicy="allowlist" by restoring allowFrom from pairing store on repair', async () => {
-    const result = await withTempHome(
-      async () => {
-        writeChannelPairingStateSnapshot("telegram", {
-          version: 1,
-          requests: [],
-          allowFrom: { default: ["12345"] },
-        });
-        await using repaired = await runConfig({
-          config: { channels: { telegram: { botToken: "fake-token", dmPolicy: "allowlist" } } },
-          repair: true,
-        });
-        return repaired.cfg;
-      },
-      { skipSessionCleanup: true },
-    );
-    closeOpenClawStateDatabaseForTest();
+    const result = await withTempHome(async () => {
+      writeChannelPairingStateSnapshot("telegram", {
+        version: 1,
+        requests: [],
+        allowFrom: { default: ["12345"] },
+      });
+      await using repaired = await runConfig({
+        config: { channels: { telegram: { botToken: "fake-token", dmPolicy: "allowlist" } } },
+        repair: true,
+      });
+      return repaired.cfg;
+    });
 
     expect(result.channels?.telegram?.dmPolicy).toBe("allowlist");
     expect(result.channels?.telegram?.allowFrom).toEqual(["12345"]);
@@ -738,17 +781,13 @@ describe("doctor config flow", () => {
   it("surfaces include confinement hint for escaped include paths", () => {
     noteDoctorConfigPreflightIssues(
       {
-        path: "/tmp/openclaw-config/openclaw.json",
-        exists: true,
-        raw: '{"$include":"/etc/passwd"}',
-        parsed: { $include: "/etc/passwd" },
-        sourceConfig: {},
-        resolved: {},
-        runtimeConfig: {},
-        config: {},
+        ...createSnapshot({
+          path: "/tmp/openclaw-config/openclaw.json",
+          raw: '{"$include":"/etc/passwd"}',
+          parsed: { $include: "/etc/passwd" },
+          sourceConfig: {},
+        }),
         valid: false,
-        warnings: [],
-        legacyIssues: [],
         issues: [
           {
             path: "$include",
@@ -768,4 +807,84 @@ describe("doctor config flow", () => {
       "Doctor warnings",
     );
   });
+
+  type SessionPlan = NonNullable<DoctorConfigPreflightResult["postSessionPluginMigration"]>;
+  const sessionPlan = (
+    step: Partial<SessionPlan["step"]> = {},
+    plannedActions: SessionPlan["plannedActions"] = [],
+  ): SessionPlan => ({
+    step: {
+      id: "plugin-doctor-post-session-state",
+      phase: "final",
+      source: [],
+      target: [],
+      requiredness: "not-required",
+      reversibility: "not-applicable",
+      ...step,
+    },
+    plannedActions,
+  });
+
+  it.each<[string, Partial<DoctorConfigPreflightResult>, string | undefined, boolean?]>([
+    ["settled retirement", {}, undefined],
+    ["missing config", {}, "config-missing", false],
+    ["another config repair", { configChanged: true }, "preflight-config-changed"],
+    ["unfinished state migration", { stateMigrationUnsettled: true }, "state-migration-unsettled"],
+    ["unbound discovery", { postSessionPluginMigrationPlanBound: false }, "session-plan-unbound"],
+    ["bound absent plan", { postSessionPluginMigration: undefined }, undefined],
+    [
+      "conditional session work",
+      {
+        postSessionPluginMigration: sessionPlan(
+          { requiredness: "conditional", reversibility: "checkpoint-required" },
+          [{ pluginId: "example", id: "session-repair" }],
+        ),
+      },
+      undefined,
+    ],
+    [
+      "refused session plan",
+      {
+        postSessionPluginMigration: sessionPlan({
+          requiredness: "conditional",
+          reversibility: "checkpoint-required",
+          refusal: { code: "step-refused", message: "Incomplete session discovery" },
+        }),
+      },
+      "session-plan-refused",
+    ],
+    ["unsettled preflight", { preflightLegacyStateConfig: undefined }, "preflight-unsettled"],
+    [
+      "all config blockers",
+      { configChanged: true, stateMigrationUnsettled: true, warnings: ["Unfinished repair"] },
+      "preflight-config-changed,state-migration-unsettled,repair-warning",
+    ],
+  ])(
+    "admits retirement with bound session work: %s",
+    async (_name, facts, expected, exists = true) => {
+      const config: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        messages: { queue: { allowCollaborativeSteering: false } },
+      };
+      preflightFacts.value = {
+        preflightLegacyStateConfig: config,
+        postSessionPluginMigrationPlanBound: true,
+        postSessionPluginMigration: sessionPlan(),
+        ...facts,
+      };
+      const advisory = "Custom Codex app-server command bypasses the managed binary.";
+      mockRepair({
+        modelRetirementRepairRan: true,
+        warningNotes: [advisory],
+        repairWarningNotes: [],
+        advisoryNotes: [advisory],
+      });
+      await using result = await runConfig({ config, exists, repair: true });
+      expect([result.retirementOnly, result.retirementOnlyBlockers.join(",") || undefined]).toEqual(
+        [!expected, expected],
+      );
+      expect(result.warnings).toContain(advisory);
+      expect(noteText("Doctor warnings")).toContain(advisory);
+    },
+  );
 });

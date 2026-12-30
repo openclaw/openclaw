@@ -1,27 +1,5 @@
 /// <reference lib="es2024.object" />
-/**
- * Real resident session-selection/search owner workload; no Gateway transport claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-search-measure.ts \
- *   --state-dir "$PWD/.local/search-base-1" --sessions 2000 --iterations 350 --mode timing
- * Repeat in a fresh directory with --mode allocation. Use --iterations 3 --warmup 1
- * for setup smoke. Iterations are PER QUERY (seven queries, including no search).
- * --reuse-fixture reopens a successfully completed fixture without reseeding or augmentation;
- * runs sharing a directory must be serial. --base-filter <adjacent baseline .ts copy>
- * compares both filter owners in one process, with --pairs 5 alternating AB/BA.
- * Compare identical scripts on pinned revisions in alternating AB/BA launch order.
- * Acceptance: identical response digests and fewer target reads, lower CPU or allocation
- * without a reproducible adverse sibling-query result. Record host load for each arm.
- * The canonical Team fixture supplies owners, ancestry, archived rows and real worktrees;
- * this script adds long/group titles and model overrides before projection admission.
- * Unlike row-only test fixtures, cold archived rows reconstruct actual model/thinking
- * facts. Timing is untraced; allocation sampling separately includes collected objects.
- * --selection-workload measures no-search roster, exclusion, archive and relationship
- * queries for three viewers through prepareProjectedSessionList's real sharing filter.
- * Use --iterations 2000 --pairs 5; compare filter calls and owner projections as well
- * as CPU/allocation. --base-list and --candidate-list compare the preparation owner
- * instead of the filter owner; serialized responses are compared after timing, excluding
- * the per-array random rowsRevision token. Facets and selected entry bytes must match for every query/viewer.
- */
+
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -37,6 +15,7 @@ import type { SessionsListParams } from "../../packages/gateway-protocol/src/ind
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
+import type { SessionListFilterParams } from "../../src/gateway/session-list-filters.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { generateTeamShapeStressFixture } from "./team-shape-stress-fixture.ts";
@@ -54,8 +33,15 @@ const { values } = parseArgs({
     "candidate-filter": { type: "string" },
     "base-list": { type: "string" },
     "candidate-list": { type: "string" },
+    "base-model-facts": { type: "string" },
+    "candidate-model-facts": { type: "string" },
     pairs: { type: "string", default: "5" },
     "selection-workload": { type: "boolean", default: false },
+    "goal-workload": { type: "boolean", default: false },
+    "runtime-workload": { type: "boolean", default: false },
+    "scan-workload": { type: "boolean", default: false },
+    "tool-workload": { type: "boolean", default: false },
+    query: { type: "string", multiple: true },
   },
 });
 assert(values["state-dir"], "--state-dir must name a new synthetic directory");
@@ -66,6 +52,10 @@ assert(
 );
 assert(!values["candidate-list"] || values["base-list"], "--candidate-list requires --base-list");
 assert(
+  !values["candidate-model-facts"] || values["base-model-facts"],
+  "--candidate-model-facts requires --base-model-facts",
+);
+assert(
   !values["base-list"] || values["selection-workload"],
   "--base-list requires --selection-workload",
 );
@@ -75,7 +65,8 @@ const integer = (name: "sessions" | "iterations" | "warmup" | "pairs", min = 1) 
 const sessions = integer("sessions", 100);
 const iterations = integer("iterations");
 const warmup = integer("warmup");
-const pairs = values["base-filter"] || values["base-list"] ? integer("pairs") : 1;
+const pairs =
+  values["base-filter"] || values["base-list"] || values["base-model-facts"] ? integer("pairs") : 1;
 assert(iterations >= pairs && iterations % pairs === 0, "iterations must divide into pairs");
 const root = path.resolve(values["state-dir"]);
 const anchor = Date.UTC(2026, 9, 25);
@@ -84,10 +75,13 @@ const sourceSha256 = createHash("sha256")
     readFileSync(
       values["candidate-list"] ??
         values["candidate-filter"] ??
+        values["candidate-model-facts"] ??
         new URL(
           values["base-list"]
             ? "../../src/gateway/session-utils-list.ts"
-            : "../../src/gateway/session-list-filters.ts",
+            : values["base-model-facts"] && !values["base-filter"]
+              ? "../../src/gateway/session-row-model-facts.ts"
+              : "../../src/gateway/session-list-filters.ts",
           import.meta.url,
         ),
     ),
@@ -130,6 +124,9 @@ assert(cfg.agents?.entries?.main);
 if (!values["reuse-fixture"]) {
   cfg.agents.entries.main.identity = { name: "Synthetic Explorer" };
   cfg.agents.entries.main.model = "openai/gpt-4.1";
+  if (values["runtime-workload"]) {
+    cfg.agents.defaults = { ...cfg.agents.defaults, model: "openai/gpt-4.1" };
+  }
   writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(cfg));
 }
 const [
@@ -188,7 +185,7 @@ const catalog: ModelCatalogEntry[] = [
     reasoning: true,
   },
 ];
-// Synthetic vocabulary classes from #185426, not captured user search strings.
+const thinkingLevels = [undefined, "off", "low", "high"];
 const queries = [
   undefined,
   "investigation 123",
@@ -197,8 +194,60 @@ const queries = [
   "running",
   "idle",
   "zz-no-match",
+  ...(values["runtime-workload"] ? ["openclaw", "codex"] : []),
+  ...(values["goal-workload"] ? ["goal paused", "日本語 🦞 mixed"] : []),
 ];
 const profileId = "team-shape-profile-0";
+const typingQuery = "project 2";
+const typingPrefixes = Array.from({ length: typingQuery.length }, (_, index) =>
+  typingQuery.slice(0, index + 1),
+).filter((prefix) => !prefix.endsWith(" "));
+const scanQueries: Array<{ name: string; opts: SessionsListParams }> = [
+  {
+    name: "small-page-key-miss",
+    opts: {
+      search: "agent:main:dashboard:synthetic-key-miss",
+      rowMode: undefined,
+      archived: "all",
+      excludeSubagents: true,
+      limit: 3,
+    },
+  },
+  { name: "typing", opts: { search: typingQuery } },
+  { name: "title-words", opts: { search: "review multi stage" } },
+  {
+    name: "title-only",
+    opts: { search: "review multi stage", searchTitlesOnly: true, archived: true },
+  },
+  {
+    name: "title-only-miss",
+    opts: { search: "zz-no-match", searchTitlesOnly: true, archived: true },
+  },
+  { name: "literal-model", opts: { search: "openai/gpt-4.1" } },
+  {
+    name: "scoped-facets",
+    opts: {
+      search: "worktree",
+      agentId: "main",
+      includePeople: true,
+      includeOwnerSessionCounts: true,
+    },
+  },
+  {
+    name: "person-archive",
+    opts: {
+      search: "worktree",
+      involvingProfileId: profileId,
+      archived: true,
+      includePeople: true,
+      includeOwnerSessionCounts: true,
+      offset: 10,
+    },
+  },
+  { name: "empty", opts: { search: "" } },
+  { name: "whitespace", opts: { search: " \t\n\u00a0" } },
+  { name: "punctuation", opts: { search: "—" } },
+];
 const selectionQueries: Array<{ name: string; opts: SessionsListParams }> = [
   { name: "roster", opts: {} },
   { name: "roots", opts: { excludeSubagents: true, excludeCron: true, excludeSystem: true } },
@@ -239,7 +288,6 @@ const allocationBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
   node.selfSize + node.children.reduce((sum, child) => sum + allocationBytes(child), 0);
 
 try {
-  // Offline fixture augmentation precedes any resident projection or timed work.
   if (!values["reuse-fixture"]) {
     const database = agentDb.openOpenClawAgentDatabase({ agentId: "main" });
     const entries = Object.entries(entryStore.readSessionEntryStore(database));
@@ -263,6 +311,25 @@ try {
                 : {}),
               providerOverride: model.provider,
               modelOverride: model.id,
+              ...(values["runtime-workload"]
+                ? { thinkingLevel: thinkingLevels[ordinal % thinkingLevels.length] }
+                : {}),
+              ...(values["goal-workload"] && ordinal % 3 === 0
+                ? {
+                    goal: {
+                      schemaVersion: 1 as const,
+                      id: `goal-${ordinal}`,
+                      objective: "Investigate 日本語 🦞 MiXeD worktree results",
+                      status: "paused" as const,
+                      createdAt: anchor,
+                      updatedAt: anchor,
+                      tokenStart: 0,
+                      tokensUsed: 1200,
+                      continuationTurns: 0,
+                      lastStatusNote: "Waiting for review",
+                    },
+                  }
+                : {}),
             });
           }
         },
@@ -270,9 +337,29 @@ try {
       );
       await nextTurn();
     }
+    if (values["runtime-workload"]) {
+      for (const agentId of Object.keys(cfg.agents.entries).filter((id) => id !== "main")) {
+        agentDb.runOpenClawAgentWriteTransaction(
+          (owner) => {
+            for (let ordinal = 0; ordinal < 512; ordinal++) {
+              const id = `synthetic-lane-${ordinal}`;
+              const model = catalog[ordinal % catalog.length]!;
+              entryStore.writeSessionEntry(owner, `agent:${agentId}:${id}`, {
+                sessionId: `${agentId}-${id}`,
+                updatedAt: anchor - ordinal * 60_000,
+                archivedAt: ordinal % 4 ? anchor - 1 : undefined,
+                providerOverride: model.provider,
+                modelOverride: model.id,
+                thinkingLevel: thinkingLevels[ordinal % thinkingLevels.length],
+              });
+            }
+          },
+          { agentId },
+        );
+      }
+    }
   }
   await persistence.restoreSubagentRunsFromDisk({ runs: memory.subagentRuns });
-  // Keep a bounded live cohort alongside the retained ancestry, without starting turns.
   const liveRuns = [...memory.subagentRuns.values()].slice(0, 12);
   for (const [index, run] of liveRuns.entries()) {
     memory.subagentRuns.set(run.runId, {
@@ -304,20 +391,84 @@ try {
   projection = await projections.createSessionRowProjection({ cfg, modelCatalog: catalog });
   await projection.ensureMaterialized();
   await projection.prepareSelection({ metadataOnly: false, includeCatalog: true });
-  const identities = await lists.prepareSessionSearchIdentityNames(projection, {}, true);
+  const identities = await lists.prepareSessionSearchIdentityNames(projection, {});
   const shapeRows = projection.selectEntries({ sortBy: null });
   const shape = {
     rows: shapeRows.length,
+    agents: new Set(shapeRows.map((row) => row.agentId)).size,
     archived: shapeRows.filter((row) => row.entry?.archivedAt !== undefined).length,
     parented: shapeRows.filter((row) => row.entry?.parentSessionKey).length,
     worktrees: shapeRows.filter((row) => row.entry?.worktree).length,
     groups: shapeRows.filter((row) => row.key.includes(":discord:")).length,
+    goals: shapeRows.filter((row) => row.entry?.goal).length,
     retainedRuns: memory.subagentRuns.size,
     liveRuns: liveRuns.length,
     materialized: projection.materializedCount,
   };
   assert(shape.rows >= sessions && shape.parented > 100 && shape.archived > 100);
   assert(shape.worktrees > 100 && shape.retainedRuns > 100 && shape.groups > 0);
+  if (values["tool-workload"]) {
+    const { sessionToolListPages } = await import("../../src/shared/session-tool-list-page.js");
+    const samples = { sessionKey: [], unchanged: [], subagentUpdate: [] } as Record<
+      "sessionKey" | "unchanged" | "subagentUpdate",
+      number[]
+    >;
+    const rounds = Array.from({ length: warmup + iterations }, (_, round) => round - warmup);
+    for (const [name, index] of [
+      ...rounds.map((round) => ["sessionKey", round] as const),
+      ...rounds.flatMap(
+        (round) =>
+          [
+            ["unchanged", round],
+            ["subagentUpdate", round],
+          ] as const,
+      ),
+    ]) {
+      if (name === "subagentUpdate") {
+        const run = memory.subagentRuns.get(liveRuns[Math.abs(index) % liveRuns.length]!.runId)!;
+        memory.subagentRuns.set(run.runId, {
+          ...run,
+          execution: { status: "running", startedAt: anchor - 60_000 - index },
+        });
+        publications.publishSubagentRunChanges([run.childSessionKey], [run.runId]);
+      }
+      await nextTurn();
+      const opts: SessionsListParams = {
+        search:
+          name === "sessionKey"
+            ? `agent:main:dashboard:unmatched-${index}`
+            : `unmatched ${name} phrase ${index}`,
+        limit: 5,
+        archived: false,
+        activeOnly: false,
+        excludeSubagents: false,
+        includeGlobal: true,
+        includeUnknown: true,
+      };
+      sessionToolListPages.add(opts);
+      const before = process.threadCpuUsage();
+      const page = await lists.listProjectedSessions({ projection, client: viewers[0], opts });
+      const used = process.threadCpuUsage(before);
+      assert.equal(page.sessions.length, 0);
+      if (index >= 0) {
+        samples[name].push((used.user + used.system) / 1000);
+      }
+    }
+    const report = Object.fromEntries(
+      Object.entries(samples).map(([name, cpuMs]) => {
+        const sorted = cpuMs.toSorted((left, right) => left - right);
+        const at = (quantile: number) => sorted[Math.ceil(sorted.length * quantile) - 1];
+        return [name, { samples: sorted.length, cpuP50Ms: at(0.5), cpuP95Ms: at(0.95) }];
+      }),
+    );
+    console.log(
+      JSON.stringify({
+        toolSearch: { query: "unique miss", ...report },
+        shape,
+        hostLoad: loadavg(),
+      }),
+    );
+  }
   const results = [];
   const golden: Record<string, string> = {};
   const responseRequests = new Map<string, Parameters<typeof lists.listProjectedSessions>[0]>();
@@ -335,22 +486,40 @@ try {
   const baseLists: typeof lists | undefined = values["base-list"]
     ? await import(pathToFileURL(path.resolve(values["base-list"])).href)
     : undefined;
+  const currentModelFacts: typeof import("../../src/gateway/session-row-model-facts.js") =
+    await import(
+      values["candidate-model-facts"]
+        ? pathToFileURL(path.resolve(values["candidate-model-facts"])).href
+        : "../../src/gateway/session-row-model-facts.js"
+    );
+  type ModelSearchInputs = Parameters<typeof currentModelFacts.prepareSessionRowModelSearch>[0];
+  type ModelSearchOwner = {
+    prepareSessionRowModelSearch?: (params: ModelSearchInputs) => (search: string) => boolean;
+    mayMatchSessionRowModelSearch?: (params: ModelSearchInputs, search: string) => boolean;
+  };
+  const baseModelFacts: ModelSearchOwner | undefined = values["base-model-facts"]
+    ? await import(pathToFileURL(path.resolve(values["base-model-facts"])).href)
+    : undefined;
   inspector.connect();
   connected = true;
-  const workloads = values["selection-workload"]
-    ? selectionQueries.flatMap(({ name, opts }) =>
-        viewers.map((client, index) => ({
-          name: `${name}:viewer-${index}`,
-          opts,
-          client,
-        })),
-      )
-    : queries.map((search) => ({
-        name: search ?? "<no-search>",
-        opts: { search },
-        client: undefined,
-      }));
-  for (const workload of workloads) {
+  const workloads: Array<{ name: string; opts: SessionsListParams; client?: GatewayClient }> =
+    values["selection-workload"]
+      ? selectionQueries.flatMap(({ name, opts }) =>
+          viewers.map((client, index) => ({
+            name: `${name}:viewer-${index}`,
+            opts,
+            client,
+          })),
+        )
+      : [
+          ...queries.map((search) => ({ name: search ?? "<no-search>", opts: { search } })),
+          ...(values["scan-workload"] ? scanQueries : []),
+        ];
+  const selectedWorkloads = workloads.filter(
+    (workload) => !values.query || values.query.includes(workload.name),
+  );
+  assert(selectedWorkloads.length > 0, `Unknown workload: ${values.query?.join(", ") ?? ""}`);
+  for (const workload of selectedWorkloads) {
     const { name, client } = workload;
     const search = workload.opts.search;
     const opts: SessionsListParams = {
@@ -364,12 +533,16 @@ try {
     if (baseLists) {
       responseRequests.set(name, { projection, opts, client });
     }
-    const prepare = (listOwner = lists) => {
+    const requests =
+      name === "typing"
+        ? typingPrefixes.map((prefix) => Object.assign({}, opts, { search: prefix }))
+        : [opts];
+    const prepare = (listOwner = lists, request = opts): SessionListFilterParams => {
       const current = projection!;
       if (values["selection-workload"]) {
         return listOwner.prepareProjectedSessionList({
           projection: current,
-          opts,
+          opts: request,
           client,
           now: anchor,
           metadataPrepared: true,
@@ -384,7 +557,7 @@ try {
       const presentation = presentations
         .prepareSessionRowPublication(current, anchor)(undefined, projectRun)
         .getPresentation();
-      const prepared = lists.prepareSessionRowSelection(current, opts, {
+      const prepared = lists.prepareSessionRowSelection(current, request, {
         now: anchor,
         rowContext: presentation.rowContext,
         metadataPrepared: true,
@@ -398,25 +571,80 @@ try {
       };
     };
     const window = { offset: 0, limit: 50, ownerLimit: 0 };
+    const createArm = (
+      armName: string,
+      listOwner: typeof lists,
+      filterOwner: typeof currentFilters,
+      modelOwner: ModelSearchOwner,
+    ) => ({
+      name: armName,
+      prepare: (request = opts) => {
+        const prepared = prepare(listOwner, request);
+        if (baseModelFacts) {
+          const { cfg: modelConfig, modelCatalog, rowContext } = projection!.state;
+          prepared.modelSearchMayMatch = (query) => {
+            const inputs = { cfg: modelConfig, modelCatalog, rowContext, rows: shapeRows };
+            if (modelOwner.prepareSessionRowModelSearch) {
+              return modelOwner.prepareSessionRowModelSearch(inputs)(query);
+            }
+            assert(modelOwner.mayMatchSessionRowModelSearch);
+            return modelOwner.mayMatchSessionRowModelSearch(inputs, query);
+          };
+        }
+        return prepared;
+      },
+      select: (params: ReturnType<typeof prepare>) =>
+        filterOwner.filterSessionEntries(params, window),
+    });
     const arms =
-      baseFilters || baseLists
+      baseFilters || baseLists || baseModelFacts
         ? [
-            {
-              name: "base",
-              prepare: () => prepare(baseLists ?? lists),
-              select: (params: ReturnType<typeof prepare>) =>
-                (baseFilters ?? currentFilters).filterSessionEntries(params, window),
-            },
-            {
-              name: "candidate",
-              prepare: () => prepare(candidateLists),
-              select: (params: ReturnType<typeof prepare>) =>
-                currentFilters.filterSessionEntries(params, window),
-            },
+            createArm(
+              "base",
+              baseLists ?? lists,
+              baseFilters ?? currentFilters,
+              baseModelFacts ?? currentModelFacts,
+            ),
+            createArm("candidate", candidateLists, currentFilters, currentModelFacts),
           ]
-        : [{ name: "selection", prepare, select: lists.selectSessionEntries }];
+        : [
+            {
+              name: "selection",
+              prepare: (request = opts) => prepare(lists, request),
+              select: lists.selectSessionEntries,
+            },
+          ];
     for (const arm of arms) {
-      const expected = roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare()));
+      const readSelection = (request: SessionsListParams) =>
+        roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare(request)));
+      const firstRequest = requests[0]!;
+      const firstCpuStart = process.threadCpuUsage();
+      const firstWallStart = performance.now();
+      const first = readSelection(firstRequest);
+      const firstCpu = process.threadCpuUsage(firstCpuStart);
+      console.error(
+        JSON.stringify({
+          firstSearch: name,
+          search: firstRequest.search,
+          arm: arm.name,
+          cpuMs: (firstCpu.user + firstCpu.system) / 1000,
+          wallMs: performance.now() - firstWallStart,
+        }),
+      );
+      for (const request of requests.slice(0, -1)) {
+        const prefix = `${name}:${request.search}`;
+        const selected = request === firstRequest ? first : readSelection(request);
+        const result = digest(selected);
+        assert.equal(result, golden[prefix] ?? result, `base/candidate result equality: ${prefix}`);
+        golden[prefix] = result;
+      }
+      const expected = requests.length === 1 ? first : readSelection(opts);
+      if (requests.length > 1) {
+        assert(
+          first.totalCount > expected.totalCount && expected.totalCount > 0,
+          "typing narrows the result set",
+        );
+      }
       if (search === "running" || search === "idle") {
         assert(expected.totalCount > 0, `${search} must exercise its real active-run branch`);
         assert(expected.totalCount < sessions, `${search} must distinguish the mixed run states`);
@@ -426,13 +654,16 @@ try {
       }
       golden[name] = digest(expected);
       for (let index = 0; index < warmup; index++) {
-        roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare()));
+        for (const request of requests) {
+          roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare(request)));
+        }
       }
     }
     const count = iterations / pairs;
     for (let pair = 0; pair < pairs; pair++) {
       for (const arm of pair % 2 ? arms.toReversed() : arms) {
-        const read = () => roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare()));
+        const read = (request: SessionsListParams) =>
+          roster.withAgentRosterFactsBatch(cfg, () => arm.select(arm.prepare(request)));
         let targetReads = 0;
         let modelFactsReads = 0;
         let sharingChecks = 0;
@@ -485,8 +716,13 @@ try {
         const start = performance.now();
         let returned = 0;
         let last = expected;
+        const wallSamples: number[] = [];
         for (let index = 0; index < count; index++) {
-          last = read();
+          const started = performance.now();
+          for (const request of requests) {
+            last = read(request);
+          }
+          wallSamples.push(performance.now() - started);
           returned += last.entries.length;
         }
         const elapsedMs = performance.now() - start;
@@ -506,6 +742,7 @@ try {
           arm: arm.name,
           pair,
           iterations: count,
+          requestsPerIteration: requests.length,
           matched: expected.totalCount,
           returned: expected.entries.length,
           filterTargetReads: targetReads,
@@ -515,6 +752,7 @@ try {
           hostLoad,
           cpuMsPerCall: (used.user + used.system) / 1000 / count,
           wallMsPerCall: elapsedMs / count,
+          wallP95Ms: wallSamples.toSorted((a, b) => a - b)[Math.ceil(count * 0.95) - 1],
           allocatedBytesPerCall: profile ? allocationBytes(profile.head) / count : undefined,
           gcMsPerCall: collections.reduce((sum, entry) => sum + entry.duration, 0) / count,
           gcCount: collections.length,
@@ -538,7 +776,6 @@ try {
     assert(baseLists);
     const baseline = await baseLists.listProjectedSessions(request);
     const candidate = await candidateLists.listProjectedSessions(request);
-    // Each non-retained row array gets a fresh UUID, including identical-source calls.
     assert.equal(typeof candidate.rowsRevision, typeof baseline.rowsRevision);
     const responseDigest = digest({ ...candidate, rowsRevision: undefined });
     assert.equal(
@@ -555,10 +792,21 @@ try {
   const result = {
     node: process.version,
     sourceSha256,
+    modelFactsSourceSha256: values["base-model-facts"]
+      ? [
+          values["base-model-facts"],
+          values["candidate-model-facts"] ??
+            new URL("../../src/gateway/session-row-model-facts.ts", import.meta.url),
+        ].map((source) => createHash("sha256").update(readFileSync(source)).digest("hex"))
+      : undefined,
     baseSourceSha256:
-      values["base-list"] || values["base-filter"]
+      values["base-list"] || values["base-filter"] || values["base-model-facts"]
         ? createHash("sha256")
-            .update(readFileSync((values["base-list"] ?? values["base-filter"])!))
+            .update(
+              readFileSync(
+                (values["base-list"] ?? values["base-filter"] ?? values["base-model-facts"])!,
+              ),
+            )
             .digest("hex")
         : undefined,
     mode: values.mode,

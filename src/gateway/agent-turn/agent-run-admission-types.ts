@@ -1,9 +1,9 @@
 import type { ActiveMediaModel } from "../../../packages/media-understanding-common/src/active-model.js";
+import type { ConfiguredAcpTarget } from "../../acp/persistent-bindings.types.js";
 import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../../agents/admitted-run-context.js";
-import type { MainSessionRecoveryPendingTarget } from "../../agents/main-session-recovery/main-session-recovery-store.js";
 import type {
   PreparedModelRuntimeLease,
   PreparedReplyDispatchRuntime,
@@ -16,7 +16,6 @@ import type { registerChatAbortController } from "../chat-abort.js";
 import type { OffloadedRef } from "../chat-attachments.js";
 import type { GatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import type { AgentDeliveryPhaseResult } from "./agent-delivery-phase.js";
-import type { RestoredCronContinuation } from "./agent-handler-helpers.js";
 import type { PreparedAgentRunUserTurn, prepareAgentRunUserTurn } from "./agent-run-user-turn.js";
 import type { AgentTurnIo } from "./types.js";
 
@@ -26,7 +25,6 @@ export type PreparedAgentRunModelRuntime =
       acquireWorkspaceModelRuntime?: never;
     }
   | {
-      /** Retains the dispatch generation until deferred workspace preparation selects its lease. */
       preparedModelRuntimeLease: PreparedModelRuntimeLease;
       acquireWorkspaceModelRuntime: (
         workspaceDir: string | undefined,
@@ -47,8 +45,8 @@ export type PreparedAgentRunDispatch = PreparedAgentRunModelRuntime & {
   effectiveModelOverride?: string;
   effectiveThinking?: string;
   effectiveAllowModelOverride: boolean;
+  configuredAcpTarget?: ConfiguredAcpTarget;
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
-  restoredCronContinuationLifecycleRevision?: string;
   lifecycleStorePath?: string;
   resolvedThreadId?: string | number;
   reactivateSubagent: boolean;
@@ -57,13 +55,11 @@ export type PreparedAgentRunDispatch = PreparedAgentRunModelRuntime & {
   unpersistedOffloadedRefs: OffloadedRef[];
   userTurn: PreparedAgentRunUserTurn;
   workspaceOverride?: string;
-  restoreAdmittedRestartRecoveryInterrupted?: () => Promise<
-    MainSessionRecoveryPendingTarget | undefined
-  >;
 };
 
 export type PrepareAgentRunDispatchParams = Omit<
   Parameters<typeof prepareAgentRunUserTurn>[0],
+  | "admittedOperatorAuthority"
   | "assertCurrent"
   | "assertCompletionCurrent"
   | "abortSignal"
@@ -71,10 +67,10 @@ export type PrepareAgentRunDispatchParams = Omit<
   | "admittedSessionId"
   | "resolvedThreadId"
   | "freshChildStorePath"
+  | "senderIsOwner"
 > & {
   sourceWork: Promise<void>;
   needsImageUnderstanding?: boolean;
-  /** Consumed host-bound child creation facts, never a wire-request option. */
   freshChild?: boolean;
   assertAdmissionCurrent?: () => void;
   hasCurrentClientAuthority?: () => boolean;
@@ -83,10 +79,6 @@ export type PrepareAgentRunDispatchParams = Omit<
   requestedSessionKey?: string;
   preAcceptedReservedSessionKey?: string;
   delivery: AgentDeliveryPhaseResult;
-  restoredCronContinuationIdentity?: Pick<
-    RestoredCronContinuation,
-    "lifecycleRevision" | "sessionId"
-  >;
   providerOverride?: string;
   modelOverride?: string;
   allowModelOverride: boolean;
@@ -96,10 +88,10 @@ export type PrepareAgentRunDispatchParams = Omit<
   ownerDeviceId?: string;
   pendingChatRun?: { sessionKey: string; agentId?: string };
   isOneShotModelRun: boolean;
-  isRestartRecoveryResumeRun: boolean;
   onUserTurnMediaPersisted: () => void;
   agentDedupeKeys: readonly string[];
   getOwnedAgentDedupeKeys: () => readonly string[];
+  releaseUnacceptedReservation: () => boolean;
   io: AgentTurnIo;
   acquireGatewayWorkAdmission: (scope: string) => Promise<void>;
   assertGatewayWorkAdmissionAllowed: () => SessionEntry | undefined;

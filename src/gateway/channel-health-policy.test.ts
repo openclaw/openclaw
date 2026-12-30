@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   evaluateChannelHealth,
+  isChannelAccountStopped,
   resolveChannelHealthState,
   resolveChannelRestartReason,
 } from "./channel-health-policy.js";
@@ -70,6 +71,10 @@ it.each<[Record<string, unknown>, boolean, string, { now?: number; channelId?: s
     "disconnected",
   ],
   [reconnect({ at: 95_000 }), true, "reconnect-grace"],
+  [reconnect({ at: 50_000 }), true, "reconnect-grace", { now: 169_999 }],
+  [reconnect({ at: 50_000 }), false, "disconnected", { now: 170_000 }],
+  [{ ...reconnect({ at: 50_000 }), busy: true }, true, "reconnect-grace", { now: 169_999 }],
+  [{ ...reconnect({ at: 50_000 }), busy: true }, false, "disconnected", { now: 170_000 }],
   [reconnect({ at: -20_001 }), false, "disconnected"],
   [reconnect("socket closed"), false, "disconnected"],
   [reconnect({ at: Number.NaN }), false, "disconnected"],
@@ -98,6 +103,15 @@ it("preserves authored terminal detail above the shared blocked projection", () 
   expect(resolveChannelHealthState(snapshot, policy)).toBe("conflict");
 });
 
+it("shows reconnect grace in channel status", () => {
+  expect(
+    resolveChannelHealthState(
+      { running: true, connected: false, lastDisconnect: { at: 95_000 } },
+      policy,
+    ),
+  ).toBe("reconnect-grace");
+});
+
 it("maps not-running + high reconnect attempts to gave-up", () => {
   expect(
     resolveChannelRestartReason(
@@ -105,4 +119,15 @@ it("maps not-running + high reconnect attempts to gave-up", () => {
       { healthy: false, reason: "not-running" },
     ),
   ).toBe("gave-up");
+});
+
+it.each([
+  [{ lifecycle: "stopped", running: false }, true],
+  [{ lifecycle: "blocked", terminalDisconnect: true, running: false }, true],
+  [{ lifecycle: "blocked", running: true }, false],
+  [{ lifecycle: "recovering", running: false }, false],
+  [{ lifecycle: "ready", running: true }, false],
+  [undefined, false],
+] as const)("reads %j as stopped: %s", (snapshot, stopped) => {
+  expect(isChannelAccountStopped(snapshot)).toBe(stopped);
 });

@@ -29,7 +29,12 @@ function claudeAssistantSnapshot(id: string, content: unknown[]) {
   return { type: "assistant", message: { id, content } };
 }
 
-const reasoning = (text: string, delta = text) => ({ text, delta, isReasoningSnapshot: true });
+const reasoning = (text: string, delta = text) => ({
+  text,
+  delta,
+  isReasoningSnapshot: true,
+  modelProgress: true,
+});
 const thought = (thinking: string, signature?: string) => ({
   type: "thinking",
   thinking,
@@ -169,8 +174,7 @@ describe("createCliJsonlStreamingParser reasoning", () => {
   ])("preserves $name on the visible path", ({ text }) => {
     const { assistant, parser, thinking } = createClaudeTaggedReasoningHarness();
 
-    parser.push(joinJsonlFrames(claudeTextDelta(text), ""));
-    parser.finish();
+    finishCliFrames(parser, claudeTextDelta(text));
 
     expect(thinking).toEqual([]);
     expect(assistant.map((entry) => entry.delta).join("")).toBe(text);
@@ -233,6 +237,30 @@ describe("createCliJsonlStreamingParser reasoning", () => {
       ],
     },
     {
+      name: "keeps fuller reasoning across prefix and full replays before a later delta",
+      frames: [
+        claudeMessageStart("msg-1"),
+        claudeThinkingDelta("Known analysis", 0),
+        claudeAssistantSnapshot("msg-1", [thought("Known")]),
+        claudeAssistantSnapshot("msg-1", [thought("Known analysis")]),
+        claudeThinkingDelta(" more", 0),
+      ],
+      expected: [
+        {
+          text: "Known analysis",
+          delta: "Known analysis",
+          isReasoningSnapshot: true,
+          modelProgress: true,
+        },
+        {
+          text: "Known analysis more",
+          delta: " more",
+          isReasoningSnapshot: true,
+          modelProgress: true,
+        },
+      ],
+    },
+    {
       name: "replaces per-index thinking when assistant snapshots revise non-prefix text",
       frames: [
         claudeThinkingDelta("rough draft", 0),
@@ -265,7 +293,6 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     },
     {
       name: "preserves negative, infinite, and signed-zero thinking indexes",
-      // Raw JSON preserves overflowed numeric exponents and negative zero.
       frames: [
         { index: "-1e400", thinking: "L" },
         { index: "-1e400", thinking: "!" },
@@ -312,6 +339,23 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         reasoning("ACB", "C"),
         reasoning("ACBD", "D"),
       ],
+    },
+    {
+      name: "dedupes one-block replays of thinking streamed at a later block index",
+      frames: [
+        claudeMessageStart("msg-1"),
+        claudeBlockStart({ type: "thinking", thinking: "" }, 0),
+        claudeAssistantSnapshot("msg-1", [thought("", "sig-a")]),
+        claudeBlockStop(0),
+        claudeBlockStart({ type: "thinking", thinking: "" }, 1),
+        claudeThinkingDelta("Summary.", 1),
+        claudeAssistantSnapshot("msg-1", [thought("Summary.", "sig-b")]),
+        claudeBlockStop(1),
+        claudeBlockStart({ type: "text", text: "" }, 2),
+        claudeAssistantSnapshot("msg-1", [answer]),
+        claudeBlockStop(2),
+      ],
+      expected: [reasoning("Summary.")],
     },
     {
       name: "streams indexless thinking deltas from content block framing",
@@ -376,9 +420,9 @@ describe("createCliJsonlStreamingParser reasoning", () => {
 
     expect(thinking).toEqual([]);
     expect(progress).toEqual([
-      { progressTokens: 50 },
-      { progressTokens: 200 },
-      { progressTokens: 300 },
+      { progressTokens: 50, modelProgress: true },
+      { progressTokens: 200, modelProgress: true },
+      { progressTokens: 300, modelProgress: true },
     ]);
   });
 });

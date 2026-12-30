@@ -1,4 +1,4 @@
-import type { RouteLocation } from "@openclaw/uirouter";
+import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTROL_UI_BASE_PATH_ATTRIBUTE } from "../../../src/gateway/control-ui-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -10,15 +10,13 @@ import {
   startModelSetupFirstRunRedirectAfterLocation,
 } from "../pages/model-setup/first-run.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import * as bootstrapConnection from "./bootstrap-connection.ts";
 import { makeLocation, makeRoutingGateway } from "./bootstrap.test-support.ts";
 import { bootstrapApplication as createApplication } from "./bootstrap.ts";
 import type { ApplicationContext } from "./context.ts";
 import * as gatewayStore from "./gateway-store.ts";
 import { loadSettings, saveSettings } from "./settings.ts";
 
-// Startup progress (dynamic imports, gateway subscribe, router start) is not a
-// performance assertion, so these waits must not inherit vi.waitFor's 1s default:
-// under a loaded CI runner that budget expires before startup reaches the step.
 const STARTUP_STEP_WAIT = { timeout: 15_000 };
 let activeRuntime: ReturnType<typeof createApplication> | undefined;
 function bootstrapApplication() {
@@ -61,7 +59,6 @@ describe("bootstrapApplication", () => {
     const gateway = runtime.context.gateway;
     expect(createChannels).not.toHaveBeenCalled();
 
-    // First route use must observe the current connection, not the startup snapshot.
     const request = vi.fn(async () => null);
     const currentSnapshot = {
       ...gateway.snapshot,
@@ -121,7 +118,6 @@ describe("bootstrapApplication", () => {
       await runtime.start();
       expect(startGateway).toHaveBeenCalledOnce();
       expect(changed).toHaveBeenCalledOnce();
-      // The shared Linux bridge must not receive a Mac-only action.
       expect(postMessage).not.toHaveBeenCalled();
       runtime.stop();
       expect(Reflect.get(window, "__OPENCLAW_NATIVE_GATEWAY_HEALTH__")).toMatchObject({
@@ -247,7 +243,7 @@ describe("bootstrapApplication", () => {
     });
     expect(request).not.toHaveBeenCalled();
     expect(replaceRoute).toHaveBeenCalledOnce();
-    expect(replaceRoute).toHaveBeenCalledWith("model-setup", { search: "?firstRun=1" });
+    expect(replaceRoute).toHaveBeenCalledWith("model-providers", { search: "?firstRun=1" });
   });
 
   it("does not replace a user route with the deferred default chat location", async () => {
@@ -260,8 +256,7 @@ describe("bootstrapApplication", () => {
       history: { location: () => currentLocation, replace: vi.fn() },
       initialLocationReady: Promise.resolve(makeLocation("/chat/main")),
       installLocation,
-      shouldInstallLocation: () =>
-        isDefaultChatLanding(currentLocation, "", applicationRoutes.routeIdFromPath),
+      shouldInstallLocation: () => isDefaultChatLanding(currentLocation, ""),
     });
 
     expect(installLocation).not.toHaveBeenCalled();
@@ -411,11 +406,134 @@ describe("bootstrapApplication", () => {
     pushState.mockClear();
     replaceState.mockClear();
 
-    // Re-clicking the active nav item: no new history entry, Back stays live.
     await runtime.context.navigateAndWait("about");
 
     expect(pushState).not.toHaveBeenCalled();
     expect(replaceState).toHaveBeenCalledWith({}, "", "/settings/about");
+  });
+
+  it("preserves prototype-backed history methods in the router delegate", async () => {
+    const prepare = bootstrapConnection.prepareApplicationStartup;
+    let original: RouterHistory | undefined;
+    vi.spyOn(bootstrapConnection, "prepareApplicationStartup").mockImplementation(() => {
+      const initial = prepare();
+      original = initial.history;
+      return { ...initial, history: Object.create(initial.history) as RouterHistory };
+    });
+    let delegated: RouterHistory | undefined;
+    vi.spyOn(applicationRoutes, "startApplicationRouter").mockImplementation(
+      async (_router, history) => {
+        delegated = history;
+      },
+    );
+    const runtime = openAt("/settings/appearance");
+    vi.spyOn(runtime.context.gateway, "start").mockImplementation(() => {});
+    await runtime.start();
+    expect(delegated!.location()).toEqual(original!.location());
+    const listener = vi.fn();
+    const listen = vi.spyOn(original!, "listen");
+    const stop = delegated!.listen(listener);
+    try {
+      expect(listen).toHaveBeenCalledExactlyOnceWith(listener);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["valid", "stale", "different target", "no write", "throw"] as const)(
+    "scopes canonical history facts to the delegated write (%s)",
+    async (scenario) => {
+      let delegated: RouterHistory | undefined;
+      vi.spyOn(applicationRoutes, "startApplicationRouter").mockImplementation(
+        async (_router, history) => {
+          delegated = history;
+        },
+      );
+      const runtime = openAt("/settings/appearance");
+      vi.spyOn(runtime.context.gateway, "start").mockImplementation(() => {});
+      await runtime.start();
+      expect(delegated).toBeDefined();
+      const source = makeLocation("/settings/appearance");
+      const target = makeLocation("/settings/about");
+      const atWrite: Array<typeof runtime.context.canonicalHistoryWrite> = [];
+      const originalReplace = window.history.replaceState.bind(window.history);
+      let failWrite = scenario === "throw";
+      vi.spyOn(window.history, "replaceState").mockImplementation((data, unused, url) => {
+        atWrite.push(runtime.context.canonicalHistoryWrite);
+        if (failWrite) {
+          failWrite = false;
+          throw new Error("History write failed");
+        }
+        originalReplace(data, unused, url);
+      });
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(runtime.router, "navigate").mockImplementation(async () => {
+        if (scenario !== "no write") {
+          delegated!.replace(scenario === "different target" ? source : target);
+        }
+        expect(runtime.context.canonicalHistoryWrite).toBeUndefined();
+      });
+
+      runtime.context.replace(
+        "about",
+        target,
+        scenario === "stale" ? makeLocation("/stale") : source,
+      );
+
+      expect(runtime.context.canonicalHistoryWrite).toBeUndefined();
+      expect(atWrite).toEqual(
+        scenario === "no write"
+          ? []
+          : scenario === "valid" || scenario === "throw"
+            ? [{ source, destination: target }]
+            : [undefined],
+      );
+      await Promise.resolve();
+      if (scenario === "throw") {
+        expect(logged).toHaveBeenCalledOnce();
+      }
+      atWrite.length = 0;
+      delegated!.replace(target);
+      expect(atWrite).toEqual([undefined]);
+    },
+  );
+
+  it("masks a canonical history fact during a nested ordinary write", async () => {
+    let delegated: RouterHistory | undefined;
+    vi.spyOn(applicationRoutes, "startApplicationRouter").mockImplementation(
+      async (_router, history) => {
+        delegated = history;
+      },
+    );
+    const runtime = openAt("/settings/appearance");
+    vi.spyOn(runtime.context.gateway, "start").mockImplementation(() => {});
+    await runtime.start();
+    const source = makeLocation("/settings/appearance");
+    const target = makeLocation("/settings/about");
+    const facts: Array<typeof runtime.context.canonicalHistoryWrite> = [];
+    let nested = false;
+    vi.spyOn(runtime.router, "navigate").mockImplementation(
+      async (_route, _context, _options, next) => {
+        delegated!.replace(next!);
+      },
+    );
+    vi.spyOn(window.history, "replaceState").mockImplementation(() => {
+      facts.push(runtime.context.canonicalHistoryWrite);
+      if (!nested) {
+        nested = true;
+        runtime.context.replace("about", target);
+        facts.push(runtime.context.canonicalHistoryWrite);
+      }
+    });
+
+    runtime.context.replace("about", target, source);
+
+    expect(facts).toEqual([
+      { source, destination: target },
+      undefined,
+      { source, destination: target },
+    ]);
+    expect(runtime.context.canonicalHistoryWrite).toBeUndefined();
   });
 
   it("consumes an unscoped initial-location abort after stop wins early startup", async () => {
@@ -449,8 +567,6 @@ describe("bootstrapApplication", () => {
     vi.spyOn(gatewayStore, "createApplicationGateway").mockImplementation((...args) => {
       const gateway = createGateway(...args);
       const subscribe = gateway.subscribe;
-      // The released-link resolver subscribes during construction. Keep the
-      // real owner cold and track its subscriptions before bootstrap sees it.
       vi.spyOn(gateway, "start").mockImplementation(() => {});
       vi.spyOn(gateway, "subscribe").mockImplementation((listener) => {
         activeSubscriptions.add(listener);
@@ -470,7 +586,6 @@ describe("bootstrapApplication", () => {
       throw new Error("expected application lifecycle signal");
     }
     signal.addEventListener("abort", () => {
-      // Readiness retires on abort, before the other application disposers run.
       for (const listener of constructionSubscriptions) {
         if (!activeSubscriptions.has(listener)) {
           readinessSubscriptions.add(listener);
@@ -494,20 +609,40 @@ describe("bootstrapApplication", () => {
     expect(routerStart).not.toHaveBeenCalled();
   });
 
-  it("stops the router immediately and again after an in-flight start settles", async () => {
-    const runtime = openAt("/settings/appearance", "main");
-    const routerStarted = createDeferred();
-    const routerStart = vi.spyOn(runtime.router, "start").mockReturnValue(routerStarted.promise);
+  it("keeps a stopped dynamic route retired when its in-flight start settles", async () => {
+    const runtime = openAt("/chat/main/chat/proof", "agent:main:chat:proof");
+    const component = createDeferred<{ renderSolid: () => null }>();
+    vi.spyOn(runtime.router.getRoute("chat")!, "component").mockReturnValue(component.promise);
+    const routerStart = vi.spyOn(runtime.router, "start");
     const routerStop = vi.spyOn(runtime.router, "stop");
 
     const start = runtime.start();
     await vi.waitFor(() => expect(routerStart).toHaveBeenCalledOnce(), STARTUP_STEP_WAIT);
+    const pending = runtime.router.getState().pendingMatches[0];
+    expect(pending?.routeId).toBe("chat");
     runtime.stop();
     expect(routerStop).toHaveBeenCalledOnce();
+    expect(pending?.abortController.signal.aborted).toBe(true);
+    const stoppedState = runtime.router.getState();
+    const stoppedLocation = window.location.href;
+    const lateRoutes: string[] = [];
+    const unsubscribe = runtime.router.subscribe((state) => {
+      lateRoutes.push(
+        ...state.matches.map((match) => match.routeId),
+        ...state.pendingMatches.map((match) => match.routeId),
+      );
+    });
 
-    routerStarted.resolve();
-    await start;
-    expect(routerStop).toHaveBeenCalledTimes(2);
+    try {
+      component.resolve({ renderSolid: () => null });
+      await start;
+      expect(routerStop).toHaveBeenCalledTimes(2);
+      expect(lateRoutes).toEqual([]);
+      expect(runtime.router.getState()).toEqual(stoppedState);
+      expect(window.location.href).toBe(stoppedLocation);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("resolves runtime startup when the initial route is not found", async () => {

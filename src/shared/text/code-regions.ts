@@ -12,6 +12,44 @@ import { isInsideCode } from "./code-ranges.js";
 export { findCodeRegions };
 export type { CodeRegion } from "./code-ranges.js";
 
+export function createCodeRegionResolver() {
+  const scans: Array<{
+    text: string;
+    retainStart: number;
+    regions: ReturnType<typeof findCodeRegions>;
+  }> = [];
+  return (text: string): ReturnType<typeof findCodeRegions> => {
+    if (!/[`~\t]| {4}/u.test(text)) {
+      return [];
+    }
+    const index = scans.findIndex((scan) => text.startsWith(scan.text));
+    const previous = index < 0 ? undefined : scans.splice(index, 1)[0];
+    if (previous?.text === text) {
+      scans.unshift(previous);
+      return previous.regions;
+    }
+    const offset = previous?.retainStart ?? 0;
+    const tail = text.slice(offset);
+    const ownership = findCodeOwnership(tail);
+    const retain = ownership.definitions.length ? 0 : ownership.retainStart;
+    const lineStart =
+      retain === 0
+        ? 0
+        : Math.max(tail.lastIndexOf("\n", retain - 1), tail.lastIndexOf("\r", retain - 1)) + 1;
+    for (const region of ownership.regions) {
+      region.start += offset;
+      region.end += offset;
+    }
+    const regions = [
+      ...(previous?.regions.filter((region) => region.end <= offset) ?? []),
+      ...ownership.regions,
+    ];
+    scans.unshift({ text, retainStart: offset + lineStart, regions });
+    scans.length = Math.min(scans.length, 2);
+    return regions;
+  };
+}
+
 export {
   createTextPartCodeRegionResolver,
   isInsideCode,
@@ -20,7 +58,6 @@ export {
   projectLinesOutsideCode,
 } from "./code-ranges.js";
 
-/** Canonical code ranges, stable-prefix boundary, and completed top-level paragraphs. */
 export function findCodeOwnership(
   text: string,
   options?: Parameters<typeof parseMarkdownOwnership>[1],
@@ -29,12 +66,65 @@ export function findCodeOwnership(
   return ownership;
 }
 
-/** Stable retained Markdown boundary and the context required to resume its tail. */
+export function createCodeOwnershipResolver() {
+  let ownershipSource = "";
+  let openBlock = false;
+  let ownership: ReturnType<typeof findCodeOwnership> | undefined;
+  return (text: string) => {
+    const last = ownership?.regions.at(-1);
+    const partialContainerLine =
+      last?.block &&
+      last.end < ownershipSource.length &&
+      /^[ \t>]*$/u.test(
+        ownershipSource.slice(
+          Math.max(ownershipSource.lastIndexOf("\n"), ownershipSource.lastIndexOf("\r")) + 1,
+        ),
+      );
+    if (
+      ownership &&
+      !partialContainerLine &&
+      !text.includes("\n", ownershipSource.length) &&
+      !text.includes("\r", ownershipSource.length) &&
+      (!last?.block || last.end !== ownershipSource.length || openBlock) &&
+      canReuseMarkdownOwnership(ownershipSource, text, ownership)
+    ) {
+      if (openBlock && last) {
+        ownership = {
+          ...ownership,
+          regions: [...ownership.regions.slice(0, -1), { ...last, end: text.length }],
+        };
+      }
+      ownershipSource = text;
+      return ownership;
+    }
+    ownership = findCodeOwnership(text);
+    ownershipSource = text;
+    const tail = ownership.regions.at(-1);
+    const lineStart = tail
+      ? Math.max(text.lastIndexOf("\n", tail.start - 1), text.lastIndexOf("\r", tail.start - 1)) + 1
+      : 0;
+    const topLevel = tail && /^ {0,3}$/u.test(text.slice(lineStart, tail.start));
+    openBlock = Boolean(
+      tail?.block &&
+      tail.end === text.length &&
+      ((topLevel && scanFenceSpans(text.slice(tail.start)).state.open) ||
+        /^(?: {4}|\t)/u.test(
+          text.slice(Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1),
+        )),
+    );
+    return ownership;
+  };
+}
+
 export function findTextCheckpoint(
   text: string,
   referenceLength: number,
   resolveOwnership: (text: string) => ReturnType<typeof findCodeOwnership>,
-) {
+): {
+  offset: number;
+  context: string;
+  definitions?: ReturnType<typeof findCodeOwnership>["definitions"];
+} {
   const state = createProtectionScanState();
   let cursor = referenceLength;
   let lastLineStart = cursor;
@@ -43,13 +133,25 @@ export function findTextCheckpoint(
     const line = text.slice(cursor, end + 1);
     const inFence = Boolean(state.fenceChar);
     advanceProtectionScanState(state, line);
-    // References, image descriptions, and setext headings can need earlier paragraph context.
-    if (
-      state.paragraphAmbiguous ||
-      state.structuralUnknown ||
-      (!inFence && !state.fenceChar && /\[|^ {0,3}=+[ \t]*\r?\n$/.test(line))
-    ) {
-      const ownership = resolveOwnership(text);
+    const bracketLine = !inFence && !state.fenceChar && /\[|^ {0,3}=+[ \t]*\r?\n$/.test(line);
+    const needsParagraphContext =
+      state.paragraphAmbiguous || state.structuralUnknown || bracketLine;
+    let ownership: ReturnType<typeof resolveOwnership> | undefined;
+    if (needsParagraphContext) {
+      ownership = resolveOwnership(text);
+    }
+    const completedLegacyToolTag =
+      bracketLine &&
+      line.includes("[") &&
+      !state.paragraphAmbiguous &&
+      !state.structuralUnknown &&
+      !/[[(]/.test(line.replace(/\[\s*\/?\s*TOOL_(?:CALL|RESULT)\s*\]/gi, "")) &&
+      !ownership?.continuation &&
+      ownership?.definitions.length === 0;
+    if (needsParagraphContext && !completedLegacyToolTag && ownership) {
+      if (ownership.continuation) {
+        return { ...ownership.continuation, definitions: ownership.definitions };
+      }
       const retain = ownership.retainStart;
       let start = retain === 0 ? 0 : text.lastIndexOf("\n", retain - 1) + 1;
       const startsDefinition = ownership.definitions.some(
@@ -62,7 +164,6 @@ export function findTextCheckpoint(
             definition.end <= start &&
             /^[ \t]*(?:\r\n|\r|\n)[ \t]*$/.test(text.slice(definition.end, start)),
         );
-        // A synthetic blank after a definition would turn adjacent indented prose into code.
         if (adjacentDefinition) {
           start = text.lastIndexOf("\n", adjacentDefinition.start - 1) + 1;
         }
@@ -88,13 +189,11 @@ export function findTextCheckpoint(
     closedFence = inFence && !state.fenceChar;
   }
   if (state.fenceChar) {
-    // Only the proven top-level fence is carried; its settled body is never parsed again.
     return { offset: cursor, context: state.fenceChar.repeat(state.fenceLength) + "\n" };
   }
   return { offset: closedFence ? cursor : lastLineStart, context: "" };
 }
 
-/** Reuse a parsed prefix only when an append cannot change Markdown ownership. */
 export function canReuseMarkdownOwnership(
   previousText: string,
   nextText: string,
@@ -110,7 +209,6 @@ export function canReuseMarkdownOwnership(
   );
 }
 
-/** Reuse a parsed prefix only when appending `appended` cannot change Markdown ownership. */
 export function canReuseMarkdownOwnershipForAppend(
   previousText: string,
   appended: string,
@@ -136,16 +234,17 @@ export function canReuseMarkdownOwnershipForAppend(
   if (!ownership) {
     return true;
   }
+  if (/[>)]/u.test(appended) && previousText.includes("<")) {
+    return false;
+  }
   if (ownership.unsettledDefinitionStarts.length > 0) {
     return false;
   }
 
-  // Image alt text can stop treating inline delimiters as code when its link closes.
   if (ownership.unresolvedImageCodeStart !== undefined && /[\x5b\x5d():]/u.test(appended)) {
     return false;
   }
 
-  // Inline code inside a streamed link title stops being code when the title closes.
   if (
     ownership.retainStart < previousText.length &&
     completesInlineLinkTitleForAppend(previousText, appended, ownership.retainStart)
@@ -153,14 +252,11 @@ export function canReuseMarkdownOwnershipForAppend(
     return false;
   }
 
-  // Unresolved image code can become alt text when a later reference definition arrives.
   let suffixStart = Math.max(0, previousText.length - 2005);
   const unresolvedImageCodeStart = ownership.unresolvedImageCodeStart;
   if (unresolvedImageCodeStart !== undefined && /[>\r\n]/u.test(appended)) {
     forEachReferenceDefinitionCandidate(previousText, (definitionStart) => {
       if (definitionStart >= unresolvedImageCodeStart) {
-        // Labels may span several lines and destinations are unbounded. Keep the
-        // complete candidate when a later append can close its destination.
         suffixStart = Math.min(suffixStart, definitionStart);
         return false;
       }
@@ -230,15 +326,12 @@ function invalidatesGfmTableDelimiter(previousText: string, appended: string) {
   return Boolean(stripBlockquotePrefixes(tail.slice(headerBreak + 1, headerEnd)).trim());
 }
 
-/** Visit possible definition labels at line starts without ambiguous regex backtracking. */
 function forEachReferenceDefinitionCandidate(text: string, visit: (labelStart: number) => boolean) {
   let lineStart = 0;
   while (lineStart <= text.length) {
     const lineEnd = findLineEnd(text, lineStart);
     const labelStart = findReferenceDefinitionLabelStart(text, lineStart, lineEnd);
-    if (labelStart >= 0 && !hasReferenceDefinitionColon(text, labelStart)) {
-      // This line has no complete definition label. Keep looking at later lines.
-    } else if (labelStart >= 0 && !visit(labelStart)) {
+    if (labelStart >= 0 && hasReferenceDefinitionColon(text, labelStart) && !visit(labelStart)) {
       return;
     }
 
@@ -366,9 +459,6 @@ function completesInlineLinkTitleForAppend(
 
   const sourceStart = Math.min(retainStart, previousText.length);
   const previousSource = previousText.slice(sourceStart);
-  // Link destinations can contain balanced parentheses, and title whitespace
-  // can cross a line ending. Keep this candidate scan permissive: false positives
-  // only trigger a canonical ownership refresh.
   return /\]\([\s\S]*?\s["'(][\s\S]*$/u.test(previousSource);
 }
 

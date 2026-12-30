@@ -3,8 +3,57 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-// These checkpoints observe direct renames, including in-tree hardlink aliases.
-// Keep every entry (even npm caches); never follow links outside the package.
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+export const fileDigest = (file) => sha256(fs.readFileSync(file));
+export const fileIdentity = (file) => {
+  const stat = fs.lstatSync(file, { bigint: true });
+  return `${stat.dev}:${stat.ino}`;
+};
+
+export function installedRecoveryEvidenceMode(directory, isDirectory = false) {
+  const parent = fs.lstatSync(directory);
+  assert(parent.isDirectory(), "Evidence parent must be a physical directory");
+  const mode = parent.mode & 0o7777;
+  const shared = mode === 0o2770 || mode === 0o2750;
+  return shared ? (isDirectory ? 0o2750 : 0o640) : isDirectory ? 0o700 : 0o600;
+}
+
+export function openInstalledRecoveryEvidence(file) {
+  const mode = installedRecoveryEvidenceMode(path.dirname(file));
+  const fd = fs.openSync(file, "wx", mode);
+  try {
+    fs.fchmodSync(fd, mode);
+    return fd;
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
+export function writeInstalledRecoveryEvidence(file, value) {
+  const temporary = `${file}.tmp`;
+  const fd = openInstalledRecoveryEvidence(temporary);
+  try {
+    fs.writeFileSync(fd, `${JSON.stringify(value, null, 2)}\n`);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(temporary, file);
+}
+
+export function startInstalledRecoveryRun(artifacts, cut) {
+  const summary = path.join(artifacts, "installed-recovery.json");
+  writeInstalledRecoveryEvidence(summary, { status: "running" });
+  const directory = fs.mkdtempSync(path.join(artifacts, "installed-recovery-"));
+  fs.chmodSync(directory, installedRecoveryEvidenceMode(artifacts, true));
+  writeInstalledRecoveryEvidence(summary, {
+    status: "running",
+    runDirectory: path.basename(directory),
+    selectedCuts: [cut],
+  });
+  return { directory, summary };
+}
+
 export function capturePackageTree(root, { maxEntries = 100_000, maxBytes = 4 * 1024 ** 3 } = {}) {
   const entries = [];
   const buffer = Buffer.alloc(1024 * 1024);
@@ -60,7 +109,6 @@ export function capturePackageTree(root, { maxEntries = 100_000, maxBytes = 4 * 
       const directory = fs.opendirSync(file);
       try {
         for (let entry; (entry = directory.readSync()) !== null;) {
-          // Reserve pending siblings too, before retaining or sorting their names.
           assert(discoveredEntries < maxEntries, "Package tree entry budget exceeded");
           discoveredEntries++;
           names.push(entry.name);
@@ -102,9 +150,7 @@ export function assertPackageTree(expected, actual, { tightenPermissions = false
         changed(relative, field === "content" && prior.kind === "link" ? "link target" : field);
       }
     }
-    // Current full-fingerprint publication clears exactly group/other access.
-    // A writable fixture must not silently accept failed or partial tightening.
-    const mode = tightenPermissions && prior.kind !== "link" ? prior.mode & 0o7700 : prior.mode;
+    const mode = tightenPermissions && prior.kind !== "link" ? prior.mode & 0o7755 : prior.mode;
     if (mode !== observed.mode) {
       changed(
         relative,

@@ -1,15 +1,21 @@
 import type { Writable } from "node:stream";
+import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { settlesWithin } from "../shared/settle-within.js";
-import { createChildAdapter } from "./supervisor/adapters/child.js";
+import { recordUnobservedProcessExecution } from "./process-execution-witness.js";
+import { createChildAdapter, type ChildAdapter } from "./supervisor/adapters/child.js";
 import type {
   AwaitedStdoutConsumer,
   ProcessCleanupResult,
-  SpawnProcessAdapter,
   SpawnSecretInput,
 } from "./supervisor/types.js";
 
-export type OwnedStdioProcess = SpawnProcessAdapter<NodeJS.Signals | null> &
-  Required<Pick<SpawnProcessAdapter<NodeJS.Signals | null>, "onExit" | "onError">>;
+export type OwnedStdioProcess = ChildAdapter;
+
+const relayStartupFailures = new WeakSet<Error>();
+
+export function isOwnedStdioRelayFailure(error: unknown): boolean {
+  return error instanceof Error && relayStartupFailures.has(error);
+}
 
 export class OwnedStdioCleanupError extends Error {}
 
@@ -19,14 +25,12 @@ export type OwnedStdioProcessOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   exactEnv?: true;
-  /** Preserve the configured Windows wrapper's shipped Node shell launch contract. */
   windowsShell?: true;
   abortSignal?: AbortSignal;
-  /** Consume stderr through a native pipe instead of callback observation. */
   stderrDestination?: Writable;
   secretInput?: SpawnSecretInput;
   assertCurrent?: () => void;
-  /** Require explicit stdin.end(); host loss kills the child before input EOF. */
+  prepareTargetSpawn?: () => void | Promise<void>;
   terminateOnHostLoss?: true;
   stdoutConsumption?: "awaited";
 };
@@ -40,7 +44,9 @@ export function createOwnedStdioProcess(
 export async function createOwnedStdioProcess(
   params: OwnedStdioProcessOptions,
 ): Promise<OwnedStdioProcess> {
-  let startupCleanup: Promise<boolean> | undefined;
+  recordUnobservedProcessExecution();
+  let startingRelay = process.platform !== "win32";
+  let startupCleanup: Promise<{ failure?: unknown }> | undefined;
   try {
     const { adapter, ready } = await createChildAdapter({
       ...params,
@@ -48,27 +54,34 @@ export async function createOwnedStdioProcess(
       stdinMode: "pipe-open",
       onSpawnCleanup: (cleanup) => {
         startupCleanup = cleanup.then(
-          () => true,
-          () => false,
+          () => ({}),
+          (failure: unknown) => ({ failure }),
         );
       },
     });
+    startingRelay = false;
     await ready;
     return adapter;
   } catch (error) {
-    if (
-      startupCleanup &&
-      (!(await settlesWithin(startupCleanup, 500)) || !(await startupCleanup))
-    ) {
-      throw new OwnedStdioCleanupError("stdio startup cleanup did not confirm closure", {
-        cause: error,
-      });
+    if (startingRelay && error instanceof Error) {
+      relayStartupFailures.add(error);
     }
-    throw error;
+    if (!startupCleanup) {
+      throw error;
+    }
+    const cleanup = (await settlesWithin(startupCleanup, 5_000))
+      ? await startupCleanup
+      : { failure: new Error("stdio startup cleanup did not settle within 5s") };
+    if (!("failure" in cleanup)) {
+      throw error;
+    }
+    throw new OwnedStdioCleanupError(
+      `${formatErrorMessage(error)}; stdio startup cleanup also did not confirm closure, so restart the Gateway before retrying`,
+      { cause: new AggregateError([error, cleanup.failure], formatErrorMessage(error)) },
+    );
   }
 }
 
-/** Protocol EOF requests shutdown; only the spawn owner can certify descendant extinction. */
 export async function closeOwnedStdioProcess(
   process: OwnedStdioProcess,
   options: { graceMs?: number; force?: boolean } = {},
@@ -83,7 +96,6 @@ export async function closeOwnedStdioProcess(
       try {
         process.stdin?.end();
       } catch {
-        // Broken input cannot prevent the spawn owner from reclaiming the process tree.
         process.kill("SIGTERM");
       }
       const graceMs = options.graceMs ?? 2_000;
@@ -96,8 +108,6 @@ export async function closeOwnedStdioProcess(
     } else {
       process.kill("SIGKILL");
     }
-    // Hard cancellation has a terminal deadline at the process owner. Join it
-    // rather than imposing a shorter wait that can discard valid late cleanup.
     const failure = (await settled).find(
       (result): result is PromiseRejectedResult => result.status === "rejected",
     );

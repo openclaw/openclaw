@@ -1,14 +1,21 @@
 import { createEffect, flush } from "solid-js";
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-session-presentation.test/"} */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import type { SessionState } from "../../lib/sessions/session-capability.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
+import { chatSessionPresentationTitle } from "./chat-pane-session-presentation.ts";
 import { createTestChatPane, nativeHistoryMessage } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
+import { resolveSessionDiffSidebarContent } from "./components/chat-session-workspace.ts";
+import { observeChatCache } from "./session-message-cache.ts";
+import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-events.ts";
+import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -90,6 +97,113 @@ const presentationChanges: Record<
 };
 
 describe("chat pane session presentation", () => {
+  it.each(["diff", "other"] as const)(
+    "retires the pending diff across removal with %s selected",
+    async (selection) => {
+      const { state, selected } = fixture();
+      const totals = { sessionKey: selected.key, files: [], additions: 3, deletions: 0 };
+      const pending = createDeferred<typeof totals>();
+      const request = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(totals);
+      state.client = createGatewayBrowserClientFixture({ request });
+      state.hello = gatewayHelloForMethods(["sessions.diff"], ["operator.read"]);
+      const ready = {
+        ...selected,
+        workspaceReadDisabledReason: null,
+        worktreeState: "ready" as const,
+      };
+      state.sessionsResult = sessionsResult([ready]);
+      const before = resolveSessionDiffSidebarContent(state);
+      if (before?.kind !== "session-diff") {
+        throw new Error("Expected a readable checkout");
+      }
+      const other = { kind: "unavailable", message: "Another panel selection" } as const;
+      state.sidebarContent = selection === "diff" ? before : other;
+      const scope = { scope: "uncommitted" } as const;
+      const oldSummary = before.load(scope, { summaryOnly: true });
+      state.sessionsResult = sessionsResult(
+        [
+          {
+            ...ready,
+            worktreeState: "removed-fresh",
+            workspaceReadDisabledReason: "Read restricted",
+          },
+        ],
+        2,
+      );
+      state.sessionsResult = sessionsResult([ready], 3);
+
+      expect(state.sidebarContent).toBe(selection === "diff" ? null : other);
+      const restored = resolveSessionDiffSidebarContent(state);
+      if (restored?.kind !== "session-diff") {
+        throw new Error("Expected a restored checkout");
+      }
+      await expect(before.load(scope)).rejects.toThrow();
+      expect(request).toHaveBeenCalledTimes(1);
+      const freshSummary = restored.load(scope, { summaryOnly: true });
+      pending.resolve({ ...totals, additions: 99 });
+      await Promise.all([oldSummary, freshSummary]);
+      expect(restored.uncommitted?.additions).toBe(3);
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("leaves deletion retirement to the shell across repeated roster publications", () => {
+    const f = fixture();
+    const store = new SessionSnapshotStore(f.state.chatMessagesBySession);
+    store.connect();
+    observeChatCache(f.state.chatMessagesBySession, store);
+    const invalidations: string[] = [];
+    const stop = subscribeSnapshotInvalidation(({ sessionKey }) => {
+      if (sessionKey) {
+        invalidations.push(sessionKey);
+      }
+    });
+    onTestFinished(async () => {
+      stop();
+      store.disconnect();
+      await store.whenIdle();
+    });
+    const next = {
+      ...f.publication,
+      deletedSessions: [{ key: f.foreign.key, retireBeforeRevision: 1 }],
+    };
+    for (let index = 0; index < 20; index += 1) {
+      f.publish({ ...next });
+    }
+    expect(invalidations).toEqual([]);
+  });
+  it("uses create metadata only until the title owner has a session row", () => {
+    const f = fixture();
+    Object.assign(f.state.sessions.presentation, { result: null });
+    expect(chatSessionPresentationTitle(f.state, undefined, "", false, "")).toBe("");
+    expect(chatSessionPresentationTitle(f.state, undefined, "", true, "Created title")).toBe(
+      "Created title",
+    );
+    const canonical = { ...f.selected, label: "Renamed after creation" };
+    Object.assign(f.state.sessions.presentation, { result: sessionsResult([canonical], 2) });
+    expect(chatSessionPresentationTitle(f.state, undefined, "", false, "Created title")).toBe(
+      canonical.label,
+    );
+    Object.assign(f.state.sessions.presentation, { result: null });
+    expect(
+      chatSessionPresentationTitle(
+        f.state,
+        { ...f.selected, label: undefined, derivedTitle: "Derived title" },
+        "",
+        false,
+        "Created title",
+      ),
+    ).toBe("Derived title");
+    expect(
+      chatSessionPresentationTitle(
+        undefined,
+        { key: "agent:main:main", kind: "direct" },
+        "",
+        false,
+        "Created title",
+      ),
+    ).toBe("Main session");
+  });
   it.each(Object.entries(presentationChanges))(
     "redraws when the visible %s presentation changes",
     (_change, change) => {

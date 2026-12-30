@@ -1,25 +1,30 @@
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
-import type { SessionEntry } from "../../config/sessions.js";
+import { parseCliOutput } from "../../agents/cli-output.js";
+import { createGeminiBackend } from "../../agents/cli-output.test-helpers.js";
+import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/sessions.js";
+import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
+import { createSessionGoal } from "../../config/sessions/goals.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
-import { drainSessionStoreWriterQueuesForTest } from "../../config/sessions/store-writer-state.test-support.js";
-import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db-disposal.js";
 import {
-  closeOpenClawAgentDatabasesAsync,
   getOpenClawAgentDatabaseIfOpen,
-  isOpenClawAgentDatabaseOpen,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
 import { recordTurnCompaction } from "./agent-runner-compaction-accounting.js";
+import { useReplyAccountingDatabase } from "./agent-runner-delivery-suite.test-support.js";
 import {
   agentAccountingPersistenceDiagnostic as diagnostic,
   createAgentAccountingPersistenceFixture,
@@ -30,34 +35,16 @@ import { registerAccountingReplacementRaceCases } from "./agent-runner-result-ac
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import { createFollowupRunner } from "./followup-runner.js";
 import * as followupExecution from "./followup-turn-execution.js";
+import { isAutomaticSuccessorCurrent } from "./goal-continuation.js";
 import * as followupAdmission from "./reply-agent-turn-preparation.js";
-import { createReplyRestartRecoveryClaimController } from "./restart-recovery-claim.js";
-import { createReplyRecoveryActorFixture } from "./restart-recovery-claim.test-support.js";
 import { incrementCompactionCount } from "./session-updates.js";
-import { createMockTypingController } from "./test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const turnUsage = Object.freeze({ input: 120, output: 8 });
 const persistedTurnUsage = { inputTokens: 120, outputTokens: 8 };
 const operations: ReplyOperation[] = [];
-let suiteRoot: string;
-let storePath: string;
 let fixtureSequence = 0;
-beforeAll(() => {
-  // openclaw-temp-dir: allow suite database root drains before removal
-  suiteRoot = fs.mkdtempSync(
-    path.join(fs.realpathSync.native(os.tmpdir()), "openclaw-accounting-suite-"),
-  );
-  storePath = path.join(suiteRoot, "openclaw-agent.sqlite");
-  openOpenClawAgentDatabase({ agentId: "main", path: storePath });
-});
-afterAll(async () => {
-  await drainSessionStoreWriterQueuesForTest();
-  await disposeOpenClawAgentDatabaseByPath(storePath);
-  await closeOpenClawAgentDatabasesAsync(suiteRoot);
-  expect(isOpenClawAgentDatabaseOpen(storePath)).toBe(false);
-  fs.rmSync(suiteRoot, { recursive: true, force: true });
-});
+const database = useReplyAccountingDatabase();
 afterEach(() => {
   for (const operation of operations.splice(0)) {
     operation.complete();
@@ -67,7 +54,7 @@ async function createFixture(
   options: Partial<Parameters<typeof createAgentAccountingPersistenceFixture>[0]> = {},
 ) {
   return createAgentAccountingPersistenceFixture({
-    storePath,
+    storePath: database.storePath,
     root: options.root ?? tempDirs.make("openclaw-context-pressure-"),
     fixtureId: ++fixtureSequence,
     registerOperation: (operation) => operations.push(operation),
@@ -76,41 +63,6 @@ async function createFixture(
 }
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
-function createRecoveryFixture(
-  { context, sessionId, turn }: Fixture,
-  admissionRunId: string,
-  lane: "ordinary" | "followup" = "ordinary",
-) {
-  const scope = { agentId: "main", storePath, sessionKey: context.sessionKey! };
-  const getSessionId = () => sessionId;
-  const actor = createReplyRecoveryActorFixture({
-    ...scope,
-    getSessionId,
-    operation: lane === "followup" ? turn.operation : context.replyOperation,
-  });
-  return Object.assign(actor, {
-    controller: createReplyRestartRecoveryClaimController({
-      ...scope,
-      getEntry: () => (lane === "followup" ? turn.session.current() : context.activeSessionEntry),
-      setEntry(next) {
-        if (lane === "followup") {
-          turn.session.publish(next);
-        } else {
-          context.activeSessionEntry = next;
-          context.activeSessionStore![context.sessionKey!] = next;
-        }
-      },
-      acquireSessionActor: () => actor.acquireSessionActor(),
-      admissionRunId,
-      executionRunId: lane === "followup" ? turn.runId : context.runId,
-      lifecycleGeneration: getAgentEventLifecycleGeneration(),
-      getSessionId,
-      isRestartAbort: () => false,
-      resolveDeliveryContext: () => undefined,
-    }),
-  });
-}
-
 function setTerminalReply(
   { context }: Fixture,
   kind: "NO_REPLY" | "empty" | "hook_block",
@@ -128,6 +80,327 @@ function setTerminalReply(
     context.execution.result.meta.error = { kind: "hook_block", message };
   }
 }
+
+it("charges a budgeted Goal once per settled turn even when context stays flat", async () => {
+  const fixture = await createFixture();
+  const { context } = fixture;
+  const sessionKey = context.sessionKey!;
+  await fixture.patch({
+    totalTokens: 20_000,
+    totalTokensFresh: true,
+    totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+  });
+  const goal = await createSessionGoal({
+    storePath: context.storePath,
+    sessionKey,
+    objective: "Index poems",
+    tokenBudget: 100_000,
+  });
+  const continuation = { goalId: goal.id, sessionId: fixture.sessionId };
+  fixture.setMeta({
+    agentHarnessId: "openclaw",
+    usage: { input: 40_000, output: 5_000 },
+    lastCallUsage: { input: 15_000, output: 5_000 },
+  });
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: false,
+    meta: context.execution.result.meta,
+  });
+  const settle = () => withAccountingProvider(() => finalizeReplyAgentRun(context));
+
+  for (const [index, spent] of [45_000, 90_000, 135_000].entries()) {
+    if (index > 0) {
+      context.replyOperation.complete();
+      context.replyOperation = createReplyOperation({
+        target: captureSessionTarget({
+          storeScope: context.storePath,
+          sessionKey,
+          incarnation: fixture.sessionId,
+        }),
+        sessionId: fixture.sessionId,
+        sessionKey,
+        resetTriggered: false,
+      });
+      operations.push(context.replyOperation);
+      context.replyOperation.setPhase("running");
+    }
+    context.runId = "poems-" + index;
+    context.activeSessionEntry = await fixture.patch({ activeWriterRunId: context.runId });
+    context.admittedGoalBudget = captureSessionGoalBudget(context.activeSessionEntry.goal);
+    await settle();
+    const row = fixture.read();
+    expect(row).toMatchObject({ totalTokens: 20_000, totalTokensFresh: true });
+    expect(row?.goal?.tokensUsed).toBe(spent);
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: continuation }, row)).toBe(
+      spent < 100_000,
+    );
+    if (index === 0) {
+      await settle();
+      expect(fixture.read()?.goal?.tokensUsed).toBe(spent);
+    }
+  }
+  expect(fixture.read()?.goal?.status).toBe("budget_limited");
+});
+
+it.each([
+  [undefined, "usage_limited"],
+  [{ cost: { total: 0.1 }, usageReport: { state: "available" } }, "usage_limited"],
+  [
+    {
+      contextUsage: { state: "available", promptTokens: 20, totalTokens: 20 },
+      usageReport: { state: "available" },
+    },
+    "usage_limited",
+  ],
+  [{ total: 0, usageReport: { state: "available" } }, "active"],
+] as const)("distinguishes unavailable usage from measured zero (%s)", async (usage, status) => {
+  const fixture = await createFixture();
+  const { context } = fixture;
+  const goal = await createSessionGoal({
+    storePath: context.storePath,
+    sessionKey: context.sessionKey!,
+    objective: "Index poems",
+    tokenBudget: 100_000,
+  });
+  context.admittedGoalBudget = captureSessionGoalBudget(goal);
+  fixture.setMeta({ agentHarnessId: "openclaw", usage, lastCallUsage: { input: 20_000 } });
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: false,
+    meta: context.execution.result.meta,
+  });
+  await withAccountingProvider(() => finalizeReplyAgentRun(context));
+  const row = fixture.read();
+  expect(row?.goal).toMatchObject({ status, tokensUsed: 0 });
+  expect(
+    isAutomaticSuccessorCurrent(
+      { goalContinuation: { goalId: goal.id, sessionId: fixture.sessionId } },
+      row,
+    ),
+  ).toBe(status === "active");
+});
+
+it.each([true, false])(
+  "records missing usage after a failed turn only when the provider started (%s)",
+  async (providerStarted) => {
+    const fixture = await createFixture();
+    const { context } = fixture;
+    const goal = await createSessionGoal({
+      storePath: context.storePath,
+      sessionKey: context.sessionKey!,
+      objective: "Index poems",
+      tokenBudget: 100_000,
+    });
+    context.admittedGoalBudget = captureSessionGoalBudget(goal);
+    fixture.setMeta({ agentHarnessId: "openclaw", usage: undefined });
+    context.execution = { ...context.execution, status: "failed" };
+    context.execution.result.meta.providerStarted = providerStarted;
+    observeCandidateGoalUsage(context.execution, {
+      runtime: "openclaw",
+      cli: false,
+      meta: context.execution.result.meta,
+    });
+    await withAccountingProvider(() => finalizeReplyAgentRun(context));
+    expect(fixture.read()?.goal).toMatchObject({
+      status: providerStarted ? "usage_limited" : "active",
+      tokensUsed: 0,
+    });
+  },
+);
+
+it("records why a budgeted Goal stops after an unmetered CLI fallback", async () => {
+  const fixture = await createFixture();
+  const { context } = fixture;
+  const goal = await createSessionGoal({
+    storePath: context.storePath,
+    sessionKey: context.sessionKey!,
+    objective: "Index poems",
+    tokenBudget: 100_000,
+  });
+  context.admittedGoalBudget = captureSessionGoalBudget(goal);
+  fixture.setMeta({ usage: undefined, lastCallUsage: { input: 40_000 } });
+  context.execution.result.meta.executionTrace = { runner: "cli", fallbackUsed: true };
+  context.execution.result.meta.stopReason = "end_turn";
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: true,
+    meta: context.execution.result.meta,
+  });
+  setRuntimeConfigSnapshot(context.cfg);
+  try {
+    await withAccountingProvider(() => finalizeReplyAgentRun(context));
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
+  const row = fixture.read();
+  expect(row).toMatchObject({
+    goal: {
+      id: goal.id,
+      status: "usage_limited",
+      tokensUsed: 0,
+      lastStatusNote: expect.stringContaining("resum"),
+    },
+  });
+  expect(
+    isAutomaticSuccessorCurrent(
+      { goalContinuation: { goalId: goal.id, sessionId: fixture.sessionId } },
+      row,
+    ),
+  ).toBe(false);
+});
+
+it("meters a budgeted Goal from usage a CLI backend reports", async () => {
+  const fixture = await createFixture();
+  const { context } = fixture;
+  const sessionKey = context.sessionKey!;
+  const goal = await createSessionGoal({
+    storePath: context.storePath,
+    sessionKey,
+    objective: "Index poems",
+    tokenBudget: 100_000,
+  });
+  fixture.setMeta({
+    usage: { input: 15_000, output: 5_000 },
+    diagnosticUsage: { input: 40_000, output: 5_000, total: 0 },
+  });
+  context.execution.result.meta.executionTrace = { runner: "cli", fallbackUsed: false };
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: true,
+    meta: context.execution.result.meta,
+  });
+  setRuntimeConfigSnapshot(context.cfg);
+  try {
+    for (const [index, spent] of [45_000, 90_000, 135_000].entries()) {
+      if (index > 0) {
+        context.replyOperation.complete();
+        context.replyOperation = createReplyOperation({
+          target: captureSessionTarget({
+            storeScope: context.storePath,
+            sessionKey,
+            incarnation: fixture.sessionId,
+          }),
+          sessionId: fixture.sessionId,
+          sessionKey,
+          resetTriggered: false,
+        });
+        operations.push(context.replyOperation);
+        context.replyOperation.setPhase("running");
+      }
+      context.runId = "cli-poems-" + index;
+      context.activeSessionEntry = await fixture.patch({ activeWriterRunId: context.runId });
+      context.admittedGoalBudget = captureSessionGoalBudget(context.activeSessionEntry.goal);
+      await withAccountingProvider(() => finalizeReplyAgentRun(context));
+      const row = fixture.read();
+      expect(row?.goal).toMatchObject({ id: goal.id, tokensUsed: spent });
+      expect(
+        isAutomaticSuccessorCurrent(
+          { goalContinuation: { goalId: goal.id, sessionId: fixture.sessionId } },
+          row,
+        ),
+      ).toBe(spent < 100_000);
+    }
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
+  expect(fixture.read()?.goal?.status).toBe("budget_limited");
+});
+
+it.each([
+  { name: "zero", stats: { total_tokens: 0 }, tokens: 0 },
+  { name: "partial", stats: { output_tokens: 5 }, tokens: undefined },
+  { name: "complete", stats: { input_tokens: 9, output_tokens: 3 }, tokens: 12 },
+  { name: "missing", stats: {}, tokens: undefined },
+  { name: "context only", stats: undefined, tokens: undefined },
+])("settles a reply Goal from Gemini $name", async ({ stats, tokens }) => {
+  const fixture = await createFixture();
+  const { context } = fixture;
+  const goal = await createSessionGoal({
+    storePath: context.storePath,
+    sessionKey: context.sessionKey!,
+    objective: "Check parsed usage",
+    tokenBudget: 10,
+  });
+  context.admittedGoalBudget = captureSessionGoalBudget(goal);
+  const output = stats
+    ? parseCliOutput({
+        raw: JSON.stringify({ type: "result", status: "success", result: "done", stats }),
+        backend: createGeminiBackend(),
+        providerId: "google-gemini-cli",
+        outputMode: "jsonl",
+      })
+    : { usage: { input: 9, output: 3 }, diagnosticUsage: undefined };
+  fixture.setMeta({ usage: output.usage, diagnosticUsage: output.diagnosticUsage });
+  context.execution.result.meta.executionTrace = { runner: "cli", fallbackUsed: false };
+  context.execution.result.meta.providerStarted = true;
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: true,
+    meta: context.execution.result.meta,
+  });
+  setRuntimeConfigSnapshot(context.cfg);
+  try {
+    await withAccountingProvider(() => finalizeReplyAgentRun(context));
+  } finally {
+    clearRuntimeConfigSnapshot();
+  }
+  expect(fixture.read()?.goal).toMatchObject({
+    id: goal.id,
+    tokensUsed: tokens ?? 0,
+    status: tokens === undefined ? "usage_limited" : tokens >= 10 ? "budget_limited" : "active",
+  });
+});
+
+it.each(["foreground", "queued"] as const)(
+  "settles earlier private usage after a preflight winner: %s",
+  async (mode) => {
+    const fixture = await createFixture();
+    const { context, turn } = fixture;
+    const goal = await createSessionGoal({
+      storePath: context.storePath,
+      sessionKey: context.sessionKey!,
+      objective: "Retain earlier work",
+      tokenBudget: 10,
+    });
+    context.admittedGoalBudget = captureSessionGoalBudget(goal);
+    context.execution.goalTokens = 12;
+    fixture.setMeta({ agentHarnessId: "codex", usage: { total: 4 } });
+    context.execution.result.meta.providerStarted = false;
+    if (mode === "foreground") {
+      await withAccountingProvider(() => finalizeReplyAgentRun(context));
+    } else {
+      await fixture.patch({ goal });
+      turn.session.publish({ ...turn.session.current()!, goal });
+      const admission = vi
+        .spyOn(followupAdmission, "prepareReplyAgentTurn")
+        .mockResolvedValue({ kind: "admitted", configured: undefined, turn });
+      const execution = vi.spyOn(followupExecution, "executeFollowupTurn").mockResolvedValue({
+        commentaryPayloadsEnabled: false,
+        execution: { runId: turn.runId, outcome: context.execution },
+        runStartedAt: context.runStartedAt,
+        sessionCtx: {},
+        pendingToolTasks: new Set(),
+        progress: { drain: async () => {} },
+      });
+      try {
+        await withAccountingProvider(() =>
+          createFollowupRunner({ defaultModel: diagnostic.model, typingMode: "never" })(
+            turn.queued,
+          ),
+        );
+      } finally {
+        admission.mockRestore();
+        execution.mockRestore();
+      }
+    }
+    expect(fixture.read()?.goal).toMatchObject({
+      id: goal.id,
+      tokensUsed: 12,
+      status: "budget_limited",
+    });
+  },
+);
 
 async function finalizeWithMedia(fixture: Fixture, prepare: () => Promise<unknown>) {
   const { context } = fixture;
@@ -163,18 +436,90 @@ it.each(["before-accounting", "during-payload-preparation"] as const)(
   },
 );
 
-it("retains an accepted rejected followup's recovery claim until source delivery settles", async () => {
+it.each([
+  { started: false, tokens: undefined },
+  { started: true, tokens: undefined },
+  { started: false, tokens: 120 },
+  { started: true, tokens: 120 },
+  { started: false, tokens: 0 },
+])(
+  "settles rejected queued Goal work before error delivery: started=$started tokens=$tokens",
+  async ({ started, tokens }) => {
+    const fixture = await createFixture();
+    const { context, turn } = fixture;
+    const goal = await createSessionGoal({
+      storePath: context.storePath,
+      sessionKey: context.sessionKey!,
+      objective: "Preserve failed spend",
+      tokenBudget: 100,
+    });
+    await fixture.patch({ goal });
+    turn.session.publish({ ...turn.session.current()!, goal });
+    let deliveredGoal: SessionEntry["goal"];
+    turn.queued.queuedFollowupReplyDisposition = {
+      kind: "deliver",
+      deliver: async () => {
+        deliveredGoal = fixture.read()?.goal;
+      },
+    };
+    const admission = vi
+      .spyOn(followupAdmission, "prepareReplyAgentTurn")
+      .mockResolvedValue({ kind: "admitted", configured: undefined, turn });
+    const execution = vi.spyOn(followupExecution, "executeFollowupTurn").mockResolvedValue({
+      commentaryPayloadsEnabled: false,
+      execution: {
+        runId: turn.runId,
+        outcome: {
+          kind: "rejected",
+          payload: { text: "CLI failed", isError: true },
+          ...(started ? { goalUsageUnavailable: true as const } : {}),
+          ...(tokens !== undefined ? { goalTokens: tokens } : {}),
+        },
+      },
+      runStartedAt: context.runStartedAt,
+      sessionCtx: {},
+      pendingToolTasks: new Set(),
+      progress: { drain: async () => {} },
+    });
+    try {
+      await withAccountingProvider(() =>
+        createFollowupRunner({ defaultModel: diagnostic.model, typingMode: "never" })(turn.queued),
+      );
+      expect(deliveredGoal).toMatchObject({
+        id: goal.id,
+        status: started ? "usage_limited" : (tokens ?? 0) >= 100 ? "budget_limited" : "active",
+        tokensUsed: started ? 0 : (tokens ?? 0),
+      });
+    } finally {
+      admission.mockRestore();
+      execution.mockRestore();
+    }
+  },
+);
+
+it("retains a prior unmetered attempt even when a fallback returns complete usage", async () => {
+  const fixture = await createFixture();
+  const { context } = fixture;
+  const goal = await createSessionGoal({
+    storePath: context.storePath,
+    sessionKey: context.sessionKey!,
+    objective: "Preserve failed spend",
+    tokenBudget: 100,
+  });
+  context.admittedGoalBudget = captureSessionGoalBudget(goal);
+  context.execution.goalUsageUnavailable = true;
+  fixture.setMeta({ agentHarnessId: "openclaw", usage: { input: 10, output: 2 } });
+  await withAccountingProvider(() => finalizeReplyAgentRun(context));
+  expect(fixture.read()?.goal).toMatchObject({
+    id: goal.id,
+    status: "usage_limited",
+    tokensUsed: 0,
+  });
+});
+
+it("delivers an accepted rejected followup through its source", async () => {
   const fixture = await createFixture();
   const { context, turn } = fixture;
-  const entry = await fixture.patch({
-    restartRecoveryDeliveryRunId: "accepted-followup",
-    restartRecoveryDeliverySourceRunId: "accepted-source",
-  });
-  turn.session.publish(entry);
-  await using actor = createRecoveryFixture(fixture, "accepted-followup", "followup");
-  const recovery = actor.controller;
-  await recovery.admitUserTurn();
-  turn.restartRecovery = recovery;
   let deliveryEntry: SessionEntry | undefined;
   const deliver = vi.fn(async () => {
     deliveryEntry = fixture.read();
@@ -198,7 +543,6 @@ it("retains an accepted rejected followup's recovery claim until source delivery
     await withAccountingProvider(() =>
       createFollowupRunner({
         defaultModel: diagnostic.model,
-        typing: createMockTypingController(),
         typingMode: "never",
       })(turn.queued),
     );
@@ -208,15 +552,7 @@ it("retains an accepted rejected followup's recovery claim until source delivery
         completion: expect.objectContaining({ kind: "failed" }),
       }),
     );
-    expect(deliveryEntry).toMatchObject({
-      restartRecoveryDeliveryRunId: "accepted-followup",
-      restartRecoveryDeliverySourceRunId: "accepted-source",
-    });
     expect(deliveryEntry?.pendingFinalDelivery).toBeUndefined();
-    expect(deliveryEntry?.restartRecoveryTerminalRunIds ?? []).not.toContain("accepted-source");
-    const settledEntry = fixture.read();
-    expect(settledEntry?.restartRecoveryDeliveryRunId).toBeUndefined();
-    expect(settledEntry?.restartRecoveryTerminalRunIds).toContain("accepted-source");
   } finally {
     admission.mockRestore();
     execution.mockRestore();
@@ -295,7 +631,7 @@ it("completes against the settled writer when the caller still has its pre-run e
   const fixture = await createFixture();
   fixture.context.execution.sessionWriter = {
     agentId: "main",
-    storePath,
+    storePath: database.storePath,
     sessionKey: fixture.context.sessionKey!,
     sessionId: fixture.sessionId,
     lifecycleRevision: fixture.context.activeSessionEntry!.lifecycleRevision,
@@ -314,20 +650,11 @@ it("completes against the settled writer when the caller still has its pre-run e
 });
 
 it.each(["success", "publication-failure", "rollback"] as const)(
-  "settles restart claim cleanup with final accounting after %s",
+  "settles final accounting and delivery custody after %s",
   async (outcome) => {
     const fixture = await createFixture();
     const { context } = fixture;
     const sessionKey = context.sessionKey!;
-    const entry = await fixture.patch({
-      restartRecoveryDeliveryRunId: "recovery-run",
-      restartRecoveryDeliverySourceRunId: "source-turn",
-    });
-    context.activeSessionEntry = entry;
-    context.activeSessionStore![sessionKey] = entry;
-    await using actor = createRecoveryFixture(fixture, "recovery-run");
-    const controller = actor.controller;
-    await controller.admitUserTurn();
     const settled = await fixture.patch({
       status: "done" as const,
       endedAt: 1_000,
@@ -335,7 +662,6 @@ it.each(["success", "publication-failure", "rollback"] as const)(
     });
     context.activeSessionEntry = settled;
     context.activeSessionStore![sessionKey] = settled;
-    context.prepareRestartClaimCleanup = controller.prepareCompletionCleanup;
     fixture.setMeta({ usage: turnUsage });
     const before = fixture.read();
     if (outcome === "publication-failure") {
@@ -356,7 +682,6 @@ it.each(["success", "publication-failure", "rollback"] as const)(
       updatedAt: 1_000,
       ...persistedTurnUsage,
       pendingFinalDelivery: { text: "done", deliveries: [{ state: "prepared" }] },
-      restartRecoveryTerminalRunIds: ["source-turn"],
     };
     try {
       if (outcome === "success") {
@@ -372,21 +697,13 @@ it.each(["success", "publication-failure", "rollback"] as const)(
         expect(fixture.read()).toEqual(before);
       } else {
         expect(fixture.read()).toMatchObject(expected);
-        expect(fixture.read()?.restartRecoveryDeliveryRunId).toBeUndefined();
       }
-      const commandsBeforeCleanup = observer.commands.length;
-      await controller.clear();
-      if (outcome !== "rollback") {
-        expect(observer.commands).toHaveLength(commandsBeforeCleanup);
-      }
-      expect(fixture.read()?.restartRecoveryDeliveryRunId).toBeUndefined();
       if (outcome === "success") {
         context.replyOperation.complete();
-        await actor.release();
+        const { storePath } = database;
         await disposeOpenClawAgentDatabaseByPath(storePath);
         openOpenClawAgentDatabase({ agentId: "main", path: storePath });
         expect(fixture.read()).toMatchObject(expected);
-        expect(fixture.read()?.restartRecoveryDeliveryRunId).toBeUndefined();
       }
     } finally {
       observer.restore();
@@ -568,7 +885,6 @@ describe.each(["ordinary", "followup"] as const)("%s byte-compaction accounting"
       const fact = compaction.durable[0]!;
       compaction.durable = [];
       recordTurnCompaction(compaction, { ...fact, hostCompactionCommitted });
-      // A later native fact from the same writer must retain the prior host rewrite.
       recordTurnCompaction(compaction, fact);
 
       await fixture.account(lane, { compactionCount: 2, usage: { input: 120 } });
@@ -606,7 +922,6 @@ describe("cancelled followup compaction accounting", () => {
       modelProvider: diagnostic.provider,
       model: diagnostic.model,
     });
-    // Cancellation preserves committed compaction, not the previous run snapshot.
     for (const entry of [
       fixture.read(),
       fixture.context.activeSessionStore?.[fixture.context.sessionKey!],
@@ -728,7 +1043,7 @@ describe("followup context-pressure accounting", () => {
     expect(fixture.read()).toMatchObject({
       ...persistedTurnUsage,
       cacheRead: 20,
-      totalTokens: 140,
+      totalTokens: 148,
       totalTokensFresh: true,
       estimatedCostUsd: 0.000146,
     });

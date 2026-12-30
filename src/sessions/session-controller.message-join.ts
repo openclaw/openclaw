@@ -4,7 +4,7 @@ import {
   type ReplyToolAuthorityContinuation,
 } from "../agents/harness/host-private-capabilities.js";
 import { resolveRequesterPrincipalKey } from "../agents/requester-origin.js";
-import { resolveModelFallbackOptions } from "../auto-reply/reply/agent-runner-run-params.js";
+import { resolveModelSelectionFallbackPolicy } from "../auto-reply/reply/agent-runner-run-params.js";
 import {
   MessageInjectionPolicyMismatchError,
   MessageInjectionTargetUnavailableError,
@@ -23,7 +23,6 @@ import {
   isSameReplyExecutionSelection,
 } from "./session-controller.execution-selection.js";
 
-/** Prepare current caller policy against this captured execution, without rebuilding that execution. */
 export async function prepareReplyMessageContinuation(params: {
   target: ReplyMessageInjectionTarget;
   input: ReplyToolAuthorityContinuation;
@@ -33,16 +32,12 @@ export async function prepareReplyMessageContinuation(params: {
   const owner = params.target[replyMessageInjectionTargetOwner];
   const provenance = params.input.caller.inputProvenance;
   if (provenance && provenance.kind !== "external_user") {
-    // Peer/delegated input retains its own admission; matching requester identity is insufficient.
     return { kind: "unsupported" as const };
   }
   const principal = resolveRequesterPrincipalKey({
     ...params.input.caller,
     messageChannel: params.input.caller.originatingChannel,
   });
-  if (!principal || principal !== owner.requesterPrincipalKey) {
-    return { kind: "unsupported" as const };
-  }
   const fingerprint = owner.toolAuthorityFingerprint;
   if (!fingerprint) {
     return { kind: "unsupported" as const };
@@ -50,7 +45,9 @@ export async function prepareReplyMessageContinuation(params: {
   const assertOwner = () => {
     params.assertCurrent();
     if (!fingerprint || owner.toolAuthorityFingerprint !== fingerprint) {
-      throw new MessageInjectionTargetUnavailableError("Reply steering authority changed");
+      throw new MessageInjectionTargetUnavailableError(
+        "The reply target changed. Start a new turn to retry.",
+      );
     }
   };
   assertOwner();
@@ -63,14 +60,14 @@ export async function prepareReplyMessageContinuation(params: {
       assertOwner,
     );
     const observation = selected?.joinObservation;
-    if (!selected || !observation) {
-      // Released snapshots keep their existing complete-policy compatibility path.
+    if (
+      !selected ||
+      !observation ||
+      (!selected.continuationKind && (!principal || principal !== owner.requesterPrincipalKey))
+    ) {
       return { kind: "unsupported" as const };
     }
-    // Keep delivery ahead of incoming settings/policy so combined failures retain
-    // their existing fallback reason. The binding stays selected across the await.
     params.delivery.bindAdmission({
-      recoveryDeliveryClaim: observation.recoveryDeliveryClaim,
       matchesExecutionSettings: (entry, agentId) =>
         isSameReplyExecutionSelection(
           observation.executionSelection,
@@ -111,6 +108,8 @@ export async function prepareReplyMessageContinuation(params: {
     return {
       kind: "prepared" as const,
       fingerprint,
+      continuationKind: selected.continuationKind,
+      allowPendingUserInputAnswer: selected.allowPendingUserInputAnswer,
       read: () => {
         assertCurrent();
         return fingerprint;
@@ -132,7 +131,10 @@ export async function prepareReplyMessageContinuation(params: {
     if (error instanceof MessageInjectionTargetUnavailableError) {
       return {
         kind: "deferred" as const,
-        reason: "reply-owner-ended" as const,
+        reason:
+          error.runtimeReason === "availability_check_failed"
+            ? ("injection_unavailable" as const)
+            : ("reply-owner-ended" as const),
         errorMessage: error.message,
       };
     }
@@ -144,7 +146,6 @@ export async function prepareReplyMessageContinuation(params: {
   }
 }
 
-/** One selected owner decides whether current input can join or needs separate-turn custody. */
 export async function prepareReplyMessageJoin(params: {
   followupRun: FollowupRun;
   operation: ReplyOperation;
@@ -156,7 +157,7 @@ export async function prepareReplyMessageJoin(params: {
 }) {
   const { followupRun, operation, target, assertCurrent } = params;
   const requesterMismatch = hasReplySteeringRequesterMismatch(followupRun, operation);
-  if (params.continuation && !requesterMismatch) {
+  if (params.continuation) {
     const joined = await prepareReplyMessageContinuation({
       target,
       input: params.continuation,
@@ -174,9 +175,18 @@ export async function prepareReplyMessageJoin(params: {
         automaticFallbackRoute: undefined,
         pendingInputAuthorityFingerprint: undefined,
         collaborativeCaller: undefined,
+        continuationKind: joined.continuationKind,
+        allowPendingUserInputAnswer: joined.allowPendingUserInputAnswer,
         prepareCurrent: joined.prepareCurrent,
       };
     }
+  }
+  if (requesterMismatch && !params.collaborativeCaller) {
+    return {
+      kind: "deferred" as const,
+      reason: "requester-mismatch" as const,
+      errorMessage: undefined,
+    };
   }
   const legacy = await prepareLegacyReplySteeringAuthority(
     followupRun,
@@ -201,13 +211,14 @@ export async function prepareReplyMessageJoin(params: {
     automaticFallbackRoute: legacy.automaticFallbackRoute,
     pendingInputAuthorityFingerprint: legacy.pendingInputAuthorityFingerprint,
     collaborativeCaller: legacy.collaborativeCaller,
+    continuationKind: undefined,
+    allowPendingUserInputAnswer: undefined,
     prepareCurrent: async () => {
       legacy.toolAuthority.read();
     },
   };
 }
 
-/** Keep selection changes separate from the concrete route and its effective tool authority. */
 async function prepareLegacyReplySteeringAuthority(
   followupRun: FollowupRun,
   operation: ReplyOperation | undefined,
@@ -232,7 +243,6 @@ async function prepareLegacyReplySteeringAuthority(
     const incomingAtActiveRoute = atActiveRoute?.read();
     assertCurrent();
     if (operation?.result || operation?.abortSignal.aborted) {
-      // Losing the target returns valid incoming input to follow-up custody.
       retained = incoming;
       return {
         toolAuthority: incoming,
@@ -249,7 +259,7 @@ async function prepareLegacyReplySteeringAuthority(
       (operation.toolAuthorityRoute !== activeRoute ||
         operation.toolAuthorityFingerprint !== activeFingerprint)
     ) {
-      throw new Error("Reply steering authority changed during preparation");
+      throw new Error("The reply target changed during preparation. Start a new turn to retry.");
     }
     const authorityMismatch = operation !== undefined && activeFingerprint !== incomingFingerprint;
     const routeOnlyMismatch =
@@ -269,7 +279,7 @@ async function prepareLegacyReplySteeringAuthority(
     const fallbackRoute = operation?.automaticFallbackRoute;
     const fallbackSelection =
       routeOnlyMismatch || (collaborativeCaller && activeRouteDiffers)
-        ? resolveModelFallbackOptions(followupRun.run).modelFallbackAvailability
+        ? resolveModelSelectionFallbackPolicy(followupRun.run)
         : undefined;
     const compatibleFallbackRoute =
       selectedRoute !== undefined &&
@@ -295,7 +305,7 @@ async function prepareLegacyReplySteeringAuthority(
         operation.toolAuthorityRoute !== activeRoute ||
         operation.toolAuthorityFingerprint !== activeFingerprint
       ) {
-        throw new Error("Reply steering authority changed during preparation");
+        throw new Error("The reply target changed during preparation. Start a new turn to retry.");
       }
       if (projected === activeFingerprint) {
         return {
@@ -307,11 +317,7 @@ async function prepareLegacyReplySteeringAuthority(
                   "Reply steering target is no longer running",
                 );
               }
-              const current = operation.projectToolAuthorityFingerprint(caller);
-              if (!current) {
-                throw new Error("Reply steering authority is no longer current");
-              }
-              return current;
+              return activeFingerprint;
             },
             release() {},
           },
@@ -348,7 +354,6 @@ async function prepareLegacyReplySteeringAuthority(
   }
 }
 
-/** Strict steering and question responses require the execution's authenticated requester. */
 export function hasReplySteeringRequesterMismatch(
   followupRun: FollowupRun,
   operation: ReplyOperation | undefined,

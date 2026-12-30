@@ -1,30 +1,17 @@
-/**
- * Worker receipt capture + host delivery, restoration, and entry freezing, with
- * synthetic Team-shaped 32 KiB skills metadata and an 8.8 KiB append.
- * --phase patch measures an unchanged bookkeeping patch with no transcript delta;
- * its base arm matches the protocol before unchanged patch entry reuse.
- * node --import ./scripts/tsx.mjs scripts/perf/session-actor-receipt-measure.ts \
- *   --arm base --mode timing
- * Repeat with --arm candidate, alternating AB/BA order for at least two pairs
- * (prefer five samples per arm). Run the same order separately with --mode allocation;
- * the inspector includes objects collected by minor and major GC. Timing and GC
- * conclusions use only timing passes. Each invocation measures 5,000 operations.
- * A real Worker performs production receipt capture (serialize + structuredClone)
- * and sends bounded batches of 32 receipts. CPU, allocation, and GC are measured
- * only in the receiving main isolate; sender thread CPU is reported separately.
- * Host work includes deserialization, production restoration, and the replica's
- * entry-freezing helper, but excludes SQL, admission, publication, and the rest of
- * replica settlement. This owner benchmark does not replace Gateway load proof.
- */
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { readFileSync } from "node:fs";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { serialize } from "node:v8";
+import { deserialize, serialize } from "node:v8";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
-import type { SessionActorHotState } from "../../src/config/sessions/session-actor-contract.js";
+import type {
+  SessionActorHotState,
+  SessionActorPhase,
+  SessionActorPhaseResults,
+} from "../../src/config/sessions/session-actor-contract.js";
 import {
   createSessionActorCommittedOutcome,
   projectSessionActorCommittedOutcome,
@@ -33,6 +20,7 @@ import {
 } from "../../src/config/sessions/session-actor-receipt.js";
 import { captureSqliteWorkerCommitReceipt } from "../../src/infra/sqlite-worker-operation-settlement.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -40,17 +28,30 @@ const { values } = parseArgs({
     mode: { type: "string", default: "timing" },
     phase: { type: "string", default: "append" },
     iterations: { type: "string", default: "5000" },
+    fixture: { type: "string" },
   },
 });
 const arm: unknown = isMainThread ? values.arm : workerData.arm;
 const phase: unknown = isMainThread ? values.phase : workerData.phase;
-assert(phase === "append" || phase === "patch");
+assert(
+  phase === "append" ||
+    phase === "append-changed" ||
+    phase === "patch" ||
+    phase === "patch-changed" ||
+    phase === "adoptRun" ||
+    phase === "completeTurn" ||
+    phase === "deliverySettled",
+);
 assert(arm === "base" || arm === "candidate", "Choose --arm base or candidate");
 assert(values.mode === "timing" || values.mode === "allocation");
 const iterations = Number(values.iterations);
 assert(Number.isSafeInteger(iterations) && iterations > 0);
 
-const before: SessionActorHotState = {
+const fixturePath = isMainThread ? values.fixture : workerData.fixture;
+const fixture: { before: SessionActorHotState; outcome: CommittedOutcome } | undefined = fixturePath
+  ? deserialize(readFileSync(fixturePath))
+  : undefined;
+const before: SessionActorHotState = fixture?.before ?? {
   target: {
     sessionKey: "agent:main:synthetic-receipt-measure",
     database: {
@@ -94,7 +95,13 @@ const appended: SessionActorHotState = {
     watermark: { ...before.transcript.watermark, maxSeq: 1001 },
   },
 };
-const after = phase === "patch" ? { ...appended, transcript: before.transcript } : appended;
+const isAppend = phase === "append" || phase === "append-changed";
+const lifecycle = phase === "adoptRun" || phase === "completeTurn" || phase === "deliverySettled";
+const changed = phase === "patch-changed" || phase === "append-changed" || lifecycle;
+const after = isAppend ? appended : { ...appended, transcript: before.transcript };
+if (changed) {
+  after.entry = { ...structuredClone(before.entry!), updatedAt: 2 };
+}
 const sharedBuffer = new ArrayBuffer(64);
 const event = {
   type: "message",
@@ -105,18 +112,29 @@ const event = {
   secondView: new Uint8Array(sharedBuffer, 16, 32),
 };
 event.firstView[16] = 42;
-const outcome = createSessionActorCommittedOutcome({
-  phase: phase === "patch" ? "patch" : "appendTranscriptEvent",
-  command: { commandId: "synthetic-append", phaseId: "synthetic-turn" },
-  before,
-  after,
-  payloads: new Map([[1001, { event, serializedBytes: serialize(event).byteLength }]]),
-  applied: {
-    value: phase === "patch" ? undefined : { projectionNeedsReconcile: false },
-    reducers: [],
-  },
-});
-type WireOutcome = SessionActorCommittedWireOutcome<typeof outcome.value>;
+const outcome =
+  fixture?.outcome ??
+  createSessionActorCommittedOutcome({
+    phase: isAppend ? "appendTranscriptEvent" : lifecycle ? phase : "patch",
+    command: { commandId: "synthetic-append", phaseId: "synthetic-turn" },
+    before,
+    after,
+    payloads: new Map([[1001, { event, serializedBytes: serialize(event).byteLength }]]),
+    applied: {
+      value: isAppend
+        ? { projectionNeedsReconcile: false }
+        : phase === "completeTurn"
+          ? { kind: "bookkeeping" }
+          : phase === "deliverySettled"
+            ? { disposition: "cleared" }
+            : undefined,
+      reducers: [],
+    },
+  });
+type WireOutcome = SessionActorCommittedWireOutcome<SessionActorPhaseResults[SessionActorPhase]>;
+type CommittedOutcome = Parameters<
+  typeof projectSessionActorCommittedOutcome<SessionActorPhaseResults[SessionActorPhase]>
+>[0];
 type BatchComplete = { kind: "batch-complete"; senderCpuMs: number };
 if (!isMainThread) {
   assert(parentPort);
@@ -141,12 +159,11 @@ if (!isMainThread) {
   await measure();
 }
 
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-}
 async function measure() {
   freezeTrustedJsonSnapshot(before.entry);
-  const sender = new Worker(new URL(import.meta.url), { workerData: { arm, phase } });
+  const sender = new Worker(new URL(import.meta.url), {
+    workerData: { arm, phase, fixture: fixturePath },
+  });
   let senderCpuMs = 0;
   let last: WireOutcome | undefined;
   async function receive(count: number) {
@@ -185,13 +202,14 @@ async function measure() {
     assert(last);
     assert.deepEqual(last, outcome);
     if (arm === "candidate") {
-      assert.equal(last.receipt.postimage.entry, before.entry);
+      if (!changed) {
+        assert.equal(last.receipt.postimage.entry, before.entry);
+      }
       assert.equal(last.receipt.postimage.entry?.skillsSnapshot, before.entry?.skillsSnapshot);
     } else {
       assert.notEqual(last.receipt.postimage.entry, before.entry);
     }
-    // The fixture owns this event shape; the check includes aliasing, not just equal bytes.
-    if (phase === "append") {
+    if (isAppend && !fixture) {
       const delivered = last.receipt.transcript.appendedEvents?.[0]?.event as typeof event;
       assert.equal(delivered.firstView.buffer, delivered.secondView.buffer);
       assert.notEqual(delivered.firstView.buffer, sharedBuffer);
@@ -201,12 +219,7 @@ async function measure() {
     await receive(1000);
     await setImmediate();
     if (values.mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 1024,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 1024);
     }
     observer.observe({ entryTypes: ["gc"] });
     const hostLoadBefore = loadavg();
@@ -225,13 +238,14 @@ async function measure() {
       values.mode === "allocation" ? await inspector.post("HeapProfiler.stopSampling") : undefined;
     const pauses = collections.filter(({ start: at }) => at >= start && at < end);
     const wire = arm === "base" ? outcome : projectSessionActorCommittedOutcome(outcome, before);
-    const allocatedBytes = sampled ? allocated(sampled.profile.head) : undefined;
+    const allocatedBytes = sampled ? sumSampledHeapBytes(sampled.profile.head) : undefined;
     console.log(
       JSON.stringify({
         arm,
         mode: values.mode,
         iterations,
-        fixture: phase === "patch" ? "32k-entry-unchanged-patch" : "32k-entry-8.8k-append",
+        fixture: fixturePath ? "captured-synthetic-actor-receipt" : "32k-entry",
+        phase,
         serializedBytesPerOperation: serialize(wire).byteLength,
         elapsedMs: end - start,
         mainThreadCpuMs: (cpu.user + cpu.system) / 1000,

@@ -4,26 +4,25 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/index.js";
+import { isRetryableGatewayStartupUnavailableError } from "../../packages/gateway-protocol/src/startup-unavailable.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
+import type { AgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { parseControlUiSessionReturnPath } from "./control-ui-session-entry-path.js";
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
-import {
-  checkGatewayHttpRequestAuth,
-  resolveSharedSecretHttpOperatorScopes,
-} from "./http-auth-utils.js";
-import { sendGatewayAuthFailure } from "./http-common.js";
+import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-/** This endpoint must remain behind the deployment's authenticated proxy, unlike /chat. */
 export async function serveControlUiSessionEntry(
   params: GatewayHttpRequestAuthOptions & {
     req: IncomingMessage;
     res: ServerResponse;
     basePath: string;
     projection?: SessionRowProjection;
+    agentDatabaseStartup?: AgentDatabasePreparation;
     serveApp: (path: string, isCurrent?: () => boolean) => Promise<boolean>;
   },
 ): Promise<true> {
@@ -46,20 +45,18 @@ export async function serveControlUiSessionEntry(
     res.end("Not found");
     return true;
   }
-  const auth = await checkGatewayHttpRequestAuth({ ...params, res: undefined }, true);
-  if (!auth.ok) {
-    // Token/password credentials belong to the normal browser login gate. The
-    // app shell grants no data access; its existing WS/bootstrap checks still apply.
-    if (!probe && (params.auth.mode === "token" || params.auth.mode === "password")) {
+  const canShowLogin = !probe && (params.auth.mode === "token" || params.auth.mode === "password");
+  const requestAuth = await authorizeControlUiReadRequestOrReply({
+    ...params,
+    requiredOperatorMethod: "chat.history",
+    replyOnFailure: !canShowLogin,
+  });
+  if (!requestAuth) {
+    if (canShowLogin) {
       await params.serveApp(path);
-    } else {
-      sendGatewayAuthFailure(res, auth.authResult);
     }
     return true;
   }
-  const requestAuth = auth.requestAuth;
-  const scopes =
-    requestAuth.deviceOperatorScopes ?? resolveSharedSecretHttpOperatorScopes(req, requestAuth);
   const client: GatewayClient = {
     connect: {
       minProtocol: PROTOCOL_VERSION,
@@ -71,7 +68,7 @@ export async function serveControlUiSessionEntry(
         mode: GATEWAY_CLIENT_MODES.UI,
       },
       role: "operator",
-      scopes,
+      scopes: requestAuth.operatorScopes,
     },
     authenticatedUserProfile: requestAuth.authenticatedUserProfile,
     internal: {
@@ -79,26 +76,46 @@ export async function serveControlUiSessionEntry(
       operatorAccessAuthority: requestAuth.operatorAccessAuthority,
     },
   };
-  // The HTTP client shares the resident profile facts used by connection-bound
-  // session selection; authenticated display metadata alone carries no role/aliases.
   if (projection) {
     prepareGatewayRecipientProfile(client);
   }
-  const selected =
-    projection && authorizeOperatorScopesForMethod("chat.history", scopes).allowed
-      ? await resolveControlUiSessionPath({
-          target,
-          projection,
-          client,
-          isCurrent: requestAuth.hasCurrentClientAuthority,
-        })
-      : null;
-  if (!selected || !projection || !requestAuth.hasCurrentClientAuthority()) {
+  let selected: Awaited<ReturnType<typeof resolveControlUiSessionPath>> = null;
+  if (projection) {
+    for (;;) {
+      let preparation: Promise<void> | undefined;
+      try {
+        selected = await resolveControlUiSessionPath({ target, projection, client });
+        break;
+      } catch (error) {
+        if (isRetryableGatewayStartupUnavailableError(error)) {
+          res.statusCode = 503;
+          res.setHeader("Retry-After", "1");
+          res.end(probe ? undefined : "Sessions are still loading; retry shortly.");
+          return true;
+        }
+        if (
+          !(error instanceof AgentDatabaseAdmissionError) ||
+          error.refusal.code !== "agent-database-inspection-pending"
+        ) {
+          throw error;
+        }
+        preparation = params.agentDatabaseStartup?.waitForAgentPreparation(error.refusal.agentId, {
+          forWrite: false,
+          signal: getAsyncWorkSignal(),
+        });
+        if (!preparation) {
+          throw error;
+        }
+      }
+      await preparation;
+    }
+  }
+  if (!selected || !projection) {
     res.statusCode = 403;
     res.end(probe ? undefined : "Session unavailable. Reload the conversation or log in again.");
     return true;
   }
-  const isCurrent = () => requestAuth.hasCurrentClientAuthority() && selected.isCurrent();
+  const isCurrent = selected.isCurrent;
   if (probe) {
     res.statusCode = isCurrent() ? 204 : 403;
     res.end();

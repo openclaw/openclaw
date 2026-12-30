@@ -1,11 +1,8 @@
-// Host-owned SQLite leases serialize trusted work across processes.
-import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
-import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
-import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
@@ -22,15 +19,21 @@ import {
   createOpenClawStateLeaseError as leaseError,
   createOpenClawStateLeaseAbortError as abortError,
   createOpenClawStateLeaseLostError,
+  isRetryableLeaseRenewalError,
   resolveOpenClawStateLeaseOperationError,
   OpenClawStateLeaseError,
 } from "./openclaw-state-lease-error.js";
-import { leaseHeartbeatState } from "./openclaw-state-lease-heartbeat-shared.js";
+import {
+  createLeaseHeartbeatState,
+  readLeaseHeartbeatExpiry,
+  leaseHeartbeatState,
+} from "./openclaw-state-lease-heartbeat-shared.js";
 import {
   startOpenClawStateLeaseHeartbeat,
   type startOpenClawStateLeaseTimer,
   type LeaseHeartbeatCleanup,
 } from "./openclaw-state-lease-heartbeat.js";
+import { startOpenClawStateLeaseNativeHeartbeat } from "./openclaw-state-lease-native-heartbeat.js";
 import {
   validateOpenClawStateLeaseOptions,
   type OpenClawStateLeaseOptions,
@@ -40,12 +43,15 @@ import { registerProcessExitLeaseCleanup } from "./openclaw-state-lease-process-
 import {
   createOpenClawStateLeaseLostErrorFromDatabase,
   prepareLeaseDatabase,
+  prepareOpenClawStateLeaseVerification,
   resolveLeaseDatabasePath,
   renewOpenClawStateLease as renew,
+  renewOpenClawStateLeaseForHandoff as renewForHandoff,
   verifyOpenClawStateLeaseOwnership as verifyLeaseOwnership,
   releaseOpenClawStateLease as release,
   releaseOpenClawStateLeaseBestEffort as releaseBestEffort,
   type OpenClawStateLeaseOwnerIdentity as LeaseIdentity,
+  type OpenClawStateLeaseNativeSource,
 } from "./openclaw-state-lease-storage.js";
 import { renewOpenClawStateLeaseUnderWriteFence } from "./openclaw-state-lease-store.js";
 import { createOpenClawStateLeaseWorkerOwner } from "./openclaw-state-lease-worker-owner.js";
@@ -62,7 +68,6 @@ export type {
 } from "./openclaw-state-lease-context.js";
 export { OpenClawStateLeaseError } from "./openclaw-state-lease-error.js";
 
-/** Run one trusted operation under a host-owned SQLite lease. */
 export async function withOpenClawStateLease<T>(
   options: OpenClawStateLeaseOptions,
   run: (lease: OpenClawStateLeaseContext, identity: OpenClawStateLeaseIdentity) => Promise<T>,
@@ -70,11 +75,6 @@ export async function withOpenClawStateLease<T>(
   return runStateLeaseOwner({ kind: "native", options, run });
 }
 
-/**
- * Keep SQLite work in owned workers. The callback must not await closing its
- * own state database: canonical close waits for this complete lease operation.
- * Renewal uses the parent timer unless an independent worker is requested.
- */
 export async function withOpenClawStateLeaseAsync<T>(
   options: Omit<OpenClawStateLeaseOptions, "database" | "prepareDatabase">,
   context: OpenClawStateWorkerContext,
@@ -112,7 +112,7 @@ async function runStateLeaseOwnerInScope<T>(
   const identity: LeaseIdentity = {
     scope: validated.scope,
     key: validated.key,
-    owner: randomUUID(),
+    owner: `${validated.operationLabel}:${randomUUID()}`,
     renewalTimer,
     leaseLabel: validated.leaseLabel,
   };
@@ -125,32 +125,27 @@ async function runStateLeaseOwnerInScope<T>(
   let startingHeartbeat: ReturnType<typeof startOpenClawStateLeaseHeartbeat> | undefined;
   let timerHeartbeat: ReturnType<typeof startOpenClawStateLeaseTimer> | undefined;
   let asyncOwnership: { verify(): Promise<number>; renew(): Promise<number> } | undefined;
-  const expiryObservation =
-    invocation.kind === "worker"
-      ? new BigInt64Array(
-          new SharedArrayBuffer(
-            (leaseHeartbeatState.ownerFence + 1) * BigInt64Array.BYTES_PER_ELEMENT,
-          ),
-        )
-      : undefined;
+  let expiryObservation = invocation.kind === "worker" ? createLeaseHeartbeatState() : undefined;
   const workerStorage =
     invocation.kind === "worker"
-      ? createOpenClawStateLeaseWorkerStorage(invocation.context, validated.processBound)
+      ? createOpenClawStateLeaseWorkerStorage(
+          invocation.context,
+          validated.processBound,
+          validated.prepareCommand,
+        )
       : undefined;
   let workerOperations: ReturnType<typeof createOpenClawStateLeaseWorkerOwner> | undefined;
   let assertAcquisitionCurrent: (() => void) | undefined;
   let confirmedExpiresAt: number | undefined;
-  let nativeLeaseSource:
-    | { context: OpenClawStateWorkerContext; identity: DatabasePathIdentity }
-    | undefined;
+  let nativeLeaseSource: OpenClawStateLeaseNativeSource | undefined;
+  let leaseVerification: Awaited<ReturnType<typeof prepareOpenClawStateLeaseVerification>>;
   const leaseLost = new AbortController();
   const operationSignal = validated.signal
     ? AbortSignal.any([validated.signal, leaseLost.signal])
     : leaseLost.signal;
-  const heartbeatMs = Math.max(250, Math.min(30_000, Math.floor(validated.leaseMs / 3)));
+  const heartbeatMs = Math.floor(validated.leaseMs / 3);
   let cancelExpiry: (() => void) | undefined;
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
-  let runTimerRenewal: ReturnType<typeof AsyncLocalStorage.snapshot> | undefined;
+  let nativeTimer: ReturnType<typeof startOpenClawStateLeaseNativeHeartbeat> | undefined;
   const abortLost = (cause?: unknown) => {
     if (!leaseLost.signal.aborted) {
       leaseLost.abort(
@@ -160,12 +155,11 @@ async function runStateLeaseOwnerInScope<T>(
             ? createOpenClawStateLeaseLostErrorFromDatabase(identity, validated.database, cause)
             : createOpenClawStateLeaseLostError(validated, cause),
       );
+      materializeErrorStack(leaseLost.signal.reason);
     }
   };
   const assertActive = () => {
-    if (leaseLost.signal.aborted) {
-      throw leaseLost.signal.reason;
-    }
+    leaseLost.signal.throwIfAborted();
     if (validated.signal?.aborted) {
       throw abortError(validated.signal, "operation", validated.leaseLabel);
     }
@@ -173,6 +167,7 @@ async function runStateLeaseOwnerInScope<T>(
       closed ||
       timerHeartbeat?.isExpired() ||
       (phase === "owned" &&
+        invocation.kind === "worker" &&
         expiryObservation !== undefined &&
         Number(Atomics.load(expiryObservation, leaseHeartbeatState.expiresAt)) <= Date.now())
     ) {
@@ -182,7 +177,6 @@ async function runStateLeaseOwnerInScope<T>(
   };
   const assertOwnerCurrent = () => {
     assertActive();
-    // Timer delivery can lag the persisted expiry; never admit an effect in that gap.
     if (closed || confirmedExpiresAt === undefined || Date.now() >= confirmedExpiresAt) {
       abortLost();
       throw leaseLost.signal.reason;
@@ -193,7 +187,10 @@ async function runStateLeaseOwnerInScope<T>(
     void workerHeartbeat?.stop().catch(abortLost);
     void startingHeartbeat?.stop().catch(abortLost);
   }
-  const stopTimer = () => void timerHeartbeat?.stopRenewal();
+  const stopTimer = () => {
+    nativeTimer?.stop();
+    void timerHeartbeat?.stopRenewal();
+  };
   let unregisterProcessExitCleanup: (() => void) | undefined;
   if (workerStorage) {
     workerOperations = createOpenClawStateLeaseWorkerOwner({
@@ -238,8 +235,6 @@ async function runStateLeaseOwnerInScope<T>(
       operationLabel: validated.operationLabel,
     };
     const execution = workerOperations;
-    // Runtime cleanup joins the worker writer queue; native contention must not abandon its lease.
-    // Existing-schema maintenance keeps its subset writer's no-migration contract.
     const cleanupStorage =
       workerStorage ??
       (nativeLeaseSource && validated.database.schemaPolicy !== "existing"
@@ -259,6 +254,7 @@ async function runStateLeaseOwnerInScope<T>(
     context: invocation.kind === "worker" ? invocation.context : undefined,
     nativeIdentity: () => nativeLeaseSource?.identity,
     workerOwner: () => workerOperations,
+    retryDeadline: () => readLeaseHeartbeatExpiry(expiryObservation, confirmedExpiresAt),
     revoke() {
       closed = true;
       abortLost(new Error("State lease resource owner is closing"));
@@ -267,6 +263,7 @@ async function runStateLeaseOwnerInScope<T>(
     async finish() {
       phase = "draining";
       closed = true;
+      nativeTimer?.stop();
       await timerHeartbeat?.close();
       await workerOperations?.settle();
       const failures: unknown[] = [];
@@ -296,6 +293,8 @@ async function runStateLeaseOwnerInScope<T>(
       await workerOperations?.settle();
       disposed = true;
       workerOperations?.close();
+      leaseVerification?.release();
+      leaseVerification = undefined;
     },
   });
   const run = async (): Promise<T> => {
@@ -303,12 +302,9 @@ async function runStateLeaseOwnerInScope<T>(
       await acquireOpenClawStateLease({
         label: `${validated.leaseLabel} ${validated.scope}/${validated.key}`,
         waitMs: validated.waitMs,
+        onHeld: invocation.options.onHeld,
         signal: validated.signal,
-        assertCurrent() {
-          if (leaseLost.signal.aborted) {
-            throw leaseLost.signal.reason;
-          }
-        },
+        assertCurrent: () => leaseLost.signal.throwIfAborted(),
         prepare:
           invocation.kind === "native" &&
           validated.prepareDatabase &&
@@ -333,11 +329,12 @@ async function runStateLeaseOwnerInScope<T>(
                   operationLabel: validated.operationLabel,
                   leaseMs: validated.leaseMs,
                   processBound: validated.processBound,
+                  ...(validated.prepareCommand ? { prepareCommand: validated.prepareCommand } : {}),
                 },
                 assertCurrent,
                 signal,
-                (context, sourceIdentity) => {
-                  nativeLeaseSource = { context, identity: sourceIdentity };
+                (source) => {
+                  nativeLeaseSource = source;
                 },
               );
         },
@@ -357,7 +354,9 @@ async function runStateLeaseOwnerInScope<T>(
     }
     const acquiredAt = confirmedExpiresAt - validated.leaseMs;
     phase = "owned";
-    // Startup refusal still owns release of the acquired row. Bind callback authority only after startup.
+    if (nativeLeaseSource?.database) {
+      leaseVerification = await prepareOpenClawStateLeaseVerification(nativeLeaseSource, identity);
+    }
     workerOperations ??= createOpenClawStateLeaseWorkerOwner({
       identity: { scope: identity.scope, key: identity.key, owner: identity.owner },
       databasePath: resolveLeaseDatabasePath(validated.database),
@@ -379,13 +378,10 @@ async function runStateLeaseOwnerInScope<T>(
             abortLost();
             throw leaseLost.signal.reason;
           }
-          // The worker transaction rechecks durable expiry; host grants only check liveness.
           workerHeartbeat.assertRunning();
         }
       },
     });
-    // Legacy native callers release synchronously on process.exit(). Async callers
-    // must unwind their scope before exiting so native worker teardown can join.
     unregisterProcessExitCleanup = registerProcessExitLeaseCleanup(() => {
       closed = true;
       workerOperations?.close();
@@ -416,6 +412,7 @@ async function runStateLeaseOwnerInScope<T>(
         operationLabel: validated.operationLabel,
         leaseMs: validated.leaseMs,
       });
+      nativeTimer?.renewed();
       scheduleExpiry();
     };
     const renewOperation = () => {
@@ -424,31 +421,8 @@ async function runStateLeaseOwnerInScope<T>(
         assertOperationOwned();
       } else {
         renewAndSchedule();
-        // A caller can enter offline publication after acquiring this lease.
-        // Carry its verified authority into the existing timer without changing cadence.
-        runTimerRenewal = AsyncLocalStorage.snapshot();
       }
     };
-    const renewFromTimer = () => {
-      const now = Date.now();
-      renewalTimer.lateByMs = Math.max(0, now - (renewalTimer.dueAt ?? now));
-      renewalTimer.dueAt = now + heartbeatMs;
-      if (!runTimerRenewal) {
-        return;
-      }
-      try {
-        runTimerRenewal(renewAndSchedule);
-      } catch (error) {
-        if (
-          (error instanceof OpenClawStateLeaseError &&
-            error.code === "OPENCLAW_STATE_LEASE_LOST") ||
-          (confirmedExpiresAt !== undefined && Date.now() >= confirmedExpiresAt)
-        ) {
-          abortLost(error);
-        }
-      }
-    };
-
     const assertOperationOwned = (transaction?: EngineConnection) => {
       assertActive();
       if (workerHeartbeat) {
@@ -459,23 +433,11 @@ async function runStateLeaseOwnerInScope<T>(
           throw leaseLost.signal.reason;
         }
       }
-      // Durable ownership authorizes the effect; worker liveness adds no authority.
-      verifyLeaseOwnership({ ...identity, database: validated.database, transaction });
-    };
-    const renewForHandoff = () => {
-      const params = { ...identity, database: validated.database };
-      try {
-        return renew({
-          ...params,
-          operationLabel: validated.operationLabel,
-          leaseMs: validated.leaseMs,
-        });
-      } catch (error) {
-        if (!isSqliteLockError(error)) {
-          throw error;
-        }
-        return verifyLeaseOwnership(params);
+      if (!transaction && leaseVerification) {
+        leaseVerification.verify();
+        return;
       }
+      verifyLeaseOwnership({ ...identity, database: validated.database, transaction });
     };
     const startWorker = async (expiresAt: number) => {
       const start = async (startupContext?: OpenClawStateWorkerContext) => {
@@ -495,17 +457,23 @@ async function runStateLeaseOwnerInScope<T>(
             renewDuringStartup: () => {
               assertActive();
               if (!workerStorage || !workerOperations) {
-                return renewForHandoff();
+                return renewForHandoff({
+                  ...identity,
+                  database: validated.database,
+                  operationLabel: validated.operationLabel,
+                  leaseMs: validated.leaseMs,
+                });
               }
               const execution = workerOperations;
               return workerStorage
                 .renew(execution, validated.leaseMs, validated.operationLabel, operationSignal)
-                .catch((error: unknown) => {
+                .catch(async (error: unknown) => {
                   execution.rethrowIfUncertain(error, undefined);
-                  if (!isSqliteLockError(error)) {
+                  if (!isRetryableLeaseRenewalError(error)) {
                     throw error;
                   }
-                  return workerStorage.verify(execution, operationSignal);
+                  await workerStorage.verify(execution, operationSignal);
+                  return "retry" as const;
                 });
             },
             retainCleanup(heartbeatCleanup) {
@@ -514,6 +482,7 @@ async function runStateLeaseOwnerInScope<T>(
               heartbeatStopped = false;
             },
           });
+          expiryObservation ??= started.expiryObservation;
           startingHeartbeat = started;
           if (validated.signal?.aborted || leaseLost.signal.aborted) {
             stopWorker();
@@ -568,6 +537,7 @@ async function runStateLeaseOwnerInScope<T>(
           throw new Error("Async state lease timer owner is unavailable");
         }
         const timer = workerStorage.startTimer(execution, {
+          identity,
           observation: expiryObservation,
           heartbeatMs,
           leaseMs: validated.leaseMs,
@@ -583,14 +553,17 @@ async function runStateLeaseOwnerInScope<T>(
           stopTimer();
         }
       } else {
+        operationSignal.addEventListener("abort", stopTimer, { once: true });
         scheduleExpiry();
-        runTimerRenewal = AsyncLocalStorage.snapshot();
-        renewalTimer.dueAt = Date.now() + heartbeatMs;
-        heartbeat = setInterval(renewFromTimer, heartbeatMs);
-        heartbeat.unref?.();
+        nativeTimer = startOpenClawStateLeaseNativeHeartbeat({
+          heartbeatMs,
+          renewalTimer,
+          signal: operationSignal,
+          expiresAt: () => confirmedExpiresAt ?? Date.now(),
+          renew: renewOperation,
+          lose: abortLost,
+        });
       }
-      // Acquisition and callback entry are separate scheduling points. A
-      // suspended process must not enter after its persisted lease expires.
       if (invocation.kind === "worker") {
         const verification = asyncOwnership;
         if (!execution || !verification) {
@@ -651,8 +624,6 @@ async function runStateLeaseOwnerInScope<T>(
             const startedAt = Date.now();
             const fence = workerHeartbeat.holdOwnerFence();
             let expiresAt: number | undefined;
-            // Settlement callbacks retain the marker through the physical state
-            // COMMIT/ROLLBACK, including when this fence joins an outer transaction.
             stageSqliteTransactionState(database, {
               stage() {},
               commit: () => fence.release(expiresAt),
@@ -719,10 +690,9 @@ async function runStateLeaseOwnerInScope<T>(
     unregisterProcessExitCleanup?.();
     validated.signal?.removeEventListener("abort", stopWorker);
     operationSignal.removeEventListener("abort", stopTimer);
-    clearInterval(heartbeat);
+    nativeTimer?.close();
+    nativeTimer = undefined;
     cancelExpiry?.();
-    heartbeat = undefined;
     cancelExpiry = undefined;
-    runTimerRenewal = undefined;
   });
 }

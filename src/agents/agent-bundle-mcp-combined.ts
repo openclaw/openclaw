@@ -1,14 +1,14 @@
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
-import { compareMcpCatalogTools } from "./agent-bundle-mcp-names.js";
-import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
 import type {
   McpCatalogTool,
   McpServerCatalog,
   McpToolCatalog,
   McpToolCatalogDiagnostic,
-  SessionMcpRuntime,
-} from "./agent-bundle-mcp-types.js";
+} from "./agent-bundle-mcp-catalog.types.js";
+import { compareMcpCatalogTools } from "./agent-bundle-mcp-names.js";
+import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
+import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { acquireNativeMcpServer, nativeMcpRuntimeBindings } from "./native-mcp-runtime.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 
@@ -20,8 +20,6 @@ async function loadCurrentCatalog(part: SessionMcpRuntime): Promise<McpToolCatal
     const catalog = await part.getCatalog();
     return part.retiredCatalog ?? catalog;
   } catch (error) {
-    // Revocation can close a transport while discovery awaits it. Preserve the
-    // owner's recorded outcome without suppressing failures from live siblings.
     if (part.retiredCatalog) {
       return part.retiredCatalog;
     }
@@ -29,7 +27,6 @@ async function loadCurrentCatalog(part: SessionMcpRuntime): Promise<McpToolCatal
   }
 }
 
-/** Safe names are precomputed from the full declared set, so no re-suffix is needed. */
 function mergeMcpToolCatalogs(catalogs: readonly McpToolCatalog[]): McpToolCatalog {
   const servers: Record<string, McpServerCatalog> = {};
   const tools: McpCatalogTool[] = [];
@@ -80,7 +77,6 @@ export function createCombinedSessionMcpRuntime(params: {
     return params.parts[0]!;
   }
   const parts = params.parts;
-  // Empty partitions still own run/view leases; populated ones carry reused server leases.
   let activeLeases = 0;
   let disposal: Promise<void> | undefined;
   let cleanupFailure: PromiseRejectedResult | undefined;
@@ -97,9 +93,6 @@ export function createCombinedSessionMcpRuntime(params: {
     }
   };
 
-  // Parts invalidate their own catalogs on tools/list_changed by replacing or
-  // clearing the cached object. Identity-compare against what was merged so the
-  // facade re-merges instead of serving a stale combined catalog.
   const cachedCatalogIsCurrent = (): boolean =>
     cachedCatalog !== null &&
     mergedSourceCatalogs !== null &&
@@ -116,7 +109,6 @@ export function createCombinedSessionMcpRuntime(params: {
       return catalogInFlight;
     }
     const inFlight = (async () => {
-      // Notifications crossing sibling discovery take effect on the next catalog read.
       const {
         results: loaded,
         firstError,
@@ -129,7 +121,6 @@ export function createCombinedSessionMcpRuntime(params: {
       if (hasError) {
         throw firstError;
       }
-      // An owner can retire after its discovery finishes while a sibling still awaits I/O.
       const catalogs = parts.map(
         (part, index) => part.retiredCatalog ?? part.peekCatalog() ?? loaded[index]!,
       );
@@ -157,8 +148,6 @@ export function createCombinedSessionMcpRuntime(params: {
     }
   };
 
-  // Fresh combined facades have an empty owner map until the catalog is loaded.
-  // Share one in-flight getCatalog so concurrent tool/resource calls do not fan out.
   const ownerForServer = async (serverName: string): Promise<SessionMcpRuntime> => {
     const signal = getSessionMcpRequestSignal();
     signal?.throwIfAborted();
@@ -180,7 +169,6 @@ export function createCombinedSessionMcpRuntime(params: {
     configFingerprint: parts.map((part) => part.configFingerprint).join(":"),
     ...(requesterConnect ? { requesterConnect } : {}),
     isRequesterScopedServer(serverName) {
-      // Owner map is populated by the catalog load that exposed the tool.
       return serverOwner.get(serverName)?.requesterScope !== undefined;
     },
     canReadLocalFiles: (name) => serverOwner.get(name)?.canReadLocalFiles?.(name) === true,
@@ -294,8 +282,6 @@ export function createCombinedSessionMcpRuntime(params: {
       }
     },
     async dispose() {
-      // SDK parts may throw without retaining their own failure. The facade owns
-      // that result across callers while Gateway disposal stays best effort.
       disposal ??= Promise.allSettled(parts.map(async (part) => await part.dispose())).then(
         (outcomes) => {
           cleanupFailure ??= outcomes.find((outcome) => outcome.status === "rejected");

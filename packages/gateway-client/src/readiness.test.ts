@@ -15,7 +15,6 @@ describe("startGatewayClientWhenEventLoopReady", () => {
     });
     void readiness.then(completed);
 
-    // One tick detects the stall; the next reaches the configured deadline.
     vi.setSystemTime(Date.now() + 5_998);
     await vi.advanceTimersByTimeAsync(1);
     expect(completed).not.toHaveBeenCalled();

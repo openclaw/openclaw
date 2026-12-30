@@ -22,17 +22,30 @@ import {
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { chatOutboxDeliveryKey, type ChatComposerScope } from "../../lib/chat/outbox-store.ts";
-import { removePairingQrContent, retainPairingQrEntries } from "../../lib/chat/pairing-qr.ts";
+import {
+  removePrivateChatDisplay,
+  retainPrivateChatEntries,
+} from "../../lib/chat/private-command-display.ts";
 import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
+  uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
+import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
-import type { CompactionStatus, ProviderPolicyNotice } from "./tool-stream-contract.ts";
+import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
+import { steerTargetRunId } from "./stream-causal-boundary.ts";
+import type {
+  ChatContextHandoff,
+  ChatRunContinuation,
+  CompactionStatus,
+  ProviderPolicyNotice,
+} from "./tool-stream-contract.ts";
 
+export const pendingHistoryReads = new WeakMap<object, () => Promise<unknown> | undefined>();
 const chatSessionProjections = new WeakMap<
   object,
   {
@@ -40,8 +53,6 @@ const chatSessionProjections = new WeakMap<
     runId?: string;
   }
 >();
-// Display ownership outlives active-state cleanup. It is not the foreground
-// terminal fence: an unowned final cannot suppress authoritative active rows.
 const CHAT_PROJECTION_SCOPE_KEYS = [
   "sessionKey",
   "sessionId",
@@ -54,6 +65,7 @@ type ChatSessionProjectionOwner = ChatComposerScope &
   ChatReasoningHost & {
     sessionKey: string;
     chatMessages: unknown[];
+    chatRunId?: string | null;
     chatHistoryCursor?: ChatHistoryCursor;
     chatSubmissions?: ApplicationChatSubmissions;
     currentSessionId?: string | null;
@@ -61,6 +73,8 @@ type ChatSessionProjectionOwner = ChatComposerScope &
     compactionStatus?: CompactionStatus | null;
     compactionClearTimer?: number | null;
     providerPolicyNotice?: ProviderPolicyNotice | null;
+    chatContextHandoff?: ChatContextHandoff | null;
+    chatRunContinuation?: ChatRunContinuation | null;
   };
 
 function resetCompactionProjection(owner: ChatSessionProjectionOwner): void {
@@ -89,6 +103,10 @@ function isInitialSubmissionReceipt(
   );
 }
 
+export function awaitsSteerTranscript(message: unknown): boolean {
+  return isPendingSendMessage(message) || Boolean(steerTargetRunId(message));
+}
+
 function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: SessionProjectionScope) {
   const submissions = owner.chatSubmissions;
   if (!submissions) {
@@ -97,33 +115,39 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   const sessionKey = scope.sessionKey ?? owner.sessionKey;
   const client = owner.client;
   const handoff = submissions.readInitial(sessionKey, client ?? null, scope.sessionId);
-  // The pane captures one client and delivery key for the synchronous receipt batch.
-  const key = chatOutboxDeliveryKey(owner, {
-    sessionKey,
-    agentId: scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
-  });
+  // Custody uses stored addresses; the entry's live target is checked below.
+  const key = chatOutboxDeliveryKey(
+    owner,
+    resolveStoredUiConversationIdentity(
+      owner,
+      sessionKey,
+      scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
+    ),
+  );
   const deliveredInScope = (runId: string) => {
     const entry = submissions.readDelivered(key + runId, client ?? owner);
     return entry?.kind === "delivered" &&
+      uiConversationMatches(owner, sessionKey, entry.sessionKey, entry.agentId, scope.agentId) &&
       (!entry.sessionId || !scope.sessionId || entry.sessionId === scope.sessionId)
       ? entry
       : undefined;
   };
   const retire = (runId: string, awaitTranscriptReceipt = false) => {
     const entry = deliveredInScope(runId);
-    if (entry && !(awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message))) {
+    if (entry && !(awaitTranscriptReceipt && awaitsSteerTranscript(entry.message))) {
       entry.pending = false;
     }
   };
   return {
     initial: handoff,
+    deliveredInScope,
     accept: (runIds: ReadonlySet<string>, awaitTranscriptReceipt = false) => {
       runIds.forEach((runId) => retire(runId, awaitTranscriptReceipt));
       if (handoff && runIds.has(handoff.pendingRunId)) {
         retireInitialChatSubmission(handoff);
       }
     },
-    ownsPendingSteer: (identity: SessionMessageIdentity | null) => {
+    ownsPendingSubmission: (identity: SessionMessageIdentity | null) => {
       const runId = identity?.idempotencyKey?.replace(/:user$/u, "");
       const entry = runId ? deliveredInScope(runId) : undefined;
       return Boolean(
@@ -131,8 +155,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
         !identity.isImported &&
         identity.id === null &&
         identity.sequence === null &&
-        entry?.pending &&
-        persistedSteerTargetRunId(entry.message),
+        entry?.pending,
       );
     },
     receive: (message: unknown, identity: SessionMessageIdentity | null, persisted = false) => {
@@ -152,15 +175,12 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
         retire(runId);
       }
       const delivered = deliveredInScope(runId);
-      if (!receipt && !identity.isImported && delivered && !delivered.pending) {
-        return undefined;
+      if (!receipt && !identity.isImported && (delivered || isPendingSendMessage(message))) {
+        return delivered?.pending ? delivered.message : undefined;
       }
       if (!handoff || identity.isImported || runId !== handoff.pendingRunId) {
         return message;
       }
-      // Cached bytes for this retained submission are not a receipt. Omit
-      // that snapshot copy; the pane admits the recorded local owner through
-      // sendPending, preserving provenance even with sender/reply metadata.
       if (!receipt) {
         return undefined;
       }
@@ -170,7 +190,7 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   };
 }
 
-function admitRetainedSteerProjection(
+function admitRetainedSubmissionProjection(
   owner: ChatSessionProjectionOwner,
   projection: SessionProjectionState,
 ): SessionProjectionState {
@@ -178,7 +198,7 @@ function admitRetainedSteerProjection(
   let next = projection;
   for (const entry of projection.entries) {
     const runId = entry.identity?.sendId ?? entry.identity?.runId;
-    if (!entry.pending && runId && submissions?.ownsPendingSteer(entry.identity)) {
+    if (!entry.pending && runId && submissions?.ownsPendingSubmission(entry.identity)) {
       next = reduceSessionProjection(next, {
         type: "sendPending",
         runId,
@@ -190,7 +210,6 @@ function admitRetainedSteerProjection(
   return next;
 }
 
-/** Every live, pending, terminal, and history path must identify the same pane and branch. */
 export function readChatSessionProjectionScope(
   owner: ChatSessionProjectionOwner,
   options: ChatSessionProjectionScopeOptions = {},
@@ -228,7 +247,6 @@ function chatProjectionScopeChanged(
   );
 }
 
-/** One pane owns its shared-reducer projection; split panes never share live state. */
 export function getChatSessionProjection(
   owner: ChatSessionProjectionOwner,
   scope: SessionProjectionScope = readChatSessionProjectionScope(owner),
@@ -236,12 +254,10 @@ export function getChatSessionProjection(
   const current = chatSessionProjections.get(owner)?.projection;
   const scopeChanged = current !== undefined && chatProjectionScopeChanged(current.scope, scope);
   if (scopeChanged) {
-    // A scoped read can precede a history request. Only its accepted publication
-    // switches the displayed transcript; a stale response cannot clear the pane.
     return createSessionProjection(scope);
   }
   if (!current) {
-    const projection = admitRetainedSteerProjection(
+    const projection = admitRetainedSubmissionProjection(
       owner,
       createSessionProjection(scope, owner.chatMessages),
     );
@@ -253,8 +269,6 @@ export function getChatSessionProjection(
     (key) =>
       Object.hasOwn(scope, key) && current.scope[key] === undefined && scope[key] !== undefined,
   );
-  // Learning a durable session or leaf binds this pane without reclassifying
-  // reducer-owned live entries, pending sends, or active runs as history.
   const scopedProjection = bindsScope
     ? { ...current, scope: { ...current.scope, ...scope } }
     : current;
@@ -264,12 +278,55 @@ export function getChatSessionProjection(
   return scopedProjection;
 }
 
+export function advanceProjectedInputLeaf(
+  owner: ChatSessionProjectionOwner,
+  entryId: string,
+  inputIndex = owner.chatMessages.length - 1,
+  leaf = owner.chatDisplayedLeafEntryId,
+): boolean {
+  const current = chatSessionProjections.get(owner);
+  const projection = current?.projection;
+  const input = projection?.entries[inputIndex];
+  if (
+    !current ||
+    !projection ||
+    input?.pending ||
+    input?.identity?.id !== entryId ||
+    !input.identity.sequence ||
+    input.message !== owner.chatMessages[inputIndex]
+  ) {
+    return false;
+  }
+  const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
+  const followsLeaf =
+    leaf === null
+      ? input.identity.sequence === 1
+      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.identity.sequence - 1);
+  if (!followsLeaf) {
+    return false;
+  }
+  current.projection = {
+    ...projection,
+    scope: { ...projection.scope, activeLeafEntryId: entryId },
+  };
+  owner.chatDisplayedLeafEntryId = entryId;
+  return true;
+}
+
 export function getChatRunProjection(owner: object, runId: string) {
   return chatSessionProjections.get(owner)?.projection?.runs[runId];
 }
 
 export function getChatRunOwner(owner: object): string | undefined {
   return chatSessionProjections.get(owner)?.runId;
+}
+
+export function setActiveChatRun(owner: ChatSessionProjectionOwner, runId: string): void {
+  if (owner.chatRunId === runId) {
+    return;
+  }
+  void pendingHistoryReads.get(owner)?.();
+  owner.chatRunId = runId;
 }
 
 export function setChatRunOwner(
@@ -286,17 +343,16 @@ export function setChatRunOwner(
   });
 }
 
-/** The only mutation boundary for the reducer and its rendered message array. */
 export function publishChatSessionProjection(
   owner: ChatSessionProjectionOwner,
   incomingProjection: SessionProjectionState,
-  retainPairingQr = true,
+  retainPrivateDisplay = true,
 ): void {
   let projection = incomingProjection;
   const current = chatSessionProjections.get(owner);
   const previous = current?.projection;
   if (
-    retainPairingQr &&
+    retainPrivateDisplay &&
     previous &&
     previous.messages !== projection.messages &&
     !chatProjectionScopeChanged(previous.scope, projection.scope, [
@@ -306,8 +362,7 @@ export function publishChatSessionProjection(
       "lifecycleRevision",
     ])
   ) {
-    // A leaf advance can still contain the same reply; never retain media across sessions.
-    const entries = retainPairingQrEntries(previous.entries, projection.entries);
+    const entries = retainPrivateChatEntries(previous.entries, projection.entries);
     if (entries !== projection.entries) {
       projection = { ...projection, entries, messages: entries.map((entry) => entry.message) };
     }
@@ -325,9 +380,9 @@ export function publishChatSessionProjection(
     if (sessionChanged) {
       owner.chatReasoning = null;
       owner.providerPolicyNotice = null;
+      owner.chatContextHandoff = null;
+      owner.chatRunContinuation = null;
     }
-    // Appending the completed marker advances the active leaf. Retain its live
-    // identity through that refresh, but never carry it into another session or branch.
     if (
       sessionChanged ||
       !status ||
@@ -343,8 +398,6 @@ export function publishChatSessionProjection(
     runId: retainedRunId,
   });
   reconcileChatReasoning(owner, projection, current?.projection?.messages);
-  // Run-only transitions share the transcript array. Preserve their ownership
-  // updates above without traversing or republishing every displayed row.
   if (current?.projection?.messages === projection.messages) {
     return;
   }
@@ -356,17 +409,16 @@ export function publishChatSessionProjection(
   }
 }
 
-/** A retired connection cannot lend pairing credentials to its replacement's history. */
-export function retireChatPairingQr(owner: ChatSessionProjectionOwner): void {
+export function retireChatPrivateDisplay(owner: ChatSessionProjectionOwner): void {
   const projection = getChatSessionProjection(owner);
   const retireEntry = (entry: SessionProjectionEntry): SessionProjectionEntry => {
-    const message = removePairingQrContent(entry.message);
+    const message = removePrivateChatDisplay(entry.message);
     return message === entry.message ? entry : { ...entry, message };
   };
   const entries = projection.entries.map(retireEntry);
   const runs = Object.fromEntries(
     Object.entries(projection.runs).map(([runId, run]) => {
-      const message = removePairingQrContent(run.message);
+      const message = removePrivateChatDisplay(run.message);
       const terminal = run.inferredSnapshotTerminal;
       const entry = terminal ? retireEntry(terminal.entry) : undefined;
       return [
@@ -388,7 +440,6 @@ export function retireChatPairingQr(owner: ChatSessionProjectionOwner): void {
   );
 }
 
-/** Publish one exact live transcript order without dropping reducer-owned entry identity. */
 export function publishChatSessionProjectionMessages(
   owner: ChatSessionProjectionOwner,
   messages: readonly unknown[],
@@ -423,8 +474,6 @@ export function publishChatSessionProjectionMessages(
     }
     acceptedMessages.push(message);
   }
-  // Classify raw predecessor relationships once, then restore each existing
-  // occurrence's live/pending provenance without changing presentation order.
   const occurrences = new Map<unknown, SessionProjectionEntry[]>();
   for (const entry of current.entries.toReversed()) {
     const queue = occurrences.get(entry.message);
@@ -447,21 +496,20 @@ export function publishChatSessionProjectionMessages(
   return projection;
 }
 
-// History arrays are replaced, never mutated; index each once, not per scroll render.
 const userIdentities = new WeakMap<
   readonly unknown[],
-  { userIds: Set<string>; sendKeys: Set<string>; steerSendKeys: Set<string> }
+  { userIds: Set<string>; sends: Map<string, unknown> }
 >();
 
-/** Custody is separate from history; dispatched steers retain their live display. */
 export function selectChatInputDisplay(
   messages: readonly unknown[],
   queue: readonly ChatQueueItem[],
   inputs: ChatPendingInputsPage["items"],
+  replaceSending?: (message: unknown, input: ChatPendingInputsPage["items"][number]) => boolean,
 ) {
   let identities = userIdentities.get(messages);
   if (!identities) {
-    identities = { userIds: new Set(), sendKeys: new Set(), steerSendKeys: new Set() };
+    identities = { userIds: new Set(), sends: new Map() };
     for (const message of messages) {
       const identity = readSessionMessageIdentity(message);
       if (identity?.role === "user") {
@@ -469,38 +517,49 @@ export function selectChatInputDisplay(
           identities.userIds.add(identity.id);
         }
         if (identity.idempotencyKey) {
-          identities.sendKeys.add(identity.idempotencyKey);
-          if (persistedSteerTargetRunId(message)) {
-            identities.steerSendKeys.add(identity.idempotencyKey);
-          }
+          identities.sends.set(identity.idempotencyKey, message);
         }
       }
     }
     userIdentities.set(messages, identities);
   }
-  const { userIds, sendKeys, steerSendKeys } = identities;
+  const { userIds, sends } = identities;
   const accepted = new Set(inputs.map((input) => input.runId));
-  const retainedSteer = (runId: string | undefined) =>
-    Boolean(runId && (steerSendKeys.has(runId) || steerSendKeys.has(`${runId}:user`)));
-  const unseenInputs = inputs.filter(
-    (input) => !userIds.has(input.id) && !retainedSteer(input.runId),
-  );
+  let remaining = messages.length;
+  const unseenInputs = inputs.filter((input) => {
+    if (userIds.has(input.id)) {
+      return false;
+    }
+    const local = input.runId && (sends.get(input.runId) ?? sends.get(`${input.runId}:user`));
+    if (!local || !awaitsSteerTranscript(local)) {
+      return true;
+    }
+    if (!replaceSending?.(local, input)) {
+      return false;
+    }
+    remaining--;
+    return true;
+  });
   return {
+    hasHistory: remaining > 0,
     queue: queue.filter(
       (item) =>
         !item.sendRunId ||
         (!accepted.has(item.sendRunId) &&
-          !sendKeys.has(item.sendRunId) &&
-          !sendKeys.has(`${item.sendRunId}:user`)),
+          !sends.has(item.sendRunId) &&
+          !sends.has(`${item.sendRunId}:user`)),
     ),
     pendingInputs: unseenInputs.filter(
-      (input) => !input.queued && asNullableRecord(input.message)?.display !== false,
+      (input) =>
+        (!input.queued || input.steerNow) && asNullableRecord(input.message)?.display !== false,
     ),
-    queuedInputs: unseenInputs.filter((input) => input.queued),
+    queuedInputs: unseenInputs.filter(
+      (input) =>
+        input.queued && !input.steerNow && asNullableRecord(input.message)?.display !== false,
+    ),
   };
 }
 
-/** A custody or consumption receipt retires only an uncommitted local user source. */
 export function reconcileChatInputCustody(
   owner: ChatSessionProjectionOwner,
   page: ChatPendingInputsPage | undefined,
@@ -511,15 +570,17 @@ export function reconcileChatInputCustody(
       .map((item) => item.runId)
       .filter((runId) => typeof runId === "string"),
   );
-  retireChatSubmissionDisplay(owner, acceptedRunIds, { awaitTranscriptReceipt: true });
-  // Deferred custody supersedes optimistic steering; acceptance alone does not.
+  retireChatSubmissionDisplay(owner, acceptedRunIds, {
+    awaitTranscriptReceipt: true,
+    receipts,
+  });
   const retiredDisplayRunIds = new Set(
     [
       ...(page?.items ?? [])
         .filter((input) => input.state !== "queued" || input.queued)
         .map((input) => input.runId),
       ...receipts
-        .filter((receipt) => receipt.state === "pending" && (receipt.cancelled || receipt.queued))
+        .filter((receipt) => receipt.state === "pending" && receipt.cancelled)
         .map((receipt) => receipt.runId),
     ].filter((runId) => typeof runId === "string"),
   );
@@ -530,16 +591,34 @@ export function reconcileChatInputCustody(
   };
 }
 
-/** Canonical custody retires local display ownership even outside the loaded history page. */
+export function clearConsumedSendStatus(submission: RetainedChatSubmission | undefined): void {
+  if (submission?.kind !== "delivered" || !submission.pending) {
+    return;
+  }
+  const pending = submission.message["__openclaw"];
+  if (pending?.kind === "pending-send" && pending.state) {
+    const { state: _state, ...metadata } = pending;
+    submission.message = { ...submission.message, __openclaw: metadata };
+  }
+}
+
 export function retireChatSubmissionDisplay(
   owner: ChatSessionProjectionOwner,
   acceptedRunIds: ReadonlySet<string>,
-  options: { awaitTranscriptReceipt?: boolean } = {},
+  options: {
+    awaitTranscriptReceipt?: boolean;
+    receipts?: ChatInputReceipts;
+  } = {},
 ): void {
   const scope = readChatSessionProjectionScope(owner, {
     agentId: resolveUiSelectedSessionAgentId(owner),
   });
   const submissions = readChatSubmissionBatch(owner, scope);
+  for (const receipt of options.receipts ?? []) {
+    if (receipt.state === "consumed") {
+      clearConsumedSendStatus(submissions?.deliveredInScope(receipt.runId));
+    }
+  }
   submissions?.accept(acceptedRunIds, options.awaitTranscriptReceipt);
   if (acceptedRunIds.size) {
     const projection = getChatSessionProjection(owner, scope);
@@ -547,6 +626,7 @@ export function retireChatSubmissionDisplay(
       projection,
       acceptedRunIds,
       options.awaitTranscriptReceipt,
+      submissions?.deliveredInScope,
     );
     if (retired !== projection) {
       publishChatSessionProjection(owner, retired);
@@ -558,28 +638,41 @@ function retirePendingUserEntries(
   projection: SessionProjectionState,
   acceptedRunIds: ReadonlySet<string>,
   awaitTranscriptReceipt = false,
+  deliveredInScope?: NonNullable<ReturnType<typeof readChatSubmissionBatch>>["deliveredInScope"],
 ): SessionProjectionState {
-  const entries = projection.entries.filter(
-    (entry) =>
-      !(
-        entry.pending &&
-        entry.identity?.role === "user" &&
-        !(awaitTranscriptReceipt && persistedSteerTargetRunId(entry.message)) &&
-        entry.identity.id === null &&
-        entry.identity.sequence === null &&
-        acceptedRunIds.has(entry.pendingRunId ?? "")
-      ),
-  );
-  return entries.length === projection.entries.length
-    ? projection
-    : { ...projection, entries, messages: entries.map((entry) => entry.message) };
+  let changed = false;
+  const entries = projection.entries.flatMap((entry) => {
+    if (
+      !entry.pending ||
+      entry.identity?.role !== "user" ||
+      entry.identity.id !== null ||
+      entry.identity.sequence !== null ||
+      !acceptedRunIds.has(entry.pendingRunId ?? "")
+    ) {
+      return entry;
+    }
+    if (awaitTranscriptReceipt) {
+      const submission = entry.pendingRunId && deliveredInScope?.(entry.pendingRunId);
+      if (submission && submission.pending && submission.message !== entry.message) {
+        changed = true;
+        return { ...entry, message: submission.message };
+      }
+      if (awaitsSteerTranscript(entry.message)) {
+        return entry;
+      }
+    }
+    changed = true;
+    return [];
+  });
+  return changed
+    ? { ...projection, entries, messages: entries.map((entry) => entry.message) }
+    : projection;
 }
 
 export function shouldDisplayChatSubmission(
   submission: RetainedChatSubmission,
   receipt: SessionMessageIdentity | null,
 ): boolean {
-  // A local copy suppresses display; only a durable receipt retires ownership.
   if (receipt && (receipt.id !== null || receipt.sequence !== null)) {
     if (submission.kind === "initial") {
       retireInitialChatSubmission(submission);
@@ -590,7 +683,6 @@ export function shouldDisplayChatSubmission(
   return submission.pending && !receipt;
 }
 
-/** A retained submission has display ownership only until its own user receipt or custody. */
 export function admitChatSubmission(
   owner: ChatSessionProjectionOwner,
   pendingInputs: ChatPendingInputsPage["items"] | undefined,
@@ -600,14 +692,14 @@ export function admitChatSubmission(
     owner.currentSessionId,
   ),
 ): boolean {
-  // A pane can receive custody before the sender hands off its local display.
   if (
     submission &&
     (pendingInputs?.some(
       (input) =>
         input.runId === submission.pendingRunId &&
-        (input.queued ||
-          !(submission.kind === "delivered" && persistedSteerTargetRunId(submission.message))),
+        (input.state !== "queued" ||
+          input.queued ||
+          !(submission.kind === "delivered" && awaitsSteerTranscript(submission.message))),
     ) ||
       (submission.kind === "initial" &&
         owner.chatMessages.some((message) =>
@@ -644,7 +736,6 @@ export function admitChatSubmission(
   return owner.chatMessages !== previousMessages;
 }
 
-/** Publish the reducer and rendered transcript together; no caller maintains a second copy. */
 export function reduceChatSessionProjection(
   owner: ChatSessionProjectionOwner,
   event: SessionProjectionEvent,
@@ -692,15 +783,13 @@ export function reduceChatSessionProjection(
   }
   projection = reduceSessionProjection(projection, { ...preparedEvent, scope });
   if (event.type === "snapshotLoaded") {
-    projection = admitRetainedSteerProjection(owner, projection);
+    projection = admitRetainedSubmissionProjection(owner, projection);
   }
   if (event.type === "sessionReset" && projection !== current) {
     submissions?.accept(
       new Set(
         current.entries.flatMap((entry) =>
-          entry.pendingRunId && persistedSteerTargetRunId(entry.message)
-            ? [entry.pendingRunId]
-            : [],
+          entry.pendingRunId && awaitsSteerTranscript(entry.message) ? [entry.pendingRunId] : [],
         ),
       ),
     );
@@ -708,10 +797,9 @@ export function reduceChatSessionProjection(
     delete owner.chatHistoryCursor;
     resetCompactionProjection(owner);
     owner.providerPolicyNotice = null;
+    owner.chatContextHandoff = null;
+    owner.chatRunContinuation = null;
   }
-  // Without a transcript anchor this is best-effort display chronology, assuming
-  // comparable browser/Gateway clocks. Never assign a sequence or reorder canonical
-  // rows; older or untimestamped history stays ahead until authoritative adoption.
   const initialIndex = initialRunId
     ? projection.entries.findIndex((entry) => entry.pending && entry.pendingRunId === initialRunId)
     : -1;
@@ -731,6 +819,18 @@ export function reduceChatSessionProjection(
       entries.splice(outputIndex, 0, initial);
       projection = { ...projection, entries, messages: entries.map((entry) => entry.message) };
     }
+  }
+  if (
+    projection.messages !== current.messages &&
+    (preparedEvent.type === "snapshotLoaded" || preparedEvent.type === "messagePersisted")
+  ) {
+    settleChatFailureEvidence(
+      owner,
+      scope.sessionKey ?? owner.sessionKey,
+      scope.agentId,
+      projection.entries,
+      preparedEvent,
+    );
   }
   publishChatSessionProjection(owner, projection);
   return projection;

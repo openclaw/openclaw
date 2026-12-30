@@ -1,15 +1,24 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerUrl,
+} from "../../infra/runtime-worker-url.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import * as stateWorker from "../../state/openclaw-state-worker-store.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { runExecProcess } from "../bash-tools.exec-runtime.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import { agentProcessTestEntrypoints } from "../process-runtime.test-support.js";
 import { registerSandboxBackend } from "./backend.js";
 import type {
   CreateSandboxBackendParams,
@@ -35,6 +44,10 @@ vi.mock("../../skills/runtime/remote.js", () => ({ getRemoteSkillEligibility: ()
 vi.mock("../exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
 }));
+
+const reservationHolderUrl = resolveRuntimeWorkerUrl(
+  agentProcessTestEntrypoints.sandboxReservationHolder,
+);
 
 const state = useSandboxRegistryState("sandbox-reservation-", () => {
   disposeBackend?.();
@@ -104,8 +117,29 @@ function install(
   return removeRuntime;
 }
 
-function resolve() {
-  return resolveSandboxContext({ config, sessionKey: "agent:test:reservation", workspaceDir });
+function resolve(sessionKey = "agent:test:reservation") {
+  return resolveSandboxContext({ config, sessionKey, workspaceDir });
+}
+
+const disposeContext = (context: Awaited<ReturnType<typeof resolve>>) => ({
+  context,
+  [Symbol.dispose]: () => context?.[Symbol.dispose]?.(),
+});
+
+function heldGate() {
+  const gate = createEnteredGate();
+  const pending: Promise<unknown>[] = [];
+  return {
+    ...gate,
+    track<T>(operation: Promise<T>) {
+      pending.push(operation);
+      return operation;
+    },
+    async [Symbol.asyncDispose]() {
+      gate.release();
+      await Promise.allSettled(pending);
+    },
+  };
 }
 
 const expectRuntime = (name: string, expected: Partial<registry.SandboxRegistryEntry>) =>
@@ -134,7 +168,7 @@ function observeRemovalIntent() {
   return accepted.promise;
 }
 
-async function seedLegacyRuntime() {
+async function seedLegacyRuntime(sessionKey?: string) {
   const cfg = resolveSandboxConfigForAgent(config, "test");
   const { scopeKey } = resolveSandboxWorkspaceLayoutPaths({
     cfg,
@@ -143,19 +177,209 @@ async function seedLegacyRuntime() {
     workspaceDir,
   });
   await updateRegistry({
-    containerName: "legacy-runtime",
+    containerName: sessionKey ? "expired-unrelated" : "legacy-runtime",
     backendId: "reserved-test",
-    sessionKey: scopeKey,
+    sessionKey: sessionKey ?? scopeKey,
     image: "provider-image",
     createdAtMs: 1,
     lastUsedAtMs: 1,
   });
 }
 
+async function holdReservationInChild() {
+  const cfg = resolveSandboxConfigForAgent(config, "test");
+  const { scopeKey } = resolveSandboxWorkspaceLayoutPaths({
+    cfg,
+    rawSessionKey: "agent:test:reservation",
+    agentId: "test",
+    workspaceDir,
+  });
+  const execPath = process.versions.bun ? "node" : process.execPath;
+  const child = spawn(
+    execPath,
+    [...resolveRuntimeWorkerArgv(reservationHolderUrl, execPath), scopeKey, workspaceDir],
+    {
+      env: {
+        ...process.env,
+        NODE_OPTIONS: "",
+        OPENCLAW_CONFIG_PATH: path.join(state.root, "config.json"),
+      },
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    },
+  );
+  const exited = once(child, "close");
+  const nextMessage = () =>
+    Promise.race([
+      once(child, "message", { signal: AbortSignal.timeout(20_000) }).then(([message]) => message),
+      exited.then(([code, signal]) => {
+        throw new Error(`Reservation process exited before reporting (${code ?? signal})`);
+      }),
+    ]);
+  try {
+    expect(await nextMessage()).toBe("holding");
+  } catch (error) {
+    child.kill("SIGKILL");
+    await exited;
+    throw error;
+  }
+  return {
+    child,
+    exited,
+    nextMessage,
+    async [Symbol.asyncDispose]() {
+      child.kill("SIGKILL");
+      await exited;
+    },
+  };
+}
+
 describe("durable sandbox runtime generations", () => {
+  it("keeps prune and explicit removal behind another process's reservation without synchronous sidecar I/O", async () => {
+    const remove = install();
+    await using holder = await holdReservationInChild();
+    const blocked = createDeferred();
+    const otherRemoval = createDeferred();
+    let removals = 0;
+    probe.command(stateWorker, async (command, executeOptions, scope) => {
+      const result = await scope.execute(command, executeOptions);
+      if (command.type === "sandboxRegistry.acquireLock" && result === false) {
+        blocked.resolve();
+      }
+      if (command.type === "sandboxRegistry.beginRemoval" && ++removals === 2) {
+        otherRemoval.resolve();
+      }
+      return result;
+    });
+    const fsync = fsSync.fsyncSync;
+    const syncLockCalls: string[] = [];
+    vi.spyOn(fsSync, "fsyncSync").mockImplementation((fd) => {
+      const stack = new Error().stack ?? "";
+      if (/fs-safe[/\\]dist[/\\]sidecar-lock[-.]/u.test(stack)) {
+        syncLockCalls.push(stack);
+      }
+      return fsync(fd);
+    });
+    const pruning = pruneImmediately();
+    let removing: Promise<void> | undefined;
+    try {
+      await awaitGateBeforeSettlement(blocked.promise, pruning, "Prune bypassed the live holder");
+      removing = removeSandboxContainer("held-runtime");
+      await awaitGateBeforeSettlement(
+        otherRemoval.promise,
+        removing,
+        "Explicit removal bypassed the live holder",
+      );
+      expect(remove).not.toHaveBeenCalled();
+      expect(syncLockCalls).toEqual([]);
+      const outcome = holder.nextMessage();
+      holder.child.send(true);
+      expect(await outcome).toBe("removal recorded");
+      await Promise.all([pruning, removing]);
+      expect(await holder.exited).toEqual([0, null]);
+      expect(remove).toHaveBeenCalledOnce();
+      await expectAbsent("held-runtime");
+    } finally {
+      holder.child.kill("SIGKILL");
+      await Promise.allSettled([pruning, removing]);
+    }
+  }, 40_000);
+
+  it("reuses the pending generation after its reserving process dies", async () => {
+    install();
+    await using holder = await holdReservationInChild();
+    holder.child.kill("SIGKILL");
+    await holder.exited;
+    using recovered = disposeContext(await resolve());
+    expect(recovered.context?.runtimeId).toBe("held-runtime");
+    await expectRuntime("held-runtime", { runtimeState: "ready" });
+  }, 30_000);
+
+  it("releases a committed lock when the reservation loses its acquisition reply", async () => {
+    const factory = vi.fn<ReservedSandboxBackendFactoryV1>(async (params) => handle(params));
+    install(factory);
+    let replyLost = false;
+    const intercept = probe.command(stateWorker, async (command, executeOptions, scope) => {
+      const result = await scope.execute(command, executeOptions);
+      if (command.type === "sandboxRegistry.acquireLock" && result === true && !replyLost) {
+        replyLost = true;
+        throw new SqliteWorkerError("Reservation lock reply lost", "outcome-unknown");
+      }
+      if (command.type === "sandboxRegistry.acquireLock" && result === false) {
+        throw new Error("The previous reservation still holds its lock");
+      }
+      return result;
+    });
+    try {
+      await expect(resolve()).rejects.toThrow("Reservation lock reply lost");
+      expect(factory).not.toHaveBeenCalled();
+      using recovered = disposeContext(await resolve());
+      expect(recovered.context?.runtimeId).toBe("reserved-1");
+      expect(factory).toHaveBeenCalledOnce();
+    } finally {
+      intercept.mockRestore();
+    }
+  });
+
+  it("keeps an expired runtime while a turn holds it, then prunes after release", async () => {
+    const remove = install();
+    {
+      using _ = disposeContext(await resolve());
+      await pruneImmediately();
+      expect(remove).not.toHaveBeenCalled();
+      await expectRuntime("reserved-1", { runtimeState: "ready" });
+    }
+    await pruneImmediately();
+    expect(remove).toHaveBeenCalledOnce();
+    await expectAbsent("reserved-1");
+  });
+
+  it("waits only for the runtime slot whose pruning already started", async () => {
+    await seedLegacyRuntime();
+    await using removal = heldGate();
+    install(undefined, vi.fn(removal.wait));
+    const pruning = removal.track(pruneImmediately());
+    await awaitGateBeforeSettlement(removal.entered, pruning, "Prune did not remove the runtime");
+    let settled = false;
+    const waiting = removal.track(
+      resolve().then((context) => {
+        settled = true;
+        return context;
+      }),
+    );
+    using unrelated = disposeContext(await resolve("agent:test:unrelated"));
+    expect(unrelated.context?.runtimeId).toBe("reserved-1");
+    expect(settled).toBe(false);
+    removal.release();
+    await pruning;
+    using _ = disposeContext(await waiting);
+    expect(settled).toBe(true);
+    await expectAbsent("legacy-runtime");
+  });
+
+  it("returns a prepared context before unrelated background pruning settles", async () => {
+    config.agents!.defaults!.sandbox!.prune = { idleHours: 1, maxAgeDays: 0 };
+    await seedLegacyRuntime("agent:test:unrelated");
+    await using removal = heldGate();
+    const remove = install(undefined, vi.fn(removal.wait));
+    const preparing = removal.track(resolve());
+    using sandbox = disposeContext(
+      await awaitGateBeforeSettlement(
+        preparing,
+        removal.entered,
+        "Run start waited for unrelated pruning",
+      ),
+    );
+    expect(sandbox.context?.runtimeId).toBe("reserved-1");
+    await removal.entered;
+    expect(remove).toHaveBeenCalledOnce();
+    removal.release();
+    await removal.track(maybePruneSandboxes(config));
+    await expectAbsent("expired-unrelated");
+  });
+
   it("rejects hosted custody released during reserved backend discovery before allocation", async () => {
     using owner = acquireSandboxGatewayOwner(workspaceDir);
-    const discovery = createEnteredGate();
+    await using discovery = heldGate();
     const allocate = vi.fn();
     install(async (params) => {
       await discovery.wait();
@@ -163,25 +387,20 @@ describe("durable sandbox runtime generations", () => {
       allocate();
       return handle(params);
     });
-    const preparation = resolve();
-    try {
-      await awaitGateBeforeSettlement(
-        discovery.entered,
-        preparation,
-        "Backend discovery not reached",
-      );
-      owner.release();
-      discovery.release();
-      const error = await preparation.catch((failure: unknown) => failure);
-      expect(allocate).not.toHaveBeenCalled();
-      expect(error).toMatchObject({ code: "GATEWAY_STATE_OWNER_REQUIRED" });
-      expect((await readRegistry()).entries).toEqual([
-        expect.objectContaining({ runtimeState: "pending" }),
-      ]);
-    } finally {
-      discovery.release();
-      await preparation.catch(() => {});
-    }
+    const preparation = discovery.track(resolve());
+    await awaitGateBeforeSettlement(
+      discovery.entered,
+      preparation,
+      "Backend discovery not reached",
+    );
+    owner.release();
+    discovery.release();
+    const error = await preparation.catch((failure: unknown) => failure);
+    expect(allocate).not.toHaveBeenCalled();
+    expect(error).toMatchObject({ code: "GATEWAY_STATE_OWNER_REQUIRED" });
+    expect((await readRegistry()).entries).toEqual([
+      expect.objectContaining({ runtimeState: "pending" }),
+    ]);
   });
 
   it("replays a shared reservation from its original provider workspace", async () => {
@@ -195,11 +414,7 @@ describe("durable sandbox runtime generations", () => {
     });
     const first = await resolve();
     workspaceDir = path.join(path.dirname(workspaceDir), "another-repository");
-    const second = await resolveSandboxContext({
-      config,
-      sessionKey: "agent:another:shared-reservation",
-      workspaceDir,
-    });
+    const second = await resolve("agent:another:shared-reservation");
     expect(second).toMatchObject({
       runtimeId: first?.runtimeId,
       workspaceDir,
@@ -280,7 +495,6 @@ describe("durable sandbox runtime generations", () => {
         if (!configured) {
           throw new Error("provider config invalid");
         }
-        // The provider adapter replays this exact unsubmitted request before release.
         allocated.add(entry.containerName);
         cleaned.push(entry.containerName);
         allocated.delete(entry.containerName);
@@ -330,12 +544,29 @@ describe("durable sandbox runtime generations", () => {
       operation === "prune" ? pruneImmediately() : removeSandboxContainer(id);
     const intent = observeRemovalIntent();
     const legacyRemoval = legacy ? startRemoval("legacy-runtime") : undefined;
-    const creating = expect(resolve()).rejects.toThrow("removed or is being removed");
+    const preparation = resolve();
+    const creating =
+      operation === "prune"
+        ? preparation
+        : expect(preparation).rejects.toThrow("removed or is being removed");
     const id = await started.promise;
     if (legacy) {
       expect(id).toBe("legacy-runtime");
     }
     const removing = legacyRemoval ?? startRemoval(id);
+    if (operation === "prune") {
+      try {
+        await removing;
+        expect(remove).not.toHaveBeenCalled();
+      } finally {
+        finish.resolve();
+        (await preparation)?.[Symbol.dispose]?.();
+      }
+      await pruneImmediately();
+      expect(remove).toHaveBeenCalledOnce();
+      await expectAbsent(id);
+      return;
+    }
     try {
       await awaitGateBeforeSettlement(intent, removing, "Removal intent was not acknowledged");
       await expectRuntime(id, { runtimeState: "removing-pending" });
@@ -355,18 +586,15 @@ describe("durable sandbox runtime generations", () => {
 
   it("prevents adoption of a legacy runtime while provider removal is pending", async () => {
     await seedLegacyRuntime();
-    const removal = createEnteredGate();
+    await using removal = heldGate();
     const factory = vi.fn(async (params: CreateSandboxBackendParams) => handle(params));
-    install(factory, vi.fn<SandboxBackendManager["removeRuntime"]>(removal.wait));
-    const removing = removeSandboxContainer("legacy-runtime");
+    install(factory, vi.fn(removal.wait));
+    const removing = removal.track(removeSandboxContainer("legacy-runtime"));
     await removal.entered;
-    try {
-      await expect(resolve()).rejects.toThrow("removed or is being removed");
-      expect(factory).not.toHaveBeenCalled();
-    } finally {
-      removal.release();
-      await removing;
-    }
+    await expect(resolve()).rejects.toThrow("removed or is being removed");
+    expect(factory).not.toHaveBeenCalled();
+    removal.release();
+    await removing;
   });
 
   it.each([
@@ -400,7 +628,7 @@ describe("durable sandbox runtime generations", () => {
   });
 
   it("serializes concurrent creators onto one durable generation", async () => {
-    const allocation = createEnteredGate();
+    await using allocation = heldGate();
     const secondReservation = createDeferred();
     const runtimeIds: string[] = [];
     let active = 0;
@@ -423,27 +651,21 @@ describe("durable sandbox runtime generations", () => {
         return backend;
       },
     });
-    const first = resolve();
-    let second: ReturnType<typeof resolve> | undefined;
-    try {
-      await awaitGateBeforeSettlement(allocation.entered, first, "First creator did not start");
-      second = resolve();
-      await awaitGateBeforeSettlement(
-        secondReservation.promise,
-        second,
-        "Second creator did not reserve a runtime",
-      );
-      expect(nextId).toBe(2);
-      allocation.release();
-      const contexts = await Promise.all([first, second]);
-      expect(contexts.map((context) => context?.runtimeId)).toEqual(["reserved-1", "reserved-1"]);
-      expect(runtimeIds).toEqual(["reserved-1", "reserved-1"]);
-      expect(maximumActive).toBe(1);
-      expect((await readRegistry()).entries).toHaveLength(1);
-    } finally {
-      allocation.release();
-      await Promise.allSettled([first, second]);
-    }
+    const first = allocation.track(resolve());
+    await awaitGateBeforeSettlement(allocation.entered, first, "First creator did not start");
+    const second = allocation.track(resolve());
+    await awaitGateBeforeSettlement(
+      secondReservation.promise,
+      second,
+      "Second creator did not reserve a runtime",
+    );
+    expect(nextId).toBe(2);
+    allocation.release();
+    const contexts = await Promise.all([first, second]);
+    expect(contexts.map((context) => context?.runtimeId)).toEqual(["reserved-1", "reserved-1"]);
+    expect(runtimeIds).toEqual(["reserved-1", "reserved-1"]);
+    expect(maximumActive).toBe(1);
+    expect((await readRegistry()).entries).toHaveLength(1);
   });
 
   it("revokes retained handles and preserves failed cleanup across restart", async () => {

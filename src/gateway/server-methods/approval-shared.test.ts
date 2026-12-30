@@ -1,6 +1,3 @@
-/**
- * Tests shared approval helpers used by gateway method handlers.
- */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,20 +11,22 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { ExecApprovalManager, type ExecApprovalRecord } from "../exec-approval-manager.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
+import { isApprovalRecordVisibleToClient } from "./approval-record-lookup.js";
 import {
   createApprovalClient,
   createApprovalClientLookup,
 } from "./approval-request.test-support.js";
 import {
   bindApprovalReviewerDeviceIds,
-  handleApprovalWaitDecision,
+  createApprovalReadHandlers,
   handlePendingApprovalRequest,
-  isApprovalRecordVisibleToClient,
 } from "./approval-shared.js";
 import { handleApprovalResolve, requestedEvent } from "./approval.test-support.js";
-import type { GatewayRequestContext } from "./types.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
+import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 const hasApprovalTurnSourceRouteMock = vi.hoisted(() => vi.fn(() => true));
 const prepareApprovalChannelCustodyMock = vi.hoisted(() => vi.fn());
@@ -72,6 +71,50 @@ async function createPendingFixture(
       twoPhase: true,
     },
   };
+}
+
+function approvalClientContext(clients?: Array<Parameters<typeof createApprovalClient>[0]>) {
+  return {
+    getRuntimeConfig: () => ({}),
+    broadcast: vi.fn(),
+    broadcastToConnIds: vi.fn(),
+    ...(clients
+      ? {
+          getApprovalClientConnIds: vi.fn(
+            createApprovalClientLookup(clients.map(createApprovalClient)),
+          ),
+        }
+      : {}),
+    hasExecApprovalClients: vi.fn(() => {
+      throw new Error("expected visibility-filtered approval client lookup");
+    }),
+  };
+}
+
+function waitForExecApprovalDecision({
+  manager,
+  id,
+  respond,
+  client,
+  hasAbortMarker = () => false,
+}: {
+  manager: ExecApprovalManager;
+  id: string;
+  respond: RespondFn;
+  client: ReturnType<typeof createApprovalClient>;
+  hasAbortMarker?: (runId: string) => boolean;
+}) {
+  return createApprovalReadHandlers("exec", manager).waitDecision({
+    req: { type: "req", id, method: "exec.approval.waitDecision" },
+    params: { id },
+    respond,
+    client,
+    isWebchatConnect: () => false,
+    context: {
+      ...approvalClientContext(),
+      chatRunState: { hasAbortMarker },
+    } as unknown as GatewayRequestContext,
+  });
 }
 
 function expectDecision(respond: ReturnType<typeof vi.fn>, id: string, decision: string | null) {
@@ -279,8 +322,8 @@ describe("handlePendingApprovalRequest", () => {
       } else {
         expect((await manager.getSnapshot(record.id))?.resolvedAtMs).toBeUndefined();
       }
-      expect(respond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        respond,
         expect.objectContaining({
           id,
           status: "accepted",
@@ -288,7 +331,6 @@ describe("handlePendingApprovalRequest", () => {
             ? {}
             : { deliveryRoute: route === "plugin" ? "turn-source" : "approval-client" }),
         }),
-        undefined,
       );
 
       expect(await manager.resolve(record.id, "allow-once")).toBe(true);
@@ -307,171 +349,118 @@ describe("handlePendingApprovalRequest", () => {
     }
   });
 
-  it("targets requested approval events to visible approval clients when available", async (testContext) => {
-    const { manager, record, pending } = await createPendingFixture(
-      testContext,
-      "approval-visible",
-      undefined,
-      (pendingRecord) => {
-        pendingRecord.requestedByDeviceId = "device-owner";
-      },
-    );
-    const broadcast = vi.fn();
-    const broadcastToConnIds = vi.fn();
-    const visibleConnIds = new Set(["conn-owner-approval"]);
-    const requestPromise = handlePendingApprovalRequest({
-      ...pending,
-      context: {
-        getRuntimeConfig: () => ({}),
-        broadcast,
-        broadcastToConnIds,
-        getApprovalClientConnIds: vi.fn(
-          createApprovalClientLookup([
-            createApprovalClient({
-              connId: "conn-owner-approval",
-              clientId: "client-owner",
-              deviceId: "device-owner",
-            }),
-            createApprovalClient({
-              connId: "conn-other-approval",
-              clientId: "client-other",
-              deviceId: "device-other",
-            }),
-          ]),
-        ),
-        hasExecApprovalClients: vi.fn(() => {
-          throw new Error("expected visibility-filtered approval client lookup");
-        }),
-      } as unknown as GatewayRequestContext,
+  it.for([
+    {
+      name: "targets requested approval events to visible approval clients when available",
+      id: "approval-visible",
+      requestedBy: { requestedByDeviceId: "device-owner" },
       clientConnId: "conn-requester",
-      deliverRequest: () => false,
-    });
-
-    await Promise.resolve();
-    expect(broadcast).not.toHaveBeenCalled();
-    expect(broadcastToConnIds).toHaveBeenCalledWith(
-      "exec.approval.requested",
-      expect.objectContaining({ id: "approval-visible" }),
-      visibleConnIds,
-      { dropIfSlow: true },
-    );
-
-    expect(await manager.resolve(record.id, "allow-once")).toBe(true);
-    await requestPromise;
-  });
-
-  it("routes backend-runtime approval events to the authorized approval reviewer device", async (testContext) => {
-    const { manager, record, pending } = await createPendingFixture(
-      testContext,
-      "approval-reviewer-device-event",
-      undefined,
-      (pendingRecord) => {
-        Object.assign(pendingRecord, runtimeRequester);
-        bindApprovalReviewerDeviceIds({
-          record: pendingRecord,
-          deviceIds: [" device-mobile ", "device-mobile"],
-        });
-      },
-    );
-    expect(record.approvalReviewerDeviceIds).toEqual(["device-mobile"]);
-    const broadcast = vi.fn();
-    const broadcastToConnIds = vi.fn();
-    const visibleConnIds = new Set(["conn-mobile-approval"]);
-    const requestPromise = handlePendingApprovalRequest({
-      ...pending,
-      context: {
-        getRuntimeConfig: () => ({}),
-        broadcast,
-        broadcastToConnIds,
-        getApprovalClientConnIds: vi.fn(
-          createApprovalClientLookup([
-            createApprovalClient({
-              connId: "conn-mobile-approval",
-              clientId: GATEWAY_CLIENT_IDS.IOS_APP,
-              deviceId: "device-mobile",
-            }),
-            createApprovalClient({
-              connId: "conn-other-approval",
-              clientId: GATEWAY_CLIENT_IDS.IOS_APP,
-              deviceId: "device-other",
-            }),
-          ]),
-        ),
-        hasExecApprovalClients: vi.fn(() => {
-          throw new Error("expected visibility-filtered approval client lookup");
-        }),
-      } as unknown as GatewayRequestContext,
+      clients: [
+        { connId: "conn-owner-approval", clientId: "client-owner", deviceId: "device-owner" },
+        { connId: "conn-other-approval", clientId: "client-other", deviceId: "device-other" },
+      ],
+      recipients: ["conn-owner-approval"],
+    },
+    {
+      name: "routes backend-runtime approval events to the authorized approval reviewer device",
+      id: "approval-reviewer-device-event",
+      requestedBy: runtimeRequester,
+      reviewerDeviceIds: [" device-mobile ", "device-mobile"],
       clientConnId: "conn-gateway-runtime",
-      deliverRequest: () => false,
-    });
-
-    await Promise.resolve();
-    expect(broadcast).not.toHaveBeenCalled();
-    expect(broadcastToConnIds).toHaveBeenCalledWith(
-      "exec.approval.requested",
-      expect.objectContaining({ id: "approval-reviewer-device-event" }),
-      visibleConnIds,
-      { dropIfSlow: true },
-    );
-
-    expect(await manager.resolve(record.id, "allow-once")).toBe(true);
-    await requestPromise;
-  });
-
-  it("targets requester-bound approval events to gateway-client approval runtimes", async (testContext) => {
-    const { manager, record, pending } = await createPendingFixture(
-      testContext,
-      "approval-delivery-runtime",
-      undefined,
-      (pendingRecord) => {
-        pendingRecord.requestedByDeviceId = "device-owner";
-        pendingRecord.requestedByConnId = "conn-owner";
-        pendingRecord.requestedByClientId = "client-owner";
-      },
-    );
-    const broadcast = vi.fn();
-    const broadcastToConnIds = vi.fn();
-    const visibleConnIds = new Set(["conn-delivery-runtime"]);
-    const requestPromise = handlePendingApprovalRequest({
-      ...pending,
-      context: {
-        getRuntimeConfig: () => ({}),
-        broadcast,
-        broadcastToConnIds,
-        getApprovalClientConnIds: vi.fn(
-          createApprovalClientLookup([
-            createApprovalClient({
-              connId: "conn-delivery-runtime",
-              clientId: GATEWAY_CLIENT_IDS.GATEWAY_CLIENT,
-              approvalRuntime: true,
-            }),
-            createApprovalClient({
-              connId: "conn-other-approval",
-              clientId: GATEWAY_CLIENT_IDS.IOS_APP,
-              deviceId: "device-other",
-            }),
-          ]),
-        ),
-        hasExecApprovalClients: vi.fn(() => {
-          throw new Error("expected visibility-filtered approval client lookup");
-        }),
-      } as unknown as GatewayRequestContext,
+      clients: [
+        {
+          connId: "conn-mobile-approval",
+          clientId: GATEWAY_CLIENT_IDS.IOS_APP,
+          deviceId: "device-mobile",
+        },
+        {
+          connId: "conn-other-approval",
+          clientId: GATEWAY_CLIENT_IDS.IOS_APP,
+          deviceId: "device-other",
+        },
+      ],
+      recipients: ["conn-mobile-approval"],
+    },
+    {
+      name: "targets requester-bound approval events to gateway-client approval runtimes",
+      id: "approval-delivery-runtime",
+      requestedBy: owner,
       clientConnId: "conn-owner",
-      deliverRequest: () => false,
-    });
+      clients: [
+        {
+          connId: "conn-delivery-runtime",
+          clientId: GATEWAY_CLIENT_IDS.GATEWAY_CLIENT,
+          approvalRuntime: true,
+        },
+        {
+          connId: "conn-other-approval",
+          clientId: GATEWAY_CLIENT_IDS.IOS_APP,
+          deviceId: "device-other",
+        },
+      ],
+      recipients: ["conn-delivery-runtime"],
+    },
+    {
+      name: "does not target no-device approvals by self-declared client id",
+      id: "approval-no-device",
+      requestedBy: { requestedByConnId: "conn-requester", requestedByClientId: "client-owner" },
+      clientConnId: "conn-requester",
+      clients: [
+        { connId: "conn-requester", clientId: "client-owner" },
+        { connId: "conn-owner-approval", clientId: "client-owner" },
+        { connId: "conn-other-approval", clientId: "client-other" },
+      ],
+      recipients: [],
+    },
+  ])(
+    "$name",
+    async (
+      { id, requestedBy, reviewerDeviceIds, clientConnId, clients, recipients },
+      testContext,
+    ) => {
+      if (recipients.length === 0) {
+        hasApprovalTurnSourceRouteMock.mockReturnValueOnce(false);
+      }
+      const { manager, record, respond, pending } = await createPendingFixture(
+        testContext,
+        id,
+        undefined,
+        (pendingRecord) => {
+          Object.assign(pendingRecord, requestedBy);
+          if (reviewerDeviceIds) {
+            bindApprovalReviewerDeviceIds({ record: pendingRecord, deviceIds: reviewerDeviceIds });
+          }
+        },
+      );
+      if (reviewerDeviceIds) {
+        expect(record.approvalReviewerDeviceIds).toEqual(["device-mobile"]);
+      }
+      const context = approvalClientContext(clients);
+      const requestPromise = handlePendingApprovalRequest({
+        ...pending,
+        context: context as unknown as GatewayRequestContext,
+        clientConnId,
+        deliverRequest: () => false,
+      });
 
-    await Promise.resolve();
-    expect(broadcast).not.toHaveBeenCalled();
-    expect(broadcastToConnIds).toHaveBeenCalledWith(
-      "exec.approval.requested",
-      expect.objectContaining({ id: "approval-delivery-runtime" }),
-      visibleConnIds,
-      { dropIfSlow: true },
-    );
-
-    expect(await manager.resolve(record.id, "allow-once")).toBe(true);
-    await requestPromise;
-  });
+      await Promise.resolve();
+      expect(context.broadcast).not.toHaveBeenCalled();
+      expect(context.broadcastToConnIds).toHaveBeenCalledWith(
+        "exec.approval.requested",
+        expect.objectContaining({ id }),
+        new Set(recipients),
+        { dropIfSlow: true },
+      );
+      if (recipients.length > 0) {
+        expect(await manager.resolve(record.id, "allow-once")).toBe(true);
+      }
+      await requestPromise;
+      if (recipients.length === 0) {
+        expect((await manager.getSnapshot(record.id))?.resolvedBy).toBe("no-approval-route");
+        expectDecision(respond, id, null);
+      }
+    },
+  );
 
   it("does not forward a request resolved during async native eligibility", async (testContext) => {
     const { manager, record, respond, pending } = await createPendingFixture(
@@ -501,8 +490,7 @@ describe("handlePendingApprovalRequest", () => {
     await manager.resolve(record.id, "deny", "control-ui");
     publication.resolve(0);
     await requestPromise;
-    expect(publishRequested).not.toHaveBeenCalled();
-    expect(deliverRequest).not.toHaveBeenCalled();
+    expectNoCalls(publishRequested, deliverRequest);
     expect(respond).toHaveBeenCalledExactlyOnceWith(
       true,
       expect.objectContaining({ id: record.id, decision: "deny" }),
@@ -609,9 +597,7 @@ describe("handlePendingApprovalRequest", () => {
       deliverRequest,
     });
 
-    expect(broadcast).not.toHaveBeenCalled();
-    expect(deliverRequest).not.toHaveBeenCalled();
-    expect(hasApprovalTurnSourceRouteMock).not.toHaveBeenCalled();
+    expectNoCalls(broadcast, deliverRequest, hasApprovalTurnSourceRouteMock);
     expectNoRoute(await manager.getSnapshot(record.id));
     expectDecision(respond, record.id, null);
   });
@@ -643,9 +629,7 @@ describe("handlePendingApprovalRequest", () => {
       expect.objectContaining({ id: record.id }),
       expect.objectContaining({ dropIfSlow: true }),
     );
-    expect(deliverRequest).not.toHaveBeenCalled();
-    expect(publishRequested).not.toHaveBeenCalled();
-    expect(hasApprovalTurnSourceRouteMock).not.toHaveBeenCalled();
+    expectNoCalls(deliverRequest, publishRequested, hasApprovalTurnSourceRouteMock);
     expect((await manager.getSnapshot(record.id))?.resolvedAtMs).toBeUndefined();
 
     expect(await manager.resolve(record.id, "allow-once")).toBe(true);
@@ -679,112 +663,9 @@ describe("handlePendingApprovalRequest", () => {
       afterDecision,
     });
 
-    expect(afterDecision).not.toHaveBeenCalled();
-    expect(deliverRequest).not.toHaveBeenCalled();
-    expect(publishRequested).not.toHaveBeenCalled();
-    expect(hasApprovalTurnSourceRouteMock).not.toHaveBeenCalled();
+    expectNoCalls(afterDecision, deliverRequest, publishRequested, hasApprovalTurnSourceRouteMock);
     expectNoRoute(await manager.getSnapshot(record.id));
     expectDecision(respond, record.id, null);
-  });
-
-  it("does not target no-device approvals by self-declared client id", async (testContext) => {
-    hasApprovalTurnSourceRouteMock.mockReturnValueOnce(false);
-    const { manager, record, respond, pending } = await createPendingFixture(
-      testContext,
-      "approval-no-device",
-      undefined,
-      (pendingRecord) => {
-        pendingRecord.requestedByConnId = "conn-requester";
-        pendingRecord.requestedByClientId = "client-owner";
-      },
-    );
-    const broadcast = vi.fn();
-    const broadcastToConnIds = vi.fn();
-    const visibleConnIds = new Set<string>();
-    const requestPromise = handlePendingApprovalRequest({
-      ...pending,
-      context: {
-        getRuntimeConfig: () => ({}),
-        broadcast,
-        broadcastToConnIds,
-        getApprovalClientConnIds: vi.fn(
-          createApprovalClientLookup([
-            createApprovalClient({
-              connId: "conn-requester",
-              clientId: "client-owner",
-            }),
-            createApprovalClient({
-              connId: "conn-owner-approval",
-              clientId: "client-owner",
-            }),
-            createApprovalClient({
-              connId: "conn-other-approval",
-              clientId: "client-other",
-            }),
-          ]),
-        ),
-        hasExecApprovalClients: vi.fn(() => {
-          throw new Error("expected visibility-filtered approval client lookup");
-        }),
-      } as unknown as GatewayRequestContext,
-      clientConnId: "conn-requester",
-      deliverRequest: () => false,
-    });
-
-    await Promise.resolve();
-    expect(broadcast).not.toHaveBeenCalled();
-    expect(broadcastToConnIds).toHaveBeenCalledWith(
-      "exec.approval.requested",
-      expect.objectContaining({ id: "approval-no-device" }),
-      visibleConnIds,
-      { dropIfSlow: true },
-    );
-    await requestPromise;
-    expect((await manager.getSnapshot(record.id))?.resolvedBy).toBe("no-approval-route");
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({ id: "approval-no-device", decision: null }),
-      undefined,
-    );
-  });
-
-  it("does not resolve no-device approvals by self-declared client id", async (testContext) => {
-    const { manager, record, respond } = await createPendingFixture(
-      testContext,
-      "approval-no-device-resolve",
-      undefined,
-      (pendingRecord) => {
-        pendingRecord.requestedByConnId = "conn-requester";
-        pendingRecord.requestedByClientId = "client-owner";
-      },
-    );
-
-    await handleApprovalResolve({
-      approvalKind: "exec",
-      manager,
-      inputId: record.id,
-      decision: "allow-once",
-      respond,
-      context: {
-        broadcast: vi.fn(),
-        broadcastToConnIds: vi.fn(),
-      } as unknown as GatewayRequestContext,
-      client: createApprovalClient({
-        connId: "conn-other",
-        clientId: "client-owner",
-        scopes: ["operator.approvals"],
-      }),
-    });
-
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: "unknown or expired approval id",
-      }),
-    );
-    expect((await manager.getSnapshot(record.id))?.decision).toBeUndefined();
   });
 
   it("does not wait on decisions for approvals hidden from the caller", async (testContext) => {
@@ -796,9 +677,9 @@ describe("handlePendingApprovalRequest", () => {
     );
     expect(await manager.resolve(record.id, "allow-once")).toBe(true);
 
-    await handleApprovalWaitDecision({
+    await waitForExecApprovalDecision({
       manager,
-      inputId: record.id,
+      id: record.id,
       respond,
       client: createApprovalClient({
         connId: "conn-other",
@@ -808,14 +689,10 @@ describe("handlePendingApprovalRequest", () => {
       }),
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: "approval expired or not found",
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: "approval expired or not found",
+    });
   });
 
   it("releases run-aborted waiters without changing timeout terminal state", async () => {
@@ -836,14 +713,14 @@ describe("handlePendingApprovalRequest", () => {
     }
     const wait = (
       record: ExecApprovalRecord,
-      respond: Parameters<typeof handleApprovalWaitDecision>[0]["respond"],
-      resolveTerminalReason?: () => "run-aborted",
+      respond: RespondFn,
+      hasAbortMarker?: (runId: string) => boolean,
     ) =>
-      handleApprovalWaitDecision({
+      waitForExecApprovalDecision({
         manager,
-        inputId: record.id,
+        id: record.id,
         respond,
-        resolveTerminalReason,
+        hasAbortMarker,
         client: createApprovalClient({
           connId: "conn-owner-approval",
           clientId: "client-owner",
@@ -857,10 +734,9 @@ describe("handlePendingApprovalRequest", () => {
       decision: string | null,
       terminalReason: string,
     ) => {
-      expect(respond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        respond,
         expect.objectContaining({ id: record.id, decision, terminalReason }),
-        undefined,
       );
     };
     const record = await register("echo ok", "run-aborted", "approval-wait-run-aborted");
@@ -892,7 +768,7 @@ describe("handlePendingApprovalRequest", () => {
     );
     expect(await manager.resolve(allowedRecord.id, "allow-once")).toBe(true);
     const allowedRespond = vi.fn();
-    await wait(allowedRecord, allowedRespond, () => "run-aborted");
+    await wait(allowedRecord, allowedRespond, (runId) => runId === "run-allowed-before-abort");
     expectTerminal(allowedRespond, allowedRecord, "allow-once", "run-aborted");
     await manager.drain();
     await closeOpenClawStateDatabaseByPathAsync(path.join(tempDir, "state.sqlite"));
@@ -900,102 +776,105 @@ describe("handlePendingApprovalRequest", () => {
     fs.rmSync(tempDir, { force: true, recursive: true });
   });
 
-  it("does not allow approval-scoped clients to resolve device-bound gateway-client approvals from another device", async (testContext) => {
-    const { manager, record, respond } = await createPendingFixture(
-      testContext,
-      "approval-gateway-device-resolve",
-      undefined,
-      (pendingRecord) => {
-        pendingRecord.requestedByDeviceId = "device-gateway";
-        pendingRecord.requestedByConnId = "conn-gateway";
-        pendingRecord.requestedByClientId = GATEWAY_CLIENT_IDS.GATEWAY_CLIENT;
+  it.for([
+    {
+      name: "does not resolve no-device approvals by self-declared client id",
+      id: "approval-no-device-resolve",
+      requestedBy: { requestedByConnId: "conn-requester", requestedByClientId: "client-owner" },
+      client: { connId: "conn-other", clientId: "client-owner", scopes: ["operator.approvals"] },
+      connectedClients: false,
+      allowed: false,
+    },
+    {
+      name: "does not allow approval-scoped clients to resolve device-bound gateway-client approvals from another device",
+      id: "approval-gateway-device-resolve",
+      requestedBy: {
+        requestedByDeviceId: "device-gateway",
+        requestedByConnId: "conn-gateway",
+        requestedByClientId: GATEWAY_CLIENT_IDS.GATEWAY_CLIENT,
       },
-    );
-    const broadcast = vi.fn();
-    const broadcastToConnIds = vi.fn();
-
-    await handleApprovalResolve({
-      approvalKind: "exec",
-      manager,
-      inputId: record.id,
-      decision: "allow-once",
-      respond,
-      context: {
-        getRuntimeConfig: () => ({}),
-        broadcast,
-        broadcastToConnIds,
-        getApprovalClientConnIds: vi.fn(
-          createApprovalClientLookup([
-            createApprovalClient({
-              connId: "conn-mobile-approval",
-              clientId: GATEWAY_CLIENT_IDS.IOS_APP,
-              deviceId: "device-mobile",
-              scopes: ["operator.approvals"],
-            }),
-          ]),
-        ),
-      } as unknown as GatewayRequestContext,
-      client: createApprovalClient({
+      client: {
         connId: "conn-mobile-approval",
         clientId: GATEWAY_CLIENT_IDS.IOS_APP,
         deviceId: "device-mobile",
         scopes: ["operator.approvals"],
-      }),
-    });
-
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: "unknown or expired approval id",
-      }),
-    );
-    expect((await manager.getSnapshot(record.id))?.decision).toBeUndefined();
-  });
-
-  it("allows gateway-client approval runtimes to resolve requester-bound approvals", async (testContext) => {
-    const { manager, record, respond } = await createPendingFixture(
-      testContext,
-      "approval-delivery-runtime-resolve",
-      undefined,
-      (pendingRecord) => Object.assign(pendingRecord, owner),
-    );
-    const broadcast = vi.fn();
-    const broadcastToConnIds = vi.fn();
-
-    await handleApprovalResolve({
-      approvalKind: "exec",
-      manager,
-      inputId: record.id,
-      decision: "allow-once",
-      respond,
-      context: {
-        getRuntimeConfig: () => ({}),
-        broadcast,
-        broadcastToConnIds,
-        getApprovalClientConnIds: vi.fn(
-          createApprovalClientLookup([
-            createApprovalClient({
-              connId: "conn-delivery-runtime",
-              clientId: GATEWAY_CLIENT_IDS.GATEWAY_CLIENT,
-              scopes: ["operator.approvals"],
-              approvalRuntime: true,
-            }),
-          ]),
-        ),
-      } as unknown as GatewayRequestContext,
-      client: createApprovalClient({
+      },
+      connectedClients: true,
+      allowed: false,
+    },
+    {
+      name: "allows gateway-client approval runtimes to resolve requester-bound approvals",
+      id: "approval-delivery-runtime-resolve",
+      requestedBy: owner,
+      client: {
         connId: "conn-delivery-runtime",
         clientId: GATEWAY_CLIENT_IDS.GATEWAY_CLIENT,
         scopes: ["operator.approvals"],
         approvalRuntime: true,
-      }),
-    });
+      },
+      connectedClients: true,
+      allowed: true,
+    },
+    {
+      name: "targets resolved approval events to visible approval clients when available",
+      id: "approval-resolved-visible",
+      requestedBy: { requestedByDeviceId: "device-owner" },
+      client: { connId: "conn-owner-approval", clientId: "client-owner", deviceId: "device-owner" },
+      otherClient: {
+        connId: "conn-other-approval",
+        clientId: "client-other",
+        deviceId: "device-other",
+      },
+      recipients: ["conn-owner-approval"],
+      connectedClients: true,
+      allowed: true,
+    },
+  ])(
+    "$name",
+    async (
+      { id, requestedBy, client, otherClient, recipients, connectedClients, allowed },
+      testContext,
+    ) => {
+      const { manager, record, respond } = await createPendingFixture(
+        testContext,
+        id,
+        undefined,
+        (pendingRecord) => Object.assign(pendingRecord, requestedBy),
+      );
+      const context = approvalClientContext(
+        connectedClients ? [client, ...(otherClient ? [otherClient] : [])] : undefined,
+      );
+      await handleApprovalResolve({
+        approvalKind: "exec",
+        manager,
+        inputId: record.id,
+        decision: "allow-once",
+        respond,
+        context: context as unknown as GatewayRequestContext,
+        client: createApprovalClient(client),
+      });
 
-    expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
-    expect((await manager.getSnapshot(record.id))?.decision).toBe("allow-once");
-  });
+      if (allowed) {
+        expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
+        expect((await manager.getSnapshot(record.id))?.decision).toBe("allow-once");
+      } else {
+        expectRpcError(respond, {
+          code: "INVALID_REQUEST",
+          message: "unknown or expired approval id",
+        });
+        expect((await manager.getSnapshot(record.id))?.decision).toBeUndefined();
+      }
+      if (recipients) {
+        expect(context.broadcast).not.toHaveBeenCalled();
+        expect(context.broadcastToConnIds).toHaveBeenCalledWith(
+          "exec.approval.resolved",
+          expect.objectContaining({ id }),
+          new Set(recipients),
+          { dropIfSlow: true },
+        );
+      }
+    },
+  );
 
   it("filters legacy prefix candidates by channel custody before resolving", async (testContext) => {
     const manager = createTestApprovalManager(testContext);
@@ -1030,61 +909,6 @@ describe("handlePendingApprovalRequest", () => {
     expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
     expect((await manager.getSnapshot(owned.id))?.decision).toBe("deny");
     expect((await manager.getSnapshot(foreign.id))?.decision).toBeUndefined();
-  });
-
-  it("targets resolved approval events to visible approval clients when available", async (testContext) => {
-    const { manager, record, respond } = await createPendingFixture(
-      testContext,
-      "approval-resolved-visible",
-      undefined,
-      (pendingRecord) => {
-        pendingRecord.requestedByDeviceId = "device-owner";
-      },
-    );
-    const broadcast = vi.fn();
-    const broadcastToConnIds = vi.fn();
-    const visibleConnIds = new Set(["conn-owner-approval"]);
-
-    await handleApprovalResolve({
-      approvalKind: "exec",
-      manager,
-      inputId: record.id,
-      decision: "allow-once",
-      respond,
-      context: {
-        getRuntimeConfig: () => ({}),
-        broadcast,
-        broadcastToConnIds,
-        getApprovalClientConnIds: vi.fn(
-          createApprovalClientLookup([
-            createApprovalClient({
-              connId: "conn-owner-approval",
-              clientId: "client-owner",
-              deviceId: "device-owner",
-            }),
-            createApprovalClient({
-              connId: "conn-other-approval",
-              clientId: "client-other",
-              deviceId: "device-other",
-            }),
-          ]),
-        ),
-      } as unknown as GatewayRequestContext,
-      client: createApprovalClient({
-        connId: "conn-owner-approval",
-        clientId: "client-owner",
-        deviceId: "device-owner",
-      }),
-    });
-
-    expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
-    expect(broadcast).not.toHaveBeenCalled();
-    expect(broadcastToConnIds).toHaveBeenCalledWith(
-      "exec.approval.resolved",
-      expect.objectContaining({ id: "approval-resolved-visible" }),
-      visibleConnIds,
-      { dropIfSlow: true },
-    );
   });
 
   it("closes a plugin approval immediately when its exact Slack request has no route", async (testContext) => {
@@ -1133,4 +957,3 @@ describe("handlePendingApprovalRequest", () => {
     expectDecision(respond, record.id, null);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

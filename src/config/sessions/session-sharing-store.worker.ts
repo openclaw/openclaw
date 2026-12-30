@@ -28,10 +28,18 @@ import { assignSessionOwner } from "./session-accessor.sqlite-owner.js";
 import { readSqliteSessionParticipantProjection } from "./session-accessor.sqlite-participant-projection.js";
 import { recordSessionParticipantFromWorker } from "./session-accessor.sqlite-participants.native.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import {
+  boundSessionEntryMetadataReceipts,
+  captureSessionEntryMetadataReceipts,
+} from "./session-entry-metadata-receipt.js";
 import { applySessionGroupCategoryMutation } from "./session-group-categories.kernel.js";
 import { readSessionGroupCategoryKeys } from "./session-group-categories.read.js";
 import { prepareSessionParticipantContribution } from "./session-participant-contribution.worker.js";
-import { addSessionMember, removeSessionMember } from "./session-sharing-store.native.js";
+import {
+  addSessionMember,
+  removeSessionMember,
+  setSessionMemberAccess,
+} from "./session-sharing-store.native.js";
 import type {
   MembershipPublication,
   SessionCollaborationFact,
@@ -46,7 +54,6 @@ import {
 } from "./session-suggestion-store.kernel.js";
 export type { SessionSharingWorkerOperations } from "./session-sharing-store.types.js";
 
-/** The canonical agent executor retains the connection and both live admission checks. */
 export function bindSqliteWorkerBackend(
   _input: undefined,
   context: Omit<SqliteWorkerDatabaseContext, "admit"> & {
@@ -131,6 +138,7 @@ export function bindSqliteWorkerBackend(
       let keys = [scope.sessionKey];
       let participantResult: SessionSharingWorkerOperations["participant"]["output"] | undefined;
       let membershipResult: MembershipPublication | undefined;
+      let involvementResult: SessionSharingWorkerOperations["involvement"]["output"] | undefined;
       let ownerResult: SessionSharingWorkerOperations["owner.assign"]["output"] | undefined;
       return withSqlitePostCommitPublications(sqlPublicationAnchor(db), () =>
         runSqliteWorkerTransactionSync(
@@ -153,11 +161,12 @@ export function bindSqliteWorkerBackend(
           () => {
             const captured = captureSessionRowChanges(db, () => {
               if (command.type === "involvement") {
-                return updatePreparedSessionProfileInvolvement(
+                involvementResult = updatePreparedSessionProfileInvolvement(
                   scope,
                   command.input.params,
                   command.input.profiles,
                 );
+                return involvementResult;
               }
               if (command.type === "owner.assign") {
                 ownerResult = { value: assignSessionOwner(scope, command.input.params) };
@@ -233,12 +242,19 @@ export function bindSqliteWorkerBackend(
                 membershipResult = result;
                 return result;
               }
+              if (command.type === "set-access") {
+                const value = setSessionMemberAccess(scope, command.input.params);
+                const result: SessionSharingWorkerOperations["set-access"]["output"] = { value };
+                membershipResult = result;
+                return result;
+              }
               const value = removeSessionMember(
                 scope,
                 command.input.identityId,
                 command.input.expected,
                 command.input.expectedSessionId,
                 command.input.expectedEntry,
+                command.input.revokedProfileId,
               );
               const result: SessionSharingWorkerOperations["remove"]["output"] = { value };
               membershipResult = result;
@@ -255,8 +271,13 @@ export function bindSqliteWorkerBackend(
                 continue;
               }
               const facts = change.facts;
-              if (membershipResult && facts.kind === "member") {
-                membershipResult.facts = facts;
+              if ((membershipResult || involvementResult) && facts.kind === "member") {
+                if (membershipResult) {
+                  membershipResult.facts = facts;
+                }
+                if (involvementResult) {
+                  (involvementResult.memberFacts ??= []).push(facts);
+                }
                 recordFact(change.sessionKey, facts);
               } else if (ownerResult && facts.kind === "owner") {
                 ownerResult.facts = facts;
@@ -276,7 +297,6 @@ export function bindSqliteWorkerBackend(
                 recordFact(change.sessionKey, { kind: "unchanged" });
               }
             }
-            // Incognito's actor supplies its own receipt and session authority.
             if (typeof source.identity === "string") {
               const publication = createSqliteCommitReceipt<
                 readonly SessionCollaborationFact[],
@@ -292,12 +312,20 @@ export function bindSqliteWorkerBackend(
                     : { kind: "unchanged" };
                 },
               });
+              const entryMetadata =
+                command.type === "involvement"
+                  ? captureSessionEntryMetadataReceipts(captured.changes)
+                  : undefined;
               candidate = {
                 kind: "session-collaboration-committed",
                 type: command.type,
                 result: captured.result,
                 publication,
+                ...(entryMetadata ? { entryMetadata } : {}),
               };
+              if (entryMetadata) {
+                boundSessionEntryMetadataReceipts(entryMetadata, candidate);
+              }
               deferSqliteWorkerCommitReceipt(db, candidate);
             }
             return captured.result;

@@ -1,6 +1,3 @@
-/** Resolves agent runtime config, including SecretRef materialization for agent command use. */
-
-import { collectClawToolPolicyCandidates } from "../claws/tool-policy-candidates.js";
 import {
   getAgentRuntimeCommandSecretTargetIds,
   getAgentRuntimeOptionalCommandSecretPaths,
@@ -15,10 +12,10 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import type { RuntimeEnv } from "../runtime.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { discoverConfigSecretTargetsByIds } from "../secrets/target-registry.js";
+import { collectTemplateToolPolicyCandidates } from "../templates/tool-policy-candidates.js";
 import { listAgentEntries } from "./agent-scope.js";
 import { measureAgentStartup } from "./startup-timing.js";
 
-/** Loads runtime/source config and resolves command SecretRefs when the agent path needs them. */
 export async function resolveAgentRuntimeConfig(
   runtime: RuntimeEnv,
   params?: {
@@ -68,9 +65,7 @@ export async function resolveAgentRuntimeConfig(
               pluginMetadataSnapshot = writeOptions.basePluginMetadataSnapshot;
               return snapshot.resolved;
             }
-          } catch {
-            // Fall back to runtime-loaded config when source snapshot is unavailable.
-          }
+          } catch {}
           pluginMetadataSnapshot = await resolvePluginMetadataSnapshotAsync({ config: loadedRaw });
           return loadedRaw;
         },
@@ -97,7 +92,6 @@ export async function resolveAgentRuntimeConfig(
         targetIds.add(targetId);
       }
       if (channelTargets.allowedPaths) {
-        // Account scoping must not exclude the agent's model/tool secrets from the same resolution.
         allowedPaths = new Set(channelTargets.allowedPaths);
         for (const target of discoverConfigSecretTargetsByIds(loadedRaw, baseTargetIds)) {
           allowedPaths.add(target.path);
@@ -118,19 +112,15 @@ export async function resolveAgentRuntimeConfig(
     ).resolvedConfig;
   }
   if (activeSecretsConfig && cfg !== loadedRaw) {
-    // Gateway activation already published loadedRaw with this source config. Republishing the
-    // same object here would advance its lifecycle revision and evict revision-keyed hot caches.
     setRuntimeConfigSnapshot(cfg, sourceConfig);
   } else if (!activeSecretsConfig) {
-    // Standalone local agent commands have no Gateway-owned snapshot. Materialize
-    // auth-profile refs too; resolving only config refs leaves selected credentials unusable.
     const secretsRuntime = await measureAgentStartup(
       "secrets-runtime-import",
       () => import("../secrets/runtime.js"),
       { config: cfg },
     );
-    const hasClawToolPolicies = collectClawToolPolicyCandidates(cfg).length > 0;
-    const [snapshot, provenance, clawToolPolicyRuntime] = await Promise.all([
+    const hasTemplateToolPolicies = collectTemplateToolPolicyCandidates(cfg).length > 0;
+    const [snapshot, provenance, templateToolPolicyRuntime] = await Promise.all([
       measureAgentStartup(
         "secrets-snapshot",
         () =>
@@ -142,18 +132,17 @@ export async function resolveAgentRuntimeConfig(
           }),
         { config: cfg },
       ),
-      hasClawToolPolicies
-        ? import("../claws/provenance-runtime-read.js").then(
-            ({ prepareClawInstallSchemaVersions }) =>
-              prepareClawInstallSchemaVersions({ artifactPreservingReadOnly: false }),
+      hasTemplateToolPolicies
+        ? import("../templates/provenance-runtime-read.js").then(
+            ({ prepareTemplateInstallSchemaVersions }) =>
+              prepareTemplateInstallSchemaVersions({ artifactPreservingReadOnly: false }),
           )
         : undefined,
-      hasClawToolPolicies ? import("../claws/tool-policy-runtime.js") : undefined,
+      hasTemplateToolPolicies ? import("../templates/tool-policy-runtime.js") : undefined,
     ]);
     provenance?.publish();
     secretsRuntime.activateSecretsRuntimeSnapshot(snapshot);
-    // Activation publishes a clone; this caller retains the captured config.
-    clawToolPolicyRuntime?.prepareCapturedClawToolPolicyConsent(cfg, {});
+    templateToolPolicyRuntime?.prepareCapturedTemplateToolPolicyConsent(cfg, {});
   }
   return cfg;
 }

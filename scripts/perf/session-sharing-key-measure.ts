@@ -1,29 +1,6 @@
-/**
- * Viewer-key owner benchmark: 65 interleaved clients, eight identities, 40 plugin
- * entries and 10k synthetic session targets. The real sharing preparer resolves
- * roles/membership and requests keys on every streamed delta. No Gateway or
- * provider is exercised; this is owner CPU/allocation proof, not Gateway load proof.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-sharing-key-measure.ts
- * Add --owner src/gateway/.session-sharing-read-base.ts for a saved base sibling;
- * --allocations runs a separate V8 allocation pass. Run five interleaved pairs.
- * --workload rows --events 3 scans all 10k rows for each client three times,
- * preparing sharing once per list and requesting its key without a revision.
- * --owner <base> --compare-owner <candidate> --pairs 5 runs counterbalanced
- * AB/BA pairs in one process; repeat separately with --allocations.
- * Opt-in allocation regression (Node 26): --allocations --pairs 5 --events 3000
- * --max-bytes-per-audience 2560 checks the median sampled bytes per preparation.
- * Use one owner per budget run; this is a sampled allocation gate, not a unit test.
- * Acceptance: identical digest, lower CPU/allocation, unchanged live authority.
- * --revision-every 1 measures cache-miss churn on each row publication; the
- * default 100 mixes misses with transcript-only hits. --gc-markers brackets
- * each measured pass for --trace-gc-nvp main-thread promotion/survival
- * totals; run that separately from timing and allocation sampling.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -32,6 +9,7 @@ import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
 import type { SessionSharingTarget } from "../../src/gateway/session-sharing-policy.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -44,6 +22,7 @@ const { values } = parseArgs({
     "max-bytes-per-audience": { type: "string" },
     "revision-every": { type: "string", default: "100" },
     "gc-markers": { type: "boolean", default: false },
+    "shared-owner": { type: "boolean", default: false },
   },
 });
 const events = Number(values.events);
@@ -115,6 +94,15 @@ const clients: GatewayClient[] = Array.from({ length: 65 }, (_, i) => {
     },
   };
 });
+if (values["shared-owner"]) {
+  delete cfg.gateway!.roles;
+  for (const client of clients) {
+    client.connect.scopes = ["operator.admin"];
+    delete client.authenticatedUserId;
+    delete client.authenticatedUserProfile;
+    delete client.preparedSessionProfile;
+  }
+}
 const targets: SessionSharingTarget[] = Array.from({ length: 10_000 }, (_, i) => ({
   agentId: "main",
   storePath: "/synthetic/sessions",
@@ -129,7 +117,6 @@ async function measure(owner: (typeof owners)[number], pair: number, arm: string
   let member = false;
   let checksum = 0;
   function publish(index: number, digest?: ReturnType<typeof createHash>) {
-    // A committed sharing change retires the owner fact; transcript deltas do not.
     if (index % revisionEvery === 0) {
       revision = {};
       member = !member;
@@ -141,9 +128,10 @@ async function measure(owner: (typeof owners)[number], pair: number, arm: string
         client,
         isMember: () => member,
       });
-      const key = sharing.getCacheKey(revision);
+      const keyOwner: { getCacheKey(revision?: object): string } = sharing;
+      const key = keyOwner.getCacheKey(revision);
       const role = sharing.roleForTarget(target);
-      assert.equal(role, member ? "member" : "viewer");
+      assert.equal(role, values["shared-owner"] ? "admin" : member ? "member" : "viewer");
       checksum += key.length + role.length;
       digest?.update(key).update(role);
     }
@@ -168,7 +156,7 @@ async function measure(owner: (typeof owners)[number], pair: number, arm: string
         digest?.update(target.canonicalKey).update(role);
       }
       assert.equal(visible, targets.length);
-      assert.equal(members, member ? targets.length : 0);
+      assert.equal(members, member && !values["shared-owner"] ? targets.length : 0);
     }
   }
   const run = workload === "events" ? publish : listRows;
@@ -178,12 +166,7 @@ async function measure(owner: (typeof owners)[number], pair: number, arm: string
   global.gc?.();
   const inspector = new Session();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16384);
   }
   const hostLoadBefore = loadavg();
   const memoryBefore = process.memoryUsage();
@@ -204,9 +187,7 @@ async function measure(owner: (typeof owners)[number], pair: number, arm: string
   let sampledBytes: number | undefined;
   if (values.allocations) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     allocations.push(sampledBytes / (events * clients.length));
     inspector.disconnect();
   }
@@ -222,6 +203,7 @@ async function measure(owner: (typeof owners)[number], pair: number, arm: string
       arm,
       node: process.version,
       workload,
+      sharedOwner: values["shared-owner"],
       events,
       clients: clients.length,
       broadcasts: workload === "events" ? events : 0,

@@ -64,7 +64,6 @@ function createQueuedRegistrationFixture(runs = new Map<string, SubagentRunRecor
                   await hold.gate.promise;
                 } catch (error) {
                   if (hold.loseNativeReceipt && admission) {
-                    // Losing only the transport reply is recoverable from this native receipt.
                     Object.defineProperty(admission, "committed", { value: undefined });
                   }
                   throw error;
@@ -113,13 +112,6 @@ function createQueuedRegistrationFixture(runs = new Map<string, SubagentRunRecor
     retainAttachmentsOnKeep: true,
     collect: true,
     queued: true,
-    queuedLaunch: {
-      requesterRecovery: {},
-      request: { sessionKey: "agent:main:subagent:synthetic" },
-      timeoutMs: 100,
-      schedulerGroupKey: "group",
-      maxConcurrent: 1,
-    },
   };
   let scope: SubagentRegistrationScope | undefined;
   return {
@@ -134,8 +126,8 @@ function createQueuedRegistrationFixture(runs = new Map<string, SubagentRunRecor
           createPendingLifecycleScheduler({ runs, completeInBackground: vi.fn() }),
         resumeRequesterSettleWake: vi.fn(),
         adoptPausedSubagentRunIntoSuccessor: async () => false,
-        refreshFrozenResultFromSession: async () => {},
         completeSubagentRunWithRecovery: async () => {},
+        detachRequester: async () => {},
         ...overrides,
       }),
     options,

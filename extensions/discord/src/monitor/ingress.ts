@@ -1,5 +1,4 @@
-// Discord plugin module owns raw gateway-message durable ingress and replay draining.
-import { GatewayDispatchEvents, type APIMessage } from "discord-api-types/v10";
+import type { GatewayMessageCreateDispatchData } from "discord-api-types/v10";
 import { prepareChannelIngressEvent } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
   createChannelIngressError,
@@ -13,7 +12,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { danger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeNullableString as nonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Client } from "../internal/discord.js";
-import { mapGatewayDispatchData } from "../internal/gateway-dispatch.js";
+import { createMessageDispatchData } from "../internal/gateway-dispatch.js";
 import { getDiscordRuntime } from "../runtime.js";
 import type { DiscordMessageEvent } from "./listeners.js";
 
@@ -23,7 +22,7 @@ const DISCORD_INGRESS_DRAIN_INTERVAL_MS = 1_000;
 type DiscordIngressPayload = {
   version: 1;
   receivedAt: number;
-  rawMessage: APIMessage;
+  rawMessage: GatewayMessageCreateDispatchData;
 };
 
 type DiscordIngressBody = Omit<DiscordIngressPayload, "version">;
@@ -38,7 +37,7 @@ type DiscordIngressDispatch = (
 ) => Promise<DiscordIngressDispatchResult | void> | DiscordIngressDispatchResult | void;
 
 type DiscordIngressMonitor = {
-  accept: (rawMessage: APIMessage) => Promise<void>;
+  accept: (rawMessage: GatewayMessageCreateDispatchData) => Promise<void>;
   start: () => void;
   stop: () => Promise<void>;
 };
@@ -80,7 +79,7 @@ function decodeDiscordIngressPayload(
     version: candidate.version,
     body: {
       receivedAt: candidate.receivedAt as number,
-      rawMessage: candidate.rawMessage as APIMessage,
+      rawMessage: candidate.rawMessage as GatewayMessageCreateDispatchData,
     },
   };
 }
@@ -101,9 +100,12 @@ function isDiscordAuthenticationFailure(error: unknown): boolean {
 
 export function createDiscordIngressMonitor(params: {
   accountId: string;
+  botUserId?: string;
   client: Client;
   runtime: Pick<RuntimeEnv, "error" | "log">;
+  abortSignal?: AbortSignal;
   dispatch: DiscordIngressDispatch;
+  onDeadLetter?: (event: DiscordMessageEvent, signal: AbortSignal) => Promise<void>;
   queue?: ChannelIngressQueue<DiscordIngressPayload>;
 }): DiscordIngressMonitor {
   const queue =
@@ -112,11 +114,12 @@ export function createDiscordIngressMonitor(params: {
       accountId: params.accountId,
     });
   const monitor = createChannelIngressMonitor<
-    APIMessage,
+    GatewayMessageCreateDispatchData,
     DiscordIngressBody,
     DiscordIngressPayload
   >({
     queue,
+    abortSignal: params.abortSignal,
     inspect: inspectDiscordMessage,
     prepareAdmission: async (rawMessage, { receivedAt, signal }) => {
       const prepared = await prepareChannelIngressEvent(rawMessage, {
@@ -127,8 +130,6 @@ export function createDiscordIngressMonitor(params: {
       if (!prepared) {
         return undefined;
       }
-      // The existing provider decoder admits transformed values under the same
-      // identity contract as replayed transport payloads.
       const decoded = decodeDiscordIngressPayload(
         { version: DISCORD_INGRESS_PAYLOAD_VERSION, receivedAt, rawMessage: prepared.event },
         rawMessage.id,
@@ -148,24 +149,28 @@ export function createDiscordIngressMonitor(params: {
             : "Discord message identity changed after durable admission",
         ),
     },
-    // Gateway mapping is intentionally delayed until after the durable claim.
     deliver: async (rawMessage, lifecycle) => {
-      const event = mapGatewayDispatchData(
-        params.client,
-        GatewayDispatchEvents.MessageCreate,
-        rawMessage,
-      ) as DiscordMessageEvent;
+      const event = createMessageDispatchData(params.client, rawMessage);
       return await params.dispatch(event, lifecycle);
     },
     pollIntervalMs: DISCORD_INGRESS_DRAIN_INTERVAL_MS,
     retention: {
-      // Discord previously pruned before every enqueue rather than on a timed cadence.
       pruneIntervalMs: 0,
       completedMaxEntries: 5_000,
       failedMaxEntries: 5_000,
     },
     appendRetryDelaysMs: [0],
     drain: {
+      prioritizePending: ({ payload }) => {
+        const raw = payload?.rawMessage;
+        return Boolean(
+          params.botUserId &&
+          raw?.guild_id &&
+          Date.parse(raw.timestamp) >= Date.now() - 15 * 60_000 &&
+          Array.isArray(raw.mentions) &&
+          raw.mentions.some((user) => user?.id === params.botUserId),
+        );
+      },
       deferredLaneOccupancy: "release",
       retryPolicy: {
         maxAttempts: DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS,
@@ -179,6 +184,10 @@ export function createDiscordIngressMonitor(params: {
           return { reason: "authentication-failed", message: formatErrorMessage(error) };
         }
         return null;
+      },
+      onDeadLetter: async (claim, _failure, signal) => {
+        const { rawMessage } = decodeDiscordIngressPayload(claim.payload, claim.id).body;
+        await params.onDeadLetter?.(createMessageDispatchData(params.client, rawMessage), signal);
       },
       onLog: (message) => params.runtime.error?.(danger(`discord ingress: ${message}`)),
     },

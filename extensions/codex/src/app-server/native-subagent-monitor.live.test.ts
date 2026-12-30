@@ -1,13 +1,15 @@
-// Live proof for Codex native subagent monitoring against a real app-server:
-// spawned-child lineage, detached completion delivery, and repeated follow-ups.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { createAgentHarnessCompletionScopeForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { interruptCodexTurnAndWaitBestEffort } from "./attempt-client-cleanup.js";
+import {
+  interruptCodexTurnAndWaitBestEffort,
+  terminateCodexBackgroundTerminals,
+} from "./attempt-client-cleanup.js";
 import type { CodexAppServerClient } from "./client.js";
 import { setManagedCodexPluginRoot } from "./managed-binary.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
@@ -162,10 +164,10 @@ describeLive("codex native subagent monitor live", () => {
           monitor.registerParent({
             parentThreadId,
             requesterSessionKey: "live:followup",
-            completionScope: {
+            completionScope: createAgentHarnessCompletionScopeForTest({
               requesterSessionKey: "live:followup",
               requesterAgentId: "live",
-            },
+            }),
             agentId: "live",
             claimDirectChild: () => {
               claims[owner] += 1;
@@ -340,7 +342,10 @@ describeLive("codex native subagent monitor live", () => {
             requesterSessionKey: sessionKey,
             requesterTurnRunId,
             requestCustody,
-            completionScope: { requesterSessionKey: sessionKey, requesterAgentId: "live" },
+            completionScope: createAgentHarnessCompletionScopeForTest({
+              requesterSessionKey: sessionKey,
+              requesterAgentId: "live",
+            }),
             historyOwner: {
               parentThreadId,
               sessionId,
@@ -348,6 +353,8 @@ describeLive("codex native subagent monitor live", () => {
               connectionFingerprint,
             },
             agentId: "live",
+            cancelChildProcesses: (threadId, _turnId, assertCurrent) =>
+              terminateCodexBackgroundTerminals(client, threadId, false, undefined, assertCurrent),
             claimDirectChild: (childThreadId) => {
               claims.set(revision, childThreadId);
               return () => releases.add(childThreadId);
@@ -601,17 +608,16 @@ describeLive("codex native subagent monitor live", () => {
         const registration = {
           parentThreadId,
           requesterSessionKey,
-          completionScope: { requesterSessionKey, requesterAgentId: "live" },
+          completionScope: createAgentHarnessCompletionScopeForTest({
+            requesterSessionKey,
+            requesterAgentId: "live",
+          }),
           agentId: "live",
         };
         const streamed = createDeliveryRecorder();
         const monitor = new CodexNativeSubagentMonitor(client as never, streamed.runtime);
         const parentRegistration = await monitor.registerParent(registration);
 
-        // Detached-child scenario: the parent replies immediately while the
-        // child still owes its own model round (plus a sleep for margin), so
-        // the parent turn completes first, like an OpenClaw run cleaning up
-        // after yield while its native subagent is still working.
         traceNativeLive("parent-turn-start-request", { parentThreadId });
         const turn = await client.request(
           "turn/start",
@@ -650,7 +656,6 @@ describeLive("codex native subagent monitor live", () => {
         expect(delivery.result).toMatch(/BANANA42/iu);
         expect(delivery.childSessionId).toBe(childThreadId);
 
-        // Canonical protocol shape: lineage plus terminal turn from history.
         const read = await client.request(
           "thread/read",
           { threadId: childThreadId, includeTurns: true },

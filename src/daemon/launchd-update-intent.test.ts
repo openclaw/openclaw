@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import { createConnection } from "node:net";
 import { hostname } from "node:os";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -48,6 +49,7 @@ let prints: number;
 let atBootout: unknown;
 let mutations: string[];
 let revoked: boolean;
+let cleanupServingChild: (() => Promise<void>) | undefined;
 const label = "ai.openclaw.private-update-intent-test";
 const runId = "native-intent-test-run";
 const ownerError = "Cannot verify a live serving Gateway owner";
@@ -150,7 +152,6 @@ async function transferred() {
   if (acquired.kind !== "acquired") {
     throw new Error("fixture acquisition failed");
   }
-  // A transferred lease has a distinct live helper and executor, as in native handoff.
   const payload = JSON.parse(acquired.lease.payload);
   payload.helper = store.processIdentity(pid);
   mutateHandoff("payload_json = ?", JSON.stringify(payload));
@@ -175,7 +176,6 @@ beforeEach(async () => {
   const tmp = path.join(root, "private-tmp");
   fs.mkdirSync(tmp, { mode: 0o700 });
   vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(tmp);
-  // Every real handoff/operation-lock access resolves here, not HOME/TMPDIR or the live store.
   expect(resolveManagedUpdateLeaseDatabasePath()).toBe(
     path.join(tmp, "managed-update-handoffs.sqlite"),
   );
@@ -190,9 +190,7 @@ beforeEach(async () => {
     OPENCLAW_CONFIG_PATH: path.join(root, "service.json"),
   };
   fs.writeFileSync(effectiveEnv.OPENCLAW_CONFIG_PATH!, "{}");
-  // This fixture child never imports OpenClaw or opens a handoff store; only the test parent does.
   await startChild("process.stdout.write('ready\\n'); setInterval(()=>{}, 60000)");
-  // The synthetic LaunchAgent has a live PID but no native job separate from this runner.
   vi.spyOn(serviceMembership, "inspectServiceProcessMembershipSync").mockImplementation((target) =>
     target === pid ? "outside" : "unknown",
   );
@@ -252,7 +250,6 @@ beforeEach(async () => {
 
 it("joins the serving child's database cleanup after its launchd wrapper exits", async () => {
   await closeChild();
-  const releasePath = path.join(root, "release-serving-child");
   const retiredPath = path.join(root, "serving-child-retired");
   const databasePath = path.join(root, "held-agent.sqlite");
   const servingSource = `
@@ -260,24 +257,25 @@ it("joins the serving child's database cleanup after its launchd wrapper exits",
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(${JSON.stringify(databasePath)});
     db.exec("CREATE TABLE proof (value TEXT); BEGIN IMMEDIATE; INSERT INTO proof VALUES ('preserved')");
-    const watcher = fs.watch(${JSON.stringify(root)}, () => {
-      if (!fs.existsSync(${JSON.stringify(releasePath)})) return;
-      db.exec('COMMIT'); db.close(); watcher.close();
+    const server = require('node:net').createServer((socket) => {
+      db.exec('COMMIT'); db.close(); socket.end(); server.close();
       fs.writeFileSync(${JSON.stringify(retiredPath)}, 'closed');
     });
-    process.send('ready'); process.disconnect();
+    server.listen(0, '127.0.0.1', () => { process.send(server.address().port); process.disconnect(); });
   `;
-  const servingPid = Number(
+  const serving = (
     await startChild(`
     const { spawn } = require('node:child_process');
     const serving = spawn(process.execPath, ['-e', ${JSON.stringify(servingSource)}], {
       env: process.env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
-    serving.once('message', () => process.stdout.write(String(serving.pid) + '\\n'));
+    serving.once('message', (port) => process.stdout.write(serving.pid + ' ' + port + '\\n'));
     serving.once('exit', () => process.exit(1));
     setInterval(() => {}, 60000);
-  `),
-  );
+  `)
+  ).split(" ");
+  const servingPid = Number(serving[0]);
+  const releasePort = Number(serving[1]);
   replaceServing(servingPid);
   const waiting = createDeferredCore();
   const output = new Writable({
@@ -288,31 +286,33 @@ it("joins the serving child's database cleanup after its launchd wrapper exits",
       done();
     },
   });
-  let stopping: Promise<void> | undefined;
-  try {
-    stopping = stop(true, false, output);
-    const outcome = await Promise.race([
-      waiting.promise.then(() => "waiting"),
-      stopping.then(() => "stopped-before-database-close"),
-    ]);
-    expect(outcome).toBe("waiting");
-    expect(isPidAlive(servingPid)).toBe(true);
-    expect(fs.existsSync(retiredPath)).toBe(false);
-    fs.writeFileSync(releasePath, "release");
-    await stopping;
-    expect(isPidAlive(servingPid)).toBe(false);
-    using persisted = new DatabaseSync(databasePath);
-    expect(persisted.prepare("SELECT value FROM proof").get()).toEqual({ value: "preserved" });
-  } finally {
-    fs.writeFileSync(releasePath, "release");
-    await stopping?.catch(() => {});
+  const stopping = stop(true, false, output);
+  cleanupServingChild = async () => {
     if (isPidAlive(servingPid)) {
       process.kill(servingPid, "SIGTERM");
     }
-  }
+    await stopping.catch(() => {});
+  };
+  const outcome = await Promise.race([
+    waiting.promise.then(() => "waiting"),
+    stopping.then(() => "stopped-before-database-close"),
+  ]);
+  expect(outcome).toBe("waiting");
+  expect(isPidAlive(servingPid)).toBe(true);
+  expect(fs.existsSync(retiredPath)).toBe(false);
+  const release = createConnection(releasePort, "127.0.0.1");
+  release.resume();
+  await once(release, "close");
+  await stopping;
+  expect(isPidAlive(servingPid)).toBe(false);
+  using persisted = new DatabaseSync(databasePath);
+  expect(persisted.prepare("SELECT value FROM proof").get()).toEqual({ value: "preserved" });
 });
 
 afterEach(async () => {
+  const cleanup = cleanupServingChild;
+  cleanupServingChild = undefined;
+  await cleanup?.();
   await closeChild();
   stateDb.closeOpenClawStateDatabaseForTest();
   vi.restoreAllMocks();
@@ -396,7 +396,6 @@ it.each(["missing", "missing-marker", "wrong-run", "replaced", "wrong-pid", "sta
       writeJson(meta, { version: 1, meta: { root, runId: "wrong", handoffId: "handoff-owner" } });
     }
     if (fault === "replaced") {
-      // Fault injection represents replacement by the helper, not an executor's release grant.
       mutateHandoff("owner='replacement'");
     }
     if (fault === "stale-process" || fault === "wrong-pid") {
@@ -449,7 +448,6 @@ it.each(["none", "legacy", "successor", "update.run"])(
     if (writer !== "none") {
       onBootout = () => {
         if (writer === "legacy") {
-          // Published writers use wall-clock timestamps, not monotonic increments.
           run("UPDATE gateway_restart_intent SET reason='gateway.restart'");
         } else {
           vi.spyOn(Date, "now").mockReturnValue(

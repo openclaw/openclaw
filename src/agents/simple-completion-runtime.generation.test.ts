@@ -1,3 +1,4 @@
+import { AsyncLocalStorage as InvocationStore } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { createApiRegistry } from "@openclaw/ai";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -13,18 +14,25 @@ import type { SimpleCompletionModelResolver } from "./simple-completion-scope.js
 import {
   assertPrepared,
   completionConfig,
+  completionContext,
   completionModel,
 } from "./simple-completion.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   acquireRuntimeLease: vi.fn(),
   disposeRuntime: vi.fn(async () => {}),
+  complete: vi.fn(),
   getApiKeyForModel: vi.fn(),
   prepareProviderRuntimeAuth: vi.fn(),
   resolvePluginMetadataSnapshot: vi.fn(),
   publishedGeneration: "A",
   readGeneration: (() => "unscoped") as () => string,
 }));
+
+// mock-isolation: generation assertions use a synthetic completion without provider I/O.
+vi.mock("../llm/stream.js", () => ({ completeSimple: mocks.complete }));
+// mock-isolation: injected registries own the test; do not install process-wide transport hooks.
+vi.mock("./ai-transport-runtime-host.js", () => ({ configureAiTransportRuntimeHost: () => {} }));
 
 vi.mock("./prepared-model-runtime.js", () => ({
   acquireAgentRunPreparedModelRuntime: mocks.acquireRuntimeLease,
@@ -40,13 +48,17 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   resolvePluginMetadataSnapshot: mocks.resolvePluginMetadataSnapshot,
 }));
 
+// mock-isolation: the synthetic completion has no retained generation registry.
+vi.mock("../plugins/runtime/generation-state.js", () => ({
+  getPluginRuntimeGenerationRegistry: () => undefined,
+}));
+
 // mock-isolation: a private generation store records which generation each step reads.
 vi.mock("../plugins/runtime/generation-scope.js", async () => {
   const { AsyncLocalStorage } = await import("node:async_hooks");
   const generation = new AsyncLocalStorage<string>();
   mocks.readGeneration = () => generation.getStore() ?? mocks.publishedGeneration;
   return {
-    getPluginRuntimeGenerationRegistry: () => undefined,
     runOutsidePluginRuntimeGenerationScope: (run: () => unknown) => generation.exit(run),
     withPluginRuntimeGenerationScope: (snapshot: { testGeneration?: string }, run: () => unknown) =>
       generation.run(snapshot.testGeneration ?? "unknown", run),
@@ -76,22 +88,34 @@ vi.mock("./sessions/model-registry-runtime.js", () => ({
 import {
   prepareSimpleCompletionModel,
   acquireSimpleCompletionModelForAgent,
+  completeWithPreparedSimpleCompletionModel,
 } from "./simple-completion-runtime.js";
 
-function createOllamaModelResolver(): SimpleCompletionModelResolver {
-  return vi.fn(async (provider, modelId, _agentDir, _cfg, options) => ({
+const resolveFixtureModel: SimpleCompletionModelResolver = async (
+  provider,
+  modelId,
+  _dir,
+  _cfg,
+  options,
+) => {
+  if (!options?.authStorage || !options.modelRegistry) {
+    throw new Error("prepared stores were not bound");
+  }
+  return {
     model: completionModel({ provider, id: modelId }),
-    authStorage: options?.authStorage ?? AuthStorage.inMemory({}),
-    modelRegistry: options?.modelRegistry ?? ModelRegistry.inMemory(AuthStorage.inMemory({})),
-  }));
-}
+    authStorage: options.authStorage,
+    modelRegistry: options.modelRegistry,
+  };
+};
 
 let preparedModelRuntime: PreparedModelRuntimeSnapshot & { testGeneration: string };
+const invocation = new InvocationStore<boolean>();
 
 beforeEach(() => {
   mocks.publishedGeneration = "A";
   mocks.acquireRuntimeLease.mockReset();
   mocks.disposeRuntime.mockReset();
+  mocks.complete.mockReset().mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
   mocks.getApiKeyForModel.mockReset().mockResolvedValue({
     apiKey: "ollama-local",
     source: "local marker",
@@ -114,40 +138,62 @@ beforeEach(() => {
     workspaceDir: "/tmp/runtime-workspace",
   };
   mocks.acquireRuntimeLease.mockResolvedValue({
+    run: <T>(run: () => T): T => invocation.run(true, run),
     snapshot: preparedModelRuntime,
     [Symbol.asyncDispose]: mocks.disposeRuntime,
   });
 });
 
+it("keeps acquired completion execution on its admitted generation until release", async () => {
+  const acquired = await acquireSimpleCompletionModelForAgent({
+    cfg: {},
+    agentId: "main",
+    modelRef: "ollama/fixture-model",
+    modelResolver: resolveFixtureModel,
+  });
+  assertPrepared(acquired);
+  mocks.publishedGeneration = "B";
+  const observed: unknown[] = [];
+  mocks.complete.mockImplementation(async () => {
+    await Promise.resolve();
+    observed.push([mocks.readGeneration(), invocation.getStore()]);
+    return { content: [{ type: "text", text: "ok" }] };
+  });
+  const execute = () =>
+    completeWithPreparedSimpleCompletionModel({
+      model: acquired.model,
+      auth: acquired.auth,
+      context: completionContext("describe the fixture"),
+    });
+  try {
+    await execute();
+    expect(observed).toEqual([["A", true]]);
+  } finally {
+    await acquired[Symbol.asyncDispose]();
+  }
+  await expect(execute()).rejects.toThrow("Prepared completion model has been released");
+  expect(mocks.complete).toHaveBeenCalledOnce();
+  expect(mocks.disposeRuntime).toHaveBeenCalledOnce();
+});
+
 it("keeps route rematerialization and runtime auth on the supplied generation", async () => {
   const observedModelGenerations: string[] = [];
   const observedRuntimeAuthGenerations: string[] = [];
-  const modelResolver: SimpleCompletionModelResolver = async (
-    provider,
-    modelId,
-    _agentDir,
-    cfg,
-    options,
-  ) => {
-    if (!options?.authStorage || !options.modelRegistry) {
-      throw new Error("prepared stores were not bound");
-    }
+  const modelResolver: SimpleCompletionModelResolver = async (...args) => {
     const generation = mocks.readGeneration();
     observedModelGenerations.push(generation);
     mocks.publishedGeneration = "B";
-    await Promise.resolve();
-    const configured = cfg?.models?.providers?.openai;
+    const resolved = await resolveFixtureModel(...args);
+    const configured = args[3]?.models?.providers?.openai;
     return {
+      ...resolved,
       model: completionModel({
-        provider,
-        id: modelId,
+        ...resolved.model,
         api: configured?.api ?? "openai-chatgpt-responses",
         baseUrl: configured?.baseUrl ?? "https://chatgpt.com/backend-api/codex",
         reasoning: true,
         params: { generation },
       }),
-      authStorage: options.authStorage,
-      modelRegistry: options.modelRegistry,
     };
   };
   mocks.getApiKeyForModel.mockImplementation(async () => {
@@ -194,7 +240,6 @@ it.each([false, true])(
         throw cleanupError;
       }
     });
-    const resolve = createOllamaModelResolver();
     const preparing = parent.run(() =>
       acquireSimpleCompletionModelForAgent({
         cfg: {},
@@ -204,7 +249,7 @@ it.each([false, true])(
         modelResolver: async (...args) => {
           entered.resolve();
           await release.promise;
-          return await resolve(...args);
+          return await resolveFixtureModel(...args);
         },
       }),
     );
@@ -249,18 +294,11 @@ it.each(["/", "entry"])(
       ],
     });
     mocks.resolvePluginMetadataSnapshot.mockReturnValue(metadataSnapshot);
-    const resolveModel = createOllamaModelResolver();
-    const modelResolver: SimpleCompletionModelResolver = async (...args) => {
-      const resolved = await resolveModel(...args);
-      return args[1] === "middle"
-        ? resolved
-        : { ...resolved, model: undefined, error: `Unexpected selected model: ${args[1]}` };
-    };
     const result = await acquireSimpleCompletionModelForAgent({
       cfg: { agents: { entries: { main: {} }, defaults: { model: "entry" } } },
       agentId: "main",
       modelRef,
-      modelResolver,
+      modelResolver: resolveFixtureModel,
     });
 
     assertPrepared(result);
@@ -314,7 +352,7 @@ it.each(["current", "credential lookup", "provider auth exchange"] as const)(
       cfg: required,
       provider: "ollama",
       modelId: "fixture-model",
-      modelResolver: createOllamaModelResolver(),
+      modelResolver: resolveFixtureModel,
       workerInferenceAuthority: {
         assertCurrent: () => {
           if (!current) {

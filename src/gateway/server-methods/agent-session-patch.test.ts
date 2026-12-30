@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { transitionMainSessionRecovery } from "../../agents/main-session-recovery/main-session-recovery-state.js";
 import {
   mergeSessionEntry,
   resolveSessionResetPolicy,
   type InternalSessionEntry as SessionEntry,
 } from "../../config/sessions.js";
+import { deriveSessionLifecycleSnapshot } from "../../config/sessions/session-run-lifecycle-projection.js";
 import * as transcriptReader from "../../config/sessions/session-transcript-anchor-read.js";
+import {
+  buildSessionTranscriptTurnExpectedState,
+  sessionMatchesExpectedTranscriptTurn,
+} from "../../config/sessions/session-transcript-turn-state.js";
 import { buildAgentSessionPatch } from "./agent-session-patch.js";
 
 beforeEach(() => {
@@ -33,7 +37,6 @@ function buildCreationPatch(opts: PatchInput) {
     normalizedSpawned: {},
     requestDeliveryHint: undefined,
     expectedExistingSessionId: opts.freshEntry?.sessionId,
-    hasRestoredCronContinuation: false,
     resetPolicy: resolveSessionResetPolicy({ resetType: "direct" }),
     now: 1_000,
     isSystemGatewayRun: false,
@@ -53,6 +56,49 @@ const failedEntry: SessionEntry = {
   agentStatus: { note: "Need a password", attention: "key", expiresAt: 61_000 },
 };
 
+it("keeps input prepared after recovery valid when a run starts first", async () => {
+  const freshEntry: SessionEntry = { ...failedEntry, abortedLastRun: true };
+  const { patch } = await buildCreationPatch({ freshEntry });
+  const recovered = mergeSessionEntry(freshEntry, patch);
+  expect(recovered).toMatchObject({ sessionId: "session" });
+  expect(recovered.abortedLastRun).toBeUndefined();
+  const matches = (abortedLastRun?: boolean) =>
+    sessionMatchesExpectedTranscriptTurn(
+      {
+        entry: {
+          ...recovered,
+          ...deriveSessionLifecycleSnapshot({
+            session: recovered,
+            event: { ts: 2_000, data: { phase: "start", startedAt: 2_000 } },
+          }),
+          ...(abortedLastRun === undefined ? {} : { abortedLastRun }),
+        },
+      },
+      {
+        expectedSessionId: recovered.sessionId,
+        expectedSessionState: buildSessionTranscriptTurnExpectedState(recovered),
+      },
+    );
+  expect(matches()).toBe(true);
+  expect(matches(true)).toBe(false);
+});
+
+it("retains internal session delivery across channel-less agent turns", async () => {
+  const freshEntry: SessionEntry = { ...failedEntry, delivery: { kind: "internal" } };
+  const { patch } = await buildCreationPatch({ freshEntry });
+  expect(patch.delivery).toEqual({ kind: "internal" });
+
+  const routed = await buildCreationPatch({
+    freshEntry,
+    requestDeliveryHint: { channel: "telegram", to: "123" },
+  });
+  expect(routed.patch.delivery).toMatchObject({
+    kind: "external",
+    context: { channel: "telegram", to: "123" },
+  });
+  expect((await buildCreationPatch({})).patch.delivery).toEqual({ kind: "none" });
+});
+
 it("clears agent status at the next human interaction boundary", async () => {
   const { patch } = await buildCreationPatch({
     freshEntry: failedEntry,
@@ -62,38 +108,6 @@ it("clears agent status at the next human interaction boundary", async () => {
   });
   expect(patch).toMatchObject({ agentStatus: undefined, lifecycleRunId: undefined });
   expect(patch.lastRunId).toBeUndefined();
-});
-
-it("preserves a recovery reservation while reusing a session with a failed outcome", async () => {
-  const entry: SessionEntry = {
-    sessionId: "recovering-session",
-    updatedAt: 1_000,
-    status: "failed",
-    abortedLastRun: true,
-    restartRecoveryDeliveryRunId: "recovery-run",
-    mainRestartRecovery: {
-      cycleId: "recovery-cycle",
-      revision: 2,
-      chargedAttempts: 1,
-      reservation: { runId: "recovery-run", lifecycleGeneration: "generation-1", attempt: 1 },
-    },
-  };
-  const { patch } = await buildCreationPatch({ freshEntry: entry, isSystemGatewayRun: true });
-  const merged = mergeSessionEntry(entry, patch);
-
-  expect(
-    transitionMainSessionRecovery(merged, {
-      kind: "validate_recovery",
-      lifecycleGeneration: "generation-1",
-      runId: "recovery-run",
-      sessionId: entry.sessionId,
-    }),
-  ).toEqual({ kind: "recovery_validated" });
-  expect(merged).toMatchObject({
-    status: "failed",
-    abortedLastRun: true,
-    mainRestartRecovery: entry.mainRestartRecovery,
-  });
 });
 
 it.each([

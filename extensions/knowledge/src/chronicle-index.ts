@@ -15,13 +15,11 @@ import {
 } from "./temporal-query.js";
 import { digest } from "./vault.js";
 
-// Redirected references change what a record is indexed under without changing its file hash.
 const indexHash = (r: LoadedRecord) =>
   r.redirected ? digest(r.hash + JSON.stringify(r.redirected)) : r.hash;
 
 const fields: TimeField[] = ["occurred_at", "recorded_at", "updated_at", "due_at"];
 
-/** Rebuildable, partition-bound date rows. This function runs in a storage transaction. */
 export function reconcileChronicle(
   db: DatabaseSync,
   records: LoadedRecord[],
@@ -36,14 +34,12 @@ export function reconcileChronicle(
       "CREATE TABLE IF NOT EXISTS temporal_entities_v1 (binding TEXT NOT NULL,id TEXT NOT NULL,entity TEXT NOT NULL,PRIMARY KEY(binding,id,entity)) STRICT;" +
       "CREATE INDEX IF NOT EXISTS temporal_entity_v1 ON temporal_entities_v1(binding,entity,id);",
   );
-  // A partially missing projection cannot use record hashes as proof of indexed dates.
   if (!complete) {
     for (const table of tables) {
       db.exec("DELETE FROM " + table);
     }
   }
   const wanted = new Map(records.map((r) => [r.id, r]));
-  // Reconcile only changed records; removals also clear dates and associations.
   for (const row of db
     .prepare("SELECT id,hash FROM temporal_records_v1 WHERE binding=?")
     .all(binding)) {
@@ -84,7 +80,6 @@ export function reconcileChronicle(
       }
     }
   }
-  // Path/type changes must also invalidate pagination even though indexed dates may be unchanged.
   return digest(
     JSON.stringify([
       binding,
@@ -95,7 +90,13 @@ export function reconcileChronicle(
   );
 }
 
-/** Select IDs using fixed SQL columns and bound values; callers enforce current eligibility. */
+export function entityRecordIds(db: DatabaseSync, binding: string, entity: string): string[] {
+  return db
+    .prepare("SELECT id FROM temporal_entities_v1 WHERE binding=? AND entity=? ORDER BY id")
+    .all(binding, entity)
+    .map((row) => String(row.id));
+}
+
 export function chronologicalIds(
   db: DatabaseSync,
   binding: string,

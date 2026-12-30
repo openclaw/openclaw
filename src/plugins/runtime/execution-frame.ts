@@ -10,15 +10,12 @@ export interface PluginRuntimeExecutionFrame extends InvocationFrame {
   withScopes(scopes: PluginExecutionScopes): PluginRuntimeExecutionFrame;
 }
 
-// The frame store is one process-wide singleton, so every module instance that
-// reads it (source, built chunks, reloaded graphs) must narrow with one constructor.
 export const PluginRuntimeExecutionFrame: {
   new (
     scopes: PluginExecutionScopes,
     gatewayScope: PluginRuntimeGatewayRequestScope | undefined,
     generationRegistry: PluginRegistry | undefined,
     invocation?: PluginExecutionScopes["invocation"],
-    inputRecoveryContext?: PluginExecutionScopes["inputRecoveryContext"],
   ): PluginRuntimeExecutionFrame;
   readonly prototype: PluginRuntimeExecutionFrame;
 } = resolveGlobalSingleton(
@@ -30,13 +27,16 @@ export const PluginRuntimeExecutionFrame: {
         readonly gatewayScope: PluginRuntimeGatewayRequestScope | undefined,
         readonly generationRegistry: PluginRegistry | undefined,
         invocation = scopes.invocation,
-        inputRecoveryContext = scopes.inputRecoveryContext,
       ) {
-        super(scopes, invocation, inputRecoveryContext);
+        super(scopes, invocation);
       }
 
       override get runtimePluginId(): string | undefined {
         return this.gatewayScope?.pluginId;
+      }
+
+      override get canUseInteractiveStateReadCapacity(): boolean {
+        return this.gatewayScope?.canUseInteractiveStateReadCapacity?.() === true;
       }
 
       override withScopes(scopes: PluginExecutionScopes): RuntimeFrame {

@@ -16,16 +16,21 @@ import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.
 import { mountSolid as mountSolidRoot } from "../../test-helpers/mount-solid.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import {
+  createGatewayBrowserClientFixture,
   createInitializationContext,
   createSessionContext,
 } from "./chat-application-context.test-support.ts";
+import { buildChatBoardPanel } from "./chat-pane-board-panel.ts";
+import type { ChatBoardPanelSource } from "./chat-pane-panel-source.ts";
 import type { createChatPaneRails } from "./chat-pane-rails.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import {
   createPaneTestHost as createRuntimeTestHost,
+  getPaneTestRuntime,
   type PaneRuntimeConstructor,
   type PaneTestLifecycle,
 } from "./chat-pane-runtime.test-support.ts";
+import { runChatHeaderSessionAction } from "./chat-pane-session-menu-actions.ts";
 import type { ResolvedBoardView } from "./chat-pane-shared.ts";
 import { ChatBoardPanel } from "./chat-pane-surfaces.tsx";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
@@ -34,7 +39,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
 import type { ChatTypingActorState } from "./chat-typing-presence.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 
 type PaneHeaderWorkspace = ReturnType<typeof createChatPaneRails>["sessionWorkspace"];
@@ -57,10 +62,10 @@ type BoardPanelProps = Parameters<typeof ChatBoardPanel>[0];
 export function mountBoardPanel(
   pane: {
     resolveBoardView: () => ResolvedBoardView;
-    renderBoardPanel: (
+    boardPanelSource: (
       board: ResolvedBoardView,
       layout: ChatPageHost["sidebarLayout"],
-    ) => BoardPanelProps | null;
+    ) => ChatBoardPanelSource | null;
   },
   layout: ChatPageHost["sidebarLayout"],
   container: HTMLElement,
@@ -79,13 +84,20 @@ export function mountBoardPanel(
   return {
     ...view,
     draw: () => {
-      setContent(pane.renderBoardPanel(pane.resolveBoardView(), layout));
+      const source = pane.boardPanelSource(pane.resolveBoardView(), layout);
+      setContent(
+        source
+          ? buildChatBoardPanel(
+              source,
+              source.board.provider.widgetFrameUrl.bind(source.board.provider),
+            )
+          : null,
+      );
       flush();
     },
   };
 }
 
-// The proxy forwards public runtime members; only protected test access needs declarations.
 export type TestChatPane = HTMLElement &
   PaneTestLifecycle &
   Omit<Pick<ChatPaneRuntime, keyof ChatPaneRuntime>, "chatState" | "state"> & {
@@ -93,29 +105,24 @@ export type TestChatPane = HTMLElement &
       ReturnType<typeof createChatState<ChatPageHost>>,
       "attach" | "composerDraft" | "composerPersistence" | "createRenderLifecycle"
     >;
-    context: ApplicationContext;
     state: ChatPageHost;
+    restorePaneSidebarLayout: (
+      layout: ChatPageHost["sidebarLayout"],
+    ) => ChatPageHost["sidebarLayout"];
     connectedClient: GatewayBrowserClient | null;
     applyGatewaySnapshot: (snapshot: ApplicationContext["gateway"]["snapshot"]) => void;
-    connectionGeneration: number;
+    onHeaderVersionsOpenChange: (open: boolean, close?: () => void) => void;
+    setPaneSessionKey: (sessionKey: string) => string | null;
     catalogLoadGeneration: number;
     continueCatalogSession: ChatPaneRuntime["continueCatalogSession"];
     forkFromMessage: (entryId: string) => Promise<void>;
+    retireHeaderSessionMutations: () => void;
     createSession: () => Promise<boolean>;
-    recoverSession: () => Promise<boolean>;
-    restartRecoveryComposerBanner: ChatPaneRuntime["restartRecoveryComposerBanner"];
     restoreArchivedSession: (sessionKey: string, expectedSessionId: string) => Promise<void>;
-    discardStagedAttachments?: () => void;
-    resumeStagedAttachments?: () => void;
-    resolveTaskSuggestion: ChatPaneRuntime["resolveTaskSuggestion"];
-    copyTaskSuggestionPrompt: ChatPaneRuntime["copyTaskSuggestionPrompt"];
     handleDocumentKeydown: (event: KeyboardEvent) => void;
-    handleTaskSuggestionEvent: ChatPaneRuntime["handleTaskSuggestionEvent"];
-    refreshTaskSuggestions: () => Promise<void>;
     refreshSessionPullRequests: (options?: { refresh?: boolean; automatic?: boolean }) => boolean;
     sessionPullRequests: ControlUiSessionPullRequest[];
     sessionPullRequestsBranch: ControlUiSessionBranch | undefined;
-    suggestionChatProps: ChatPaneRuntime["suggestionChatProps"];
     addCurrentSessionSuggestion: () => Promise<void>;
     resetSessionSuggestions: () => void;
     sessionSuggestionsRefreshPromise: Promise<void> | undefined;
@@ -130,27 +137,26 @@ export type TestChatPane = HTMLElement &
     sendTypingState: (typing: boolean, preview?: string, cursor?: number) => void;
     refreshSessionSuggestions: () => Promise<void>;
     resolveCurrentSessionSuggestion: ChatPaneRuntime["resolveCurrentSessionSuggestion"];
+    sessionSuggestionChatProps: ChatPaneRuntime["sessionSuggestionChatProps"];
     deferSessionHydrationUntilTranscript: ChatPaneRuntime["deferSessionHydrationUntilTranscript"];
     catalogItemMessage: ChatPaneRuntime["catalogItemMessage"];
     handleTranscriptScroll: (event: Event) => void;
     handleTranscriptHistoryIntent: (event: Event) => void;
     historyAutoLoadBlocked: boolean;
-    historyObserverArmed: boolean;
+    historyReaderIntent: boolean;
     transcriptScrollTop: number | null;
-    syncHistoryObserver: () => void;
+    evaluateHistoryEdge: (beforeInitialReveal?: boolean) => boolean | void;
+    reconcileHistoryAfterRender: () => void;
     loadCatalogSession: ChatPaneRuntime["loadCatalogSession"];
     prependUniqueCatalogMessages: (messages: unknown[]) => unknown[];
     loadOlderMessages: (readerIntent?: boolean) => Promise<boolean>;
     resetOlderMessagesViewport: () => void;
     readReplyMessage: (messageId: string) => unknown;
     hasOlderMessages: () => boolean;
-    beginHeaderRename: (row: GatewaySessionRow) => void;
-    handleHeaderSessionAction: ChatPaneRuntime["handleHeaderSessionAction"];
     cancelHeaderRename: () => void;
     commitHeaderRename: () => void;
     handleHeaderMenuAction: ChatPaneRuntime["handleHeaderMenuAction"];
     loadHeaderMenuData: ChatPaneRuntime["loadHeaderMenuData"];
-    changeHeaderPlacement: ChatPaneRuntime["changeHeaderPlacement"];
     markSessionRead: (row: GatewaySessionRow | undefined) => void;
     applySessionsState: (stateValue: ApplicationContext["sessions"]["state"]) => void;
     renderPaneHeader: ChatPaneRuntime["renderPaneHeader"];
@@ -173,12 +179,14 @@ export function createPaneTestHost<R extends ChatPaneRuntime>(
 
 export { getPaneTestRuntime, connectPaneTestView } from "./chat-pane-runtime.test-support.ts";
 
-export function createTestChatPane(params: {
-  client: GatewayBrowserClient;
-  sessions?: SessionCapability;
-}) {
+export function createTestChatPane(
+  params: {
+    client?: GatewayBrowserClient;
+    sessions?: SessionCapability;
+  } = {},
+) {
+  const client = params.client ?? createGatewayBrowserClientFixture();
   if (params.sessions) {
-    // Panes sharing a synthetic capability must keep the same owner and live getters.
     const defaults = Object.getOwnPropertyDescriptors(
       createSessionCapabilityFixture(params.sessions),
     );
@@ -188,7 +196,7 @@ export function createTestChatPane(params: {
       }
     }
   }
-  const context = createSessionContext(params.client, params.sessions);
+  const context = createSessionContext(client, params.sessions);
   // SAFETY: TestChatPane declares the protected controller surface forwarded by the test host.
   const pane = createPaneTestHost(
     "openclaw-chat-runtime-test",
@@ -214,12 +222,11 @@ export function createTestChatPane(params: {
     {
       agentsList: null,
       assistantAgentId: null,
-      client: params.client,
+      client,
       connected: true,
       connectionEpoch: 4,
       hello: sessionMutationGatewayHello(),
       sidebarLayout: { columns: [] },
-      // Minimal scroll host so scheduleChatScroll is a no-op instead of throwing.
       handleChatScroll: vi.fn(),
       resetToolStream: vi.fn(),
     },
@@ -230,7 +237,7 @@ export function createTestChatPane(params: {
   state.updateSidebarActivePanel = () => {};
   pane.state = state;
   pane.chatState.attach(state);
-  pane.connectedClient = params.client;
+  pane.connectedClient = client;
   pane.connectionGeneration = 4;
   const applyGatewaySnapshot = pane.applyGatewaySnapshot.bind(pane);
   let publishingSnapshot = false;
@@ -244,8 +251,6 @@ export function createTestChatPane(params: {
     publishingSnapshot = true;
     paneReceivedSnapshot = false;
     try {
-      // Direct pane calls must notify capability owners first. A mounted pane's
-      // subscription already delivers the snapshot, so do not deliver it twice.
       context.publishGatewaySnapshot(snapshot);
       if (!paneReceivedSnapshot) {
         applyGatewaySnapshot(snapshot);
@@ -256,7 +261,6 @@ export function createTestChatPane(params: {
   });
   onTestFinished(async () => {
     pane.disconnectedCallback();
-    // Let lazy pane imports observe disconnect before Vitest removes their environment.
     await vi.dynamicImportSettled();
   });
   return {
@@ -272,6 +276,14 @@ export function createTestChatPane(params: {
       emit({ type: "event", event, payload, seq: 1 });
     },
   };
+}
+
+export function runPaneHeaderAction(
+  pane: TestChatPane,
+  action: Parameters<typeof runChatHeaderSessionAction>[1],
+  row: GatewaySessionRow,
+) {
+  return runChatHeaderSessionAction(getPaneTestRuntime(pane), action, row);
 }
 
 type ActivePlacement = Extract<NonNullable<GatewaySessionRow["placement"]>, { state: "active" }>;
@@ -327,6 +339,10 @@ class RenderTestChatPane extends ChatPaneRuntime {
       },
     );
     return this.state;
+  }
+
+  override render(...args: Parameters<ChatPaneRuntime["render"]>) {
+    return { ...super.render(...args) };
   }
 
   protected override renderChatPaneLayout(params: { chatProps: ChatProps }) {

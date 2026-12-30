@@ -1,20 +1,24 @@
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { sleepWithAbort } from "@openclaw/retry";
 import { mapRetainedOperation, type RetainedOperation } from "@openclaw/worker-runtime/lifecycle";
 import { acquireWithWait } from "../infra/acquire-with-wait.js";
 import {
+  sameFileMutationFingerprint,
+  type FileMutationFingerprint,
+} from "../infra/file-descriptor.js";
+import {
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
 } from "../infra/gateway-state-owner-record.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
-import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
-import { captureSqlitePrivateSnapshotFamily } from "../infra/sqlite-private-snapshot-fork.js";
+import {
+  createSqliteLifecycleAggregateError,
+  SqliteSnapshotCleanupError,
+} from "../infra/sqlite-lifecycle-errors.js";
 import {
   deferSqliteSnapshotCleanupAfterRead,
   retainSnapshotTempDirectory,
-  SqliteSnapshotCleanupError,
 } from "../infra/sqlite-readonly-location-cleanup.js";
-import { prepareSqliteReadOnlyLocationSyncInProcess } from "../infra/sqlite-readonly-location.js";
 import type {
   AsyncPreparedSqliteReadOnlyLocation,
   RetainedSqliteSnapshotPreparation,
@@ -22,11 +26,15 @@ import type {
 } from "../infra/sqlite-readonly-location.types.js";
 import {
   readSqliteInspectionBudget,
+  runSqliteReadOnlyOperation,
   sqliteInspectionTimeoutError,
 } from "../infra/sqlite-readonly-worker.js";
+import { assertCliInspectionSnapshotSize } from "../infra/sqlite-snapshot-policy.js";
+import { isSqliteSnapshotReuseActive } from "../infra/sqlite-snapshot-reuse.js";
 import {
   forkSqlitePrivateSnapshot,
   prepareSqliteReadOnlyLocation,
+  prepareSqliteReadOnlyLocationAwaited,
   startSqliteReadOnlyLocationAsync,
 } from "../infra/sqlite-snapshot-source.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -35,11 +43,9 @@ import {
   captureOpenClawStateDatabaseReadAdmission,
   openClawStateDatabaseCache,
 } from "./openclaw-state-db-cache.js";
+import { isStatePostgres } from "./openclaw-state-db-engine.js";
 import { existingPathOrUndefined } from "./openclaw-state-db.paths.js";
-import {
-  getOpenClawDatabaseMaintenanceScope,
-  maintenanceOwnerMayCopySourcesInProcess,
-} from "./openclaw-state-maintenance-context.js";
+import { recoverOpenClawStateRollbackJournal } from "./openclaw-state-ownership.js";
 import { captureOpenClawStateReadWorkerContext } from "./openclaw-state-worker-context.js";
 
 const log = createSubsystemLogger("state/db");
@@ -47,11 +53,9 @@ const log = createSubsystemLogger("state/db");
 export type StateReadSnapshotSource = {
   location: string;
   cleanupRoot?: string;
-  cleanClose?: boolean;
   postgresSnapshot?: string;
 };
 
-/** Own physical snapshot preparation until the enclosing read scope drains its readers. */
 export async function prepareOpenClawStateReadSnapshotSource({
   pathname,
   env,
@@ -60,7 +64,8 @@ export async function prepareOpenClawStateReadSnapshotSource({
   controller,
   callerSignal,
   admissionTimeoutMs,
-  reuseCleanClose,
+  allowStartupRollbackRecovery,
+  live,
 }: {
   pathname: string;
   env: NodeJS.ProcessEnv;
@@ -69,7 +74,8 @@ export async function prepareOpenClawStateReadSnapshotSource({
   controller: AbortController;
   callerSignal?: AbortSignal;
   admissionTimeoutMs?: number;
-  reuseCleanClose?: boolean;
+  allowStartupRollbackRecovery: boolean;
+  live: boolean;
 }) {
   const admissionSignal = callerSignal
     ? AbortSignal.any([callerSignal, controller.signal])
@@ -81,9 +87,9 @@ export async function prepareOpenClawStateReadSnapshotSource({
   let prepared: AsyncPreparedSqliteReadOnlyLocation | undefined;
   let source: StateReadSnapshotSource | undefined;
   let family: SqlitePrivateSnapshotFamily | undefined;
-  let cleanClose = false;
-  let postgresSnapshot: string | undefined;
+  let closePostgresSnapshot: ((readSucceeded: boolean) => Promise<void>) | undefined;
   let releaseSource: (() => void) | undefined;
+  let rollbackSource: { path: string; fingerprint: FileMutationFingerprint }[] | undefined;
   let preparation: RetainedSqliteSnapshotPreparation | undefined;
   let materialization: RetainedOperation<AsyncPreparedSqliteReadOnlyLocation> | undefined;
   let budget: ReturnType<typeof readSqliteInspectionBudget> | undefined;
@@ -91,15 +97,12 @@ export async function prepareOpenClawStateReadSnapshotSource({
   const retainSource = (location: AsyncPreparedSqliteReadOnlyLocation) => {
     prepared = location;
     family = location.privateFamily;
-    // Callers key prepared reads and discovery caches by this scope's source identity.
     source = {
       location: location.location,
       cleanupRoot: location.cleanupRoot,
-      cleanClose,
-      postgresSnapshot,
     };
     releaseSource =
-      postgres || cleanClose
+      location.location === pathname
         ? undefined
         : retainSnapshotTempDirectory(location.cleanupRoot ?? path.dirname(location.location));
   };
@@ -111,6 +114,11 @@ export async function prepareOpenClawStateReadSnapshotSource({
   const startLazySource = () => {
     if (!materialization && !prepared && existingPathOrUndefined(pathname)) {
       const captured = capture();
+      assertCliInspectionSnapshotSize(
+        pathname,
+        "Update status",
+        "Query the running Gateway with openclaw gateway call update.status instead.",
+      );
       admission = captured;
       budget = readSqliteInspectionBudget("read-only snapshot", pathname);
       deadline = performance.now() + budget.timeoutMs;
@@ -119,8 +127,8 @@ export async function prepareOpenClawStateReadSnapshotSource({
         preserveSourceArtifacts,
         signal: admissionSignal,
         expectedSourceIdentity: preserveSourceArtifacts ? captured.identity : undefined,
+        reuse: true,
       });
-      // Sync readers must publish the same source without waiting for a Promise reaction.
       materialization = mapRetainedOperation(preparation, (location) => {
         retainSource(location);
         admissionSignal.throwIfAborted();
@@ -135,7 +143,6 @@ export async function prepareOpenClawStateReadSnapshotSource({
     const admissionDeadline = performance.now() + (admissionTimeoutMs ?? 0);
     let nextWaitLog = 0;
     try {
-      // Wait only before capturing private bytes; callbacks and cleanup must never replay.
       admission = await acquireWithWait({
         acquire: capture,
         shouldRetry: (error) => {
@@ -165,7 +172,6 @@ export async function prepareOpenClawStateReadSnapshotSource({
       if (nextWaitLog > 0) {
         log.info(`Shared-state admission acquired: ${pathname}`);
       }
-      cleanClose = !postgres && reuseCleanClose === true && readSqliteDatabaseCleanClose(pathname);
       if (postgres) {
         const { openPostgresStateReadSnapshot } =
           await import("./openclaw-state-postgres-snapshot.js");
@@ -173,48 +179,73 @@ export async function prepareOpenClawStateReadSnapshotSource({
           captureOpenClawStateReadWorkerContext({ path: pathname, env }),
           admissionSignal,
         );
-        postgresSnapshot = retained.snapshot;
-        prepared = {
-          location: pathname,
-          cleanupAsync: () => retained.close().then(() => true),
-        };
-      } else if (cleanClose) {
-        prepared = { location: pathname, cleanupAsync: async () => true };
-      } else if (
-        artifactPreserving &&
-        maintenanceOwnerMayCopySourcesInProcess(getOpenClawDatabaseMaintenanceScope(), pathname) &&
-        !openClawStateDatabaseCache.isOpenClawStateDatabaseOpen(pathname)
-      ) {
-        prepared = prepareSqliteReadOnlyLocationSyncInProcess(pathname);
-        if (prepared.cleanupRoot) {
-          prepared.privateFamily = captureSqlitePrivateSnapshotFamily(
-            prepared.location,
-            prepared.cleanupRoot,
-          );
+        closePostgresSnapshot = retained.close;
+        source = { location: pathname, postgresSnapshot: retained.snapshot };
+      } else if (live) {
+        const rollbackRecovery =
+          allowStartupRollbackRecovery &&
+          existsSync(`${pathname}-journal`) &&
+          (await runSqliteReadOnlyOperation(
+            pathname,
+            { type: "startupMetadata.rollbackRecoveryRequired", input: undefined },
+            {
+              source: "canonical",
+              expectedIdentity: admission.identity.key,
+              env,
+              signal: admissionSignal,
+            },
+          ));
+        admission.assertCurrent();
+        if (rollbackRecovery) {
+          rollbackSource = [pathname, `${pathname}-journal`].map((filePath) => ({
+            path: filePath,
+            fingerprint: statSync(filePath, { bigint: true }),
+          }));
+          preparation = startSqliteReadOnlyLocationAsync(pathname, {
+            preserveSourceArtifacts: true,
+            signal: admissionSignal,
+            expectedSourceIdentity: admission.identity,
+          });
+          prepared = await preparation.result;
+          log.info("Startup state inspection selected private hot rollback-journal recovery", {
+            path: pathname,
+          });
+        } else {
+          prepared = { location: pathname, cleanupAsync: async () => true };
         }
+      } else if (artifactPreserving && isSqliteSnapshotReuseActive()) {
+        prepared = await prepareSqliteReadOnlyLocationAwaited(pathname, {
+          signal: admissionSignal,
+          expectedSourceIdentity: admission.identity,
+          reuse: true,
+        });
+        admissionSignal.throwIfAborted();
       } else if (artifactPreserving) {
-        // Share only the retained read producer, never a generic mutable snapshot lease.
         preparation = startSqliteReadOnlyLocationAsync(pathname, {
           preserveSourceArtifacts: true,
           signal: admissionSignal,
           expectedSourceIdentity: admission.identity,
+          reuse: true,
         });
         prepared = await preparation.result;
+        admissionSignal.throwIfAborted();
       } else {
         prepared = await prepareSqliteReadOnlyLocation(pathname, {
           preserveSourceArtifacts: artifactPreserving,
-          signal: controller.signal,
+          signal: admissionSignal,
         });
       }
-      retainSource(prepared);
+      if (prepared) {
+        retainSource(prepared);
+      }
     } catch (error) {
       if (nextWaitLog > 0) {
         log.warn(`Shared-state admission wait ended without a snapshot. ${String(error)}`);
       }
       try {
         releaseSource?.();
+        await closePostgresSnapshot?.(false);
         if (preparation) {
-          // A rejected retained producer still owns its child and unpublished directory.
           await preparation.startClose().result;
         } else if (prepared && !(await prepared.cleanupAsync())) {
           throw new SqliteSnapshotCleanupError("Shared-state snapshot preparation cleanup failed");
@@ -226,15 +257,14 @@ export async function prepareOpenClawStateReadSnapshotSource({
           error,
         );
       }
-      throw new Error(
-        `Cannot read shared state for discovery: ${pathname}. Retry after the current state operation completes. ${String(error)}`,
-        { cause: error },
-      );
+      throw new Error(`Cannot read shared state for discovery: ${pathname}. ${String(error)}`, {
+        cause: error,
+      });
     }
   }
   return {
     identity: () => admission?.identity,
-    postgresSnapshot,
+    postgresSnapshot: source?.postgresSnapshot,
     assertCurrent() {
       if (admission) {
         assertHostAdmission();
@@ -243,6 +273,9 @@ export async function prepareOpenClawStateReadSnapshotSource({
     },
     readSource: (): StateReadSnapshotSource | undefined => {
       if (lazy) {
+        if (isStatePostgres()) {
+          return undefined;
+        }
         const pending = startLazySource();
         if (pending) {
           const pause = new Int32Array(new SharedArrayBuffer(4));
@@ -274,13 +307,14 @@ export async function prepareOpenClawStateReadSnapshotSource({
     },
     prepareSource: lazy
       ? async () => {
-          await startLazySource()?.result;
+          if (!isStatePostgres()) {
+            await startLazySource()?.result;
+          }
         }
       : undefined,
     forkSource: async (signal?: AbortSignal) => {
       const forkSignal = signal ? AbortSignal.any([signal, admissionSignal]) : admissionSignal;
       forkSignal.throwIfAborted();
-      // Join an accepted capture, but do not force unused lazy reports to acquire bytes.
       await materialization?.result;
       forkSignal.throwIfAborted();
       if (!prepared || !family) {
@@ -293,7 +327,31 @@ export async function prepareOpenClawStateReadSnapshotSource({
       assertCurrent();
       return forkSqlitePrivateSnapshot(prepared.location, family, forkSignal, assertCurrent);
     },
+    recoverRollbackJournal: () => {
+      const recoverySource = rollbackSource;
+      if (!recoverySource || !prepared) {
+        return;
+      }
+      recoverOpenClawStateRollbackJournal(pathname, prepared.location, env, () => {
+        admissionSignal.throwIfAborted();
+        assertHostAdmission();
+        admission?.assertCurrent();
+        for (const file of recoverySource) {
+          if (
+            !sameFileMutationFingerprint(file.fingerprint, statSync(file.path, { bigint: true }))
+          ) {
+            throw new Error(
+              "Hot rollback-journal source changed during startup admission; retry startup.",
+            );
+          }
+        }
+      });
+      rollbackSource = undefined;
+    },
     async cleanup(readSucceeded: boolean) {
+      if (closePostgresSnapshot) {
+        return closePostgresSnapshot(readSucceeded);
+      }
       releaseSource?.();
       if (!prepared) {
         await preparation?.startClose().result;

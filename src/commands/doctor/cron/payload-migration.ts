@@ -1,4 +1,3 @@
-// Legacy cron payload migration for provider/channel aliases and OpenAI Codex model refs.
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -8,6 +7,7 @@ import {
   hasCronShellToolAccess,
   parseCronAgentTurnCommandPrompt,
 } from "../../../cron/agent-turn-command-prompt.js";
+import { buildCronCommandShellArgv } from "../../../cron/command-shell.js";
 import { toCanonicalOpenAIModelRef } from "../shared/codex-route-model-ref.js";
 import {
   IMAGE_INSPECTION_TOOL_NAME_MIGRATION,
@@ -142,7 +142,6 @@ function readLegacyOpenAICodexCronModelRoute(
   return legacyModelRef && canonicalModelRef ? { legacyModelRef, canonicalModelRef } : undefined;
 }
 
-/** Legacy and canonical route pairs retained for namespace-specific migration blockers. */
 export function collectLegacyOpenAICodexCronModelRoutes(
   payload: UnknownRecord,
 ): LegacyOpenAICodexCronModelRoute[] {
@@ -266,7 +265,7 @@ export function migrateLegacyAgentTurnCommandPayload(payload: UnknownRecord): bo
   }
 
   payload.kind = "command";
-  payload.argv = ["sh", "-lc", parsed.command];
+  payload.argv = buildCronCommandShellArgv(parsed.command, process.platform);
   if (parsed.cwd) {
     payload.cwd = parsed.cwd;
   }

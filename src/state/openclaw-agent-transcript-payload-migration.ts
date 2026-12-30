@@ -12,7 +12,12 @@ import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
 
 const MIGRATION_TABLE = "transcript_events_payload_migration";
-const KNOWN_CHILDREN = new Set(["transcript_event_identities", "session_transcript_active_events"]);
+const KNOWN_CHILDREN = new Set([
+  "transcript_event_identities",
+  "session_transcript_active_events",
+  "transcript_report_runs",
+  "transcript_report_run_coverage",
+]);
 
 function assertTranscriptRebuildInputs(database: DatabaseSync): void {
   assertSqliteSchemaContains(
@@ -62,8 +67,10 @@ function assertTranscriptRebuildInputs(database: DatabaseSync): void {
   }
 }
 
-/** Convert original bytes under the admitted agent migration; never hydrate oversized identity rows. */
-export function migrateTranscriptPayloadStorageInTransaction(database: DatabaseSync): void {
+export function migrateTranscriptPayloadStorageInTransaction(
+  database: DatabaseSync,
+  schemaSql: string,
+): void {
   if (
     !database.isTransaction ||
     database.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 0
@@ -77,7 +84,7 @@ export function migrateTranscriptPayloadStorageInTransaction(database: DatabaseS
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const codec = resolveZstdCodec();
   database.exec(
-    extractSqliteTableSchema(OPENCLAW_AGENT_SCHEMA_SQL, "transcript_events").replace(
+    extractSqliteTableSchema(schemaSql, "transcript_events").replace(
       "IF NOT EXISTS transcript_events",
       MIGRATION_TABLE,
     ),
@@ -121,9 +128,7 @@ export function migrateTranscriptPayloadStorageInTransaction(database: DatabaseS
       let text: string | undefined;
       try {
         text = decoder.decode(bytes);
-      } catch {
-        // Invalid historical UTF-8 remains native TEXT, preserving its exact stored bytes.
-      }
+      } catch {}
       if (text !== undefined) {
         const payload = prepareTranscriptPayload(database, text, undefined, "UTF-8");
         navigation = payload.navigation_json;

@@ -3,15 +3,18 @@ import type {
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
 import { describe, expect, it, vi } from "vitest";
+import {
+  freezeJsonSnapshot,
+  isDeeplyFrozenPlainData,
+} from "../../../../src/shared/immutable-data.js";
 import { createResponsesDoneArgumentEvents } from "../../../../test/helpers/openai-responses-events.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
-import {
-  buildOpenAIResponsesReasoningReplayMetadata,
-  captureOpenAIResponsesCompaction,
-} from "../transports/openai-responses-compaction-replay.js";
+import { createAiTransportHost, runWithAiTransportHost } from "../host.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
 import { isInvalidEncryptedContentError } from "../transports/openai-responses-replay-internal.js";
+import { convertResponsesMessages as convertTransportResponsesMessages } from "../transports/openai-responses-replay-messages-internal.js";
 import { processResponsesStream } from "../transports/openai-responses-stream-internal.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../transports/provider-replay-context.js";
 import type { AssistantMessage, AssistantMessageEvent, Context, Model } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "../utils/system-prompt-cache-boundary.js";
@@ -64,11 +67,11 @@ const gpt56SolModel = {
 } satisfies Model<"openai-responses">;
 
 const testAllowedToolCallProviders = new Set(["openai", "openai-codex", "opencode"]);
-const reasoningReplayIdentity = { sessionId: "session-a", authProfileId: "profile-a" };
+const reasoningReplayIdentity = { sessionId: "session-a" };
 
 type LifecycleParams = Parameters<typeof runResponsesStreamLifecycle>[0];
 type RequestOptions = Parameters<
-  ReturnType<LifecycleParams["createClient"]>["responses"]["create"]
+  Awaited<ReturnType<LifecycleParams["createClient"]>>["responses"]["create"]
 >[1];
 
 function startLifecycle(
@@ -88,6 +91,7 @@ function startLifecycle(
     buildParams: () => replayRequest([]),
     ...params,
     createClient: () => ({
+      baseURL: nativeOpenAIModel.baseUrl,
       responses: {
         create: (request, options) => {
           requests.push(structuredClone(request));
@@ -226,6 +230,37 @@ function replayMessages(
 }
 
 it.each([
+  ["openai", 0],
+  ["openai", 1],
+  ["opencode", 1],
+] as const)(
+  "bounds %s Responses replay at the Unicode character limit (+%s)",
+  (provider, extra) => {
+    const args = { text: "🦞" + "x".repeat(1_048_576 - '{"text":""}'.length - 1 + extra) };
+    const raw = JSON.stringify(args);
+    const model = { ...nativeOpenAIModel, provider };
+    const message = assistant(
+      [thinking("", wireReasoning("rs_limit")), toolCall("limit", "record", args)],
+      { provider, stopReason: "toolUse" },
+    );
+    const input = replayMessages(
+      [message, makeTextToolResult("call_limit|fc_limit", "record", "recorded", false, 2)],
+      { replayResponsesItemIds: true },
+      model,
+    );
+    const item = input.find((entry) => entry.type === "function_call");
+    expect(item).toBeDefined();
+    if (extra === 0) {
+      expect(item?.arguments === raw).toBe(true);
+      expect(item?.id).toBe("fc_limit");
+    } else {
+      expect(item?.arguments).toContain("[Saved tool arguments omitted");
+      expect(item?.id).toBeUndefined();
+    }
+  },
+);
+
+it.each([
   [null, null],
   [undefined, "auto"],
 ] as const)("sends common Responses summary %s as %s", (reasoningSummary, expected) => {
@@ -272,6 +307,70 @@ it.each([
 );
 
 describe("convertResponsesMessages", () => {
+  it.each([
+    ["provider", convertResponsesMessages],
+    ["transport", convertTransportResponsesMessages],
+  ] as const)("preserves frozen %s bytes, identities and replay fences", (_style, convert) => {
+    const inspect = vi.fn(isDeeplyFrozenPlainData);
+    const host = createAiTransportHost({
+      immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData: inspect },
+    });
+    runWithAiTransportHost(host, () => {
+      const model: Model = { ...nativeOpenAIModel, input: ["text", "image"] };
+      const image = { type: "image" as const, mimeType: "image/png", data: "aW1n" };
+      const metadata = buildOpenAIResponsesReasoningReplayMetadata(model, reasoningReplayIdentity);
+      const context: Context = {
+        messages: freezeJsonSnapshot([
+          { role: "user", timestamp: 0, content: [text("question"), image] },
+          assistant(
+            [
+              thinking("hidden", {
+                ...wireReasoning("rs_prior", undefined, "ciphertext"),
+                __openclaw_replay: metadata,
+              }),
+              signedText("answer", "msg_prior"),
+              toolCall("read", "read", { path: "a\nb" }),
+            ],
+            { stopReason: "toolUse" },
+          ),
+          {
+            ...makeTextToolResult("call_read|fc_read", "read", "result", false, 2),
+            content: [text("result"), image],
+          },
+        ]),
+      };
+      const golden = `[${[
+        '{"type":"message","role":"user","content":[{"type":"input_text","text":"question"},{"type":"input_image","detail":"auto","image_url":"data:image/png;base64,aW1n"}]}',
+        '{"type":"reasoning","summary":[],"encrypted_content":"ciphertext"}',
+        '{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer","annotations":[]}],"status":"completed","phase":"commentary"}',
+        String.raw`{"type":"function_call","call_id":"call_read","name":"read","arguments":"{\"path\":\"a\\nb\"}"}`,
+        '{"type":"function_call_output","call_id":"call_read","output":[{"type":"input_text","text":"result"},{"type":"input_image","detail":"auto","image_url":"data:image/png;base64,aW1n"}]}',
+      ].join(",")}]`;
+      const build = (target = model, options = reasoningReplayIdentity) =>
+        convert(target, context, testAllowedToolCallProviders, options);
+      const first = build();
+      expect(JSON.stringify(first)).toBe(golden);
+      for (const [target, options] of [
+        [model, { ...reasoningReplayIdentity, sessionId: "other" }],
+        [{ ...model, baseUrl: "https://other.invalid/v1" }, reasoningReplayIdentity],
+      ] as const) {
+        expect(JSON.stringify(build(target, options))).not.toContain("ciphertext");
+        const again = build();
+        expect(JSON.stringify(again)).toBe(golden);
+        first.slice(1, 4).forEach((item, index) => expect(again[index + 1]).toBe(item));
+      }
+      const idless = convert(model, context, testAllowedToolCallProviders, {
+        ...reasoningReplayIdentity,
+        replayResponsesItemIds: false,
+      });
+      expect(JSON.stringify(idless)).toBe(
+        golden.replace(/"id":"(?:rs_prior|msg_prior|fc_read)",/g, ""),
+      );
+      expect(first.slice(1, 4).every(isDeeplyFrozenPlainData)).toBe(true);
+      expect(inspect.mock.calls.filter(([value]) => value === context.messages[1])).toHaveLength(1);
+    });
+  });
+
   it("strips the internal cache boundary marker from the system prompt message", () => {
     const input = convertResponsesMessages(
       nativeOpenAIModel,
@@ -341,6 +440,27 @@ describe("convertResponsesMessages", () => {
     expect(replayMessages([retired, ...messages]).slice(1)).toEqual(input);
   });
 
+  it("does not replay the display-only parent tool call link", () => {
+    const input = replayMessages([
+      assistant(
+        [
+          {
+            type: "toolCall",
+            id: "call_child|fc_child",
+            name: "probe",
+            arguments: {},
+            parentToolCallId: "call_script",
+          },
+        ],
+        { stopReason: "toolUse", timestamp: 2 },
+      ),
+      makeTextToolResult("call_child|fc_child", "probe", "ok", false, 3),
+    ]);
+
+    expect(input).toContainEqual(expect.objectContaining({ type: "function_call", name: "probe" }));
+    expect(JSON.stringify(input)).not.toMatch(/parentToolCallId|call_script/u);
+  });
+
   it("keeps the early turn identity when a response ID arrives later", () => {
     const early = assistant([text("Working")], { turnId: "turn_early", timestamp: 2 });
     expect(replayMessages([{ ...early, responseId: "resp_late" }])).toEqual(
@@ -367,110 +487,44 @@ describe("convertResponsesMessages", () => {
     expect(message).not.toHaveProperty("id");
   });
 
-  it("omits Responses replay item ids when requested by store-disabled callers", () => {
-    const input = replayMessages(
-      [
-        assistant(
-          [
-            thinking("Need a tool.", {
-              type: "reasoning",
-              id: "rs_prior",
-              encrypted_content: "ciphertext",
-            }),
-            signedText("Checking the price.", "msg_prior"),
-            {
-              type: "toolCall",
-              id: "call_abc|fc_prior",
-              name: "price_lookup",
-              arguments: { symbol: "SOL" },
-            },
-          ],
-          { stopReason: "toolUse" },
-        ),
-        makeTextToolResult("call_abc|fc_prior", "price_lookup", "$83.95", false, 2),
-      ],
-      { includeSystemPrompt: false, replayResponsesItemIds: false },
-    );
-    const reasoningItem = input.find((item) => item.type === "reasoning");
-    expect(reasoningItem).toMatchObject({
-      type: "reasoning",
-      encrypted_content: "ciphertext",
-      summary: [],
-    });
-    expect(reasoningItem).not.toHaveProperty("id");
-    const message = input.find((item) => item.type === "message" && item.role === "assistant");
-    expect(message).toMatchObject({ type: "message", role: "assistant", phase: "commentary" });
-    expect(message).not.toHaveProperty("id");
-    const call = input.find((item) => item.type === "function_call");
-    expect(call).toMatchObject({ type: "function_call", call_id: "call_abc" });
-    expect(call).not.toHaveProperty("id");
-  });
-
   it.each([
-    {
-      data: "aW1n",
-      expected: [{ type: "input_image", detail: "auto", image_url: "data:image/png;base64,aW1n" }],
+    [
+      "image",
+      "aW1n",
+      [{ type: "input_image", detail: "auto", image_url: "data:image/png;base64,aW1n" }],
+    ],
+    ["image", "", "(no output)"],
+    ["audio", "YXVkaW8=", "(see attached audio)"],
+  ] as const)(
+    "replays %s tool bytes '%s' without spurious placeholders",
+    (type, data, expected) => {
+      const call = assistant([toolCall("media", "media", {})], { stopReason: "toolUse" });
+      const result = {
+        ...makeTextToolResult("call_media|fc_media", "media", "", false, 2),
+        content: [{ type, data, mimeType: type === "image" ? "image/png" : "audio/mpeg" }],
+      };
+      const input = replayMessages(
+        [...(data ? [call] : []), result] as unknown as Context["messages"],
+        { includeSystemPrompt: false },
+        { ...nativeOpenAIModel, input: ["text", "image"] },
+      );
+      expect(input.find((item) => item.type === "function_call_output")).toEqual({
+        type: "function_call_output",
+        call_id: "call_media",
+        output: expected,
+      });
     },
-    { data: "", expected: "(no output)" },
-  ])("preserves tool image payload '$data' without spurious placeholders", ({ data, expected }) => {
-    const input = replayMessages(
-      [
-        ...(data
-          ? [
-              assistant(
-                [{ type: "toolCall", id: "call_screenshot", name: "screenshot", arguments: {} }],
-                { stopReason: "toolUse" },
-              ),
-            ]
-          : []),
-        {
-          ...makeTextToolResult("call_screenshot", "screenshot", "", false, 2),
-          content: [{ type: "image", mimeType: "image/png", data }],
-        },
-      ],
-      { includeSystemPrompt: false },
-      { ...nativeOpenAIModel, input: ["text", "image"] },
-    );
-    const result = input.find((item) => item.type === "function_call_output");
-    expect(result?.output).toEqual(expected);
-    if (!data) {
-      expect(JSON.stringify(result)).not.toContain("input_image");
-      expect(JSON.stringify(result)).not.toContain("see attached image");
-    }
-  });
+  );
 
-  it("uses audio placeholder for audio-only tool results instead of image or no-output text", () => {
-    const input = replayMessages(
-      [
-        assistant([{ type: "toolCall", id: "call_audio", name: "audio", arguments: {} }], {
-          stopReason: "toolUse",
-        }),
-        {
-          ...makeTextToolResult("call_audio", "audio", "", false, 2),
-          content: [{ type: "audio", mimeType: "audio/mpeg", data: "YXVkaW8=" }],
-        },
-      ] as unknown as Context["messages"],
-      { includeSystemPrompt: false },
-    );
-    const result = input.find((item) => item.type === "function_call_output");
-    expect(result).toMatchObject({
-      type: "function_call_output",
-      call_id: "call_audio",
-      output: "(see attached audio)",
-    });
-  });
-
-  describe.each([
-    { name: "SDK", model: nativeOpenAIModel, summary: [], content: undefined },
-    {
-      name: "native ChatGPT",
-      model: { ...nativeOpenAIModel, api: "openai-chatgpt-responses" },
-      summary: [{ type: "summary_text", text: "safe summary" }],
-      content: [{ type: "reasoning_text", text: "safe content" }],
-    },
-  ] satisfies Array<{ name: string; model: Model; summary: unknown[]; content?: unknown[] }>)(
-    "$name reasoning replay",
-    ({ model, summary, content }) => {
+  describe.each(["openai-responses", "openai-chatgpt-responses"] as const)(
+    "%s reasoning replay",
+    (api) => {
+      const model = { ...nativeOpenAIModel, api };
+      const summary =
+        api === "openai-chatgpt-responses" ? [{ type: "summary_text", text: "safe summary" }] : [];
+      const content = summary.length
+        ? [{ type: "reasoning_text", text: "safe content" }]
+        : undefined;
       const sameRoute = buildOpenAIResponsesReasoningReplayMetadata(model, reasoningReplayIdentity);
       const otherSession = buildOpenAIResponsesReasoningReplayMetadata(model, {
         ...reasoningReplayIdentity,
@@ -478,12 +532,14 @@ describe("convertResponsesMessages", () => {
       });
       it.each([
         ["matching block metadata", sameRoute, otherSession, true],
+        ["legacy unattributed metadata", undefined, undefined, true],
         ["mismatched block metadata", otherSession, sameRoute, false],
         ["malformed block metadata", null, sameRoute, false],
         ["mismatched embedded metadata", undefined, otherSession, false],
       ])(
         "fences encrypted reasoning with %s",
         (_name, blockMetadata, embeddedMetadata, preservesCiphertext) => {
+          const replayIds = blockMetadata !== undefined || embeddedMetadata !== undefined;
           const signature = {
             type: "reasoning",
             id: "rs_route_fenced",
@@ -500,28 +556,23 @@ describe("convertResponsesMessages", () => {
             [assistant([block] as unknown as AssistantMessage["content"], { api: model.api })],
             {
               includeSystemPrompt: false,
-              replayResponsesItemIds: true,
+              replayResponsesItemIds: replayIds,
               ...reasoningReplayIdentity,
             },
             model,
           );
           const item = input.find((entry) => entry.type === "reasoning");
-          if (!preservesCiphertext) {
-            expect(item).toBeUndefined();
-            return;
-          }
-          expect(item).toMatchObject({
-            type: "reasoning",
-            id: "rs_route_fenced",
-            summary,
-            encrypted_content: "route-bound-ciphertext",
-          });
-          if (content) {
-            expect(item).toHaveProperty("content", content);
-          } else {
-            expect(item).not.toHaveProperty("content");
-          }
-          expect(item).not.toHaveProperty("__openclaw_replay");
+          expect(item).toEqual(
+            preservesCiphertext
+              ? {
+                  ...(replayIds && api !== "openai-responses" ? { id: "rs_route_fenced" } : {}),
+                  type: "reasoning",
+                  summary,
+                  ...(content ? { content } : {}),
+                  encrypted_content: "route-bound-ciphertext",
+                }
+              : undefined,
+          );
         },
       );
     },
@@ -655,10 +706,7 @@ describe("processResponsesStream", () => {
         },
         {
           buildParams: () =>
-            replayRequest([
-              wireReasoning("rs_replay", undefined, "stale-reasoning"),
-              { type: "compaction", id: "cmp_keep", encrypted_content: "valid-compaction" },
-            ]),
+            replayRequest([wireReasoning("rs_replay", undefined, "stale-reasoning")]),
         },
       );
       await done;
@@ -666,12 +714,9 @@ describe("processResponsesStream", () => {
       expect(requests[0]?.input).toEqual(
         expect.arrayContaining([expect.objectContaining({ encrypted_content: "stale-reasoning" })]),
       );
-      expect(requests[1]?.input).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ type: "reasoning", id: "rs_replay" }),
-          expect.objectContaining({ type: "compaction", encrypted_content: "valid-compaction" }),
-        ]),
-      );
+      expect(requests[1]?.input).toEqual([
+        expect.objectContaining({ type: "reasoning", id: "rs_replay" }),
+      ]);
       expect(JSON.stringify(requests[1]?.input)).not.toContain("stale-reasoning");
       expect(eventTypes(events)).toEqual(["start", "done"]);
       expect(output).toMatchObject({ stopReason: "stop", responseId: "resp_recovered" });
@@ -714,82 +759,6 @@ describe("processResponsesStream", () => {
     expect(output.stopReason).toBe("error");
     expect(events[0]?.type).toBe("start");
     expect(events.at(-1)?.type).toBe("error");
-  });
-
-  it("suppresses rejected persisted compaction state on the following turn", async () => {
-    const replayIdentity = reasoningReplayIdentity;
-    const prior = createAssistantOutput();
-    captureOpenAIResponsesCompaction(
-      prior,
-      { type: "compaction", id: "cmp_rejected", encrypted_content: "opaque-rejected-compaction" },
-      0,
-      nativeOpenAIModel,
-      buildOpenAIResponsesReasoningReplayMetadata(nativeOpenAIModel, replayIdentity),
-    );
-    const context: Context = {
-      messages: [
-        { role: "user", content: "full history prefix", timestamp: 0 },
-        prior,
-        { role: "user", content: "recover", timestamp: 1 },
-      ],
-    };
-    const onPayload = vi.fn((request: unknown) => request);
-    const onCompactionRejected = vi.fn();
-    const { output, requests, done } = startLifecycle(
-      (attempt) => {
-        if (attempt === 1) {
-          throw Object.assign(new Error("invalid_encrypted_content"), {
-            code: "invalid_encrypted_content",
-            status: 400,
-          });
-        }
-        return streamResponsesEvents([
-          {
-            ...completed("resp_recovered", { output: [] }),
-            sequence_number: 1,
-          } as unknown as ResponseStreamEvent,
-        ]);
-      },
-      {
-        options: { ...replayIdentity, onCompactionRejected, onPayload },
-        buildParams: (_model, replayMode) =>
-          replayRequest(
-            replayMessages(context.messages, {
-              ...replayIdentity,
-              replayMode,
-            }),
-          ),
-      },
-    );
-
-    await done;
-    expect(requests).toHaveLength(2);
-    expect(requests[0]?.input).toContainEqual(
-      expect.objectContaining({ type: "compaction", id: "cmp_rejected" }),
-    );
-    expect(JSON.stringify(requests[0]?.input)).not.toContain("full history prefix");
-    const retryInput = requests[1]?.input;
-    expect(Array.isArray(retryInput)).toBe(true);
-    expect(retryInput).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
-    expect(JSON.stringify(retryInput)).toContain("full history prefix");
-    expect(onPayload).toHaveBeenCalledTimes(2);
-    expect(onCompactionRejected).toHaveBeenCalledOnce();
-    expect(output).toMatchObject({
-      stopReason: "stop",
-      providerReplay: {
-        type: "openai-responses-compaction-suppression",
-        data: "rejected",
-        provider: nativeOpenAIModel.provider,
-        api: nativeOpenAIModel.api,
-        model: nativeOpenAIModel.id,
-      },
-    });
-
-    const nextInput = replayMessages(
-      [...context.messages, output, { role: "user", content: "next turn", timestamp: 2 }],
-      replayIdentity,
-    );
-    expect(nextInput.some((item) => item.type === "compaction")).toBe(false);
   });
 
   it("keeps interleaved reasoning items bound to their output indices", async () => {
@@ -1091,22 +1060,16 @@ describe("processResponsesStream", () => {
       completed("resp_parallel_unindexed", { output: [firstItem, secondItem] }),
     ]);
 
-    expect(output.content).toEqual([
+    const expected = [
       toolCall("first_unindexed", "computer", { slot: 1 }),
       toolCall("second_unindexed", "computer", { slot: 2 }),
-    ]);
+    ];
+    expect(output.content).toEqual(expected);
     expect(
       events
         .filter((event) => event.type === "toolcall_end")
-        .map((event) =>
-          event.type === "toolcall_end"
-            ? [event.contentIndex, event.toolCall.id, event.toolCall.arguments]
-            : undefined,
-        ),
-    ).toEqual([
-      [0, "call_first_unindexed|fc_first_unindexed", { slot: 1 }],
-      [1, "call_second_unindexed|fc_second_unindexed", { slot: 2 }],
-    ]);
+        .map((event) => [event.contentIndex, event.toolCall]),
+    ).toEqual(expected.map((call, index) => [index, call]));
     expect(events.filter((event) => event.type === "toolcall_start")).toHaveLength(2);
   });
 
@@ -1132,7 +1095,6 @@ describe("processResponsesStream", () => {
         ],
         {
           observe(event) {
-            // The runner normalizes aliases on the shared partial before completion.
             if ("partial" in event && event.partial) {
               for (const block of event.partial.content) {
                 if (block.type === "toolCall" && block.name === "tool_call") {
@@ -1283,4 +1245,3 @@ it.each([
   });
   expect(liveTextSignatures).toEqual([undefined, undefined, undefined]);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

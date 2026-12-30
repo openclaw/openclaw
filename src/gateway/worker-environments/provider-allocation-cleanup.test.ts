@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { WorkerProviderError } from "../../plugins/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { completeWorkerNodeSetupForTest } from "./node-enrollment.test-support.js";
@@ -53,13 +54,11 @@ describe("worker allocation cleanup", () => {
   setupWorkerEnvironmentServiceSuite();
 
   it("retries bound node retirement before completing provider cleanup", async () => {
-    const retirementEntered = createDeferredCore();
-    const retirementFinished = createDeferredCore();
+    const retirementGate = createEnteredGate();
     const primaryError = new Error("node enrollment failed after setup");
     let retireAttempts = 0;
     const retireNodeEnrollment = vi.fn(async () => {
-      retirementEntered.resolve();
-      await retirementFinished.promise;
+      await retirementGate.hold();
       if (++retireAttempts === 1) {
         throw new Error("node retirement unavailable");
       }
@@ -95,13 +94,13 @@ describe("worker allocation cleanup", () => {
     let service = newService();
     const creation = create(service, "confirmed-node-cleanup").catch((error: unknown) => error);
     try {
-      await beforeSettlement(retirementEntered.promise, creation, "Node retirement");
+      await beforeSettlement(retirementGate.entered, creation, "Node retirement");
       expectRecord("destroying", "cleanup-node-lease", {
         nodeDeviceId: "cleanup-device",
         lastError: primaryError.message,
       });
     } finally {
-      retirementFinished.resolve();
+      retirementGate.release();
       await creation;
     }
     expect(await creation).toMatchObject({ message: "node retirement unavailable" });
@@ -157,7 +156,6 @@ describe("worker allocation cleanup", () => {
     const destroy = vi.fn(async () => {});
     const provider = createProvider({
       provision: refusedProvision(),
-      // Exercise the untyped plugin result boundary without changing the public contract.
       resolveAllocation: async () => ({ leaseId: "unattested-host" }) as never,
       destroy,
     });
@@ -190,7 +188,6 @@ describe("worker allocation cleanup", () => {
       environmentId: pending.environmentId,
       state: pending.state,
     });
-    // Cleanup must use the persisted profile even after the operator removes it.
     testState.config.cloudWorkers!.profiles = {};
     service = await reopenService(provider);
     await service.reconcileOnce();
@@ -210,6 +207,7 @@ describe("worker allocation cleanup", () => {
     expect(destroy).toHaveBeenCalledExactlyOnceWith({
       leaseId: "operation-cleanup",
       profile: { region: "test" },
+      assertCurrent: expect.any(Function),
       signal: expect.any(AbortSignal),
     });
     expect(testState.prepareInstallation).not.toHaveBeenCalled();
@@ -371,7 +369,6 @@ describe("worker allocation cleanup", () => {
       stopping = service.stop().then(() => {
         stopped = true;
       });
-      // The retry and shutdown have been admitted, but neither can release the provider queue.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

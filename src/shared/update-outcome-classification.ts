@@ -6,6 +6,10 @@ export const SKIPPED_UPDATE_OUTCOMES: Readonly<Record<string, "pending" | "noop"
   "still-starting": "noop",
   "managed-service-handoff-already-running": "noop",
   "managed-service-handoff-cancelled": "noop",
+  "managed-service-handoff-unavailable": "noop",
+  "immutable-native-updater-required": "noop",
+  "restart-disabled": "noop",
+  "downgrade-confirmation-required": "noop",
   "container-image-install": "noop",
   "unmanaged-package-install": "noop",
   "package-update-requires-cli": "noop",
@@ -13,7 +17,6 @@ export const SKIPPED_UPDATE_OUTCOMES: Readonly<Record<string, "pending" | "noop"
   "update-ledger-busy": "noop",
 };
 
-/** A skipped update can be a handoff, an intentional no-op, or a failed attempt. */
 export function classifyUpdateOutcome(outcome: {
   status?: string;
   reason?: string;
@@ -32,13 +35,10 @@ export function classifyUpdateOutcome(outcome: {
     : "failed";
 }
 
-/** Ledger refusals can be failed attempts even when no update work started. */
 export function isReportableUpdateRun(run: { status: string; reason: string | null }): boolean {
   if (run.status === "failed" || run.status === "rolled-back") {
     return true;
   }
-  // These are intentional CLI ledger outcomes, not failed update attempts.
-  // Reuse the result owner's classification for all other skipped outcomes.
   return (
     run.status === "skipped" &&
     run.reason !== null &&

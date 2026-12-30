@@ -20,9 +20,8 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import * as stateDatabase from "../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { withEnvAsync } from "../test-utils/env.js";
+import { getGatewayLifecycleRuntime } from "./server-lifecycle-runtime-context.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
-import { getGatewayRecoveryRuntime } from "./server-recovery-runtime-context.js";
 import {
   bindSessionRowProjection,
   getSessionRowProjection,
@@ -73,7 +72,7 @@ test("nested state cleanup joins suite ACP reads", async () => {
     const fixtureSignal = getAsyncWorkSignal();
     ensureProfileForEmail("nested-state-reader@example.test");
     const { storePath } = await createSessionStoreDir();
-    const runtime = getGatewayRecoveryRuntime();
+    const runtime = getGatewayLifecycleRuntime();
     const projection = getSessionRowProjection(runtime && getGatewayContextResolver(runtime)?.());
     if (!projection) {
       throw new Error("Suite Gateway projection is missing");
@@ -92,13 +91,11 @@ test("nested state cleanup joins suite ACP reads", async () => {
         ) {
           held = true;
           entered.resolve();
-          // The suite continuation has not admitted its shared-state read yet.
           return release.promise.then(() => read(...args));
         }
         return read(...args);
       });
     restore.push(() => reads.mockRestore());
-    // Seed after interception so a cached ACP absence cannot bypass the held read.
     await writeSessionStore({
       entries: {
         "agent:main:nested-state-reader": sessionStoreEntry("nested-state-reader", {
@@ -190,7 +187,6 @@ test("sessions.list reads completed models from each physical agent store", asyn
   const projection = await createSessionRowProjection({
     cfg: (await getGatewayConfigModule()).getRuntimeConfig(),
   });
-  // A bad relative selector must stay inside the disposable fixture if it regresses.
   const cwd = vi.spyOn(process, "cwd").mockReturnValue(stateDir);
   try {
     await vi.waitFor(() =>
@@ -259,45 +255,42 @@ test.runIf(process.platform !== "win32")(
 
 test("configured-only parent-owned stores keep lineage children without directory discovery", async () => {
   const { dir: stateDir } = await createSessionStoreDir();
-  await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
-    const storeTemplate = configureStores(stateDir, {
-      ownership: "explicit",
-      entries: { ops: {} },
-    });
-    const storePath = storeTemplate.replace("{agentId}", "ops");
-    const mainKey = "agent:ops:main";
-    const childKey = "agent:codex:subagent:fixed-child";
-    testState.agentConfig = { sessionStore: { agentId: "ops" } };
-    await writeSessionStore({
-      agentId: "ops",
-      storePath,
-      entries: {
-        [childKey]: { sessionId: "session-child", updatedAt: 30, parentSessionKey: mainKey },
-        [mainKey]: { sessionId: "session-main", updatedAt: 20 },
-        "agent:local:main": { sessionId: "session-local", updatedAt: 10 },
-      },
-    });
-
-    expect((await directSessionReq("sessions.list", { configuredAgentsOnly: true })).ok).toBe(true);
-    const enumerateAgentDirs = vi.spyOn(sessionDirs, "resolveAgentSessionDirsFromAgentsDirSync");
-    try {
-      const listed = await directSessionReq<{ sessions: Array<{ key: string }> }>("sessions.list", {
-        includeGlobal: false,
-        includeUnknown: false,
-        configuredAgentsOnly: true,
-      });
-
-      expect(listed.ok).toBe(true);
-      expect(listed.payload?.sessions.map((session) => session.key)).toEqual([childKey, mainKey]);
-      expect(enumerateAgentDirs).not.toHaveBeenCalled();
-    } finally {
-      enumerateAgentDirs.mockRestore();
-    }
+  const storeTemplate = configureStores(stateDir, {
+    ownership: "explicit",
+    entries: { ops: {} },
   });
+  const storePath = storeTemplate.replace("{agentId}", "ops");
+  const mainKey = "agent:ops:main";
+  const childKey = "agent:codex:subagent:fixed-child";
+  testState.agentConfig = { sessionStore: { agentId: "ops" } };
+  await writeSessionStore({
+    agentId: "ops",
+    storePath,
+    entries: {
+      [childKey]: { sessionId: "session-child", updatedAt: 30, parentSessionKey: mainKey },
+      [mainKey]: { sessionId: "session-main", updatedAt: 20 },
+      "agent:local:main": { sessionId: "session-local", updatedAt: 10 },
+    },
+  });
+
+  expect((await directSessionReq("sessions.list", { configuredAgentsOnly: true })).ok).toBe(true);
+  const enumerateAgentDirs = vi.spyOn(sessionDirs, "resolveAgentSessionDirsFromAgentsDirSync");
+  try {
+    const listed = await directSessionReq<{ sessions: Array<{ key: string }> }>("sessions.list", {
+      includeGlobal: false,
+      includeUnknown: false,
+      configuredAgentsOnly: true,
+    });
+
+    expect(listed.ok).toBe(true);
+    expect(listed.payload?.sessions.map((session) => session.key)).toEqual([childKey, mainKey]);
+    expect(enumerateAgentDirs).not.toHaveBeenCalled();
+  } finally {
+    enumerateAgentDirs.mockRestore();
+  }
 });
 
 test("resolves and patches main alias to default agent main key", async () => {
-  // Remove the shared server's bootstrap main before changing its canonical main key.
   await deleteSessionEntryLifecycle({
     agentId: "main",
     storePath: resolveOpenClawAgentSqlitePath({ agentId: "main" }),

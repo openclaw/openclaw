@@ -5,16 +5,17 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { loadSettings, saveSettings } from "../../app/settings.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import { GatewaySpeechPlayback, resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
-  attachChatRealtimeActions,
+  attachChatRealtimePageActions,
   createInitialChatRealtimeState,
   dismissRealtimeTalkError,
   stopChatRealtimeTalk,
   type ChatRealtimeState,
 } from "./chat-realtime.ts";
-import { RealtimeTalkSelectedMicrophoneError } from "./talk/input.ts";
+import { RealtimeTalkSelectedMicrophoneError } from "./talk/capture.ts";
 import { RealtimeTalkSession } from "./talk/session.ts";
 import type { RealtimeTalkCallbacks } from "./talk/shared.ts";
 
@@ -24,7 +25,7 @@ type InspectableRealtimeTalkSession = {
   localOptions: { inputDeviceId?: string; videoDeviceId?: string };
 };
 
-let state: ChatRealtimeState;
+let state: Parameters<typeof attachChatRealtimePageActions>[0];
 
 function inspectSession(): InspectableRealtimeTalkSession {
   const session = read().realtimeTalkSession;
@@ -79,6 +80,7 @@ function preview(nextDeviceId: string, label: string) {
   return stream;
 }
 
+let stopSpy: MockInstance<RealtimeTalkSession["stop"]>;
 let startSpy: MockInstance<RealtimeTalkSession["start"]>;
 let prepareSpy: MockInstance<GatewaySpeechPlayback["prepare"]>;
 
@@ -88,9 +90,9 @@ beforeEach(() => {
     .spyOn(GatewaySpeechPlayback.prototype, "prepare")
     .mockImplementation(() => document.createElement("audio"));
   startSpy = vi.spyOn(RealtimeTalkSession.prototype, "start").mockResolvedValue(undefined);
-  vi.spyOn(RealtimeTalkSession.prototype, "stop").mockResolvedValue(undefined);
+  stopSpy = vi.spyOn(RealtimeTalkSession.prototype, "stop").mockResolvedValue(undefined);
   vi.spyOn(RealtimeTalkSession.prototype, "switchCamera").mockResolvedValue(undefined);
-  state = {
+  const realtimeState = {
     client: {
       request: vi.fn(async () => ({ config: {} })),
       addEventListener: vi.fn(() => () => undefined),
@@ -100,7 +102,21 @@ beforeEach(() => {
     chatMessages: [],
     ...createInitialChatRealtimeState(),
   } as unknown as ChatRealtimeState;
-  attachChatRealtimeActions(state);
+  state = {
+    ...realtimeState,
+    toolStreamById: new Map(),
+    toolStreamOrder: [],
+    chatToolMessages: [],
+    chatStreamSegments: [],
+  };
+  attachChatRealtimePageActions(
+    state,
+    () => true,
+    async () => {
+      throw new Error("Unexpected split Talk send in realtime fixture");
+    },
+    () => resolveSpeechTextLimit(undefined),
+  );
 });
 
 afterEach(() => {
@@ -152,17 +168,15 @@ it.each([false, true])(
       realtimeTalkCameraDevices: [{ deviceId: "old-camera", label: "Old camera" }],
     });
     for (const listener of listeners) {
-      listener({
-        type: "event",
-        event: "talk.voice.change",
-        payload: {
+      listener(
+        gatewayEventFrame("talk.voice.change", {
           sessionKey: "main",
           voiceSessionId: "voice-1",
           voice: "spruce",
           changeId: "change-1",
           phase: "requested",
-        },
-      });
+        }),
+      );
     }
     await vi.waitFor(() => expect(creates).toBe(2));
     expect(state.sessionKey).toBe("main");
@@ -222,6 +236,120 @@ it.each([false, true])("launches with persisted devices (blocked storage: %s)", 
   expect(startSpy).toHaveBeenCalledOnce();
 });
 
+it.each([true, false])(
+  "keeps abort separate from the end chime (user stop: %s)",
+  async (userStopped) => {
+    await start();
+    if (userStopped) {
+      await state.toggleRealtimeTalk();
+    } else {
+      stopChatRealtimeTalk(state, { disposition: "abort" });
+    }
+    expect(stopSpy).toHaveBeenCalledExactlyOnceWith(
+      { disposition: userStopped ? "detach" : "abort" },
+      userStopped,
+    );
+  },
+);
+
+it.each([false, true])(
+  "shows a failed End Talk only while the retired session owns the view (replacement: %s)",
+  async (replacement) => {
+    await start();
+    const ending = createDeferred();
+    stopSpy.mockReturnValueOnce(ending.promise);
+    await state.toggleRealtimeTalk();
+    if (replacement) {
+      await state.toggleRealtimeTalk();
+    }
+    ending.reject(new Error("Provider did not acknowledge completion"));
+    await Promise.resolve();
+    expect(read().realtimeTalkDetail).toBe(
+      replacement ? null : "Provider did not acknowledge completion",
+    );
+    expect(read().realtimeTalkStatus === "error").toBe(!replacement);
+  },
+);
+
+it("retires the completed provider call and accepts a new Talk start on the next tap", async () => {
+  const first = await start();
+  first.callbacks.onStatus?.("listening");
+  transcript(first.callbacks, "Keep this caption");
+  first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+  expect(read()).toMatchObject({
+    realtimeTalkSession: null,
+    realtimeTalkActive: false,
+    realtimeTalkStatus: "idle",
+    realtimeTalkDetail: "The remote Talk session ended.",
+  });
+  expect(entries().map((entry) => entry.text)).toEqual(["Keep this caption"]);
+  await state.toggleRealtimeTalk();
+  expect(startSpy).toHaveBeenCalledTimes(2);
+  expect(read().realtimeTalkSession).not.toBeNull();
+});
+
+it("shows a late transcript error from the completed call without reactivating it", async () => {
+  const first = await start();
+  transcript(first.callbacks, "Saved locally");
+  first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+  first.callbacks.onStatus?.("error", "Voice transcript could not be saved");
+  expect(read()).toMatchObject({
+    realtimeTalkStatus: "error",
+    realtimeTalkDetail: "Voice transcript could not be saved",
+    realtimeTalkActive: false,
+    realtimeTalkSession: null,
+  });
+  expect(entries().map((entry) => entry.text)).toEqual(["Saved locally"]);
+  dismissRealtimeTalkError(state);
+  expect(read()).toMatchObject({ realtimeTalkStatus: "idle", realtimeTalkDetail: null });
+  expect(entries().map((entry) => entry.text)).toEqual(["Saved locally"]);
+});
+
+it("ignores an earlier call's save error after another call completes", async () => {
+  const first = await start();
+  first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+  const second = await start();
+  second.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+  first.callbacks.onStatus?.("error", "Stale transcript failure");
+  expect(read()).toMatchObject({
+    realtimeTalkStatus: "idle",
+    realtimeTalkDetail: "The remote Talk session ended.",
+    realtimeTalkSession: null,
+  });
+});
+
+it.each(
+  ["same", "replacement", "replacement-ended", "navigation", "disconnect"].flatMap((owner) =>
+    [false, true].map((failed) => ({ owner, failed })),
+  ),
+)(
+  "scopes late status to the ended conversation ($owner, failed: $failed)",
+  async ({ owner, failed }) => {
+    const first = await start();
+    first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+    if (owner === "replacement" || owner === "replacement-ended") {
+      const second = await start();
+      if (owner === "replacement-ended") {
+        second.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+      }
+    } else if (owner === "navigation") {
+      state.sessionKey = "other";
+    } else if (owner === "disconnect") {
+      state.connected = false;
+    }
+    const previous = read();
+    first.callbacks.onStatus?.(failed ? "error" : "idle", failed ? "Save failed" : undefined);
+    if (owner === "same" && failed) {
+      expect(read()).toMatchObject({
+        realtimeTalkDetail: "Save failed",
+        realtimeTalkActive: false,
+      });
+    } else {
+      expect(read()).toBe(previous);
+    }
+  },
+);
+
 it("requires explicit one-shot consent and preserves the saved microphone for later calls", async () => {
   configure({ realtimeTalkInputDeviceId: "usb-mic" });
   startSpy.mockRejectedValueOnce(new RealtimeTalkSelectedMicrophoneError());
@@ -260,7 +388,6 @@ it.each(["dismiss", "route", "disconnect", "reconnect", "replacement"] as const)
     }
     const calls = startSpy.mock.calls.length;
     await retry();
-    // A rejected stale activation stays consumed even if the context returns.
     state.connected = true;
     state.sessionKey = "main";
     await retry();
@@ -308,7 +435,10 @@ it("does not infer microphone recovery from error text", async () => {
   });
 });
 
-it("enables camera only after a video-capable voice session starts", async () => {
+it.each([
+  ["enables camera only after a video-capable voice session starts", false],
+  ["does not change the remembered preference when the camera track ends", true],
+] as const)("%s", async (_name, trackEnds) => {
   const setVideoEnabled = mockVideo();
   const session = await startVideo();
   const stream = {} as MediaStream;
@@ -321,11 +451,13 @@ it("enables camera only after a video-capable voice session starts", async () =>
   expect(read().realtimeTalkVideoStream).toBe(stream);
   expect(loadSettings().talkCameraAutoEnable).toBe(true);
 
-  await state.toggleRealtimeTalkCamera();
-  expect(setVideoEnabled).toHaveBeenLastCalledWith(false);
+  if (!trackEnds) {
+    await state.toggleRealtimeTalkCamera();
+    expect(setVideoEnabled).toHaveBeenLastCalledWith(false);
+  }
   session.callbacks.onVideoStream?.(null);
   expect(read().realtimeTalkVideoStream).toBeNull();
-  expect(loadSettings().talkCameraAutoEnable).toBe(false);
+  expect(loadSettings().talkCameraAutoEnable).toBe(trackEnds);
 });
 
 it.each([
@@ -361,7 +493,9 @@ it.each([
 );
 
 it("uses the latest Settings camera choice on the next enable", async () => {
-  const switchCamera = vi.spyOn(RealtimeTalkSession.prototype, "switchCamera");
+  const switchCamera = vi
+    .spyOn(RealtimeTalkSession.prototype, "switchCamera")
+    .mockResolvedValue(undefined);
   mockVideo();
 
   await startVideo();
@@ -399,20 +533,6 @@ it.each([false, true])(
   },
 );
 
-it("does not change the remembered preference when the camera track ends", async () => {
-  mockVideo();
-
-  const session = await startVideo();
-  await state.toggleRealtimeTalkCamera();
-  session.callbacks.onVideoStream?.({} as MediaStream);
-  expect(loadSettings().talkCameraAutoEnable).toBe(true);
-
-  session.callbacks.onVideoStream?.(null);
-
-  expect(read().realtimeTalkVideoStream).toBeNull();
-  expect(loadSettings().talkCameraAutoEnable).toBe(true);
-});
-
 it("does not let a stale camera-off completion overwrite a newer camera stream", async () => {
   const cameraOff = createDeferred();
   const setVideoEnabled = vi
@@ -439,9 +559,7 @@ it("does not let a stale camera-off completion overwrite a newer camera stream",
 });
 
 it("cycles live cameras in enumeration order and persists the successful switch", async () => {
-  const switchCamera = vi
-    .spyOn(RealtimeTalkSession.prototype, "switchCamera")
-    .mockResolvedValue(undefined);
+  const switchCamera = vi.spyOn(RealtimeTalkSession.prototype, "switchCamera");
 
   await state.toggleRealtimeTalk();
   preview("back", "Back Camera");
@@ -682,8 +800,8 @@ it("retires callback ownership before stopping a session", async () => {
   });
 });
 
-it.each(["stop", "route", "disconnect"] as const)(
-  "prepares gesture audio synchronously and rejects a %s during the lazy runtime load",
+it.each(["stop", "route", "disconnect", "superseded", "replacement"] as const)(
+  "prepares gesture audio synchronously and admits only the current startup after %s",
   async (change) => {
     type Runtime = typeof import("./talk/chat-actions-runtime.ts");
     const loaded = createDeferred<Runtime>();
@@ -695,27 +813,37 @@ it.each(["stop", "route", "disconnect"] as const)(
       return loaded.promise;
     });
     const starting = state.toggleRealtimeTalk();
+    let replacement: Promise<void> | undefined;
     try {
       expect(prepareSpy).toHaveBeenCalledOnce();
       expect(read().realtimeTalkStatus).toBe("connecting");
       await loading.promise;
-      if (change === "stop") {
+      if (change === "stop" || change === "replacement") {
         await state.toggleRealtimeTalk();
+        if (change === "replacement") {
+          replacement = state.toggleRealtimeTalk();
+        }
       } else if (change === "route") {
         state.sessionKey = "another-session";
-      } else {
+      } else if (change === "disconnect") {
         state.connected = false;
+      } else {
+        const superseded = prepareSpy.mock.calls[0]?.[1];
+        expect(superseded).toBeTypeOf("function");
+        superseded?.();
       }
       loaded.resolve({
+        resolveSplitTalkOptions: vi.fn(),
         startChatRealtimeSession,
         setRealtimeTalkCameraEnabled: vi.fn(),
         switchRealtimeTalkCamera: vi.fn(),
       });
       await starting;
-      expect(startChatRealtimeSession).not.toHaveBeenCalled();
+      await replacement;
+      expect(startChatRealtimeSession).toHaveBeenCalledTimes(change === "replacement" ? 1 : 0);
       expect(startSpy).not.toHaveBeenCalled();
       expect(read().realtimeTalkSession).toBeNull();
-      expect(read().realtimeTalkActive).toBe(false);
+      expect(read().realtimeTalkActive).toBe(change === "replacement");
     } finally {
       vi.doUnmock("./talk/chat-actions-runtime.ts");
     }

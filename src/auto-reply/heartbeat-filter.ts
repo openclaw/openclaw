@@ -19,7 +19,6 @@ import {
 } from "./heartbeat.js";
 import { HEARTBEAT_TOKEN, SILENT_REPLY_TOKEN } from "./tokens.js";
 
-// Saved transcripts retain calls to the retired response tool.
 const HEARTBEAT_RESPONSE_TOOL_NAME = "heartbeat_respond";
 
 const HEARTBEAT_TASK_PROMPT_PREFIX =
@@ -29,7 +28,6 @@ const HEARTBEAT_TASK_PROMPT_COMPLETIONS = [
     (token) => `After completing all due tasks, reply ${token}.`,
   ),
   HEARTBEAT_RESPONSE_TOOL_INSTRUCTIONS,
-  // Saved transcripts retain the closing the retired executor wrote when the response tool was unused.
   `After completing all due tasks, reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
   `After completing all due tasks, use ${HEARTBEAT_RESPONSE_TOOL_NAME}`,
 ];
@@ -97,8 +95,6 @@ function resolveMessageText(content: unknown): { text: string; hasNonTextContent
       hasNonTextContent = true;
       continue;
     }
-    // Provider thinking/reasoning is not user-visible output; it must not keep a
-    // no-op heartbeat acknowledgement in future model request history.
     if (
       block.type === "thinking" ||
       block.type === "reasoning" ||
@@ -120,11 +116,10 @@ function resolveMessageText(content: unknown): { text: string; hasNonTextContent
   return { text, hasNonTextContent };
 }
 
-/** Return whether a user message is an internal heartbeat prompt. */
 export function isHeartbeatUserMessage(
   message: HeartbeatTranscriptMessage,
   heartbeatPrompt?: string,
-  options: { heartbeatOnly?: boolean; claudeImport?: boolean } = {},
+  options: { heartbeatOnly?: boolean } = {},
 ): boolean {
   if (message.role !== "user") {
     return false;
@@ -133,23 +128,6 @@ export function isHeartbeatUserMessage(
   const trimmed = text.trim();
   if (!trimmed) {
     return false;
-  }
-  // Canonical human rows can inherit importedFrom during native-history deduplication;
-  // require the catalog's origin or the native reader's explicit import context instead.
-  const meta = isRecord(message["__openclaw"]) ? message["__openclaw"] : undefined;
-  const wakeText = trimmed.replace(
-    /^\[[A-Z][a-z]{2} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]\n]*\] /u,
-    "",
-  );
-  if (
-    !options.heartbeatOnly &&
-    (options.claudeImport || meta?.mirrorOrigin === "claude-catalog-import") &&
-    wakeText.startsWith(
-      "An async command completion event was triggered, but user delivery is disabled for this run. ",
-    ) &&
-    wakeText.includes(" Do not mention, summarize, or reuse command output.")
-  ) {
-    return true;
   }
   const normalizedHeartbeatPrompt = heartbeatPrompt?.trim();
   const transcriptPrompts = options.heartbeatOnly
@@ -181,7 +159,6 @@ export function isHeartbeatUserMessage(
   );
 }
 
-/** Return whether an assistant message is only a heartbeat acknowledgement. */
 export function isHeartbeatOkResponse(
   message: HeartbeatTranscriptMessage,
   ackMaxChars?: number,
@@ -257,7 +234,6 @@ function resolveHeartbeatArtifactSpanEnd(
     if (!message) {
       break;
     }
-    // Both the next wake and an ordinary user turn end this heartbeat span.
     if (message.role === "user" && !isEmbeddedToolResultOnlyContent(message.content)) {
       break;
     }
@@ -298,7 +274,6 @@ function resolveHeartbeatArtifactSpanEnd(
   return index;
 }
 
-/** Remove heartbeat-only prompt, ack, and silent tool artifacts from a transcript. */
 export function filterHeartbeatTranscriptArtifacts<T extends HeartbeatTranscriptMessage>(
   messages: T[],
   ackMaxChars?: number,

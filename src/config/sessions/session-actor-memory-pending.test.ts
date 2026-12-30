@@ -72,6 +72,7 @@ function fixture() {
     pending.mutate({
       ...owner,
       kind: "finish",
+      endCause: "failed",
       inputId: "input-1",
       requestHash,
       disposition: "cancelled",
@@ -80,19 +81,37 @@ function fixture() {
     outcome: Extract<PendingInputMutation, { kind: "complete" }>["outcome"],
     runId = owner.runId,
   ) => pending.mutate({ ...owner, runId, kind: "complete", outcome }).outcome;
-  const interrupt = (ids: string[], protectedId?: string) =>
-    pending.interruptHistory(
-      { ...scope, ids },
-      {
-        isProtected: (candidate, currentSessionId) =>
-          currentSessionId === scope.sessionId && candidate.input_id === protectedId,
-        admit() {},
-      },
-    );
-  return { state, pending, grants, stageInput, stageMany, source, finish, complete, interrupt };
+  return { state, pending, grants, stageInput, stageMany, source, finish, complete };
 }
 
 describe("memory actor pending input custody", () => {
+  it("keeps every input intact when a shared exec turn includes a cancelled result", () => {
+    const { state, pending, stageInput, stageMany } = fixture();
+    stageMany(2);
+    pending.mutate(stageInput({ inputId: "stopped" }));
+    pending.mutate({
+      ...owner,
+      kind: "finish",
+      inputId: "stopped",
+      endCause: "user-stop",
+      disposition: "cancelled",
+    });
+    const before = structuredClone(state.pendingInputs);
+    const shared = stageInput({
+      idempotencyKey: "key-1",
+      inputId: "input-1",
+      messageJson: JSON.stringify({ ...message, content: "combined" }),
+    });
+    for (const keys of [["key-2", scope.idempotencyKey], ["key-1"], ["key-2", "key-2"]]) {
+      expect(() => pending.mutate({ ...shared, absorbedIdempotencyKeys: keys })).toThrow(
+        "Shared exec result is no longer queued",
+      );
+      expect(state.pendingInputs).toEqual(before);
+    }
+    pending.mutate({ ...shared, absorbedIdempotencyKeys: ["key-2"] });
+    expect([...state.pendingInputs.keys()]).toEqual(["key-1", scope.idempotencyKey]);
+  });
+
   it("reads its writes and adopts the canonical input when a retry proposes new bytes", () => {
     const { state, pending, stageInput, source } = fixture();
     const before = stageInput();
@@ -110,7 +129,7 @@ describe("memory actor pending input custody", () => {
     );
     expect(retried.stagedInput).toEqual(first.stagedInput);
     expect(state.hot.pendingInputs).toHaveLength(1);
-    expect(state.hot.pendingInputs[0]).not.toHaveProperty("message_json");
+    expect(state.hot.pendingInputs?.[0]).not.toHaveProperty("message_json");
     assert(retried.stagedInput, "Expected staged input");
     retried.stagedInput.message_json = "caller mutation";
     expect(source()).toMatchObject({ pending: { message_json: JSON.stringify(message) } });
@@ -133,6 +152,30 @@ describe("memory actor pending input custody", () => {
       "Input completion conflicts with the accepted input",
     );
   });
+
+  it.each(["accepted", "rejected", "indeterminate"] as const)(
+    "retains %s active-only source and final outcome without allowing restaging",
+    (status) => {
+      const { pending, stageInput, complete, finish } = fixture();
+      pending.mutate(stageInput());
+      const outcome = {
+        status: "error",
+        reason: "failed",
+        activeSteer: { runId: "native-run", status },
+      } as const;
+      expect(complete(outcome)).toEqual(outcome);
+      finish();
+      expect(
+        pending.read({ ...scope, kind: "source", pendingOnly: false, includeCompletion: true }),
+      ).toMatchObject({
+        pending: { state: "cancelled", message_json: JSON.stringify(message) },
+        completion: outcome,
+      });
+      expect(complete({ reason: "completed", status: "ok" })).toEqual(outcome);
+      const snapshot = pending.read({ ...scope, kind: "stage", trackCompletion: true });
+      expect(snapshot).toMatchObject({ previous: { outcome } });
+    },
+  );
 
   it("settles only the accepted owner and supplies current authority to admission", () => {
     const { state, pending, grants, stageInput, source, finish } = fixture();
@@ -159,6 +202,33 @@ describe("memory actor pending input custody", () => {
     expect(finish()).toBeUndefined();
   });
 
+  it("rebinds a reopened cancelled input to the run that restaged it", () => {
+    const { pending, stageInput, source, finish } = fixture();
+    pending.mutate(stageInput());
+    expect(finish()).toBe("input-1");
+    const reopened = pending.mutate(stageInput({ runId: "run-2", inputId: "input-1" }));
+    expect(reopened.stagedInput).toMatchObject({
+      input_id: "input-1",
+      run_id: "run-2",
+      state: "queued",
+    });
+    expect(source()).toMatchObject({ pending: { run_id: "run-2", state: "queued" } });
+    expect(pending.receipts({ ...scope, runIds: ["run-1", "run-2"] })).toEqual([
+      { runId: "run-2", state: "pending" },
+    ]);
+  });
+
+  it("lets only one of two concurrent reopens rebind the cancelled input", () => {
+    const { pending, stageInput, source, finish } = fixture();
+    pending.mutate(stageInput());
+    finish();
+    const winner = stageInput({ runId: "run-2", inputId: "input-1" });
+    const loser = stageInput({ runId: "run-3", inputId: "input-1" });
+    pending.mutate(winner);
+    expect(() => pending.mutate(loser)).toThrow("Pending input changed before staging committed");
+    expect(source()).toMatchObject({ pending: { run_id: "run-2", state: "queued" } });
+  });
+
   it("finds committed input when pending custody is absent and excludes other sessions", () => {
     const { state, pending, source } = fixture();
     const event = { type: "message", id: "event-1", message };
@@ -174,6 +244,19 @@ describe("memory actor pending input custody", () => {
       committed: { messageId: "event-1", message },
     });
     expect(source(false, "old-session")).toEqual({ kind: "source", current: false });
+    const direct = {
+      ...event,
+      id: "direct-event",
+      message: { ...message, idempotencyKey: "direct:user" },
+    };
+    state.events.push({ rawSeq: 2, event: direct, eventJson: JSON.stringify(direct) });
+    state.hot.transcript.idempotency.push({ key: "direct:user", eventId: direct.id, rawSeq: 2 });
+    const lookup = { ...scope, runIds: ["direct", "missing"] };
+    expect(pending.receipts(lookup)).toEqual([
+      { runId: "direct", state: "consumed", consumedByEventId: direct.id },
+    ]);
+    expect(pending.receipts({ ...lookup, sessionId: "old-session" })).toEqual([]);
+    expect(pending.receipts({ ...lookup, sessionKey: "other-session" })).toEqual([]);
   });
 
   it("pages unconsumed inputs and reconciles receipts without exposing payloads", () => {
@@ -181,12 +264,17 @@ describe("memory actor pending input custody", () => {
     stageMany(3);
     const consumed = state.pendingInputs.get("key-2")!;
     state.pendingInputs.set("key-2", { ...consumed, consumed_event_id: "event-2" });
-    const page = pending.history({ ...scope, limit: 1 });
+    const page = pending.history({ ...scope, liveInputIds: ["input-1", "input-3"], limit: 1 });
     expect(page.rows.map((row) => row.input_id)).toEqual(["input-3"]);
     expect(page.total).toBe(2);
     expect(
       pending
-        .history({ ...scope, limit: 1, before: page.nextBefore })
+        .history({
+          ...scope,
+          liveInputIds: ["input-1", "input-3"],
+          limit: 1,
+          before: page.nextBefore,
+        })
         .rows.map((row) => row.input_id),
     ).toEqual(["input-1"]);
     expect(pending.history({ ...scope, id: "input-2" }).rows).toEqual([]);
@@ -199,20 +287,6 @@ describe("memory actor pending input custody", () => {
     );
     expect(() => pending.receipts({ ...scope, runIds: ["run-1"] })).toThrow(
       "ambiguous source run IDs",
-    );
-  });
-
-  it("interrupts only unconsumed inputs without live custody", () => {
-    const { pending, stageMany, interrupt } = fixture();
-    stageMany(2);
-    const receipt = interrupt(["input-1", "input-2"], "input-1");
-    expect(receipt).toEqual({ kind: "pending-input-history-interrupted", ids: ["input-2"] });
-    expect(interrupt(["input-2"])).toEqual(receipt);
-    expect(pending.history(scope).rows.map(({ input_id, state }) => ({ input_id, state }))).toEqual(
-      [
-        { input_id: "input-2", state: "interrupted" },
-        { input_id: "input-1", state: "queued" },
-      ],
     );
   });
 });

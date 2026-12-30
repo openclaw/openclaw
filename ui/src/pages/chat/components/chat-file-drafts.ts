@@ -2,6 +2,7 @@ import { registerControlUiReloadGuard } from "../../../app/document-reload-guard
 import { t } from "../../../i18n/index.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import type { FileSidebarContent } from "./chat-sidebar-content-types.ts";
 import { reviewFileDrafts } from "./file-draft-recovery-dialog-loading.tsx";
@@ -23,6 +24,7 @@ const retainedFileDrafts = new Map<
   }
 >();
 let stopReloadGuard: (() => void) | undefined;
+let stopBeforeUnload: (() => void) | undefined;
 let reviewingDrafts = false;
 
 export async function reviewRetainedFileDrafts(target?: {
@@ -59,7 +61,7 @@ export async function reviewRetainedFileDrafts(target?: {
     );
   } catch (error) {
     if (!target || target.isCurrent()) {
-      showToast({ message: formatUiError(error) });
+      showToast({ severity: "error", message: formatUiError(error) });
     }
   } finally {
     reviewingDrafts = false;
@@ -78,7 +80,6 @@ export function captureFileEditorDraft(
   content: FileSidebarContent,
   edit: { editing: boolean; content: string; dirty: boolean; expectedHash: string },
 ): { dirty: boolean; expectedHash: string } | null {
-  // Read-only rendering may normalize line endings; only edits own drafts.
   if (!edit.editing) {
     return null;
   }
@@ -103,19 +104,28 @@ export function setFileDraft(content: FileSidebarContent, draft: RetainedFileDra
 }
 
 function syncReloadGuard() {
-  // Closed previews still own drafts; protection lasts until the last draft settles.
   if (retainedFileDrafts.size > 0) {
     stopReloadGuard ??= registerControlUiReloadGuard(
       () => retainedFileDrafts.size === 0,
       () =>
         showToast({
+          severity: "error",
+          actionPrimary: true,
           message: t("chat.detailPanel.reloadBlocked"),
           actionLabel: t("chat.detailPanel.draftRecovery.review"),
           onAction: () => void reviewRetainedFileDrafts(),
         }),
     );
+    if (typeof window !== "undefined") {
+      stopBeforeUnload ??= listen(window, "beforeunload", (event) => {
+        event.preventDefault();
+        event.returnValue = "";
+      });
+    }
   } else {
     stopReloadGuard?.();
     stopReloadGuard = undefined;
+    stopBeforeUnload?.();
+    stopBeforeUnload = undefined;
   }
 }

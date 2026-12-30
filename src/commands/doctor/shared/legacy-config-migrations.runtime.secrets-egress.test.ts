@@ -19,18 +19,39 @@ it("repairs unusable hostname entries even for a disabled proxy", () => {
   migration.apply(raw, changes);
   expect(raw).toEqual({ secrets: { egressProxy: { enabled: false } } });
   expect(changes).toEqual([
-    'Removed unusable secrets.egressProxy.bypassHosts entries: 123, "api.example.com:443".',
+    "Removed unusable secrets.egressProxy.bypassHosts entries: entry 1, entry 2.",
   ]);
   expect(validateConfigObjectRaw(raw).ok).toBe(true);
 });
 
-it("keeps valid allowed hosts when dropping unusable entries", () => {
-  const raw = {
-    secrets: { egressProxy: { allowedHosts: ["good.example.com", "https://bad.example.com"] } },
-  };
-  expectLegacyHostIssue(raw, "allowedHosts");
-  migration.apply(raw, []);
-  expect(raw).toEqual({ secrets: { egressProxy: { allowedHosts: ["good.example.com"] } } });
+it.each([{ retained: [] }, { retained: ["good.example.com"] }])(
+  "keeps allowedHosts restrictive when dropping unusable entries ($retained)",
+  ({ retained }) => {
+    const raw = {
+      secrets: { egressProxy: { allowedHosts: [...retained, "https://bad.example.com"] } },
+    };
+    expectLegacyHostIssue(raw, "allowedHosts");
+    migration.apply(raw, []);
+    expect(raw).toEqual({ secrets: { egressProxy: { allowedHosts: retained } } });
+    expect(validateConfigObjectRaw(raw).ok).toBe(true);
+  },
+);
+
+it("names unusable entries only by their position", () => {
+  const allowedHosts = [
+    "good.example.com",
+    "https://synthuser:synthpass@proxy.example.com",
+    "synthuser:synthpass@proxy.example.com",
+    "//synthuser:synthpass@proxy.example.com",
+    "https://hooks.example.com/services/synthpass?token=synthpass",
+    "http://tok_SECRET/x@proxy.example:8080",
+    { url: "synthpass" },
+  ];
+  const changes: string[] = [];
+  migration.apply({ secrets: { egressProxy: { allowedHosts } } }, changes);
+  expect(changes).toEqual([
+    "Removed unusable secrets.egressProxy.allowedHosts entries: entry 2, entry 3, entry 4, entry 5, entry 6, entry 7.",
+  ]);
 });
 
 it("leaves valid host arrays unchanged without reporting issues", () => {

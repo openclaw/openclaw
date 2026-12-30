@@ -27,9 +27,9 @@ import {
 import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 it.each([
-  { cancellation: "restart", status: "interrupted", replacement: false },
+  { cancellation: "restart", status: "killed", replacement: false },
   { cancellation: "user", status: "killed", replacement: false },
-  { cancellation: "restart", status: "interrupted", replacement: true },
+  { cancellation: "restart", status: "killed", replacement: true },
 ] as const)(
   "settles $cancellation, replacement=$replacement",
   async ({ cancellation, status, replacement }) => {
@@ -94,14 +94,13 @@ it.each([
           expect(
             abortChatRunById(
               { ...params, removeChatRun: () => undefined },
-              { runId, sessionKey: target.sessionKey, stopReason: "rpc" },
+              { diagnosticReason: "rpc", runId, stopReason: "rpc" },
             ),
           ).toEqual({ aborted: true });
         }
         await write.entered;
         persistence = registration.entry.adapter.projectSessionTerminalPersistence;
         expect(persistence).toBeDefined();
-        // Actual runtime cleanup closes tools immediately while the queued write is still pending.
         registration.cleanup();
         admission.close();
         expect(validateAgentRunDelegatedAuthority(authority)).toBe(false);
@@ -126,7 +125,6 @@ it.each([
             abortedLastRun: true,
           });
         }
-        // The cancellation is not a provider failure and must not add a failure notice.
         expect(await loadTranscriptEvents(target)).not.toContainEqual(
           expect.objectContaining({ customType: "run-failed-before-reply" }),
         );

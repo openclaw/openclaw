@@ -7,13 +7,11 @@ read_when:
 title: "Configuration — agent sandboxing"
 ---
 
-`agents.defaults.sandbox` in full: image selection, workspace mode, mounts, and network policy for the embedded agent.
+`agents.defaults.sandbox` runs the embedded agent in a container or on a remote host. See [Sandboxing](/gateway/sandboxing) for the full guide.
 
 <a id="agentsdefaultssandbox"></a>
 
 ## `agents.defaults.sandbox`
-
-Optional sandboxing for the embedded agent. See [Sandboxing](/gateway/sandboxing) for the full guide.
 
 ```json5
 {
@@ -22,6 +20,7 @@ Optional sandboxing for the embedded agent. See [Sandboxing](/gateway/sandboxing
       sandbox: {
         mode: "non-main", // off (default) | non-main | all
         backend: "docker", // docker (default) | openshell | podman | ssh
+        dangerous_network_mode: false,
         scope: "agent", // session | agent (default) | shared
         workspaceAccess: "none", // none (default) | ro | rw
         workspaceRoot: "~/.openclaw/sandboxes",
@@ -109,60 +108,72 @@ Optional sandboxing for the embedded agent. See [Sandboxing](/gateway/sandboxing
 }
 ```
 
-Defaults shown above (`off`/`docker`/`agent`/`none`/`trixie-slim` image/`none` network/etc.) are the actual OpenClaw defaults, not just illustrative values.
+Values in the example are the defaults, with these exceptions:
 
-Docker and Podman tool and browser containers default to a PID limit of 1024. Explicit global or per-agent `docker.pidsLimit` values override it; shared scope uses only global values.
+- `mode` defaults to `off`.
+- These keys are unset by default: `docker.user`, `docker.setupCommand`, `docker.memory`, `docker.memorySwap`, `docker.cpus`, `docker.gpus`, `docker.seccompProfile`, `docker.apparmorProfile`, `docker.dns`, `docker.extraHosts`, `docker.binds`, `browser.cdpSourceRange`, and the SSH target and credential files.
+- `docker.ulimits` sets only `core: "0"` by default.
+- The tool lists are shortened. By default, the allow list also covers other file, session, goal, and GitHub tools, and the deny list covers every channel tool.
 
-<Accordion title="Sandbox details">
+Per-agent settings override these. With `scope: "shared"`, per-agent `docker`, `ssh`, `browser`, and `prune` settings are ignored.
 
-**Backend:**
+Sandboxes past an idle or age limit are removed in the background, at most every five minutes. A sandbox in use is kept.
 
-- `docker`: local Docker runtime (default)
-- `openshell`: OpenShell-managed local or remote runtime
-- `podman`: local Podman runtime using Docker-compatible settings
-- `ssh`: generic SSH-backed remote runtime
+<a id="sandbox-details" />
 
-Plugin-managed backends keep runtime-specific settings under their plugin entries:
+### Backend
 
-- OpenShell: `plugins.entries.openshell.config`; see [OpenShell](/gateway/openshell)
+| Backend     | Runs in                                                                                  |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| `docker`    | Local Docker                                                                             |
+| `podman`    | Local Podman, using the `docker` settings                                                |
+| `ssh`       | Any SSH host                                                                             |
+| `openshell` | A local or remote OpenShell sandbox, configured under `plugins.entries.openshell.config` |
 
-**SSH backend config:**
+### Scope
 
-- `target`: SSH target in `user@host[:port]` form
-- `command`: SSH client command (default: `ssh`)
-- `workspaceRoot`: absolute remote root used for per-scope workspaces (default: `/tmp/openclaw-sandboxes`)
-- `identityFile` / `certificateFile` / `knownHostsFile`: existing local files passed to OpenSSH
-- `identityData` / `certificateData` / `knownHostsData`: inline contents or SecretRefs that OpenClaw materializes into temp files at runtime
-- `strictHostKeyChecking` / `updateHostKeys`: OpenSSH host-key policy knobs (both default `true`)
+| Scope     | Containers and workspaces                                      |
+| --------- | -------------------------------------------------------------- |
+| `session` | One per session                                                |
+| `agent`   | One per agent                                                  |
+| `shared`  | One for everything. Sessions are not isolated from each other. |
 
-**SSH auth precedence:**
+### Workspace access
 
-- `identityData` wins over `identityFile`
-- `certificateData` wins over `certificateFile`
-- `knownHostsData` wins over `knownHostsFile`
-- SecretRef-backed `*Data` values are resolved from the active secrets runtime snapshot before the sandbox session starts
+| Value  | Mounts                                                                           |
+| ------ | -------------------------------------------------------------------------------- |
+| `none` | A separate sandbox workspace under `~/.openclaw/sandboxes`                       |
+| `ro`   | The sandbox workspace at `/workspace`, the agent workspace read-only at `/agent` |
+| `rw`   | The agent workspace read/write at `/workspace`                                   |
 
-**SSH backend behavior:**
+`docker.binds` mounts more host directories. Global and per-agent binds are merged.
 
-- seeds the remote workspace once after create or recreate
-- then uses the remote SSH workspace as the source of truth
-- routes `exec`, file tools, and media paths over SSH
-- does not sync remote changes back to the host automatically
-- does not support sandbox browser containers
+Inbound attachments are copied into `media/inbound/*` in the active workspace. The limit is at least 50 MiB per file. Raise it with `agents.defaults.mediaMaxMb` or the channel or account `mediaMaxMb`.
 
-**Workspace access:**
+### Setup command and network
 
-- `none`: per-scope sandbox workspace under `~/.openclaw/sandboxes` (default)
-- `ro`: sandbox workspace at `/workspace`, agent workspace mounted read-only at `/agent`
-- `rw`: agent workspace mounted read/write at `/workspace`
+`docker.setupCommand` runs once after the container is created, through `sh -lc`. Installing packages needs network access, a writable root filesystem, and a root user.
 
-**Scope:**
+The default network is `none`. Set `docker.network` to `"bridge"` or a custom bridge network for outbound access. This also controls network access for Codex turns in the sandbox.
 
-- `session`: per-session container + workspace
-- `agent`: one container + workspace per agent (default)
-- `shared`: shared container and workspace (no cross-session isolation)
+- `"host"` is blocked.
+- `"container:<id>"` is blocked unless you set `docker.dangerouslyAllowContainerNamespaceJoin: true`.
+- `dangerous_network_mode: true` permits new Podman sandboxes with explicit host-access options. See [Images and setup](/gateway/sandboxing/images-and-setup).
 
-**OpenShell plugin config:**
+### SSH backend
+
+| Key                                                 | Description                                                          |
+| --------------------------------------------------- | -------------------------------------------------------------------- |
+| `target`                                            | `user@host[:port]`                                                   |
+| `command`                                           | SSH client command                                                   |
+| `workspaceRoot`                                     | Absolute remote root for sandbox workspaces                          |
+| `identityFile`, `certificateFile`, `knownHostsFile` | Existing local files passed to OpenSSH                               |
+| `identityData`, `certificateData`, `knownHostsData` | Inline contents or SecretRefs. Each wins over the matching file key. |
+| `strictHostKeyChecking`, `updateHostKeys`           | OpenSSH host-key policy                                              |
+
+OpenClaw copies the workspace to the remote host once, when the sandbox is created or recreated. After that the remote copy is the source of truth, and remote changes are not synced back. Sandbox browser containers are not supported.
+
+### OpenShell backend
 
 ```json5
 {
@@ -191,73 +202,43 @@ Plugin-managed backends keep runtime-specific settings under their plugin entrie
 }
 ```
 
-**OpenShell mode:**
+- `mode: "mirror"` copies the local workspace in before each exec and back afterward. The local workspace is the source of truth.
+- `mode: "remote"` copies the workspace once, when the sandbox is created. Later local edits do not reach the sandbox.
+- `workspace` is an existing OpenShell control-plane workspace, not the agent's file workspace.
+- `policy` is a YAML file the Gateway can read, not a named policy ID.
 
-- `mirror`: seed remote from local before exec, sync back after exec; local workspace stays the source of truth
-- `remote`: seed remote once when the sandbox is created, then use the remote workspace as the source of truth
+See [OpenShell](/gateway/openshell) for setup and troubleshooting.
 
-In `remote` mode, host-local edits made outside OpenClaw are not synced into the sandbox automatically after the seed step.
-Transport is SSH into the OpenShell sandbox, but the plugin owns sandbox lifecycle and optional mirror sync.
-`workspace` selects an existing OpenShell control-plane workspace for the whole plugin; it is separate from the agent's filesystem workspace. `policy` must point to a YAML file readable by the OpenClaw Gateway, not a named policy ID. See [OpenShell](/gateway/openshell) for setup, prerequisites, and troubleshooting.
+### Sandboxed browser
 
-**`setupCommand`** runs once after container creation (via `sh -lc`). Needs network egress, writable root, root user.
+`browser.enabled` runs Chromium in a container. It requires Docker and does not need the top-level `browser.enabled`.
 
-**Containers default to `network: "none"`** — set to `"bridge"` (or a custom bridge network) if the agent needs outbound access.
-`"host"` is blocked. `"container:<id>"` is blocked by default unless you explicitly set
-`sandbox.docker.dangerouslyAllowContainerNamespaceJoin: true` (break-glass).
-Codex app-server turns in an active OpenClaw sandbox use this same egress setting for their native code-mode network access.
+| Key                | Description                                                                                                            |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `allowHostControl` | Let sandboxed sessions use the host browser.                                                                           |
+| `network`          | Docker network. `"none"` and `"host"` are not supported. Use `"bridge"` only when you want global bridge connectivity. |
+| `cdpSourceRange`   | CIDR range allowed to reach CDP, such as `172.21.0.1/32`.                                                              |
+| `binds`            | Host directories for the browser container. When set, even to `[]`, it replaces `docker.binds` there.                  |
 
-**Inbound attachments** are staged into `media/inbound/*` in the active workspace.
-The per-file staging limit is at least 50 MiB. Explicitly raising
-`agents.defaults.mediaMaxMb` or the incoming channel/account's `mediaMaxMb` also
-raises this limit; account settings override channel settings. Local workspace
-copies stream from disk. SSH and remote workspace transfers still buffer each file.
+noVNC access is password-protected and opens through a one-time authenticated URL.
 
-**`docker.binds`** mounts additional host directories; global and per-agent binds are merged.
+If an older config has `browser.network: "none"`, `openclaw doctor --fix` disables the affected browser and restores the default network.
 
-**Sandboxed browser** (`sandbox.browser.enabled`, default `false`): Chromium + CDP in a container. Does not require `browser.enabled` in `openclaw.json`.
-noVNC observer access is password-protected and brokered through a one-time, authenticated bootstrap URL. The observer URL is deliberately omitted from model-visible system prompt context.
+Chromium always runs with `--no-sandbox --disable-setuid-sandbox` in this container. These environment variables change its other launch flags:
 
-- `allowHostControl: false` (default) blocks sandboxed sessions from targeting the host browser.
-- `network` defaults to `openclaw-sandbox-browser` (dedicated bridge network). Set to `bridge` only when you explicitly want global bridge connectivity. `"none"` is unsupported because CDP ports must be published to the host; `"host"` is blocked too. On upgrade, `openclaw doctor --fix` disables sidecars affected by a persisted `"none"` value and restores the dedicated network without silently enabling egress.
-- `cdpSourceRange` optionally restricts CDP ingress at the container edge to a CIDR range (for example `172.21.0.1/32`).
-- `sandbox.browser.binds` mounts additional host directories into the sandbox browser container only. When set (including `[]`), it replaces `docker.binds` for the browser container.
-- The sandbox browser container's Chromium always launches with `--no-sandbox --disable-setuid-sandbox` (containers do not have the kernel primitives Chrome's own sandbox needs); there is no config toggle for this.
-- Launch defaults are defined in `scripts/sandbox-browser-entrypoint.sh` and tuned for container hosts:
-  - `--remote-debugging-address=127.0.0.1`
-  - `--remote-debugging-port=<derived from OPENCLAW_BROWSER_CDP_PORT>`
-  - `--user-data-dir=${HOME}/.chrome`
-  - `--no-first-run`
-  - `--no-default-browser-check`
-  - `--disable-dev-shm-usage`
-  - `--disable-background-networking`
-  - `--disable-breakpad`
-  - `--disable-crash-reporter`
-  - `--no-zygote`
-  - `--metrics-recording-only`
-  - `--password-store=basic`
-  - `--use-mock-keychain`
-  - `--disable-3d-apis`, `--disable-gpu`, and `--disable-software-rasterizer` are
-    enabled by default and can be disabled with
-    `OPENCLAW_BROWSER_DISABLE_GRAPHICS_FLAGS=0` if WebGL/3D usage requires it.
-  - `--disable-extensions` (default enabled); `OPENCLAW_BROWSER_DISABLE_EXTENSIONS=0`
-    re-enables extensions if your workflow depends on them.
-  - `--renderer-process-limit=2` by default; change with
-    `OPENCLAW_BROWSER_RENDERER_PROCESS_LIMIT=<N>`, set `0` to use Chromium's
-    default process limit.
-  - `--headless=new` only when `headless` is enabled.
-  - Defaults are the container image baseline; use a custom browser image with a custom
-    entrypoint to change container defaults.
+| Variable                                  | Default | Effect                                               |
+| ----------------------------------------- | ------- | ---------------------------------------------------- |
+| `OPENCLAW_BROWSER_DISABLE_GRAPHICS_FLAGS` | `1`     | Set `0` to allow WebGL and 3D.                       |
+| `OPENCLAW_BROWSER_DISABLE_EXTENSIONS`     | `1`     | Set `0` to allow extensions.                         |
+| `OPENCLAW_BROWSER_RENDERER_PROCESS_LIMIT` | `2`     | Renderer process limit. `0` uses Chromium's default. |
 
-</Accordion>
+### Build the images
 
-Browser sandboxing requires the Docker engine. `sandbox.docker.binds` applies to both the Docker and Podman backends.
-
-Build images (from a source checkout):
+From a source checkout:
 
 ```bash
 scripts/sandbox-setup.sh           # main sandbox image
 scripts/sandbox-browser-setup.sh   # optional browser image
 ```
 
-For npm installs without a source checkout, see [Sandboxing § Images and setup](/gateway/sandboxing#images-and-setup) for inline `docker build` commands.
+For npm installs, see [Images and setup](/gateway/sandboxing/images-and-setup#images-and-setup) for inline `docker build` commands.

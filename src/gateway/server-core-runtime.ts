@@ -1,12 +1,9 @@
-import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { isCoreCanvasHostEnabled } from "../canvas/config.js";
 import { withCoreCanvasNodeCapability } from "../canvas/constants.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { adoptPluginHttpRouteHandoffs } from "../plugins/http-registry.js";
-import { isGatewayWorkAdmissionClosed } from "../process/gateway-work-admission.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "./agent-runtime-approval-authority.js";
-import { restartRunningChannelAccounts, type ThawRestartTarget } from "./channel-thaw-restart.js";
 import type { ExecApprovalManager } from "./exec-approval-manager.js";
 import { revokeAttachGrantsForSession } from "./mcp-grant-store.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
@@ -83,7 +80,6 @@ export async function startGatewayCoreRuntime(input: {
     nodeSendToAllSubscribed,
     refreshGatewayHealthSnapshotWithRuntime,
     dedupe,
-    restartRecoveryCandidates,
     chatRunState,
     removeChatRun,
     agentRunSeq,
@@ -103,20 +99,25 @@ export async function startGatewayCoreRuntime(input: {
     toolEventRecipients,
     broadcastToConnIds,
     controlUiBasePath,
-    workerEnvironmentService,
-    workerPlacementControlAvailable,
+    methodServices,
     desktopSessionRegistry,
     gatewayComputerService,
-    listStartupChannelGatewayMethods,
+    openclawIdService,
+    listActiveGatewayMethods,
     workerEnvironmentStartup,
     activateRuntimeSecrets,
   } = runtime;
   runtime.registerGatewayLifetimeSidecars({
+    name: "computer-and-desktop-sessions",
     preparePluginReload: gatewayComputerService.preparePluginReload,
     stop: async () => {
       await gatewayComputerService.close();
       await desktopSessionRegistry.stopAll();
     },
+  });
+  runtime.registerGatewayLifetimeSidecars({
+    name: "openclaw-id",
+    stop: () => openclawIdService.stop(),
   });
   const secretEgressProxy =
     cfgAtStart.secrets?.egressProxy?.enabled === true
@@ -132,7 +133,7 @@ export async function startGatewayCoreRuntime(input: {
         )
       : undefined;
   if (secretEgressProxy) {
-    runtime.registerGatewayLifetimeSidecars(secretEgressProxy);
+    runtime.registerGatewayLifetimeSidecars({ name: "secret-egress-proxy", ...secretEgressProxy });
   }
   const sendNodeSessionEvent: (...args: Parameters<typeof nodeSendToSession>) => void = (
     sessionKey,
@@ -142,7 +143,6 @@ export async function startGatewayCoreRuntime(input: {
   ) => {
     void nodeSendToSession(sessionKey, event, payload, opts);
   };
-  let pendingThawRestartTargets: readonly ThawRestartTarget[] | undefined;
   let earlyRuntimePromise: Promise<GatewayEarlyRuntime> | undefined;
   const startEarlyRuntime = (): Promise<GatewayEarlyRuntime> =>
     (earlyRuntimePromise ??= startupTrace
@@ -164,40 +164,19 @@ export async function startGatewayCoreRuntime(input: {
             nodeRegistry,
             swapDiscovery: kernel.swapDiscovery,
             pluginRegistry: pluginRuntime.registry,
+            getPluginMetadataSnapshot: () => runtime.pluginMetadataSnapshot,
             broadcast,
             maintenance: {
               nodeSendToAllSubscribed,
               getPresenceVersion,
               getHealthVersion,
               refreshGatewayHealthSnapshot: refreshGatewayHealthSnapshotWithRuntime,
-              restartRunningChannels: async (
-                mode,
-                shouldContinue = () => !isGatewayWorkAdmissionClosed(),
-              ) => {
-                // A new timing gap must resnapshot every running account even while
-                // older failures remain pending. A retry before the first attempted
-                // pass has no target list yet, so it also needs that fresh snapshot.
-                const selection =
-                  mode === "new-thaw" || pendingThawRestartTargets === undefined
-                    ? { kind: "new-thaw" as const, pendingTargets: pendingThawRestartTargets }
-                    : { kind: "deferred-retry" as const, targets: pendingThawRestartTargets };
-                const failedTargets = await restartRunningChannelAccounts(
-                  channelManager,
-                  {
-                    shouldContinue,
-                    onError: (message) => logHealth.error(message),
-                  },
-                  selection,
-                );
-                pendingThawRestartTargets = failedTargets.length > 0 ? failedTargets : undefined;
-                return failedTargets.length === 0;
-              },
+              channelManager,
               refreshPresence: runtime.publishPresence,
               resetEventLoopHealth: readinessEventLoopHealth.reset,
               logHealth,
               clients,
               dedupe,
-              restartRecoveryCandidates,
               chatRunState,
               removeChatRun,
               agentRunSeq,
@@ -242,7 +221,6 @@ export async function startGatewayCoreRuntime(input: {
       toolEventRecipients,
       sessionEventSubscribers,
       sessionMessageSubscribers,
-      restartRecoveryCandidates,
       refreshConnectedUserProfiles: () =>
         runtime.resolvePluginGatewayContext()?.refreshConnectedUserProfile?.(),
     }),
@@ -260,8 +238,6 @@ export async function startGatewayCoreRuntime(input: {
 
   const { createOperatorApprovalSessionEventRuntime } =
     await import("./operator-approval-session-events.js");
-  // Managers publish through this runtime, while replay routes durable
-  // expiry back through the owning manager to release its parked waiter once.
   const approvalManagersForReplay = new Map<
     string,
     Pick<
@@ -270,6 +246,7 @@ export async function startGatewayCoreRuntime(input: {
     >
   >();
   const approvalSessionEvents = createOperatorApprovalSessionEventRuntime({
+    getSessionRowProjection: runtime.getSessionRowProjection,
     clients,
     sessionMessageSubscribers,
     broadcastToConnIds,
@@ -281,7 +258,6 @@ export async function startGatewayCoreRuntime(input: {
     getLiveManager: (kind) => approvalManagersForReplay.get(kind),
     isCurrent: () => !runtime.connectionWork.signal.aborted,
   });
-  // Request and manager checks retain the placement owner's prepared claim authority.
   const validateAgentRuntimeApprovalAuthority = createAgentRuntimeApprovalAuthorityValidator(
     workerEnvironmentStartup?.placementStore,
   );
@@ -297,12 +273,12 @@ export async function startGatewayCoreRuntime(input: {
       await Promise.all([import("./server-aux-handlers.js"), import("./server-methods.js")]);
     const auxHandlers = createGatewayAuxHandlers({
       scheduler: runtime.scheduler,
+      getSecretsStoreOwnerId: runtime.opts.getSecretsStoreOwnerId,
       log,
       hasRunAbortMarker: (runId) => chatRunState.hasAbortMarker(runId),
       getNativeApprovalRouteCoordinator: () =>
         runtime.gatewayInstanceRuntimeRef.current?.nativeApprovals.routeCoordinator,
-      // Grant terms freeze at mint. This reads the live config so a policy
-      // change applies to grants minted after it, never retroactively.
+      isSessionViewedByProfile: runtime.isSessionViewedByProfile,
       resolveGrantDefaultExpiresAtMs: (nowMs) => {
         const days = resolveGrantExpiryDaysConfig(getRuntimeConfig());
         return days !== null ? nowMs + days * 86_400_000 : null;
@@ -344,6 +320,7 @@ export async function startGatewayCoreRuntime(input: {
     beginCloseApprovalObservers();
   }
   runtime.registerGatewayLifetimeSidecars({
+    name: "operator-interactions",
     stop: async () => {
       requestLifetime.removeEventListener("abort", beginCloseApprovalObservers);
       await stopOperatorInteractions();
@@ -358,10 +335,6 @@ export async function startGatewayCoreRuntime(input: {
     for (const sessionKey of keys) {
       revokeAttachGrantsForSession(sessionKey);
     }
-    // Dispatch fencing closes approval authority deliberately: record it as a
-    // run-aborted cancellation, not a timeout, so ask-fallback replay cannot
-    // re-admit through the fenced record (consumeAskFallback admits only
-    // expired/no-route terminals).
     const fenceResolver = { kind: "system", id: "worker-dispatch" } as const;
     for (const manager of [execApprovalManager, pluginApprovalManager]) {
       for (const record of manager.listLocalPendingRecords()) {
@@ -394,20 +367,15 @@ export async function startGatewayCoreRuntime(input: {
         auxHandlers[method] = handler;
       }
     }
-    const coreDescriptors = createCoreGatewayMethodDescriptors(coreDescriptorHandlers).filter(
-      (descriptor) =>
-        (workerEnvironmentService ||
-          (descriptor.name !== "environments.create" &&
-            descriptor.name !== "environments.destroy" &&
-            !descriptor.name.startsWith("environments.session."))) &&
-        (workerPlacementControlAvailable || descriptor.name !== "sessions.dispatch") &&
-        (workerPlacementControlAvailable ||
-          (descriptor.name !== "sessions.reclaim" && descriptor.name !== "sessions.move")) &&
-        (workerEnvironmentService ||
-          (descriptor.name !== "desktop.launch" &&
-            descriptor.name !== "worker.desktop.observe" &&
-            descriptor.name !== "worker.desktop.launch")),
-    );
+    const coreDescriptors = createCoreGatewayMethodDescriptors(coreDescriptorHandlers);
+    if (!runtime.baseMethods.includes("update.run")) {
+      const updateDescriptor = coreDescriptors.find(
+        (descriptor) => descriptor.name === "update.run",
+      );
+      if (updateDescriptor) {
+        updateDescriptor.advertise = false;
+      }
+    }
     return createGatewayMethodRegistry(
       [
         ...coreDescriptors,
@@ -419,15 +387,13 @@ export async function startGatewayCoreRuntime(input: {
         }),
       ],
       nextPluginRegistry,
+      methodServices,
     );
   };
   let attachedGatewayMethodRegistry = buildAttachedGatewayMethodRegistry(pluginRuntime.registry);
-  const listAttachedGatewayMethods = () => {
-    const methods = attachedGatewayMethodRegistry.listAdvertisedMethods();
-    methods.push(...listStartupChannelGatewayMethods());
-    return uniqueStrings(methods);
-  };
-  kernel.publishMethodSurface(listAttachedGatewayMethods());
+  kernel.publishMethodSurface(
+    listActiveGatewayMethods(attachedGatewayMethodRegistry.listAdvertisedMethods()),
+  );
   const getPluginNodeCapabilities = () =>
     withCoreCanvasNodeCapability(
       listPluginNodeCapabilities(pluginRuntime.registry),
@@ -439,16 +405,14 @@ export async function startGatewayCoreRuntime(input: {
   ) => {
     const { activatePluginRegistry } = await import("../plugins/loader-shared.js");
     const nextMethodRegistry = buildAttachedGatewayMethodRegistry(loaded.pluginRegistry);
-    const nextMethods = uniqueStrings([
-      ...nextMethodRegistry.listAdvertisedMethods(),
-      ...listStartupChannelGatewayMethods(loaded.pluginRegistry),
-    ]);
+    const nextMethods = listActiveGatewayMethods(
+      nextMethodRegistry.listAdvertisedMethods(),
+      loaded.pluginRegistry,
+    );
     const nextHandlerKeys = new Set(Object.keys(loaded.pluginRegistry.gatewayHandlers));
     return {
-      publish: () => {
+      publish: (retirePrevious?: () => Promise<void>) => {
         adoptPluginHttpRouteHandoffs(pluginRuntime.registry, loaded.pluginRegistry);
-        // Startup and reload share one synchronous handoff, so another Gateway cannot
-        // select and retire this candidate between activation and owner publication.
         activatePluginRegistry(
           loaded.pluginRegistry,
           null,
@@ -457,7 +421,7 @@ export async function startGatewayCoreRuntime(input: {
           pluginRuntime.registry,
           trackActivationCleanup,
         );
-        pluginRuntime.publish(loaded.pluginRegistry);
+        pluginRuntime.publish(loaded.pluginRegistry, retirePrevious);
         pluginRuntime.baseGatewayMethods = loaded.gatewayMethods;
         for (const key of attachedPluginGatewayHandlerKeys) {
           delete attachedGatewayExtraHandlers[key];

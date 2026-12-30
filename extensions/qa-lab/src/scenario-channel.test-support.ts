@@ -9,7 +9,6 @@ import { qaChannelPlugin } from "../../qa-channel/api.js";
 import { createQaBusState } from "./bus-state.js";
 import { createQaChannelTransport } from "./qa-channel-transport.js";
 
-// Both completion scenarios use the real channel/poller with only model execution injected.
 export function createScenarioChannel() {
   const state = createQaBusState();
   const transport = createQaChannelTransport(state);
@@ -60,12 +59,13 @@ export async function dispatchScenarioFinal(
   final?: Parameters<ReturnType<typeof createReplyDispatcher>["sendFinalReply"]>[0],
 ) {
   const dispatcher = createReplyDispatcher(options);
+  let settledReceipt: Awaited<ReturnType<typeof settleReplyDispatcher>>;
   try {
     if (final !== undefined) {
       dispatcher.sendFinalReply(final);
     }
   } finally {
-    await settleReplyDispatcher({ dispatcher });
+    settledReceipt = await settleReplyDispatcher({ dispatcher });
   }
-  return { queuedFinal: final !== undefined, counts: dispatcher.getQueuedCounts() };
+  return { queuedFinal: final !== undefined, counts: dispatcher.getQueuedCounts(), settledReceipt };
 }

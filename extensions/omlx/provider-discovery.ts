@@ -24,7 +24,7 @@ export default {
       mode: "api-key",
     };
   },
-  prepareRuntimeAuth: async ({ config, provider, model, apiKey }) => {
+  prepareRuntimeAuthV2: async ({ config, provider, model, apiKey }) => {
     const [
       { CUSTOM_LOCAL_AUTH_MARKER, findNormalizedProviderValue },
       { getModelProviderRequestTransport },
@@ -42,7 +42,6 @@ export default {
       return undefined;
     }
     const auth = request?.auth;
-    // Request auth replaces earlier Authorization headers, including with a custom header.
     const hasAuthorization =
       auth?.mode === "authorization-bearer" ||
       (auth?.mode === "header"
@@ -55,7 +54,6 @@ export default {
             ),
           ));
     if (hasAuthorization) {
-      // The generic marker clears Authorization downstream, including explicit headers.
       return { apiKey: OMLX_LOCAL_API_KEY };
     }
     if (
@@ -64,7 +62,6 @@ export default {
       apiKey === CUSTOM_LOCAL_AUTH_MARKER ||
       request?.auth?.mode === "header"
     ) {
-      // Explicit keyless or header auth must not inherit a stored bearer credential.
       return { apiKey: CUSTOM_LOCAL_AUTH_MARKER };
     }
     return undefined;

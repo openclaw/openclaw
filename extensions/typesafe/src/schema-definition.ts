@@ -3,7 +3,6 @@ import { Type, type Static, type TSchema } from "typebox";
 const MAX_CHOICE_OPTIONS = 255;
 const MAX_SCORE_LEVELS = 10;
 
-// Dynamic maps retain typed values for both schema validation and inferred types.
 function map<T extends TSchema>(value: T, options: Record<string, unknown> = {}) {
   return Type.Unsafe<Record<string, Static<T>>>({
     type: "object",
@@ -84,7 +83,6 @@ const scoreQuestion = Type.Object(
 );
 export const question = Type.Union([noulQuestion, choiceQuestion, scoreQuestion]);
 
-/** Explicit shared state; independently evaluated questions never see other answers. */
 export const EvaluateInput = Type.Object(
   {
     state: Type.Union(entry.anyOf, {
@@ -137,7 +135,6 @@ const Answer = Type.Union([
     objectOptions,
   ),
 ]);
-// System One implementations may add response/usage metadata; answers stay exact.
 export const VendorResult = Type.Object(
   {
     model,

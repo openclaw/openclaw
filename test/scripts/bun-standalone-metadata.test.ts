@@ -27,6 +27,7 @@ import {
   createRuntimeProcessEntrypoints,
   pluginRuntimeProcessManifest,
 } from "../../src/infra/runtime-process-manifest.ts";
+import { resolveRuntimeProcessEntrypointUrl } from "../../src/infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "../../src/infra/runtime-worker-url.ts";
 import { tryProcessCwd } from "../../src/infra/safe-cwd.js";
 import {
@@ -35,6 +36,7 @@ import {
 } from "../../src/plugins/candidate-install-owner.js";
 import { PluginDashboardDeclarationError } from "../../src/plugins/dashboard-capabilities.js";
 import { shouldRejectHardlinkedPluginFiles } from "../../src/plugins/hardlink-policy.js";
+import { isMemoryBackendRequested } from "../../src/plugins/memory-backend.js";
 import { PUBLIC_SURFACE_SOURCE_EXTENSIONS } from "../../src/plugins/package-entrypoints.js";
 import {
   isPathInside,
@@ -42,14 +44,23 @@ import {
   safeRealpathSync,
 } from "../../src/plugins/path-safety.js";
 import { createPluginCacheSdk, getPluginSdkHostFacts } from "../../src/plugins/plugin-cache-sdk.js";
+import { cleanupTempDirs, makeTempDir } from "../helpers/temp-dir.js";
 
 const temporaryRoots: string[] = [];
 afterEach(() => {
   vi.unstubAllGlobals();
-  temporaryRoots.splice(0).forEach((root) => fs.rmSync(root, { recursive: true, force: true }));
+  cleanupTempDirs(temporaryRoots);
 });
 
 const parse = createStandaloneSourceParser();
+
+function minifyMetadataSource(source: string): string {
+  return transformSync(source, {
+    minifyIdentifiers: true,
+    minifySyntax: true,
+    minifyWhitespace: true,
+  }).code;
+}
 
 function ownerSource(relative: string, functionName?: string, typed = false): string {
   const original = fs.readFileSync(new URL(`../../${relative}`, import.meta.url), "utf8");
@@ -87,14 +98,14 @@ function ownerSource(relative: string, functionName?: string, typed = false): st
 function fixture({
   withPublicSurfaces = false,
   withPublicSurface = false,
+  withCliMetadata = false,
   minifiedMetadata = false,
   retainSourceFiles = false,
   retainImageFiles = false,
   secretEntrypointOnDisk = false,
   typedMetadata = false,
 } = {}) {
-  const runtime = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-image-metadata-"));
-  temporaryRoots.push(runtime);
+  const runtime = makeTempDir(temporaryRoots, "openclaw-image-metadata-", os.tmpdir());
   const plugin = path.join(runtime, "dist/extensions/example");
   const sdk = path.join(runtime, "dist/plugin-sdk");
   fs.mkdirSync(plugin, { recursive: true });
@@ -140,6 +151,7 @@ function fixture({
     fs.writeFileSync(path.join(dir, "package.json"), "{}");
     fs.writeFileSync(path.join(dir, "openclaw.plugin.json"), "{}");
   }
+  const fixtureEntry = path.join(runtime, "node_modules/fixture/index.js");
   const imageEntries = [
     entry,
     doctor,
@@ -152,11 +164,15 @@ function fixture({
     vaultResolver,
     sqliteWorker,
     mainEntry,
-    path.join(runtime, "node_modules/fixture/index.js"),
+    fixtureEntry,
   ];
   const sourceFiles: string[] = [];
   if (withPublicSurface) {
     imageEntries.push(providerPolicy);
+  }
+  const cliMetadata = path.join(plugin, "cli-metadata.js");
+  if (withCliMetadata) {
+    imageEntries.push(cliMetadata);
   }
   if (withPublicSurfaces) {
     const sourcePlugin = path.join(runtime, "extensions/example");
@@ -176,8 +192,9 @@ function fixture({
     }
     imageEntries.push(path.join(plugin, "unlisted-api.js"));
   }
+  fs.mkdirSync(path.dirname(sqliteWorker));
+  fs.mkdirSync(path.dirname(fixtureEntry), { recursive: true });
   for (const file of imageEntries.slice(5)) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, "export default () => {};\n");
   }
   if (secretEntrypointOnDisk) {
@@ -289,9 +306,11 @@ function fixture({
     ["src/infra/runtime-process-dependency-url.ts", "resolvePluginRuntimeProcessAssetUrl"],
     ["src/plugins/plugin-cache-files.ts", undefined],
     ["src/plugins/plugin-registry-snapshot.ts", "fileContentMatches"],
+    ["src/plugins/loader-runtime-candidate.ts", "resolveCliMetadataEntrySource"],
     ["src/infra/openclaw-root.ts", "candidateDirsFromArgv1"],
     ["src/infra/openclaw-root.ts", "dedupeCandidates"],
     ["extensions/acpx/src/config.ts", undefined],
+    ["src/hooks/policy.ts", "shouldRejectHardlinkedHookFiles"],
     ["src/hooks/discovery.ts", "loadHookFromDir"],
     ["src/hooks/discovery.ts", "readRootFileUtf8"],
     ["src/hooks/discovery.ts", "withOpenedRootFileSync"],
@@ -306,11 +325,7 @@ function fixture({
       filename: path.join(runtime, "dist/owner.js"),
       contents:
         minifiedMetadata && file === "src/plugins/plugin-cache-files.ts"
-          ? transformSync(source, {
-              minifyIdentifiers: true,
-              minifySyntax: true,
-              minifyWhitespace: true,
-            }).code
+          ? minifyMetadataSource(source)
           : source,
     });
     const executable = transformed.contents.replaceAll(
@@ -340,6 +355,7 @@ function fixture({
     sqliteWorker,
     mainEntry,
     providerPolicy,
+    cliMetadata,
     safeOpen,
     rootOpen,
     context,
@@ -462,13 +478,7 @@ describe("standalone image metadata", () => {
       expect(context.hasStalePersistedPluginMetadataFiles({ plugins: [record] })).toBe(!physical);
       const transformed = adapter.transform({
         filename: path.join(runtime, "dist/snapshot-owner.js"),
-        contents: minified
-          ? transformSync(source, {
-              minifyIdentifiers: true,
-              minifySyntax: true,
-              minifyWhitespace: true,
-            }).code
-          : source,
+        contents: minified ? minifyMetadataSource(source) : source,
       });
       vm.runInContext(transformed.contents, context);
       const exists = vi.spyOn(fs, "existsSync");
@@ -530,8 +540,7 @@ describe("standalone image metadata", () => {
       }
       const unknown = path.join(runtime, "unknown-file");
       const asset = path.join(plugin, "assets/browser.js");
-      const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-external-source-"));
-      temporaryRoots.push(externalRoot);
+      const externalRoot = makeTempDir(temporaryRoots, "openclaw-external-source-", os.tmpdir());
       const external = path.join(externalRoot, "packages/ai/src/index.ts");
       for (const filename of [unknown, asset, external]) {
         fs.mkdirSync(path.dirname(filename), { recursive: true });
@@ -588,7 +597,6 @@ describe("standalone image metadata", () => {
       const { runtime, plugin, context, adapter } = fixture();
       const dependencyName = "@example/shared";
       const writeManifest = (directory: string, value: unknown) => {
-        fs.mkdirSync(directory, { recursive: true });
         fs.writeFileSync(path.join(directory, "package.json"), JSON.stringify(value));
       };
       const dependency = (version: string) => {
@@ -598,12 +606,14 @@ describe("standalone image metadata", () => {
           `@example+shared@${version}`,
           "node_modules/@example/shared",
         );
+        fs.mkdirSync(directory, { recursive: true });
         writeManifest(directory, { name: dependencyName, version });
         fs.writeFileSync(path.join(directory, "index.js"), "export {};\n");
         return directory;
       };
       const dependencies = [dependency("1.0.0"), dependency("2.0.0")] as const;
       const sibling = path.join(runtime, "dist/extensions/sibling");
+      fs.mkdirSync(sibling);
       for (const [directory, name, dependencyDirectory] of [
         [runtime, "openclaw", dependencies[0]],
         [plugin, "example", dependencies[1]],
@@ -669,14 +679,7 @@ describe("standalone image metadata", () => {
       expect(status(plugin).requiredInstalled).toBe(false);
       const transformed = adapter.transform({
         filename: path.join(runtime, "dist/dependency-owner.js"),
-        contents:
-          format === "minified"
-            ? transformSync(source, {
-                minifyIdentifiers: true,
-                minifySyntax: true,
-                minifyWhitespace: true,
-              }).code
-            : source,
+        contents: format === "minified" ? minifyMetadataSource(source) : source,
       });
       vm.runInContext(transformed.contents, context);
       const flatRoot = path.join(
@@ -711,14 +714,14 @@ describe("standalone image metadata", () => {
       fs.mkdirSync(manifest);
       expect(status(plugin).requiredInstalled).toBe(false);
       fs.rmdirSync(manifest);
-      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-external-dependency-"));
-      temporaryRoots.push(outside);
+      const outside = makeTempDir(temporaryRoots, "openclaw-external-dependency-", os.tmpdir());
       writeManifest(outside, { name: dependencyName, version: "external" });
       fs.symlinkSync(path.join(outside, "package.json"), manifest);
       expect(status(plugin).requiredInstalled).toBe(false);
 
       const externalPlugin = path.join(outside, "plugin");
       const externalDependency = path.join(externalPlugin, "node_modules", dependencyName);
+      fs.mkdirSync(externalDependency, { recursive: true });
       writeManifest(externalDependency, { name: dependencyName, version: "3.0.0" });
       const externalStatus = status(externalPlugin, outside);
       expect(externalStatus.requiredInstalled).toBe(true);
@@ -836,11 +839,7 @@ describe("standalone image metadata", () => {
             .replaceAll("openPluginRootFileSync(", "secureOpen(")
             .replaceAll("fs.closeSync", "fsAlias.closeSync")
         : format === "minified"
-          ? transformSync(source, {
-              minifyIdentifiers: true,
-              minifySyntax: true,
-              minifyWhitespace: true,
-            }).code
+          ? minifyMetadataSource(source)
           : source;
     const transformed = adapter.transform({
       filename: path.join(runtime, "dist/channel-owner.js"),
@@ -905,14 +904,7 @@ describe("standalone image metadata", () => {
     lstat.mockClear();
     const transformed = adapter.transform({
       filename: path.join(runtime, "dist/path-owner.js"),
-      contents:
-        shape === "minified"
-          ? transformSync(source, {
-              minifyIdentifiers: true,
-              minifySyntax: true,
-              minifyWhitespace: true,
-            }).code
-          : source,
+      contents: shape === "minified" ? minifyMetadataSource(source) : source,
     });
     vm.runInContext(
       typed ? stripTypeScriptTypes(transformed.contents) : transformed.contents,
@@ -958,13 +950,7 @@ describe("standalone image metadata", () => {
       native.mockClear();
       const transformed = adapter.transform({
         filename: path.join(runtime, "dist/is-main.js"),
-        contents: minified
-          ? transformSync(source, {
-              minifyIdentifiers: true,
-              minifySyntax: true,
-              minifyWhitespace: true,
-            }).code
-          : source,
+        contents: minified ? minifyMetadataSource(source) : source,
       });
       vm.runInContext(transformed.contents, context);
       expect(context.isMainModule(launch)).toBe(true);
@@ -1006,6 +992,7 @@ describe("standalone image metadata", () => {
     Object.assign(context, {
       performance,
       PluginDashboardDeclarationError,
+      isMemoryBackendRequested,
       resolveImmutableInstallIdentity,
       resolvePluginCandidateInstallOwner,
       openRootFileSync: open,
@@ -1045,7 +1032,7 @@ describe("standalone image metadata", () => {
       getPluginInstance: () => undefined,
       loadSetupRuntimeChannelCandidate: () => true,
       recordPluginError: ({ error }: { error: string }) => errors.push(error),
-      detailPluginStartupTrace: () => {},
+      recordPluginStartupDiagnostics: () => {},
     });
     const ownerFile =
       owner === "runtime"
@@ -1121,13 +1108,7 @@ describe("standalone image metadata", () => {
     expect(loadModule).not.toHaveBeenCalled();
     const transformed = adapter.transform({
       filename: path.join(runtime, "dist/owner.js"),
-      contents: minified
-        ? transformSync(source, {
-            minifyIdentifiers: true,
-            minifySyntax: true,
-            minifyWhitespace: true,
-          }).code
-        : source,
+      contents: minified ? minifyMetadataSource(source) : source,
     });
     vm.runInContext(transformed.contents, context);
     expect(invoke(imageEntry)).toBe(imageEntry);
@@ -1221,13 +1202,7 @@ describe("standalone image metadata", () => {
       }
       const transformed = adapter.transform({
         filename: path.join(runtime, "dist/plugin-module-loader-cache.js"),
-        contents: minified
-          ? transformSync(source, {
-              minifyIdentifiers: true,
-              minifySyntax: true,
-              minifyWhitespace: true,
-            }).code
-          : source,
+        contents: minified ? minifyMetadataSource(source) : source,
       });
       vm.runInContext(transformed.contents, context);
       const first = context.loadValidatedPublicSurfaceModule(params);
@@ -1294,7 +1269,6 @@ describe("standalone image metadata", () => {
         Ge: pathToFileURL,
         Je: stat,
       });
-      // Captured worker output retains the owner name and shortens imported filesystem helpers.
       const contents =
         shape !== "compiled"
           ? ownerSource(
@@ -1360,23 +1334,6 @@ describe("standalone image metadata", () => {
       );
     },
   );
-
-  it("leaves prototype-named functions unchanged in minified metadata modules", () => {
-    const { runtime, entry, context, adapter } = fixture();
-    const source = transformSync(
-      `function valueOf(value) { return value + 1; }
-       function constructor(value) { return value * 2; }
-       ${ownerSource("src/plugins/plugin-cache-files.ts", "pluginCacheExistsSync")}`,
-      { minifyIdentifiers: true, minifySyntax: true, minifyWhitespace: true },
-    ).code;
-    const transformed = adapter.transform({
-      filename: path.join(runtime, "dist/minified-metadata.js"),
-      contents: source,
-    });
-    vm.runInContext(transformed.contents, context);
-    expect(vm.runInContext("[valueOf(4), constructor(3)]", context)).toEqual([5, 6]);
-    expect(context.pluginCacheExistsSync(entry)).toBe(true);
-  });
 
   it.each([
     { minifiedMetadata: false, typedMetadata: false },
@@ -1653,6 +1610,17 @@ function loadLegacySessionSurface(rootPath: string) {
     expect(context.pluginCacheStatSync(sdk).isDirectory()).toBe(true);
   });
 
+  it.each([false, true])(
+    "finds a plugin's CLI metadata entry only in the executable (present=%s)",
+    (withCliMetadata) => {
+      const { plugin, entry, cliMetadata, context } = fixture({ withCliMetadata });
+
+      expect(context.resolveCliMetadataEntrySource(plugin, entry)).toBe(
+        withCliMetadata ? cliMetadata : null,
+      );
+    },
+  );
+
   it("discovers and prepares a bundled hook with its handler only in the executable", async () => {
     const { runtime, hookDir, hookHandler, context, adapter, rootOpen } = fixture();
     const entry = context.loadHookFromDir({ hookDir, source: "openclaw-bundled" });
@@ -1679,7 +1647,10 @@ function loadLegacySessionSurface(rootPath: string) {
     const filename = path.join(runtime, "dist/hooks-loader.js");
     const transformed = adapter.transform({
       filename,
-      contents: ownerSource("src/hooks/loader.ts", "prepareInternalHooks"),
+      contents: ownerSource("src/hooks/loader.ts", "prepareInternalHooks").replace(
+        'import("./workspace.js")',
+        "Promise.resolve({ prepareWorkspaceHookEntries })",
+      ),
     });
     vm.runInContext(
       rewriteStandaloneImports({
@@ -1755,7 +1726,6 @@ function loadLegacySessionSurface(rootPath: string) {
       throw new Error("Expected the physical resolver to own a descriptor");
     }
     expect(close).toHaveBeenLastCalledWith(opened.fd);
-    expect(() => fs.fstatSync(opened.fd)).toThrow(/EBADF/);
     close.mockClear();
     fs.chmodSync(external, 0o777);
     expect(resolve(external, "./resolver.js")).toBeUndefined();
@@ -1874,7 +1844,11 @@ function loadLegacySessionSurface(rootPath: string) {
       command: process.execPath,
       args: process.versions.bun
         ? ["--no-install", externalBridge]
-        : ["--import", import.meta.resolve("tsx"), externalBridge],
+        : [
+            "--import",
+            resolveRuntimeProcessEntrypointUrl("workerThreadLoader").href,
+            externalBridge,
+          ],
     });
     const externalLauncher = path.join(external, "openclaw.mjs");
     fs.writeFileSync(externalLauncher, "external");

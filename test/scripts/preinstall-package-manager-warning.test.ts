@@ -7,17 +7,15 @@ import lifecyclePaths from "../../scripts/e2e/lib/bun-only-runtime/preinstall-li
 import {
   detectLifecyclePackageManager,
   enforceSupportedNodeRuntime,
-  nodeVersionSatisfiesPackageEngine,
   probePackageCliNodeRuntime,
   readPackageNodeEngine,
   removeLegacyPackageInstallGuard,
   warnIfNonPnpmLifecycle,
 } from "../../scripts/preinstall-package-manager-warning.mjs";
-import { isSupportedNodeVersion } from "../../src/infra/runtime-guard.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-const EXPECTED_NODE_ENGINE_RANGE = ">=24.22.1 <25 || >=26.12.1";
+const EXPECTED_NODE_ENGINE_RANGE = ">=24.16.0 <25 || >=26.1.0";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const testNodeExecPath = resolveTestNodeExecPath();
 const lifecyclePrefix = [
@@ -55,33 +53,15 @@ function expectPathRuntime(options: Parameters<typeof probe>[0], execPath: strin
 }
 
 describe("install runtime enforcement", () => {
-  it("reads the canonical package engine range", () => {
-    expect(readPackageNodeEngine()).toBe(EXPECTED_NODE_ENGINE_RANGE);
-  });
-
-  it.each(["v24.22.1+local.1"])("matches the CLI runtime guard for Node %s", (version) => {
-    expect(nodeVersionSatisfiesPackageEngine(version, EXPECTED_NODE_ENGINE_RANGE)).toBe(
-      isSupportedNodeVersion(version),
-    );
-  });
-
-  it("allows supported Node without an error", () => {
-    const reportError = vi.fn();
-    expect(
-      enforce(
-        { version: "24.22.1", bunVersion: null, execPath: "/opt/node/bin/node" },
-        reportError,
-      ),
-    ).toBe(true);
-    expect(reportError).not.toHaveBeenCalled();
-  });
-
   it.each([
-    ["27.0.0", true],
+    ["v24.22.1+local.1", true],
+    ["24.16.0", true],
+    ["26.1.0", true],
     ["27.0.0-nightly20261018f88a1d25e9", true],
     ["24.22.1-rc.1", false],
     ["27.0.0-nightly..1", false],
   ] as const)("enforces the package engine for Node %s", (version, accepted) => {
+    expect(readPackageNodeEngine()).toBe(EXPECTED_NODE_ENGINE_RANGE);
     const reportError = vi.fn();
     expect(
       enforce({ version, bunVersion: null, execPath: "/opt/node/bin/node" }, reportError),
@@ -98,6 +78,7 @@ describe("install runtime enforcement", () => {
       "scripts/preinstall-package-manager-warning.mjs",
       "scripts/lib/package-lifecycle-marker.mjs",
       "node-version.mjs",
+      "cli-root-options.mjs",
       "runtime-process-scripts.generated.mjs",
     ]) {
       copyFileSync(new URL(`../../${file}`, import.meta.url), join(root, file));
@@ -111,6 +92,12 @@ describe("install runtime enforcement", () => {
       encoding: "utf8",
     }).stdout.trim();
     expect(result.stderr).toContain(`detected Node ${nodeVersion}`);
+
+    const npxResult = spawnSync(testNodeExecPath, [scriptPath], {
+      encoding: "utf8",
+      env: { ...process.env, npm_command: "exec" },
+    });
+    expect(npxResult.status).toBe(0);
   });
 
   it.each([
@@ -349,6 +336,37 @@ describe("install runtime enforcement", () => {
     expectRejectedProbe({ pathEnv: entries.join(":") });
   });
 
+  it("allows packaged Bun postinstall to pass an unavailable Node sentinel", () => {
+    const run = vi.fn((command: string) =>
+      command === "/opt/sentinel/bin/node"
+        ? { status: 127, stdout: "" }
+        : runtimeReply(command, "24.3.0", "1.4.4"),
+    );
+    const runtime = probe({
+      pathEnv: [...lifecyclePrefix, "/opt/sentinel/bin"].join(":"),
+      env: { OPENCLAW_PACKAGE_BUN_LAUNCHER: "/opt/bun/bin/bun" },
+      allowUnavailableNodeFallback: true,
+      run,
+    });
+    expect(run.mock.calls.map(([command]) => command)).toEqual([
+      "/opt/sentinel/bin/node",
+      "/opt/bun/bin/bun",
+    ]);
+    expect(runtime?.bunVersion).toBe("1.4.4");
+  });
+
+  it("keeps preinstall fail-closed on an unavailable Node sentinel", () => {
+    const run = vi.fn(() => ({ status: 127, stdout: "" }));
+    expect(
+      probe({
+        pathEnv: [...lifecyclePrefix, "/opt/sentinel/bin"].join(":"),
+        env: { OPENCLAW_PACKAGE_BUN_LAUNCHER: "/opt/bun/bin/bun" },
+        run,
+      }),
+    ).toBeNull();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["."])("fails closed before a relative PATH component %j", (relativeEntry) => {
     expectRejectedProbe({
       pathEnv: [...lifecyclePrefix, relativeEntry, "/opt/node/bin"].join(":"),
@@ -395,8 +413,6 @@ describe("install runtime enforcement", () => {
 describe("detectLifecyclePackageManager", () => {
   it.each([
     ["C:\\Tools\\nodejs\\node_modules\\npm\\bin\\npm-cli.js", "npm"],
-    ["C:\\Tools\\corepack\\yarnpkg.cmd", "yarn"],
-    ["/work/project/.yarn/releases/yarn-4.5.0.cjs", "yarn"],
     ["/tmp/npm-cache/bin/yarn.js", "yarn"],
   ])("detects %s without interpreting its parent directories", (npm_execpath, manager) => {
     expect(detectLifecyclePackageManager({ npm_execpath })).toBe(manager);

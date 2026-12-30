@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { MediaProbeKind, MediaProbeResult } from "./media-probe.js";
 
 const { runFfprobe } = vi.hoisted(() => ({
@@ -12,17 +13,18 @@ vi.mock("./ffmpeg-exec.js", () => ({
   runFfprobe,
 }));
 
+const stdinFile = { fd: 17, source: { path: "/probe", dev: 1n, ino: 2n } };
 let testDir = "";
 let songPath = "";
 let clipPath = "";
 let voicePath = "";
 let probeMediaFilesWithinBudget: typeof import("./media-probe.js").probeMediaFilesWithinBudget;
-let probePlaybackMediaFileDescriptor: typeof import("./media-probe.js").probePlaybackMediaFileDescriptor;
+let probePlaybackMediaFile: typeof import("./media-probe.js").probePlaybackMediaFile;
 let probeVideoDimensions: typeof import("./media-probe.js").probeVideoDimensions;
 
 beforeAll(async () => {
   vi.resetModules();
-  ({ probeMediaFilesWithinBudget, probePlaybackMediaFileDescriptor, probeVideoDimensions } =
+  ({ probeMediaFilesWithinBudget, probePlaybackMediaFile, probeVideoDimensions } =
     await import("./media-probe.js"));
   testDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-media-probe-"));
   songPath = path.join(testDir, "song.mp3");
@@ -48,7 +50,26 @@ beforeEach(() => {
   runFfprobe.mockReset();
 });
 
-async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<MediaProbeResult> {
+function mockPalVideoProbe(sampleAspectRatio: string, rotation: number) {
+  runFfprobe.mockResolvedValueOnce(
+    JSON.stringify({
+      streams: [
+        {
+          codec_type: "video",
+          width: 720,
+          height: 576,
+          sample_aspect_ratio: sampleAspectRatio,
+          side_data_list: [{ rotation }],
+        },
+      ],
+    }),
+  );
+}
+
+async function probeMediaFile(
+  filePath: string,
+  kind: MediaProbeKind | "image",
+): Promise<MediaProbeResult> {
   const [result] = await probeMediaFilesWithinBudget([{ filePath, kind }], {
     budgetMs: 3000,
     concurrency: 1,
@@ -58,6 +79,32 @@ async function probeMediaFile(filePath: string, kind: MediaProbeKind): Promise<M
 }
 
 describe("probeMediaFile", () => {
+  it("leaves JPEG dimensions unknown until the first scan", async () => {
+    const incomplete = path.join(testDir, "incomplete.jpg");
+    await fs.writeFile(
+      incomplete,
+      Buffer.from("ffd8ffc00011080280012803011100021100031100", "hex"),
+    );
+    await expect(probeMediaFile(incomplete, "image")).resolves.toEqual({});
+    expect(runFfprobe).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["video/webm", "audio/webm"],
+    ["video/mp4", "audio/mp4"],
+  ] as const)(
+    "identifies audio-only %s without admitting video with a soundtrack",
+    async (containerMime, audioMime) => {
+      const { probeAudioContainerMime } = await import("./media-probe.js");
+      const audio = { index: 0, codec_type: "audio" };
+      const video = { index: 1, codec_type: "video" };
+      runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio] }));
+      await expect(probeAudioContainerMime(voicePath, containerMime)).resolves.toBe(audioMime);
+      runFfprobe.mockResolvedValueOnce(JSON.stringify({ streams: [audio, video] }));
+      await expect(probeAudioContainerMime(voicePath, containerMime)).resolves.toBeUndefined();
+    },
+  );
+
   it("returns audio duration from one bounded file probe", async () => {
     runFfprobe.mockResolvedValueOnce(JSON.stringify({ format: { duration: "12.3456" } }));
 
@@ -79,7 +126,10 @@ describe("probeMediaFile", () => {
         "0",
         "fd:",
       ],
-      { stdinFileDescriptor: expect.any(Number), timeoutMs: expect.any(Number) },
+      {
+        stdinFile: expect.objectContaining({ source: expect.objectContaining({ path: songPath }) }),
+        timeoutMs: expect.any(Number),
+      },
     );
   });
 
@@ -123,19 +173,7 @@ describe("probeMediaFile", () => {
   ])(
     "returns display dimensions for SAR $sampleAspectRatio at rotation $rotation",
     async (testCase) => {
-      runFfprobe.mockResolvedValueOnce(
-        JSON.stringify({
-          streams: [
-            {
-              codec_type: "video",
-              width: 720,
-              height: 576,
-              sample_aspect_ratio: testCase.sampleAspectRatio,
-              side_data_list: [{ rotation: testCase.rotation }],
-            },
-          ],
-        }),
-      );
+      mockPalVideoProbe(testCase.sampleAspectRatio, testCase.rotation);
       const display = { width: testCase.width, height: testCase.height };
       await expect(probeMediaFile(clipPath, "video")).resolves.toEqual(display);
     },
@@ -176,7 +214,7 @@ describe("probeMediaFile", () => {
       }),
     );
 
-    await expect(probePlaybackMediaFileDescriptor(17, "video")).resolves.toEqual({
+    await expect(probePlaybackMediaFile(stdinFile, "video")).resolves.toEqual({
       durationMs: 4000,
       width: 1920,
       height: 1080,
@@ -191,7 +229,7 @@ describe("probeMediaFile", () => {
     });
     expect(runFfprobe).toHaveBeenCalledOnce();
     expect(runFfprobe).toHaveBeenCalledWith(expect.arrayContaining(["-fd", "0", "fd:"]), {
-      stdinFileDescriptor: 17,
+      stdinFile,
     });
   });
 
@@ -201,7 +239,6 @@ describe("probeMediaFile", () => {
       "fd option unrecognized",
       "Unrecognized option 'fd'.\nError splitting the argument list: Option not found",
     ],
-    // ffprobe 4.4 (Ubuntu 22.04) and 5.x report the `-fd` option this way.
     ["fd option value rejected", "Failed to set value '0' for option 'fd': Option not found"],
   ])(
     "falls back to pipe input when older ffprobe lacks fd support (%s)",
@@ -210,13 +247,13 @@ describe("probeMediaFile", () => {
         .mockRejectedValueOnce(Object.assign(new Error("ffprobe failed"), { stderr }))
         .mockResolvedValueOnce(JSON.stringify({ format: { duration: "2" } }));
 
-      await expect(probePlaybackMediaFileDescriptor(17, "audio")).resolves.toEqual({
+      await expect(probePlaybackMediaFile(stdinFile, "audio")).resolves.toEqual({
         durationMs: 2000,
       });
       expect(runFfprobe).toHaveBeenNthCalledWith(
         2,
         expect.arrayContaining(["-protocol_whitelist", "pipe", "pipe:0"]),
-        { stdinFileDescriptor: 17 },
+        { stdinFile },
       );
     },
   );
@@ -227,7 +264,7 @@ describe("probeMediaFile", () => {
   ])("does not retry an unrelated ffprobe option failure: %s", async (stderr) => {
     runFfprobe.mockRejectedValue(Object.assign(new Error("ffprobe failed"), { stderr }));
 
-    await expect(probePlaybackMediaFileDescriptor(17, "audio")).resolves.toBeNull();
+    await expect(probePlaybackMediaFile(stdinFile, "audio")).resolves.toBeNull();
     expect(runFfprobe).toHaveBeenCalledOnce();
   });
 
@@ -259,56 +296,61 @@ describe("probeMediaFile", () => {
 });
 
 describe("probeMediaFilesWithinBudget", () => {
-  it("caps probes and leaves excess results empty", async () => {
-    runFfprobe.mockResolvedValue(JSON.stringify({ format: { duration: "1" } }));
-    const results = await probeMediaFilesWithinBudget(
-      Array.from({ length: 10 }, () => ({ filePath: songPath, kind: "audio" as const })),
-      { budgetMs: 3000, concurrency: 2, maxProbes: 8 },
-    );
-
-    expect(runFfprobe).toHaveBeenCalledTimes(8);
-    expect(results.slice(0, 8).every((result) => result.durationMs === 1000)).toBe(true);
-    expect(results.slice(8).every((result) => result.durationMs === undefined)).toBe(true);
-    expect(runFfprobe.mock.calls[0]?.[1]).toMatchObject({ timeoutMs: expect.any(Number) });
-  });
-
-  it("limits concurrent probes", async () => {
+  it("caps concurrent probes and leaves excess results empty", async () => {
+    const stdinFiles = await import("../process/command-stdin-file.js");
+    using opens = vi.spyOn(stdinFiles, "openCommandStdinFile");
+    const inputs = Array.from({ length: 10 }, () => ({
+      filePath: songPath,
+      kind: "audio" as const,
+    }));
+    const entered = createDeferred();
+    const release = createDeferred();
     let active = 0;
     let maxActive = 0;
     runFfprobe.mockImplementation(async () => {
       active += 1;
       maxActive = Math.max(maxActive, active);
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 0);
-      });
+      if (active === 2) {
+        entered.resolve();
+      }
+      await release.promise;
       active -= 1;
-      return "{}";
+      return JSON.stringify({ format: { duration: "1" } });
     });
 
-    await probeMediaFilesWithinBudget(
-      Array.from({ length: 4 }, () => ({ filePath: songPath, kind: "audio" as const })),
-      { budgetMs: 3000, concurrency: 2, maxProbes: 8 },
-    );
-    expect(maxActive).toBe(2);
+    const probing = probeMediaFilesWithinBudget(inputs, {
+      budgetMs: 3000,
+      concurrency: 2,
+      maxProbes: 8,
+    });
+    try {
+      await awaitGateBeforeSettlement(entered.promise, probing, "Two probes must run concurrently");
+      expect(opens).toHaveBeenCalledTimes(2);
+      release.resolve();
+      const results = await probing;
+
+      expect(maxActive).toBe(2);
+      expect(runFfprobe).toHaveBeenCalledTimes(8);
+      expect(results).toEqual([...Array.from({ length: 8 }, () => ({ durationMs: 1000 })), {}, {}]);
+    } finally {
+      release.resolve();
+      await probing;
+    }
   });
 
   it("keeps completed metadata when the shared batch budget expires", async () => {
-    const nowSpy = vi
+    using _ = vi
       .spyOn(performance, "now")
       .mockReturnValueOnce(1000)
       .mockReturnValueOnce(1000)
       .mockReturnValue(4000);
     runFfprobe.mockResolvedValue(JSON.stringify({ format: { duration: "1" } }));
-    try {
-      const results = await probeMediaFilesWithinBudget(
-        Array.from({ length: 4 }, () => ({ filePath: songPath, kind: "audio" as const })),
-        { budgetMs: 3000, concurrency: 2, maxProbes: 8 },
-      );
-      expect(runFfprobe).toHaveBeenCalledTimes(2);
-      expect(results).toEqual([{ durationMs: 1000 }, { durationMs: 1000 }, {}, {}]);
-    } finally {
-      nowSpy.mockRestore();
-    }
+    const results = await probeMediaFilesWithinBudget(
+      Array.from({ length: 4 }, () => ({ filePath: songPath, kind: "audio" as const })),
+      { budgetMs: 3000, concurrency: 2, maxProbes: 8 },
+    );
+    expect(runFfprobe).toHaveBeenCalledTimes(2);
+    expect(results).toEqual([{ durationMs: 1000 }, { durationMs: 1000 }, {}, {}]);
   });
 
   it.each([60_000, -60_000])(
@@ -316,27 +358,22 @@ describe("probeMediaFilesWithinBudget", () => {
     async (stepMs) => {
       let elapsedMs = 0;
       let offset = 0;
-      const clock = vi.spyOn(Date, "now").mockImplementation(() => 1000 + elapsedMs + offset);
-      const monotonicClock = vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+      using _ = vi.spyOn(Date, "now").mockImplementation(() => 1000 + elapsedMs + offset);
+      using monotonicClock = vi.spyOn(performance, "now");
+      monotonicClock.mockImplementation(() => elapsedMs);
       runFfprobe.mockImplementation(async () => {
         elapsedMs += 250;
         offset = stepMs;
         return JSON.stringify({ format: { duration: "1" } });
       });
-      try {
-        const results = await probeMediaFilesWithinBudget(
-          Array.from({ length: 4 }, () => ({ filePath: songPath, kind: "audio" as const })),
-          { budgetMs: 3000, concurrency: 2, maxProbes: 4 },
-        );
-        expect(runFfprobe).toHaveBeenCalledTimes(4);
-        expect(results).toEqual(Array.from({ length: 4 }, () => ({ durationMs: 1000 })));
-        expect(runFfprobe.mock.calls.map(([, options]) => options?.timeoutMs)).toEqual([
-          3000, 3000, 2500, 2500,
-        ]);
-      } finally {
-        monotonicClock.mockRestore();
-        clock.mockRestore();
-      }
+      const results = await probeMediaFilesWithinBudget(
+        Array.from({ length: 4 }, () => ({ filePath: songPath, kind: "audio" as const })),
+        { budgetMs: 3000, concurrency: 2, maxProbes: 4 },
+      );
+      expect(results).toEqual(Array.from({ length: 4 }, () => ({ durationMs: 1000 })));
+      expect(runFfprobe.mock.calls.map(([, options]) => options?.timeoutMs)).toEqual([
+        3000, 3000, 2500, 2500,
+      ]);
     },
   );
 });
@@ -344,19 +381,7 @@ describe("probeMediaFilesWithinBudget", () => {
 describe("probeVideoDimensions", () => {
   it("returns rotated anamorphic display dimensions through the buffer probe", async () => {
     const buffer = Buffer.from("video");
-    runFfprobe.mockResolvedValueOnce(
-      JSON.stringify({
-        streams: [
-          {
-            codec_type: "video",
-            width: 720,
-            height: 576,
-            sample_aspect_ratio: "64:45",
-            side_data_list: [{ rotation: -90 }],
-          },
-        ],
-      }),
-    );
+    mockPalVideoProbe("64:45", -90);
 
     await expect(probeVideoDimensions(buffer)).resolves.toEqual({ width: 576, height: 1024 });
     expect(runFfprobe).toHaveBeenCalledWith(
