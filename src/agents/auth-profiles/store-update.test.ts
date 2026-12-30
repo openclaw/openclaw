@@ -52,6 +52,10 @@ import {
   updateAuthProfileStoreWithLock as updateStore,
 } from "./store-runtime.js";
 import * as publication from "./store-update-publication.js";
+import {
+  createAuthProfileStoreUpdatePublisher,
+  runAuthProfileStoreUpdate,
+} from "./store-update.js";
 import { withEnvOnlyAuthProfileStore } from "./store.js";
 import type { AuthProfileStore } from "./types.js";
 import { reserveAuthProfileUsagePreparation } from "./usage-lifecycle.js";
@@ -444,7 +448,40 @@ it("leaves a shared renewal to recovery when an agent's rows cannot be read", as
     }
     expect(events.length).toBeGreaterThan(0);
     expect(events.filter((event) => event.oauthRenewal)).toEqual([]);
-    expect(readPersistedStore()?.profiles["fixture:shared"]).toMatchObject({ access: "renewed" });
+
+    setSnapshot(loadStore());
+    setSnapshot(loadStore(agentDir), agentDir);
+    const renewals: unknown[] = [];
+    const unregisterRenewals = registerRuntimeAuthProfileStoreMutationListener((event) => {
+      renewals.push(event.oauthRenewal);
+    });
+    await expect(
+      runAuthProfileStoreUpdate({
+        options: { sharedStoreWrite: true },
+        update: ({ store }) => ({
+          save: true,
+          store: {
+            ...store,
+            profiles: {
+              ...store.profiles,
+              "fixture:shared": continueAuthProfileAuthorization(
+                store.profiles["fixture:shared"],
+                oauth("shared-account", "renewed-again"),
+              ),
+            },
+          },
+          externalProfiles: [],
+          options: saveOptions,
+        }),
+        publish: createAuthProfileStoreUpdatePublisher(),
+      }),
+    )
+      .rejects.toThrow("synthetic unreadable rows")
+      .finally(unregisterRenewals);
+    expect(renewals).toContain("settled");
+    expect(readPersistedStore()?.profiles["fixture:shared"]).toMatchObject({
+      access: "renewed-again",
+    });
   });
 });
 

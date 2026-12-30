@@ -109,6 +109,7 @@ export async function publishAuthProfileStoreUpdate(
   assertCurrent: () => void,
   nativeCommits: ReturnType<typeof watchAuthProfileNativeCommits>,
   committedIsCurrent: () => boolean,
+  callerRecoversFailure = false,
 ): Promise<void> {
   assertCurrent();
   const shared = owner.databasePath === owner.sharedDatabasePath;
@@ -164,6 +165,7 @@ export async function publishAuthProfileStoreUpdate(
       await reader.dispose();
     }
   }
+  let announceRenewal = !callerRecoversFailure;
   try {
     await publishSharedAuthProfileStoreUpdate(
       owner,
@@ -173,8 +175,9 @@ export async function publishAuthProfileStoreUpdate(
       prepareReader,
       assertCurrent,
     );
+    announceRenewal = true;
   } finally {
-    if (mutation.oauthRenewal) {
+    if (announceRenewal && mutation.oauthRenewal) {
       announceSharedOAuthRenewal(mutation.oauthRenewal);
     }
   }
