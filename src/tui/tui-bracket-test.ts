@@ -1,15 +1,26 @@
 function closingQuote(body: string, open: number): number {
+  const quote = body[open];
   for (let index = open + 1; index < body.length; index += 1) {
-    if (body[index] === "\\" && body[open] !== "'") {
+    const char = body[index];
+    if (char === "\\" && quote !== "'") {
       index += 1;
-    } else if (body[index] === body[open]) {
+    } else if (char === quote) {
       return index;
+    } else if (
+      quote === '"' &&
+      (char === "`" || (char === "$" && /[({]/.test(body[index + 1] ?? "")))
+    ) {
+      index = char === "`" ? closingQuote(body, index) : closingGroup(body, index + 1);
+      if (index < 0) {
+        return -1;
+      }
     }
   }
   return -1;
 }
 
-function closingParen(body: string, open: number): number {
+function closingGroup(body: string, open: number): number {
+  const close = body[open] === "{" ? "}" : ")";
   let depth = 0;
   for (let index = open; index < body.length; index += 1) {
     const char = body[index];
@@ -20,13 +31,43 @@ function closingParen(body: string, open: number): number {
       if (index < 0) {
         return -1;
       }
-    } else if (char === "(") {
+    } else if (char === body[open]) {
       depth += 1;
-    } else if (char === ")" && --depth === 0) {
+    } else if (char === close && --depth === 0) {
       return index;
     }
   }
   return -1;
+}
+
+const UNARY_OPERATOR = /^-[A-Za-z]$/;
+const BINARY_OPERATOR = /^(?:-(?:eq|ne|lt|le|gt|ge|nt|ot|ef|a|o)|!?==?|<|>)$/;
+const JOIN_OPERATOR = /^(?:-a|-o|&&|\|\|)$/;
+
+function isTestExpression(operands: readonly string[]): boolean {
+  if (operands.length === 3 && BINARY_OPERATOR.test(operands[1] ?? "")) {
+    return true;
+  }
+  if (operands[0] === "!") {
+    return operands.length > 1 && isTestExpression(operands.slice(1));
+  }
+  if (operands[1] === "=~") {
+    return operands.length > 2;
+  }
+  switch (operands.length) {
+    case 1:
+      return true;
+    case 2:
+      return UNARY_OPERATOR.test(operands[0] ?? "");
+    default: {
+      const join = operands.findIndex((operand, index) => index > 0 && JOIN_OPERATOR.test(operand));
+      return (
+        join > 0 &&
+        isTestExpression(operands.slice(0, join)) &&
+        isTestExpression(operands.slice(join + 1))
+      );
+    }
+  }
 }
 
 export function isShellBracketTest(body: string): boolean {
@@ -53,6 +94,14 @@ export function isShellBracketTest(body: string): boolean {
     const lineBreak = body.startsWith("\r\n", index + 1) ? 2 : body[index + 1] === "\n" ? 1 : 0;
     if (char === "\\" && lineBreak) {
       index += lineBreak;
+    } else if (
+      opener === "[[" &&
+      word === undefined &&
+      /^(?:&&|\|\|)/.test(body.slice(index)) &&
+      !words.slice(1).includes("]]")
+    ) {
+      words.push(body.slice(index, index + 2));
+      index += 1;
     } else if (/[\r\n;&|]/.test(char) || (char === "#" && word === undefined)) {
       break;
     } else if (char === " " || char === "\t") {
@@ -85,7 +134,7 @@ export function isShellBracketTest(body: string): boolean {
       quoted = true;
       index = end;
     } else if (char === "`" || (char === "$" && body[index + 1] === "(")) {
-      const end = char === "`" ? closingQuote(body, index) : closingParen(body, index + 1);
+      const end = char === "`" ? closingQuote(body, index) : closingGroup(body, index + 1);
       if (end < 0) {
         return false;
       }
@@ -100,6 +149,6 @@ export function isShellBracketTest(body: string): boolean {
   return (
     words.length > 1 &&
     words.at(-1) === (opener === "[" ? "]" : "]]") &&
-    (operands.length <= 1 || operands.some((operand) => /^(?:-\w+|!|!?==?|=~)$/.test(operand)))
+    (operands.length === 0 || isTestExpression(operands))
   );
 }

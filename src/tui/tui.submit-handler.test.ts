@@ -191,7 +191,7 @@ describe("createEditorSubmitHandler", () => {
     ["![ -f 'notes](draft).txt' ']'", true],
     ["![ $(printf '%s' ')' 'a](b)') = x ]", true],
     ["![ -f 'notes](draft).txt' ] # local check", true],
-    ["![ -f 'notes](draft).txt' ]#tag ]", true],
+    ["![ 'notes](draft).txt' = ]#tag ]", true],
     ["![[ -f x ]] && echo ok", true],
     ["![nested [diagram]][figure]", false],
     ["![The `[` key](keys.png)", false],
@@ -203,6 +203,13 @@ describe("createEditorSubmitHandler", () => {
     ["![ diagram][ref] ] see this", false],
     ["![ diagram][ref] see this ]", false],
     ['![See <span title="[">figure</span>](image.png)', false],
+    ['![ -n "$(printf "%s" "(x)")" ] && echo m[0][1]', true],
+    ['![ "${name:-"a(b)"}" = x ] && echo m[0][1]', true],
+    ["![[ $x =~ ^a[0-9](b)$ ]]", true],
+    ["![[ -f a && $x == m[0][1] ]]", true],
+    ["![ ! -f a -o x = 'm[0](1)' ]", true],
+    ["![ diagram][ref] flags: -f ]", false],
+    ["![ diagram][ref] -f flag ]", false],
   ])("routes %j to the local shell: %s", (input, shell) => {
     const { editor, sendMessage, handleCommand, handleBangLine, onSubmitError } =
       createRealEditorSubmitHarness(vi.fn(() => ({ status: "allowed" as const })));
