@@ -3,6 +3,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { formatAudioTranscriptForDisplay } from "../../../packages/media-understanding-common/src/format.js";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
+import { resolveMediaFactKind } from "../../media/media-facts.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   prepareUserTurnTranscriptAnnotation,
@@ -235,7 +236,11 @@ function matchesLegacyCommittedMedia(
   }
   metadata.media = next.media.map((item) => {
     const fact = asOptionalRecord(item);
-    if (fact?.source !== "quote") {
+    if (fact?.source !== "quote" && fact?.source !== "unknown") {
+      return item;
+    }
+    const kind = resolveMediaFactKind(fact);
+    if (kind !== "audio" && kind !== "video") {
       return item;
     }
     const { source: _source, ...legacy } = fact;
