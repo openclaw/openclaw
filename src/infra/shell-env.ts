@@ -3,6 +3,7 @@ import {
   execFileSync,
   spawn,
 } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +24,7 @@ const DEFAULT_SHELL = "/bin/sh";
 const LOGIN_SHELL_ENV_COMMAND = "printf '\\0'; env -0";
 let lastAppliedKeys: string[] = [];
 let cachedShellPath: string | null | undefined;
+let trustedShellPath: { key: string; path: string } | undefined;
 let cachedEtcShells: Set<string> | null | undefined;
 const LOGIN_SHELL_ENV_CACHE_LIMIT = 64;
 const loginShellEnvProbeCache = new LruCache<Array<[string, string]>>(LOGIN_SHELL_ENV_CACHE_LIMIT);
@@ -85,7 +87,14 @@ function resolveShell(env: NodeJS.ProcessEnv): string {
   return DEFAULT_SHELL;
 }
 
+export type LoginShellPathInvocation = {
+  argv: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+};
+
 type LoginShellExecParams = {
+  cwd?: string;
   shell: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
@@ -104,6 +113,7 @@ function createLoginShellExecSpec(params: LoginShellExecParams) {
     timeout: number;
     stdio: ["ignore", "pipe", "pipe"];
   } = {
+    ...(params.cwd ? { cwd: params.cwd } : {}),
     encoding: "buffer",
     timeout: params.timeoutMs,
     maxBuffer: DEFAULT_MAX_BUFFER_BYTES,
@@ -204,6 +214,7 @@ function createLoginShellEnvCacheKey(
   const startupEnvEntries = Object.entries(params.execEnv)
     .filter(([key]) => {
       if (
+        params.purpose === "path" ||
         key === "HOME" ||
         key === "PATH" ||
         key === "TERM" ||
@@ -219,7 +230,17 @@ function createLoginShellEnvCacheKey(
       return key.startsWith("XDG_") || key.startsWith("OPENCLAW_");
     })
     .toSorted(([left], [right]) => left.localeCompare(right));
-  return JSON.stringify([params.shell, params.timeoutMs, params.purpose, startupEnvEntries]);
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        params.shell,
+        params.timeoutMs,
+        params.purpose,
+        params.cwd,
+        startupEnvEntries,
+      ]),
+    )
+    .digest("hex");
 }
 
 type LoginShellEnvProbeResult =
@@ -234,11 +255,9 @@ function prepareLoginShellEnvProbe(
     shell: resolveShell(params.env),
     env: resolveShellExecEnv(params.env),
     purpose: params.purpose,
+    ...(params.purpose === "path" ? { cwd: process.cwd() } : {}),
   };
-  const cacheKey = createLoginShellEnvCacheKey({
-    ...request,
-    execEnv: request.env,
-  });
+  const cacheKey = createLoginShellEnvCacheKey({ ...request, execEnv: request.env });
   return { request, cacheKey };
 }
 
@@ -354,30 +373,62 @@ export function getShellPathFromLoginShell(opts: {
 
 export function prepareShellPathFromLoginShell(
   opts: Parameters<typeof getShellPathFromLoginShell>[0],
+  authorize?: (operation: LoginShellPathInvocation) => Promise<string>,
 ): Promise<string | null> {
-  if (cachedShellPath !== undefined) {
-    return Promise.resolve(cachedShellPath);
-  }
   if (process.platform === "win32") {
-    cachedShellPath = null;
     return Promise.resolve(null);
   }
-  const { request, cacheKey } = prepareLoginShellEnvProbe({ ...opts, purpose: "path" });
-  const pending = pendingShellPathProbes.get(cacheKey);
-  if (pending) {
-    return pending;
+  if (!authorize && cachedShellPath !== undefined) {
+    return Promise.resolve(cachedShellPath);
   }
-  const probe = execLoginShellEnvZeroAsync(request).then(parseShellEnv);
-  const result = probe
-    .then((shellEnv) => {
-      if (cachedShellPath === undefined) {
-        cachedShellPath = shellEnv.get("PATH")?.trim() || null;
-      }
-      return cachedShellPath;
-    })
-    .catch(() => cachedShellPath ?? null)
-    .finally(() => pendingShellPathProbes.delete(cacheKey));
-  pendingShellPathProbes.set(cacheKey, result);
+  const { request, cacheKey } = prepareLoginShellEnvProbe({ ...opts, purpose: "path" });
+  const lookup = (binding?: string) => {
+    const key = binding
+      ? createHash("sha256").update(cacheKey).update(binding).digest("hex")
+      : cacheKey;
+    if (trustedShellPath?.key === key) {
+      return Promise.resolve(trustedShellPath.path);
+    }
+    const pending = pendingShellPathProbes.get(key);
+    if (pending) {
+      return pending;
+    }
+    const result = execLoginShellEnvZeroAsync(request)
+      .then(parseShellEnv)
+      .then((shellEnv) => {
+        const loginPath = shellEnv.get("PATH")?.trim() || null;
+        if (binding) {
+          if (loginPath) {
+            trustedShellPath = { key, path: loginPath };
+            cachedShellPath = loginPath;
+          }
+          return loginPath;
+        }
+        if (cachedShellPath === undefined) {
+          cachedShellPath = loginPath;
+        }
+        return cachedShellPath;
+      })
+      .catch(() => (binding ? null : (cachedShellPath ?? null)))
+      .finally(() => pendingShellPathProbes.delete(key));
+    pendingShellPathProbes.set(key, result);
+    return result;
+  };
+  if (!authorize) {
+    return lookup();
+  }
+  const { shell, args } = createLoginShellExecSpec(request);
+  const result = authorize({
+    argv: [shell, ...args],
+    cwd: request.cwd ?? process.cwd(),
+    env: request.env,
+  }).then(lookup);
+  if (!pendingShellPathProbes.has(cacheKey)) {
+    pendingShellPathProbes.set(
+      cacheKey,
+      result.catch(() => null).finally(() => pendingShellPathProbes.delete(cacheKey)),
+    );
+  }
   return result;
 }
 

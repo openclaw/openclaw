@@ -284,6 +284,15 @@ The check does not apply on the Gateway in a full-permission session, or in elev
   locations.
 - Local Codex commands also use `tools.exec.pathPrepend`. A per-agent list replaces the global one.
 
+On POSIX, a Gateway that permits host execution prepares the login `PATH` at startup, even when idle and with shell environment import off.
+A local `openclaw agent --local` run prepares it when host exec is available. Only host commands wait for the result.
+
+If the lookup fails, check the service account's login files and `OPENCLAW_SHELL_ENV_TIMEOUT_MS`. A private shell may need separate
+permission for its login lookup in the service working directory. Review the resolved shell and the lookup arguments
+(`-l`, `-c`, `printf '\0'; env -0`). For a trusted shell, add the resolved path and the reported `argPattern` to the affected agent's
+[existing approvals](/cli/approvals). Keep command grants intact. A private shell invoked under a different name needs a matching
+installation name or a trusted system shell. Restart the Gateway or retry the local run and check the selected program before resuming schedules.
+
 The `openclaw` command inside `exec` controls the running Gateway, so `openclaw status` and `openclaw gateway restart` work. Commands do not get the
 Gateway's port, token, or password as environment variables. To reach the Gateway with a different state directory or config, pass `--port` and `--token`.
 

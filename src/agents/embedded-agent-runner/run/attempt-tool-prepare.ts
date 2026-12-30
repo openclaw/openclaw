@@ -8,6 +8,7 @@ import { captureRuntimeConfig } from "../../../config/runtime-source-projection.
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { isEmbeddedMode } from "../../../infra/embedded-mode.js";
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
+import { startLocalShellPath } from "../../../infra/gateway-shell-path.js";
 import {
   isCodeModeDiagnosticEnabled,
   logCodeModeDiagnostic,
@@ -23,6 +24,7 @@ import {
   readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agent-tools.async.js";
 import { assertMemoryFlushPersistenceToolAvailable } from "../../agent-tools.memory-flush.js";
 import { getChannelAgentToolMeta } from "../../channel-tool-metadata.js";
@@ -48,6 +50,7 @@ import { createReadAudioReceiver } from "../../read-audio.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { prepareRunSessionPermissionPolicy } from "../../session-permission-policy.js";
 import { resolveSessionPlacementComputer } from "../../session-placement-computer.js";
+import { readToolExecutionRefusal } from "../../tool-effect-receipt.js";
 import {
   resolveSessionPermissionExecMode,
   type PreparedSessionPermissionPolicy,
@@ -573,6 +576,27 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             toolMeta: getPluginToolMeta,
           });
       params.markCoreToolStage("attempt:tools-allow");
+      if (
+        attempt.oneShotCliRun &&
+        assertActive &&
+        !params.setup.sandbox?.enabled &&
+        (!attempt.toolExecutionAllow ||
+          isToolExecutionAllowed(attempt.toolExecutionAllow, "exec")) &&
+        constructedToolsRaw.some(
+          (tool) =>
+            tool.name === "exec" &&
+            isAgentToolExecutionAvailable(tool) &&
+            !readToolExecutionRefusal(tool.execute),
+        )
+      ) {
+        assertActive();
+        startLocalShellPath(attempt.config ?? {}, params.runAbortController.signal, {
+          agentId: params.setup.sessionAgentId,
+          run: attempt.admittedRunContext.operationalRunInstance,
+          execOverrides: codingToolOptions.exec,
+          assertActive,
+        });
+      }
     }
     const toolsRaw = constructedToolsRaw;
     assertMemoryFlushPersistenceToolAvailable(toolsRaw, attempt.memoryFlushTools);

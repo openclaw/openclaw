@@ -30,6 +30,7 @@ import { createExecApprovalPresentation } from "../gateway/operator-approval-sto
 import { registerCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { resetDiagnosticEventsForTest } from "../infra/diagnostic-events.js";
 import { readExecApprovalsSnapshot, updateExecApprovals } from "../infra/exec-approvals-store.js";
+import * as gatewayPath from "../infra/gateway-shell-path.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -135,6 +136,8 @@ beforeEach(() => {
   workdir = fs.realpathSync(grantTempDirs.make("openclaw-cron-grant-cwd-"));
   if (process.platform !== "win32") {
     vi.stubEnv("SHELL", "/bin/sh");
+    const login = vi.spyOn(gatewayPath, "readGatewayShellPath").mockResolvedValue(process.env.PATH);
+    releases.push(() => login.mockRestore());
   }
   resetGatewayWorkAdmission();
   resetDiagnosticEventsForTest();

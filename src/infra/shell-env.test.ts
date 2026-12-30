@@ -100,6 +100,30 @@ describe("async login-shell PATH preparation", () => {
     expect(probe.sync).not.toHaveBeenCalled();
   }
 
+  it("shares a trusted lookup only after independently checking its inputs", async () => {
+    const probe = await holdProbe();
+    const options = { env: { PATH: "/service" } };
+    const authorize = vi.fn(async () => "verified");
+    const first = api.prepareShellPathFromLoginShell(options, authorize);
+    const second = api.prepareShellPathFromLoginShell(options, authorize);
+    const other = api.prepareShellPathFromLoginShell(options);
+    await Promise.resolve();
+    expect(authorize).toHaveBeenCalledTimes(2);
+    expect(probe.exec).toHaveBeenCalledOnce();
+    probe.finish(null);
+    await expect(Promise.all([first, second, other])).resolves.toEqual(Array(3).fill("/shell/bin"));
+    await expect(api.prepareShellPathFromLoginShell(options, authorize)).resolves.toBe(
+      "/shell/bin",
+    );
+    expect(probe.exec).toHaveBeenCalledOnce();
+    const changed = api.prepareShellPathFromLoginShell(options, async () => "replaced");
+    await Promise.resolve();
+    expect(probe.exec).toHaveBeenCalledTimes(2);
+    probe.finish(null, "\0PATH=/new/bin\0");
+    await expect(changed).resolves.toBe("/new/bin");
+    expect(probe.sync).not.toHaveBeenCalled();
+  });
+
   it("shares an in-flight probe and makes later synchronous resolution immediate", async () => {
     const probe = await holdProbe();
     const options = {

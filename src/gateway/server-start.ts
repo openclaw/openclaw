@@ -1,5 +1,6 @@
 import { formatErrorMessage } from "../infra/errors.js";
 import { getResourceProfile } from "../infra/gateway-resource-profile.js";
+import { startGatewayShellPath } from "../infra/gateway-shell-path.js";
 import { createLegacyPluginSdkReplyDispatch } from "../plugins/legacy-sdk-reply-dispatch.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
@@ -59,6 +60,9 @@ async function startGatewayServerWithSdkHost(
   const { closeOnStartupFailure, prepareClose, terminalSessions, shutdownRuntime } = gatewayKernel;
   try {
     if (!opts.updateCanary) {
+      if (!gatewayKernel.minimalTestGateway) {
+        startGatewayShellPath(gatewayKernel.cfgAtStart, gatewayKernel.connectionWork.signal);
+      }
       await captureGatewayInstallationTrial(
         gatewayKernel.createHttpTransportOptions().getReadiness,
       );

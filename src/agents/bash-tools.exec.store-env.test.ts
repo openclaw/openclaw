@@ -62,7 +62,9 @@ vi.mock("../secrets/egress-proxy/registry.js", () => ({
 // mock-isolation: Keep the host login shell out of secret-store environment fixtures.
 vi.mock("../infra/shell-env.js", async () => ({
   ...(await import("./bash-tools.exec-env.test-support.js")).shellEnvironmentMock(),
-  getShellPathFromLoginShell: mocks.shellPath,
+}));
+vi.mock("../infra/gateway-shell-path.js", () => ({
+  readGatewayShellPath: mocks.shellPath,
 }));
 // mock-isolation: Capture Gateway execution parameters without running host commands.
 vi.mock("./bash-tools.exec-host-gateway.js", async () =>
@@ -212,14 +214,21 @@ it.runIf(process.platform !== "win32")("merges login-shell PATH for host=gateway
   vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "0");
   vi.stubEnv("PATH", "/usr/bin");
   mocks.shellPath.mockReturnValue("/custom/bin:/opt/bin");
-  await runGateway({ command: "echo $PATH" });
+  await createExecTool({
+    host: "gateway",
+    security: "full",
+    ask: "off",
+    pathPrepend: ["/first"],
+  }).execute("path", { command: "echo $PATH", yieldMs: 120_000 });
   expect(mocks.spawnInputs[0]?.env?.PATH?.split(/[:\s]+/).filter(Boolean)).toEqual([
     "/custom/bin",
     "/opt/bin",
     "/usr/bin",
   ]);
-  expect(mocks.shellPath).toHaveBeenCalledTimes(1);
+  expect(mocks.spawnInputs[0]?.env?.OPENCLAW_PREPEND_PATH).toBe("/first");
+  expect(mocks.shellPath).toHaveBeenCalledOnce();
   expect(mocks.gatewayParams[0]).toMatchObject({
+    env: { PATH: "/first:/custom/bin:/opt/bin:/usr/bin" },
     shellPathBaseline: "/custom/bin:/opt/bin:/usr/bin",
   });
 });

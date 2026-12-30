@@ -8,7 +8,7 @@ import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js
 import { loadExecApprovalsReadOnly } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
-import * as shellEnv from "../infra/shell-env.js";
+import * as gatewayPath from "../infra/gateway-shell-path.js";
 import { createProcessSupervisor } from "../process/supervisor/supervisor.js";
 import type { ProcessSupervisor } from "../process/supervisor/types.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
@@ -55,6 +55,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     }
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("PATH", "/usr/bin:/bin");
+    vi.spyOn(gatewayPath, "readGatewayShellPath").mockResolvedValue("/usr/bin:/bin");
     vi.stubEnv("SHELL", "/bin/bash");
     vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "1");
     saveExecApprovals({
@@ -1174,7 +1175,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
   it("captures startup with the same bare Bash selected for launch", async () => {
     saveExecApprovals({ version: 1, defaults: { security: "full", ask: "on-miss" }, agents: {} });
     vi.stubEnv("SHELL", "bash");
-    vi.spyOn(shellEnv, "getShellPathFromLoginShell").mockReturnValue(root);
+    vi.mocked(gatewayPath.readGatewayShellPath).mockResolvedValue(root);
     fs.writeFileSync(
       path.join(root, "bash"),
       '#!/bin/sh\nexport SELECTED_BASH=1\nexec /bin/bash "$@"\n',
