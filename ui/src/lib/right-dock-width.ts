@@ -116,28 +116,26 @@ export type ChatPanelReservation = {
 
 const chatPanels = new Map<Element, ChatPanelReservation>();
 const chatPanelListeners = new Set<() => void>();
-let restoredChatPanel: ChatPanelReservation | null = null;
+let restoredChatFold = false;
 
-export function reserveRestoredPanel(reservation: ChatPanelReservation | null) {
-  restoredChatPanel = reservation;
+export function reserveRestoredPanel(folded: boolean) {
+  restoredChatFold = folded;
 }
 
 export function retireRestoredPanel() {
-  if (restoredChatPanel) {
-    restoredChatPanel = null;
+  if (restoredChatFold) {
+    restoredChatFold = false;
     chatPanelListeners.forEach((listener) => listener());
   }
 }
 
 export function hasChatPanel() {
-  return chatPanels.size > 0 || restoredChatPanel !== null;
+  return chatPanels.size > 0 || restoredChatFold;
 }
 
 export function chatPanelCollapseWidth(centerWidth: number, foldedCenterWidth: number) {
-  let available: number | null = null;
-  const reservations =
-    chatPanels.size > 0 || !restoredChatPanel ? chatPanels.values() : [restoredChatPanel];
-  for (const { paneWidth, conversationWidth } of reservations) {
+  let available: number | null = chatPanels.size === 0 && restoredChatFold ? 0 : null;
+  for (const { paneWidth, conversationWidth } of chatPanels.values()) {
     const open = conversationWidth(paneWidth(centerWidth));
     const folded = conversationWidth(paneWidth(foldedCenterWidth));
     if (open !== null && folded !== null && folded > open) {
@@ -158,7 +156,7 @@ export function reserveChatPanel(chat: Element, reservation: ChatPanelReservatio
     if (previous?.paneKey === reservation.paneKey && previous.key === reservation.key) {
       return;
     }
-    restoredChatPanel = null;
+    restoredChatFold = false;
     chatPanels.set(chat, reservation);
   }
   chatPanelListeners.forEach((listener) => listener());

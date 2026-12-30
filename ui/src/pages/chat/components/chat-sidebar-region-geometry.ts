@@ -3,7 +3,7 @@ import { PRESENTATION_CHANGED_EVENT } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { reserveChatPanel } from "../../../lib/right-dock-width.ts";
 import { sidebarConversationProjection } from "../sidebar-layout-geometry.ts";
-import { SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
+import { closeSlot, SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
 import {
   splitColumnWidths,
   SPLIT_COLUMN_MIN_WIDTH_PX,
@@ -62,6 +62,16 @@ function splitPaneProjection(region: HTMLElement): {
         dividers,
       })[index] ?? centerWidth,
   };
+}
+
+export function settledPanelLayout(
+  layout: RegionProps["layout"],
+  definitions: RegionProps["panelDefinitions"] | undefined,
+) {
+  const pending = definitions?.some(({ slot, available }) => slot === "discussion" && !available);
+  return pending && layout.columns[0]?.panels.some(({ slot }) => slot === "discussion")
+    ? closeSlot(layout, "discussion")
+    : layout;
 }
 
 function readChatPanelReservation(
@@ -141,7 +151,7 @@ export function createSidebarRegionGeometry(
     presented()
       ? readChatPanelReservation(
           props.elements?.shell,
-          preferredLayout(props.layout),
+          settledPanelLayout(preferredLayout(props.layout), props.panelDefinitions),
           props.presentation,
         )
       : null;

@@ -1,6 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import "../lib/toast-host.tsx";
-import { createEffect, createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { registerModalSurface } from "../components/overlay-registry.ts";
 import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
@@ -101,19 +101,6 @@ export function ApplicationShell(props: {
     };
   });
   onSettled(() => onChatPanelResize(() => props.host.fitNavigationToContent(content.offsetWidth)));
-  const fittedRoute = createMemo(() => {
-    props.host.shellRevision();
-    const { routeId, routeFailed, renderedSessionKey } = props.host.routeState;
-    return `${routeId ?? ""}\n${String(renderedSessionKey)}\n${routeFailed === true}`;
-  });
-  const fittedNavWidth = createMemo(() => {
-    props.host.shellRevision();
-    return props.host.context?.navigation.snapshot.navWidth;
-  });
-  createEffect(
-    () => [fittedRoute(), fittedNavWidth()],
-    () => props.host.fitNavigationToContent(content.offsetWidth),
-  );
   onSettled(() => {
     props.host.fitNavigationToContent(content.offsetWidth);
     return observeResize(
@@ -504,7 +491,6 @@ export function ApplicationShell(props: {
           ]}
           ref={(element) => {
             content = element;
-            queueMicrotask(() => props.host.fitNavigationToContent(element.offsetWidth));
             props.host.contentElement = element;
             props.host.shellLayout.contentRef(element);
           }}
@@ -698,6 +684,7 @@ export function ApplicationShell(props: {
               shell.browserRestoreWidth,
             );
             props.host.commitRenderedPresentation(shell);
+            props.host.fitNavigationToContent(content?.offsetWidth ?? 0);
           });
           return null;
         }}

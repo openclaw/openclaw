@@ -107,6 +107,18 @@ async function recordSidebarCollapse(page: Page) {
   });
 }
 
+async function seedShownFold(page: Page, session: string, width: number) {
+  await page.addInitScript((value) => localStorage.setItem(value.key, value.fold), {
+    key: "openclaw.control.chatPanelFold.v1",
+    fold: JSON.stringify({
+      path: new URL(controlUiSessionUrl(suite.server.baseUrl, session)).pathname,
+      session,
+      width,
+      height: HEIGHT,
+    }),
+  });
+}
+
 const sidebarEverCollapsed = (page: Page) =>
   page.evaluate(() => (window as unknown as { sidebarCollapsed: boolean }).sidebarCollapsed);
 
@@ -796,6 +808,7 @@ suite.define(() => {
         await page.route("**/assets/chat-route-entry-*.js", (route) => {
           held.push(route.request().url());
         });
+        await seedShownFold(page, SESSION_KEY, width);
         await seedChatSettings(page, suite.server.baseUrl, {
           sidebarSessionLayouts: { [SESSION_KEY]: conversationMain(430) },
         });
@@ -820,6 +833,7 @@ suite.define(() => {
         await page.route("**/*chat-sidebar-region.runtime*", (route) => {
           held.push(route.request().url());
         });
+        await seedShownFold(page, SESSION_KEY, 991);
         await seedChatSettings(page, suite.server.baseUrl, {
           sidebarSessionLayouts: { [SESSION_KEY]: conversationMain(430) },
         });
@@ -838,6 +852,7 @@ suite.define(() => {
       { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
       async ({ page }) => {
         await page.route("**/*chat-sidebar-region.runtime*", () => {});
+        await seedShownFold(page, SESSION_KEY, 991);
         await seedChatSettings(page, suite.server.baseUrl, {
           sidebarSessionLayouts: { [SESSION_KEY]: conversationMain(430) },
         });
@@ -873,6 +888,38 @@ suite.define(() => {
       );
     },
   );
+
+  it("keeps Sessions open when a saved Discussion no longer exists", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
+      async ({ page }) => {
+        await recordSidebarCollapse(page);
+        const layout = sideLayout("conversation", "dashboard", 430);
+        const column = layout.columns[0]!;
+        column.panels[1] = { id: "discussion", slot: "discussion" };
+        column.activePanelId = "discussion";
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: layout },
+        });
+        const gateway = await installMockGateway(page, {
+          sessionKey: SESSION_KEY,
+          featureMethods: [
+            "chat.metadata",
+            "chat.startup",
+            "chat.history",
+            "chat.send",
+            "session.discussion.info",
+          ],
+          methodResponses: { "session.discussion.info": { state: "none" } },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, SESSION_KEY));
+        await gateway.waitForRequest("session.discussion.info");
+        await page.locator(".agent-chat__composer-shell").first().waitFor();
+        await expectSidebar(page, "open");
+        expect(await sidebarEverCollapsed(page)).toBe(false);
+      },
+    );
+  });
 
   it.each([
     ["the last selected chat", SESSION_KEY, false],
@@ -965,6 +1012,7 @@ suite.define(() => {
       { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
       async ({ page }) => {
         const missing = "agent:main:selected";
+        await seedShownFold(page, missing, 991);
         await seedChatSettings(page, suite.server.baseUrl, {
           sidebarSessionLayouts: { [missing]: conversationMain(430) },
         });
@@ -1043,9 +1091,7 @@ suite.define(() => {
           }
           await page.reload();
           await shown();
-          if (!available) {
-            expect(await shift()).toBeLessThan(0.01);
-          }
+          expect(await shift()).toBeLessThan(0.01);
         },
       );
     },

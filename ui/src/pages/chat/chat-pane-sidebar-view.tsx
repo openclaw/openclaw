@@ -1,15 +1,5 @@
 import { Portal } from "@solidjs/web";
-import {
-  Errored,
-  For,
-  Loading,
-  Show,
-  createEffect,
-  createMemo,
-  lazy,
-  onSettled,
-  type Element,
-} from "solid-js";
+import { Errored, For, Loading, Show, createMemo, lazy, onSettled, type Element } from "solid-js";
 import { isNativeMacWebChromeHost } from "../../app/native-web-chrome.ts";
 import {
   isStaleChunkImportError,
@@ -26,7 +16,10 @@ import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
-import { reserveRestoredChatPanel } from "./components/chat-sidebar-region-geometry.ts";
+import {
+  reserveRestoredChatPanel,
+  settledPanelLayout,
+} from "./components/chat-sidebar-region-geometry.ts";
 import type {
   RegionProps,
   SidebarRegionViewProps,
@@ -178,7 +171,6 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
       </Portal>
     );
   }
-  let releaseReservation: (() => void) | undefined;
   const restoredLayout = createMemo(() => {
     const width = props.preferredWidth;
     const [first] = props.layout.columns;
@@ -187,25 +179,12 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   const presented = createMemo(() => projectPresentation(props.visualPresentation ?? true));
   const restoredPanel = createMemo(() =>
     props.layout.open === true && presented().read()
-      ? { layout: restoredLayout(), presentation: props.presentation }
+      ? {
+          layout: settledPanelLayout(restoredLayout(), props.panelDefinitions),
+          presentation: props.presentation,
+        }
       : null,
   );
-  const releaseRestoredPanel = () => {
-    releaseReservation?.();
-    releaseReservation = undefined;
-  };
-  const syncRestoredPanel = (panel: ReturnType<typeof restoredPanel>) => {
-    if (!panel) {
-      releaseRestoredPanel();
-    } else if (!regionView) {
-      releaseReservation = reserveRestoredChatPanel(elements, panel.layout, panel.presentation);
-    }
-  };
-  createEffect(restoredPanel, syncRestoredPanel);
-  onSettled(() => {
-    syncRestoredPanel(restoredPanel());
-    return releaseRestoredPanel;
-  });
   function RegionRuntime() {
     const regionRefs = [
       elementRef((element: HTMLElementTagNameMap["openclaw-chat-sidebar-region"]) =>
@@ -459,6 +438,22 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
           <div class="sidebar-region__right-runtime" ref={(element) => (outlet = element)} />
         </div>
       </section>
+      <Show when={restoredPanel()} keyed>
+        {(panel) => {
+          onSettled(() => {
+            if (regionView) {
+              return undefined;
+            }
+            const release = reserveRestoredChatPanel(elements, panel.layout, panel.presentation);
+            return () => {
+              if (!regionView) {
+                release();
+              }
+            };
+          });
+          return null;
+        }}
+      </Show>
       <Show when={props.layout.columns.length > 0}>
         <RegionRuntime />
       </Show>
