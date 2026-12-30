@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import OpenClawKit
+import Synchronization
 import Testing
 @testable import OpenClawChatUI
 
@@ -86,6 +88,84 @@ struct ChatMessageQueueViewModelTests {
         #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .steer))
         model.pendingRuns = ["a-send"]
         #expect(!model.sendWaitsForReply(runID: "a-send", queueMode: .followup))
+    }
+
+    @Test(arguments: [
+        (["background-command"], true),
+        (["children"], true),
+        (["message"], false),
+        (nil, false),
+    ] as [([String]?, Bool)], [true, false])
+    func `a send waits while the agent waits for a promised result`(
+        wait: (reasons: [String]?, holds: Bool),
+        isListed: Bool)
+    {
+        let (reasons, waits) = wait
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.healthOK = true
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [.init(type: "text", text: "What is next?")],
+            timestamp: 1,
+            idempotencyKey: "q:user")
+        model.appendMessage(message)
+        model.outboxCommandIDsByMessageID[message.id] = "q"
+        model.outboxDispatchedCommandIDs.insert("q")
+        model.outboxStatesByMessageID = [message.id: .confirming]
+        model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: false)
+        model.pendingRuns = ["q"]
+        var row = OpenClawChatSessionEntry(key: "main")
+        row.yieldWaitReasons = reasons
+        if isListed { model.sessions = [row] } else { model.retainedActiveSession = row }
+
+        #expect(model.messageQueue.held.map(\.id) == (waits ? [message.id] : []))
+        #expect(model.hasBlockingRunActivity == !waits)
+        #expect(model.hasAbortableRun == !waits)
+        model.input = "And then?"
+        #expect(model.sendModeChoices.isEmpty)
+
+        let answer = testChatText(role: "assistant", text: "It passed.", at: 2, runID: "a")
+        model.appendMessage(answer)
+        let changed = Mutex(false)
+        withObservationTracking { _ = model.hasAbortableRun } onChange: { changed.withLock { $0 = true } }
+        #expect(model.acceptLiveRunSequence(runID: "q", sequence: 1))
+        #expect(changed.withLock { $0 } == waits)
+        #expect(model.messageQueue.held.isEmpty)
+        #expect(model.hasAbortableRun)
+        #expect(model.messageQueue.transcript(model.messages).map(\.id) ==
+            (waits ? [answer.id, message.id] : [message.id, answer.id]))
+        model.clearLiveRunStates()
+
+        model.pendingRuns = ["q", "steered"]
+        #expect(model.hasBlockingRunActivity)
+        #expect(model.hasAbortableRun)
+
+        model.outboxSendContextByMessageID[message.id] = (mode: .steer, waitsForReply: false)
+        #expect(model.messageQueue.held.isEmpty)
+
+        model.outboxSendContextByMessageID[message.id] = (mode: nil, waitsForReply: false)
+        row.effectiveQueueMode = "steer"
+        if isListed { model.sessions = [row] } else { model.retainedActiveSession = row }
+        #expect(model.messageQueue.held.isEmpty)
+    }
+
+    @Test func `run events start and end the wait of an open chat that the list leaves out`() throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.retainedActiveSession = OpenClawChatSessionEntry(key: "main")
+        for (index, (field, waits)) in [
+            (#","yieldWaitReasons":["background-command"]"#, true),
+            ("", true),
+            (#","yieldWaitReasons":null"#, false),
+        ].enumerated() {
+            let event = try JSONDecoder().decode(OpenClawChatSessionsChangedEvent.self, from: Data("""
+            {"sessionKey":"main","reason":"run-progress","phase":"end","runId":"run-\(index)",
+             "session":{"key":"main","updatedAt":\(index + 1),"hasActiveRun":false\(field)}}
+            """.utf8))
+            model.handleTransportEvent(.sessionsChanged(event))
+            #expect(model.activeSessionEntry()?.awaitsPromisedResult == waits)
+        }
     }
 
     @Test func `a message delivered behind another one waits for that one's turn unless it steers`() {
@@ -608,7 +688,10 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messages.filter { $0.role == "user" }.map(\.idempotencyKey) == ["first:user"])
     }
 
-    @Test func `a send behind a running reply waits above the composer until that reply ends`() async throws {
+    @Test(arguments: [false, true])
+    func `a send behind a running reply or a promised result waits above the composer`(
+        awaitsResult: Bool) async throws
+    {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
@@ -616,13 +699,14 @@ struct ChatMessageQueueViewModelTests {
         }
         var session = outboxSessionEntry(key: "agent:main:main", thinkingLevels: [])
         session.effectiveQueueMode = "followup"
+        session.yieldWaitReasons = awaitsResult ? ["background-command"] : nil
         let transport = OutboxTestTransport(healthy: true, sessions: [session])
         let model = await makeOutboxViewModel(transport: transport, outbox: store)
         defer { model.detachTransport() }
         model.load()
         await model.bootstrapTask?.value
         await waitForObservedState { model.hasRestoredOutboxMessages }
-        model.updateActiveSessionRunWithoutChatSnapshot(true)
+        if !awaitsResult { model.updateActiveSessionRunWithoutChatSnapshot(true) }
         let gate = OutboxTestGate()
         await transport.state.update {
             $0.sendGate = gate
@@ -632,8 +716,9 @@ struct ChatMessageQueueViewModelTests {
         let send = try #require(model.send(queueMode: nil))
         let shown = try #require(model.messages.last { $0.role == "user" })
         #expect(model.messageQueue.holds(shown.id))
-        await send.value
         await gate.waitUntilStarted()
+        try #require(!model.outboxStatesByMessageID.isEmpty)
+        await send.value
         let message = try #require(model.messages.last { $0.role == "user" })
         #expect(model.messageQueue.held.map(\.id) == [message.id])
         #expect(model.messageQueue.transcript(model.messages).allSatisfy { $0.id != message.id })
@@ -644,6 +729,9 @@ struct ChatMessageQueueViewModelTests {
         try await finishOutboxFlush(model, at: gate)
         #expect(model.messageQueue.holds(message.id))
         model.updateActiveSessionRunWithoutChatSnapshot(false)
+        for index in model.sessions.indices {
+            model.sessions[index].yieldWaitReasons = nil
+        }
         #expect(model.messageQueue.held.isEmpty)
         #expect(model.messageQueue.transcript(model.messages).contains { $0.id == message.id })
         #if os(iOS)
