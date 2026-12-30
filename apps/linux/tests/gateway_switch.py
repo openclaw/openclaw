@@ -816,9 +816,31 @@ class GatewaySwitchFixture(GatewayFixture):
                     raise RuntimeError("A new user index displaced the saved system router")
             if preferences.read_bytes() != spaced or cache.exists():
                 raise RuntimeError("Startup changed the saved system route")
+            preferences.unlink()
+            # XFCE sees a saved router. Other desktops reach the same
+            # system router only by skipping a missing user command.
+            desktop = preferences.with_name("xfce-mimeapps.list")
+            saved_router = f"[Default Applications]\n{mime}={router.name};\n".encode()
+            desktop.write_bytes(saved_router)
+            shared = f"[MIME Cache]\n{mime}=missing.desktop;\n".encode()
+            cache.write_bytes(shared)
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            app = restart_for_registration(inner)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            if desktop.read_bytes() != saved_router or cache.read_bytes() != shared:
+                raise RuntimeError("A desktop-specific selection changed the shared index")
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("Starting the portable image in XFCE displaced another desktop's router")
+            cache.unlink()
+            user_default = desktop.rename(applications / "defaults.list")
+            app = restart_for_registration(inner)
+            expect_handler(router.name)
+            if user_default.read_bytes() != saved_router or generated.name not in self.chrome.command("gio", "mime", mime):
+                raise RuntimeError("A saved user defaults.list prevented candidate discovery")
+            user_default.unlink()
+            generated.unlink()
             system_router.rename(router)
             system_cache.unlink()
-            saved_router = f"[Default Applications]\n{mime}={router.name};\n".encode()
             preferences.write_bytes(saved_router)
             cache.write_text(f"[MIME Cache]\n{mime}={router.name};\n")
             app = restart_for_registration(inner)

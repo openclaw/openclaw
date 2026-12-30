@@ -664,16 +664,18 @@ fn saved_registration(
                 // Even an older package that loses the URL is an explicit
                 // choice. Overriding it would survive a package upgrade.
                 if ids.iter().any(|id| active(id)) {
-                    // A working saved router can have a new portable app
-                    // beside it. Implicit system handlers, missing first
-                    // choices and conflicting lookups can lose to a user
-                    // cache entry. Keep scanning for an explicit removal.
+                    // Other sessions share the user index. A desktop-only
+                    // selection can leave them with just a system fallback,
+                    // which loses even to the last runnable user entry.
+                    let shared = name == "mimeapps.list"
+                        || (name == "defaults.list"
+                            && dir == glib::user_data_dir().join("applications"));
                     let offer = !higher_default
                         && first.as_str() == gio
                         && gio != package
                         && gio == xdg
-                        && (!user_cache.is_empty()
-                            || (name == "mimeapps.list" && literal_default(&file, mime, gio)));
+                        && (user_cache.first().is_some_and(|id| id == gio)
+                            || (shared && literal_default(&file, mime, gio)));
                     selected = Some(if offer {
                         Registration::Offer
                     } else {
