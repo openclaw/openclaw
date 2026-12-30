@@ -429,11 +429,11 @@ export function readGitObjectStorageDependencies(
     const directory = resolveGitStoragePath(target, paths, assertBudget, encoding);
     if (!directory) {
       // A successful clone cannot have read objects from an absent alternate.
-      // Retain all paths already visited, and never ignore a dangling link,
-      // inaccessible store or missing primary directory (depth -1).
+      // Keep every traversed link for the caller's overlap check. Only ENOENT
+      // at the backing path is safe; access errors and a missing primary are not.
       if (depth >= 0 && options?.allowMissingAlternates) {
         try {
-          if (!fs.lstatSync(nativeGitPath(target, encoding), { throwIfNoEntry: false })) {
+          if (!fs.statSync(nativeGitPath(target, encoding), { throwIfNoEntry: false })) {
             return;
           }
         } catch {

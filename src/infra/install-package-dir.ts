@@ -147,19 +147,26 @@ function checkGitSourceOverlap(
         }
       }
       const roots = [path.join(dir, "refs"), path.join(dir, "reftable")];
-      // Include the primary object store and each resolved alternate without
-      // walking every loose object or reading pack or table contents.
+      // Check packs and loose-object fanout directories in the primary and
+      // alternate stores. Only directory entries and links are needed.
+      const stores: string[] = [];
       const objects = readGitObjectStorageDependencies(dir, () => {}, encoding, {
         allowMissingAlternates: true,
-        onObjectDirectory: (objectDir) => {
-          roots.push(path.join(objectDir, "pack"));
-        },
+        onObjectDirectory: (objectDir) => stores.push(objectDir),
       });
       if (objects.paths.some(traversesTarget)) {
         return true;
       }
       if (!objects.complete) {
         return "unresolved-storage";
+      }
+      for (const store of stores) {
+        roots.push(path.join(store, "pack"));
+        for (const name of fsSync.readdirSync(native(store), { encoding })) {
+          if (/^[0-9a-f]{2}$/i.test(name)) {
+            roots.push(path.join(store, name));
+          }
+        }
       }
       const pending = roots
         .filter((entry) => fsSync.lstatSync(native(entry), { throwIfNoEntry: false }))

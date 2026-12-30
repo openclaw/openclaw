@@ -378,7 +378,14 @@ describe("installPackageDir", () => {
   it
     .skipIf(process.platform === "win32")
     .each(
-      ["refs/heads", "objects/pack", "reftable", "alternate/pack"].flatMap((storage) =>
+      [
+        "refs/heads",
+        "objects/pack",
+        "reftable",
+        "alternate/pack",
+        "objects/ab",
+        "alternate/cd",
+      ].flatMap((storage) =>
         ["external", "target", "nested"].map((location) => ({ storage, location })),
       ),
     )(
@@ -389,7 +396,7 @@ describe("installPackageDir", () => {
       const gitDir = path.join(sourceDir, ".git");
       await fs.mkdir(path.join(gitDir, "refs"), { recursive: true });
       await fs.mkdir(path.join(gitDir, "objects"));
-      if (storage === "alternate/pack") {
+      if (storage.startsWith("alternate/")) {
         await fs.mkdir(path.join(gitDir, "alternate"));
         await fs.mkdir(path.join(gitDir, "objects", "info"));
         await fs.writeFile(path.join(gitDir, "objects", "info", "alternates"), "../alternate\n");
@@ -417,7 +424,7 @@ describe("installPackageDir", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32").each(["absent", "dangling", "target"])(
+  it.skipIf(process.platform === "win32").each(["absent", "dangling", "target", "linked-target"])(
     "distinguishes a retired alternate from unresolved Git storage (%s)",
     async (location) => {
       const { fixtureRoot, sourceDir, targetDir, installBaseDir } =
@@ -425,8 +432,11 @@ describe("installPackageDir", () => {
       const objects = path.join(sourceDir, ".git", "objects");
       await fs.mkdir(path.join(objects, "info"), { recursive: true });
       const alternate = path.join(location === "target" ? targetDir : fixtureRoot, "retired");
-      if (location === "dangling") {
-        await fs.symlink(path.join(fixtureRoot, "missing"), alternate);
+      if (location === "dangling" || location === "linked-target") {
+        await fs.symlink(
+          path.join(location === "linked-target" ? targetDir : fixtureRoot, "missing"),
+          alternate,
+        );
       }
       await fs.writeFile(path.join(objects, "info", "alternates"), `${alternate}\n`);
       const overlap = describeInstallSourceOverlap({
@@ -434,12 +444,10 @@ describe("installPackageDir", () => {
         targetDir,
         stageParentDir: installBaseDir,
       });
-      if (location === "absent") {
+      if (location === "absent" || location === "dangling") {
         expect(overlap).toBeUndefined();
       } else {
-        expect(overlap).toContain(
-          location === "target" ? "overlaps the install directory" : "Cannot verify Git storage",
-        );
+        expect(overlap).toContain("overlaps the install directory");
       }
       await expectText(targetDir, "old");
     },
