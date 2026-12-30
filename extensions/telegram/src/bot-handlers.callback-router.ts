@@ -419,13 +419,13 @@ export function createTelegramCallbackRouter({
       if (!senderIngress) {
         return;
       }
-      const hasTopics =
+      const mayHaveTopics =
         callbackMessage.chat.type === "supergroup"
           ? getCachedTelegramForumFlag(chatId)
-          : callbackMessage.chat.type === "private" && resolveTelegramBotHasTopicsEnabled(ctx.me);
+          : callbackMessage.chat.type === "private";
       const topicUnresolved =
-        hasTopics === undefined ||
-        (hasTopics &&
+        mayHaveTopics === undefined ||
+        (mayHaveTopics &&
           callbackMessage.message_thread_id === undefined &&
           callbackMessage.date === 0);
       if (!topicUnresolved) {

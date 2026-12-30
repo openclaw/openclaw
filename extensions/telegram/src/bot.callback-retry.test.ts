@@ -190,7 +190,36 @@ it.each([
     chatId: 4206,
     message: { date: 0 },
   },
-])("$name", async ({ chatId, message, lookupFails, sendError, reason, sent }) => {
+  {
+    name: "keeps a refused tap for retry when stale bot information hides private topics",
+    chatId: 4208,
+    message: { date: 0 },
+    topicsEnabled: false,
+  },
+  {
+    name: "keeps a refused tap for retry when bot information does not mention private topics",
+    chatId: 4209,
+    message: { date: 0 },
+    topicsEnabled: undefined,
+  },
+  {
+    name: "fails a refused tap for good once its notice reaches a readable private card's topic",
+    chatId: 4210,
+    message: { message_thread_id: 42, is_topic_message: true },
+    topicsEnabled: false,
+    reason: "session-restart-required",
+    sent: { message_thread_id: 42 },
+  },
+  {
+    name: "fails a refused tap for good once its notice reaches a readable private card's main chat",
+    chatId: 4211,
+    message: {},
+    reason: "session-restart-required",
+    sent: undefined,
+    sentToMainChat: true,
+  },
+])("$name", async (row) => {
+  const { chatId, message, lookupFails, sendError, reason, sent, sentToMainChat } = row;
   getLoadConfigMock().mockReturnValue(
     makeTelegramConfig({
       dmPolicy: "open",
@@ -223,7 +252,10 @@ it.each([
     data: "tga1:e:o:req-1",
     message: { chat: { id: chatId, type: isPrivate ? "private" : "supergroup" }, ...message },
   });
-  const me = { username: "openclaw_bot", has_topics_enabled: isPrivate };
+  const me = {
+    username: "openclaw_bot",
+    has_topics_enabled: "topicsEnabled" in row ? row.topicsEnabled : isPrivate,
+  };
   const update = { update_id: 405, callback_query: context.callbackQuery };
   const failure: unknown = await runWithTelegramSpooledReplayUpdate(update, () =>
     getOnHandler("callback_query")({ ...context, me, update }),
@@ -237,7 +269,7 @@ it.each([
 
   expect(getChatSpy).toHaveBeenCalledTimes(isPrivate ? 0 : 1);
   expect(sendMessageSpy.mock.calls).toEqual(
-    sent ? [[chatId, expect.stringContaining("tap the button again"), sent]] : [],
+    sent || sentToMainChat ? [[chatId, expect.stringContaining("tap the button again"), sent]] : [],
   );
   expect(
     resolveTelegramIngressNonRetryableFailure(new TelegramCallbackProcessingError(failure))?.reason,
