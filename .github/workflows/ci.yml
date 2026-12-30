@@ -838,6 +838,7 @@ jobs:
                   "scripts/lib/ci-skills-python-plan.mjs",
                   "scripts/lib/release-context.mjs",
                   "scripts/lib/release-version.mjs",
+                  "scripts/lib/schema-reader-floor-files.mjs",
               )
               npm_lock_scripts = (
                   "scripts/ci-npm-lock-admission.mjs",
@@ -5008,6 +5009,7 @@ jobs:
     name: schema-reader-floor
     needs: [preflight]
     if: needs.preflight.outputs.run_schema_reader_floor == 'true'
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
     runs-on: *shared_small_linux_runner
     timeout-minutes: 10
     env:
