@@ -1,8 +1,10 @@
 import type { SpawnSyncOptions } from "node:child_process";
 import fs from "node:fs/promises";
+import { hostname } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { GatewayOwnerLeaseIdentity } from "../infra/gateway-owner-lease.types.js";
 import {
   getWindowsCmdExePath,
   getWindowsPowerShellExePath,
@@ -35,6 +37,15 @@ import {
   type SpawnSyncResult,
 } from "./test-helpers/schtasks-fixtures.js";
 
+const callGatewayCli = vi.hoisted(() => vi.fn());
+vi.mock("../gateway/call.js", () => ({ callGatewayCli }));
+const readGatewayOwnerLeaseAsync = vi.hoisted(() =>
+  vi.fn<() => Promise<GatewayOwnerLeaseIdentity | undefined>>(),
+);
+vi.mock("../infra/gateway-owner-lease.js", async (original) => ({
+  ...(await original<typeof import("../infra/gateway-owner-lease.js")>()),
+  readGatewayOwnerLeaseAsync,
+}));
 const childUnref = vi.hoisted(() => vi.fn());
 const spawn = vi.hoisted(() => vi.fn());
 const spawnSync = vi.hoisted(() =>
@@ -51,6 +62,8 @@ beforeEach(() => {
   resetSchtasksBaseMocks();
   vi.stubEnv("BOUNDARY_PARENT_ONLY", "synthetic");
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  callGatewayCli.mockReset().mockRejectedValue(new Error("connection refused"));
+  readGatewayOwnerLeaseAsync.mockReset().mockResolvedValue(undefined);
   childUnref.mockReset();
   spawn.mockReset().mockImplementation(() => createSpawnChild(childUnref));
   spawnSync.mockReset().mockImplementation(() => makeSpawnSyncResult());
@@ -399,6 +412,84 @@ describe("Windows Startup launcher", () => {
         expect(spawn).toHaveBeenCalledTimes(
           action === "restart" || action === "reinstall" || rollback ? 1 : 0,
         );
+      });
+    },
+  );
+
+  it.each([
+    { action: "stop", owner: "own", accepts: true },
+    { action: "restart", owner: "own", accepts: true },
+    { action: "stop", owner: "own", accepts: false },
+    { action: "restart", owner: "unreadable", accepts: true },
+    { action: "stop", owner: "foreground", accepts: true },
+  ])(
+    "$action asks its own Gateway to exit before ending processes (owner=$owner, accepts=$accepts)",
+    async ({ action, owner, accepts }) => {
+      await withWindowsEnv("openclaw-win-startup-graceful-", async ({ env }) => {
+        await writeGatewayScript(env);
+        const script = await fs.readFile(resolveTaskScriptPath(env), "utf8");
+        const command = script.split("\r\n").find((line) => line.startsWith('"'));
+        const processes = [
+          { ProcessId: 5151, CommandLine: `${command} --task-supervisor` },
+          { ProcessId: 4242, CommandLine: `${command} --task-supervisor-child=305419896` },
+        ];
+        const alive = new Set([5151, 4242]);
+        let killedWhileServing = false;
+        spawnSync.mockImplementation((executable, args) => {
+          if (args?.some((arg) => arg.includes("Win32_Process"))) {
+            return makeSpawnSyncResult({
+              stdout: JSON.stringify(processes.filter(({ ProcessId }) => alive.has(ProcessId))),
+            });
+          }
+          if (executable.endsWith("tasklist.exe")) {
+            const pid = Number(args?.[1]?.split(" ").at(-1));
+            return makeSpawnSyncResult({ stdout: alive.has(pid) ? `"node.exe","${pid}",` : "" });
+          }
+          if (executable.endsWith("taskkill.exe")) {
+            killedWhileServing ||= alive.has(4242);
+            alive.clear();
+          }
+          return makeSpawnSyncResult();
+        });
+        const lease: GatewayOwnerLeaseIdentity = {
+          owner: "gateway-owner-1",
+          pid: 4242,
+          host: hostname(),
+          startedAt: 100,
+          port: 18789,
+          mode: "supervised",
+          supervisor: { kind: "schtasks", name: "OpenClaw Gateway" },
+          state: "live",
+          expired: false,
+        };
+        readGatewayOwnerLeaseAsync.mockImplementation(async () => {
+          if (owner === "unreadable") {
+            throw new Error("database disk image is malformed");
+          }
+          return owner === "foreground"
+            ? { ...lease, pid: 6262, mode: "foreground", supervisor: null }
+            : lease;
+        });
+        if (accepts) {
+          callGatewayCli.mockImplementation(async (options) => {
+            await options.prepareDispatchCurrent();
+            options.assertDispatchCurrent();
+            alive.delete(4242);
+          });
+        }
+
+        await (action === "stop" ? stopStartupEntry : restartStartupEntry)(env, new PassThrough());
+
+        expect(
+          callGatewayCli.mock.calls.map(([{ method, params }]) => [method, params.target]),
+        ).toEqual(
+          owner === "own"
+            ? [["gateway.stop.request", { pid: 4242, ownerId: "gateway-owner-1", port: 18789 }]]
+            : [],
+        );
+        expect(killedWhileServing).toBe(owner !== "own" || !accepts);
+        expect(alive.size).toBe(0);
+        expect(spawn).toHaveBeenCalledTimes(action === "restart" ? 1 : 0);
       });
     },
   );

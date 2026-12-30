@@ -49,6 +49,7 @@ import {
   probeProcessState,
   resolveGatewayListenerPids,
   readBoundedScheduledTaskProcess,
+  requestStartupGatewayStop,
   resolveScheduledTaskCommandPort,
   shouldManageGatewayListenerPort,
   terminateGatewayProcessTree,
@@ -580,6 +581,7 @@ export async function stopStartupEntry(
 ): Promise<void> {
   const runtime = await resolveControllableFallbackRuntime(env);
   if (runtime.pid) {
+    await requestStartupGatewayStop(env, assertCurrent);
     await terminateGatewayProcessTree(runtime.pid, assertCurrent);
   }
   onMutation?.();
@@ -611,6 +613,7 @@ export async function restartStartupEntry(
 ): Promise<GatewayServiceRestartResult> {
   const runtime = await resolveControllableFallbackRuntime(env);
   if (runtime.pid) {
+    await requestStartupGatewayStop(env, assertCurrent);
     await terminateGatewayProcessTree(runtime.pid, assertCurrent);
     onMutation?.("stop");
   }

@@ -443,6 +443,68 @@ export async function terminateScheduledTaskNodeHost(
   return [pid];
 }
 
+type ScheduledTaskGatewayOwnership = NonNullable<
+  Awaited<ReturnType<typeof resolveScheduledTaskGatewayOwnership>>
+>;
+
+async function requestGatewayStop(
+  ownership: ScheduledTaskGatewayOwnership,
+  assertCurrent?: () => void,
+): Promise<void> {
+  const owner = ownership.owner;
+  const lock =
+    !owner && ownership.pids.length > 0
+      ? await readActiveGatewayLockIdentity({
+          env: ownership.env,
+          requireInspection: true,
+        }).catch(() => undefined)
+      : undefined;
+  const target = owner
+    ? { pid: owner.pid, ownerId: owner.owner, port: owner.port }
+    : lock?.ownerId && lock.port === ownership.port
+      ? lock
+      : undefined;
+  if (!target || !ownership.pids.includes(target.pid)) {
+    return;
+  }
+  let dispatched = false;
+  try {
+    const { callGatewayCli } = await import("../gateway/call.js");
+    await callGatewayCli({
+      method: "gateway.stop.request",
+      params: { target: { pid: target.pid, ownerId: target.ownerId, port: target.port } },
+      localPortOverride: target.port,
+      sharedStateMode: "read-only",
+      allowLocalBackendAuthNone: true,
+      requiredMethods: ["gateway.stop.request"],
+      prepareDispatchCurrent: () => ownership.assertOwnerCurrent(target.pid),
+      assertDispatchCurrent: () => {
+        assertGatewayServiceUpdateCurrent();
+        assertCurrent?.();
+        ownership.assertProcessCurrent(target.pid);
+        dispatched = true;
+      },
+    });
+  } catch (error) {
+    if (isGatewayProtocolResponseError(error)) {
+      dispatched = false;
+    }
+  }
+  await waitForProcessExit(target.pid, dispatched ? GATEWAY_SERVICE_STOP_TIMEOUT_MS : 0);
+}
+
+export async function requestStartupGatewayStop(
+  env: GatewayServiceEnv,
+  assertCurrent?: () => void,
+): Promise<void> {
+  const ownership = shouldManageGatewayListenerPort(env)
+    ? await resolveScheduledTaskGatewayOwnership(env).catch(ignoreNonCleanupCommandError)
+    : null;
+  if (ownership) {
+    await requestGatewayStop(ownership, assertCurrent);
+  }
+}
+
 export async function terminateScheduledTaskGatewayListeners(
   env: GatewayServiceEnv,
   context?: { port: number | null; probeHosts: readonly string[] },
@@ -480,44 +542,8 @@ export async function terminateScheduledTaskGatewayListeners(
     const settle = stop && windows ? prepareScheduledTaskSettlement(resolveTaskName(env)) : null;
     try {
       await stop?.beforeMutation?.();
-      const owner = ownership.owner;
-      const lock =
-        stop && windows && !owner && ownership.pids.length > 0
-          ? await readActiveGatewayLockIdentity({
-              env: ownership.env,
-              requireInspection: true,
-            }).catch(() => undefined)
-          : undefined;
-      const target = owner
-        ? { pid: owner.pid, ownerId: owner.owner, port: owner.port }
-        : lock?.ownerId && lock.port === ownership.port
-          ? lock
-          : undefined;
-      if (stop && windows && target && ownership.pids.includes(target.pid)) {
-        let dispatched = false;
-        try {
-          const { callGatewayCli } = await import("../gateway/call.js");
-          await callGatewayCli({
-            method: "gateway.stop.request",
-            params: { target: { pid: target.pid, ownerId: target.ownerId, port: target.port } },
-            localPortOverride: target.port,
-            sharedStateMode: "read-only",
-            allowLocalBackendAuthNone: true,
-            requiredMethods: ["gateway.stop.request"],
-            prepareDispatchCurrent: () => ownership.assertOwnerCurrent(target.pid),
-            assertDispatchCurrent: () => {
-              assertGatewayServiceUpdateCurrent();
-              assertCurrent?.();
-              ownership.assertProcessCurrent(target.pid);
-              dispatched = true;
-            },
-          });
-        } catch (error) {
-          if (isGatewayProtocolResponseError(error)) {
-            dispatched = false;
-          }
-        }
-        await waitForProcessExit(target.pid, dispatched ? GATEWAY_SERVICE_STOP_TIMEOUT_MS : 0);
+      if (stop && windows) {
+        await requestGatewayStop(ownership, assertCurrent);
       }
       if (stop && !windows) {
         await stop.end();
