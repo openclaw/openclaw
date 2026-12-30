@@ -51,7 +51,7 @@ import {
   pairedOperator,
   persistDevices,
 } from "./operator-run-recovery.test-support.js";
-import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import { continueSessionQueuedInputs, noticeUndeliveredSend } from "./queued-chat-inputs.js";
 import * as inProcess from "./server-in-process-dispatch.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
 import * as admissionCleanup from "./server-methods/chat-send-admission-cleanup.js";
@@ -301,6 +301,22 @@ it.each([
     }
 
     await continueSessionQueuedInputs(fixture.context, retained.target, { ...retained, endCause });
+    if (senderReset) {
+      const sourceSessionKey = fixture.scope.sessionKey;
+      expect(fixture.context.logGateway.warn).toHaveBeenCalledWith(
+        `Queued message ${fixture.params.idempotencyKey} from ${sourceSessionKey} to ${retained.target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
+      );
+      await noticeUndeliveredSend(fixture.context, retained.target, {
+        provenance: { kind, sourceTool: "sessions_send", sourceSessionKey },
+        inputId: retained.queuedInputIds[0]!,
+        runId: "uncertain",
+        acceptedAt: 1,
+        unconfirmed: true,
+      });
+      expect(fixture.context.logGateway.warn).toHaveBeenCalledWith(
+        `Message uncertain from ${sourceSessionKey} may not have been delivered, and its sending chat no longer exists or was reset.`,
+      );
+    }
     if (notices === 1) {
       // A crash after the notice, then an unrelated note, then recovery again: still one notice.
       await appendSessionTranscriptReport(retained.target, {

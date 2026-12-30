@@ -2222,6 +2222,7 @@ src/shared/async-store.ts
 src/shared/async-work-scope.ts
 src/shared/avatar-limits.ts
 src/shared/avatar-policy.ts
+src/shared/conversation-ref.ts
 src/shared/dedupe-by-key.ts
 src/shared/deferred.ts
 src/shared/detached-async-context.ts

@@ -11,13 +11,14 @@ import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
 import { resolveCronDeliveryPlan, sendCronAnnouncePayloadStrict } from "../cron/delivery.js";
 import {
   CRON_QUEUED_JOB_REMOVED,
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
-import { cronFailureDetailLines } from "../cron/failure-notification-text.js";
+import { cronFailureDetailLines, cronRefusalDetail } from "../cron/failure-notification-text.js";
 import { retryTransientDirectCronDelivery } from "../cron/isolated-agent/delivery-dispatch-policy.js";
 import {
   requiresExternalCronDelivery,
@@ -55,6 +56,8 @@ import {
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
+import { isChannelOwner } from "./operator-admission.js";
+import { readOperatorRefusalCause } from "./operator-refusal.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
@@ -114,7 +117,7 @@ async function runGatewayCronFailureRepair(
       agentId,
       sessionKey: request.sessionKey,
       context,
-      purpose: "notice",
+      purpose: "repair",
     });
     const receipt = enqueueSessionEventForHost(request.message, {
       agentId,
@@ -133,6 +136,7 @@ async function runGatewayCronFailureRepair(
       throw new Error(`Cron failure repair was not accepted: ${accepted.error}`);
     }
     request.onAccepted?.();
+    const revision = resolveCronJobConfigRevision(job);
     const outcome = await withTimeout(
       receipt.settled,
       Math.max(1, deadlineAtMs - performance.now()),
@@ -147,6 +151,10 @@ async function runGatewayCronFailureRepair(
       (outcome.status === "failed" && !outcome.delivered)
     ) {
       throw new Error(`Cron failure repair did not run: ${outcome.error ?? outcome.status}`);
+    }
+    const current = context.cron.getJob(request.jobId);
+    if (outcome.delivered && current && resolveCronJobConfigRevision(current) === revision) {
+      request.onOwnerTold?.();
     }
   }, "cron:failure-repair");
 }
@@ -581,6 +589,19 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             boundConversationKey: session.conversationKey,
           },
         );
+        if (
+          params.listedOwnerOnly &&
+          !(
+            resolved.ok &&
+            isChannelOwner(runtimeConfig, {
+              channelId: resolved.channel,
+              accountId: resolved.accountId,
+              senderId: resolved.to,
+            })
+          )
+        ) {
+          throw new Error("No listed Gateway owner can be reached");
+        }
         if (!resolved.ok) {
           if (
             !conversationKey ||
@@ -705,7 +726,14 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         (params.evt.error === CRON_QUEUED_JOB_REMOVED ||
           params.evt.error === CRON_QUEUED_JOB_RESCHEDULED)
       )) ||
-      (params.evt.status === "error" && params.runNotStarted))
+      (params.evt.status === "error" &&
+        params.runNotStarted &&
+        !(
+          ((params.job.state.consecutiveErrors ?? 0) > 1 &&
+            readOperatorRefusalCause(params.evt.error)) ||
+          (!renewal &&
+            (params.job.state.lastFailureAlertAtMs ?? 0) >= (params.evt.runAtMs ?? Infinity))
+        )))
   ) {
     const job = params.job;
     const resolveCronAgent = params.resolveCronAgent;
@@ -728,7 +756,10 @@ export function dispatchGatewayCronFinishedNotifications(params: {
       if (!entry) {
         throw new Error("Automation owner conversation is unavailable");
       }
-      const reason = params.evt.error ?? params.evt.summary ?? "The run was skipped.";
+      const refusal = readOperatorRefusalCause(params.evt.error);
+      const reason = refusal
+        ? cronRefusalDetail(refusal)
+        : `${params.evt.error ?? params.evt.summary ?? "The run was skipped."} Check automation history, resolve the cause, then run it again.`;
       const text = renewal
         ? [
             `Automation "${job.name}" did not start.`,
@@ -736,7 +767,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
               endedOneTime: job.schedule.kind === "at" && job.state.oneShotEnded,
             }),
           ].join("\n")
-        : `Automation "${job.name}" did not start: ${reason} Check automation history, resolve the cause, then run it again.`;
+        : `Automation "${job.name}" did not start: ${reason}`;
       const result = await commitCronConversationResult({
         config: cfg,
         agentId,

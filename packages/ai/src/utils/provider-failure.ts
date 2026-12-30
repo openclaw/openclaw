@@ -285,7 +285,33 @@ export function linkProviderFailure(error: Error, failure: object) {
   return error;
 }
 
+// The host's reading of a message that redaction later altered. Like the
+// selected failure, it lasts for the current turn and never holds raw text.
+const messageVerdict = Symbol.for("openclaw.ai.providerMessageVerdict");
+
+export function readProviderMessageVerdict(source: { errorMessage?: string }): unknown {
+  // SAFETY: Only recordProviderMessageVerdict installs this frozen record.
+  const record = (source as { [messageVerdict]?: { message: string; verdict: object } })[
+    messageVerdict
+  ];
+  return record && record.message === source.errorMessage ? record.verdict : undefined;
+}
+
+export function recordProviderMessageVerdict(target: { errorMessage?: string }, verdict: unknown) {
+  if (verdict) {
+    Object.assign(target, {
+      [messageVerdict]: Object.freeze({ message: target.errorMessage, verdict }),
+    });
+  }
+}
+
 export function copyProviderFailure(target: { errorMessage?: string }, source: object) {
+  if (target.errorMessage) {
+    recordProviderMessageVerdict(
+      target,
+      readProviderMessageVerdict({ ...source, errorMessage: target.errorMessage }),
+    );
+  }
   const failure = target.errorMessage && readProviderFailure(source, target.errorMessage);
   if (failure) {
     Object.assign(target, { [selectedFailure]: failure });

@@ -326,8 +326,8 @@ Arcee AI. Install the `arcee` plugin first. Use `--auth-choice arceeai-openroute
 
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health \
-  --auth-choice arceeai-api-key \
-  --arceeai-api-key "$ARCEEAI_API_KEY"
+  --auth-choice arceeai-openrouter \
+  --openrouter-api-key "$OPENROUTER_API_KEY"
 ```
 
 Cloudflare AI Gateway also needs `--cloudflare-ai-gateway-account-id <id>` and
