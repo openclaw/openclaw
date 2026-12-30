@@ -280,12 +280,17 @@ it.skipIf(process.platform === "win32")(
       const logical = path.join(root, "logical");
       await fs.symlink(process.cwd(), logical);
       await git(root, "config", "--file", config, `url.${source}.insteadOf`, `${logical}/${url}`);
-      const aliased = await acquire(path.join(root, "aliased"), logical);
-      expect(aliased).toMatchObject({
-        ok: true,
-        commit: await git(source, "rev-parse", "HEAD"),
-        origins: [{ originPath: source }],
-      });
+      for (const [name, pwd] of [
+        ["aliased", logical],
+        ["trailing-slash", `${logical}/`],
+      ] as const) {
+        const aliased = await acquire(path.join(root, name), pwd);
+        expect(aliased).toMatchObject({
+          ok: true,
+          commit: await git(source, "rev-parse", "HEAD"),
+          origins: [{ originPath: source }],
+        });
+      }
       await git(root, "config", "--file", config, "init.defaultBranch", "staging");
       const branchConfig = path.join(root, "branch-config");
       await git(root, "config", "--file", config, "includeIf.onbranch:staging.path", branchConfig);

@@ -176,17 +176,18 @@ export async function acquireGitSource(params: {
       }
       // Git prefers a matching logical PWD over the physical working directory.
       // Keep exactly that spelling, including any literal dot segments.
-      let absolute = absoluteGitStoragePath(params.url, "utf8");
+      let caller = process.cwd();
       const command = params.commandEnv?.();
       const pwd = command?.env?.PWD ?? (command?.baseEnv ?? process.env).PWD;
       if (pwd && path.isAbsolute(pwd) && pwd !== process.cwd()) {
         const logical = safeStatSync(pwd);
         const physical = fs.statSync(process.cwd());
         if (logical?.dev === physical.dev && logical.ino === physical.ino) {
-          absolute = `${pwd}${path.sep}${params.url}`;
+          caller = pwd;
         }
       }
-      inputs.add(absolute);
+      const separator = caller.endsWith("/") || caller.endsWith(path.sep) ? "" : path.sep;
+      inputs.add(`${caller}${separator}${params.url}`);
     }
     // Keep the same cwd as clone for relative configuration and template paths.
     // Explicitly scope repository operations to the private probe instead of -C.
