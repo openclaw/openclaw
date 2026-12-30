@@ -518,8 +518,12 @@ it("keeps an old guest automation with unreadable limits off until an administra
         const { input } = JSON.parse(body) as {
           input: Array<{ type?: string; output?: unknown }>;
         };
-        const last = input.at(-1);
-        if (body.includes("WATER_THE_GARDEN_RUN") && !body.includes("SCHEDULE_THE_GARDEN")) {
+        const output = input.findLast((item) => item.type === "function_call_output")?.output;
+        if (
+          body.includes("WATER_THE_GARDEN_RUN") &&
+          !body.includes("SCHEDULE_THE_GARDEN") &&
+          !body.includes("Background review of the automation")
+        ) {
           runs += 1;
         } else if (body.includes(step)) {
           calls += 1;
@@ -531,8 +535,8 @@ it("keeps an old guest automation with unreadable limits off until an administra
             writeToolCall(response, "automations", steps[step]!());
             return;
           }
-          if (last?.type === "function_call_output") {
-            answer.resolve(JSON.stringify(last.output));
+          if (output !== undefined) {
+            answer.resolve(JSON.stringify(output));
           }
         }
         const messageId = `unreadable-limit-${++sequence}`;
