@@ -128,4 +128,51 @@ describe("MCP OAuth bearer fetch", () => {
       }),
     );
   });
+
+  it("preserves the caller AbortSignal across same-origin, retry, and cross-origin requests", async () => {
+    oauthMocks.resolve
+      .mockResolvedValueOnce("decoy-token")
+      .mockResolvedValueOnce("test-auth-token");
+    const fetchFn = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(makeResponse(401))
+      .mockResolvedValueOnce(makeResponse(401))
+      .mockResolvedValueOnce(makeResponse(200));
+    const wrapped = wrap(fetchFn);
+    const sameOriginController = new AbortController();
+    const crossOriginController = new AbortController();
+
+    await wrapped(IDENTITY.serverUrl, { signal: sameOriginController.signal });
+    await wrapped("https://auth.example.com/token", { signal: crossOriginController.signal });
+
+    expect(fetchFn.mock.calls[0]?.[1]?.signal).toBe(sameOriginController.signal);
+    expect(fetchFn.mock.calls[1]?.[1]?.signal).toBe(sameOriginController.signal);
+    expect(fetchFn.mock.calls[2]?.[1]?.signal).toBe(crossOriginController.signal);
+    expect(oauthMocks.resolve.mock.calls[0]?.[0]?.signal).toBe(sameOriginController.signal);
+    expect(oauthMocks.resolve.mock.calls[1]?.[0]?.signal).toBe(sameOriginController.signal);
+    expect(oauthMocks.recordAuthorizationRequired.mock.calls[0]?.[0]?.signal).toBe(
+      sameOriginController.signal,
+    );
+  });
+
+  it("preserves Request.signal, respects signal overrides, and leaves omitted signals undefined", async () => {
+    oauthMocks.resolve.mockResolvedValue("test-token-placeholder");
+    const fetchFn = vi.fn<FetchLike>(async () => makeResponse());
+    const wrapped = wrap(fetchFn);
+    const requestController = new AbortController();
+    const overrideController = new AbortController();
+    const requestWithSignal = new Request(IDENTITY.serverUrl, {
+      signal: requestController.signal,
+    });
+
+    await wrapped(IDENTITY.serverUrl);
+    await wrapped(requestWithSignal);
+    await wrapped(requestWithSignal, { signal: overrideController.signal });
+    await wrapped(requestWithSignal, { signal: null });
+
+    expect(fetchFn.mock.calls[0]?.[1]?.signal).toBeUndefined();
+    expect(fetchFn.mock.calls[1]?.[1]?.signal).toBe(requestWithSignal.signal);
+    expect(fetchFn.mock.calls[2]?.[1]?.signal).toBe(overrideController.signal);
+    expect(fetchFn.mock.calls[3]?.[1]?.signal).toBeUndefined();
+  });
 });

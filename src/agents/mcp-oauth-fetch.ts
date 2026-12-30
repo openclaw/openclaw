@@ -10,7 +10,20 @@ function withBearerHeader(init: RequestInit, accessToken: string): RequestInit {
   return { ...init, headers };
 }
 
-async function toFetchInit(request: Request): Promise<RequestInit> {
+function resolveCallerSignal(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): AbortSignal | undefined {
+  if (init?.signal === null) {
+    return undefined;
+  }
+  if (init?.signal !== undefined) {
+    return init.signal;
+  }
+  return input instanceof Request ? input.signal : undefined;
+}
+
+async function toFetchInit(request: Request, signal?: AbortSignal): Promise<RequestInit> {
   const body = request.body ? await request.arrayBuffer() : undefined;
   return {
     method: request.method,
@@ -24,7 +37,7 @@ async function toFetchInit(request: Request): Promise<RequestInit> {
     redirect: request.redirect,
     referrer: request.referrer,
     referrerPolicy: request.referrerPolicy,
-    signal: request.signal,
+    signal,
   };
 }
 
@@ -36,11 +49,12 @@ export function withMcpOAuthBearer(params: {
 }): McpOAuthFetch {
   const resourceOrigin = new URL(params.identity.serverUrl).origin;
   return async (input, init) => {
+    const signal = resolveCallerSignal(input, init);
     const source = input instanceof Request ? input.clone() : input;
     const request = new Request(source, init);
     const requestUrl = request.url;
     if (new URL(requestUrl).origin !== resourceOrigin) {
-      return await params.fetchFn(requestUrl, await toFetchInit(request));
+      return await params.fetchFn(requestUrl, await toFetchInit(request, signal));
     }
 
     const { recordMcpOAuthAuthorizationRequired, resolveMcpOAuthAccessToken } =
@@ -51,9 +65,9 @@ export function withMcpOAuthBearer(params: {
       fetchFn: params.authFetchFn,
       acceptUnknownExpiry: true,
       allowMissingToken: true,
-      signal: request.signal,
+      signal,
     });
-    const fetchInit = await toFetchInit(request);
+    const fetchInit = await toFetchInit(request, signal);
     const firstInit = accessToken ? withBearerHeader(fetchInit, accessToken) : fetchInit;
     const response = await params.fetchFn(requestUrl, firstInit);
     const challenge = extractWWWAuthenticateParams(response);
@@ -73,7 +87,7 @@ export function withMcpOAuthBearer(params: {
       interactiveAuthorizationRequired: insufficientScope,
       rejectedAccessToken: accessToken,
       resourceMetadataUrl: challenge.resourceMetadataUrl,
-      signal: request.signal,
+      signal,
       scope: challenge.scope,
     });
     const retryInit = withBearerHeader(fetchInit, nextAccessToken);
@@ -88,7 +102,7 @@ export function withMcpOAuthBearer(params: {
         rejectedAccessToken,
         resourceMetadataUrl: retryChallenge.resourceMetadataUrl ?? challenge.resourceMetadataUrl,
         scope: retryChallenge.scope ?? challenge.scope,
-        signal: request.signal,
+        signal,
       });
     }
     return retryResponse;

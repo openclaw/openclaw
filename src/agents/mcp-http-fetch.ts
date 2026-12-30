@@ -37,9 +37,10 @@ function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
   if (input instanceof Request) {
     const request = new Request(input, init);
     const body = request.body ?? undefined;
+    const signal = init?.signal === null ? undefined : (init?.signal ?? input.signal);
     return {
       url: request.url,
-      signal: request.signal,
+      signal,
       init: {
         method: request.method,
         headers: request.headers,
