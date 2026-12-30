@@ -15,6 +15,7 @@ import {
 } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { isGitHubHost } from "../components/github-link-eligibility.ts";
+import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { i18n, isSupportedLocale } from "../i18n/index.ts";
 import { createAgentIdentityCapability } from "../lib/agents/identity.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
@@ -107,7 +108,6 @@ export function bootstrapApplication(
     history,
     basePath,
     resourceBasePath,
-    documentGatewayScope,
     documentMode,
     startup,
     settings,
@@ -156,6 +156,8 @@ export function bootstrapApplication(
     settings: { token: gateway.connection.token },
     password: gateway.connection.password,
   });
+  const devGateway = configuredUiDevGateway();
+  const documentGatewayScope = devGateway ? gatewayCredentialScope(devGateway.gatewayUrl) : initial.documentGatewayScope;
   const isDocumentGateway = () =>
     gatewayCredentialScope(gateway.connection.gatewayUrl) === documentGatewayScope;
   const getDocumentAuth = () => (isDocumentGateway() ? getGatewayAuth() : {});

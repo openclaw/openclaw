@@ -139,6 +139,39 @@ it.each(["start", "connect", "plugins"])(
 );
 
 describe("startup config requests", () => {
+  describe.each(["", "/mounted"])("configured Vite Gateway at %s", (mount) => {
+    const gatewayUrl = "ws://127.0.0.1:18789" + mount;
+    const proxyPath = "/__openclaw_dev_gateway__/" + encodeURIComponent(gatewayUrl);
+    // Vite pins the running store to one Gateway, so isolate each initial selection.
+    it.each([
+      [gatewayUrl, "fixture-upstream", "Bearer fixture-upstream"],
+      ["wss://gateway.example" + proxyPath + mount, "fixture-proxy", null],
+      [gatewayUrl + "/other", "fixture-other", null],
+    ] as const)(
+      "scopes startup and refreshed config auth for %s",
+      async (selected, token, expected) => {
+        vi.stubGlobal("OPENCLAW_UI_DEV_GATEWAY", { gatewayUrl, proxyPath });
+        window.history.replaceState({}, "", "/focus/terminal");
+        const headers: (string | null)[] = [];
+        vi.stubGlobal("fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+          if (url === proxyPath + mount + CONTROL_UI_BOOTSTRAP_CONFIG_PATH) {
+            const request = new Headers(init?.headers);
+            headers.push(
+              request.get("X-OpenClaw-Gateway-Authorization") ?? request.get("Authorization"),
+            );
+          }
+          return Response.json({ basePath: mount });
+        });
+        const store = useGateway({ settings: { ...loadSettings(), gatewayUrl: selected, token } });
+        await startDocument();
+        expect(store.gateway.connection.gatewayUrl).toBe(selected);
+        expect(headers).toEqual([expected]);
+        await runtime!.context.config.refresh();
+        expect(headers).toEqual([expected, expected]);
+      },
+    );
+  });
+
   it("scopes configuration auth to the document on startup and after Gateway changes", async () => {
     const remote = "wss://other.example";
     const { gateway } = useGateway({
