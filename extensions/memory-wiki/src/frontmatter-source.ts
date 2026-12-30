@@ -21,7 +21,7 @@ export function matchWikiFrontmatter(content: string) {
   if (!candidate) {
     return match;
   }
-  const source = candidate[1]!.replace(/\r(?!\n)/g, "\n");
+  const source = candidate[1]!.replace(/\r\n?/g, "\n");
   const doc = YAML.parseDocument(source);
   if (doc.errors.length || !YAML.isMap(doc.contents)) {
     return match;

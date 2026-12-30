@@ -155,6 +155,8 @@ describe("wiki query page reads", () => {
 
   it.each([
     "# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "# Release handoff\r\n\r\nid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
+    "\r\n# Release handoff\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
     "\r# Release handoff\r\rid: TICKET-417\rtitle: Ship checklist\rstatus: Copperleaf is ready.\r",
     "\r# Notes\r\rid: source.imported\r",
     "# import\rstatus: active",
@@ -164,7 +166,7 @@ describe("wiki query page reads", () => {
     const raw = "---\r" + section + "\r---\rBody";
     await fs.writeFile(targetPath, raw);
     await expect(get(relativePath)).resolves.toMatchObject({
-      content: raw.replaceAll("\r", "\n"),
+      content: raw.replaceAll("\r\n", "\n").replaceAll("\r", "\n"),
     });
   });
 
