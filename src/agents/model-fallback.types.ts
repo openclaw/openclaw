@@ -46,6 +46,7 @@ export type ModelFallbackCandidate = ModelCandidate & {
 export type FallbackAttempt = ModelCandidate & {
   error: string;
   errorIsProviderDiagnostic?: true;
+  orderingOnly?: true;
   timeout?: FailoverError["timeout"];
   cliTimeout?: FailoverError["cliTimeout"];
   rateLimitProvider?: string;

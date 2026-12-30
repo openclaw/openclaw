@@ -50,6 +50,7 @@ import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js
 import { MIN_REFIRE_GAP_MS } from "./timer-constants.js";
 import type { CronJobRunResult } from "./timer-execution-timeout.js";
 import {
+  DEFAULT_MAX_TRANSIENT_RETRIES,
   applyTriggerEvaluationState,
   applyTriggerRunResult,
   resolveCronNextRunWithLowerBound,
@@ -528,7 +529,9 @@ export function applyJobResult(
         ) ?? computeNaturalNext(true, due - 1),
       );
       pendingTransientRetry =
-        learningRetryAtMs !== undefined && job.state.pacedNextRunAtMs !== undefined;
+        learningRetryAtMs !== undefined &&
+        job.state.pacedNextRunAtMs !== undefined &&
+        previousConsecutiveErrors < DEFAULT_MAX_TRANSIENT_RETRIES;
     } else if (oneShotNextCheck) {
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),

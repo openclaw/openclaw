@@ -121,6 +121,7 @@ export function planStickySessionFallback(
       error: `Trying ${buildModelCatalogRef(stickyCandidate.provider, stickyCandidate.model)} first after ${refusal ? `the ${PROVIDER_REFUSAL_FAILOVER_LABEL} this session` : "a recent rate limit in this session"}`,
       reason: refusal ? "unknown" : "rate_limit",
       code: MODEL_FALLBACK_SKIPPED_CODE,
+      ...(!refusal && { orderingOnly: true }),
     };
     orderedCandidates = [
       stickyCandidate,

@@ -184,7 +184,14 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     const { cron, id, storePath } = await runLearning(run);
     expect((await cron.readJob(id))?.enabled).toBe(true);
     cron.stop();
-    const restarted = restartService(storePath, { runIsolatedAgentJob: run });
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => undefined,
+    );
+    const restarted = restartService(storePath, {
+      runIsolatedAgentJob: run,
+      cronConfig: { failureAlert: { enabled: true, after: 2, cooldownMs: 0 } },
+      sendCronFailureAlert,
+    });
     onTestFinished(() => restarted.stop());
     vi.setSystemTime(FIRST_RUN_AT + MINUTE);
     await restarted.start();
@@ -195,6 +202,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       expect((await restarted.readJob(id))?.state.nextRunAtMs).toBe(due);
       vi.setSystemTime(due);
       await restarted.run(id, "due");
+      expect(sendCronFailureAlert).toHaveBeenCalledTimes(minutes < 16 ? 0 : 1);
     }
     expect(run).toHaveBeenCalledTimes(5);
     expect((await restarted.readJob(id))?.state).toMatchObject({

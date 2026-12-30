@@ -585,6 +585,21 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     { kind: "assistant-payload", hadPotentialSideEffects: true },
     { kind: "wrapped-tpm", hadPotentialSideEffects: false, wait: 118 },
     {
+      kind: "reordered-tpm",
+      hadPotentialSideEffects: true,
+      attempts: [
+        {
+          provider: "openai",
+          model: "other",
+          reason: "rate_limit",
+          code: "MODEL_FALLBACK_SKIPPED",
+          error: "Trying fallback first",
+          orderingOnly: true,
+        },
+      ],
+      wait: 118,
+    },
+    {
       kind: "billing-tpm",
       hadPotentialSideEffects: true,
       attempts: [billing],

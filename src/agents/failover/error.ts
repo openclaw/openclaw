@@ -49,6 +49,7 @@ export type FallbackAttemptRecord = {
   error?: string;
   /** The attempt's error is the underlying provider diagnostic, not a formatted failure. */
   errorIsProviderDiagnostic?: true;
+  orderingOnly?: true;
   timeout?: FailoverError["timeout"];
   cliTimeout?: CliTimeoutContext;
   rateLimitProvider?: string;

@@ -88,7 +88,9 @@ export function classifyLearningThroughput(
   if (classification?.kind !== "reason" || !keepsLearning(job)) {
     return classification;
   }
-  const attempts = "failover" in source ? source.failover?.attempts : source.attempts;
+  const attempts = ("failover" in source ? source.failover?.attempts : source.attempts)?.filter(
+    (attempt) => !attempt.orderingOnly,
+  );
   const refusals: Refusal[] =
     "failover" in source
       ? []
@@ -117,20 +119,6 @@ export function classifyLearningThroughput(
   const now = Date.now();
   const deadlines = [];
   for (const attempt of attempts ?? []) {
-    if (
-      attempt.code === MODEL_FALLBACK_SKIPPED_CODE &&
-      attempt.reason === "rate_limit" &&
-      !attempt.rateLimitResetAt &&
-      !attempt.errorIsProviderDiagnostic &&
-      attempts?.some(
-        (actual) =>
-          actual.provider === attempt.provider &&
-          actual.model === attempt.model &&
-          actual.errorIsProviderDiagnostic,
-      )
-    ) {
-      continue;
-    }
     deadlines.push(
       throughputDeadline(
         { ...attempt, rawError: attempt.errorIsProviderDiagnostic ? attempt.error : undefined },
