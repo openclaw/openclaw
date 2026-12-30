@@ -1791,6 +1791,144 @@ describe("checkpoint inputs", () => {
     ]);
   });
 
+  it("keeps what a short reply answers", async () => {
+    const user = (content: string) => ({ role: "user", content, timestamp: 1 });
+    const says = (text: string, more: object[] = [], fields: object = {}) => ({
+      role: "assistant",
+      content: [{ type: "text", text }, ...more],
+      timestamp: 1,
+      ...fields,
+    });
+    const send = {
+      type: "toolCall",
+      id: "send",
+      name: "message",
+      arguments: { action: "send", message: "Wipe the disk?" },
+    };
+    const messages = [
+      user("x".repeat(300)),
+      says("Shall I put env=staging in each file?"),
+      user("Agreed, from now on."),
+      user("Next one."),
+      says("Delete the logs?"),
+      says("NO_REPLY"),
+      says("<final>NO_REPLY</final>"),
+      user("Yes"),
+      says("Use port 80?"),
+      says("Hidden note", [], { display: false }),
+      user("Sure"),
+      says("Use port 90?"),
+      user("y".repeat(201)),
+      says("Keep the backup?", [send]),
+      says("Sent."),
+      user("Go on"),
+      says("Use the usual port?", [{ ...send, arguments: { action: "read" } }]),
+      user("OK"),
+      says("Use production?"),
+      { ...user("Yes"), __openclaw: { replyToId: "an-older-message" } },
+      says("Use production now?"),
+      { ...user("Yes"), __openclaw: { externalReply: { messageId: "an-older-message" } } },
+      says("Use production today?"),
+      { ...user("Yes"), __openclaw: { transport: { replyToId: "an-older-message" } } },
+      says("Use port 70?", [{ ...send, arguments: { action: "react", emoji: "👍" } }]),
+      user("Fine"),
+      says(`Staging only. ${"z".repeat(700)} Apply this?`),
+      user("Do it"),
+    ] as AgentMessage[];
+    const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
+
+    const collected = collectCheckpointMessages(
+      entries,
+      { messagesToSummarize: messages, turnPrefixMessages: [] },
+      (message) => entries.find((entry) => entry.message === message),
+    );
+
+    expect(collected.map(({ ref, answered }) => [ref, answered])).toEqual([
+      [1, undefined],
+      [3, "Shall I put env=staging in each file?"],
+      [4, undefined],
+      [8, "Delete the logs?"],
+      [11, "Use port 80?"],
+      [13, undefined],
+      [16, undefined],
+      [18, "Use the usual port?"],
+      [20, undefined],
+      [22, undefined],
+      [24, undefined],
+      [26, "Use port 70?"],
+      [28, `Staging only. ${"z".repeat(186)} … ${"z".repeat(388)} Apply this?`],
+    ]);
+
+    const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
+    const quote =
+      "- env=staging [m:3]\n  > [m:3 User] Agreed, from now on.\n  > (in reply to: Shall I put env=staging in each file?)\n";
+    const first = await run({ warm, messages: collected });
+    expect(first.summary).toContain(quote);
+    const second = await run({ warm, messages: [], previousSummary: first.summary });
+    expect(second.summary).toContain(quote);
+
+    const uncited = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: ["Use port 80?", "Delete the logs?"].map((answered, index) => ({
+        ref: index + 1,
+        origin: "User",
+        text: "Yes",
+        answered,
+      })),
+    });
+    expect(uncited.summary).toContain("[m:1 User] Yes\n(in reply to: Use port 80?)");
+    expect(uncited.summary).toContain("[m:2 User] Yes\n(in reply to: Delete the logs?)");
+
+    const literal = "Keep this wording\n(in reply to: staging only)";
+    const typed = await run({
+      warm: async () => reply(checkpointText({ Constraints: "- Wording [m:1]" })),
+      messages: [1, 2].map((ref) => ({ ref, origin: "User", text: `${literal} ${ref}` })),
+    });
+    const reread = await run({ warm, messages: [], previousSummary: typed.summary });
+    for (const { summary } of [typed, reread]) {
+      expect(summary).toContain("[m:2 User] Keep this wording\n  (in reply to: staging only) 2");
+    }
+    expect(typed.summary).toContain("Keep this wording\n  >   (in reply to: staging only) 1");
+    expect(reread.summary).toContain("Keep this wording\n  (in reply to: staging only) 1");
+
+    const crowded = await run({
+      warm: async () => reply(checkpointText({})),
+      messages: [
+        { ref: 1, origin: "User", text: "Opening" },
+        { ref: 2, origin: "User", text: "Yes", answered: "word ".repeat(20_000) },
+      ],
+    });
+    expect(crowded.summary).toMatch(/\[m:2 User\] Yes$/m);
+  });
+
+  it("never drops a user message to make room for what another one answers", async () => {
+    const replies = Array.from({ length: 200 }, (_, index) => ({
+      ref: index + 1,
+      origin: "User",
+      text: index % 2 ? "Yes" : `Take ${index}. ${"y".repeat(150)}`,
+      answered: `Proposal ${index} ${"z".repeat(560)}`,
+    }));
+    const warm = async () => reply(checkpointText({ Decisions: "- Kept [m:1] [m:3] [m:5]" }));
+    const quoted = (summary: string) =>
+      replies.filter(({ text }) => text !== "Yes" && summary.includes(text)).length;
+
+    const first = await run({ warm, messages: replies });
+    expect(quoted(first.summary)).toBe(100);
+    expect(first.summary).toContain("(in reply to: Proposal 199 ");
+
+    const later = Array.from({ length: 7 }, (_, index) => ({
+      ref: 201 + index,
+      origin: "User",
+      text: `Later ${index} ${"word ".repeat(1_000)}`,
+    }));
+    const plain = replies.map(({ answered: _answered, ...message }) => message);
+    const before = await run({ warm, messages: plain });
+    const expected = await run({ warm, messages: later, previousSummary: before.summary });
+    const second = await run({ warm, messages: later, previousSummary: first.summary });
+    expect(quoted(second.summary)).toBe(quoted(expected.summary));
+    expect(quoted(second.summary)).toBeGreaterThan(0);
+  });
+
   it("shortens every tool result before it stubs the oldest", () => {
     const ask = {
       id: "ask",

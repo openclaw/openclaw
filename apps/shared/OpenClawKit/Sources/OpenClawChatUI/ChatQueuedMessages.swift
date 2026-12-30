@@ -74,11 +74,15 @@ extension OpenClawChatViewModel {
             waiting.insert(id)
             unsent.insert(id)
         }
-        let inFlight = self.messages.filter { self.outboxStatesByMessageID[$0.id].map { !$0.isFailed } ?? false }
-        let sessionMode = self.activeSessionEntry()?.effectiveQueueMode
-        let joinsReply = Set(inFlight.filter {
-            let mode = self.outboxSendContextByMessageID[$0.id]?.mode?.rawValue ?? sessionMode
-            return mode == "steer" || mode == "interrupt"
+        let inFlight = self.messages.filter { message in
+            message.steerTargetRunID == nil && self.outboxStatesByMessageID[message.id].map { !$0.isFailed } ?? false
+        }
+        let startsAtOnce = Set(inFlight.filter { message in
+            let mode = self.queueMode(of: message.id)
+            return mode == "interrupt" || mode == "steer" &&
+                self.outboxSendContextByMessageID[message.id]?.waitsForReply != true && message.workRunID.map {
+                    self.sendWaitsForReply(runID: $0, queueMode: .steer)
+                } != true
         }.map(\.id))
         for message in inFlight {
             let state = self.outboxStatesByMessageID[message.id]
@@ -95,7 +99,7 @@ extension OpenClawChatViewModel {
                 waiting.insert(message.id)
                 continue
             }
-            if !joinsReply.contains(message.id), context?.waitsForReply == true || message.workRunID.map({
+            if !startsAtOnce.contains(message.id), context?.waitsForReply == true || message.workRunID.map({
                 self.sendWaitsForReply(runID: $0, queueMode: context?.mode)
             }) == true {
                 waiting.insert(message.id)
@@ -103,7 +107,7 @@ extension OpenClawChatViewModel {
         }
         let gatewayHoldsOldest = inFlight.first?.workRunID.map(self.gatewayHeldInputRunIDs.contains) == true
         let earlierOnItsWay = gatewayHoldsOldest || inFlight.count > 1 && !waiting.contains(inFlight[0].id)
-        waiting.formUnion(inFlight.dropFirst().map(\.id).filter { !joinsReply.contains($0) })
+        waiting.formUnion(inFlight.dropFirst().map(\.id).filter { !startsAtOnce.contains($0) })
         guard !waiting.isEmpty else { return .empty }
         let started = waiting.intersection(inFlight.filter { $0.workRunID.map(self.runStarted) == true }.map(\.id))
         waiting.subtract(started)
@@ -115,6 +119,18 @@ extension OpenClawChatViewModel {
             unsent: unsent)
         queue.release(started)
         return queue
+    }
+
+    private func queueMode(of messageID: UUID) -> String? {
+        let mode = self.outboxSendContextByMessageID[messageID]?.mode ??
+            (self.optimisticSendMessageID == messageID ? self.optimisticSendQueueMode : nil)
+        return mode?.rawValue ?? self.activeSessionEntry()?.effectiveQueueMode
+    }
+
+    func isSteering(_ message: OpenClawChatMessage) -> Bool {
+        self.healthOK && self.queueMode(of: message.id) == "steer" &&
+            message.workRunID.map(self.gatewayHeldInputRunIDs.contains) != true &&
+            message.workRunID.map { self.sendWaitsForReply(runID: $0, queueMode: .steer) } != false
     }
 
     /// A run other than the queued messages' own, or session activity whose run is not named yet.
@@ -168,7 +184,7 @@ struct ChatQueuedMessagesStrip: View {
             if let newest = held.last {
                 self.front(newest, count: held.count)
                     .transition(Self.entrance(reduceMotion: self.reduceMotion))
-                Text(Self.caption(count: held.count))
+                Text(Self.caption(count: held.count, steering: self.viewModel.isSteering(newest)))
                     .font(OpenClawChatTypography.caption2)
                     .foregroundStyle(.secondary)
                     .contentTransition(self.reduceMotion ? .opacity : .numericText(countsDown: false))
@@ -192,7 +208,8 @@ struct ChatQueuedMessagesStrip: View {
             ChatQueuedBubble(message: newest, lineLimit: 3)
                 .modifier(ChatQueuedMessageMenu(viewModel: self.viewModel, messageID: newest.id, onEdit: self.onEdit))
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(Text("Queued") + Text(verbatim: ", ") + Text(Self.spokenText(newest)))
+                .accessibilityLabel(Text(Self.caption(count: 1, steering: self.viewModel.isSteering(newest))) +
+                    Text(verbatim: ", ") + Text(Self.spokenText(newest)))
         } else {
             Button {
                 self.showsList = true
@@ -218,8 +235,8 @@ struct ChatQueuedMessagesStrip: View {
         return text.isEmpty ? ChatQueuedBubble.attachmentSummary(message) : text
     }
 
-    static func caption(count: Int) -> String {
-        count == 1 ? String(localized: "Queued")
+    static func caption(count: Int, steering: Bool = false) -> String {
+        count == 1 ? steering ? String(localized: "Steering…") : String(localized: "Queued")
             : String(format: String(localized: "%lld queued"), Int64(count))
     }
 

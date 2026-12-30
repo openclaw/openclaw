@@ -706,7 +706,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
         } else {
             // Replies span the reading column; only the avatar gutter (wide panes) narrows them.
             HStack(alignment: .top, spacing: 8) {
-                if self.showsAssistantAvatar, !self.isRunContent {
+                if self.showsAssistantAvatar, !self.isRunContent, !self.isForwardedRun {
                     ChatAssistantAvatar()
                         .padding(.top, 1)
                 }
