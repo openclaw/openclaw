@@ -105,7 +105,7 @@ describe("official external plugin catalog vendor pins", () => {
       npmSpec: "@hips-ai/openclaw-provider-hips@0.1.0",
       defaultChoice: "npm",
       expectedIntegrity:
-        "sha512-EYHfyjtQuakfbPzL6dPqZEfj5Tqbl/t66Nv+shJXZ9HFosr1oyPbJ1LLNBSLwu3U6DqdDnTYleJ8HmFLEU1LtQ==",
+        "sha512-krQthbAK8QejbWYEN2Pf/GW7fEAz9XG/J3Pr5rzCvAGQkidgwTEV4uLKBxkoW/z5eV/mHdwNmJn8UIzMCsVVZQ==",
       minHostVersion: ">=2026.12.22",
     });
   });
