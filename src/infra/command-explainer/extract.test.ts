@@ -235,6 +235,20 @@ describe("command explainer tree-sitter runtime", () => {
     ]);
   });
 
+  it.each([
+    'echo "$(echo one | cat | head\ntrue && echo ok)"',
+    "echo $(echo 🙂 | cat | head\ntrue && echo ok)",
+  ])("preserves decoded arguments across a recovered newline: %s", async (source) => {
+    const explanation = await explainShellCommand(source);
+    expect(explanation.ok).toBe(true);
+    expect(explanation.topLevelCommands[0]?.text).toBe(source);
+    expect(explanation.topLevelCommands[0]?.argv[1]).toContain("\ntrue && echo ok");
+    expect(explanation.topLevelCommands[0]?.argv[1]).not.toContain(";true");
+    if (source.includes("🙂")) {
+      expect(explanation.topLevelCommands[0]?.argv[1]).toContain("🙂");
+    }
+  });
+
   it("checks the node budget before scanning for recovery", async () => {
     await getBashParserForCommandExplanation();
     let parseCalls = 0;

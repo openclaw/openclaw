@@ -204,23 +204,6 @@ function originalNodeText(node: TreeSitterNode, base: SpanBase): string {
     : node.text;
 }
 
-function restoredNodeValue(value: string, node: TreeSitterNode, base: SpanBase): string {
-  if (!base.originalSource || value.length !== node.text.length) {
-    return value;
-  }
-  const original = originalNodeText(node, base);
-  if (original === node.text) {
-    return value;
-  }
-  const chars = [...value];
-  for (let index = 0; index < original.length; index += 1) {
-    if (original[index] !== node.text[index]) {
-      chars[index] = original[index]!;
-    }
-  }
-  return chars.join("");
-}
-
 function advancePosition(
   position: SourceSpan["startPosition"],
   text: string,
@@ -299,7 +282,7 @@ function appendCommandArgument(
   state: WalkState,
   adjacent?: CommandArgument,
 ): void {
-  const value = shellWordValue(node);
+  const value = shellWordValue(node, (part) => originalNodeText(part, state.spanBase));
   if (adjacent) {
     const span = spanFromNode(node, state.spanBase);
     const fragments = (adjacent.fragments ??= [adjacent.node]);
@@ -307,7 +290,7 @@ function appendCommandArgument(
     fragments.push(node);
     adjacent.span = { ...adjacent.span, endIndex: span.endIndex, endPosition: span.endPosition };
     adjacent.text += originalNodeText(node, state.spanBase);
-    adjacent.value += restoredNodeValue(value.value, node, state.spanBase);
+    adjacent.value += value.value;
     parsed.argv[parsed.argv.length - 1] = adjacent.value;
     if (
       (value.kind === "dynamic" || previous?.text === "$" || previous?.text === "$$") &&
@@ -320,7 +303,7 @@ function appendCommandArgument(
   const text = originalNodeText(node, state.spanBase);
   const argument: CommandArgument = {
     text,
-    value: restoredNodeValue(value.value, node, state.spanBase),
+    value: value.value,
     span: spanFromNode(node, state.spanBase),
     node,
   };
@@ -346,7 +329,7 @@ function argvFromCommand(
     ) {
       return null;
     }
-    const value = shellWordValue(nameNode);
+    const value = shellWordValue(nameNode, (part) => originalNodeText(part, state.spanBase));
     if (value.kind !== "literal") {
       return null;
     }

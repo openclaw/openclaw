@@ -24,15 +24,19 @@ function hasUnescapedDynamicPattern(text: string): boolean {
   return false;
 }
 
-function hasDynamicConcatenationPattern(node: TreeSitterNode, parts: TreeSitterNode[]): boolean {
-  const text = node.text;
+function hasDynamicConcatenationPattern(
+  node: TreeSitterNode,
+  parts: TreeSitterNode[],
+  textOf: (node: TreeSitterNode) => string,
+): boolean {
+  const text = textOf(node);
   if (!text.includes("{")) {
     return hasUnescapedDynamicPattern(text);
   }
   const pattern = parts.map((part) =>
     part.type === "raw_string" || part.type === "string" || part.type === "ansi_c_string"
-      ? part.text.replaceAll(/[{}]/gu, "x")
-      : part.text,
+      ? textOf(part).replaceAll(/[{}]/gu, "x")
+      : textOf(part),
   );
   return hasUnescapedDynamicPattern(pattern.join(""));
 }
@@ -150,9 +154,13 @@ function hasDynamicWordPart(root: TreeSitterNode): boolean {
   return false;
 }
 
-export function shellWordValue(node: TreeSitterNode): ShellWordValue {
+export function shellWordValue(
+  node: TreeSitterNode,
+  textOf: (node: TreeSitterNode) => string = (part) => part.text,
+): ShellWordValue {
+  const text = textOf(node);
   if (DYNAMIC_WORD_NODE_TYPES.has(node.type)) {
-    return { kind: "dynamic", value: node.text };
+    return { kind: "dynamic", value: text };
   }
   if (
     node.type !== "command_name" &&
@@ -161,7 +169,7 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
   ) {
     return {
       kind: "dynamic",
-      value: node.type === "string" ? decodeShellText(node.text, "double") : node.text,
+      value: node.type === "string" ? decodeShellText(text, "double") : text,
     };
   }
 
@@ -169,24 +177,24 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
     case "command_name":
     case "concatenation": {
       const parts = node.children;
-      if (node.type === "concatenation" && hasDynamicConcatenationPattern(node, parts)) {
-        return { kind: "dynamic", value: decodeShellText(node.text) };
+      if (node.type === "concatenation" && hasDynamicConcatenationPattern(node, parts, textOf)) {
+        return { kind: "dynamic", value: decodeShellText(text) };
       }
       if (parts.length === 0) {
         return {
-          kind: hasUnescapedDynamicPattern(node.text) ? "dynamic" : "literal",
-          value: decodeShellText(node.text),
+          kind: hasUnescapedDynamicPattern(text) ? "dynamic" : "literal",
+          value: decodeShellText(text),
         };
       }
       let value = "";
       let dynamic = false;
       for (const part of parts) {
-        const partValue = shellWordValue(part);
+        const partValue = shellWordValue(part, textOf);
         value += partValue.value;
         if (
           partValue.kind !== "literal" ||
           (part.type === "$" &&
-            (part.text === "$$" || (part.text === "$" && part.endIndex !== node.endIndex)))
+            (textOf(part) === "$$" || (textOf(part) === "$" && part.endIndex !== node.endIndex)))
         ) {
           dynamic = true;
           if (node.type === "command_name") {
@@ -198,21 +206,21 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
     }
     case "word":
       return {
-        kind: hasUnescapedDynamicPattern(node.text) ? "dynamic" : "literal",
-        value: decodeShellText(node.text),
+        kind: hasUnescapedDynamicPattern(text) ? "dynamic" : "literal",
+        value: decodeShellText(text),
       };
     case "raw_string":
-      return { kind: "literal", value: node.text.slice(1, -1) };
+      return { kind: "literal", value: text.slice(1, -1) };
     case "string":
-      return { kind: "literal", value: decodeShellText(node.text, "double") };
+      return { kind: "literal", value: decodeShellText(text, "double") };
     case "ansi_c_string":
-      return { kind: "literal", value: decodeShellText(node.text, "ansi-c") };
+      return { kind: "literal", value: decodeShellText(text, "ansi-c") };
     default:
       return {
-        kind: node.namedChildren.some((child) => shellWordValue(child).kind === "dynamic")
+        kind: node.namedChildren.some((child) => shellWordValue(child, textOf).kind === "dynamic")
           ? "dynamic"
           : "literal",
-        value: decodeShellText(node.text),
+        value: decodeShellText(text),
       };
   }
 }
