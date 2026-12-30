@@ -1042,7 +1042,7 @@ export function readSessionEventTargetRuntimePolicySessionKey(
   return targetScopes.get(target)?.runtimePolicySessionKey;
 }
 
-export type SessionEventScheduledGuest = Readonly<{
+type SessionEventScheduledGuest = Readonly<{
   ceiling: BoundParticipationCeiling;
   scopeLimit?: readonly string[];
 }>;
