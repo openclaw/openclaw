@@ -9,6 +9,7 @@ import { isGenericCurrentConversationBindingRecord } from "../../infra/outbound/
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import type {
   ConversationRef,
+  SessionBindingBindInput,
   SessionBindingRecord,
 } from "../../infra/outbound/session-binding.types.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
@@ -131,12 +132,11 @@ async function startPrivateSession(
       conversation,
       metadata: {
         boundBy: params.command.senderId,
-        idleTimeoutMs: 0,
-        maxAgeMs: 0,
         ...(previous
           ? { [RETURN_BINDING]: returnBindingOf(previous) }
           : { [RETURN_SESSION_KEY]: params.sessionKey }),
       },
+      lifetime: { idleTimeoutMs: 0, maxAgeMs: 0 },
     });
   } catch (error) {
     if (hasSqliteWorkerOutcomeUnknown(error)) {
@@ -279,6 +279,7 @@ type ReturnBinding = Pick<SessionBindingRecord, "targetSessionKey" | "targetKind
   builtIn?: true;
   expiresAt?: number;
   ttlMs?: number;
+  lifetime?: SessionBindingBindInput["lifetime"];
 };
 
 function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
@@ -288,17 +289,32 @@ function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
     webhookToken: _webhookToken,
     ...metadata
   } = record.metadata ?? {};
-  return {
+  const target = {
     targetSessionKey: record.targetSessionKey,
     targetKind: record.targetKind,
     boundAt: record.boundAt,
-    ...(isGenericCurrentConversationBindingRecord(record)
-      ? {
-          builtIn: true as const,
-          ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
-        }
-      : {}),
-    metadata,
+  };
+  if (isGenericCurrentConversationBindingRecord(record)) {
+    return {
+      ...target,
+      builtIn: true,
+      ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
+      metadata,
+    };
+  }
+  const { idleTimeoutMs, maxAgeMs, ...ownMetadata } = metadata;
+  return {
+    ...target,
+    lifetime: readLifetime({ idleTimeoutMs, maxAgeMs }),
+    metadata: ownMetadata,
+  };
+}
+
+function readLifetime(value: Record<string, unknown>): NonNullable<ReturnBinding["lifetime"]> {
+  const { idleTimeoutMs, maxAgeMs } = value;
+  return {
+    ...(typeof idleTimeoutMs === "number" ? { idleTimeoutMs } : {}),
+    ...(typeof maxAgeMs === "number" ? { maxAgeMs } : {}),
   };
 }
 
@@ -306,7 +322,7 @@ function readReturnBinding(value: unknown): ReturnBinding | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const { targetSessionKey, targetKind, metadata, boundAt, builtIn, expiresAt } = value;
+  const { targetSessionKey, targetKind, metadata, boundAt, builtIn, expiresAt, lifetime } = value;
   return typeof targetSessionKey === "string" &&
     (targetKind === "session" || targetKind === "subagent")
     ? {
@@ -315,6 +331,7 @@ function readReturnBinding(value: unknown): ReturnBinding | undefined {
         ...(typeof boundAt === "number" ? { boundAt } : {}),
         ...(builtIn === true ? { builtIn: true as const } : {}),
         ...(typeof expiresAt === "number" ? { expiresAt } : {}),
+        ...(isRecord(lifetime) ? { lifetime: readLifetime(lifetime) } : {}),
         ...(isRecord(metadata) ? { metadata } : {}),
       }
     : undefined;
@@ -328,13 +345,13 @@ function withRemainingLifetime(binding: ReturnBinding, now: number): ReturnBindi
     const remainingMs = binding.expiresAt - now;
     return remainingMs > 0 ? { ...binding, ttlMs: remainingMs } : undefined;
   }
-  const maxAgeMs = binding.metadata?.maxAgeMs;
-  if (typeof maxAgeMs !== "number" || maxAgeMs <= 0 || binding.boundAt === undefined) {
+  const maxAgeMs = binding.lifetime?.maxAgeMs;
+  if (maxAgeMs === undefined || maxAgeMs <= 0 || binding.boundAt === undefined) {
     return binding;
   }
   const remainingMs = binding.boundAt + maxAgeMs - now;
   return remainingMs > 0
-    ? { ...binding, metadata: { ...binding.metadata, maxAgeMs: remainingMs } }
+    ? { ...binding, lifetime: { ...binding.lifetime, maxAgeMs: remainingMs } }
     : undefined;
 }
 

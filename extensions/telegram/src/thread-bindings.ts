@@ -298,6 +298,7 @@ async function initializeThreadBindingManager(
         ...input,
         conversation: { ...input.conversation },
         metadata: normalizeMetadataForStore(input.metadata) ?? {},
+        lifetime: { ...input.lifetime },
       };
       return mutate(async () => {
         const assertCurrent = prepared.assertCurrent;
@@ -395,6 +396,7 @@ async function initializeThreadBindingManager(
             targetKind,
             conversationId,
             metadata,
+            lifetime: prepared.lifetime,
           },
         });
         if (!nativeTopicCreated) {

@@ -380,6 +380,19 @@ describe("telegram thread bindings", () => {
     expect(await storedBindings()).toMatchObject([lifecycle]);
   });
 
+  it("binds with the lifetime requested by the caller over a copy in metadata", async () => {
+    const manager = await createManager({ accountId: "requested-lifetime" });
+    const bound = await bind(manager.accountId, "agent:main:subagent:requested-lifetime", {
+      lifetime: { idleTimeoutMs: 0, maxAgeMs: 60_000 },
+      metadata: { idleTimeoutMs: 5_000 },
+    });
+    expect(manager.getByConversationId("thread")).toMatchObject({
+      idleTimeoutMs: 0,
+      maxAgeMs: 60_000,
+    });
+    expect(bound.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 60_000 });
+  });
+
   it("reports a binding's current lifetime after a setter changes the one it was bound with", async () => {
     const manager = await createManager({ accountId: "bound-lifetime" });
     const targetSessionKey = "agent:main:subagent:bound-lifetime";

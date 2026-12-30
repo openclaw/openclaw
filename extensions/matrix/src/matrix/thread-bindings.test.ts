@@ -713,18 +713,18 @@ describe("matrix thread bindings", () => {
     ).toBe("agent:ops:subagent:replacement");
   });
 
-  it("binds with the lifetime requested in metadata and reports it after a later change", async () => {
+  it("binds with the lifetime requested by the caller and reports it after a later change", async () => {
     const manager = await createBindingManager({ idleTimeoutMs: 24 * 60 * 60 * 1000, maxAgeMs: 0 });
     const bound = await getSessionBindingService().bind({
       targetSessionKey: "agent:ops:subagent:child",
       targetKind: "subagent",
       conversation: currentThreadConversation({}),
       placement: "current",
-      metadata: { idleTimeoutMs: 0, maxAgeMs: 0, label: "kept" },
+      lifetime: { idleTimeoutMs: 0, maxAgeMs: 0 },
+      metadata: { label: "kept" },
     });
     const stored = manager.listBySessionKey("agent:ops:subagent:child")[0];
     expect(stored).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0, label: "kept" });
-    expect(stored?.metadata).not.toHaveProperty("idleTimeoutMs");
     expect(bound?.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
 
     setMatrixThreadBindingIdleTimeoutBySessionKey({
@@ -738,6 +738,22 @@ describe("matrix thread bindings", () => {
       );
       expect(resolved?.metadata?.idleTimeoutMs).toBe(60_000);
     });
+  });
+
+  it("leaves lifetime values in plugin metadata without effect", async () => {
+    const manager = await createBindingManager({ idleTimeoutMs: 60_000, maxAgeMs: 0 });
+    const bound = await getSessionBindingService().bind({
+      targetSessionKey: "agent:ops:subagent:child",
+      targetKind: "subagent",
+      conversation: currentThreadConversation({}),
+      placement: "current",
+      metadata: { idleTimeoutMs: 0, maxAgeMs: 5_000 },
+    });
+    expect(manager.listBySessionKey("agent:ops:subagent:child")[0]).toMatchObject({
+      idleTimeoutMs: 60_000,
+      maxAgeMs: 0,
+    });
+    expect(bound?.metadata).toMatchObject({ idleTimeoutMs: 60_000, maxAgeMs: 0 });
   });
 
   it("updates lifecycle windows by session key and refreshes activity", async () => {

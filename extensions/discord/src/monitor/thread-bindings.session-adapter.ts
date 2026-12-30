@@ -81,6 +81,7 @@ export function createThreadBindingSessionAdapter(params: {
       const conversationId = normalizeOptionalString(input.conversation.conversationId) ?? "";
       const createThread = input.placement === "child";
       const metadata = snapshotThreadBindingMetadata(input) ?? {};
+      const lifetime = { ...input.lifetime };
       const existing = createThread ? undefined : params.manager.getByThreadId(conversationId);
       const previous =
         existing?.targetSessionKey === targetSessionKey &&
@@ -130,6 +131,7 @@ export function createThreadBindingSessionAdapter(params: {
         boundBy: normalizeOptionalString(metadata.boundBy),
         introText: normalizeOptionalString(metadata.introText),
         metadata,
+        lifetime,
         ...(assertCurrent ? { assertCurrent } : {}),
       });
       return bound ? serializeBinding(bound) : null;

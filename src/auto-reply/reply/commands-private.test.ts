@@ -12,6 +12,7 @@ import type { GatewaySessionResetParams } from "../../gateway/session-create-ser
 import {
   registerSessionBindingAdapterV2,
   testing,
+  type SessionBindingBindInput,
   type SessionBindingRecord,
 } from "../../infra/outbound/session-binding-service.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
@@ -56,6 +57,7 @@ let bindFailure: string | Error | undefined;
 let lateBindFailure: string | undefined;
 let resolveFailsAfterBind = false;
 let bindAttempted = false;
+let lastBind: SessionBindingBindInput | undefined;
 let unbindFailure: string | undefined;
 let unbindRemovesNothing = false;
 let unbindSupported = true;
@@ -65,6 +67,7 @@ let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 beforeEach(() => {
   previousRegistry = captureActivePluginRegistrySnapshot();
   records.length = 0;
+  lastBind = undefined;
   bindFailure = undefined;
   lateBindFailure = undefined;
   resolveFailsAfterBind = false;
@@ -142,8 +145,9 @@ beforeEach(() => {
         status: "active",
         boundAt: 1,
         ...(input.ttlMs ? { expiresAt: Date.now() + input.ttlMs } : {}),
-        metadata: input.metadata,
+        metadata: { ...input.metadata, ...input.lifetime },
       };
+      lastBind = input;
       records.push(record);
       if (lateBindFailure) {
         throw new Error(lateBindFailure);
@@ -471,6 +475,8 @@ it.each([
       expect(records).toHaveLength(1);
       const remaining = records[0]!.metadata?.maxAgeMs as number;
       expect(records[0]!.targetSessionKey).toBe("agent:main:focus");
+      expect(lastBind?.lifetime).toEqual({ maxAgeMs: remaining });
+      expect(lastBind?.metadata).toEqual({});
       expect(remaining).toBeGreaterThan(9 * 60_000);
       expect(remaining).toBeLessThanOrEqual(10 * 60_000);
     });
@@ -702,6 +708,8 @@ it("/private on starts a fresh private session bound to the DM, and off returns 
       maxAgeMs: 0,
       privateReturnSessionKey: dmKey,
     });
+    expect(lastBind?.lifetime).toEqual({ idleTimeoutMs: 0, maxAgeMs: 0 });
+    expect(lastBind?.metadata).not.toHaveProperty("idleTimeoutMs");
     expect(loadSessionEntryReadOnly({ storePath, sessionKey: dmKey })?.sessionId).toBe("dm-before");
     const privateEntry = loadSessionEntryReadOnly({ storePath, sessionKey: privateKey });
     expect(privateEntry?.privateSession).toBe(true);

@@ -294,7 +294,7 @@ it.each([false, true])("declares durable bindings only when they persist: %s", a
   }
 });
 
-it("binds a DM with the lifetime requested in metadata", async () => {
+it("binds a DM with the lifetime requested by the caller", async () => {
   const manager = await createTestThreadBindingManager();
   const targetSessionKey = "agent:main:private:lifetime";
   try {
@@ -303,14 +303,14 @@ it("binds a DM with the lifetime requested in metadata", async () => {
       targetKind: "session",
       conversation,
       placement: "current",
-      metadata: { idleTimeoutMs: 0, maxAgeMs: 0, label: "private" },
+      lifetime: { idleTimeoutMs: 0, maxAgeMs: 0 },
+      metadata: { label: "private" },
     });
     expect(manager.getByThreadId("user:123")).toMatchObject({
       idleTimeoutMs: 0,
       maxAgeMs: 0,
       label: "private",
     });
-    expect(manager.getByThreadId("user:123")?.metadata).not.toHaveProperty("idleTimeoutMs");
     expect(bound?.metadata).toMatchObject({ idleTimeoutMs: 0, maxAgeMs: 0 });
     const stored = manager.getByThreadId("user:123");
     if (stored) {
@@ -320,6 +320,24 @@ it("binds a DM with the lifetime requested in metadata", async () => {
       idleTimeoutMs: 0,
       maxAgeMs: 0,
     });
+  } finally {
+    await manager.unbindBySessionKey({ targetSessionKey, sendFarewell: false });
+  }
+});
+
+it("leaves lifetime values in plugin metadata without effect", async () => {
+  const manager = await createTestThreadBindingManager({ idleTimeoutMs: 60_000, maxAgeMs: 0 });
+  const targetSessionKey = "agent:main:plugin-metadata";
+  try {
+    const bound = await service.bind({
+      targetSessionKey,
+      targetKind: "session",
+      conversation,
+      placement: "current",
+      metadata: { idleTimeoutMs: 0, maxAgeMs: 5_000 },
+    });
+    expect(manager.getByThreadId("user:123")).toMatchObject({ idleTimeoutMs: 60_000, maxAgeMs: 0 });
+    expect(bound?.metadata).toMatchObject({ idleTimeoutMs: 60_000, maxAgeMs: 0 });
   } finally {
     await manager.unbindBySessionKey({ targetSessionKey, sendFarewell: false });
   }

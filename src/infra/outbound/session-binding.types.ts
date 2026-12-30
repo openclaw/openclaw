@@ -31,6 +31,11 @@ export type SessionBindingInspection =
   | { status: "available"; binding: SessionBindingRecord | null }
   | { status: "unavailable" };
 
+export type SessionBindingLifetime = {
+  idleTimeoutMs?: number;
+  maxAgeMs?: number;
+};
+
 export type SessionBindingBindInput = {
   targetSessionKey: string;
   targetKind: BindingTargetKind;
@@ -38,6 +43,7 @@ export type SessionBindingBindInput = {
   placement?: SessionBindingPlacement;
   metadata?: Record<string, unknown>;
   ttlMs?: number;
+  lifetime?: SessionBindingLifetime;
   assertCurrent?: () => void;
 };
 

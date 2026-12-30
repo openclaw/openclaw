@@ -1,6 +1,7 @@
 import {
   formatThreadBindingDurationLabel,
   resolveThreadBindingEffectiveExpiresAt,
+  type SessionBindingBindInput,
   type SessionBindingRecord,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -50,6 +51,7 @@ export function fromSessionBindingInput(params: {
     targetKind: TelegramThreadBindingRecord["targetKind"];
     conversationId: string;
     metadata?: Record<string, unknown>;
+    lifetime?: SessionBindingBindInput["lifetime"];
   };
 }): TelegramThreadBindingRecord {
   const now = Date.now();
@@ -62,11 +64,6 @@ export function fromSessionBindingInput(params: {
       ? existing
       : undefined;
 
-  const {
-    idleTimeoutMs: _storedIdleTimeoutMs,
-    maxAgeMs: _storedMaxAgeMs,
-    ...storedMetadata
-  } = { ...previous?.metadata, ...metadata };
   const record: TelegramThreadBindingRecord = {
     accountId: params.accountId,
     conversationId: params.input.conversationId,
@@ -77,11 +74,14 @@ export function fromSessionBindingInput(params: {
     boundBy: normalizeOptionalString(metadata.boundBy) ?? previous?.boundBy,
     boundAt: now,
     lastActivityAt: now,
-    metadata: storedMetadata,
+    metadata: {
+      ...previous?.metadata,
+      ...metadata,
+    },
   };
 
   for (const key of ["idleTimeoutMs", "maxAgeMs"] as const) {
-    const value = metadata[key];
+    const value = params.input.lifetime?.[key] ?? metadata[key];
     if (typeof value === "number" && Number.isFinite(value)) {
       record[key] = Math.max(0, Math.floor(value));
     } else if (typeof existing?.[key] === "number") {

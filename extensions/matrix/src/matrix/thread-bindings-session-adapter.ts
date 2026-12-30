@@ -67,10 +67,8 @@ async function sendBindingMessage(params: {
   return result.messageId || null;
 }
 
-function requestedDurationMs(value: unknown, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? Math.floor(value)
-    : fallback;
+function requestedDurationMs(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? Math.floor(value) : fallback;
 }
 
 export function createMatrixSessionBindingAdapter(
@@ -181,11 +179,8 @@ export function createMatrixSessionBindingAdapter(
         (existing.targetKind === "subagent") === (input.targetKind === "subagent")
           ? existing
           : undefined;
-      const {
-        idleTimeoutMs: _storedIdleTimeoutMs,
-        maxAgeMs: _storedMaxAgeMs,
-        ...metadata
-      }: Record<string, unknown> = {
+      const lifetime = { ...input.lifetime };
+      const metadata = {
         ...(previous
           ? {
               agentId: previous.agentId,
@@ -252,8 +247,8 @@ export function createMatrixSessionBindingAdapter(
         boundBy: normalizeOptionalString(metadata.boundBy) || "system",
         boundAt: now,
         lastActivityAt: now,
-        idleTimeoutMs: requestedDurationMs(input.metadata?.idleTimeoutMs, defaults.idleTimeoutMs),
-        maxAgeMs: requestedDurationMs(input.metadata?.maxAgeMs, defaults.maxAgeMs),
+        idleTimeoutMs: requestedDurationMs(lifetime.idleTimeoutMs, defaults.idleTimeoutMs),
+        maxAgeMs: requestedDurationMs(lifetime.maxAgeMs, defaults.maxAgeMs),
         metadata,
       };
       await mutateBindings(
