@@ -253,6 +253,38 @@ test("exports the HTTP server span and resolves its real ID for live and late ch
   }
 });
 
+test("parents exec to its launching run or finished exec tool", async () => {
+  await startOtelService({ traces: true });
+  const run = { runId: "example", trace: createDiagnosticTraceContext() };
+  const tool = {
+    runId: run.runId,
+    toolName: "exec",
+    toolSource: "core" as const,
+    trace: createChildDiagnosticTraceContext(run.trace),
+  };
+  emit({ type: "run.started", ...run });
+  emitCompletedExec(run.trace);
+  emit({ type: "tool.execution.started", ...tool });
+  emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+  emit({ type: "run.completed", ...run, ...completed });
+  await waitForDiagnosticEventsDrained();
+  emitCompletedExec(tool.trace);
+  await waitForDiagnosticEventsDrained();
+
+  const spans = finishedSpans();
+  const runContext = spanNamed(spans, "openclaw.run")!.spanContext();
+  const toolContext = spanNamed(spans, "openclaw.tool.execution")!.spanContext();
+  const execs = finishedSpansNamed("openclaw.exec");
+  expect(execs.map((span) => span.parentSpanContext?.spanId)).toEqual([
+    runContext.spanId,
+    toolContext.spanId,
+  ]);
+  for (const span of execs) {
+    expect(span.spanContext().traceId).toBe(runContext.traceId);
+    expect(span.attributes["openclaw.exec.root"]).toBeUndefined();
+  }
+});
+
 test("marks only unresolved local parents, not intentional roots", async () => {
   installContext();
   await startOtelService({ traces: true });
@@ -276,6 +308,7 @@ test("marks only unresolved local parents, not intentional roots", async () => {
   const runs = finishedSpansNamed("openclaw.run");
   const execs = finishedSpansNamed("openclaw.exec");
   expect(execs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
+  expect(execs.map((span) => span.attributes["openclaw.exec.root"])).toEqual([true, true]);
   expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
     undefined,
     undefined,

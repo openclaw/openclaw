@@ -104,6 +104,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.skill.name`, `openclaw.skill.source`, `openclaw.skill.activation`, optional `openclaw.agent` and `openclaw.toolName`
   - Optional `openclaw.skill.fingerprint`: SHA-256 of the skill instructions the agent read
 - `openclaw.exec`
+  - Host and sandbox processes follow the trace active at launch, even if they finish in the background. Filter for `openclaw.exec.root=true` to find standalone processes. A missing local parent is marked `openclaw.parent_missing=true` instead.
   - `openclaw.exec.target`, `openclaw.exec.mode`, `openclaw.outcome`, `openclaw.failureKind`, `openclaw.exec.command_length`, `openclaw.exec.exit_code`, `openclaw.exec.exit_signal`, `openclaw.exec.timed_out`
 
 ### Channel and health spans
