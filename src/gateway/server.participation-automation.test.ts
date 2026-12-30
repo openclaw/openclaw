@@ -299,7 +299,6 @@ it("lets a guest change their own automation through the agent", async () => {
       );
       const saved = createDeferred<string>();
       const changed = createDeferred<string>();
-      let id: string | undefined;
       let planned = false;
       let sequence = 0;
       providerReplies.reply = (body, response) => {
@@ -346,7 +345,7 @@ it("lets a guest change their own automation through the agent", async () => {
         invited.request("chat.send", { ...target, message, idempotencyKey: message }, { signal });
       await say("SCHEDULE_THE_GARDEN");
       const receipt = await withinTest(saved.promise, signal);
-      id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
+      const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
       expect(id, receipt).toBeDefined();
       await say("CHANGE_THE_GARDEN");
       const result = await withinTest(changed.promise, signal);
@@ -496,7 +495,6 @@ it("keeps an old guest automation with unreadable limits off until an administra
         { ...target, identityId: carol.id, access: "send" },
         { signal },
       );
-      let id: string | undefined;
       let sequence = 0;
       let runs = 0;
       let answer = createDeferred<string>();
@@ -556,7 +554,7 @@ it("keeps an old guest automation with unreadable limits off until an administra
         return withinTest(answer.promise, signal);
       };
       const receipt = await ask("SCHEDULE_THE_GARDEN");
-      id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
+      const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
       expect(id, receipt).toBeDefined();
 
       await fixture.restart(async () => {

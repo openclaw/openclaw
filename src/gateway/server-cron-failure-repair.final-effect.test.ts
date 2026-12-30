@@ -275,7 +275,7 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
     await repaired;
 
     const stored = (await read()).find((candidate) => candidate.id === job.id);
-    const { message } = stored?.payload as { message: string };
+    const message = (stored?.payload as { message?: string } | undefined)?.message;
     expect({ update, message }).toEqual(ownedOutcomes[scenario]);
     expect(stored?.ownerProfileId).toBe(profileId);
     expect(stored?.scopeLimit).toEqual(
