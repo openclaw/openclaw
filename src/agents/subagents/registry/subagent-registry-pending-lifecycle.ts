@@ -1,4 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
+import {
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../../infra/diagnostic-trace-context.js";
 import { AGENT_RUN_TERMINAL_RETRY_GRACE_MS } from "../../agent-run-terminal-outcome.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -60,7 +64,8 @@ export function createPendingLifecycleScheduler(params: {
       return;
     }
     clearKind(scheduleParams.runId);
-    const timer = setTimeout(() => {
+    const trace = getActiveDiagnosticTraceContext();
+    const settle = () => {
       const pending = pendingByRunId.get(scheduleParams.runId);
       if (!pending || pending.timer !== timer) {
         return;
@@ -114,7 +119,11 @@ export function createPendingLifecycleScheduler(params: {
         },
         pending.cancellation ? "lifecycle-cancellation-grace" : `lifecycle-${kind}-grace`,
       );
-    }, AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
+    };
+    const timer = setTimeout(
+      () => runWithDiagnosticTraceContext(trace, settle),
+      AGENT_RUN_TERMINAL_RETRY_GRACE_MS,
+    );
     timer.unref();
     pendingByRunId.set(scheduleParams.runId, { ...scheduleParams, kind, timer });
   }

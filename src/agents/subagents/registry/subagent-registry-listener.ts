@@ -140,7 +140,9 @@ export function createSubagentRegistryListener(config: {
       const entry = runs.get(evt.runId);
       if (entry) {
         const trace =
-          evt.data.phase === "end" ? getCompletedSubagentRunTrace(evt.runId) : undefined;
+          evt.data.phase === "end" || evt.data.phase === "error"
+            ? getCompletedSubagentRunTrace(evt.runId)
+            : undefined;
         const handle = () => handleLifecycleEvent(evt, entry);
         void (trace ? runWithDiagnosticTraceContext(trace, handle) : handle()).catch(
           (err: unknown) => {
