@@ -3,6 +3,7 @@ import path from "node:path";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../config/sessions/archive-compression.js";
@@ -15,14 +16,20 @@ import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import {
+  readPersistedQuarantineRow,
+  seedOpenClawDatabaseQuarantine,
+} from "../state/openclaw-quarantine-store.test-support.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import * as nodeSqlite from "./node-sqlite.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
+import { readStableSqliteFileGeneration } from "./sqlite-file-generation.js";
 import * as integrityWorker from "./sqlite-integrity-worker.js";
 import { withSqliteReadOnlyWorkerScope } from "./sqlite-readonly-worker.js";
+import { planAgentDatabaseMigration } from "./state-migrations.agent-database-plan.js";
 import { migrateLegacyMediaPersistence as migrate } from "./state-migrations.media-persistence.js";
 import {
   createEvent as makeEvent,
@@ -114,6 +121,96 @@ const media = (...entries: Record<string, unknown>[]) => ({
 });
 const expectNoMigration = async (env: NodeJS.ProcessEnv) =>
   expect(await migrate({ env })).toEqual({ changes: [], warnings: [] });
+
+it("clears a stale-generation quarantine only after a full integrity check", async () => {
+  const { env, databasePath } = fixture({}, OPENCLAW_AGENT_SCHEMA_VERSION);
+  const generation = readStableSqliteFileGeneration(databasePath);
+  seedOpenClawDatabaseQuarantine({
+    env,
+    generation,
+    kind: "agent",
+    path: databasePath,
+    reason: "historical corruption",
+  });
+  {
+    using database = openDatabase(databasePath);
+    database.exec("CREATE TABLE generation_changed (id INTEGER PRIMARY KEY) STRICT;");
+  }
+  const sibling = databasePath + ".other";
+  seedOpenClawDatabaseQuarantine({ env, kind: "agent", path: sibling, reason: "other failure" });
+  const before = readPersistedQuarantineRow(databasePath, { env });
+  const other = readPersistedQuarantineRow(sibling, { env });
+  expect(before?.reason).toBe("historical corruption");
+  expect(other?.reason).toBe("other failure");
+  async function quarantinePlan(integrityCheck?: "quick") {
+    const plan = await planAgentDatabaseMigration({
+      env,
+      configuredAgentDatabaseTargets: [],
+      integrityCheck,
+    });
+    return plan.databases.find((target) => target.path === databasePath)?.conditions.quarantine;
+  }
+  expect(await quarantinePlan()).toBe("none");
+  expect(await quarantinePlan("quick")).toBe("work");
+
+  await cancelPendingIntegrity(env, databasePath);
+  expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
+  expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
+
+  const controller = new AbortController();
+  const interruption = new Error("Doctor interrupted by SIGTERM");
+  const verify = integrityWorker.assertSqliteIntegrityInWorker;
+  // Even a quick run verifies this current schema in full before preparing it.
+  // Fail or interrupt the separate verification immediately before quarantine clear.
+  using worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  const targetsDatabase = (args: Parameters<typeof verify>) =>
+    args[0] === databasePath && args[5]?.check === "full";
+  const fullChecks = () => worker.mock.calls.filter(targetsDatabase).length;
+  worker.mockImplementation(async (...args) => {
+    if (!targetsDatabase(args)) {
+      return verify(...args);
+    }
+    if (fullChecks() === 2) {
+      throw new Error("failed full check");
+    }
+    await verify(...args);
+    if (fullChecks() === 4) {
+      controller.abort(interruption);
+    }
+  });
+  const hostChecks: string[] = [];
+  using _ = interceptStatements((database, sql) => {
+    if (database.location() === databasePath && /^PRAGMA\s+integrity_check\b/iu.test(sql)) {
+      hostChecks.push(sql);
+    }
+  });
+
+  await expectNoMigration(env);
+  expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
+  expect(fullChecks()).toBe(0);
+
+  const refused = await migrate({ env, integrityCheck: "quick" });
+  expect(fullChecks()).toBe(2);
+  expect(refused.warnings.join("\n")).toContain("failed full check");
+  expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
+
+  await expect(
+    withSqliteReadOnlyWorkerScope(() => migrate({ env, integrityCheck: "quick" }), {
+      signal: controller.signal,
+      deadlineOwnedByCaller: false,
+    }),
+  ).rejects.toBe(interruption);
+  expect(fullChecks()).toBe(4);
+  expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
+  expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
+
+  expect((await migrate({ env, integrityCheck: "quick" })).warnings).toEqual([]);
+  expect(fullChecks()).toBe(6);
+  expect(hostChecks).toEqual([]);
+  expect(readPersistedQuarantineRow(databasePath, { env })).toBeUndefined();
+  expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
+  expect(await quarantinePlan("quick")).toBe("none");
+});
 
 it.each(["quick", "full"] as const)("honors %s during pre-v17 media migration", async (mode) => {
   const message = { role: "user", content: "preserved", MediaPath: "/media/image.png" };
@@ -316,34 +413,54 @@ it("retains a completed FULL schema crossing's integrity proof on reopen", async
   ).toEqual([]);
 });
 
-it("cancels pending integrity before migrating the agent schema", async () => {
-  const { env, databasePath: pathname } = fixture({}, 21);
+async function cancelPendingIntegrity(env: NodeJS.ProcessEnv, fullCheckFor?: string) {
   const controller = new AbortController();
   const interruption = new Error("Doctor interrupted by SIGTERM");
-  let entered!: () => void;
-  const checking = new Promise<boolean>((resolve) => {
-    entered = () => resolve(true);
-  });
+  const entered = createDeferred<AbortSignal>();
+  const resume = createDeferred();
+  const verify = integrityWorker.assertSqliteIntegrityInWorker;
+  let admitted = false;
   using _ = vi
     .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
-    .mockImplementation(async () => {
-      entered();
-      await new Promise<void>((_resolve, reject) => {
-        controller.signal.addEventListener("abort", () => reject(interruption), {
-          once: true,
-        });
-      });
+    .mockImplementation(async (...args) => {
+      if (fullCheckFor) {
+        if (args[0] !== fullCheckFor || args[5]?.check !== "full") {
+          return verify(...args);
+        }
+        if (!admitted) {
+          await verify(...args);
+          admitted = true;
+          return;
+        }
+      }
+      entered.resolve(args[2]);
+      await resume.promise;
+      args[2].throwIfAborted();
     });
   const migration = withSqliteReadOnlyWorkerScope(() => migrate({ env, integrityCheck: "quick" }), {
     signal: controller.signal,
     deadlineOwnedByCaller: false,
   });
   try {
-    expect(await Promise.race([checking, migration.then(() => false)])).toBe(true);
+    const workerSignal = await awaitGateBeforeSettlement(
+      entered.promise,
+      migration,
+      "Migration finished before integrity inspection",
+    );
+    expect(workerSignal.aborted).toBe(false);
+    controller.abort(interruption);
+    expect(workerSignal.reason).toBe(interruption);
   } finally {
     controller.abort(interruption);
-    await expect(migration).rejects.toBe(interruption);
+    resume.resolve();
+    await Promise.allSettled([migration]);
   }
+  await expect(migration).rejects.toBe(interruption);
+}
+
+it("cancels pending integrity before migrating the agent schema", async () => {
+  const { env, databasePath: pathname } = fixture({}, 21);
+  await cancelPendingIntegrity(env);
   expect(readRows(pathname, "PRAGMA user_version")).toEqual([{ user_version: 21 }]);
 });
 

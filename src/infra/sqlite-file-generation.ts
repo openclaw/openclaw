@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs, { type BigIntStats } from "node:fs";
 import { sameFileIdentity, type FileIdentityStat } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { hasErrnoCode } from "./errno.js";
 import {
   hashFileDescriptorSync,
   sameFileMutationFingerprint,
@@ -53,6 +54,37 @@ export type SqliteFileGeneration = {
   journal?: SqliteFileFingerprint;
   wal?: SqliteFileFingerprint;
 };
+
+function nonEmptyWal<T extends { size: bigint }>(wal: T | undefined): T | undefined {
+  return wal?.size === 0n ? undefined : wal;
+}
+
+export function hasDefiniteSqliteFileGenerationMismatch(
+  pathname: string,
+  expected: SqliteFileGeneration,
+): boolean {
+  function differs(suffix: "" | "-journal" | "-wal", recorded: SqliteFileFingerprint | undefined) {
+    let current: BigIntStats | undefined;
+    try {
+      current = fs.statSync(pathname + suffix, { bigint: true });
+      if (!current.isFile()) {
+        return false;
+      }
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        return false;
+      }
+    }
+    const before = suffix === "-wal" ? nonEmptyWal(recorded) : recorded;
+    const now = suffix === "-wal" ? nonEmptyWal(current) : current;
+    return before && now ? !sameFileStatFingerprint(before, now) : Boolean(before) !== Boolean(now);
+  }
+  return (
+    differs("", expected.database) ||
+    differs("-journal", expected.journal) ||
+    differs("-wal", expected.wal)
+  );
+}
 
 function canRetainDigest(stat: FileMutationFingerprint, observedAtNs: bigint): boolean {
   const cutoff = observedAtNs - 2_000_000_000n;
@@ -182,7 +214,7 @@ function readOptionalFile(
   try {
     return fingerprintFile(pathname, verified);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (hasErrnoCode(error, "ENOENT")) {
       verified.delete(pathname);
       return undefined;
     }
@@ -250,10 +282,7 @@ export function sameSqliteFileGeneration(
   return (
     sameFileFingerprint(left.database, right.database) &&
     sameOptionalFileFingerprint(left.journal, right.journal) &&
-    sameOptionalFileFingerprint(
-      left.wal?.size === 0n ? undefined : left.wal,
-      right.wal?.size === 0n ? undefined : right.wal,
-    )
+    sameOptionalFileFingerprint(nonEmptyWal(left.wal), nonEmptyWal(right.wal))
   );
 }
 

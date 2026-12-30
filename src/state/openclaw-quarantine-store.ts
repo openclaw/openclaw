@@ -13,6 +13,7 @@ import {
 } from "../infra/sqlite-database-admission.js";
 import { readSqliteFileGenerationSync } from "../infra/sqlite-file-generation-worker.js";
 import {
+  hasDefiniteSqliteFileGenerationMismatch,
   parseSqliteFileGeneration,
   sameSqliteFileGeneration,
   type SqliteFileGeneration,
@@ -288,8 +289,12 @@ function resolveQuarantineDecision(
     } catch {
       throw new Error(`OpenClaw quarantine store ${storePath} contains an invalid row.`);
     }
+    const resolved = path.resolve(pathname);
+    if (hasDefiniteSqliteFileGenerationMismatch(resolved, verifiedGeneration)) {
+      return undefined;
+    }
     try {
-      const currentGeneration = readSqliteFileGenerationSync(path.resolve(pathname));
+      const currentGeneration = readSqliteFileGenerationSync(resolved);
       if (!sameSqliteFileGeneration(verifiedGeneration, currentGeneration)) {
         return undefined;
       }
@@ -302,6 +307,22 @@ function resolveQuarantineDecision(
     quarantinedAt: decision.quarantinedAt,
     reason: decision.reason,
   };
+}
+
+export function hasOpenClawDatabaseQuarantineRecord(
+  pathname: string,
+  env: NodeJS.ProcessEnv,
+): boolean {
+  try {
+    return (
+      readPersistedQuarantineDecision(pathname, resolveQuarantineStorePath(env), true) !== undefined
+    );
+  } catch (error) {
+    if (error instanceof OpenClawQuarantineReadCleanupError) {
+      throw error;
+    }
+    return false;
+  }
 }
 
 export function readOpenClawDatabaseQuarantineFailure(
