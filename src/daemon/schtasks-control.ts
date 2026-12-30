@@ -638,6 +638,7 @@ export async function restartRegisteredScheduledTask(params: {
       throw new Error(`replacement gateway port ${port} is occupied by an unverified process`);
     }
   }
+  const takeoverFailure = "Replacement Windows Scheduled Task did not produce running evidence.";
   const activation = await runScheduledTaskOrThrow({
     taskName,
     assertCurrent: params.assertCurrent,
@@ -651,7 +652,7 @@ export async function restartRegisteredScheduledTask(params: {
       params.mode.kind === "fallback-takeover" &&
       error instanceof ScheduledTaskLaunchUnconfirmedError
     ) {
-      return rejectUnverifiedTakeover(error);
+      throw new Error(`${takeoverFailure} ${error.message}`, { cause: error });
     }
     throw Object.assign(toErrorObject(error, "Scheduled Task restart failed."), facts);
   });
@@ -671,7 +672,7 @@ export async function restartRegisteredScheduledTask(params: {
   ) {
     const hasRunningEvidence = await waitForScheduledTaskRunningEvidence(params.env);
     if (params.mode.kind === "fallback-takeover" && !hasRunningEvidence) {
-      return rejectUnverifiedTakeover();
+      throw new Error(takeoverFailure);
     }
     if (shouldRemoveStartup && hasRunningEvidence) {
       await removeStartupEntries(params.env, params.stdout, params.assertCurrent);
@@ -679,21 +680,6 @@ export async function restartRegisteredScheduledTask(params: {
   }
   params.stdout.write(`${formatLine("Restarted Scheduled Task", taskName)}\n`);
   return { outcome: "completed", ...facts };
-
-  async function rejectUnverifiedTakeover(
-    cause?: ScheduledTaskLaunchUnconfirmedError,
-  ): Promise<never> {
-    params.assertCurrent?.();
-    await execSchtasks(["/End", "/TN", taskName]);
-    const failedRuntime = await resolveFallbackRuntime(params.env, undefined, "terminate").catch(
-      () => null,
-    );
-    if (failedRuntime?.status === "running" && failedRuntime.pid) {
-      await terminateGatewayProcessTree(failedRuntime.pid, params.assertCurrent);
-    }
-    const detail = "Replacement Windows Scheduled Task did not produce running evidence.";
-    throw new Error(cause ? `${detail} ${cause.message}` : detail, cause ? { cause } : undefined);
-  }
 }
 
 export async function restartScheduledTask({

@@ -236,6 +236,7 @@ describe("Windows Startup launcher", () => {
     "orphaned",
     "rejected",
     "queued",
+    "withdrawn",
     "pending",
   ])(
     "%s preserves unrelated processes and retires Startup only after Task Scheduler takes over",
@@ -265,7 +266,7 @@ describe("Windows Startup launcher", () => {
         const alive = new Set(processes.map(({ ProcessId }) => ProcessId));
         let queued = false;
         let now = performance.now();
-        const unsettled = action === "pending";
+        const unsettled = action === "pending" || action === "withdrawn";
         spawnSync.mockImplementation((executable, args) => {
           if (args?.some((arg) => arg.includes("Win32_Process"))) {
             return makeSpawnSyncResult({
@@ -277,6 +278,9 @@ describe("Windows Startup launcher", () => {
               const enabled = parseScheduledTaskXmlEnabled(schtasksRegistration.response.stdout);
               if (queued && (enabled || unsettled)) {
                 now += SCHEDULED_TASK_FALLBACK_TIMEOUT_MS;
+                if (action === "withdrawn") {
+                  schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+                }
                 return makeSpawnSyncResult({ stdout: JSON.stringify({ state: 2, enabled }) });
               }
               return makeSpawnSyncResult({
@@ -370,18 +374,21 @@ describe("Windows Startup launcher", () => {
             ],
             environment: { OPENCLAW_SERVICE_KIND: "gateway", OPENCLAW_GATEWAY_PORT: port },
           });
+          const mutationsAfterRun = () => {
+            const mutations = schtasksCalls.map(([op]) => op).filter((op) => op !== "/Query");
+            expect(mutations).toContain("/Run");
+            return mutations.slice(mutations.lastIndexOf("/Run") + 1);
+          };
           if (unsettled) {
             await expect(installation).rejects.toThrow("could not be restored");
-            expect(schtasksRegistration.response.code).toBe(0);
+            expect(schtasksRegistration.response.code).toBe(action === "withdrawn" ? 1 : 0);
+            expect(mutationsAfterRun()).toEqual(action === "withdrawn" ? [] : ["/Change", "/End"]);
           } else if (rollback) {
             await expect(installation).rejects.toThrow(
               action === "rejected" ? "Restart rejected" : "did not produce running evidence",
             );
             expect(schtasksRegistration.response.code).toBe(1);
-            const mutations = schtasksCalls.map(([op]) => op).filter((op) => op !== "/Query");
-            expect(mutations[mutations.lastIndexOf("/Run") + 1]).toBe(
-              action === "queued" ? "/End" : "/Change",
-            );
+            expect(mutationsAfterRun()).toEqual(["/Change", "/End", "/Delete"]);
           } else {
             await installation;
           }

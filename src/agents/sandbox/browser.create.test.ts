@@ -409,14 +409,29 @@ describe("sandbox browser lifecycle", () => {
     { configured: 7_000, container: '{"sandbox-browser.upstream-connect":270}', expected: 270 },
     { configured: 7_000, container: '{"sandbox-browser.upstream-connect":0}', expected: 7_000 },
     { configured: 7_000, container: "not json", expected: 7_000 },
+    {
+      configured: 7_000,
+      container: '{"sandbox-browser.upstream-connect":2147000000}',
+      expected: 2_147_000_000,
+    },
+    {
+      configured: 7_000,
+      container: '{"sandbox-browser.upstream-connect":2147000001}',
+      expected: 7_000,
+    },
+    { configured: 7_000, scalar: "270", expected: 7_000 },
   ])(
     "delivers only the relay's selected host timeout: $expected (container: $container)",
-    async ({ configured, envMs, container, expected }) => {
+    async ({ configured, envMs, container, scalar, expected }) => {
       const key = "sandbox-browser.upstream-connect";
       const config = configured === undefined ? {} : { timeouts: { [key]: configured } };
       const cfg = buildConfig(false);
-      if (container) {
-        cfg.docker.env = { ...cfg.docker.env, OPENCLAW_TIMEOUTS: container };
+      if (container || scalar) {
+        cfg.docker.env = {
+          ...cfg.docker.env,
+          ...(container ? { OPENCLAW_TIMEOUTS: container } : {}),
+          ...(scalar ? { OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS: scalar } : {}),
+        };
       }
       await withEnvAsync(
         {
@@ -437,8 +452,8 @@ describe("sandbox browser lifecycle", () => {
             });
           }
           expect(
-            env.some((entry) => entry.startsWith("OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS=")),
-          ).toBe(false);
+            env.filter((entry) => entry.startsWith("OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS=")),
+          ).toEqual(scalar ? [`OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS=${scalar}`] : []);
           expect(env.some((entry) => entry.startsWith("HOST_ONLY_FIXTURE="))).toBe(false);
           expect(cfg.docker.env?.OPENCLAW_TIMEOUTS).toBe(container);
         },
