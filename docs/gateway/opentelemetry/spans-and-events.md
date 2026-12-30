@@ -17,6 +17,7 @@ When a span references a local parent the exporter cannot find, it starts a new 
 ### Gateway spans
 
 - HTTP server spans include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. Matched hooks, OpenAI-compatible endpoints, tool calls, session endpoints and plugin routes also set `http.route` and use names such as `POST /hooks/wake` or `GET /v1/models/{id}`. Plugin paths use `/{pluginRoute}` or `/{pluginRoute}/{path}` because registered paths can contain secrets. Without a matched template, the name is just the method and `http.route` is absent. Unknown methods use `HTTP` and `http.request.method=_OTHER`. Spans omit raw paths, query strings, headers and bodies.
+  - If a dashboard or alert matches the exact span name `POST`, filter on `http.request.method=POST` instead to include all POST requests. Add an `http.route` filter to select a specific endpoint.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
