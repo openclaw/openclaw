@@ -9,8 +9,7 @@ import {
   selectAgentHarness,
   selectAgentHarnessForPreparedModelProviders,
 } from "../harness/selection.js";
-import { projectPreparedModelProvider } from "../harness/support.js";
-import { resolveSharedNativeLoginRoute } from "../harness/support.js";
+import { projectPreparedModelProvider, resolveSharedNativeLoginRoute } from "../harness/support.js";
 import type { AgentHarnessImplementation } from "../harness/types.js";
 import {
   ensureAuthProfileStoreAsync,
