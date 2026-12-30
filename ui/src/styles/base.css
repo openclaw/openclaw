@@ -890,12 +890,6 @@ openclaw-plugin-contributions {
   display: contents;
 }
 
-@media (display-mode: browser) and (pointer: coarse) and (orientation: landscape) {
-  :root[data-shell-visual-height] {
-    --shell-canvas-height: min(100lvh, var(--shell-viewport-height));
-  }
-}
-
 @media (display-mode: standalone) {
   html,
   body {
