@@ -739,15 +739,7 @@ export function readToolOutputState(
 ) {
   const native = toolName === "message" ? parseNativeCodeModeOutput(item?.output) : null;
   const output = native ?? parseCodeModeOutput(text);
-  if (toolName === "message" && output.status !== "waiting") {
-    const payload = output.status === "completed" && "value" in output ? output.value : output;
-    const delivery = projectPluginMessageDeliveryFact(
-      typeof payload === "string" ? parseToolOutputJson(payload) : payload,
-    );
-    if (delivery && (delivery.status !== "settled" || delivery.partialDelivery)) {
-      return "failed";
-    }
-  }
+
   if (
     hasReceiptError(item) ||
     hasReceiptError(item?.output) ||
@@ -758,6 +750,21 @@ export function readToolOutputState(
     /^Script (?:failed|terminated)(?:\r?\n|$)/u.test(text)
   ) {
     return "failed";
+  }
+  if (toolName === "message" && output.status !== "waiting") {
+    const payload = output.status === "completed" && "value" in output ? output.value : output;
+    const receipt = typeof payload === "string" ? parseToolOutputJson(payload) : payload;
+    if (
+      isRecord(receipt) &&
+      receipt.delivered === false &&
+      (receipt.status === "delivery_queued" || receipt.status === "review_pending")
+    ) {
+      return "queued";
+    }
+    const delivery = projectPluginMessageDeliveryFact(receipt);
+    if (delivery && (delivery.status !== "settled" || delivery.partialDelivery)) {
+      return "failed";
+    }
   }
   return output.status === "waiting" || text.startsWith("Script running with cell ID ")
     ? "waiting"

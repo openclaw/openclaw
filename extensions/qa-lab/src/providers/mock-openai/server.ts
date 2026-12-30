@@ -1343,9 +1343,7 @@ async function buildResponsesPayload(
           message: buildStrandedFinalRecoveryText(),
         });
       }
-      return buildAssistantEvents(
-        options.completion.messageFailed ? "The previous reply could not be delivered." : "",
-      );
+      return buildAssistantEvents(options.completion.messageReply);
     }
     return buildAssistantEvents(buildStrandedFinalRecoveryText());
   }
@@ -1830,9 +1828,7 @@ async function buildResponsesPayload(
           message: readDelivery,
         })))
   ) {
-    return buildAssistantEvents(
-      options.completion.messageFailed ? "The previous reply could not be delivered." : "",
-    );
+    return buildAssistantEvents(options.completion.messageReply);
   }
   if (retryingRead && requestedReadPath(readPrompt, providerVariant)) {
     if (!undeliveredRead) {

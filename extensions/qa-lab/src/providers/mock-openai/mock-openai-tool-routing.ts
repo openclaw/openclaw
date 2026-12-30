@@ -910,10 +910,11 @@ export function readScenarioToolCompletion(
       ? extractLatestToolOutput(input)
       : "");
   const toolJson = parseToolOutputJson(scenarioToolOutput);
-  const writeState =
-    completedToolName === "write"
+  const receiptState =
+    completedToolName === "write" || completedToolName === "read" || completedToolName === "message"
       ? readToolOutputState(output, rawToolOutput, completedToolName)
       : undefined;
+  const writeState = completedToolName === "write" ? receiptState : undefined;
   const hasCompletedStructuredWrite =
     writeState === "completed" &&
     (!hasCodeModeControlOutput || codeModeControlJson?.status === "completed") &&
@@ -962,14 +963,15 @@ export function readScenarioToolCompletion(
     scenarioToolOutput,
     toolJson,
     writeState,
-    messageFailed:
-      completedToolName === "message" &&
-      (readToolOutputState(output, rawToolOutput, completedToolName) === "failed" ||
-        hasToolErrorOutput(toolJson, toolOutput)),
-    readState:
-      completedToolName === "read"
-        ? readToolOutputState(output, rawToolOutput, completedToolName)
-        : undefined,
+    messageReply:
+      completedToolName !== "message"
+        ? ""
+        : receiptState === "queued"
+          ? "The previous reply is pending delivery."
+          : receiptState === "failed" || hasToolErrorOutput(toolJson, toolOutput)
+            ? "The previous reply could not be delivered."
+            : "",
+    readState: completedToolName === "read" ? receiptState : undefined,
     hasCompletedStructuredWrite:
       hasCompletedStructuredWrite &&
       (currentTaskReceipt || (!plan && currentCall === true && !conflictingEcho)),

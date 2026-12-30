@@ -5076,6 +5076,12 @@ describe("qa mock openai server", () => {
         expect(outputText(response)).toBe(ok ? "" : "The previous reply could not be delivered.");
       }
       expect(await openAiReply(server, result('{"ok":true}'), options)).toBe("");
+      for (const status of ["delivery_queued", "review_pending"]) {
+        const receipt = { status, delivered: false, message: "Do not resend." };
+        const response = await respondOpenAi(server, result(JSON.stringify(receipt)), options);
+        expectNoTool(response);
+        expect(outputText(response)).toBe("The previous reply is pending delivery.");
+      }
       for (const receipt of [
         { ok: false },
         { status: "suppressed" },
