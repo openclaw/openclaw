@@ -293,6 +293,8 @@ describe("applyMediaUnderstanding", () => {
       });
       await applyAudio(ctx, async (req) => ({ text: `heard ${req.fileName}` }), { cfg });
       expect(ctx.Transcript).toContain("heard quoted.ogg");
+      expect(ctx.MediaUnderstandingTranscriptText).toContain("heard forward.ogg");
+      expect(ctx.MediaUnderstandingTranscriptText).not.toContain("heard quoted.ogg");
       expect(ctx.CommandBody).toBe(direct ? "heard direct.ogg" : "");
       expect(ctx.RawBody).toBe(ctx.CommandBody);
       expect(mockDeliverOutboundPayloads).toHaveBeenCalledOnce();
@@ -302,6 +304,18 @@ describe("applyMediaUnderstanding", () => {
       expect(sent.includes("heard direct.ogg")).toBe(direct);
     },
   );
+
+  it("keeps forwarded words in history without echo or original audio forwarding", async () => {
+    const note = await attachment("forward.ogg", createSafeAudioFixtureBuffer(2048), "audio/ogg");
+    const ctx = mediaCtx([{ ...note, source: "quote", forwardedAudio: true }]);
+    Object.assign(ctx, { Provider: "voicechat", From: "channel:42", AccountId: "acc1" });
+    const cfg = createGroqAudioConfig({ echoTranscript: false });
+    await applyAudio(ctx, async () => ({ text: "Check the booking" }), { cfg });
+    expect(ctx.MediaUnderstandingTranscriptText).toBe("Transcript:\nCheck the booking");
+    expect(ctx.CommandBody).toBe("");
+    expect(ctx.RawBody).toBe("");
+    expect(mockDeliverOutboundPayloads).not.toHaveBeenCalled();
+  });
 
   it("echoes current audio to the originating account but not quoted audio", async () => {
     const quoted = await attachment("quoted.ogg", createSafeAudioFixtureBuffer(2048), "audio/ogg");

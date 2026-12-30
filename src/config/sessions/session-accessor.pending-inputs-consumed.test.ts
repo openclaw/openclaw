@@ -1132,3 +1132,56 @@ it.each(["quote", "unknown"] as const)(
     expect(() => retry({ ...image, source })).toThrow("conflicts with the committed input");
   },
 );
+
+it("replays an unchanged quoted image written before source tracking", async () => {
+  const { buildPersistedUserTurnMessage } = await import("../../sessions/user-turn-transcript.js");
+  const id = "quoted-image";
+  const make = (url: string) =>
+    buildPersistedUserTurnMessage({
+      text: "see",
+      idempotencyKey: id + ":user",
+      media: [{ kind: "image", contentType: "image/jpeg", url, source: "quote" }],
+    });
+  const url = "media://inbound/image.jpg";
+  const old = make(url);
+  const media = old["__openclaw"]?.media;
+  if (!Array.isArray(media)) {
+    throw new Error("missing image");
+  }
+  Reflect.deleteProperty(media[0], "source");
+  const original = await stage(id, { message: old });
+  await promote(original);
+  await finish(original);
+  expect(pendingRows("input_id")).toEqual([]);
+  await expect(
+    request(id, { trackCompletion: true, message: make("media://inbound/changed.jpg") }),
+  ).rejects.toThrow("conflicts with the committed input");
+  const retry = await stage(id, { trackCompletion: true, message: make(url) });
+  expect(retry.message).toEqual(old);
+  await finish(retry);
+});
+
+it("rejects changing a fresh direct image to a quote after receipt retirement", async () => {
+  const { buildPersistedUserTurnMessage } = await import("../../sessions/user-turn-transcript.js");
+  const id = "fresh-image";
+  const make = (quoted: boolean) =>
+    buildPersistedUserTurnMessage({
+      text: "see",
+      idempotencyKey: id + ":user",
+      media: [
+        {
+          kind: "image",
+          contentType: "image/jpeg",
+          url: "media://inbound/image.jpg",
+          ...(quoted ? { source: "quote" as const } : {}),
+        },
+      ],
+    });
+  const original = await stage(id, { message: make(false) });
+  await promote(original);
+  await finish(original);
+  expect(pendingRows("input_id")).toEqual([]);
+  await expect(request(id, { trackCompletion: true, message: make(true) })).rejects.toThrow(
+    "conflicts with the committed input",
+  );
+});

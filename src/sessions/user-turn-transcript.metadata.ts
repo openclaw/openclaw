@@ -7,6 +7,7 @@ import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
+import { resolveMediaFactKind, type MediaFactInput } from "../media/media-facts.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
 import { readReplyRecipient } from "./reply-recipient.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
@@ -61,7 +62,7 @@ export function readSuggestedBy(value: unknown): UserTurnInput["suggestedBy"] {
 
 export function buildPersistedUserTurnMetadata(
   input: UserTurnInput,
-  normalizedMedia: readonly unknown[],
+  normalizedMedia: readonly MediaFactInput[],
 ): Record<string, unknown> {
   const senderId = normalizeOptionalString(input.sender?.id);
   const senderName = normalizeOptionalString(input.sender?.name);
@@ -124,13 +125,10 @@ export function buildPersistedUserTurnMetadata(
       : {}),
     ...(input.transport ? { transport: structuredClone(input.transport) } : {}),
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
-    ...(normalizedMedia.some((entry) => {
-      const fact = asOptionalRecord(entry);
-      return (
-        fact?.kind === "audio" ||
-        fact?.kind === "video" ||
-        (typeof fact?.contentType === "string" && /^(?:audio|video)\//u.test(fact.contentType))
-      );
+    ...(normalizedMedia.some((fact) => {
+      const kind = resolveMediaFactKind(fact);
+      // An explicit quote already identifies its source. Mark a missing source on new direct images.
+      return kind === "audio" || kind === "video" || (kind === "image" && !fact.source);
     })
       ? { mediaSourceRecorded: true }
       : {}),
