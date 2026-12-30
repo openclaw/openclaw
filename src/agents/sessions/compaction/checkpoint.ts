@@ -15,6 +15,7 @@ import {
   type ProviderStreamOptions,
 } from "@openclaw/ai/provider-types";
 import type {
+  AssistantHistoryMessage,
   AssistantMessage,
   Message,
   Model,
@@ -161,7 +162,7 @@ export type CheckpointRequest = (
 ) => Promise<CheckpointReply>;
 
 /** What the assistant told the user in this message: its text, or what it sent to this chat. */
-function readAssistantReply(message: AssistantMessage): string {
+function readAssistantReply(message: AssistantHistoryMessage): string {
   const sent = (Array.isArray(message.content) ? message.content : []).flatMap((block) => {
     if (block.type !== "toolCall" || block.name !== "message") {
       return [];
