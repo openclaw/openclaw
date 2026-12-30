@@ -1454,6 +1454,8 @@
 }
 
 .chat-text :where(.markdown-diagram-viewport) {
+  /* A panned diagram is wider than its frame, so the frame draws the focus ring. */
+  margin-top: 0.75em;
   display: block;
   width: 100%;
   min-width: 0;
@@ -1461,9 +1463,18 @@
   overscroll-behavior-inline: contain;
 }
 
-/* The scroll container would clip an outside ring. */
-.chat-text :where(.markdown-diagram-viewport .markdown-inline-image-button:focus-visible) {
-  outline-offset: -2px;
+
+.chat-text :where(.markdown-diagram-viewport .markdown-inline-image-button) {
+  margin-top: 0;
+}
+
+.chat-text .markdown-diagram-viewport .markdown-inline-image-button:focus-visible {
+  outline: none;
+}
+
+.chat-text :where(.markdown-diagram-viewport):has(:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 @media (max-width: 640px) {

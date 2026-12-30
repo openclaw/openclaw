@@ -164,6 +164,10 @@ suite.define(() => {
         await viewport.locator("button").focus();
         await page.keyboard.press("ArrowRight");
         await expect.poll(async () => (await scroll()).left).toBeGreaterThan(0);
+        // The ring belongs to the scroll frame, which cannot clip it.
+        expect(await viewport.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe(
+          "solid",
+        );
       },
     );
   });
