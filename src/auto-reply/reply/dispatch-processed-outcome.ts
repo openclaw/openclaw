@@ -1,9 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import type { DispatchProcessedOutcome } from "./dispatch-from-config.types.js";
 
 export type DispatchProcessedNote = {
-  outcome: DispatchProcessedOutcome;
+  outcome: "completed" | "skipped" | "error";
   reason?: string;
 };
 
