@@ -392,7 +392,7 @@ export class ConversationScribeWork {
         data.error.startsWith("No session found: ")
       ) {
         const window = this.windows.get(data.error.slice("No session found: ".length));
-        if (window && outstanding(window)) {
+        if (window && !window.probing && outstanding(window)) {
           window.state = "missing";
         }
         return;
@@ -650,7 +650,10 @@ export class ConversationScribeWork {
         Array.isArray(page.messages) &&
         !page.messages.length &&
         (page.pendingInputs === undefined ||
-          (inputs?.total === 0 && Array.isArray(inputs.items) && !inputs.items.length)) &&
+          (inputs?.total === 0 &&
+            (inputs.queuedCount === undefined || inputs.queuedCount === 0) &&
+            Array.isArray(inputs.items) &&
+            !inputs.items.length)) &&
         snapshot === this.snapshot &&
         this.windows.get(sessionKey) === window &&
         conversationReadActivity.get(page)?.scan === this.inventoryScan
