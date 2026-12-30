@@ -444,7 +444,7 @@ class ChatController internal constructor(
   ) {
     val settingsSnapshots = mutableMapOf<String, SessionSettingsSnapshot>()
     val historyUpdates = mutableListOf<Pair<Long, ChatSessionEntry>>()
-    var observedTitle: Pair<Long, ChatSessionEntry>? = null
+    var observedSession: Pair<Long, ChatSessionEntry>? = null
 
     fun reconcileSelected(sample: SessionListSample): ChatSessionEntry {
       var selected = sample.row
@@ -5270,7 +5270,7 @@ class ChatController internal constructor(
                   if (list == null || list.acceptsHistory(info, requestSequence)) {
                     rememberSelectedManualTitle(info, sessionKey, requestAgentId)
                     activeSessionReads.forEach { read ->
-                      if (read.gatewayScope == requestCacheScope && read.ownerAgentId == requestAgentId) read.observedTitle = requestSequence to info
+                      if (read.gatewayScope == requestCacheScope && read.ownerAgentId == requestAgentId) read.observedSession = requestSequence to info
                     }
                   }
                 }
@@ -5612,7 +5612,7 @@ class ChatController internal constructor(
           synchronized(gatewayScopeApplyLock) {
             refresh.settingsSnapshots.clear()
             refresh.historyUpdates.clear()
-            refresh.observedTitle = null
+            refresh.observedSession = null
             settingsMutationRevision(requestCacheScope) to historyRequestSequence.get()
           }
         val params = sessionListParams(requestAgentId, requestLimit, archived, offset = offset)
@@ -5649,15 +5649,21 @@ class ChatController internal constructor(
               if (activeIndex >= 0) {
                 val sample = SessionListSample(result[activeIndex], historyAtRequest)
                 activeHistoryReads.values.forEach { if (it.isCurrent()) it.list = sample }
-                val accepted = refresh.reconcileSelected(sample).withGatewayClock(parsed.clockOffsetMs)
-                result[activeIndex] = accepted
+                val observed = refresh.observedSession?.takeIf { (sequence, info) -> sample.acceptsHistory(info, sequence) }?.second
+                val selected = refresh.reconcileSelected(sample)
+                val accepted =
+                  if (observed != null && sample.replacesSession(selected, observed)) {
+                    observed.copy(ownerAgentId = requestAgentId)
+                  } else {
+                    selected
+                  }
+                result[activeIndex] = accepted.withGatewayClock(parsed.clockOffsetMs)
                 val window = historyWindow?.takeIf { it.owner.agentId == requestAgentId && it.owner == currentHistoryOwner() }
                 val previousId = window?.history?.sessionId
                 if (!archived && previousId != null && accepted.sessionId != null && previousId != accepted.sessionId) {
                   refreshHistoryForRecovery(reopenWindow = true)
                 }
-                val title = refresh.observedTitle?.takeIf { (sequence, info) -> sample.acceptsHistory(info, sequence) }
-                rememberSelectedManualTitle(title?.second ?: sample.row, activeSessionKey, requestAgentId)
+                rememberSelectedManualTitle(observed ?: sample.row, activeSessionKey, requestAgentId)
               }
               val page = if (append) mergeSessionRosterPages(_sessions.value, result, rosterNavigationOnlyKey) else result
               // Keep an off-page selection for navigation, not as part of the Gateway-ranked prefix.
