@@ -650,9 +650,8 @@ class GatewaySwitchFixture(GatewayFixture):
         # even if the legacy list removes it. Generic XDG uses the cache.
         package_bytes = local_package.read_bytes()
         package_cache = cache.read_bytes()
-        local_package.write_bytes(
-            package_bytes.replace(f"Exec={binary.name}\n".encode(), f"Exec={binary.name} %u\n".encode())
-        )
+        link_package = package_bytes.replace(f"Exec={binary.name}\n".encode(), f"Exec={binary.name} %u\n".encode())
+        local_package.write_bytes(link_package)
         lower = applications / "mimeapps.list"
         preferences.write_text(f"[Added Associations]\n{mime}={launcher.name};\n")
         lower.write_text(f"[Removed Associations]\n{mime}={launcher.name};\n")
@@ -664,8 +663,48 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("A lower removal displaced the added package")
         if any(p.read_bytes() != data for p, data in saved_routes.items()):
             raise RuntimeError("Startup changed the package or its association order")
-        preferences.unlink()
         lower.unlink()
+        # Generic XDG stops at the first cache entry, even when both
+        # OpenClaw IDs have been withdrawn and the next file is gone.
+        saved_handler = generated.read_bytes()
+        remaining = applications / "remaining.desktop"
+        remaining.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo router %u\nMimeType={mime};\n"
+        )
+        withdrawal = f"[Removed Associations]\n{mime}={launcher.name};{generated.name};\n".encode()
+        preferences.write_bytes(withdrawal)
+        for contents in (package_bytes, link_package):
+            local_package.write_bytes(contents)
+            generated.write_bytes(saved_handler)
+            cache.write_text(
+                f"[MIME Cache]\n{mime}={launcher.name};deleted.desktop;{generated.name};gone.desktop;{remaining.name};\n"
+                "text/plain=editor.desktop;\n"
+            )
+            app = restart_for_registration()
+            expect_handler(remaining.name)
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "router openclaw://dashboard":
+                    raise RuntimeError("Package removal stranded the remaining handler")
+            if local_package.read_bytes() != contents or preferences.read_bytes() != withdrawal:
+                raise RuntimeError("Withdrawing both IDs changed the package or saved associations")
+            if "text/plain=editor.desktop;" not in cache.read_text().splitlines():
+                raise RuntimeError("Package cleanup dropped an unrelated association")
+        preferences.unlink()
+        remaining.unlink()
+        generated.unlink()
+        # Dropping the scheme from a user copy must survive the next
+        # launch, when there is no longer a stale index to clean up.
+        system_row = system_index.read_bytes()
+        system_index.unlink()
+        local_package.write_bytes(link_package.replace(f"{mime};".encode(), b"text/plain;"))
+        cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+        for _ in (1, 2):
+            app = restart_for_registration()
+            expect_no_handler()
+            if generated.exists() or preferences.exists():
+                raise RuntimeError("Startup registered an alias for a withdrawn package")
+        system_index.write_bytes(system_row)
+        generated.write_bytes(saved_handler)
         local_package.write_bytes(package_bytes)
         cache.write_bytes(package_cache)
         local_package.rename(launcher)
@@ -1388,10 +1427,7 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("Recreating the only shared launcher changed its existing route")
             # The package can lose its association at the same time as a
             # separately selected image moves. Both must settle in one launch.
-            local_package = applications / launcher.name
-            local_package.write_bytes(package_bytes.replace(
-                f"Exec={binary.name}\n".encode(), f"Exec={binary.name} %u\n".encode(),
-            ))
+            local_package.write_bytes(link_package)
             preferences.write_bytes(single_default + f"[Removed Associations]\n{mime}={launcher.name};\n".encode())
             saved = {path: path.read_bytes() for path in (local_package, preferences, desktop)}
             cache.write_text(f"[MIME Cache]\n{mime}={launcher.name};{generated.name};\n")

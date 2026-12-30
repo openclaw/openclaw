@@ -630,9 +630,23 @@ fn update_cached_handler(
 enum PackageLauncher {
     DropsUrl(PathBuf),
     ForwardsUrl(PathBuf),
-    UserEntry { advertises: bool },
+    UserEntry { advertises: bool, drops_url: bool },
     Missing,
     Other,
+}
+
+#[cfg(target_os = "linux")]
+impl PackageLauncher {
+    fn drops_url(&self) -> bool {
+        matches!(
+            self,
+            Self::DropsUrl(_)
+                | Self::UserEntry {
+                    drops_url: true,
+                    ..
+                }
+        )
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1169,7 +1183,7 @@ fn saved_registration(
 ) -> Result<(Registration, bool), Box<dyn std::error::Error>> {
     let query_failed = xdg.is_none();
     let xdg = xdg.unwrap_or_default();
-    let bare = matches!(launcher, PackageLauncher::DropsUrl(_)).then_some(package);
+    let bare = launcher.drops_url().then_some(package);
     let installed_xdg = std::cell::LazyCell::new(|| resolved_handler(xdg));
     let active = |id: &str| !id.is_empty() && (id == gio || (id == xdg && *installed_xdg));
     let mut others: Vec<_> = [xdg, gio]
@@ -1244,8 +1258,15 @@ fn saved_registration(
     let mut check_association = true;
     let user_package = matches!(launcher, PackageLauncher::UserEntry { .. });
     let cached_package = user_package && user_cache.iter().any(|id| id == package);
-    let declared_package = matches!(launcher, PackageLauncher::UserEntry { advertises: true });
+    let declared_package = matches!(
+        launcher,
+        PackageLauncher::UserEntry {
+            advertises: true,
+            ..
+        }
+    );
     let mut index_package = declared_package
+        && bare.is_none()
         && user_cache.is_empty()
         && gio.is_empty()
         && (xdg == package || query_failed);
@@ -1491,7 +1512,9 @@ fn saved_registration(
         // Each desktop ID stops inheriting removals at its own directory.
         // A system package can sit below our generated user launcher.
         if legacy.is_some() {
-            if check_package && cached_package && !declared_package {
+            // The declaration stays withdrawn after its cache slot is
+            // gone. An explicit addition above still takes precedence.
+            if check_package && user_package && !declared_package {
                 package_removed = true;
             }
             if !matches!(launcher, PackageLauncher::ForwardsUrl(path) | PackageLauncher::DropsUrl(path) if path.parent() != Some(dir.as_path()))
@@ -1871,24 +1894,22 @@ fn register_handler(
             || !owns_entry(&launcher, Some(&path), exec)?
         {
             PackageLauncher::Other
-        } else if exec == Some(name) {
-            // Only a runnable legacy package can consume and drop a link.
-            // During removal its desktop file may outlive the command.
-            if glib::find_program_in_path(name).is_some() {
-                PackageLauncher::DropsUrl(path)
-            } else {
-                PackageLauncher::Missing
-            }
-        } else if command.as_deref() == Some(&format!("{} %u", name.to_string_lossy())) {
-            // A bare PATH command can work even when the resolved path
-            // needs quoting. Keep the working package in that case too.
+        } else if exec == Some(name)
+            || command.as_deref() == Some(&format!("{} %u", name.to_string_lossy()))
+        {
+            // Generic xdg-open can pass the URL even without a field
+            // code. A user-local opt-out must cover both package forms.
+            let drops_url = exec == Some(name);
             let binary = glib::find_program_in_path(name);
             if binary.is_none() {
                 PackageLauncher::Missing
             } else if path == applications.join(&launcher) && !path.is_symlink() {
                 PackageLauncher::UserEntry {
                     advertises: lists_handler(&entry, "Desktop Entry", "MimeType", &mime),
+                    drops_url,
                 }
+            } else if drops_url {
+                PackageLauncher::DropsUrl(path)
             } else if binary.is_some_and(|command| {
                 appimage.is_some()
                     || needs_quotes
@@ -1924,7 +1945,7 @@ fn register_handler(
     let declared = entry.value("Desktop Entry", "MimeType").ok();
     let types = declared.as_deref().unwrap_or_default();
     let advertises = types.split(';').any(|value| value == mime);
-    let drops_url = matches!(package, PackageLauncher::DropsUrl(_));
+    let drops_url = package.drops_url();
     let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
     let legacy_profile = profile.and_then(|_| {
         let id = handler_id(name, None);
@@ -1964,6 +1985,29 @@ fn register_handler(
         (installed, may_offer, legacy_profile),
         (&prior_order, advertises),
     )?;
+    // Both withdrawals can expose a deleted cache leader. Stop at
+    // the first surviving launcher even if its command is offline.
+    let stale_prefix = |update_generated: bool| {
+        let len = prior_order
+            .iter()
+            .take_while(|id| {
+                if *id == &generated {
+                    // The package-only write must keep a restored launcher.
+                    return update_generated
+                        || (!installed
+                            && matches!(action, Registration::Keep | Registration::RepairCommand)
+                            && missing_launcher(id));
+                }
+                (evict_package && *id == &launcher) || missing_launcher(id)
+            })
+            .count();
+        &prior_order[..len]
+    };
+    let package_removal = (evict_package && default.is_ok()).then(|| CacheAdjustment::Repair {
+        missing: stale_prefix(false),
+        local: &[],
+        expose: false,
+    });
     // Resolve the previous executable before any cache write. The
     // selected command can be on a disconnected drive.
     let finish = || {
@@ -1980,7 +2024,7 @@ fn register_handler(
             &mime,
             &launcher,
             position,
-            None,
+            package_removal,
             deadline,
         )
     };
@@ -2006,16 +2050,13 @@ fn register_handler(
             shared_fallback: true,
             ..
         } if default.is_ok() => {
-            let missing = prior_order
-                .iter()
-                .take_while(|id| *id == &generated || missing_launcher(id))
-                .count();
+            let missing = stale_prefix(true);
             let expose = !matches!(action, Registration::Removed { .. });
             if expose && !prior_order.is_empty() {
                 local = local_fallbacks(&applications, &mime, &[&generated, &launcher])?;
             }
             Some(CacheAdjustment::Repair {
-                missing: &prior_order[..missing],
+                missing,
                 local: &local,
                 expose,
             })
