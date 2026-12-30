@@ -114,14 +114,14 @@ class MainViewModelTest {
       val controller = ReflectionHelpers.getField<ChatController>(runtime, "chat")
       for ((rejection, message) in listOf(
         ErrorShape("INVALID_REQUEST", "changed", GatewayErrorDetails(code = null, canRetryWithDeviceToken = false, recommendedNextStep = null, reason = "session-changed")) to
-          "Could not update this thread. It may have moved, so open its menu again.",
+          "Could not update this thread. Refresh Threads, then open its menu again.",
         ErrorShape(
           "INVALID_REQUEST",
           "session is read-only for this connection",
           GatewayErrorDetails(code = "SESSION_PARTICIPATION_REQUIRED", canRetryWithDeviceToken = false, recommendedNextStep = null),
         ) to "You don't have permission to change this thread.",
         ErrorShape("FORBIDDEN", "missing scope") to "You don't have permission to change this thread.",
-        ErrorShape("INVALID_REQUEST", "invalid label") to "Could not update this thread. Try again.",
+        ErrorShape("INVALID_REQUEST", "invalid label") to "Could not update this thread. Refresh Threads, then open its menu again.",
       )) {
         val request: suspend (String, String?) -> String = { _, _ -> throw GatewayRequestRejected(rejection) }
         ReflectionHelpers.setField(controller, "requestGateway", request)

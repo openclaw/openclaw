@@ -1763,9 +1763,8 @@ class MainViewModel internal constructor(
     val message =
       when {
         !isConnected.value -> nativeString("Could not update this thread. Reconnect and try again.")
-        rejection?.details?.reason == "session-changed" -> nativeString("Could not update this thread. It may have moved, so open its menu again.")
         rejection?.code == "FORBIDDEN" || rejection?.details?.code == "SESSION_PARTICIPATION_REQUIRED" -> nativeString("You don't have permission to change this thread.")
-        else -> nativeString("Could not update this thread. Try again.")
+        else -> nativeString("Could not update this thread. Refresh Threads, then open its menu again.")
       }
     Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
   }
