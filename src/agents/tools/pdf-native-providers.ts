@@ -41,6 +41,8 @@ type NativePdfAnalysisParams = {
   signal?: AbortSignal;
 };
 
+type NativePdfAnalysis = { text: string; outputLimited: boolean };
+
 type NativePdfJsonRequest = {
   model?: Model;
   provider: string;
@@ -124,7 +126,7 @@ async function postNativePdfJson(params: NativePdfJsonRequest): Promise<Record<s
 
 export async function anthropicAnalyzePdf(
   params: NativePdfAnalysisParams & { maxTokens?: number },
-): Promise<string> {
+): Promise<NativePdfAnalysis> {
   const apiKey = normalizeSecretInput(params.apiKey);
   if (!apiKey) {
     throw new Error("Anthropic PDF: apiKey required");
@@ -213,10 +215,16 @@ export async function anthropicAnalyzePdf(
     throw new Error("Anthropic PDF returned no text.");
   }
 
-  return text.trim();
+  return {
+    text: text.trim(),
+    outputLimited:
+      json.stop_reason === "max_tokens" || json.stop_reason === "model_context_window_exceeded",
+  };
 }
 
-export async function geminiAnalyzePdf(params: NativePdfAnalysisParams): Promise<string> {
+export async function geminiAnalyzePdf(
+  params: NativePdfAnalysisParams,
+): Promise<NativePdfAnalysis> {
   const apiKey = normalizeSecretInput(params.apiKey);
   if (!apiKey) {
     throw new Error("Gemini PDF: apiKey required");
@@ -273,5 +281,8 @@ export async function geminiAnalyzePdf(params: NativePdfAnalysisParams): Promise
     throw new Error("Gemini PDF returned no text.");
   }
 
-  return text.trim();
+  return {
+    text: text.trim(),
+    outputLimited: isRecord(candidate) && candidate.finishReason === "MAX_TOKENS",
+  };
 }

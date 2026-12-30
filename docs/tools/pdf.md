@@ -74,7 +74,7 @@ Other URI schemes, including `data:` and `ftp://`, are not supported. Files that
 
 Used for `anthropic` and `google`. OpenClaw sends the PDF itself to the provider.
 
-`pages` and `password` do not work in this mode and cause an error. For encrypted PDFs, use a model from another provider.
+`pages` and `password` do not work in this mode and cause an error. For encrypted PDFs, use a model from another provider. To work on part of a PDF, name the pages in `prompt`.
 
 ### Extraction fallback mode
 
@@ -83,6 +83,10 @@ Used for every other provider. OpenClaw extracts text from the selected pages. I
 - Encrypted PDFs open with the `password` parameter.
 - If the model has no image input and the PDF has no extractable text, the tool fails.
 - If limits cut the document short, the result says that it is partial.
+
+### Long answers
+
+Each answer is limited to 4,096 output tokens, or fewer if the model's own limit is lower. Google models in native mode use the model's default limit instead. If the provider reports that the answer reached its limit, the result includes a `[Partial answer: ...]` notice. To get the rest of a long transcription, translation, or set of tables, ask for fewer pages at a time.
 
 ## Config
 

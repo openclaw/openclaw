@@ -61,7 +61,12 @@ import {
   prepareToolAuthProfileStore,
 } from "./model-config.helpers.js";
 import { anthropicAnalyzePdf, geminiAnalyzePdf } from "./pdf-native-providers.js";
-import { buildPdfExtractionContext, parsePageRange, resolvePdfInputs } from "./pdf-tool.helpers.js";
+import {
+  buildPdfExtractionContext,
+  parsePageRange,
+  renderPdfOutputLimitNotice,
+  resolvePdfInputs,
+} from "./pdf-tool.helpers.js";
 import {
   coercePdfModelConfig,
   type PdfToolActiveModel,
@@ -461,7 +466,7 @@ export function createPdfTool(options?: {
                   ? geminiAnalyzePdf
                   : undefined;
             if (analyzePdf) {
-              const text = await analyzePdf({
+              const { text, outputLimited } = await analyzePdf({
                 model,
                 apiKey,
                 modelId,
@@ -478,7 +483,13 @@ export function createPdfTool(options?: {
                 signal: modelSignal,
               });
               assertModelCurrent();
-              return { text, provider, model: modelId, native: true, truncationNotices: [] };
+              return {
+                text,
+                provider,
+                model: modelId,
+                native: true,
+                truncationNotices: outputLimited ? [renderPdfOutputLimitNotice(true)] : [],
+              };
             }
           }
 
@@ -532,6 +543,9 @@ export function createPdfTool(options?: {
           const message = modelSignal ? await abortable(modelSignal, completion) : await completion;
           assertModelCurrent();
           const text = coercePdfAssistantText({ message, provider, model: modelId });
+          if (message.stopReason === "length") {
+            truncationNotices.push(renderPdfOutputLimitNotice(false));
+          }
           return {
             text,
             provider,

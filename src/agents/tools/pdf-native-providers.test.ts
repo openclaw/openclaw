@@ -106,7 +106,7 @@ it.each(["Anthropic", "Gemini"])(
         : {}),
       signal: parent.signal,
     });
-    expect(result).toBe(anthropic ? "Analysis of PDF" : "Gemini PDF analysis");
+    expect(result.text).toBe(anthropic ? "Analysis of PDF" : "Gemini PDF analysis");
     const [url, opts] = expectReleasedRequest(fetchMock, parent, abortedAtFetch);
     expect(opts.headers.get(anthropic ? "x-api-key" : "x-goog-api-key")).toBe("test-key");
     const body = JSON.parse(opts.body);
@@ -252,7 +252,7 @@ it.each([
     ...(allow === undefined ? {} : { requestConfig: { request: { allowPrivateNetwork: allow } } }),
   });
   if (allow) {
-    await expect(request).resolves.toBe("ok");
+    await expect(request).resolves.toMatchObject({ text: "ok" });
   } else {
     await expect(request).rejects.toThrow(/private|SSRF|blocked/i);
   }
@@ -281,8 +281,23 @@ it.each([
     () =>
       Response.json({
         content: [{ type: "text", text: " first " }, null, { type: "text", text: "second " }],
+        stop_reason: "end_turn",
       }),
-    { text: "first second" },
+    { text: "first second", outputLimited: false },
+  ],
+  [
+    analyzeAnthropic,
+    () => Response.json({ content: [{ type: "text", text: "cut" }], stop_reason: "max_tokens" }),
+    { text: "cut", outputLimited: true },
+  ],
+  [
+    analyzeAnthropic,
+    () =>
+      Response.json({
+        content: [{ type: "text", text: "cut" }],
+        stop_reason: "model_context_window_exceeded",
+      }),
+    { text: "cut", outputLimited: true },
   ],
   [
     analyzeGemini,
@@ -304,11 +319,22 @@ it.each([
     () =>
       Response.json({
         candidates: [
-          { content: { parts: [{ text: " first " }, null, { text: "second " }] } },
+          {
+            content: { parts: [{ text: " first " }, null, { text: "second " }] },
+            finishReason: "STOP",
+          },
           { content: { parts: [{ text: "ignored candidate" }] } },
         ],
       }),
-    { text: "first second" },
+    { text: "first second", outputLimited: false },
+  ],
+  [
+    analyzeGemini,
+    () =>
+      Response.json({
+        candidates: [{ content: { parts: [{ text: "cut" }] }, finishReason: "MAX_TOKENS" }],
+      }),
+    { text: "cut", outputLimited: true },
   ],
 ] as const)(
   "handles successful response text and invalid payloads: %s / %s / %j",
@@ -318,7 +344,7 @@ it.each([
     if ("error" in expected) {
       await expect(result).rejects.toThrow(expected.error);
     } else {
-      await expect(result).resolves.toBe(expected.text);
+      await expect(result).resolves.toEqual(expected);
     }
   },
 );
