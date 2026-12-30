@@ -14,7 +14,10 @@ import {
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  getSessionEntryAsync,
+  isSameSessionOccurrence,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
@@ -535,12 +538,9 @@ export const dispatchTelegramMessage = async (
     );
     const topicNameBeforeLabel =
       initialTopic?.name ?? dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-    const topicSession = entry?.lifecycleRevision ?? entry?.sessionId;
-    const generatedForSession = initialTopic?.generatedForSession;
-    const eligible = generatedForSession
-      ? topicSession && generatedForSession !== topicSession
-      : (initialTopic?.nameIsImplicit ??
-        (!topicNameBeforeLabel || topicNameBeforeLabel === "New Thread"));
+    const eligible =
+      initialTopic?.nameIsImplicit ??
+      (!topicNameBeforeLabel || topicNameBeforeLabel === "New Thread");
     if (!eligible || entry?.label?.trim()) {
       return;
     }
@@ -561,22 +561,21 @@ export const dispatchTelegramMessage = async (
           return;
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
-        // A detached label can outlive /reset, even when the session ID is reused.
-        // Bypass the turn's memoized loader on both sides of the Telegram edit.
-        const canRename = async () => {
+        const isCurrentTopicSession = async () => {
           const current = await getSessionEntryAsync({
             storePath,
             sessionKey,
             readConsistency: "latest",
           });
-          if (
-            current?.sessionId !== entry?.sessionId ||
-            current?.lifecycleRevision !== entry?.lifecycleRevision ||
-            current?.label?.trim()
-          ) {
+          const sameOccurrence =
+            entry && current ? isSameSessionOccurrence(entry, current) : entry === current;
+          if (!sameOccurrence || current?.label?.trim()) {
             logVerbose("auto-topic-label: session changed, skipping rename");
             return false;
           }
+          return true;
+        };
+        const isTopicUnchanged = async () => {
           const observed = await peekTopicName(
             dispatchContext.chatId,
             topicThreadId,
@@ -584,30 +583,35 @@ export const dispatchTelegramMessage = async (
           );
           if (
             observed &&
-            (observed.name !== topicNameBeforeLabel ||
-              observed.generatedForSession !== generatedForSession ||
-              (observed.nameIsImplicit === false && !observed.generatedForSession))
+            (observed.name !== topicNameBeforeLabel || observed.nameIsImplicit === false)
           ) {
             logVerbose("auto-topic-label: topic name changed, skipping rename");
             return false;
           }
           return true;
         };
-        if (!(await canRename())) {
+        if (!(await isCurrentTopicSession()) || !(await isTopicUnchanged())) {
           return;
         }
         if (label !== topicNameBeforeLabel) {
           await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
-          if (!(await canRename())) {
+          if (!(await isTopicUnchanged())) {
             return;
           }
         }
         await updateTopicName(
           dispatchContext.chatId,
           topicThreadId,
-          { name: label, generatedForSession: topicSession },
+          { name: label },
           topicNameScope,
         );
+        if (
+          !(await isCurrentTopicSession()) ||
+          (await peekTopicName(dispatchContext.chatId, topicThreadId, topicNameScope))?.name !==
+            label
+        ) {
+          return;
+        }
         await context.turn.recordInboundSession({
           storePath: context.turn.storePath,
           sessionKey,

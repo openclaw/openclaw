@@ -81,6 +81,7 @@ export {
   getSessionEntryAsync,
   getSessionEntryByIdAsync,
 } from "./session-store-runtime-internal.js";
+export { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 export { SessionStoreAgentIdRequiredError } from "../config/sessions/paths.js";
 export { resolveMaintenanceConfigFromInput as resolveSessionMaintenanceConfig };
 export { rethrowIncognitoSessionError } from "../state/incognito-session-error.js";

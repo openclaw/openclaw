@@ -76,7 +76,6 @@ describe("topic-name-cache", () => {
     const legacy = await peekTopicName(42, 7, scope);
     expect(legacy?.name).toBe("Review an i...");
     expect(legacy?.nameIsImplicit).toBeUndefined();
-    expect(legacy?.generatedForSession).toBeUndefined();
     await expect(getTopicCreatorUserId(42, 7, scope)).resolves.toBe(42);
     for (const name of ["Manual", "Review an i..."]) {
       await updateTopicName(42, 7, { name }, scope);

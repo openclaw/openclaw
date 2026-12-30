@@ -16,7 +16,6 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 type TopicEntry = {
   name: string;
   nameIsImplicit?: boolean;
-  generatedForSession?: string;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
@@ -159,12 +158,9 @@ export async function updateTopicName(
   const creatorUserId = patch.creatorUserId ?? existing?.creatorUserId;
   const nameIsImplicit =
     patch.name === undefined ? existing?.nameIsImplicit : (patch.nameIsImplicit ?? false);
-  const generatedForSession =
-    patch.name === undefined ? existing?.generatedForSession : patch.generatedForSession;
   const merged: TopicEntry = {
     name: patch.name ?? existing?.name ?? "",
     ...(nameIsImplicit !== undefined ? { nameIsImplicit } : {}),
-    ...(generatedForSession ? { generatedForSession } : {}),
     updatedAt: nextUpdatedAt(scope),
     ...(iconColor !== undefined ? { iconColor } : {}),
     ...(iconCustomEmojiId !== undefined ? { iconCustomEmojiId } : {}),
@@ -186,9 +182,7 @@ export async function peekTopicName(
   chatId: number | string,
   threadId: number | string,
   scope?: string,
-): Promise<
-  Readonly<Pick<TopicEntry, "name" | "nameIsImplicit" | "generatedForSession">> | undefined
-> {
+): Promise<Readonly<Pick<TopicEntry, "name" | "nameIsImplicit">> | undefined> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   return state.store.get(cacheKey(chatId, threadId));

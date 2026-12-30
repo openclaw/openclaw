@@ -83,10 +83,14 @@ describeTelegramDispatch("DM topic label recovery", () => {
       generateTopicLabel.mockReturnValueOnce(pending.promise);
       const log = vi.spyOn(runtimeEnv, "logVerbose");
       const bot = createBot();
-      const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
-        mockDefaultSessionEntry({ sessionId: "replacement" });
-        return true as const;
-      });
+      let nativeTitle = "New Thread";
+      const edit = vi
+        .spyOn(bot.api, "editForumTopic")
+        .mockImplementationOnce(async (_chat, _thread, fields) => {
+          nativeTitle = fields?.name ?? nativeTitle;
+          mockDefaultSessionEntry({ sessionId: "replacement" });
+          return true as const;
+        });
       const context = topicContext("Review an invoice", "New Thread");
       const scope = resolveTelegramDirectTopicNameCacheScope(context.turn.storePath, "default");
       await updateTopicName(123, 777, { name: "New Thread", nameIsImplicit: true }, scope);
@@ -99,7 +103,8 @@ describeTelegramDispatch("DM topic label recovery", () => {
         expect(log).toHaveBeenCalledWith("auto-topic-label: session changed, skipping rename"),
       );
       expect(edit).toHaveBeenCalledTimes(change === "manual label" ? 0 : 1);
-      expect(await getTopicName(123, 777, scope)).toBe("New Thread");
+      expect(nativeTitle).toBe(change === "manual label" ? "New Thread" : "Invoice review");
+      expect(await getTopicName(123, 777, scope)).toBe(nativeTitle);
       expect(context.turn.recordInboundSession).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ ctx: expect.objectContaining({ ThreadLabel: "New Thread" }) }),
       );

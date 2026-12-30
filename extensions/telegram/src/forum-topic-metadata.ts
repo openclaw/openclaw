@@ -2,7 +2,6 @@ import type { Message } from "grammy/types";
 import {
   getTopicCreatorUserId,
   getTopicName,
-  peekTopicName,
   recordTopicCreation,
   updateTopicName,
 } from "./topic-name-cache.js";
@@ -35,17 +34,8 @@ export async function resolveTelegramForumTopicMetadata(params: {
     await recordCreation(created, msg.from?.id);
   }
   const edited = msg.forum_topic_edited;
-  const editEcho =
-    edited?.name && msg.from?.is_bot && msg.chat.type === "private"
-      ? await peekTopicName(chatId, threadId, scope)
-      : undefined;
   const patch = edited?.name
-    ? {
-        name: edited.name,
-        iconCustomEmojiId: edited.icon_custom_emoji_id,
-        generatedForSession:
-          editEcho?.name === edited.name ? editEcho.generatedForSession : undefined,
-      }
+    ? { name: edited.name, iconCustomEmojiId: edited.icon_custom_emoji_id }
     : msg.forum_topic_closed || msg.forum_topic_reopened
       ? { closed: Boolean(msg.forum_topic_closed) }
       : undefined;

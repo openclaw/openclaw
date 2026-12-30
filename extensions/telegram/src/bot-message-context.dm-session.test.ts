@@ -535,53 +535,93 @@ describe("Telegram recorded session destinations", () => {
     ]);
   });
 
-  it.each(["generated", "manual"])(
-    "respects a %s title across reset and model selection",
+  it.each(["generated", "manual", "unreported manual"])(
+    "preserves an established %s title across reset and model selection",
     async (kind) => {
       cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
       const label = vi
         .spyOn(replyRuntime, "generateConversationLabel")
         .mockResolvedValueOnce("Invoice review")
+        .mockResolvedValue("Hiking trip");
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      const text = (body: string) => receive(bot, { ...commandMessage(body), ...topic });
+      let nativeTitle: unknown;
+      apiCalls.mockImplementation((method, fields) => {
+        if (
+          method === "editForumTopic" &&
+          fields &&
+          typeof fields === "object" &&
+          "name" in fields
+        ) {
+          nativeTitle = fields.name;
+        }
+      });
+      await text("Review an invoice");
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
+      expect(nativeTitle).toBe("Invoice review");
+      await text("Check the total");
+      expect(label).toHaveBeenCalledTimes(1);
+      await text("/reset");
+      await simulateResetKeepingSessionId();
+      if (kind !== "generated") {
+        nativeTitle = "Personal";
+      }
+      if (kind === "manual") {
+        await receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name: "Personal" } }));
+      }
+      resetTelegramTopicNameCacheForTest();
+      await text("/model acp-antigravity/test-model");
+      await text("hello there!");
+      await text("Plan the hiking trip");
+      expect(label).toHaveBeenCalledTimes(1);
+      expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toHaveLength(1);
+      expect(nativeTitle).toBe(kind === "generated" ? "Invoice review" : "Personal");
+      expect(entry(privateTopicKey)?.topicName).toBe(
+        kind === "manual" ? "Personal" : "Invoice review",
+      );
+    },
+  );
+
+  it.each(["unnamed", "implicit"])(
+    "names the first task after reset in an %s topic",
+    async (kind) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValueOnce("NO_TOPIC")
         .mockResolvedValueOnce("NO_TOPIC")
         .mockResolvedValue("Hiking trip");
       onTestFinished(() => label.mockRestore());
       const bot = await createBot(false, true, cfg, true);
       const topic = { message_thread_id: 77, is_topic_message: true };
       const text = (body: string) => receive(bot, { ...commandMessage(body), ...topic });
-      await text("Review an invoice");
-      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
-      await text("Check the total");
-      expect(label).toHaveBeenCalledTimes(1);
-      if (kind === "manual") {
-        await receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name: "Personal" } }));
+      if (kind === "implicit") {
+        await receive(
+          bot,
+          serviceMessage({
+            ...topic,
+            forum_topic_created: { name: "hey", icon_color: 7322096, is_name_implicit: true },
+          }),
+        );
       }
+      await text("hey");
       await text("/reset");
       await simulateResetKeepingSessionId();
       resetTelegramTopicNameCacheForTest();
       await text("/model acp-antigravity/test-model");
-      expect(label).toHaveBeenCalledTimes(1);
       await text("hello there!");
       await text("Plan the hiking trip");
-      const edits = () =>
-        apiCalls.mock.calls
-          .filter(([method]) => method === "editForumTopic")
-          .map(([, fields]) => fields);
-      if (kind === "manual") {
-        expect(label).toHaveBeenCalledTimes(1);
-        expect(edits()).toHaveLength(1);
-        expect(entry(privateTopicKey)?.topicName).toBe("Personal");
-      } else {
-        await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Hiking trip"));
-        expect(edits()).toEqual([
-          expect.objectContaining({ name: "Invoice review" }),
-          expect.objectContaining({ name: "Hiking trip" }),
-        ]);
-        expect(label.mock.calls.map(([input]) => input.userMessage)).toEqual([
-          "Review an invoice",
-          "hello there!",
-          "Plan the hiking trip",
-        ]);
-      }
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Hiking trip"));
+      expect(apiCalls.mock.calls.filter(([method]) => method === "editForumTopic")).toEqual([
+        ["editForumTopic", expect.objectContaining({ message_thread_id: 77, name: "Hiking trip" })],
+      ]);
+      expect(label.mock.calls.map(([input]) => input.userMessage)).toEqual([
+        "hey",
+        "hello there!",
+        "Plan the hiking trip",
+      ]);
     },
   );
 
