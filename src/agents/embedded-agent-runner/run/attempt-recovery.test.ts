@@ -1543,6 +1543,61 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
+  it.each(
+    (["error", "body", "data"] as const).flatMap((carrier) =>
+      [false, true].flatMap((projected) =>
+        [
+          { responseStatus: 429, attemptStatus: 503, expected: 2_000 },
+          { responseStatus: 503, attemptStatus: 503, expected: 75_000 },
+          { responseStatus: 503, attemptStatus: 429, expected: 75_000 },
+          { responseStatus: 503, attemptStatus: 429, direct: true, expected: 2_000 },
+        ].map((test) => Object.assign({ carrier, projected }, test)),
+      ),
+    ),
+  )(
+    "paces SDK response.$carrier using its active transport and attempt ($responseStatus/$attemptStatus, direct $direct, projected $projected)",
+    async ({ carrier, projected, responseStatus, attemptStatus, direct, expected }) => {
+      const message = "Provider temporarily unavailable";
+      const primary = { message, status: 503 };
+      const attempt = { status: attemptStatus, message };
+      const timing = {
+        ...attempt,
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+      };
+      const error = Object.assign(new Error(message), {
+        status: 503,
+        headers: { "retry-after": "2" },
+        errorBody:
+          attemptStatus === 503
+            ? primary
+            : { ...primary, attempts: [{ ...attempt, details: attempt }] },
+        response: {
+          status: responseStatus,
+          [carrier]: direct ? timing : { attempts: [{ ...attempt, details: timing }] },
+        },
+      });
+      const projection = projected ? projectProviderError(error) : undefined;
+      const fixture = await recoverAfterTransportDrop({
+        ...(projection
+          ? { assistant: buildEmbeddedRunnerAssistant(projection) }
+          : promptError(error)),
+        noTools: true,
+        replaySafe: true,
+        providerRetryMaxRetries: 1,
+        providerRetryMaxDelayMs: 80_000,
+      });
+      expect(fixture.recovery.action).toBe("retry");
+      if (projection) {
+        await expect(fixture.recover()).resolves.toMatchObject({ action: "proceed" });
+        expect.soft(projection.retryAfterMs).toBe(expected);
+        expect(projection.errorBody).toContain(message);
+      } else {
+        await expect(fixture.recover()).rejects.toBe(error);
+      }
+      expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(expected, undefined);
+    },
+  );
+
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   const shortWait = { "retry-after": "2" };
   const rejectedBatch = JSON.stringify([

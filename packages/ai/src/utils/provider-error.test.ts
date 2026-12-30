@@ -302,6 +302,43 @@ describe("projectProviderError", () => {
     expect(projectProviderError(error).retryAfterMs).toBe(75_000);
   });
 
+  it.each(
+    (["error", "body", "data"] as const).flatMap((carrier) =>
+      [
+        { responseStatus: 429, attemptStatus: 503, expected: 2_000 },
+        { responseStatus: 503, attemptStatus: 503, expected: 75_000 },
+        { responseStatus: 503, attemptStatus: 429, expected: 75_000 },
+        { responseStatus: 503, attemptStatus: 429, direct: true, expected: 2_000 },
+      ].map((test) => Object.assign({ carrier }, test)),
+    ),
+  )(
+    "reconciles SDK response.$carrier timing for its active transport and attempt ($responseStatus/$attemptStatus, direct $direct)",
+    ({ carrier, responseStatus, attemptStatus, direct, expected }) => {
+      const message = "Provider temporarily unavailable";
+      const primary = { message, status: 503 };
+      const attempt = { status: attemptStatus, message };
+      const timing = {
+        ...attempt,
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+      };
+      const error = Object.assign(new Error(message), {
+        status: 503,
+        headers: { "retry-after": "2" },
+        errorBody:
+          attemptStatus === 503
+            ? primary
+            : { ...primary, attempts: [{ ...attempt, details: attempt }] },
+        response: {
+          status: responseStatus,
+          [carrier]: direct ? timing : { attempts: [{ ...attempt, details: timing }] },
+        },
+      });
+      const projection = projectProviderError(error);
+      expect(projection.retryAfterMs).toBe(expected);
+      expect(projection.errorBody).toContain(message);
+    },
+  );
+
   it("reserves room for retry timing after truncating a long SDK message", () => {
     const error = new APIError(
       429,

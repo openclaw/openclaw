@@ -1131,22 +1131,47 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     },
   );
 
+  const carrierWaitMessage = "Try again in 75 seconds";
   it.each(
-    [429, 503].flatMap((status) =>
-      [false, true].flatMap((managed) =>
-        [false, true].map((structured) => ({ status, managed, structured })),
-      ),
-    ),
+    [
+      { name: "matching text", response: { status: 503, error: carrierWaitMessage }, wait: 75_000 },
+      { name: "stale text", response: { status: 429, error: carrierWaitMessage }, wait: 2_000 },
+      {
+        name: "stale envelope",
+        response: { status: 429, error: { status: 429, message: carrierWaitMessage } },
+        wait: 2_000,
+      },
+      ...(["error", "body", "data"] as const).flatMap((carrier) => [
+        {
+          name: `matching response.${carrier}`,
+          response: { status: 503, [carrier]: { status: 503, message: carrierWaitMessage } },
+          wait: 75_000,
+        },
+        {
+          name: `stale direct response.${carrier}`,
+          response: { status: 503, [carrier]: { status: 429, message: carrierWaitMessage } },
+          wait: 2_000,
+        },
+        {
+          name: `selected proxy attempt in response.${carrier}`,
+          response: {
+            status: 503,
+            [carrier]: {
+              status: 503,
+              attempts: [{ status: 429, details: { status: 429, message: carrierWaitMessage } }],
+            },
+          },
+          wait: 75_000,
+        },
+      ]),
+    ].flatMap((test) => [false, true].map((managed) => Object.assign({ managed }, test))),
   )(
-    "uses matching response.error for Vertex retry ($status, managed $managed, structured $structured)",
-    async ({ status, managed, structured }) => {
+    "uses active Vertex response carrier timing ($name, managed $managed)",
+    async ({ response: carrierResponse, managed, wait }) => {
       vi.useFakeTimers();
       vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
       vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
-      const diagnostic = "Try again in 75 seconds";
-      const body = {
-        response: { status, error: structured ? { status, message: diagnostic } : diagnostic },
-      };
+      const body = { response: carrierResponse };
       const started = Date.now();
       const sentAt: number[] = [];
       guardedFetch.mockReset().mockImplementation(async () => {
@@ -1162,16 +1187,14 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
       );
       const pending = stream.result();
       await vi.runAllTimersAsync();
-      const retryLocally = status === 429 && !managed;
+      const retryLocally = wait === 2_000 && !managed;
       expect.soft(sentAt).toEqual(retryLocally ? [0, 2_000] : [0]);
       const result = await pending;
       expect(result).toMatchObject(
-        retryLocally
-          ? completedResponse
-          : { stopReason: "error", retryAfterMs: status === 503 ? 75_000 : 2_000 },
+        retryLocally ? completedResponse : { stopReason: "error", retryAfterMs: wait },
       );
       if (!retryLocally) {
-        expect(result.errorBody).toContain(diagnostic);
+        expect(result.errorBody).toContain(carrierWaitMessage);
       }
     },
   );

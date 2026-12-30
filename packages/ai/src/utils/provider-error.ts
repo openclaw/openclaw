@@ -5,6 +5,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { ownDataValue } from "../internal/provider-attempt.js";
 import {
   httpTimingStatus,
+  httpTimingStatusesConflict,
   resolveProviderErrorRetrySeconds,
   selectProviderErrorBody,
 } from "../internal/retry-after.js";
@@ -173,10 +174,9 @@ export function providerTimingBody(snapshot: unknown): {
   if (
     primaryFromResponse &&
     activeHttpStatus !== undefined &&
-    [response, preview, selectedAttempt ? undefined : record].some((carrier) => {
-      const status = httpTimingStatus(carrier);
-      return status !== undefined && status !== activeHttpStatus;
-    })
+    [response, preview, selectedAttempt ? undefined : record].some((carrier) =>
+      httpTimingStatusesConflict(activeHttpStatus, httpTimingStatus(carrier)),
+    )
   ) {
     // The SDK can preserve a previous response here even when it is the only body available.
     return { body: undefined, excludedPrimaryTiming: true };
@@ -206,12 +206,26 @@ export function providerTimingBody(snapshot: unknown): {
     if (!envelope || carrier === bodyValue) {
       return [];
     }
+    // A matching upstream attempt cannot make a different SDK response current.
+    if (
+      transport &&
+      [transport, envelope].some((entry) =>
+        httpTimingStatusesConflict(activeHttpStatus, httpTimingStatus(entry)),
+      )
+    ) {
+      return [];
+    }
     const {
       record: sdk,
       payload: sdkPayload,
       selectedAttempt: sdkAttempt,
     } = selectedTimingRecord(envelope);
-    if (!Array.isArray(sdk.details)) {
+    if (
+      !Array.isArray(sdk.details) ||
+      (transport &&
+        !sdkAttempt &&
+        httpTimingStatusesConflict(activeHttpStatus, httpTimingStatus(sdk)))
+    ) {
       return [];
     }
     const message = readProviderErrorField(sdk, "message");
@@ -225,20 +239,12 @@ export function providerTimingBody(snapshot: unknown): {
         return [];
       }
     }
-    const other = statuses([
-      sdk,
-      sdkPayload,
-      sdkAttempt,
-      // Keep the enclosing response status for a direct carrier. A proxy wrapper
-      // can legitimately report a different status than its selected attempt.
-      sdkAttempt ? undefined : transport,
-    ]);
+    const other = statuses([sdk, sdkPayload, sdkAttempt]);
     for (const numeric of [true, false]) {
       const sameKind = (value: string) => /^[1-5]\d{2}$/u.test(value) === numeric;
-      // Only a direct response owns the transport status. A proxy can wrap a different upstream status.
       const left =
         selected.find(sameKind) ??
-        (numeric && !selectedAttempt ? rejectionStatus(error)?.toString() : undefined);
+        (numeric && !selectedAttempt ? activeHttpStatus?.toString() : undefined);
       if (left && other.some((value) => sameKind(value) && left !== value)) {
         return [];
       }

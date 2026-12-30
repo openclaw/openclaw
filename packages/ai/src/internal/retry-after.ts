@@ -208,14 +208,13 @@ export function parseRetryAfterErrorTiming(
     const responseStatus = httpTimingStatus(response);
     const direct = parseRetryAfterHeadersTiming(ownDataValue(error, "headers"), nowMs, status);
     // A nested response for a different HTTP status cannot extend the active wait.
-    const responseTiming =
-      status !== undefined && responseStatus !== undefined && status !== responseStatus
-        ? undefined
-        : parseRetryAfterHeadersTiming(
-            ownDataValue(response, "headers"),
-            nowMs,
-            responseStatus ?? status,
-          );
+    const responseTiming = httpTimingStatusesConflict(status, responseStatus)
+      ? undefined
+      : parseRetryAfterHeadersTiming(
+          ownDataValue(response, "headers"),
+          nowMs,
+          responseStatus ?? status,
+        );
     const explicitSeconds = maxDefined(direct?.explicitSeconds, responseTiming?.explicitSeconds);
     const resetSeconds = maxDefined(direct?.resetSeconds, responseTiming?.resetSeconds);
     return explicitSeconds === undefined && resetSeconds === undefined
@@ -604,6 +603,13 @@ export function httpTimingStatus(record: unknown): number | undefined {
     : undefined;
 }
 
+export function httpTimingStatusesConflict(
+  active: number | undefined,
+  declared: number | undefined,
+): boolean {
+  return active !== undefined && declared !== undefined && active !== declared;
+}
+
 function normalizeHttpRetryRecord(
   value: unknown,
   remaining: number,
@@ -628,22 +634,23 @@ function normalizeHttpRetryRecord(
   }
   const response = asOptionalRecord(timingDetails(record.response));
   const responseStatus = httpTimingStatus(response);
-  if (
-    responseStatus !== undefined &&
-    transportStatus !== undefined &&
-    responseStatus !== transportStatus
-  ) {
-    // A nested response can carry a previous failure. Its timing belongs to that response.
+  if (httpTimingStatusesConflict(transportStatus, responseStatus)) {
     delete normalized.response;
   } else if (response) {
+    const carrierStatus = transportStatus ?? responseStatus;
     const retain = (carrier: unknown) => {
       const decoded = timingDetails(carrier);
+      // A direct carrier belongs to its response. Recursive selection supplies
+      // a separate status only when it follows a recorded proxy attempt.
+      if (httpTimingStatusesConflict(carrierStatus, httpTimingStatus(decoded))) {
+        return undefined;
+      }
       if (typeof decoded === "string") {
         return decoded;
       }
       return Array.isArray(decoded)
-        ? normalizeHttpDetails(decoded, remaining - 1, transportStatus)
-        : normalizeHttpRetryRecord(decoded, remaining - 1, transportStatus);
+        ? normalizeHttpDetails(decoded, remaining - 1, carrierStatus)
+        : normalizeHttpRetryRecord(decoded, remaining - 1, carrierStatus);
     };
     normalized.response = Object.fromEntries(
       HTTP_RESPONSE_CARRIERS.map((key) => [key, retain(response[key])]),
