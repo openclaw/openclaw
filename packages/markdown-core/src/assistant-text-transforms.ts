@@ -53,7 +53,7 @@ const INTERNAL_TRACE_HEAD_RE = new RegExp(
 
 export function stripMinimaxToolCallXml(
   text: string,
-  options?: { recoverUnclosed?: boolean },
+  options?: { recoverUnclosed?: boolean; onClosedPayload?: (start: number, end: number) => void },
 ): string {
   const encodedTransportBoundaryRe = /\]?<\]minimax\[>\[/g;
   const encodedToolCallOpenRe = /\]?<\]minimax\[>\[<tool_call>/g;
@@ -82,6 +82,7 @@ export function stripMinimaxToolCallXml(
     }
 
     const end = closeMatch.index + closeMatch[0].length;
+    options?.onClosedPayload?.(start, end);
     normalized += text.slice(envelopeCursor, start);
     if (sourceCodeRegions.some((region) => region.start >= start && region.end <= end)) {
       envelopeCursor = end;
@@ -131,6 +132,9 @@ export function stripMinimaxToolCallXml(
         continue;
       }
       end = close.index + close[0].length;
+      if (normalized === text) {
+        options?.onClosedPayload?.(start, end);
+      }
     }
     result += normalized.slice(cursor, start);
     cursor = end;
@@ -250,11 +254,20 @@ export function stripAssistantInternalTraceLines(text: string, preserveClosers =
   if (!INTERNAL_TRACE_HEAD_RE.test(text)) {
     return text;
   }
-  return stripLinesOutsideCode(
-    text,
-    (line) =>
-      (!preserveClosers || !/<\s*\//.test(line)) && INTERNAL_TRACE_LINE_RE.test(line.trim()),
-  );
+  return stripLinesOutsideCode(text, (line) => {
+    if (!INTERNAL_TRACE_LINE_RE.test(line.trim())) {
+      return false;
+    }
+    if (preserveClosers) {
+      const quoted = createQuotedStringScanner(line, 0);
+      for (const close of line.matchAll(/<\s*\//g)) {
+        if (!quoted(close.index)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
 }
 
 export function stripInvisibleAssistantText(text: string): string {

@@ -62,6 +62,19 @@ it.each([
   ).toBe(false);
 });
 
+it("does not join a split silence token through a thinking block", () => {
+  const message = {
+    ...assistant([
+      { type: "text", text: "<fin" },
+      { type: "thinking", thinking: "Checking." },
+      { type: "text", text: "al>NO_REPLY</final>" },
+    ]),
+    openclawSplitAnswer: true,
+  };
+  expect.soft(isSilentAssistantTranscriptMessage(message)).toBe(false);
+  expect(phaseText(message)).toBe("<fin\nal>NO_REPLY</final>");
+});
+
 it.each(["commentary", "final_answer"] as const)(
   "prefers a signed %s block to the settled split row phase",
   (phase) => {

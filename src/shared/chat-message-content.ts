@@ -270,13 +270,40 @@ export function readAssistantTextBlocksForPhase(
   return phase ? blocks[phase] : [];
 }
 
+function joinSelectedReplyBlocks<T>(
+  content: readonly unknown[],
+  selected: readonly T[],
+  text: (block: T) => string,
+) {
+  const groups: string[] = [];
+  let parts: string[] = [];
+  let index = 0;
+  for (const block of content) {
+    const next = selected[index];
+    if (next !== undefined && next === block) {
+      parts.push(text(next));
+      index++;
+    } else if (parts.length) {
+      groups.push(joinReplyBlocks(parts));
+      parts = [];
+    }
+  }
+  if (parts.length) {
+    groups.push(joinReplyBlocks(parts));
+  }
+  return groups.filter(Boolean).join("\n");
+}
+
 function inferredText(message: unknown, phase: AssistantPhase | undefined) {
   const blocks = inferredAnswerBlocks(message);
-  if (!blocks || typeof asOptionalRecord(message)?.text === "string") {
+  const entry = asOptionalRecord(message);
+  if (!blocks || !Array.isArray(entry?.content) || typeof entry.text === "string") {
     return null;
   }
   return phase
-    ? joinReplyBlocks(blocks[phase].map((block) => block.text).filter((text) => text.trim()))
+    ? joinSelectedReplyBlocks(entry.content, blocks[phase], (block) =>
+        block.text.trim() ? block.text : "",
+      )
     : "";
 }
 
@@ -413,7 +440,7 @@ function isSilentAssistantFromFacts(
   const selected = final.length > 0 ? final : blocks.filter((block) => !block.ignored);
   if (split && selected.length > 1) {
     const tagged = readTaggedReplyControl(
-      joinReplyBlocks(selected.map((block) => block.raw ?? "")),
+      joinSelectedReplyBlocks(blocks, selected, (block) => block.raw ?? ""),
     );
     if (tagged) {
       return tagged.text === undefined;

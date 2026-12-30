@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { consumeLineBreak, skipHorizontalWhitespace } from "../../tool-call-repair/src/grammar.js";
 import {
   scanLegacyBracketToolCallBlocks,
+  stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
 } from "./assistant-text-transforms.js";
 import { isInsideMarkdownCodeRegion as isInsideCode } from "./markdown-code-regions.js";
@@ -164,6 +165,7 @@ export function stripBlockToolResults(
   const source = blocks.map((block, index) => (separators[index] ?? "") + block).join("");
   const regions = findCodeRegions(source);
   const protect = (start: number, end: number) => regions.push({ start, end, block: false });
+  stripMinimaxToolCallXml(source, { recoverUnclosed: false, onClosedPayload: protect });
   stripRelevantMemoriesTags(source, true, protect);
   stripToolCallXmlTagsInternal(
     source,

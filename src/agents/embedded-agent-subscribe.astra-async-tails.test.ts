@@ -1435,6 +1435,10 @@ it.each<{
     ],
     ["Tool result: <think>", "<final>Counter B.</final>"],
     [
+      '<minimax:tool_call><invoke name="lookup">{"q":"[Tool Result for ID old]"}</invoke></minimax:tool_call><final>Counter B.</final>',
+      "Outside.",
+    ],
+    [
       '[Tool Call: lookup]\nArguments: {"query":"[Tool Result for ID old]"}\n<final>Counter B.</final>',
       "Outside.",
     ],
@@ -1488,6 +1492,11 @@ it.each<{
     text: "<final>Done.\nTool result: OK</final>\nOutside the answer.",
     recover: false,
     delivered: ["Done."],
+  },
+  {
+    text: '<final>First line\nTool result: {"example":"</final>"}\nSecond line</final>',
+    recover: false,
+    delivered: ["First line\nSecond line"],
   },
   {
     text: "<final>```ts\nconst n=1;\n```\n[[reply_to_current]]\nAfter</final>",
