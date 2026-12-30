@@ -24,6 +24,7 @@ import {
   createRuntimeConfigWriteApplication,
 } from "../../config/runtime-write-application.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
+import { isLoopbackGatewayUrl } from "../../gateway/net.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
@@ -150,12 +151,57 @@ async function linkOperatorAccount(
   }
 }
 
-function usesOtherGateway(cfg: OpenClawConfig): boolean {
+type SetupGatewayTarget = "local" | "remote" | "explicit" | "missing-remote";
+
+function sameLoopbackEndpoint(left: string, right: string): boolean {
+  if (!isLoopbackGatewayUrl(left) || !isLoopbackGatewayUrl(right)) {
+    return false;
+  }
+  const port = (url: URL) => url.port || (url.protocol === "wss:" ? "443" : "80");
+  const a = new URL(left);
+  const b = new URL(right);
+  return a.protocol === b.protocol && port(a) === port(b);
+}
+
+function resolveSetupGatewayTarget(cfg: OpenClawConfig): SetupGatewayTarget {
   try {
-    const { urlSource } = buildGatewayConnectionDetailsWithResolvers({ config: cfg });
-    return urlSource === "env OPENCLAW_GATEWAY_URL" || urlSource === "config gateway.remote.url";
+    const details = buildGatewayConnectionDetailsWithResolvers({ config: cfg });
+    if (details.remoteFallbackNote) {
+      return "missing-remote";
+    }
+    if (details.urlSource === "config gateway.remote.url") {
+      return "remote";
+    }
+    if (details.urlSource !== "env OPENCLAW_GATEWAY_URL") {
+      return "local";
+    }
+    const own = buildGatewayConnectionDetailsWithResolvers({
+      config: cfg,
+      ignoreEnvUrlOverride: true,
+    });
+    return own.urlSource === "local loopback" && sameLoopbackEndpoint(details.url, own.url)
+      ? "local"
+      : "explicit";
   } catch {
-    return true;
+    return "explicit";
+  }
+}
+
+function formatSetupGatewayCheck(target: SetupGatewayTarget): string {
+  const probe = formatRecoveryCommand("openclaw channels status --probe");
+  switch (target) {
+    case "remote":
+      return [
+        "This CLI uses a remote Gateway, which reads its own settings. In the Gateway's own environment, set up the channel and check it:",
+        "openclaw channels add",
+        "openclaw channels status --probe",
+      ].join("\n");
+    case "explicit":
+      return `This CLI checks the Gateway set by OPENCLAW_GATEWAY_URL. If that Gateway reads these settings, run:\n${probe}\nIf it has its own settings, set up the channel and run the check in that Gateway's own environment.`;
+    case "missing-remote":
+      return `gateway.mode is remote, but gateway.remote.url is missing, so the connection can't be checked yet. Set gateway.remote.url or switch gateway.mode to local, then run:\n${probe}`;
+    case "local":
+      return `To check that the channel connects, run:\n${probe}`;
   }
 }
 
@@ -391,21 +437,17 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
     })),
   );
   if (!clientHosted) {
-    const remote = usesOtherGateway(nextConfig);
-    const check = remote
-      ? [
-          "This CLI uses a remote Gateway, which reads its own settings. In the Gateway's own environment, set up the channel and check it:",
-          "openclaw channels add",
-          "openclaw channels status --probe",
-        ].join("\n")
-      : `To check that the channel connects, run:\n${formatRecoveryCommand("openclaw channels status --probe")}`;
+    const target = resolveSetupGatewayTarget(nextConfig);
+    const check = formatSetupGatewayCheck(target);
     if (prompter.plain) {
       await prompter.plain(check);
     } else {
       runtime.log(check);
     }
     await prompter.outro(
-      remote ? "Channel settings saved on this computer only." : "Channel settings saved.",
+      target === "remote"
+        ? "Channel settings saved on this computer only."
+        : "Channel settings saved.",
     );
   }
 }

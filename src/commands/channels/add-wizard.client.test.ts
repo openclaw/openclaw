@@ -172,31 +172,64 @@ it("logs the connection check when the prompter has no plain output", async () =
   }
 });
 
+it("sends terminal setup in remote mode to the Gateway's own environment", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  try {
+    const prompter = await runTerminalSetup({
+      gateway: { mode: "remote", remote: { url: "wss://gateway.example.test" } },
+    });
+
+    expect(prompter.plain).toHaveBeenCalledWith(remoteCheck);
+    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer only.");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it.each([
   {
-    name: "remote mode",
-    config: { gateway: { mode: "remote", remote: { url: "wss://gateway.example.test" } } },
-    env: {},
+    name: "this profile's own local address",
+    env: { OPENCLAW_GATEWAY_URL: "ws://localhost:19555" },
+    check:
+      "To check that the channel connects, run:\nopenclaw --profile work channels status --probe",
   },
   {
-    name: "an OPENCLAW_GATEWAY_URL override in local mode",
-    config: { gateway: { mode: "local" } },
+    name: "another address",
     env: { OPENCLAW_GATEWAY_URL: "wss://gateway.example.test" },
+    check:
+      "This CLI checks the Gateway set by OPENCLAW_GATEWAY_URL. If that Gateway reads these settings, run:\nopenclaw --profile work channels status --probe\nIf it has its own settings, set up the channel and run the check in that Gateway's own environment.",
   },
-] satisfies Array<{ name: string; config: OpenClawConfig; env: Record<string, string> }>)(
-  "sends terminal setup with $name to the Gateway's own environment",
-  async ({ config, env }) => {
-    vi.stubEnv("OPENCLAW_PROFILE", "work");
-    for (const [key, value] of Object.entries(env)) {
-      vi.stubEnv(key, value);
-    }
-    try {
-      const prompter = await runTerminalSetup(config);
+  {
+    name: "another local port",
+    env: { OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:19556" },
+    check:
+      "This CLI checks the Gateway set by OPENCLAW_GATEWAY_URL. If that Gateway reads these settings, run:\nopenclaw --profile work channels status --probe\nIf it has its own settings, set up the channel and run the check in that Gateway's own environment.",
+  },
+])("ends terminal setup for an OPENCLAW_GATEWAY_URL set to $name", async ({ env, check }) => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  for (const [key, value] of Object.entries(env)) {
+    vi.stubEnv(key, value);
+  }
+  try {
+    const prompter = await runTerminalSetup({ gateway: { mode: "local", port: 19555 } });
 
-      expect(prompter.plain).toHaveBeenCalledWith(remoteCheck);
-      expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer only.");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  },
-);
+    expect(prompter.plain).toHaveBeenCalledWith(check);
+    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved.");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+it("says the remote Gateway address is missing before suggesting a live check", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  try {
+    const prompter = await runTerminalSetup({ gateway: { mode: "remote" } });
+
+    expect(prompter.plain).toHaveBeenCalledWith(
+      "gateway.mode is remote, but gateway.remote.url is missing, so the connection can't be checked yet. Set gateway.remote.url or switch gateway.mode to local, then run:\nopenclaw --profile work channels status --probe",
+    );
+    expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved.");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
