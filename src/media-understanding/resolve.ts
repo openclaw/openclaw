@@ -18,6 +18,8 @@ import {
   resolveProviderRequestConfig,
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
+import type { redactProviderResponseErrorText } from "../agents/provider-request-header-redaction.js";
+import { createProviderResponseErrorTextRedactor } from "../agents/provider-response-error-redaction.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -116,6 +118,7 @@ type ImageRequestEndpoint = {
   baseUrl: string;
   headers: Record<string, string>;
   originBoundHeaderNames?: string[];
+  redactErrorText?: typeof redactProviderResponseErrorText;
   buildLocalServiceTarget?: (
     target: ConfiguredProviderLocalServiceTarget,
     createHeaders: (headers?: Record<string, string>) => HeadersInit,
@@ -172,6 +175,7 @@ export async function resolveImageRequestEndpoint(
   });
   let selected: Record<string, SecretInput | null> | undefined;
   let originBoundHeaderNames: string[] | undefined;
+  let redactErrorText: typeof redactProviderResponseErrorText | undefined;
   for (const { owner, headerNames, useBearer, useHeader } of layers) {
     if (!owner) {
       continue;
@@ -196,6 +200,7 @@ export async function resolveImageRequestEndpoint(
     );
     if (auth?.mode === "header") {
       originBoundHeaderNames = [auth.headerName];
+      redactErrorText = createProviderResponseErrorTextRedactor([auth.value]);
     }
   }
   const headers: Record<string, string> = {};
@@ -213,6 +218,7 @@ export async function resolveImageRequestEndpoint(
     baseUrl,
     headers,
     originBoundHeaderNames,
+    redactErrorText,
     buildLocalServiceTarget: (target, createHeaders) =>
       attachProviderLocalServiceReadinessHeaders(target, async () =>
         createHeaders(

@@ -62,7 +62,7 @@ it.each(["plain", "bearer"])(
         ? {
             request: {
               headers: { "X-API-Key": legacy },
-              auth: { mode: "header", headerName: "X-API-Key", value: named },
+              auth: { mode: "header", headerName: "X-API-Key", prefix: "Vision::", value: named },
             },
           }
         : {}),
@@ -72,7 +72,14 @@ it.each(["plain", "bearer"])(
         ? {
             provider: "ollama",
             model: "vision",
-            request: { auth: { mode: "header", headerName: "Authorization", value: named } },
+            request: {
+              auth: {
+                mode: "header",
+                headerName: "Authorization",
+                prefix: "Vision::",
+                value: named,
+              },
+            },
           }
         : undefined;
     let legacyAvailable = false;
@@ -97,8 +104,16 @@ it.each(["plain", "bearer"])(
     );
     const endpoint = await resolveImageRequestEndpoint(image, entry, resolveRequest, true, overlay);
     expect(endpoint?.headers).toEqual(
-      kind === "plain" ? { "X-API-Key": "vision-key" } : { Authorization: "vision-key" },
+      kind === "plain"
+        ? { "X-API-Key": "Vision::vision-key" }
+        : { Authorization: "Vision::vision-key" },
     );
+    expect(
+      endpoint?.redactErrorText?.(
+        "bare=vision-key wire=Vision::vision-key unused=legacy-plain legacy-bearer",
+        endpoint.headers,
+      ),
+    ).toBe("bare=*** wire=*** unused=legacy-plain legacy-bearer");
     expect(resolveRequest.mock.calls.some(([, names, bearer]) => names.length > 0 || bearer)).toBe(
       false,
     );
@@ -129,7 +144,9 @@ it.each(["plain", "bearer"])(
         : { Authorization: "Bearer legacy-bearer" }),
     });
     expect(endpoint?.headers).toEqual(
-      kind === "plain" ? { "X-API-Key": "vision-key" } : { Authorization: "vision-key" },
+      kind === "plain"
+        ? { "X-API-Key": "Vision::vision-key" }
+        : { Authorization: "Vision::vision-key" },
     );
   },
 );

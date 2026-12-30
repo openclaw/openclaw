@@ -2,9 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { attachModelProviderRequestTransport } from "../agents/provider-request-config.js";
-import type { ProviderStreamOptions } from "../llm/types.js";
+import type { ProviderStreamOptions, StreamFn } from "../llm/types.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   API_KEY_FIELD,
   imageRuntimeMocks,
@@ -15,6 +16,7 @@ import {
   installImageRuntimeTestHooks,
   preparedAuthStorage,
 } from "./image.test-support.js";
+import { resolveImageRequestEndpoint } from "./resolve.js";
 
 const {
   completeMock,
@@ -188,6 +190,79 @@ describe("describeImageWithModelCore", () => {
       }
       expect(resolveRequestEndpoint).toHaveBeenCalledTimes(api === "ollama" && deferred ? 1 : 0);
       expect(endpoint.buildLocalServiceTarget).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["HTTP", "clipped HTTP", "NDJSON"] as const)(
+    "redacts selected prefixed image auth from native %s failures",
+    async (responseKind) => {
+      const ref = { provider: "ollama", model: "vision-fixture" };
+      const baseUrl = "http://127.0.0.1:11434";
+      const credential = "violet/+parrot?credential-tail";
+      const rendered = `Vision::${credential}`;
+      const safe = "trace=id%252f7 \\u004a";
+      let detail = `vision rejected bare=${credential} wire=${rendered} chat=test-api-key; ${safe}`;
+      let expected = `vision rejected bare=*** wire=*** chat=***; ${safe}`;
+      if (responseKind === "clipped HTTP") {
+        const start = `vision rejected wire=${rendered}; `;
+        const paddingBytes = 8 * 1024 - Buffer.byteLength(start) - " bare=".length - 18;
+        const padding = "界".repeat(Math.floor(paddingBytes / 3)) + "x".repeat(paddingBytes % 3);
+        detail = `${start}${padding} bare=${credential}`;
+        expected = `vision rejected wire=***; ${padding} bare=***`;
+      } else if (responseKind === "NDJSON") {
+        detail += ` encoded=${Buffer.from(credential).toString("base64url")} uri=${encodeURIComponent(encodeURIComponent(credential))} preview=${credential.slice(0, 18)}...`;
+        expected += " encoded=*** uri=*** preview=***...";
+      }
+      const { createOllamaStreamFn } = await loadBundledPluginFacade<{
+        createOllamaStreamFn: (baseUrl: string) => StreamFn;
+      }>({ pluginId: "ollama", artifactBasename: "runtime-api.js" });
+      const nativeStream = vi.fn(createOllamaStreamFn(baseUrl));
+      registerProviderStreamForModelMock.mockReturnValue(nativeStream);
+      mockImageModel({ provider: ref.provider, id: ref.model, api: "ollama", baseUrl });
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+        expect(url).toBe("http://127.0.0.1:11434/api/chat");
+        const headers = new Headers(init.headers);
+        expect(headers.get("X-API-Key")).toBe("Vision::violet/+parrot?credential-tail");
+        expect(headers.get("Authorization")).toBe("Bearer test-api-key");
+        const body =
+          responseKind === "clipped HTTP" ? detail : JSON.stringify({ error: detail, status: 400 });
+        return new Response(responseKind === "NDJSON" ? `${body}\n` : body, {
+          status: responseKind === "NDJSON" ? 200 : 400,
+        });
+      });
+      const completion = describeImageWithModelCore(
+        request(ref, {
+          resolveRequestEndpoint: () =>
+            resolveImageRequestEndpoint(undefined, {
+              provider: "ollama",
+              baseUrl,
+              request: {
+                auth: {
+                  mode: "header",
+                  headerName: "X-API-Key",
+                  prefix: "Vision::",
+                  value: `  ${credential}  `,
+                },
+              },
+            }),
+        }),
+      );
+      await expect(completion).rejects.toThrow(
+        responseKind === "HTTP" ? JSON.stringify({ error: expected, status: 400 }) : expected,
+      );
+      const call = expectDefined(nativeStream.mock.results[0], "native image stream");
+      if (call.type !== "return") {
+        throw new Error("Expected a native image stream");
+      }
+      const output = await (await call.value).result();
+      expect(output.stopReason).toBe("error");
+      expect(output.errorMessage).toMatch(/^400\b/);
+      if (responseKind !== "clipped HTTP") {
+        expect(output.errorBody).toBe(JSON.stringify({ error: expected, status: 400 }));
+      }
+      expect(JSON.stringify(output)).not.toContain(credential);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(completeMock).not.toHaveBeenCalled();
     },
   );
 

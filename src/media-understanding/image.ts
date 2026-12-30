@@ -21,6 +21,7 @@ import {
   getModelProviderRequestTransport,
 } from "../agents/provider-request-config.js";
 import type { ModelProviderRequestTransportOverrides } from "../agents/provider-request-config.types.js";
+import type { redactProviderResponseErrorText } from "../agents/provider-request-header-redaction.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
@@ -39,6 +40,7 @@ import type { ImageDescriptionRequest, ImagesDescriptionRequest } from "./provid
 
 type ImageRequestEndpoint = NonNullable<ImagesDescriptionRequest["requestEndpoint"]> & {
   originBoundHeaderNames?: string[];
+  redactErrorText?: typeof redactProviderResponseErrorText;
   buildLocalServiceTarget?: (
     target: ConfiguredProviderLocalServiceTarget,
     createHeaders: (headers?: Record<string, string>) => HeadersInit,

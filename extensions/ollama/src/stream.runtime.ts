@@ -17,6 +17,7 @@ import type { ImageDescriptionRequest } from "openclaw/plugin-sdk/media-understa
 import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
+import type { redactProviderResponseErrorText } from "openclaw/plugin-sdk/provider-http";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import {
   applyProviderPayloadHook,
@@ -68,7 +69,8 @@ import {
   type OllamaToolCall,
   type OllamaToolCallNameOptions,
 } from "./stream-messages.js";
-import { parseNdjsonStream, type OllamaChatResponse } from "./stream-ndjson.js";
+import { parseOllamaNdjsonRecord } from "./stream-ndjson-record.js";
+import { readOllamaNdjsonLines, type OllamaChatResponse } from "./stream-ndjson.js";
 import type { OllamaLocalService } from "./stream-registration.js";
 import {
   createOllamaStreamCooperativeScheduler,
@@ -407,6 +409,7 @@ function resolveOllamaRequestTimeoutMs(
 type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
   requestEndpoint?: ImageDescriptionRequest["requestEndpoint"] & {
     originBoundHeaderNames?: string[];
+    redactErrorText?: typeof redactProviderResponseErrorText;
     buildLocalServiceTarget?: (
       target: Parameters<OllamaLocalService["acquire"]>[0],
       createHeaders: (headers?: Record<string, string>) => HeadersInit,
@@ -605,6 +608,7 @@ function createRawOllamaStreamFn(
           body: serializedBody,
           exactModel,
           shortcutModel: normalizeOllamaWireModelId(model.id, model.provider),
+          redactErrorText: endpoint?.redactErrorText,
           onResponse: (received) =>
             notifyProviderHttpResponse({ options, response: received, model }),
         }).catch((error: unknown) => {
@@ -767,7 +771,8 @@ function createRawOllamaStreamFn(
               : accumulatedRawContent;
           };
 
-          for await (const chunk of parseNdjsonStream(reader, headers)) {
+          for await (const line of readOllamaNdjsonLines(reader)) {
+            const chunk = parseOllamaNdjsonRecord(line, headers, endpoint?.redactErrorText);
             wait.stop();
             throwIfOllamaStreamAborted(options?.signal);
             notifyLlmRequestActivity(options?.signal);
