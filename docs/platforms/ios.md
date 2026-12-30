@@ -166,7 +166,7 @@ Hold a saved message. Tap an emoji above it to toggle it, or **+** for more. Tap
 
 ## Sessions
 
-The sidebar lists up to 15 recent top-level chats plus pinned chats. Recent transcripts stay readable offline.
+The sidebar lists up to 15 recent chats plus pins. OpenClaw preloads recent messages for offline reading unless Low Data Mode or Low Power Mode is on.
 
 Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat after it stops, choose **Chat actions** (•••) → **Archive**.
 

@@ -388,10 +388,15 @@ final class RootSidebarModel {
     private(set) var isRefreshing = false
     private(set) var sessionErrorText: String?
     private(set) var isSessionRosterComplete = false
+    @ObservationIgnored var recentChatTask: Task<Void, Never>?
+    private(set) var recentChatRefresh = 0
+    @ObservationIgnored var recentBatch: (owner: IOSSidebarOwner, authority: UInt64, pages: [OpenClawChatRecentPage])?
     private var loadedDrawerRosterAuthority: UInt64?
     private var cachedDrawerAttempt: (identity: String, authority: UInt64)?
     private var loadedDrawerPinsAuthority: UInt64?
     private var liveDrawerOwner: IOSSidebarOwner?
+    private var confirmedRosterAuthority: UInt64?
+    private(set) var recentCredentialBinding: String?
     private var refreshIndicatorOwner: IOSSidebarOwner?
 
     private var rosterGeneration = 0
@@ -604,6 +609,8 @@ final class RootSidebarModel {
         appModel.cachedSidebarCredentialBinding = cached.binding
         appModel.personalSidebarPins = cached.pins
         self.liveDrawerOwner = cached.owner
+        self.confirmedRosterAuthority = nil
+        self.recentCredentialBinding = cached.binding
         appModel.confirmedSidebarDrawer = self
         self.applyRoster(cached.snapshot, activeAgentID: cached.owner.agentID)
     }
@@ -664,7 +671,12 @@ final class RootSidebarModel {
         if rosterGeneration == self.rosterGeneration {
             switch loadedRoster {
             case let .success(loadedRoster):
-                _ = self.applyLoadedRoster(loadedRoster, appModel: appModel, pinsPrepared: true)
+                if self.applyLoadedRoster(loadedRoster, appModel: appModel, pinsPrepared: true),
+                   loadedRoster.isComplete, !loadedRoster.isCached
+                {
+                    self.recentBatch = nil
+                    self.recentChatRefresh &+= 1
+                }
             case let .failure(message):
                 self.sessionErrorText = self.pendingRosterOwner(appModel: appModel) == nil ? message : nil
             case .cancelled:
@@ -764,6 +776,8 @@ final class RootSidebarModel {
         self.applyRoster(roster, activeAgentID: appModel.chatDeliveryAgentId)
         if pinsPrepared, !roster.isCached, roster.isComplete, appModel.isOperatorGatewayConnected {
             self.liveDrawerOwner = appModel.sidebarOwner
+            self.confirmedRosterAuthority = appModel.operatorAuthorityGeneration
+            self.recentCredentialBinding = appModel.sidebarCredentialBinding
             appModel.confirmedSidebarDrawer = self
         }
         return true
@@ -781,6 +795,15 @@ final class RootSidebarModel {
         guard !added.isEmpty else { return false }
         self.sessions.append(contentsOf: added)
         return true
+    }
+
+    func hasDrawer(for owner: IOSSidebarOwner) -> Bool {
+        self.liveDrawerOwner == owner
+    }
+
+    func hasLiveRoster(for owner: IOSSidebarOwner, authority: UInt64) -> Bool {
+        self.hasDrawer(for: owner) && self.isSessionRosterComplete &&
+            self.confirmedRosterAuthority == authority && self.loadedDrawerPinsAuthority == authority
     }
 
     func pinnedRows(for owner: IOSSidebarOwner, matching keys: Set<String>) -> [OpenClawChatSessionEntry] {
