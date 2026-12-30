@@ -42,11 +42,15 @@ const UNKNOWN_ROUTE_REPLY =
   "This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private on again to finish, or restart the Gateway and then check with /private status.";
 const UNKNOWN_EXIT_REPLY =
   "This conversation may already be back on its normal session, or return to it after the Gateway restarts, so don't rely on it being private. Send /private off again to finish leaving, or restart the Gateway and then check with /private status.";
+const UNKNOWN_EXIT_RESET_REPLY = `${UNKNOWN_EXIT_REPLY} Your normal session was reset, so it starts fresh.`;
+const UNKNOWN_EXIT_NOT_RESET_REPLY = `${UNKNOWN_EXIT_REPLY} Your normal session was not reset; send /new there to start fresh.`;
 const STILL_PRIVATE_REPLY = "This session is still private.";
 const NOT_DURABLE_REPLY =
   "/private isn't available here: this channel can't keep a private conversation separate after the Gateway restarts. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const SHARED_MAIN_REPLY =
   "/private needs a separate DM session. Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.";
+const SHARED_GLOBAL_REPLY =
+  "/private needs a separate DM session, and this DM uses the shared global session. Ask the Gateway owner to route it to its own session.";
 
 export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/private", match: (body) => matchCommandPrefix(body, "/private") },
@@ -65,7 +69,11 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
         sessionKey: params.sessionKey,
       })
     ) {
-      return commandReply(SHARED_MAIN_REPLY);
+      return commandReply(
+        params.sessionKey.trim().toLowerCase() === "global"
+          ? SHARED_GLOBAL_REPLY
+          : SHARED_MAIN_REPLY,
+      );
     }
     const isPrivate = params.sessionEntry?.privateSession === true;
     if (mode === "" || mode === "status") {
@@ -258,14 +266,22 @@ async function resetAndLeave(
   bound: SessionBindingRecord,
   removeRoute: () => Promise<void>,
 ): Promise<CommandHandlerResult> {
+  let unconfirmed: string | undefined;
   try {
     await removeRoute();
   } catch (error) {
     const route = await routeAfterFailure(conversation, bound.targetSessionKey, error);
-    if (route !== "normal") {
+    if (route === "private") {
       return failedExit(route, formatErrorMessage(error));
     }
+    if (route === "unknown") {
+      unconfirmed = formatErrorMessage(error);
+    }
   }
+  const resetReply = () =>
+    unconfirmed === undefined
+      ? commandReply(PRIVATE_OFF_FRESH_REPLY)
+      : failedSwitch("off", unconfirmed, UNKNOWN_EXIT_RESET_REPLY);
   const { performGatewaySessionReset } = await import("../../gateway/session-reset-service.js");
   let committed = false;
   let reason: string;
@@ -281,21 +297,24 @@ async function resetAndLeave(
       },
     });
     if (reset.ok) {
-      return commandReply(PRIVATE_OFF_FRESH_REPLY);
+      return resetReply();
     }
     reason = reset.error.message;
   } catch (error) {
     reason = formatErrorMessage(error);
   }
   if (committed) {
-    return commandReply(PRIVATE_OFF_FRESH_REPLY);
+    return resetReply();
   }
   try {
     await restoreBinding(conversation, returnBindingOf(bound));
   } catch (error) {
     const route = await routeAfterFailure(conversation, bound.targetSessionKey, error);
-    if (route !== "normal") {
+    if (route === "private") {
       return failedExit(route, reason);
+    }
+    if (route === "unknown") {
+      return failedSwitch("off", reason, UNKNOWN_EXIT_NOT_RESET_REPLY);
     }
     return failedSwitch(
       "off",

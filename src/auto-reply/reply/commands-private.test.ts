@@ -59,7 +59,7 @@ let resolveFailsAfterBind = false;
 let bindAttempted = false;
 let lastBind: SessionBindingBindInput | undefined;
 let unbindFailure: string | Error | undefined;
-let lateUnbindFailure: string | undefined;
+let lateUnbindFailure: string | Error | undefined;
 let unbindRemovesNothing = false;
 let unbindSupported = true;
 let bindingsDurable = true;
@@ -178,7 +178,9 @@ beforeEach(() => {
       const removed = records.filter((r) => r.bindingId === input.bindingId);
       records.splice(0, records.length, ...records.filter((r) => r.bindingId !== input.bindingId));
       if (lateUnbindFailure) {
-        throw new Error(lateUnbindFailure);
+        throw typeof lateUnbindFailure === "string"
+          ? new Error(lateUnbindFailure)
+          : lateUnbindFailure;
       }
       return removed;
     },
@@ -318,12 +320,29 @@ it("keeps the private session when the binding write has an unknown outcome", as
 });
 
 it.each([
-  { place: "the global session", scope: "global", key: "global" },
-  { place: "an alias of the main session", scope: "per-sender", key: "main" },
-] as const)("refuses /private on in $place", async ({ scope, key }) => {
+  {
+    place: "the global session",
+    scope: "global",
+    key: "global",
+    advice: "Ask the Gateway owner to route it to its own session.",
+  },
+  {
+    place: "a DM routed to the global session",
+    scope: "per-sender",
+    key: "global",
+    advice: "Ask the Gateway owner to route it to its own session.",
+  },
+  {
+    place: "an alias of the main session",
+    scope: "per-sender",
+    key: "main",
+    advice: "Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.",
+  },
+] as const)("refuses /private on in $place", async ({ scope, key, advice }) => {
   const cfg = { session: { ...isolatedDms.session, scope } } as OpenClawConfig;
   const result = await handlePrivateCommand(params("/private on", cfg, { SessionKey: key }), true);
   expect(result?.reply?.text).toContain("/private needs a separate DM session");
+  expect(result?.reply?.text).toContain(advice);
   expect(records).toEqual([]);
 });
 
@@ -418,7 +437,7 @@ const unknownExit =
   "This conversation may already be back on its normal session, or return to it after the Gateway restarts, so don't rely on it being private. Send /private off again to finish leaving, or restart the Gateway and then check with /private status.";
 
 it.each([
-  { step: "removing the route", from: dmKey, resetFails: false, resets: 0 },
+  { step: "removing the route", from: dmKey, resetFails: false, resets: 1 },
   { step: "restoring the earlier route", from: "agent:main:focus", resetFails: false, resets: 0 },
   { step: "putting the private route back", from: dmKey, resetFails: true, resets: 1 },
 ])(
@@ -466,6 +485,43 @@ it.each([
     });
   },
 );
+
+it.each([
+  {
+    label: "resets the normal session",
+    resetError: undefined,
+    ending: "Your normal session was reset, so it starts fresh.",
+  },
+  {
+    label: "says the normal session was not reset",
+    resetError: "locked",
+    ending: "Your normal session was not reset; send /new there to start fresh.",
+  },
+])("$label when the removal took effect but its outcome is unknown", async (testCase) => {
+  await withOpenClawTestState({ label: "private-command-off-lost-ack" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await handlePrivateCommand(params("/private on", cfg), true);
+    const off = params("/private off", cfg, { SessionKey: records[0]!.targetSessionKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    lateUnbindFailure = unknownOutcome();
+    if (testCase.resetError) {
+      bindFailure = unknownOutcome();
+      resetMock.mockResolvedValueOnce({
+        ok: false,
+        error: { message: testCase.resetError },
+      } as never);
+    }
+    const reply = (await handlePrivateCommand(off, true))?.reply?.text;
+    expect(reply).toContain("Could not complete /private off: ");
+    expect(reply).toContain(`${unknownExit} ${testCase.ending}`);
+    expect(resetMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ key: dmKey, reason: "new" }),
+    );
+    expect(records).toEqual([]);
+  });
+});
 
 it("finishes /private off when removing the route reports a failure after it took effect", async () => {
   await withOpenClawTestState({ label: "private-command-off-late" }, async (state) => {
