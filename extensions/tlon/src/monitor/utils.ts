@@ -224,7 +224,10 @@ function renderInlineItem(item: unknown, topLevel = false, depth = 0, omitCode =
   if (depth >= MAX_INLINE_DEPTH) {
     return "";
   }
-  const inner = extractInlineText(nested, depth + 1, omitCode);
+  // Tlon ends quotes with a break that it does not display.
+  const lastBreak = blockquote && asNullableRecord(blockquote.at(-1));
+  const visible = lastBreak && "break" in lastBreak ? nested.slice(0, -1) : nested;
+  const inner = extractInlineText(visible, depth + 1, omitCode);
   if (bold) {
     return `**${inner}**`;
   }
@@ -281,7 +284,14 @@ export function extractMessageText(content: unknown, omitCode = false): string {
       }
 
       if (Array.isArray(verseRecord.inline)) {
-        return verseRecord.inline.map((item) => renderInlineItem(item, true, 0, omitCode)).join("");
+        const inlines = verseRecord.inline;
+        return inlines
+          .map((item, index) => {
+            const text = renderInlineItem(item, true, 0, omitCode);
+            const endsQuote = index < inlines.length - 1 && asNullableRecord(item)?.blockquote;
+            return endsQuote ? `${text}\n` : text;
+          })
+          .join("");
       }
 
       const block = asNullableRecord(verseRecord.block);

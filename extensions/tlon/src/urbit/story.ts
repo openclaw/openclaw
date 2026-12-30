@@ -88,13 +88,13 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
     render: (match) => ({ ship: expectDefined(match[1], "ship mention capture") }),
   },
   {
-    pattern: /^\*\*\*(?![\s*])((?:(?!\*\*\*).)+)(?<!\s)\*\*\*/,
+    pattern: /^\*\*\*(?![\s*])((?:(?!\*\*\*).)+)(?<![\s\p{Ps}\p{Pi}])\*\*\*/u,
     render: (match) => ({
       bold: [{ italics: parseInlineMarkdown(expectDefined(match[1], "bold italic body capture")) }],
     }),
   },
   {
-    pattern: /^\*\*(?!\s)((?:(?!\*\*).)+)(?<!\s)\*\*/,
+    pattern: /^\*\*(?!\s)((?:(?!\*\*).)+)(?<![\s\p{Ps}\p{Pi}])\*\*/u,
     render: (match) => ({
       bold: parseInlineMarkdown(expectDefined(match[1], "bold body capture")),
     }),
@@ -107,7 +107,12 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
     }),
   },
   {
-    pattern: /^\*(?!\s)([^*]+?)(?<!\s)\*/,
+    // An unmatched "**" stays whole when the next "*" opens a span instead of closing one.
+    pattern: /^\*\*(?=[^*]*[\p{P}\p{S}]\*[\p{L}\p{N}])/u,
+    render: () => "**",
+  },
+  {
+    pattern: /^\*(?!\s)([^*]+?)(?<![\s\p{Ps}\p{Pi}])\*/u,
     render: (match) => ({
       italics: parseInlineMarkdown(expectDefined(match[1], "italic body capture")),
     }),
@@ -120,7 +125,7 @@ const INLINE_MARKDOWN_RULES: ReadonlyArray<{
     }),
   },
   {
-    pattern: /^~~(?!\s)((?:(?!~~).)+)(?<!\s)~~/,
+    pattern: /^~~(?!\s)((?:(?!~~).)+)(?<![\s\p{Ps}\p{Pi}])~~/u,
     render: (match) => ({
       strike: parseInlineMarkdown(expectDefined(match[1], "strikethrough body capture")),
     }),
@@ -602,6 +607,10 @@ export function markdownToStory(markdown: string): Story {
         .map(parseInlinesWithBreaks);
       const blockquote = parts.flatMap((part) => part.inlines);
       if (blockquote.length > 0) {
+        // Tlon ignores the last break of a quote, so a trailing blank line needs one more.
+        if (!quoteLines.at(-1)) {
+          blockquote.push({ break: null });
+        }
         story.push({ inline: [{ blockquote }] });
       }
       story.push(...parts.flatMap((part) => part.imageBlocks));

@@ -28,9 +28,18 @@ it.each([
   "~zod please summarize:\n1. parent\n   - child",
   "- [ ] todo\n- [x] done",
   "> first\n> second\n>\n> third",
+  "> first\n>\n>",
 ])("extractMessageText keeps native structure from %j", (markdown) =>
   expect(extractMessageText(markdownToStory(markdown))).toBe(markdown),
 );
+
+it("extractMessageText hides the break that Tlon adds after a quote", () => {
+  const quote = { blockquote: ["first", { break: null }] };
+  expect(extractMessageText([{ inline: [quote] }])).toBe("> first");
+  expect(extractMessageText([{ inline: [quote, "reply", { break: null }] }])).toBe(
+    "> first\nreply",
+  );
+});
 
 const MAX_DEPTH = 100;
 const render = (...inline: unknown[]) => extractMessageText([{ inline }]);
