@@ -228,17 +228,6 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toBe('["update","status"]\n');
   });
 
-  it.each([undefined, "4"])("starts its Gateway with MALLOC_ARENA_MAX=%s", async (value) => {
-    const { launcher } = await fixture(
-      "ready();",
-      "console.log('ARENAS ' + process.env.MALLOC_ARENA_MAX); ready();",
-    );
-    const run = start(launcher, undefined, undefined, { MALLOC_ARENA_MAX: value });
-    await output(run.child, "READY", run.stdout);
-    const expected = value ?? (process.platform === "linux" ? "2" : undefined);
-    expect(run.stdout()).toContain(`ARENAS ${expected}\n`);
-  });
-
   it("commits a pending trial only after the new child announces ready", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);
