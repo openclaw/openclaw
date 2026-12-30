@@ -107,11 +107,12 @@ export async function resolveScopedAuthProfileStoreAsync(params: {
   profileId?: string;
   preferredProfile?: string;
 }): Promise<AuthProfileStore> {
+  const inheritedAuthDir =
+    params.cfg && params.agentDir ? resolveLegacyInheritedAuthDir(params.cfg) : undefined;
   return ensureAuthProfileStoreAsync(params.agentDir, {
     migrationProvider: params.provider,
     config: params.cfg,
-    inheritedAuthDir:
-      params.cfg && params.agentDir ? resolveLegacyInheritedAuthDir(params.cfg) : undefined,
+    inheritedAuthDir: inheritedAuthDir === params.agentDir ? undefined : inheritedAuthDir,
     profileId: params.profileId,
     externalCli: externalCliDiscoveryForProviderAuth(params),
   });
