@@ -56,6 +56,7 @@ describe("messaging delivery action classification", () => {
     ["conversations_send", {}, true, true, true],
     ["conversations_turn", {}, true, true, true],
     ["message", { action: "poll" }, false, true, true],
+    ["message", { action: "dice" }, false, true, true],
     ["message", { action: "threadCreate" }, false, true, true],
     ["message", { action: "edit" }, false, false, true],
     ["message", { action: "read" }, false, false, false],
