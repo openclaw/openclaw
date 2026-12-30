@@ -54,7 +54,6 @@ function windows(context: SessionActorMemoryStorageContext) {
     if (!state.hot.entry) {
       continue;
     }
-    // get() applies the disclosure policy once to each selected session owner.
     context.get(sessionKey);
     result.push({ sessionKey, window: state, historical: false });
     for (const window of state.historicalWindows.values()) {
@@ -137,7 +136,6 @@ export function readSessionActorMemoryUsage(
         const bodyAllowed =
           !budget || (bodyBytes <= 1024 * 1024 && headerBytes + bodyBytes <= remainingBytes);
         if (budget && (!headerAllowed || !bodyAllowed)) {
-          // Validate the owner's envelope before treating an omitted body as a current cache hit.
           const envelope =
             Buffer.byteLength(cached.valueJson) <= 64 * 1024
               ? decodeUsageCostRollupEnvelope(cached.valueJson, budget.pricingFingerprint)

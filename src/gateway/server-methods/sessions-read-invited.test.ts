@@ -1,13 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessage,
+  persistSessionTranscriptTurn,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionHistoryWorkerRequest } from "../../config/sessions/session-history-types.js";
@@ -21,6 +18,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { progressCardStore } from "../progress-card-store.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import * as transcriptPreview from "../session-transcript-preview.js";
@@ -28,6 +26,7 @@ import { chatHistoryHandlers } from "./chat-history-handler.js";
 import * as historyPages from "./chat-history-pages.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { progressCardHandlers } from "./progress-card.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 import { sessionReadHandlers } from "./sessions-read.js";
 import type { RespondFn } from "./types.js";
 
@@ -41,30 +40,23 @@ afterEach(() => vi.restoreAllMocks());
 
 async function withInvitedRead(
   run: (fixture: Awaited<ReturnType<typeof readFixture>>) => Promise<void>,
+  invitation = false,
 ) {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-    const fixture = await readFixture();
+    const fixture = await readFixture(invitation);
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     await run(fixture);
   });
 }
 
-async function readFixture() {
+async function readFixture(invitation: boolean) {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            agents: "*",
-            scopes: ["operator.sessions.read"],
-            // @ts-expect-error Runtime invitation policy precedes config enum activation in step 13.
-            sessions: { others: "invited" },
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      agents: "*",
+      scopes: ["operator.sessions.read"],
+      sessions: { others: "invited" },
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   const owner = ensureProfileForEmail("read-owner@invited.test");
@@ -84,17 +76,52 @@ async function readFixture() {
     visibility: "shared",
     createdActor: { type: "human", source: "profile", id: owner.id },
   });
-  await appendTranscriptMessage(scope, { message: { role: "user", content, timestamp: 1 } });
-  await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
+  if (invitation) {
+    await persistSessionTranscriptTurn(scope, {
+      expectedSessionId: sessionId,
+      messages: [
+        {
+          message: {
+            role: "user",
+            content: `@Member ${content}`,
+            timestamp: 1,
+            __openclaw: { humanMentions: [{ profileId: member.id, start: 0, end: 7 }] },
+          },
+          workerPreparation: {
+            prepareMentionInvitation: () => ({
+              invitation: {
+                addedBy: owner.id,
+                expectedEntry: {
+                  sessionId,
+                  visibility: "shared",
+                  incognito: undefined,
+                  createdActor: { type: "human", source: "profile", id: owner.id },
+                },
+                profiles: [{ profileId: member.id, aliases: [member.id], tokens: ["@Member"] }],
+              },
+              assertCurrent() {},
+            }),
+          },
+        },
+      ],
+      updateMode: "none",
+    });
+  } else {
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content, timestamp: 1, idempotencyKey: "invited-run:user" },
+    });
+    await addSessionMember(scope, { identityId: member.id, addedBy: owner.id });
+  }
   const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
   return {
+    scope,
     context,
     client,
     nonmember,
     async revoke() {
       expect(await removeSessionMember(scope, member.id)).not.toBeNull();
     },
-    dispatch(method: Method, viewer = client, signal?: AbortSignal) {
+    dispatch(method: Method, viewer = client, signal?: AbortSignal, inputRunIds?: string[]) {
       const respond = vi.fn<RespondFn>();
       const handler =
         method === "chat.history" ? chatHistoryHandlers[method] : sessionReadHandlers[method];
@@ -109,7 +136,7 @@ async function readFixture() {
         "session read handler",
       )({
         req: { type: "req", id: "invited-read", method },
-        params,
+        params: { ...params, ...(inputRunIds ? { inputRunIds } : {}) },
         client: viewer,
         context,
         respond,
@@ -120,6 +147,28 @@ async function readFixture() {
     },
   };
 }
+
+it("keeps exact input receipts inside the existing session read boundary", async () => {
+  await withInvitedRead(async (fixture) => {
+    const { client, nonmember } = fixture;
+    for (const viewer of [client, nonmember]) {
+      const { pending, respond } = fixture.dispatch("sessions.get", viewer, undefined, [
+        "invited-run",
+      ]);
+      await pending;
+      expect(respond.mock.calls[0]?.[1]).toMatchObject({
+        inputReceipts:
+          viewer === client
+            ? [{ runId: "invited-run", state: "consumed", consumedByEventId: expect.any(String) }]
+            : [],
+      });
+    }
+    await upsertSessionEntryCore(fixture.scope, { sessionId: "replacement", updatedAt: 2 });
+    const replaced = fixture.dispatch("sessions.get", client, undefined, ["invited-run"]);
+    await replaced.pending;
+    expect(replaced.respond.mock.calls[0]?.[1]).toMatchObject({ inputReceipts: [] });
+  });
+});
 
 function expectVisible(method: Method, respond: ReturnType<typeof vi.fn<RespondFn>>) {
   expect(respond).toHaveBeenCalledOnce();
@@ -159,6 +208,23 @@ function expectHidden(method: Method, respond: ReturnType<typeof vi.fn<RespondFn
   expect(JSON.stringify(respond.mock.calls)).not.toContain(content);
 }
 
+it("a committed original invitation grants history access and revocation hides the next read", () =>
+  withInvitedRead(async (fixture) => {
+    const member = fixture.dispatch("chat.history");
+    await member.pending;
+    expect(member.respond.mock.calls[0]?.[0]).toBe(true);
+    expect(member.respond.mock.calls[0]?.[1]).toMatchObject({
+      messages: [expect.objectContaining({ content: `@Member ${content}` })],
+    });
+    const outsider = fixture.dispatch("chat.history", fixture.nonmember);
+    await outsider.pending;
+    expectHidden("chat.history", outsider.respond);
+    await fixture.revoke();
+    const revoked = fixture.dispatch("chat.history");
+    await revoked.pending;
+    expectHidden("chat.history", revoked.respond);
+  }, true));
+
 it.for(methods)("%s exposes member content and hides the same session from nonmembers", (method) =>
   withInvitedRead(async (fixture) => {
     const member = fixture.dispatch(method);
@@ -174,16 +240,12 @@ it.for(["chat.history", "sessions.get", "sessions.preview"] as const)(
   "%s rechecks membership after its asynchronous read preparation",
   async (method, { signal }) =>
     withInvitedRead(async (fixture) => {
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const pause = async <T>(value: Promise<T>): Promise<T> => {
         const result = await value;
-        entered.resolve();
-        await release.promise;
+        await enteredGate.hold();
         return result;
       };
-      // Preserve the real read and its data; only hold its completed result before
-      // the handler consumes/publishes it, while the real membership writer commits.
       if (method === "chat.history") {
         const read = historyPages.readChatHistoryPage;
         vi.spyOn(historyPages, "readChatHistoryPage").mockImplementationOnce((...args) =>
@@ -206,27 +268,22 @@ it.for(["chat.history", "sessions.get", "sessions.preview"] as const)(
       }
       const request = fixture.dispatch(method, fixture.client, signal);
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            request.pending,
-            "read completed before reaching its preparation gate",
-          ),
+        await enteredGate.waitForEntry(
+          request.pending,
+          "read completed before reaching its preparation gate",
           signal,
         );
         expect(request.respond).not.toHaveBeenCalled();
         await fixture.revoke();
       } finally {
-        release.resolve();
+        enteredGate.release();
         await request.pending;
       }
       expectHidden(method, request.respond);
     }),
 );
 
-it("progressCard.get retains invited access and rechecks it before publishing a prepared card", async ({
-  signal,
-}) =>
+it("progressCard.get finishes an admitted invited read after revocation", async ({ signal }) =>
   withInvitedRead(async (fixture) => {
     await progressCardStore.put(sessionKey, { markdown: "Synthetic member-only plan" }, "main");
     const dispatch = (viewer = fixture.client) => {
@@ -249,11 +306,9 @@ it("progressCard.get retains invited access and rechecks it before publishing a 
     };
     const member = dispatch();
     await member.pending;
-    expect(member.respond).toHaveBeenCalledWith(
-      true,
-      { card: expect.objectContaining({ markdown: "Synthetic member-only plan" }) },
-      undefined,
-    );
+    expectRpcResult(member.respond, {
+      card: expect.objectContaining({ markdown: "Synthetic member-only plan" }),
+    });
     const hidden = {
       error: { code: "INVALID_REQUEST", message: expect.stringContaining("not found") },
     };
@@ -261,30 +316,29 @@ it("progressCard.get retains invited access and rechecks it before publishing a 
     await expect(outsider.pending).rejects.toMatchObject(hidden);
     expect(outsider.respond).not.toHaveBeenCalled();
 
-    const entered = createDeferred();
-    const release = createDeferred();
+    const enteredGate = createEnteredGate();
     const get = progressCardStore.get.bind(progressCardStore);
     vi.spyOn(progressCardStore, "get").mockImplementationOnce(async (...args) => {
       const card = await get(...args);
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       return card;
     });
     const request = dispatch();
-    const rejected = expect(request.pending).rejects.toMatchObject(hidden);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          request.pending,
-          "card read did not reach publication gate",
-        ),
+      await enteredGate.waitForEntry(
+        request.pending,
+        "card read did not reach publication gate",
         signal,
       );
       await fixture.revoke();
     } finally {
-      release.resolve();
-      await rejected;
+      enteredGate.release();
+      await request.pending;
     }
-    expect(request.respond).not.toHaveBeenCalled();
+    expectRpcResult(request.respond, {
+      card: expect.objectContaining({ markdown: "Synthetic member-only plan" }),
+    });
+    const next = dispatch();
+    await expect(next.pending).rejects.toMatchObject(hidden);
+    expect(next.respond).not.toHaveBeenCalled();
   }));

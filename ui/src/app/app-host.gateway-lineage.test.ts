@@ -137,7 +137,6 @@ afterEach(async () => {
   for (const dispose of mountedSurfaces.splice(0)) {
     dispose();
   }
-  // Standalone startup views load their panel registration while the splash is visible.
   await vi.dynamicImportSettled();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -274,14 +273,20 @@ describe("Control UI Gateway target lineage", () => {
         expect(gateway.snapshot.phase).toBe("reconnecting");
         await drawShell();
         expect(shellContainer.querySelector("openclaw-app-shell")).toBe(originalShell);
-        // Hello alone cannot authorize access to the old owner's correction.
-        admit(1, hello);
+        const sameOwner = nextRecovery === "synthetic-recovery-a";
+        const owner = sameOwner ? 0 : 1;
+        if (sameOwner) {
+          admit(0, hello);
+        } else {
+          const nextHello = { ...hello, auth: { ...hello.auth, recoveryScope: nextRecovery } };
+          admit(0, nextHello);
+          admit(1, nextHello);
+        }
         expect.soft(activeQueuedMessageEdit(state)).toBeNull();
         expect.soft(cancelQueuedMessageEdit(state)).toBe(false);
         expect(beginQueuedMessageEdit(state, captured.id)).toBe("unavailable");
-        recover(nextRecovery, 1);
+        recover(nextRecovery, owner);
         await vi.waitFor(() => expect(state.chatLoading).toBe(false));
-        const sameOwner = nextRecovery === "synthetic-recovery-a";
         const active = activeQueuedMessageEdit(state);
         const props = createComposerProps({
           queue: state.chatQueue,
@@ -302,17 +307,16 @@ describe("Control UI Gateway target lineage", () => {
             resumeQueuedMessageEditId: captured.id,
             attachmentsOverride: captured.attachments,
           });
-          expect(clients[1]!.request.mock.calls.map(([method]) => method)).not.toContain(
+          expect(clients[owner]!.request.mock.calls.map(([method]) => method)).not.toContain(
             "chat.send",
           );
         }
-        // Account isolation preserves the original owner's unsent bytes.
         expect(listStoredChatOutboxes(state)).toEqual(sameOwner ? outboxes : []);
         expect(sessionStorage.getItem(originalTarget.key)).toBe(originalBytes);
         expect(listStoredChatOutboxes(originalScope)).toEqual(outboxes);
         expect(shellContainer.querySelector("openclaw-app-shell")).toBe(originalShell);
         expect(pane.state).toBe(state);
-        expect(state.client).not.toBe(initialClient);
+        expect(state.client).toBe(clients[owner]);
         expect.soft(Boolean(active)).toBe(sameOwner);
         const editInput = composer.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input");
         expect.soft(editInput?.value ?? null).toBe(sameOwner ? captured.draftText : null);
@@ -349,8 +353,10 @@ describe("Control UI Gateway target lineage", () => {
     close(1, "remote refused");
 
     const { container } = await createGatewaySurface(gateway);
-    expect(container.innerHTML).toContain("<openclaw-app-shell");
-    expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    await vi.waitFor(() => {
+      expect(container.innerHTML).toContain("<openclaw-app-shell");
+      expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    });
   });
 
   it("re-scopes credentials when the login draft changes Gateway", async () => {
@@ -381,10 +387,12 @@ describe("Control UI Gateway target lineage", () => {
     starting(1);
     await draw();
 
-    expect(container.innerHTML).toContain("<openclaw-app-shell");
-    expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    await vi.waitFor(() => {
+      expect(container.innerHTML).toContain("<openclaw-app-shell");
+      expect(container.innerHTML).not.toContain("<openclaw-login-gate");
+    });
 
-    hello(1);
+    hello(1, { ...HELLO, auth: { role: "operator", scopes: ["operator.read"] } });
     await draw();
     await vi.dynamicImportSettled();
     await settleRootContent();

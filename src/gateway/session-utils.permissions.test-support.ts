@@ -18,7 +18,6 @@ const agentPermissionDirs = useAutoCleanupTempDirTracker((cleanup) =>
 );
 
 export async function withAgentPermissionState<T>(fn: () => Promise<T>): Promise<T> {
-  // Permission rows share empty provenance; only their persisted approval policy varies.
   agentPermissionStateDir ??= agentPermissionDirs.make("openclaw-agent-permission-");
   return withEnvAsync({ OPENCLAW_STATE_DIR: agentPermissionStateDir }, async () => {
     const current = execApprovalsStore.readExecApprovalsSnapshot();

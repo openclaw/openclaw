@@ -1,29 +1,3 @@
-/**
- * Native Code Mode burst-to-serial residency probe, using synthetic catalog/tool data.
- * node --import ./scripts/tsx.mjs scripts/perf/code-mode-worker-residency-measure.ts \
- *   <built-root> [owner-source=src/agents/code-mode-node.ts] [seconds=600] [interval-ms=2000] [width=8]
- * Add --smoke for a duration below ten minutes; smoke is setup evidence only.
- * Add --allocations in a separate diagnostic pass for main-isolate sampled allocations.
- * Node 26's native cumulative counter also records untraced main-isolate allocation,
- * including this probe's census work; worker allocations are outside that counter.
- * Add --snapshots <new-directory> for post-window native worker snapshots and heap
- * statistics. Snapshot collection forces GC outside the timed window; files stay local.
- * The alternate owner source replaces the canonical module through a load hook, so
- * its relative imports stay unchanged. The worker comes from the identified build.
- * Eight concurrent cells precede steady serial traffic; every cell crosses three
- * native tool boundaries and verifies fresh globals and its own tool responses.
- * Add --burst-interval-ms 45000 to repeat the burst between serial cells. Both
- * arrival schedules use fixed offsets after the initial burst; executions never
- * overlap between arrivals. Late starts are reported, never silently skipped.
- * Worker starts/hour includes the initial cold burst, normalized by measured time.
- * A final burst runs after timing and optional snapshots to expose restart latency;
- * its eight latency samples are context only and excluded from timed work totals.
- * Default serial p95 has 300 samples; p99 remains context below 1,000 samples.
- * Census samples are unforced heap usage, not retained size. Isolate-seconds use
- * native worker creation/exit events, checked against the Code Mode lifecycle census.
- * Natural post-major-GC old-generation bytes are reported separately when available.
- * GC reclaimed bytes are not allocated bytes; terminated heaps may be uncollected.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
@@ -337,7 +311,6 @@ try {
   const mainCpu = process.threadCpuUsage(threadCpuStart);
   const mainIsolateAllocatedBytes = getHeapStatistics().total_allocated_bytes - allocatedStart;
   const loadEnd = loadavg();
-  // Freeze timed GC evidence before profiler materialization, snapshots, and shutdown.
   const measuredGc = [...gc].map(([kind, entry]) =>
     Object.assign(
       { kind, durationMs: entry.durationMs, reclaimedBytes: entry.reclaimedBytes },
@@ -351,7 +324,6 @@ try {
     lifecycle?.started,
     "Native events did not account for every Code Mode worker",
   );
-  // Warm workers and scheduler jobs are unref'ed; await alone cannot keep snapshots alive.
   postWindowKeepAlive = globalThis.setInterval(() => {}, 1000);
   const allocation = inspector ? await inspector.post("HeapProfiler.stopSampling") : undefined;
   const postWindowHeaps = [];

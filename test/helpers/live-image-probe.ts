@@ -1,4 +1,3 @@
-// Live image probe helpers build tiny image fixtures for live provider tests.
 import { encodePngRgba, fillPixel } from "../../src/media/png-encode.js";
 
 const GLYPH_ROWS_5X7: Record<string, number[]> = {
@@ -87,7 +86,7 @@ function drawText(params: {
 }
 
 function measureTextWidthPx(text: string, scale: number) {
-  return text.length * 6 * scale - scale; // 5px glyph + 1px space
+  return text.length * 6 * scale - scale;
 }
 
 export function renderBitmapTextPngBase64(
@@ -346,6 +345,18 @@ export function renderSolidColorPngBase64(color: { r: number; g: number; b: numb
   });
   const png = encodePngRgba(buf, width, height);
   return png.toString("base64");
+}
+
+export function renderMarkedColorPngBase64(
+  color: { r: number; g: number; b: number },
+  mark: { r: number; g: number; b: number },
+): string {
+  const width = 192;
+  const height = 192;
+  const buf = Buffer.alloc(width * height * 4, 255);
+  fillRect({ buf, width, height, x: 0, y: 0, w: width, h: height, color });
+  fillRect({ buf, width, height, x: 144, y: 16, w: 32, h: 32, color: mark });
+  return encodePngRgba(buf, width, height).toString("base64");
 }
 
 export function renderCatFacePngBase64(): string {

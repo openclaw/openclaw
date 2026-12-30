@@ -32,7 +32,6 @@ function resolveBundledHooksDir(): string | undefined {
     return override;
   }
 
-  // Search compiled executables, npm packages, then source checkouts in that order.
   for (const resolveCandidate of [
     () => path.join(path.dirname(process.execPath), "hooks", "bundled"),
     () => path.join(path.dirname(fileURLToPath(import.meta.url)), "bundled"),
@@ -43,9 +42,7 @@ function resolveBundledHooksDir(): string | undefined {
       if (fs.existsSync(candidate)) {
         return candidate;
       }
-    } catch {
-      // A failed candidate does not prevent later installation layouts from resolving.
-    }
+    } catch {}
   }
   return undefined;
 }
@@ -98,8 +95,6 @@ function resolveHookDiscoveryRoots(
     ...filterStringEntries(opts?.config?.hooks?.internal?.load?.extraDirs)
       .filter((dir) => dir.trim())
       .map((dir) => {
-        // Resolve only the invocation base and home through the trimming resolver.
-        // The configured directory's whitespace belongs to its filesystem identity.
         const expanded = dir.startsWith("~")
           ? expandHomePrefix(dir, { home: resolveUserPath("~") })
           : dir;
@@ -118,7 +113,6 @@ function resolveHookDiscoveryRoots(
   ];
 }
 
-/** Prepare source-policy facts separately from executable, freshly discovered handlers. */
 export function prepareWorkspaceHookEntries(
   workspaceDir: string,
   opts?: HookDiscoveryOptions & {
@@ -153,8 +147,6 @@ export function prepareWorkspaceHookEntries(
       if (index >= 0) {
         entries.splice(index, 1);
       }
-      // A lost winner still shadows lower code. Its metadata can select an error
-      // or an intentional non-outcome, but can never supply executable handlers.
       entries.push({ ...previous, entry });
     }
     return entries;
@@ -201,7 +193,6 @@ export function prepareWorkspaceHookEntries(
   };
 }
 
-/** Inspect hooks best-effort without retaining an active generation's source obligations. */
 export function loadWorkspaceHookEntries(
   workspaceDir: string,
   opts?: HookDiscoveryOptions,

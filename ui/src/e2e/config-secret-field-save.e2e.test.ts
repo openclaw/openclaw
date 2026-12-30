@@ -48,13 +48,9 @@ const storedSnapshot = {
   parsed: storedConfig,
   raw: JSON.stringify(storedConfig),
 };
-// What the Gateway sends when the file holds "Bearer ${TOKEN}": redacted like plaintext, no text.
 const templateSnapshot = { ...storedSnapshot, raw: null };
-const includeSnapshot = {
-  ...storedSnapshot,
-  parsed: { logging: { $include: "./logging.json5" } },
-  raw: JSON.stringify({ logging: { $include: "./logging.json5" } }),
-};
+const include = { logging: { $include: "./logging.json5" } };
+const includeSnapshot = { ...storedSnapshot, parsed: include, raw: JSON.stringify(include) };
 
 async function openForm(page: Page, current: Record<string, unknown> = snapshot) {
   await page.clock.install();
@@ -88,7 +84,6 @@ suite.define(() => {
       await token.fill(PARTIAL);
       await save.waitFor();
       expect(await token.getAttribute("type")).toBe("password");
-      // Save and Cancel sit beside the field: the row keeps its height and the field its left edge.
       expect(await row.boundingBox()).toEqual(rowBefore);
       const field = (await token.boundingBox())!;
       expect(field.x).toBe(fieldBefore!.x);
@@ -121,7 +116,6 @@ suite.define(() => {
       expect(JSON.parse((request.params as { raw: string }).raw)).toEqual({
         logging: { apiToken: PARTIAL },
       });
-      // "Saving…" keeps the button's footprint, so the field doesn't move while it waits.
       expect(await save.getAttribute("aria-busy")).toBe("true");
       expect(await save.boundingBox()).toEqual(idleSave);
       const savingField = await token.boundingBox();
@@ -166,7 +160,10 @@ suite.define(() => {
       expect(await gateway.getRequests("config.patch")).toHaveLength(0);
       expect(await gateway.getRequests("config.set")).toHaveLength(0);
 
-      await token.fill(PARTIAL);
+      const ime = await page.context().newCDPSession(page);
+      await ime.send("Input.imeSetComposition", { text: "x", selectionStart: 1, selectionEnd: 1 });
+      await token.press("Enter");
+      await ime.send("Input.insertText", { text: PARTIAL });
       await gateway.deferNext("config.patch");
       await save.click();
       const request = await gateway.waitForRequest("config.patch");

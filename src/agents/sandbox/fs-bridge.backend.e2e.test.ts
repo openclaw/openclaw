@@ -2,10 +2,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  createSandboxedWriteTool,
-  wrapToolMemoryFlushAppendOnlyWrite,
-} from "../agent-tools.read.js";
+import { projectMemoryFlushWriteTool } from "../agent-tools.memory-flush.test-support.js";
+import { createSandboxedWriteTool } from "../agent-tools.read.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./remote-fs-bridge.test-helpers.js";
@@ -71,7 +69,7 @@ describe.runIf(process.platform !== "win32")("sandbox fs bridge local backend e2
     await Promise.all(
       notes.map(async (content) => {
         const bridge = createBridge();
-        const tool = wrapToolMemoryFlushAppendOnlyWrite(
+        const tool = projectMemoryFlushWriteTool(
           createSandboxedWriteTool({ root: workspaceDir, bridge }),
           { root: workspaceDir, relativePath, sandbox: { root: workspaceDir, bridge } },
         );
@@ -140,6 +138,30 @@ describe.runIf(process.platform !== "win32")("sandbox fs bridge local backend e2
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "preserves execute-only ancestor traversal in admitted mounted listings",
+    async () => {
+      const team = path.join(workspaceDir, "team");
+      await fs.mkdir(path.join(team, "inbox"), { recursive: true });
+      await fs.writeFile(path.join(team, "inbox/note.txt"), "ok");
+      await fs.chmod(team, 0o111);
+      try {
+        const bridge = createBridge();
+        const expectedPolicyPath = await bridge.resolveReadPolicyPath!({
+          filePath: "team/inbox",
+        });
+        await expect(
+          bridge.copySourceAdmission!.readDirectory({
+            filePath: "team/inbox",
+            expectedPolicyPath,
+          }),
+        ).resolves.toEqual([{ name: "note.txt", isDirectory: false, isFile: true }]);
+      } finally {
+        await fs.chmod(team, 0o755);
+      }
+    },
+  );
+
   it("streams a large file through pinned copy", async () => {
     const destinationPath = path.join(workspaceDir, "real/nested/large-copy.bin");
     const largeFileBytes = 64 * 1024 * 1024 + 17;
@@ -198,7 +220,6 @@ describe.runIf(process.platform !== "win32")("sandbox fs bridge local backend e2
     ).resolves.toBe("created");
     await expectContents("real/note.txt", "pinned-write");
 
-    // Post-authorization alias swap: the pinned write cannot be redirected.
     await fs.unlink(path.join(workspaceDir, "alias"));
     await fs.symlink(decoyDir, path.join(workspaceDir, "alias"));
     await bridge.writeFile({

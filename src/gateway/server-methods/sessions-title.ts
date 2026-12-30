@@ -3,16 +3,21 @@ import {
   errorShape,
   validateSessionsTitlePrepareParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareDashboardSessionTitle } from "../dashboard-session-title.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
+import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../../utils/absolute-deadline.js";
+import {
+  prepareDashboardSessionTitle,
+  sessionTitleModelDeadline,
+} from "../dashboard-session-title.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { prepareSessionCreateModelSelection } from "../session-create-model-selection.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -65,79 +70,91 @@ export const sessionTitleHandlers: GatewayRequestHandlers = {
         respond(true, { title: null });
         return;
       }
-      let capturedOperator: Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>;
-      try {
-        const personalSelection = await preparePersonalModelSelection(
-          { client, context, signal },
-          request.model,
-        );
-        const assertCallerCurrent = () => {
-          personalSelection?.assertCurrent();
-          requestAuthority.assertCurrent();
-          const currentCreationError = authorizeGatewaySessionCreation({
-            cfg: getCurrentConfig(),
+      const deadline = sessionTitleModelDeadline(cfg);
+      const expiry = new AbortController();
+      const operationSignal = signal ? AbortSignal.any([signal, expiry.signal]) : expiry.signal;
+      const prepare = async (): Promise<Parameters<RespondFn>> => {
+        let capturedOperator: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
+        try {
+          const personalSelection = await preparePersonalModelSelection(
+            { client, context, signal: operationSignal },
+            request.model,
+          );
+          expiry.signal.throwIfAborted();
+          const assertCallerCurrent = () => {
+            expiry.signal.throwIfAborted();
+            personalSelection?.assertCurrent();
+            requestAuthority.assertCurrent();
+            const currentCreationError = authorizeGatewaySessionCreation({
+              cfg: getCurrentConfig(),
+              client,
+              agentId: agent.agentId,
+            });
+            if (currentCreationError) {
+              throw new SessionMutationAuthorizationChangedError(currentCreationError);
+            }
+          };
+          capturedOperator = await prepareGatewayOperatorRunAuthority({
             client,
-            agentId: agent.agentId,
+            context,
+            hasCurrentClientAuthority,
+            invocationAuthority: { assertCurrent: assertCallerCurrent, signal: operationSignal },
           });
-          if (currentCreationError) {
-            throw new SessionMutationAuthorizationChangedError(currentCreationError);
-          }
-        };
-        capturedOperator = await captureGatewayOperatorRunAuthority({
-          client,
-          context,
-          hasCurrentClientAuthority,
-          invocationAuthority: { assertCurrent: assertCallerCurrent, signal },
-        });
-        assertCallerCurrent();
-        const selection = prepareSessionCreateModelSelection({
-          cfg,
-          agentId: agent.agentId,
-          input: catalog?.target ?? request.model,
-          operatorAuthority: capturedOperator?.authority,
-        });
-        if (!selection.ok) {
-          respond(false, undefined, selection.error);
-          return;
-        }
-        const entry = selection.selection;
-        if (!entry) {
-          respond(true, { title: null });
-          return;
-        }
-        const assertCurrent = () => {
           assertCallerCurrent();
-          const error = selection.validate?.();
-          if (error) {
-            throw new SessionMutationAuthorizationChangedError(error);
+          const selection = prepareSessionCreateModelSelection({
+            cfg,
+            agentId: agent.agentId,
+            input: catalog?.target ?? request.model,
+            operatorAuthority: capturedOperator?.authority,
+          });
+          if (!selection.ok) {
+            return [false, undefined, selection.error];
           }
-          capturedOperator?.authority.assertCurrent();
-        };
-        const title = await prepareDashboardSessionTitle({
-          cfg,
-          agentId: agent.agentId,
-          entry,
-          userMessage: request.message,
-          abortSignal: signal,
-          assertCurrent,
-          operatorAuthority: capturedOperator?.authority,
-        });
-        assertCurrent();
-        respond(true, { title });
-      } catch (error) {
-        const failure =
-          error instanceof ModelAccountConnectAuthorityError
-            ? errorShape(ErrorCodes.FORBIDDEN, error.message)
-            : error instanceof SessionMutationAuthorizationChangedError
-              ? error.error
-              : undefined;
-        if (!failure) {
-          throw error;
+          const entry = selection.selection;
+          if (!entry) {
+            return [true, { title: null }];
+          }
+          const assertCurrent = () => {
+            assertCallerCurrent();
+            const error = selection.validate?.();
+            if (error) {
+              throw new SessionMutationAuthorizationChangedError(error);
+            }
+          };
+          const title = await prepareDashboardSessionTitle({
+            cfg,
+            agentId: agent.agentId,
+            entry,
+            userMessage: request.message,
+            deadline,
+            abortSignal: operationSignal,
+            assertCurrent,
+            operatorAuthority: capturedOperator?.authority,
+          });
+          assertCurrent();
+          return [true, { title }];
+        } catch (error) {
+          const failure =
+            error instanceof ModelAccountConnectAuthorityError
+              ? errorShape(ErrorCodes.FORBIDDEN, error.message)
+              : error instanceof SessionMutationAuthorizationChangedError
+                ? error.error
+                : undefined;
+          if (!failure) {
+            throw error;
+          }
+          return [false, undefined, failure];
+        } finally {
+          capturedOperator?.release();
         }
-        respond(false, undefined, failure);
-      } finally {
-        capturedOperator?.release();
+      };
+      const result = await awaitWithinDeadline(prepare, deadline, monotonicNow);
+      if (result === ABSOLUTE_DEADLINE_EXPIRED) {
+        expiry.abort();
+        respond(true, { title: null });
+        return;
       }
+      respond(...result);
     },
   ),
 };

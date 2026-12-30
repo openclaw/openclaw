@@ -1,6 +1,5 @@
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 
-/** A rebuilt projection retains admissions only for the same installed source owner. */
 export function preservePluginSourceAdmissions(
   previous: InstalledPluginIndex | null,
   current: InstalledPluginIndex,

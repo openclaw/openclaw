@@ -35,8 +35,6 @@ export function isCompatibleSingletonRewrite(
   original: AttemptTranscriptMessage,
   prepared: AttemptTranscriptMessage,
 ): boolean {
-  // Hooks may redact content, but role and tool topology are journal-owned;
-  // accepting either rewrite would make the canonical replay structurally false.
   return (
     original.role === prepared.role &&
     (original.role !== "assistant" ||
@@ -109,8 +107,6 @@ export function isSameUserTurn(
       return false;
     }
   }
-  // The embedded-runner boundary identifies the active user as the last user
-  // and stamps it with this recorder timestamp; historical turns are ineligible.
   return (
     candidate.timestamp === current.timestamp &&
     userText(candidate.content) === userText(current.content)

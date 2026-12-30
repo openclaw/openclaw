@@ -1,4 +1,3 @@
-// Real isolated Gateway proof: catalog-declared model families reach the plugin requester reader.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
@@ -15,8 +14,6 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 const CUSTOM = "family-proof";
 const SESSION_KEY = "agent:main:family-proof";
 
-// Configured ClawRouter refs whose ids name a vendor. With a custom endpoint the plugin's
-// discovered inventory is not eligible, so no catalog metadata describes these rows.
 const ROUTED = ["anthropic/claude-opus-5-5", "openai/gpt-6.1-sol"];
 
 it(
@@ -76,7 +73,6 @@ it(
       reasoning: false,
       toolProfile: "minimal",
     });
-    // Merge keeps the bundled catalogs; replace would publish only this config's provider.
     config.models = {
       ...config.models,
       mode: "merge",
@@ -85,12 +81,7 @@ it(
         clawrouter: { baseUrl: `${baseUrl}/v1`, models: [] },
       },
     };
-    const visible = [
-      `${CUSTOM}/${CUSTOM}`,
-      // Kimi Code serves Moonshot's models from a static bundled catalog: no live discovery.
-      "kimi/k3",
-      ...ROUTED.map((id) => `clawrouter/${id}`),
-    ];
+    const visible = [`${CUSTOM}/${CUSTOM}`, "kimi/k3", ...ROUTED.map((id) => `clawrouter/${id}`)];
     config.agents!.defaults!.models = Object.fromEntries(
       visible.map((ref) => [
         ref,
@@ -125,7 +116,6 @@ it(
         onEvent: (event) => events.push(event),
       });
       try {
-        // A saved session row is the reader's authority; one model turn creates it.
         await client.request(
           "agent",
           {
@@ -136,6 +126,7 @@ it(
           },
           { expectFinal: true, timeoutMs: 120_000 },
         );
+        await client.request("models.list", { agentId: "main", sessionKey: SESSION_KEY });
         const readCatalog = async () => {
           const runId = randomUUID();
           await client.request("chat.send", {
@@ -166,7 +157,6 @@ it(
             extractFirstTextBlock(message) ?? "null",
           ) as PluginRequesterModelCatalog;
         };
-        // Read until the prepared inventory is published for the requester's session.
         let catalog: PluginRequesterModelCatalog | undefined;
         await vi.waitFor(
           async () => {
@@ -184,7 +174,6 @@ it(
         expect(families).toEqual({
           [`${CUSTOM}/${CUSTOM}`]: undefined,
           "kimi/k3": "moonshot",
-          // The ids name vendors, but no catalog declares these rows: nothing is inferred.
           "clawrouter/anthropic/claude-opus-5-5": undefined,
           "clawrouter/openai/gpt-6.1-sol": undefined,
         });

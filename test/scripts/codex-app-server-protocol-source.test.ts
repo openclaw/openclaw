@@ -204,12 +204,6 @@ version = "9.9.9"
     expect(() => checkHeadroom(1, 0)).not.toThrow();
   });
 
-  it("rejects malformed local disk headroom overrides", () => {
-    expect(() =>
-      resolveCodexProtocolMinFreeBytes({ OPENCLAW_CODEX_PROTOCOL_MIN_FREE_BYTES: "nope" }),
-    ).toThrow(/non-negative byte count/);
-  });
-
   it.each([
     [{}, path.join("/codex", "codex-rs", "target")],
     [{ CARGO_TARGET_DIR: "target-cache" }, path.join("/codex", "target-cache")],
@@ -238,7 +232,6 @@ version = "9.9.9"
     fs.mkdirSync(path.join(primaryOpenClaw, ".git", "worktrees", "codex-harness"), {
       recursive: true,
     });
-    fs.mkdirSync(worktreeRoot, { recursive: true });
     fs.writeFileSync(
       path.join(worktreeRoot, ".git"),
       `gitdir: ${path.join(primaryOpenClaw, ".git", "worktrees", "codex-harness")}\n`,

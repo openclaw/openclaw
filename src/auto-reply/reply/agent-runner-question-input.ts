@@ -29,7 +29,6 @@ type ReplyQuestionInputParams = Pick<
   | "sessionKey"
 >;
 
-/** Question-only runtimes accept answers without exposing ordinary steering. */
 export async function runReplyQuestionInput(
   params: ReplyQuestionInputParams,
 ): Promise<
@@ -50,6 +49,7 @@ export async function runReplyQuestionInput(
     params.steeringIntent?.kind === "new-execution" ||
     params.resetTriggered ||
     isExplicitFollowupCommandTurn(params.sessionCtx) ||
+    followupRun.controllerInput?.steer?.allowPendingUserInputAnswer === false ||
     opts?.messageInjectionDisposition === "accepted" ||
     !external ||
     !text ||
@@ -73,21 +73,28 @@ export async function runReplyQuestionInput(
     followupRun.controllerInput?.abortSignal.throwIfAborted();
     sourceAbort?.throwIfAborted();
     queuedAbort?.throwIfAborted();
-    followupRun.operatorAuthority?.assertCurrent();
   };
   const state = resolveReplyOperationRunState(opts);
+  // Publish custody before adoption can fail or cancel this incoming dispatch.
+  // Abandonment would reopen ingress and replay input that already has an outcome.
+  const settleConsumedInput = async () => {
+    try {
+      await admitFollowupRunLifecycle(followupRun);
+    } catch (error) {
+      logVerbose(`question input adoption failed after custody transferred: ${String(error)}`);
+    } finally {
+      completeFollowupRunLifecycle(followupRun, "consumed");
+    }
+  };
   const injection =
     followupRun.controllerInput && !followupRun.controllerInput.claim
       ? beginSessionControllerSourceInjection(followupRun.controllerInput, {
-          // A negative question probe can still continue into ordinary steering.
-          // Keep this source's FIFO barrier until that final injection decision.
           keepOrderOnDecline: true,
         })
       : undefined;
   let consumed = false;
   try {
     if (injection && !(await injection.admit())) {
-      // Only a cancelled source is finished here; one whose steer was declined stays queued input.
       const source = followupRun.controllerInput;
       return source?.retirementRequested || source?.abortSignal.aborted
         ? { handled: true, payload: undefined }
@@ -128,18 +135,18 @@ export async function runReplyQuestionInput(
         return {
           handled: true,
           payload: markReplyPayloadForSourceSuppressionDelivery({
-            text: `The answer was not sent: ${error.message}. Use the question controls in the Control UI, or check the active run and your permissions before retrying.`,
+            text: `The answer was not sent: ${error.message}. Use the question controls in the OpenClaw app, or check the active run and your permissions before retrying.`,
             isError: true,
           }),
         };
       }
-      // Validation precedes commitment: keep the question open and explain how to retry.
       const rejection = readQuestionRejection(error);
       if (rejection?.code === "INVALID_REQUEST" && rejection.reason === "QUESTION_INVALID_ANSWER") {
         const detail = error instanceof Error ? error.message.trim() : "";
         if (state) {
           state.admission = { status: "skipped", reason: "question-response-rejected" };
         }
+        await settleConsumedInput();
         return {
           handled: true,
           payload: markReplyPayloadForSourceSuppressionDelivery({
@@ -159,21 +166,13 @@ export async function runReplyQuestionInput(
     }
     consumed = true;
 
-    // Publish custody before adoption can fail or cancel this incoming dispatch.
-    // Neither outcome permits replay or aborting the independent question creator.
     if (state) {
       state.admission =
         outcome.status === "indeterminate"
           ? { status: "skipped", reason: "question-response-indeterminate" }
           : { status: "accepted", mode: "steer" };
     }
-    try {
-      await admitFollowupRunLifecycle(followupRun);
-    } catch (error) {
-      logVerbose(`question input adoption failed after custody transferred: ${String(error)}`);
-    } finally {
-      completeFollowupRunLifecycle(followupRun, "consumed");
-    }
+    await settleConsumedInput();
     return {
       handled: true,
       payload:
@@ -185,8 +184,6 @@ export async function runReplyQuestionInput(
           : undefined,
     };
   } finally {
-    // claimPendingAgentQuestionAnswerFromCaller owns the real dispatch and
-    // transcript receipt. Source cancellation cannot settle that work early.
     injection?.finish(consumed);
   }
 }

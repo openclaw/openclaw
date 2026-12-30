@@ -1,7 +1,31 @@
+import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export class SqliteSnapshotCleanupError extends Error {}
+
+export class SqliteSnapshotDirectoryBusyError extends SqliteSnapshotCleanupError {
+  override name = "SqliteSnapshotDirectoryBusyError";
+}
+
+export function classifyRetiredSqliteSnapshotRemovalError(
+  directory: string,
+  error: unknown,
+): unknown {
+  const code = extractErrorCode(error);
+  if (
+    error instanceof Error &&
+    "syscall" in error &&
+    (error.syscall === "rmdir" || error.syscall === "unlink") &&
+    (code === "EBUSY" || code === "ENOTEMPTY")
+  ) {
+    return new SqliteSnapshotDirectoryBusyError(
+      `SQLite retired snapshot directory removal is busy: ${directory}`,
+      { cause: error },
+    );
+  }
+  return error;
+}
 
 export class OpenClawStateOwnershipError extends Error {}
 
@@ -31,7 +55,6 @@ export class OpenClawStateExternalOwnershipError extends OpenClawStateOwnershipE
   }
 }
 
-// Worker error envelopes retain this name and identity across module reloads.
 export const SqliteCoordinatorError = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteCoordinatorError"),
   () =>
@@ -55,7 +78,6 @@ export function createSqliteLifecycleAggregateError(
   return new AggregateError(errors, message, { cause });
 }
 
-/** Keep the first failure as the cause while retaining independent cleanup errors. */
 export function throwSqliteLifecycleErrors(errors: unknown[], message: string): void {
   if (errors.length === 1) {
     throw errors[0];
@@ -65,7 +87,6 @@ export function throwSqliteLifecycleErrors(errors: unknown[], message: string): 
   }
 }
 
-/** Settle a synchronous SQLite operation and preserve both operation and cleanup failures. */
 export function runWithSqliteCleanup<T>(
   resource: { release: () => void },
   operationLabel: string,

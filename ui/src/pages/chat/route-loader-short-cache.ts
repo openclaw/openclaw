@@ -95,7 +95,6 @@ export function findLocalSessionReference(
   const slugMatches = slug
     ? matches.filter((row) => controlUiSessionSlug(row.displayName) === slug)
     : [];
-  // A stale name can narrow a short-id tie, but only slug matches resolve a slug-only URL.
   const narrowed = slugMatches.length || target.kind !== "short" ? slugMatches : matches;
   return narrowed.length === 1 ? narrowed[0] : undefined;
 }
@@ -113,13 +112,14 @@ export function findCachedShortSession(
 ): CachedShortSession | undefined {
   const search = new URLSearchParams(location.search);
   const locationKey = search.get(SESSION_NAVIGATION_KEY_PARAM)?.trim();
-  const handoffKey = consumeSessionNavigationHandoff(context.gateway, location.pathname);
+  const handoffKey = consumeSessionNavigationHandoff(
+    context.gateway,
+    location.pathname,
+  )?.sessionKey;
   const carriedKey = locationKey ?? handoffKey;
   const carriedByCurrentNavigation = Boolean(handoffKey && handoffKey === carriedKey);
   if (carriedKey) {
     const preserveHandoffForCanonicalReload = () => {
-      // Navigation-key cleanup can precede the pane consuming its draft/focus
-      // hint. Carry this validated key through both same-connection reloads.
       if (locationKey || search.get("draft") || search.get(SESSION_COMPOSER_FOCUS_PARAM) === "1") {
         prepareSessionNavigationHandoff(context.gateway, location.pathname, carriedKey);
       }

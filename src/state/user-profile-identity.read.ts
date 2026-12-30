@@ -12,6 +12,7 @@ import {
   selectProfileAccessEntries,
   selectUserProfileGitHubIdentities,
 } from "./user-profile-github-identity.js";
+import { readOpenClawIdProfileLinksInDatabase } from "./user-profile-openclaw-id.read.js";
 import {
   matchUserProfileReference,
   resolveCatalogProfile,
@@ -33,7 +34,6 @@ import type {
 export const profileCatalogPath = (options: OpenClawStateDatabaseOptions) =>
   path.resolve(options.path ?? resolveOpenClawStateSqlitePath(options.env ?? process.env));
 
-/** Worker hydration retains unknown legacy bindings without inventing their lifetime. */
 export function readUserProfileEmailBindings(
   db: EngineConnection,
   profileIds?: string | readonly string[],
@@ -67,7 +67,6 @@ export function readUserProfileEmailBindings(
   }));
 }
 
-/** Alias lookup is observational and never initializes profile storage. */
 export function readUserProfileSnapshotCommand(
   db: EngineConnection,
   command: Extract<
@@ -97,7 +96,6 @@ export function readUserProfileSnapshotCommand(
   );
 }
 
-/** Select one canonical profile; private fields never require projecting the directory. */
 export function readCatalogUserProfileAuthority(
   catalog: {
     rows: Map<string, ProfileDisplayRow>;
@@ -126,7 +124,6 @@ export function readCatalogUserProfileAuthority(
   };
 }
 
-/** Exact verified email/account facts from the retained catalog, including secondary accounts. */
 export function readCatalogGitHubEmailIdentity(
   catalog: Parameters<typeof readCatalogUserProfileAuthority>[0],
   accountId: number,
@@ -147,7 +144,6 @@ export function readCatalogGitHubEmailIdentity(
     : undefined;
 }
 
-/** In-memory counterpart of the bounded SQL selector for the Gateway catalog. */
 export function projectHasMultipleSessionSharingIdentities(
   rows: ReadonlyMap<string, ProfileDisplayRow>,
 ): boolean {
@@ -160,7 +156,6 @@ export function projectHasMultipleSessionSharingIdentities(
   return false;
 }
 
-/** True when session-sharing policy can distinguish at least two durable people. */
 export function selectHasMultipleSessionSharingIdentities(db: EngineConnection): boolean {
   const profiles = executeSqliteQuerySync(
     db,
@@ -174,15 +169,18 @@ export function selectHasMultipleSessionSharingIdentities(db: EngineConnection):
   return profiles.length >= 2;
 }
 
-/** Exact canonical identity and aliases selected on the caller's admitted connection. */
 export function selectUserProfileIdentityInDatabase(
   db: EngineConnection,
   profileId: string,
 ): UserProfileIdentity | undefined {
   const profile = selectResolvedUserProfileMetadataById(db, profileId);
+  const openclawIdAccountIds = profile
+    ? readOpenClawIdProfileLinksInDatabase(db, [profile.id]).map((link) => link.accountId)
+    : [];
   return (
     profile && {
       profileId: profile.id,
+      ...(openclawIdAccountIds.length ? { openclawIdAccountIds } : {}),
       role: profile.role ?? null,
       aliases: new Set(
         executeSqliteQuerySync(
@@ -197,7 +195,6 @@ export function selectUserProfileIdentityInDatabase(
   );
 }
 
-/** Read display rows and their one-hop aliases without creating profile storage. */
 export function selectUserProfileDisplaysInDatabase(
   db: EngineConnection,
   ids: readonly string[],
@@ -226,7 +223,6 @@ export function selectUserProfileDisplaysInDatabase(
         (row.merged_into !== null && typeof row.merged_into !== "string"),
     )
   ) {
-    // Native BLOB keys compare by value in SQLite, not by Map object identity.
     const displays: Map<string, Omit<ProfileDisplayRow, "role" | "created_at"> | undefined> =
       new Map();
     for (const id of ids) {
@@ -250,14 +246,12 @@ export function selectUserProfileDisplaysInDatabase(
   );
   return new Map(
     ids.map((id) => {
-      // Match native text binding before indexing the returned SQLite rows.
       const raw = byId.get(toUSVString(id));
       return [id, raw?.merged_into ? (byId.get(raw.merged_into) ?? raw) : raw];
     }),
   );
 }
 
-/** Project a bounded display cohort from the resident Gateway catalog. */
 export function projectUserProfileDisplays(
   ids: readonly string[],
   resolve: (id: string) => Omit<ProfileDisplayRow, "role" | "created_at"> | undefined,
@@ -270,11 +264,10 @@ export function projectUserProfileDisplays(
   );
 }
 
-/** Resolve display navigation against the resident Gateway catalog. */
 export function resolveUserProfileReferenceInCatalog(
   rows: Map<string, ProfileDisplayRow>,
   reference: string,
-  allowedProfileIds?: ReadonlySet<string>,
+  allowedProfileIds?: Pick<ReadonlySet<string>, "has">,
 ) {
   const allowed = (row: ProfileDisplayRow) =>
     !allowedProfileIds || allowedProfileIds.has(row.merged_into ?? row.id);

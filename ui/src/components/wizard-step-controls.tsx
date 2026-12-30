@@ -12,8 +12,9 @@ import { SensitiveInput } from "./sensitive-input.tsx";
 import { ChannelPicker, type ChannelPickerOption } from "./solid/channel-picker.tsx";
 import { Checkbox } from "./solid/checkbox.tsx";
 import { Icon } from "./solid/icon.tsx";
+import { InlineAlert } from "./solid/inline-alert.tsx";
 import "../styles/wizard-step-controls.css";
-import { ModelSetupSignIn } from "./wizard-sign-in.tsx";
+import { ModelSetupSignIn, PasteSignIn } from "./wizard-sign-in.tsx";
 
 registerEnglishCatalog(registerModelSetupEnglish);
 
@@ -24,13 +25,13 @@ type WizardStepControlsProps = {
   busy: boolean;
   inputId: string;
   validationErrorId?: string;
+  validationError?: string | null;
   onValueChange: (value: unknown) => void;
   onAnswer: (value: unknown) => void;
   onAutofocusRef?: (element: HTMLElement) => void;
   confirmAffirmativeLabel?: string;
   leadingAction?: JSX.Element;
   externalAuthInput?: boolean;
-  /** Model-setup sign-in identity: Gateway brand id (icon) and display name. */
   brandId?: string;
   providerLabel?: string;
   signInIcon?: JSX.Element;
@@ -65,13 +66,7 @@ function Message(props: WizardStepControlsProps) {
       <div class={stepClass(props, "message")}>
         <Show
           when={props.presentation === "model-setup"}
-          fallback={
-            <>
-              {"\n        "}
-              {formatUiExternalText(props.step.message!)}
-              {"\n      "}
-            </>
-          }
+          fallback={formatUiExternalText(props.step.message!)}
         >
           <For each={formatUiExternalText(props.step.message!).split("\n\n")} keyed={false}>
             {(paragraph, index) => <p class={index === 0 ? undefined : "muted"}>{paragraph()}</p>}
@@ -217,15 +212,9 @@ function Answer(
     <Show
       when={props.presentation === "channels"}
       fallback={
-        <Show
-          when={
-            (props.presentation === "model-setup" && !props.externalAuthInput) ||
-            props.leadingAction
-          }
-          fallback={button}
-        >
+        <Show when={props.presentation === "model-setup" || props.leadingAction} fallback={button}>
           <ActionRow
-            modal={props.presentation === "model-setup" && !props.externalAuthInput}
+            modal={props.presentation === "model-setup"}
             class="wizard-step__actions wizard-step__actions--split"
           >
             {props.leadingAction}
@@ -244,12 +233,12 @@ function Answer(
 }
 
 function TextForm(props: WizardStepControlsProps) {
-  // Channel drafts stay in the input until submit; unrelated refreshes must not overwrite them.
   const value = createMemo(() => (typeof props.value === "string" ? props.value : ""));
   const focusText = () => props.presentation === "model-setup";
+  const pasteUrl = () => (props.externalAuthInput ? props.step.externalUrl : undefined);
+  const label = () =>
+    pasteUrl() ? t("modelSetup.wizard.pasteLabel") : formatUiExternalText(props.step.message ?? "");
   let form: HTMLFormElement | undefined;
-  // Disabling the field while a reply is pending drops its focus to the page. When the reply
-  // settles on this step (e.g. a validation rejection), give it back unless focus moved elsewhere.
   createPendingFocus(() => props.busy, {
     requested: (busy, wasBusy) => !busy && wasBusy === true,
     focus: () => {
@@ -275,16 +264,21 @@ function TextForm(props: WizardStepControlsProps) {
         );
       }}
     >
-      <Show when={props.step.message}>
-        <div class={stepClass(props, "message")}>
-          {/* This pre-wrap message retains the original Lit label spacing. */}
-          {"\n              "}
-          <label for={props.inputId}>{formatUiExternalText(props.step.message!)}</label>
-          {"\n            "}
-        </div>
+      <Show when={pasteUrl()} fallback={<SignIn {...props} waiting={false} />}>
+        {(url) => (
+          <PasteSignIn
+            url={url()}
+            brandId={props.brandId}
+            providerLabel={props.providerLabel}
+            icon={props.signInIcon}
+            titled={props.presentation === "model-setup"}
+          />
+        )}
       </Show>
-      <Show when={!props.externalAuthInput}>
-        <SignIn {...props} waiting={false} />
+      <Show when={label()}>
+        <div class={stepClass(props, "message")}>
+          <label for={props.inputId}>{label()}</label>
+        </div>
       </Show>
       <Show
         when={props.step.sensitive && props.onToggleSensitiveVisibility}
@@ -294,7 +288,7 @@ function TextForm(props: WizardStepControlsProps) {
             class="input"
             name="wizard-text"
             type={props.step.sensitive ? "password" : "text"}
-            autocomplete={props.step.sensitive ? "off" : "on"}
+            autocomplete={props.step.sensitive || pasteUrl() ? "off" : "on"}
             placeholder={props.step.placeholder ?? ""}
             ref={[
               liveValue(value),
@@ -308,9 +302,7 @@ function TextForm(props: WizardStepControlsProps) {
             disabled={props.busy}
             aria-invalid={props.validationErrorId ? "true" : undefined}
             aria-describedby={props.validationErrorId}
-            aria-label={
-              props.step.message ? undefined : props.step.title || t("chat.questions.answer")
-            }
+            aria-label={label() ? undefined : props.step.title || t("chat.questions.answer")}
             onInput={(event) =>
               props.presentation !== "channels" && props.onValueChange(event.currentTarget.value)
             }
@@ -325,35 +317,22 @@ function TextForm(props: WizardStepControlsProps) {
           disabled={props.busy}
           invalid={Boolean(props.validationErrorId)}
           describedBy={props.validationErrorId}
-          label={props.step.message ? undefined : props.step.title || t("chat.questions.answer")}
+          label={label() ? undefined : props.step.title || t("chat.questions.answer")}
           onInput={props.onValueChange}
           onToggle={() => props.onToggleSensitiveVisibility?.()}
         />
       </Show>
+      <Show when={pasteUrl() && props.validationError}>
+        <InlineAlert tone="danger" id={props.validationErrorId} role="alert">
+          {props.validationError}
+        </InlineAlert>
+      </Show>
       <Answer
         {...props}
-        leadingAction={props.externalAuthInput ? undefined : props.leadingAction}
-        label={t("modelSetup.wizard.submit")}
+        label={t(pasteUrl() ? "modelSetup.wizard.finishSignIn" : "modelSetup.wizard.submit")}
+        disabled={Boolean(pasteUrl()) && !value().trim()}
       />
     </form>
-  );
-}
-
-function TextStep(props: WizardStepControlsProps) {
-  return (
-    <Show when={props.externalAuthInput} fallback={<TextForm {...props} />}>
-      <SignIn {...props} waiting />
-      <details class="wizard-step__manual-entry">
-        <summary class="muted">{t("modelSetup.wizard.manualEntry")}</summary>
-        <TextForm {...props} />
-      </details>
-      <ActionRow
-        modal={props.presentation === "model-setup"}
-        class="wizard-step__actions wizard-step__actions--split"
-      >
-        {props.leadingAction}
-      </ActionRow>
-    </Show>
   );
 }
 
@@ -365,7 +344,11 @@ function SingleChoice(props: WizardStepControlsProps & { options: WizardStepOpti
       props.channelSelect &&
       props.options.every((option) => typeof option.value === "string"),
   );
-  // A picker's preselected choice needs a way forward, so these steps answer with Continue.
+  const cards = () =>
+    props.presentation === "channels" &&
+    !channels() &&
+    props.options.length <= 4 &&
+    props.options.every((option) => Boolean(option.hint));
   const confirms = () =>
     props.presentation === "channels" ||
     (props.presentation === "model-setup" && props.options.length > 2);
@@ -376,83 +359,114 @@ function SingleChoice(props: WizardStepControlsProps & { options: WizardStepOpti
   };
   const selectedIndex = () =>
     props.options.findIndex((option) => Object.is(option.value, current()));
-  const params = createMemo<PickerParams<ChannelPickerOption>>(() => {
-    const selected = selectedIndex();
-    return {
-      label: label(),
-      value:
-        selected < 0
-          ? null
-          : channels()
-            ? String(props.options[selected]?.value)
-            : String(selected),
-      options: props.options.map<ChannelPickerOption>((option, index) => ({
+  const params: PickerParams<ChannelPickerOption> = {
+    get label() {
+      return label();
+    },
+    get value() {
+      const selected = selectedIndex();
+      return selected < 0
+        ? null
+        : channels()
+          ? String(props.options[selected]?.value)
+          : String(selected);
+    },
+    get options() {
+      return props.options.map<ChannelPickerOption>((option, index) => ({
         value: channels() ? String(option.value) : String(index),
         label: option.label,
         description: option.hint,
         kind: channels() ? "channel" : "neutral",
-      })),
-      disabled: props.busy,
-      invalid: Boolean(props.validationErrorId),
-      describedBy: props.validationErrorId,
-      onChange: (value) => {
-        const answer = channels() ? value : props.options[Number(value)]?.value;
-        if (confirms()) {
-          setPicked({ step: props.step.id, value: answer });
-        } else {
-          props.onAnswer(answer);
-        }
-      },
-    };
-  });
-  return (
-    <Show
-      when={props.presentation !== "channels" && props.options.length <= 2}
-      fallback={
-        <>
-          <Show when={channels()} fallback={<Picker params={params()} />}>
-            <ChannelPicker {...params()} />
-          </Show>
-          <Show when={confirms()}>
-            <Answer
-              {...props}
-              label={t("modelSetup.wizard.continue")}
-              disabled={selectedIndex() < 0}
-              onClick={() => props.onAnswer(current())}
-            />
-          </Show>
-        </>
+      }));
+    },
+    get disabled() {
+      return props.busy;
+    },
+    get invalid() {
+      return Boolean(props.validationErrorId);
+    },
+    get describedBy() {
+      return props.validationErrorId;
+    },
+    onChange: (value) => {
+      const answer = channels() ? value : props.options[Number(value)]?.value;
+      if (confirms()) {
+        setPicked({ step: props.step.id, value: answer });
+      } else {
+        props.onAnswer(answer);
       }
-    >
-      <div
-        class={[
-          "wizard-step__actions",
-          {
-            "wizard-step__actions--split":
-              props.presentation === "model-setup" && Boolean(props.leadingAction),
-          },
-        ]}
-        role="group"
-        aria-label={label()}
-        aria-describedby={props.validationErrorId}
+    },
+  };
+  return (
+    <>
+      <Show
+        when={props.presentation !== "channels" && props.options.length <= 2}
+        fallback={
+          <Switch fallback={<Picker params={params} />}>
+            <Match when={channels()}>
+              <ChannelPicker {...params} />
+            </Match>
+            <Match when={cards()}>
+              <div
+                class={stepClass(props, "options")}
+                role="radiogroup"
+                aria-label={label()}
+                aria-describedby={props.validationErrorId}
+              >
+                <For each={props.options} keyed={false}>
+                  {(option) => (
+                    <button
+                      type="button"
+                      role="radio"
+                      class="channels-wizard__option"
+                      disabled={props.busy}
+                      aria-checked={Object.is(option().value, current()) ? "true" : "false"}
+                      onClick={() => setPicked({ step: props.step.id, value: option().value })}
+                    >
+                      <OptionBody
+                        option={option()}
+                        channels
+                        selected={Object.is(option().value, current())}
+                      />
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Match>
+          </Switch>
+        }
       >
-        <Show when={props.presentation === "model-setup"}>{props.leadingAction}</Show>
-        <For each={props.options} keyed={false}>
-          {(option, index) => (
-            <button
-              ref={(element) => props.onAutofocusRef?.(element)}
-              type="button"
-              class={index === 0 ? "btn primary" : "btn"}
-              autofocus={props.presentation === "model-setup" && index === 0}
-              disabled={props.busy}
-              onClick={() => props.onAnswer(option().value)}
-            >
-              <OptionBody option={option()} />
-            </button>
-          )}
-        </For>
-      </div>
-    </Show>
+        <div
+          class="wizard-step__choices"
+          role="group"
+          aria-label={label()}
+          aria-describedby={props.validationErrorId}
+        >
+          <For each={props.options} keyed={false}>
+            {(option, index) => (
+              <button
+                ref={(element) => props.onAutofocusRef?.(element)}
+                type="button"
+                class={index === 0 ? "btn primary" : "btn"}
+                autofocus={props.presentation === "model-setup" && index === 0}
+                disabled={props.busy}
+                onClick={() => props.onAnswer(option().value)}
+              >
+                <OptionBody option={option()} />
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={confirms()} fallback={props.leadingAction}>
+        <Answer
+          {...props}
+          label={t("modelSetup.wizard.continue")}
+          disabled={selectedIndex() < 0}
+          onClick={() => props.onAnswer(current())}
+        />
+      </Show>
+    </>
   );
 }
 
@@ -528,14 +542,7 @@ function OptionsStep(props: WizardStepControlsProps) {
       <Message {...props} />
       <Show
         when={props.step.type === "multiselect"}
-        fallback={
-          <>
-            <SingleChoice {...props} options={options()} />
-            {props.presentation === "channels" || props.presentation === "model-setup"
-              ? undefined
-              : props.leadingAction}
-          </>
-        }
+        fallback={<SingleChoice {...props} options={options()} />}
       >
         <MultipleChoice {...props} options={options()} />
       </Show>
@@ -585,7 +592,7 @@ function ConfirmStep(props: WizardStepControlsProps) {
 function ContinueStep(props: WizardStepControlsProps) {
   return (
     <>
-      {/* Model-setup sign-in folds the step message into its own heading block. */}
+      {}
       <Show
         when={
           props.presentation !== "model-setup" || !(props.step.externalUrl || props.step.deviceCode)
@@ -608,7 +615,7 @@ function ProgressStep(props: WizardStepControlsProps) {
     <>
       <Show when={!props.step.externalUrl && !props.step.deviceCode}>
         <div class="wizard-step__progress" role="status" aria-live="polite">
-          <span class="wizard-step__spinner" aria-hidden="true" />
+          <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
           <Message {...props} />
         </div>
       </Show>
@@ -630,7 +637,7 @@ export function WizardStepControls(props: WizardStepControlsProps): JSX.Element 
     <Switch>
       <Match when={props.step.type === "text"}>
         <Show when={props.step.id} keyed>
-          {(_stepId) => <TextStep {...props} />}
+          {(_stepId) => <TextForm {...props} />}
         </Show>
       </Match>
       <Match when={props.step.type === "select" || props.step.type === "multiselect"}>

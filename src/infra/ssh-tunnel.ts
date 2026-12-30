@@ -34,9 +34,6 @@ function isSafeSshTargetUser(user: string): boolean {
   return !hasControlOrWhitespace(user) && !user.startsWith("-");
 }
 
-// Reject hosts that would corrupt the SSH HostName field or enable argument
-// injection. Parsed targets are later interpolated into unquoted ssh_config
-// directives and argv, so each accepted user/host must stay one SSH token.
 function isSafeSshTargetHost(host: string): boolean {
   return (
     !hasControlOrWhitespace(host) &&
@@ -93,13 +90,11 @@ async function waitForLocalListener(
   childPid: number | undefined,
   isChildActive: () => boolean,
 ): Promise<void> {
-  const startedAt = performance.now(); // Clock adjustments must not change the polling budget.
+  const startedAt = performance.now();
   while (performance.now() - startedAt < timeoutMs) {
     if ((await probeTcpListener(port, "127.0.0.1", signal)) === "busy") {
       const { inspectPortUsage } = await import("./ports-inspect.js");
       const usage = await inspectPortUsage(port, { probeHosts: ["127.0.0.1"], signal });
-      // Port availability is only a hint: another process can claim it between
-      // preflight and SSH binding. Admit only this still-live child's listener.
       if (!isChildActive()) {
         throw new Error("ssh exited before tunnel listener ownership was verified");
       }
@@ -157,14 +152,11 @@ export async function startSshPortForward(opts: {
     "-N",
     "-L",
     `127.0.0.1:${localPort}:127.0.0.1:${opts.remotePort}`,
-    // An omitted port belongs to the selected OpenSSH alias, not an implicit
-    // command-line -p 22 that would override its configured destination.
     ...(parsed.explicitPort ? ["-p", String(parsed.port)] : []),
     "-o",
     "ExitOnForwardFailure=yes",
     "-o",
     "BatchMode=yes",
-    // This exact child owns the route; aliases must not delegate to a shared master.
     "-o",
     "ControlMaster=no",
     "-o",
@@ -186,7 +178,6 @@ export async function startSshPortForward(opts: {
   if (opts.identity?.trim()) {
     args.push("-i", opts.identity.trim());
   }
-  // Security: Use '--' to prevent userHost from being interpreted as an option
   args.push("--", userHost);
 
   if (opts.signal?.aborted) {
@@ -198,11 +189,10 @@ export async function startSshPortForward(opts: {
     stdio: ["ignore", "ignore", "pipe"],
   });
   const stderrStream = child.stderr;
-  // Child events own tunnel failure. Keep the diagnostic pipe observed so a
-  // stream error cannot become an uncaught exception during active use or teardown.
   stderrStream?.on("error", () => {});
   stderrStream?.setEncoding("utf8");
-  stderrStream?.on("data", (chunk: string) => stderr.push(chunk));
+  const collectStderr = (chunk: string) => stderr.push(chunk);
+  stderrStream?.on("data", collectStderr);
 
   let active = true;
   const exited = new Promise<void>((resolve) => {
@@ -224,7 +214,6 @@ export async function startSshPortForward(opts: {
   const stop = () =>
     (stopping ??= (async () => {
       detachAbort();
-      // Sending a signal is not exit; every caller must await the same child lifetime.
       const timer = setTimeout(() => child.kill("SIGKILL"), 1500);
       try {
         child.kill("SIGTERM");
@@ -257,8 +246,6 @@ export async function startSshPortForward(opts: {
         opts.signal,
       );
     } finally {
-      // The race owns its losing readiness work; preserve the winner's error
-      // only after its socket or retry delay has stopped and joined.
       readinessController.abort();
       await readiness.catch(() => {});
     }
@@ -267,15 +254,16 @@ export async function startSshPortForward(opts: {
     if (isAbortError(err)) {
       throw err;
     }
-    // Pipe chunks can split diagnostic lines; normalize only after joining them.
     const lines = normalizeStringEntries(stderr.join("").split("\n"));
     const suffix = lines.length > 0 ? `\n${lines.join("\n")}` : "";
     throw new Error(`${formatErrorMessage(err)}${suffix}`, { cause: err });
   }
 
+  stderrStream?.off("data", collectStderr);
+  stderr.length = 0;
+  stderrStream?.resume();
+
   if (opts.signal) {
-    // Keep cancellation attached until this exact child exits. Removing it at
-    // listener readiness would let a later command signal orphan the tunnel.
     onAbort = () => void stop().catch(() => {});
     opts.signal.addEventListener("abort", onAbort, { once: true });
     if (opts.signal.aborted) {

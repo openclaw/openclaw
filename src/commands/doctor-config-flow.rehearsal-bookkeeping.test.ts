@@ -41,11 +41,9 @@ it("preserves the released updater's bookkeeping comparison during candidate Doc
       },
       async () => {
         await using ctx = await prepareDoctorContext(configPath);
-        // Exercise the write stage without loading optional plugin repairs.
         ctx.configResult.shouldWriteConfig = true;
         await runInitialConfigWriteHealth(ctx);
         expect(ctx.configWriteRefusal).toBeUndefined();
-        // Other rehearsal commands can also write config without Doctor's wizard stage.
         await writeConfigFile(ctx.cfg);
         const saved = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
         for (const key of ["meta", "wizard", "plugins"] as const) {
@@ -53,8 +51,6 @@ it("preserves the released updater's bookkeeping comparison during candidate Doc
         }
         expect((await readConfigFileSnapshot()).valid).toBe(true);
 
-        // Activation leaves the disposable-pass contract. The next real write
-        // must still materialize legacy model restrictions and version metadata.
         await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: undefined }, async () => {
           const activated: OpenClawConfig = {
             ...original,
@@ -73,8 +69,9 @@ it("preserves the released updater's bookkeeping comparison during candidate Doc
           expect(after.agents?.defaults?.modelPolicy?.allow).toEqual(["openai/gpt-5.6-sol"]);
           expect(after.meta).toMatchObject({
             lastTouchedVersion: VERSION,
-            migrations: { modelPolicyAllowlist: true, utilityModelSeparation: true },
+            migrations: { modelPolicyAllowlist: true },
           });
+          expect(after.meta?.migrations?.utilityModelSeparation).toBeUndefined();
         });
       },
     );

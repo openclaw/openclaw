@@ -20,6 +20,7 @@ export async function claimWorkerPlacement(params: {
     sessionId: params.sessionId,
     agentId: "main",
     sessionKey: `agent:main:${params.sessionId}`,
+    executionMode: "worker-turn" as const,
   };
   await advancePlacementFixtureToActive(store, support.testState.stateDb, identity, {
     environmentId: params.environmentId,

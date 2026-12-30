@@ -12,25 +12,17 @@ import type { Stores } from "./stores.js";
 
 type Logger = { info(message: string): void; warn(message: string): void };
 type State = { nextRunAt?: number; lastRun?: MaintenanceRun };
-/** Jobs in one pass, in order. Each is zero-LLM and bounded per call. */
 const JOBS = ["relink"];
 const RELINK_PAGE = 500;
-/** A missed run is caught up shortly after start, once the Gateway settles. */
 const CATCH_UP_DELAY_MS = 60_000;
 
-/**
- * Plugin-owned scheduled maintenance (SPEC §11). Uses the host service
- * scheduler; there is no job store or queue. One pass visits every
- * operator-defined store and partition; one failing store never stops the
- * others. The last pass and the next slot persist in the store registry so a
- * pass missed while the Gateway was down runs after restart.
- */
 export class Maintenance {
   private cron?: Cron;
   private configError?: string;
   private state: State = {};
   private scheduler?: PluginServiceSchedulerV1;
   private running?: Promise<void>;
+  private starting?: Promise<void>;
   constructor(
     private readonly stores: Stores,
     private readonly log: Logger,
@@ -51,10 +43,27 @@ export class Maintenance {
     );
   }
 
-  /** Arm the schedule for this service lifetime. */
-  async start(scheduler: PluginServiceSchedulerV1) {
+  start(scheduler: PluginServiceSchedulerV1): Promise<void> {
     this.scheduler = scheduler;
-    this.state = await this.load();
+    const previous = this.starting;
+    this.starting = this.initialize(scheduler, this.stores.incarnation, previous);
+    return this.starting;
+  }
+
+  private async initialize(
+    scheduler: PluginServiceSchedulerV1,
+    epoch: number,
+    previous?: Promise<void>,
+  ) {
+    await previous?.catch(() => {});
+    if (this.scheduler !== scheduler || this.stores.incarnation !== epoch) {
+      return;
+    }
+    const state = await this.load();
+    if (this.scheduler !== scheduler || this.stores.incarnation !== epoch) {
+      return;
+    }
+    this.state = state;
     if (this.configError) {
       this.log.warn(`Knowledge maintenance is not scheduled: ${this.configError}`);
     }
@@ -63,7 +72,6 @@ export class Maintenance {
     }
     const now = scheduler.now(),
       due = this.state.nextRunAt;
-    // A slot that passed without a recorded run was missed while stopped.
     if (
       due !== undefined &&
       due <= now &&
@@ -79,40 +87,52 @@ export class Maintenance {
       );
       return;
     }
-    await this.arm(now);
+    await this.arm(now, scheduler, epoch);
   }
 
-  /** End this service lifetime: arm nothing more and wait for a pass in flight. */
   async stop() {
     this.scheduler = undefined;
-    await this.running;
+    await Promise.allSettled([this.starting, this.running]);
   }
 
-  private async arm(after: number) {
-    if (!this.scheduler || !this.cron || !this.active) {
+  private async arm(after: number, scheduler: PluginServiceSchedulerV1 | undefined, epoch: number) {
+    if (
+      !scheduler ||
+      this.scheduler !== scheduler ||
+      this.stores.incarnation !== epoch ||
+      !this.cron ||
+      !this.active
+    ) {
       return;
     }
     const slot = nextRun(this.cron, after);
     this.state.nextRunAt = slot;
     await this.save();
-    this.scheduler.schedule({
+    if (this.scheduler !== scheduler || this.stores.incarnation !== epoch) {
+      return;
+    }
+    scheduler.schedule({
       id: "knowledge-maintenance",
       atMs: slot,
       run: () => this.pass("scheduled", slot),
     });
   }
 
-  /** One pass for one slot, then arm the next slot. Never overlaps itself. */
   pass(trigger: MaintenanceRun["trigger"], slot: number): Promise<void> {
-    this.running ??= this.execute(trigger, slot)
-      .catch((e: unknown) =>
-        // SAFETY: execute() rejects only with Error objects from the store runtime and storage client.
-        this.log.warn(`Knowledge maintenance pass failed: ${(e as Error).message}`),
-      )
-      .finally(() => {
-        this.running = undefined;
-      });
-    return this.running.then(() => this.arm(Math.max(slot, this.scheduler?.now() ?? Date.now())));
+    if (!this.running) {
+      const scheduler = this.scheduler,
+        epoch = this.stores.incarnation;
+      this.running = this.execute(trigger, slot)
+        .catch((e: unknown) =>
+          // SAFETY: execute() rejects only with Error objects from the store runtime and storage client.
+          this.log.warn(`Knowledge maintenance pass failed: ${(e as Error).message}`),
+        )
+        .then(() => this.arm(Math.max(slot, scheduler?.now() ?? Date.now()), scheduler, epoch))
+        .finally(() => {
+          this.running = undefined;
+        });
+    }
+    return this.running;
   }
 
   private async execute(trigger: MaintenanceRun["trigger"], slot: number) {
@@ -140,8 +160,10 @@ export class Maintenance {
       }
       try {
         const store = this.stores.openMaintenance(target.vaultId, { visibility: "private" }, epoch);
-        const partitions = await store.runtime.enqueue(store.access.assertCurrent, () =>
-          store.runtime.client.call("partitions", store.access),
+        const partitions = await store.runtime.enqueue(
+          store.access.assertCurrent,
+          () => store.runtime.client.call("partitions", store.access),
+          { background: true },
         );
         for (const scope of partitions) {
           result.partitions++;
@@ -163,13 +185,11 @@ export class Maintenance {
             result.failed += out.failed;
             cursor = out.nextCursor ?? undefined;
           } while (cursor);
-          // A pass that linked nothing changed nothing; do not make open views refresh.
           if (linked && scope.visibility === "private") {
-            runtime.live.invalidate();
+            runtime.client.invalidate();
           }
         }
       } catch (e) {
-        // Reload or reassignment ends the whole pass; anything else is this store's failure.
         // SAFETY: the store runtime and storage client reject only with Error objects.
         if ((e as Error).message.includes("reloaded")) {
           throw e;
@@ -196,7 +216,8 @@ export class Maintenance {
     );
   }
 
-  status(): MaintenanceStatus {
+  async status(): Promise<MaintenanceStatus> {
+    await this.starting;
     const { enabled, schedule, timezone } = this.stores.policy.maintenance;
     return {
       enabled,
@@ -226,7 +247,6 @@ export class Maintenance {
       return {};
     }
   }
-  /** Best effort: an unrecorded slot only costs a catch-up pass after restart. */
   private async save() {
     try {
       await this.stores.registry.call("maintenance", this.state);

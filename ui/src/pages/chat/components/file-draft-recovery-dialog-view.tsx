@@ -1,11 +1,11 @@
 import { For, createSignal, createStore, untrack } from "solid-js";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import { downloadTextFile } from "../../../lib/download.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { FileSidebarContent } from "./chat-sidebar-content-types.ts";
 
-registerFilePreviewEnglish();
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 export type FileDraft = {
   name: string;
@@ -21,7 +21,6 @@ export function FileDraftRecoveryDialog(props: {
   settled: () => boolean;
   finish: () => void;
 }) {
-  // Review the opening batch; successful discards remove entries from this dialog.
   const initialDrafts = untrack(() => [...props.drafts]);
   let keepButton!: HTMLButtonElement;
   const [remaining, setRemaining] = createStore(initialDrafts, { shallow: true });

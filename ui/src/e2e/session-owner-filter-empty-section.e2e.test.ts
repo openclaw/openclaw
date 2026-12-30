@@ -64,7 +64,6 @@ suite.define(() => {
           await expectBrowser(other.locator("[data-session-key]")).toHaveCount(0);
 
           if (involvingMe) {
-            // Participant membership is evaluated by the Gateway, not the renderer.
             await gateway.setMethodResponse("sessions.list", {
               ...allSessions,
               count: 1,
@@ -88,7 +87,6 @@ suite.define(() => {
           await chooseSidebarMenuOption(page, "Hide empty groups", "When filtering");
           await expectBrowser(other).toHaveCount(0);
 
-          // An owner filter must not hide matching rows that really belong in Other.
           await chooseSidebarMenuOption(menu.page(), "Group by", "Custom groups");
           await expectBrowser(other).toContainText("Owner 1 session");
           await chooseSidebarMenuOption(menu.page(), "Group by", "Person");
@@ -152,7 +150,6 @@ suite.define(() => {
         await expectBrowser(group("Completed work")).toHaveCount(0);
         await expectBrowser(group("Later")).toHaveCount(0);
         await expectBrowser(group("Empty group")).toHaveCount(0);
-        // A collapsed, populated group remains a destination through filter changes.
         await group("Planning").locator(".sidebar-session-group-toggle").click();
         await expectBrowser(
           group("Planning").locator(".sidebar-session-group-toggle"),

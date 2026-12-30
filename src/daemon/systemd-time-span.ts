@@ -1,5 +1,3 @@
-// systemd.time(7) durations from unit files and systemctl show (USec properties
-// are printed as human-readable spans, not bare microseconds).
 export const SYSTEMD_DEFAULT_STOP_TIMEOUT_MS = 90_000;
 const UNITS: Record<string, number> = Object.fromEntries(
   (

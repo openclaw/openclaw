@@ -10,7 +10,7 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
-import { readPendingInputSource } from "../../config/sessions/session-pending-input-source.js";
+import { readPendingInputSnapshotForTest } from "../../config/sessions/session-pending-input-snapshot.test-support.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { initializeGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -90,12 +90,9 @@ export function registerChatCollectedInputReplayCases(
       }
       if (legacy) {
         const legacyMessage = structuredClone(message);
-        // Legacy receipts predate the admitted request identity.
         delete legacyMessage["__openclaw"]?.chatRequestIdentity;
         delete legacyMessage["__openclaw"]?.requesterOrigin;
         if (!recordedClient) {
-          // Shipped Gateway receipts predate transport.clients. Seed only after
-          // collection, whose live owner still requires its exact accepted bytes.
           delete legacyMessage["__openclaw"]?.transport;
         }
         const { timestamp: _timestamp, ...stableMessage } = legacyMessage;
@@ -118,7 +115,6 @@ export function registerChatCollectedInputReplayCases(
           );
         expect(seeded.changes).toBe(1);
         if (disposition === "interrupted") {
-          // Old installs may retain these bytes, but ordinary history never revives their custody.
           database.db
             .prepare(
               "UPDATE session_pending_inputs SET state = 'interrupted' WHERE session_key = ? AND session_id = ? AND run_id = ?",
@@ -126,13 +122,12 @@ export function registerChatCollectedInputReplayCases(
             .run(fixture.scope.sessionKey, fixture.scope.sessionId, fixture.params.idempotencyKey);
         }
       }
-      const retained = await readPendingInputSource(
+      const retained = await readPendingInputSnapshotForTest(
         fixture.scope,
         `${fixture.params.idempotencyKey}:user`,
-        true,
       );
-      expect(retained?.snapshot.current).toBe(true);
-      expect(retained?.snapshot.pending).toBeDefined();
+      expect(retained.current).toBe(true);
+      expect(retained.pending).toBeDefined();
       fixture.context.dedupe.clear();
       dispatchInboundMessageMock.mockClear();
       if (disposition === "changed-payload") {
@@ -159,9 +154,13 @@ export function registerChatCollectedInputReplayCases(
       expect(fixture.readTranscript()).toEqual(transcript);
       expect((await pending(fixture)).total).toBe(0);
       expect(
-        (await readPendingInputSource(fixture.scope, `${fixture.params.idempotencyKey}:user`, true))
-          ?.snapshot.pending,
-      ).toEqual(retained?.snapshot.pending);
+        (
+          await readPendingInputSnapshotForTest(
+            fixture.scope,
+            `${fixture.params.idempotencyKey}:user`,
+          )
+        ).pending,
+      ).toEqual(retained.pending);
     },
   );
 }

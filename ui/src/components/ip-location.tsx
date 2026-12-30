@@ -3,7 +3,6 @@ import { createMemo, Loading, onCleanup, Show } from "solid-js";
 import { lookupClientGeolocation, type ClientGeolocation } from "../lib/geolocation-lookup.ts";
 import { Icon } from "./solid/icon.tsx";
 
-// The first lookup can wait for a database download; unavailable answers retry.
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000];
 
 export function IpLocation(props: { ip?: string }) {
@@ -24,7 +23,6 @@ export function IpLocation(props: { ip?: string }) {
         return null;
       }
       const result = await lookupClientGeolocation(address);
-      // Shared lookups may populate their cache after this connection ends.
       if (controller.signal.aborted || !host.isConnected) {
         return null;
       }

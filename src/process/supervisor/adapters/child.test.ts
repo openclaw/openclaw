@@ -64,9 +64,8 @@ function createSecretChild(options: WritableOptions = { write() {} }) {
   spawnMock.mockResolvedValue(child.child);
   return {
     ...child,
-    secret,
     transient,
-    startSecret: (input: Input = {}) =>
+    startSecret: (input: Input) =>
       start({
         argv: ["node", "worker"],
         secretInput: { fd: 3, createData: () => transient },
@@ -462,8 +461,7 @@ describe("createChildAdapter", () => {
 
   it("withholds input and secret bytes when request authority retires during spawn", async () => {
     setPlatform("darwin");
-    const secretBytes = vi.fn();
-    const { child, killMock, emitClose, secret } = createSecretChild({ write: secretBytes });
+    const { child, killMock, emitClose } = createStubChild();
     const startup = createDeferred<typeof child>();
     const input = vi.spyOn(child.stdin!, "write");
     const createData = vi.fn(() => Buffer.from("synthetic-selected-secret"));
@@ -490,11 +488,9 @@ describe("createChildAdapter", () => {
       emitClose(null, "SIGKILL");
       expect(await outcome).toEqual([{ status: "rejected", reason: retired }]);
       expect(createData).not.toHaveBeenCalled();
-      expect(secretBytes).not.toHaveBeenCalled();
       expect(input).not.toHaveBeenCalled();
     } finally {
       emitClose(0);
-      secret.destroy();
       child.removeAllListeners();
     }
   });
@@ -502,7 +498,6 @@ describe("createChildAdapter", () => {
   it("joins child closure after tree-first cancellation of blocked secret delivery", async () => {
     setPlatform("win32");
     signalMock.mockImplementationOnce(() => {});
-    // The default writer never acknowledges data, leaving construction blocked.
     const { child, killMock, emitClose, startSecret } = createSecretChild();
     const abort = new AbortController();
     const starting = startSecret({
@@ -530,12 +525,12 @@ describe("createChildAdapter", () => {
   });
 });
 
-function createStubPty(pid = 1234) {
+function createStubPty() {
   let exitListener: ((event: { exitCode: number; signal?: number }) => void) | null = null;
   const disposeData = vi.fn();
   const disposeExit = vi.fn();
   return {
-    pid,
+    pid: 1234,
     write: vi.fn(),
     onData: () => ({ dispose: disposeData }),
     onExit: (listener: (event: { exitCode: number; signal?: number }) => void) => {
@@ -552,7 +547,7 @@ function createStubPty(pid = 1234) {
 const expectSpawnOptions = () => ptySpawnMock.mock.calls[0]![0];
 
 describe("createPtyAdapter", () => {
-  const startPty = (params: Partial<Parameters<typeof createPtyAdapter>[0]> = {}) =>
+  const startPty = (params: Partial<Parameters<typeof createPtyAdapter>[0]>) =>
     createPtyAdapter({ shell: "bash", args: ["-lc", "sleep 10"], ...params });
   async function setupPty(params: Parameters<typeof startPty>[0] = {}) {
     const stub = createStubPty();

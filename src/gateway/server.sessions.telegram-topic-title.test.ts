@@ -7,10 +7,9 @@ import { seedSessionTranscript, sessionStoreEntry } from "./test/server-sessions
 
 const { createSessionStoreDir, openClient } = setupPersistentSessionListTestHarness();
 
-// A quiet Telegram service update has no new turn/transcript event to refresh the UI.
 test("publishes committed private topic titles to a connected session-list subscriber", async () => {
   const { storePath } = await createSessionStoreDir();
-  const sessionKey = "agent:main:telegram:direct:42001:thread:42001:77";
+  const sessionKey = "agent:main:main:thread:42001:77";
   const updatedAt = 123;
   await writeSessionStore({
     entries: {
@@ -19,8 +18,10 @@ test("publishes committed private topic titles to a connected session-list subsc
         chatType: "direct",
         displayName: "New Chat",
         topicName: "Before reply",
-        modelProvider: "openai",
+        modelProvider: "acp-antigravity",
         model: "synthetic-test-model",
+        agentRuntimeOverride: "acp-antigravity",
+        agentRuntimeOverrideSource: "user",
         totalTokens: 17,
       }),
     },
@@ -54,7 +55,6 @@ test("publishes committed private topic titles to a connected session-list subsc
   const { ws } = await openClient();
   try {
     expect((await rpcReq(ws, "sessions.subscribe", {})).ok).toBe(true);
-    // Prime the resident row, as an already-open GUI does before the rename.
     const listed = await rpcReq<{ sessions: Array<{ key: string; displayName?: string }> }>(
       ws,
       "sessions.list",
@@ -90,6 +90,7 @@ test("publishes committed private topic titles to a connected session-list subsc
     expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject({
       sessionId: "private-topic-after-reply",
       topicName: "After reply",
+      agentRuntimeOverride: "acp-antigravity",
       updatedAt,
       totalTokens: 17,
     });

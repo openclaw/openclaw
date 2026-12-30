@@ -55,7 +55,6 @@ describe("update Doctor retained transcript scan reuse", () => {
     using db = sqliteOwner.openNodeSqliteDatabase(databasePath);
     db.exec("CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT)");
     const insert = db.prepare("INSERT INTO transcript_events VALUES (?, ?, ?)");
-    // Retained history without a live sessions projection must still be inspected.
     for (let seq = 0; seq < 40; seq++) {
       insert.run(
         "archived",
@@ -99,7 +98,6 @@ describe("update Doctor retained transcript scan reuse", () => {
       },
       warn: (message) => warnings.push(message),
     });
-    // Backup inventory admits real paths even when Doctor discovers a lexical state alias.
     const canonicalDatabasePath = fs.realpathSync(databasePath);
     capture.observe([canonicalDatabasePath]);
     capture.admit(
@@ -156,8 +154,6 @@ describe("update Doctor retained transcript scan reuse", () => {
     const reads = vi.spyOn(ReadOnlySqliteTranscriptReader.prototype, "labelRepairSnapshot");
     const first = await pass();
     expect(first.receipts).toHaveLength(1);
-    // The first candidate Doctor returns through the installed driver's existing IPC owner.
-    // Exercise its actual serializer/parser and operation-bound single-use handoff.
     vi.spyOn(tempRoot, "resolvePreferredOpenClawTmpDir").mockReturnValue(root);
     const resultPath = createUpdatePostInstallDoctorResultPath();
     expect(path.dirname(resultPath)).toBe(root);
@@ -238,7 +234,7 @@ describe("update Doctor retained transcript scan reuse", () => {
     expect(result.receipts).toEqual([]);
     expect(note).toHaveBeenCalledWith(
       expect.stringContaining("Found 1 session"),
-      "Session transcript labels",
+      "Chat history labels",
     );
   });
   it("does not certify a scan when the state alias changes during it", async () => {
@@ -246,7 +242,6 @@ describe("update Doctor retained transcript scan reuse", () => {
     let payloadReads = 0;
     const reads = vi.spyOn(ReadOnlySqliteTranscriptReader.prototype, "labelRepairSnapshot");
     reads.mockImplementationOnce(function (this: ReadOnlySqliteTranscriptReader, ...args) {
-      // Restore before calling through the real receiver, not a replacement reader.
       reads.mockRestore();
       const result = this.labelRepairSnapshot(...args);
       payloadReads++;
@@ -380,7 +375,7 @@ describe("update Doctor retained transcript scan reuse", () => {
     expect(result.receipts).toEqual([]);
     expect(note).toHaveBeenCalledWith(
       expect.stringContaining("Failed to read transcript"),
-      "Session transcript labels",
+      "Chat history labels",
     );
   });
   it("does not suppress repeated legacy-label findings", async () => {

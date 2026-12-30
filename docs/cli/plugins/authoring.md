@@ -6,92 +6,75 @@ read_when:
   - You need the `plugins build`, `validate`, or `pack` contract
 ---
 
-This page covers the authoring commands: `plugins init`, `plugins build`,
-`plugins validate`, `plugins lint`, and `plugins pack`, plus the tool, feature, and provider
-scaffolds they generate.
+Create, build, check, and pack your own plugin.
 
 ## Author
 
 ```bash
 openclaw plugins init stock-quotes --name "Stock Quotes"
 cd stock-quotes
-npm run plugin:build
-npm run plugin:validate
+npm install
+npm run validate
 ```
 
-`plugins init` creates a minimal TypeScript tool plugin by default. The first
-argument is the plugin id; `--name` sets the display name. OpenClaw uses the
-id for the default output directory and package naming. Scoped tool and provider
-ids keep their npm scope: `@author/tools` creates `@author/openclaw-plugin-tools`.
-Tool scaffolds use
-`defineToolPlugin` and generate `package.json` scripts `plugin:build` and
-`plugin:validate` that build then call `openclaw plugins build`/`validate`.
+The first argument is the plugin id. `--name` sets the display name. `--type` selects the starter:
 
-`plugins build` imports the built entry, reads its static tool metadata, writes
-`openclaw.plugin.json`, and keeps `package.json`'s `openclaw.extensions` aligned.
-`plugins validate` checks that the generated manifest, package metadata, and
-current entry export still agree. Pass `--json` for a machine-readable
-validation result. See [Tool Plugins](/plugins/tool-plugins) for the full
-authoring workflow.
+| `--type`         | Creates                                                                            |
+| ---------------- | ---------------------------------------------------------------------------------- |
+| `tool` (default) | A minimal TypeScript tool plugin. See [Tool Plugins](/plugins/tool-plugins).       |
+| `feature`        | A backend operation, agent tool, native Control UI page, and composer replacement. |
+| `provider`       | An OpenAI-compatible model provider with API-key auth.                             |
 
-Authoring metadata must be regular files containing valid UTF-8 JSON. Symlinks to
-regular files are supported; pipes and other special files are rejected before reading.
+Feature plugin ids start with a lowercase letter and use only lowercase letters, digits, and hyphens.
+Tool and provider ids can have an npm scope: `@author/tools` creates the package
+`@author/openclaw-plugin-tools`.
 
-`plugins init`, `build`, and `validate` report their specific input errors, such as
-an existing output directory, missing entry, or malformed package metadata,
-without requiring debug output. These rejected inputs still exit with code 1
-before writing project files. Feature plugin IDs must start with a lowercase
-letter and contain only lowercase letters, digits, or hyphens; an invalid ID
-leaves the target directory untouched.
+All three starters include `assets/icon.png` in the npm package file list. Add a PNG
+at that path (up to 512 KiB, preferably 512×512). The generated README shows how
+to check that the archive contains it.
 
-`plugins lint --root <path>` inspects a plugin and its materialized runtime
-dependencies without importing plugin code or reading operator configuration.
-Use `--json` for structured compatibility warnings. Findings do not block installs;
-see [Runtime compatibility](/plugins/runtime-compatibility) for scope and limits.
+Run `npm run validate` to build the plugin, check tool or feature metadata where
+applicable, and write ClawHub reports to `.clawhub-validation`. The manual ClawHub
+Publish workflow builds and packs the plugin, then sends the archive to ClawHub's
+reusable workflow for validation. It defaults to a dry run.
 
-The scaffold writes TypeScript source but generates metadata from the built
-`./dist/index.js` entry, so the workflow also works with the published CLI. Use
-`--entry <path>` when the entry is not the default package entry. Use
-`plugins build --check` in CI to fail when generated metadata is stale without
-rewriting files.
+| Command            | Effect                                                                                                                                                                                                                            |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugins build`    | Generates `openclaw.plugin.json` and updates `openclaw.extensions` in `package.json` from your built code. Use `--check` in CI to fail when they are out of date. If the compiler is missing, add `esbuild` to `devDependencies`. |
+| `plugins validate` | Checks that the manifest, package metadata, and entry agree. `--json` prints the result.                                                                                                                                          |
+| `plugins lint`     | Reports compatibility warnings without running the plugin. They do not block installs. See [Runtime compatibility](/plugins/runtime-compatibility).                                                                               |
+| `plugins pack`     | Creates an installable archive. See below.                                                                                                                                                                                        |
 
-Tool and provider scaffolds compile `src/index.ts` and its imported modules into
-`dist`, leaving independent test files out of the package. Feature scaffolds also
-include their separate browser entry in TypeScript checks. All scaffolds pin
-TypeScript 7.0.2 and set `rootDir` to `src`, keeping the compiled entry at
-`dist/index.js`.
+`--root <path>` selects the project. For `build` and `validate`, use `--entry <path>` when the built entry is not
+`./dist/index.js`.
+
+<Note>
+The starters declare [`reload.turnHandover`](/plugins/sdk-runtime#reload-safe-plugins), so a running
+turn can switch to a reloaded version. Remove it if your plugin keeps in-memory state that later calls
+in the same turn need.
+</Note>
 
 ### Feature scaffold and artifacts
 
-Use `--type feature` for a typed backend operation, agent tool, native page,
-and composer replacement. Run `npm install`, `npm run build`, and
-`npm run validate` in the generated project. Its browser source is declared in
-`package.json.openclaw.controlUi`; `plugins build` writes immutable bundled
-assets and their manifest declaration.
+```bash
+openclaw plugins init my-feature --type feature
+cd my-feature
+npm install
+npm run validate
+```
 
-Plugin APIs are [experimental](/plugins/sdk-overview#api-stability). The
-scaffold’s native browser UI is available by default once the plugin is enabled;
-there is no Labs opt-in. Existing advanced opt-outs remain honored. See
+The browser source is declared in `package.json` under `openclaw.controlUi`. Plugin APIs are
+[experimental](/plugins/sdk-overview#api-stability). See
 [Enable custom plugin UI](/plugins/feature-plugins#enable-custom-plugin-ui).
 
-`plugins pack` validates a built project, bundles its backend dependencies, and
-writes an archive containing compiled code and UI with no install scripts or
-runtime package dependencies. `--json` returns its absolute path, SHA-256 digest,
-and exact `plugin_activate_artifact` request. The output file must not exist.
-The default filename is `<plugin-id>.tgz` in the project root, with `/` replaced
-by `__` for scoped ids (for example, `@author__tools.tgz`). Use `--out` to choose
-another path. Packing follows the package's runtime entry selection, including
-`runtimeExtensions`, and bundles a declared setup entry separately. Source/runtime
-entry paths are rewritten to the compiled files included in the archive.
-See [Feature plugins](/plugins/feature-plugins) for activation approval, reload,
-view lifecycle, and recovery.
+`plugins pack` works for tool, feature, and hand-written native plugins:
 
-Validation refusals, such as a missing plugin manifest or an unsupported archive
-extension, print their specific reason and exit with status `1`.
-If the compiler is missing, the CLI asks you to install `esbuild` in the plugin's
-`devDependencies`, then run `plugins build` again.
-Bundling refusals also report unsupported imports or module-relative resources
-with their existing recovery guidance; rejected builds still exit with status `1`.
+- It validates the built project and bundles its dependencies. The archive has no install scripts.
+- The default file is `<plugin-id>.tgz` in the project root (`@author__tools.tgz` for a scoped id). Use `--out <file.tgz>` to change it. The file must not exist yet.
+- Skills must be in their own subdirectory, not the package root. A helper that uses package import mappings needs its `package.json` in the skill directory.
+- `--json` returns the path, SHA-256 digest, and the `plugin_activate_artifact` request.
+
+See [Feature plugins](/plugins/feature-plugins) for approval, activation, and reload.
 
 ### Provider scaffold
 
@@ -99,19 +82,22 @@ with their existing recovery guidance; rejected builds still exit with status `1
 openclaw plugins init acme-models --name "Acme Models" --type provider
 cd acme-models
 npm install
-npm run build
-npm test
 npm run validate
+npm test
 ```
 
-Provider scaffolds create a generic OpenAI-compatible model provider plugin
-with API-key auth plumbing, a `npm run validate` script that runs
-`clawhub package validate`, ClawHub package metadata, and a manually
-dispatched GitHub Actions workflow for future trusted publishing via GitHub
-OIDC. Provider scaffolds do not generate skills and do not use
-`openclaw plugins build`/`validate`; those commands are for the tool
-scaffold's generated-metadata path.
+For providers, `npm run validate` builds with TypeScript and runs `clawhub package validate`.
+Do not use `openclaw plugins build` or `openclaw plugins validate` with this starter.
 
-Before publishing, replace the placeholder API base URL, model catalog, docs
-route, credential text, and README copy with real provider details. Use the
-generated README for first-time ClawHub publishing and trusted-publisher setup.
+A scoped id such as `@acme/demo` gives the provider the ID `acme-demo`, so its default model is
+`acme-demo/example-chat`.
+
+Before you publish, replace the placeholder API base URL, model catalog, docs route, credential text,
+and README. The generated README explains first-time ClawHub publishing and the included GitHub Actions
+workflow.
+
+## Related
+
+- [Building plugins](/plugins/building-plugins)
+- [Plugin manifest](/plugins/manifest)
+- [Plugins CLI](/cli/plugins)

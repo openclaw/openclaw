@@ -1,10 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { lstatIfExists } from "../../infra/path-existence.js";
+import { isPathInside } from "../../infra/path-guards.js";
 import {
   estimateCheckoutObjectBytes,
   estimateCheckoutTransitionBytes,
-  measureDirectoryTreeBytes,
 } from "./capacity.runtime.js";
 import {
   classifyWorktreeEvictions,
@@ -13,13 +14,18 @@ import {
   readWorktreeSourceDependencies,
 } from "./eviction.runtime.js";
 import { readWorktreeCleanupFingerprint } from "./gc-fingerprint.runtime.js";
-import { gitPathspecBatches, splitNullBuffer } from "./git-path-inventory.js";
+import {
+  checkoutPathFromGitBytes,
+  gitPathKey,
+  rawPathStat,
+  splitNullBuffer,
+} from "./git-path-inventory.js";
 import type {
   GitWorktreeOperation,
   GitWorktreeOperationResult,
   GitWorktreeOperations,
 } from "./git-worktree-operations.js";
-import { requireGitBuffer, worktreePathExists } from "./git.js";
+import { commandError, requireGitBuffer, runGitBuffered, worktreePathExists } from "./git.js";
 import {
   hasSafeParentDirectories,
   hasUnsnapshotableProvisionedFiles,
@@ -35,34 +41,28 @@ async function inspectProvisioning(
   if (!(await worktreePathExists(includePath))) {
     return { paths: [], estimatedBytes: 0 };
   }
-  // Git can silently ignore non-file exclude inputs instead of reporting an error.
-  // Resolve symlinks as Git does, while rejecting an invalid manifest explicitly.
   if (!(await fs.stat(includePath)).isFile()) {
     throw new Error(".worktreeinclude must resolve to a regular file");
   }
-  const included = splitNullBuffer(
-    await requireGitBuffer(sourceRoot, [
-      "ls-files",
-      "--others",
-      "--ignored",
-      `--exclude-from=${includePath}`,
-      "-z",
-    ]),
-  ).map((entry) => entry.toString("utf8"));
-  const paths: string[] = [];
-  for (const batch of gitPathspecBatches(included)) {
-    const candidates = await requireGitBuffer(sourceRoot, [
-      "--literal-pathspecs",
-      "ls-files",
-      "--others",
-      "--ignored",
-      "--exclude-standard",
-      "-z",
-      "--",
-      ...batch,
-    ]);
-    paths.push(...splitNullBuffer(candidates).map((entry) => entry.toString("utf8")));
+  const included = await requireGitBuffer(sourceRoot, [
+    "ls-files",
+    "--others",
+    "--ignored",
+    `--exclude-from=${includePath}`,
+    "-z",
+  ]);
+  if (included.length === 0) {
+    return { paths: [], estimatedBytes: 0 };
   }
+  const result = await runGitBuffered(sourceRoot, ["check-ignore", "--no-index", "--stdin", "-z"], {
+    input: splitNullBuffer(included)
+      .map((entry) => `./${entry.toString("utf8")}\0`)
+      .join(""),
+  });
+  if (result.termination !== "exit" || (result.code !== 0 && result.code !== 1)) {
+    throw commandError("git check-ignore", result);
+  }
+  const paths = splitNullBuffer(result.stdout).map((entry) => entry.toString("utf8").slice(2));
   let estimatedBytes = 0;
   for (const relativePath of estimateBytes ? paths : []) {
     const normalized = normalizeProvisionedRelativePath(relativePath);
@@ -77,6 +77,24 @@ async function inspectProvisioning(
   return { paths, estimatedBytes };
 }
 
+async function checkoutHasLinuxMount(checkoutPath: string): Promise<boolean> {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  const checkout = await fs.realpath(checkoutPath);
+  const mountInfo = await fs.readFile("/proc/self/mountinfo", "utf8");
+  return mountInfo
+    .trimEnd()
+    .split("\n")
+    .some((line) => {
+      const mountPath = line.split(" ")[4];
+      if (!mountPath?.startsWith("/") || !line.includes(" - ")) {
+        throw new Error("Cannot verify worktree mount boundaries: invalid mountinfo");
+      }
+      return isPathInside(checkout, decodeMountInfoPath(mountPath));
+    });
+}
+
 async function inspectCleanup(
   input: GitWorktreeOperations["worktree.cleanup-inspection"]["input"],
 ): Promise<GitWorktreeOperations["worktree.cleanup-inspection"]["output"]> {
@@ -85,6 +103,44 @@ async function inspectCleanup(
     return {
       retainedReason: (await inspectNestedRepository(input.checkoutPath))
         ? "nested-repository"
+        : undefined,
+    };
+  }
+  if (input.kind === "custody") {
+    for (const ignored of [true, false]) {
+      const paths = await requireGitBuffer(input.checkoutPath, [
+        "ls-files",
+        "--others",
+        ...(ignored ? ["--ignored"] : []),
+        "--exclude-standard",
+        "--directory",
+        "-z",
+      ]);
+      if (paths.length > 0) {
+        return { retainedReason: "ignored-files" };
+      }
+    }
+    const root = await fs.stat(input.checkoutPath);
+    const btrfs =
+      process.platform === "linux" && (await fs.statfs(input.checkoutPath)).type === 0x9123683e;
+    const directories = new Map<string, Buffer>();
+    for (const file of splitNullBuffer(
+      await requireGitBuffer(input.checkoutPath, ["ls-files", "-z"]),
+    )) {
+      for (let end = file.indexOf(47); end !== -1; end = file.indexOf(47, end + 1)) {
+        const directory = file.subarray(0, end);
+        directories.set(gitPathKey(directory), directory);
+      }
+    }
+    for (const directory of directories.values()) {
+      const stat = await rawPathStat(checkoutPathFromGitBytes(input.checkoutPath, directory));
+      if (stat?.isDirectory() && (stat.dev !== root.dev || (btrfs && stat.ino === 256))) {
+        return { retainedReason: "ignored-files" };
+      }
+    }
+    return {
+      retainedReason: (await checkoutHasLinuxMount(input.checkoutPath))
+        ? "ignored-files"
         : undefined,
     };
   }
@@ -127,7 +183,10 @@ export async function executeGitWorktreeOperation(
     case "worktree.eviction-source":
       return readWorktreeSourceDependencies(operation.input);
     case "worktree.eviction-repositories":
-      return await prepareWorktreeEvictionRepositories(operation.input.repoRoots);
+      return await prepareWorktreeEvictionRepositories(
+        operation.input.repoRoots,
+        operation.input.includeHeads,
+      );
     case "worktree.eviction-classify":
       return await classifyWorktreeEvictions(operation.input.records);
     case "worktree.eviction-purge":
@@ -160,8 +219,6 @@ export async function executeGitWorktreeOperation(
         operation.input.targetRef,
         operation.input.replacementRefBase,
       );
-    case "worktree.directory-size":
-      return await measureDirectoryTreeBytes(operation.input.root);
     default:
       throw new Error("Unknown managed-worktree Git operation");
   }

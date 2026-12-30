@@ -1,5 +1,3 @@
-// Core asks every loaded provider plugin to normalize transports for providers without
-// their own transport owner, so each hook must leave foreign transports untouched.
 import { expect, it } from "vitest";
 import { loadPluginManifestRegistryCore } from "../manifest-registry.js";
 import { resolveProviderContractProvidersForPluginIds } from "./registry.js";

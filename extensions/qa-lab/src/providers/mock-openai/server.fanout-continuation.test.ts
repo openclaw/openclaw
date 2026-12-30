@@ -6,6 +6,7 @@ import {
   outputText,
   outputToolArgsFromItem,
   outputToolCall,
+  outputToolCallId,
 } from "./server.test-harness.js";
 
 const { startMockServer } = createMockServerTestHarness();
@@ -19,21 +20,51 @@ it.each(["kickoff", "resumed"])(
     const tools = [{ type: "function", name: "sessions_spawn" }];
     const client_metadata = { session_id: "kickoff" };
     const first = await respond(server, prompt, { tools, client_metadata });
-    expect(outputToolArgsFromItem(outputToolCall(first, "sessions_spawn"))).toMatchObject({
+    const firstCall = outputToolCall(first, "sessions_spawn");
+    expect(outputToolArgsFromItem(firstCall)).toMatchObject({
       label: "qa-fanout-alpha",
     });
     const second = await respond(
       server,
-      userInputs(prompt, {
+      userInputs(prompt, firstCall, {
         type: "function_call_output",
+        call_id: outputToolCallId(firstCall, "fanout-alpha"),
         output:
           '{"status":"accepted","childSessionKey":"agent:qa:subagent:alpha","note":"ALPHA-OK"}',
       }),
       { tools, client_metadata },
     );
-    expect(outputToolArgsFromItem(outputToolCall(second, "sessions_spawn"))).toMatchObject({
+    const secondCall = outputToolCall(second, "sessions_spawn");
+    expect(outputToolArgsFromItem(secondCall)).toMatchObject({
       label: "qa-fanout-beta",
     });
+    const pending = userInputs(prompt, secondCall, {
+      type: "function_call_output",
+      call_id: outputToolCallId(secondCall, "fanout-beta"),
+      output: '{"status":"accepted"}',
+    });
+    const yieldOptions = { tools: [{ type: "function", name: "sessions_yield" }], client_metadata };
+    const yieldCall = outputToolCall(
+      await respond(server, pending, yieldOptions),
+      "sessions_yield",
+    );
+    const afterYield = await respond(
+      server,
+      [
+        ...pending,
+        yieldCall,
+        {
+          type: "function_call_output",
+          call_id: outputToolCallId(yieldCall, "fanout-yield"),
+          output: '{"status":"nothing_pending"}',
+        },
+      ],
+      yieldOptions,
+    );
+    expect(outputItems(afterYield)).not.toContainEqual(
+      expect.objectContaining({ type: "function_call" }),
+    );
+    expect(outputText(afterYield)).toBe("");
 
     const marker = "Reply with exact marker: `NEW-MARKER`";
     const markerBeforeSettle = await respond(server, userInputs(prompt, marker), {

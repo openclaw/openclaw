@@ -1,6 +1,3 @@
-/* Shared icon-only action. The component owns the box, glyph and every state;
-   a surface class may only place it (margins, position, reveal). A surface whose
-   whole bar shares one glyph or ink may set the --icon-button-* context tokens. */
 .oc-icon-button {
   --oc-icon-button-size: 32px;
   --oc-icon-button-glyph: var(--icon-button-glyph, var(--chrome-icon-size));
@@ -16,7 +13,7 @@
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: var(--icon-button-radius, var(--radius-md));
+  border-radius: var(--icon-button-radius, var(--field-radius));
   background: transparent;
   color: var(--icon-button-color, var(--muted));
   font: inherit;
@@ -28,6 +25,7 @@
 
 .oc-icon-button--28 {
   --oc-icon-button-size: 28px;
+  border-radius: var(--icon-button-radius, var(--radius-md));
 }
 
 .oc-icon-button--36 {
@@ -56,7 +54,6 @@
   color: var(--text);
 }
 
-/* On state follows the app's selected-control tokens. */
 .oc-icon-button[aria-pressed="true"] {
   background: var(--surface-selected);
   color: var(--icon-active, var(--text));
@@ -88,7 +85,6 @@
   }
 }
 
-/* Display-only mask glyphs (sessionIcon) and menu-trigger label wrappers size like the SVG glyph. */
 .oc-icon-button .session-css-icon {
   width: var(--oc-icon-button-glyph);
   height: var(--oc-icon-button-glyph);

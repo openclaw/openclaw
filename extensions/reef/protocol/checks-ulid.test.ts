@@ -8,7 +8,6 @@ vi.mock("@noble/hashes/utils.js", () => ({
 }));
 afterEach(() => vi.restoreAllMocks());
 
-// Assemble secret-shaped fixtures to avoid source-scanner matches.
 const fake = (...parts: string[]) => parts.join("");
 const hash = "430f975aacee445525c4663aa88ed1590f2f08b1";
 const commit = `https://github.com/openclaw/openclaw/commit/${hash}`;

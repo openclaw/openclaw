@@ -1,4 +1,3 @@
-// Synthetic authenticated Inbox reads and broadcasts through the real Gateway.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";

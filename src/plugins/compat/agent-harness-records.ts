@@ -8,7 +8,7 @@ const AGENT_HARNESS_TOOL_CONSTRUCTION_COMPAT_RECORD = {
   warningStarts: "2026-10-04",
   removeAfter: "2026-12-31",
   replacement:
-    "Await hostCapabilities.createToolSurfaceAsync, createOpenClawCodingToolsAsync, or createAgentHarnessToolSurfaceRuntimeAsync with the existing arguments. Released synchronous factories retain their array results and completion timing through 2026-12-31; removal ships in the first January 2027 stable release without an SDK major.",
+    "Await hostCapabilities.createToolSurfaceAsync, createOpenClawCodingToolsAsync, or createAgentHarnessToolSurfaceRuntimeAsync with the existing arguments. The first two synchronous factories return tool arrays. createAgentHarnessToolSurfaceRuntime returns an object with synchronous compactTools and cleanup. These contracts hold through 2026-12-31. Removal ships in the first January 2027 stable release without an SDK major.",
   docsPath: "/plugins/sdk-migration/compatibility-policy#harness-tool-construction",
   surfaces: [
     "AgentHarnessHostCapabilities.createToolSurface",
@@ -26,7 +26,6 @@ export const AGENT_HARNESS_COMPAT_RECORDS = [
     code: "plugin-unused-registration-capabilities",
     status: "removed",
     owner: "sdk",
-    // Immediate removal approved on October 19; no earlier warning window is claimed.
     removeAfter: "2026-10-18",
     replacement:
       "Use directly loadable media references, provider/backend-owned textTransforms, or externally managed AgentsAPI self_hosted environments. There is no replacement global overlay or controller registrar; migrate controller-owned sessions on the previous host first.",
@@ -63,7 +62,6 @@ export const AGENT_HARNESS_COMPAT_RECORDS = [
     code: "agent-harness-tool-argument-redaction",
     status: "removed",
     owner: "agent-runtime",
-    // Exclusive boundary: immediate removal was approved for October 11.
     removeAfter: "2026-10-10",
     replacement: "None; pass tool arguments unchanged. Secret masking belongs in diagnostics.",
     docsPath: "/plugins/sdk-migration/removed-surfaces#tool-argument-redaction",

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildMediaStory, sendDm, sendGroupMessage } from "./send.js";
+import { buildMediaStory, sendClubMessage, sendDm, sendGroupMessage } from "./send.js";
 
 vi.mock("@urbit/aura", () => ({
   scot: vi.fn(() => "mocked-ud"),
@@ -27,6 +27,34 @@ describe("sendDm", () => {
     expect(result.receipt.primaryPlatformMessageId).toBe("~zod/mocked-ud");
   });
 
+  it("sends club replies with a club action and conversation receipt", async () => {
+    const result = await sendClubMessage({ ...sender, clubId: "0v1.abcde", text: "club reply" });
+    expect(poke).toHaveBeenCalledWith({
+      app: "chat",
+      mark: "chat-club-action",
+      json: {
+        id: "0v1.abcde",
+        diff: {
+          uid: "0v0",
+          delta: {
+            writ: {
+              id: "~zod/mocked-ud",
+              delta: {
+                add: {
+                  memo: { content: [{ inline: ["club reply"] }], author: "~zod", sent: sentAt },
+                  kind: null,
+                  time: null,
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt).not.toHaveProperty("replyToId");
+  });
+
   it("passes numeric group reply ids through aura formatting", async () => {
     vi.mocked(scot).mockReturnValueOnce("~2024.1.1");
 
@@ -46,7 +74,32 @@ describe("sendDm", () => {
       mark: "channel-action-1",
       json: { channel: { nest: "chat/~nec/general", action } },
     });
-    expect(result.receipt.threadId).toBe("~nec/general");
+    expect(result.receipt.parts[0]?.raw).toMatchObject({ conversationId: "chat/~nec/general" });
+  });
+
+  it("reports a group reply's parent post as the receipt thread", async () => {
+    const result = await sendGroupMessage({
+      ...sender,
+      hostShip: "~nec",
+      channelName: "general",
+      text: "threaded",
+      replyToId: "1700000000000",
+    });
+
+    expect(result.receipt.threadId).toBe("1700000000000");
+    expect(result.receipt).not.toHaveProperty("replyToId");
+  });
+
+  it("leaves a top-level group post without receipt placement", async () => {
+    const result = await sendGroupMessage({
+      ...sender,
+      hostShip: "~nec",
+      channelName: "general",
+      text: "hello",
+    });
+
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt).not.toHaveProperty("replyToId");
   });
 });
 

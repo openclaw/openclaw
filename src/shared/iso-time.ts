@@ -1,16 +1,13 @@
-// ISO forbids -000000; reject the spelling before Number discards its sign.
 const ISO_ABSOLUTE_RE =
   /^(?!-000000)([+-]\d{6}|\d{4})-(\d{2})-(\d{2})(?:[Tt](?<hour>\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(?<offset>[Zz]|[+-]\d{2}:?\d{2})?)?$/;
 
 const GREGORIAN_CYCLE_MS = 146_097 * 86_400_000;
 
-/** Recognizes offsetless date and datetime forms from the shared ISO grammar. */
 export function isOffsetlessIsoDateTime(raw: string): boolean {
   const match = ISO_ABSOLUTE_RE.exec(raw);
   return match !== null && match.groups?.offset === undefined;
 }
 
-/** Makes offsetless ISO dates and datetimes explicit UTC, preserving explicit offsets. */
 export function normalizeUtcIso(raw: string): string {
   const match = ISO_ABSOLUTE_RE.exec(raw);
   return match && match.groups?.offset === undefined
@@ -18,12 +15,10 @@ export function normalizeUtcIso(raw: string): string {
     : raw;
 }
 
-/** Checks the calendar components of the ISO-like forms accepted by existing callers. */
 export function hasValidIsoCalendarComponents(raw: string): boolean {
   return parseIsoCalendarTimeMs(raw) !== undefined;
 }
 
-/** Projects Gregorian fields without clipping wall time before its offset is applied. */
 export function getUtcCalendarTimeMs(
   year: number,
   monthIndex: number,
@@ -33,8 +28,6 @@ export function getUtcCalendarTimeMs(
   second: number,
   millisecond: number,
 ): number {
-  // Gregorian dates repeat every 400 years. Date setters preserve years 0–99;
-  // restoring whole cycles numerically also preserves wall times outside Date.
   const yearInCycle = year % 400;
   const date = new Date(0);
   date.setUTCFullYear(yearInCycle, monthIndex, day);
@@ -44,7 +37,6 @@ export function getUtcCalendarTimeMs(
   );
 }
 
-/** Parses valid ISO calendar fields without applying an offset or clipping wall time. */
 export function parseIsoCalendarTimeMs(raw: string): number | undefined {
   const match = ISO_ABSOLUTE_RE.exec(raw);
   if (!match) {
@@ -71,8 +63,6 @@ export function parseIsoCalendarTimeMs(raw: string): number | undefined {
   const hasZeroFraction = !fractionRaw || !/[1-9]/.test(fractionRaw);
   const isEndOfDay = hour === 24 && minute === 0 && second === 0 && hasZeroFraction;
 
-  // Validate the authored calendar before 24:00 rollover, independently of
-  // the final instant's Date range and any timezone offset.
   const yearInCycle = year % 400;
   const probe = new Date(
     getUtcCalendarTimeMs(

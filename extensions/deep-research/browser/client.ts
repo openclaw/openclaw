@@ -22,14 +22,12 @@ export type Snapshot = {
 };
 export type PendingStart = { key: string; question: string; incarnation: string };
 
-/** This cache belongs to one view lifetime, never the global session roster. */
 export function createResearchClient(
   host: ControlUiHost,
   scope: Scope,
   signal: AbortSignal,
   selected: () => string | undefined,
   select: (id: string) => void,
-  retainStarts = true,
 ) {
   let snapshot: Snapshot = {
     jobs: [],
@@ -48,22 +46,26 @@ export function createResearchClient(
   let pending: PendingStart | undefined;
   let retainedPending: PendingStart | undefined;
   let recoveryStorage: ControlUiRecoveryStorageV1 | undefined;
-  let recoveryLoaded = !retainStarts;
-  // These pre-account keys have no provable owner. Delete them; never migrate their text.
-  if (retainStarts) {
-    try {
-      for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
-        const key = sessionStorage.key(index);
-        if (key?.startsWith("deep-research.pending:")) {
-          sessionStorage.removeItem(key);
-        }
+  let recoveryLoaded = false;
+  try {
+    for (let index = sessionStorage.length - 1; index >= 0; index -= 1) {
+      const key = sessionStorage.key(index);
+      if (key?.startsWith("deep-research.pending:")) {
+        sessionStorage.removeItem(key);
       }
-    } catch {
-      /* Storage availability is checked before admitting a start. */
     }
-  }
-  const requireRecoveryStorage = () => {
+  } catch {}
+  const currentRecoveryStorage = () => {
+    try {
+      recoveryStorage?.assertCurrent();
+    } catch {
+      recoveryStorage = undefined;
+    }
     recoveryStorage ??= host.recoveryStorage ?? undefined;
+    return recoveryStorage;
+  };
+  const requireRecoveryStorage = () => {
+    currentRecoveryStorage();
     if (!recoveryStorage) {
       throw new Error("Account-bound recovery storage is unavailable. Reconnect and retry.");
     }
@@ -94,13 +96,11 @@ export function createResearchClient(
     recoveryLoaded = true;
   };
   const savePending = (value?: PendingStart) => {
-    if (retainStarts) {
-      const storage = requireRecoveryStorage();
-      if (value) {
-        storage.setItem(storageKey, JSON.stringify(value));
-      } else {
-        storage.removeItem(storageKey);
-      }
+    const storage = requireRecoveryStorage();
+    if (value) {
+      storage.setItem(storageKey, JSON.stringify(value));
+    } else {
+      storage.removeItem(storageKey);
     }
     pending = value;
     retainedPending = undefined;
@@ -108,7 +108,7 @@ export function createResearchClient(
   const active = () => !disposed && !signal.aborted;
   const storageCurrent = () => {
     try {
-      recoveryStorage?.assertCurrent();
+      currentRecoveryStorage()?.assertCurrent();
       return true;
     } catch {
       return false;
@@ -268,9 +268,6 @@ export function createResearchClient(
     const epoch = authorityEpoch;
     const incarnation = snapshot.incarnation;
     if (action === "start") {
-      if (!retainStarts) {
-        return;
-      }
       try {
         restorePending();
         requireRecoveryStorage();
@@ -287,7 +284,6 @@ export function createResearchClient(
         publish({ actionError: "Could not retain a request key. No work was started." });
         return;
       }
-      // An uncertain acceptance must be retried with the exact original request.
       if (pending!.question !== question!.trim()) {
         publish({ actionError: "Resolve the pending start before changing the question." });
         return;
@@ -317,7 +313,6 @@ export function createResearchClient(
       if (action === "start") {
         savePending();
       }
-      // An acknowledgement supersedes reads started before it settled.
       generation++;
       select(reply.job.jobId);
       publish({ selected: reply.job.jobId, job: reply.job });
@@ -377,7 +372,6 @@ export function createResearchClient(
   const stopEvent = host.onEvent("plugin.deep-research.changed", () => {
     void refresh();
   });
-  // Reset/access changes do not require a research write; reauthorize on native session invalidations.
   const stopSessions = host.onEvent("sessions.changed", () => {
     void refresh();
   });

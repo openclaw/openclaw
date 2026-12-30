@@ -12,7 +12,6 @@ export type DeclarationLookup =
     }
   | { kind: "realpath"; path: string; result: string };
 
-/** Record compiler reads and apply the caller's checkout policy when supplied. */
 export function createDeclarationFileSystem(
   cwd: string,
   admit: ((file: string) => string) | undefined,
@@ -56,7 +55,6 @@ export function createDeclarationFileSystem(
     }
     const absolute = resolve(lookup.path);
     const relative = path.relative(boundary.root, absolute);
-    // Virtual configs derive from sealed options; outside candidates are always denied.
     if (
       virtualFiles.has(absolute) ||
       relative === ".." ||
@@ -86,13 +84,9 @@ export function createDeclarationFileSystem(
     if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       return undefined;
     }
-    // A local alias must not expose an external installation. Outside lexical
-    // candidates are absent even if a symlink would lead back into the checkout.
     try {
       return admit(boundary.assert(absolute));
     } catch (error) {
-      // A thrown RPC callback can strand the native request. Deny the lookup
-      // and report its original boundary error after that request settles.
       reject(error);
       return undefined;
     }
@@ -174,7 +168,6 @@ export function createDeclarationFileSystem(
     },
     realpath(file: string) {
       const accepted = local(file);
-      // Missing paths retain their spelling instead of escaping the bounded view.
       if (accepted === undefined || virtualFiles.has(accepted)) {
         return resolve(file);
       }
@@ -239,7 +232,6 @@ export function createDeclarationFileSystem(
   };
 }
 
-/** Replay the same bounded operations, including negative resolution candidates. */
 export function replayDeclarationLookups(
   cwd: string,
   admit: (file: string) => string,

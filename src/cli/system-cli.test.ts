@@ -35,6 +35,31 @@ describe("system-cli", () => {
     callGatewayFromCli.mockResolvedValue({ ok: true });
   });
 
+  it.each([
+    [null, []],
+    [{}, []],
+    [{ ok: "false" }, []],
+    [{ id: "wake-1" }, ["--json"]],
+  ] as const)("rejects a malformed wake response %j", async (reply, extraArgs) => {
+    callGatewayFromCli.mockResolvedValueOnce(reply);
+    await expect(
+      runCli(["system", "event", "--text", "hello", ...extraArgs]),
+    ).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message:
+        "The Gateway returned an invalid wake response. The event may already be queued. Check the target session before retrying.",
+    });
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+    expect([runtimeLogs, runtimeErrors]).toEqual([[], []]);
+    expect(callGatewayFromCli).toHaveBeenCalledOnce();
+  });
+
+  it("prints the accepted system event response as JSON", async () => {
+    callGatewayFromCli.mockResolvedValueOnce({ ok: true, id: "wake-1" });
+    await runCli(["system", "event", "--text", "hello", "--json"]);
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: true, id: "wake-1" });
+  });
+
   it("reports a rejected system event instead of claiming it was enqueued", async () => {
     callGatewayFromCli.mockResolvedValueOnce({ ok: false, reason: "unwakeable-session-key" });
 
@@ -44,16 +69,16 @@ describe("system-cli", () => {
     expect(runtimeErrors[0]).toContain("unwakeable-session-key");
   });
 
-  it("writes JSON when invalid wake mode fails", async () => {
-    await expect(
-      runCli(["system", "event", "--text", "hello", "--mode", "later", "--json"]),
-    ).rejects.toThrow("__exit__:1");
-    const failure = {
-      ok: false,
-      error: { type: "cli_error", message: "--mode must be now or next-heartbeat" },
-    };
-    expect(runtimeLogs).toEqual([JSON.stringify(failure, null, 2)]);
-    expect(runtimeErrors).toEqual([]);
+  it.each([
+    [["--text", "hello", "--mode", "later"], "--mode must be now or next-heartbeat"],
+    [["--text", "   "], "--text is required."],
+  ] as const)("hands %j refusals to the CLI failure owner", async (args, message) => {
+    await expect(runCli(["system", "event", ...args, "--json"])).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: expect.stringContaining(message),
+    });
+    expect([runtimeLogs, runtimeErrors]).toEqual([[], []]);
+    expect(defaultRuntime.exit).not.toHaveBeenCalled();
     expect(callGatewayFromCli).not.toHaveBeenCalled();
   });
 

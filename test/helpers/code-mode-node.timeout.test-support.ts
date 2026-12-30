@@ -7,7 +7,6 @@ assert.ok(typeof name === "string", "The timeout fixture requires its output not
 const channel = new BroadcastChannel(name);
 channel.unref();
 
-// The host advances the watchdog only after output publication, regardless of setup time.
 const now = performance.now();
 Object.defineProperty(performance, "now", { value: () => now });
 // oxlint-disable-next-line typescript/unbound-method -- The intercepted instance is supplied below with .call.

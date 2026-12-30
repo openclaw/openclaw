@@ -1,4 +1,3 @@
-// Phone stale-build proof covers artifact identity, reconnect retention, and service workers.
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator } from "playwright";
@@ -35,7 +34,7 @@ const proofBuildId = proofIdentity.expectedRevisionSha
 const suite = createControlUiE2eSuite({
   name: "Control UI phone stale-build recovery E2E",
   startServer: () =>
-    startPhoneProofServer(proofBuildId, inject("controlUiE2ePrebuiltAssets")?.root),
+    startPhoneProofServer(proofBuildId, inject("controlUiE2eDeploymentAssets")?.root),
   startServerBeforeBrowser: true,
   unavailableMessage: (executablePath) =>
     `Playwright Chromium is not installed or cannot start at ${executablePath}. Run \`pnpm --dir ui exec playwright install --with-deps chromium\`, or set OPENCLAW_UI_E2E_ALLOW_MISSING_CHROMIUM=1 only when intentionally skipping this lane.`,
@@ -111,7 +110,6 @@ suite.define(() => {
         path.join(process.cwd(), "docs/assets/openclaw-banner-dark.png"),
       );
       const retainedImageRequestUrls: string[] = [];
-      // The service worker owns the network request when it controls the page.
       await context.route("**/api/chat/media/outgoing/**", async (route) => {
         const requestUrl = new URL(route.request().url());
         if (requestUrl.searchParams.get("mediaTicket") !== "phone-proof") {
@@ -212,7 +210,7 @@ suite.define(() => {
         retryable: false,
       };
       const target = new URL("chat/main", proofServer.baseUrl);
-      const recovery = page.getByRole("button", { name: /Server updated/u });
+      const recovery = page.getByRole("button", { name: /OpenClaw was updated/u });
 
       await page.goto(target.href);
       const initialServiceWorker = await waitForPhoneProofServiceWorker(page, serviceWorker);
@@ -309,7 +307,6 @@ suite.define(() => {
         tabIndex: 0,
         width: expect.any(Number),
       });
-      // Browser layout can represent CSS target dimensions a few millionths below their size.
       const touchTargetRoundingTolerancePx = 0.01;
       expect(recoveryAccess.height).toBeGreaterThanOrEqual(38 - touchTargetRoundingTolerancePx);
       expect(recoveryAccess.width).toBeGreaterThanOrEqual(44 - touchTargetRoundingTolerancePx);
@@ -333,7 +330,6 @@ suite.define(() => {
       await waitForConnect();
       await page.clock.install();
       await pauseVirtualClock(page);
-      // A repeated rejection must remain actionable instead of reloading forever.
       await gateway.rejectDeferred("connect", mismatch);
       await page.clock.runFor(120_000);
       expect(documentRequests).toHaveLength(3);

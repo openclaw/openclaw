@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "properties": {"arguments":true,"callId":{"type":"string"},"namespace":{"type":["string","null"]},"threadId":{"type":"string"},"tool":{"type":"string"},"turnId":{"type":"string"}},
+  "properties": {"arguments":true,"callId":{"type":"string"},"namespace":{"type":["string","null"]},"supportedResultFormat":{"anyOf":[{"$ref":"./v2/CodexAppServerProtocolDefinitions.json#/definitions/DynamicToolResultFormat"},{"type":"null"}],"description":"Optional response format supported by the runtime serving this call."},"threadId":{"type":"string"},"tool":{"type":"string"},"turnId":{"type":"string"}},
   "required": ["arguments","callId","threadId","tool","turnId"],
   "title": "DynamicToolCallParams",
   "type": "object"

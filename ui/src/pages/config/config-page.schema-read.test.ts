@@ -4,16 +4,20 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ConfigUiHints } from "../../api/types.ts";
-import type { ApplicationContext } from "../../app/context.ts";
+import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { resetServerUiPrefsSync } from "../../app/server-prefs.ts";
 import type { ConfigFormProps, JsonSchema } from "../../components/config-form.shared.ts";
 import * as tiers from "../../components/config-form.tiers.ts";
 import { i18n } from "../../i18n/index.ts";
+import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { renderConfigFormFixture } from "../../test-helpers/config-form-fixtures.tsx";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  createTestGatewayClient,
+  type GatewayRequestHandler,
+} from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -27,6 +31,26 @@ import { preloadConfigPage } from "./config-page.tsx";
 import { ADVANCED_EXCLUDED_SECTIONS, configSectionKeysForPage } from "./config-sections.ts";
 import { renderConfigInto, renderConfigView } from "./config-view.test-support.tsx";
 import * as schemaAnalysis from "./view-schema.tsx";
+
+function createSchemaRuntime(
+  request: GatewayRequestHandler,
+  overrides: Partial<ApplicationGatewaySnapshot> = {},
+) {
+  const { gateway, publish } = createApplicationGateway(
+    createApplicationGatewaySnapshot({
+      client: createTestGatewayClient(request),
+      phase: "connected",
+      hello: gatewayHelloForMethods([
+        "config.schema",
+        "config.set",
+        "config.apply",
+        "config.patch",
+      ]),
+      ...overrides,
+    }),
+  );
+  return { gateway, publish, runtimeConfig: createRuntimeConfigCapability(gateway) };
+}
 
 beforeEach(() => {
   window.history.replaceState({}, "", "/");
@@ -65,17 +89,28 @@ it.each(["advanced", "security"] as const)(
         return {
           schema: (heldSchema ??= {
             type: "object",
-            properties: Object.fromEntries(
-              ["logging", "security"].map((key) => [
-                key,
-                {
-                  type: "object",
-                  properties: {
-                    value: { type: "string", title, minLength, default: defaultValue },
+            properties: {
+              ...Object.fromEntries(
+                ["logging", "security"].map((key) => [
+                  key,
+                  {
+                    type: "object",
+                    properties: {
+                      value: { type: "string", title, minLength, default: defaultValue },
+                    },
+                  },
+                ]),
+              ),
+              ui: {
+                type: "object",
+                properties: {
+                  prefs: {
+                    type: "object",
+                    properties: { locale: { type: "string" } },
                   },
                 },
-              ]),
-            ),
+              },
+            },
           }),
           uiHints,
           version: "synthetic",
@@ -83,20 +118,8 @@ it.each(["advanced", "security"] as const)(
       }
       throw new Error(`Unexpected RPC: ${method}`);
     });
-    const gateway = createApplicationGateway(
-      createApplicationGatewaySnapshot({
-        client: createTestGatewayClient(request),
-        phase: "connected",
-        hello: gatewayHelloForMethods([
-          "config.schema",
-          "config.set",
-          "config.apply",
-          "config.patch",
-        ]),
-      }),
-    );
-    const runtimeConfig = createRuntimeConfigCapability(gateway.gateway);
-    const context = { ...createConfigRouteContext(), gateway: gateway.gateway, runtimeConfig };
+    const { gateway, publish, runtimeConfig } = createSchemaRuntime(request);
+    const context = { ...createConfigRouteContext(), gateway, runtimeConfig };
     await runtimeConfig.ensureLoaded();
     await runtimeConfig.ensureSchemaLoaded();
     await preloadConfigPage(pageId);
@@ -124,8 +147,14 @@ it.each(["advanced", "security"] as const)(
       publishConfigSource(context.overlays);
       flush();
       expect(split).not.toHaveBeenCalled();
+      publishConfigSource(context.runtimeConfig);
+      publishConfigSource(context.config);
+      context.config.current.openclawIdEnabled = false;
+      publishConfigSource(context.config);
+      expect(analyze).not.toHaveBeenCalled();
+      expect(split).not.toHaveBeenCalled();
       field.setSelectionRange(1, 4);
-      gateway.publish({ ...gateway.gateway.snapshot, lastError: null });
+      publish({ ...gateway.snapshot, lastError: null });
       publishConfigSource(context.overlays);
       flush();
       expect(split).not.toHaveBeenCalled();
@@ -144,7 +173,7 @@ it.each(["advanced", "security"] as const)(
         ).click();
         flush();
         split.mockClear();
-        gateway.publish({ ...gateway.gateway.snapshot, lastError: null });
+        publish({ ...gateway.snapshot, lastError: null });
         flush();
         expectedValue = "selected edit";
         field.value = expectedValue;
@@ -167,6 +196,15 @@ it.each(["advanced", "security"] as const)(
       expect(runtimeConfig.state.configSnapshot?.config?.[section]).toEqual({ value: "initial" });
       expect(request).not.toHaveBeenCalled();
       expect(analyze).not.toHaveBeenCalled();
+
+      for (const enabled of [true, false]) {
+        context.config.current.openclawIdEnabled = enabled;
+        publishConfigSource(context.config);
+        expect(analyze).toHaveBeenCalledOnce();
+        expect(view.page.querySelector('input[aria-label="Synthetic scoped value"]')).toBe(field);
+        analyze.mockClear();
+        split.mockClear();
+      }
 
       title = "Replacement schema label";
       minLength = 10;
@@ -202,7 +240,6 @@ it.each(["advanced", "security"] as const)(
       expect(split).toHaveBeenCalled();
       uiHints = { [`${section}.value`]: { advanced: true } };
       await runtimeConfig.refreshSchema();
-      // Privacy & security titles its sections itself, so advanced settings stay in place.
       await waitForSolid(() => {
         const disclosure = view.page.querySelector(".config-advanced-disclosure");
         if (pageId === "security") {
@@ -387,13 +424,7 @@ it("retains a schema failure until Retry and keeps loaded fields during revalida
   let reads = 0;
   const request = vi.fn((method: string) => {
     if (method === "config.get") {
-      return Promise.resolve({
-        config,
-        hash: "synthetic",
-        raw: JSON.stringify(config),
-        valid: true,
-        issues: [],
-      });
+      return Promise.resolve(configSnapshot(config, "synthetic"));
     }
     if (method === "config.schema") {
       reads += 1;
@@ -401,21 +432,10 @@ it("retains a schema failure until Retry and keeps loaded fields during revalida
     }
     return Promise.resolve({});
   });
-  const { gateway } = createApplicationGateway(
-    createApplicationGatewaySnapshot({
-      client: createTestGatewayClient(request),
-      phase: "connected",
-      hello: gatewayHelloForMethods([
-        "config.schema",
-        "config.set",
-        "config.apply",
-        "config.patch",
-      ]),
-      assistantAgentId: "main",
-      sessionKey: "main",
-    }),
-  );
-  const runtimeConfig = createRuntimeConfigCapability(gateway);
+  const { gateway, runtimeConfig } = createSchemaRuntime(request, {
+    assistantAgentId: "main",
+    sessionKey: "main",
+  });
   // SAFETY: the mount helper fills unrelated page capabilities; these Gateway and Config owners are real.
   const context = { gateway, runtimeConfig } as ApplicationContext;
   const view = mountConfigPage(context, { pageId: "infrastructure" });
@@ -475,6 +495,126 @@ it("retains a schema failure until Retry and keeps loaded fields during revalida
     first.resolve(response);
     retry.resolve(response);
     refresh.resolve(response);
+    view.dispose();
+    runtimeConfig.dispose();
+  }
+});
+
+it("retains explicit and schema-default Sources switches during successful and failed schema refresh", async () => {
+  const refreshes = [deferred<unknown>(), deferred<unknown>()];
+  const config = {
+    plugins: {
+      entries: {
+        opencode: { enabled: true, config: {} },
+        acpx: { enabled: true, config: { piSessionCatalog: { enabled: false } } },
+      },
+    },
+  };
+  const entry = (key: string): JsonSchema => ({
+    type: "object",
+    properties: {
+      config: {
+        type: "object",
+        properties: {
+          [key]: {
+            type: "object",
+            properties: {
+              enabled: { type: "boolean", default: true },
+            },
+          },
+        },
+      },
+    },
+  });
+  const response = {
+    schema: {
+      type: "object",
+      properties: {
+        plugins: {
+          type: "object",
+          properties: {
+            entries: {
+              type: "object",
+              properties: {
+                opencode: entry("sessionCatalog"),
+                acpx: entry("piSessionCatalog"),
+              },
+            },
+          },
+        },
+      },
+    },
+    uiHints: {},
+    version: "sources-schema",
+  };
+  let reads = 0;
+  const request = vi.fn((method: string) => {
+    if (method === "config.get") {
+      return Promise.resolve(configSnapshot(config, "sources"));
+    }
+    if (method === "config.schema") {
+      return ++reads === 1 ? Promise.resolve(response) : refreshes[reads - 2]!.promise;
+    }
+    if (method === "plugins.list") {
+      return Promise.resolve({
+        plugins: ["opencode", "acpx"].map((id) => ({
+          id,
+          installed: true,
+          enabled: true,
+          state: "enabled",
+        })),
+        diagnostics: [],
+        mutationAllowed: true,
+      });
+    }
+    return Promise.resolve(method === "models.list" ? { models: [] } : {});
+  });
+  const { gateway, runtimeConfig } = createSchemaRuntime(request, {
+    hello: gatewayHelloForMethods(["config.get", "config.schema", "config.set", "plugins.list"]),
+  });
+  await runtimeConfig.ensureLoaded();
+  await runtimeConfig.ensureSchemaLoaded();
+  const context = { ...createConfigRouteContext(), gateway, runtimeConfig };
+  await preloadConfigPage("appearance");
+  const view = mountConfigPage(context, { pageId: "appearance" });
+  try {
+    const section = expectDefined(view.page.querySelector("#settings-session-sources"), "Sources");
+    section.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    const inputs = () => [...section.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    await waitForSolid(() => expect(inputs().map((input) => input.checked)).toEqual([true, false]));
+    const original = inputs();
+    expect(
+      original.map((input) =>
+        document.getElementById(input.getAttribute("aria-labelledby")!)?.textContent?.trim(),
+      ),
+    ).toEqual(["Show OpenCode sessions", "Show Pi sessions"]);
+    for (const [index, refresh] of refreshes.entries()) {
+      const revalidation = runtimeConfig.refreshSchema();
+      await waitForSolid(() => expect(original.every((input) => input.disabled)).toBe(true));
+      expect(inputs().map((input, rowIndex) => input === original[rowIndex])).toEqual([true, true]);
+      expect(original.map((input) => input.checked)).toEqual([true, false]);
+      for (const input of original) {
+        expect(input.getAttribute("aria-hidden")).not.toBe("true");
+        expect(input.closest(".settings-toggle")?.classList.contains("skeleton")).toBe(false);
+        expect(
+          input.closest(".settings-toggle")?.querySelector<HTMLElement>(".settings-toggle__control")
+            ?.style.visibility,
+        ).not.toBe("hidden");
+      }
+      if (index === 0) {
+        refresh.resolve(response);
+      } else {
+        refresh.reject(new Error("Synthetic refresh unavailable"));
+      }
+      await revalidation;
+      await waitForSolid(() => expect(original.every((input) => !input.disabled)).toBe(true));
+      expect(inputs().map((input, rowIndex) => input === original[rowIndex])).toEqual([true, true]);
+      expect(original.map((input) => input.checked)).toEqual([true, false]);
+    }
+  } finally {
+    for (const refresh of refreshes) {
+      refresh.resolve(response);
+    }
     view.dispose();
     runtimeConfig.dispose();
   }

@@ -105,7 +105,6 @@ describe("repository source profile creation", () => {
           throw new Error("setup command must name its working directory");
         }
         target = options.cwd;
-        // Inspect real Git state and real copied bytes at the hook boundary.
         expect(await git(target, "sparse-checkout", "list")).toBe(
           ".openclaw/worktree-profiles\nalpha",
         );
@@ -213,7 +212,6 @@ describe("repository source profile creation", () => {
         sparseCalls++;
       }
       if (argv[0] === "git" && argv.includes("read-tree") && argv.includes("--reset")) {
-        // Git's executor selects its worktree with -C, not the process cwd.
         const directoryFlag = argv.indexOf("-C");
         const directory = directoryFlag >= 0 ? argv[directoryFlag + 1] : undefined;
         if (!directory) {

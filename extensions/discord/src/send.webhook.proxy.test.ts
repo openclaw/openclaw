@@ -181,7 +181,7 @@ describe("Discord webhook transport", () => {
 
   it("aborts rate-limit backoff at the deadline without leaving a retry timer", async () => {
     fetchMock.mockImplementation(async () =>
-      Response.json({ message: "Slow down", retry_after: 60 }, { status: 429 }),
+      Response.json({ message: "Slow down", retry_after: 20 }, { status: 429 }),
     );
     await expectDeadline();
     expect(fetchMock).toHaveBeenCalledOnce();

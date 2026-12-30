@@ -37,6 +37,7 @@ async function startDriver(
   options: Partial<Parameters<typeof TelegramUserbotDriver.start>[0]> = {},
 ) {
   const driver = await TelegramUserbotDriver.start({
+    role: "primary",
     chatId: "-1001",
     driverEnv: {},
     leaseHealth: { assertHealthy() {}, whenUnhealthy: new Promise<Error>(() => {}) },
@@ -176,6 +177,42 @@ it("stops a delayed TDLib send before its final effect after lease loss", async 
   await expect(sending).rejects.toThrow("lease revoked");
   await delay(1_100);
   expect(fs.existsSync(markerPath)).toBe(false);
+});
+
+it("keeps the missing upstream status distinct from the proxy's own 502", async () => {
+  vi.stubEnv("TELEGRAM_E2E_SKILL_DIR", undefined);
+  const runtime = await loadTelegramUserbotSkillRuntime();
+  const request = globalThis.fetch;
+  using upstream = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("upstream failed"));
+  const proxy = await runtime.startApiProxy({
+    assertHealthy() {},
+    whenUnhealthy: new Promise<Error>(() => {}),
+  });
+  try {
+    const result = await request(`${proxy.apiRoot}/botfixture/sendMessage`, { method: "POST" });
+    await result.text();
+    expect(upstream).toHaveBeenCalledOnce();
+    expect(result.status).toBe(502);
+    expect(proxy.messageWriteStatuses()).toEqual(["sendMessage:unrecorded"]);
+    expect(proxy.pollingCounts()).toEqual({
+      empty: 0,
+      nonempty: 0,
+      updates: 0,
+      http409: 0,
+      rateLimited: 0,
+      other4xx: 0,
+      http5xx: 0,
+      invalid: 0,
+      fetchFailed: 0,
+    });
+    const poll = await request(`${proxy.apiRoot}/botfixture/getUpdates`);
+    await poll.text();
+    expect(poll.status).toBe(502);
+    expect(proxy.pollingCounts()?.fetchFailed).toBe(1);
+    expect(proxy.pollingCounts()?.http5xx).toBe(0);
+  } finally {
+    await proxy.close();
+  }
 });
 
 it("loads the selected repository skill from a different working directory", async () => {

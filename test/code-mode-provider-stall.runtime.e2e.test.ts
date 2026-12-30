@@ -29,7 +29,7 @@ function sendExec(response: Parameters<typeof writeOpenAiResponsesSse>[0], corre
     name: "exec",
     arguments: JSON.stringify({
       title: corrected ? "Return the corrected result" : "Reject invalid code before dispatch",
-      code: corrected ? "return 42;" : "const broken = @;",
+      code: corrected ? "return 42;" : "return await exec({command:",
     }),
     status: "completed",
   };
@@ -55,7 +55,6 @@ function sendExec(response: Parameters<typeof writeOpenAiResponsesSse>[0], corre
   ]);
 }
 
-// This transport/transcript boundary is not covered by the fake-clock watchdog unit tests.
 it(
   "continues a failed Code Mode result after a provider request stalls before headers",
   { timeout: 60_000 },
@@ -74,7 +73,6 @@ it(
         if (requests.length === 1) {
           sendExec(response, false);
         } else if (requests.length === 2) {
-          // No headers, data, or keepalives: only the real provider deadline can release this call.
           const startedAt = performance.now();
           response.once("close", () => {
             closedAfterMs.push(performance.now() - startedAt);
@@ -97,7 +95,6 @@ it(
     let client: Awaited<ReturnType<typeof connectProofClient>> | undefined;
     const events: Array<{ event?: string; payload?: unknown }> = [];
     onTestFailed(() => {
-      // The e2e lane silences console calls, including diagnostics from a failed test.
       process.stderr.write(
         JSON.stringify({
           proof: "stall-recovery-progress",
@@ -141,7 +138,6 @@ it(
             OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
             OPENCLAW_AGENT_RUNTIME: undefined,
             OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-            // Bypass inherited proxies only for this fixture endpoint.
             NO_PROXY: [process.env.NO_PROXY, new URL(baseUrl).host].filter(Boolean).join(","),
             no_proxy: [process.env.no_proxy, new URL(baseUrl).host].filter(Boolean).join(","),
           },
@@ -153,6 +149,7 @@ it(
             path: gateway.state.path("stall-client", "client", "credentials.sqlite"),
           }),
           signal,
+          caps: ["tool-events"],
           onEvent: (event) => events.push(event),
         });
         recordPhase("startupSettledMs");
@@ -188,13 +185,14 @@ it(
         expect(outputs.map((items) => items.length)).toEqual([0, 1, 1, 2]);
         const invalidOutput = outputs[1]?.[0]?.output;
         assert.ok(invalidOutput);
-        expect(JSON.parse(invalidOutput)).toMatchObject({
-          status: "failed",
-          code: "invalid_input",
-          failurePhase: "input",
-          bridgeDispatchStarted: false,
-          output: [],
-        });
+        expect(invalidOutput).toBe(
+          [
+            "exec failed (invalid_input, input phase, no tools ran): SyntaxError at openclaw-code-mode:user.js:1:28: the program ends unexpectedly after line 1, mid-statement:",
+            "return await exec({command:",
+            `${" ".repeat(27)}^`,
+            "An unescaped quote may have ended the code string early. No tools were dispatched; resend the complete program.",
+          ].join("\n"),
+        );
         for (const output of outputs.slice(2)) {
           expect(output[0]?.output).toBe(invalidOutput);
         }
@@ -214,7 +212,24 @@ it(
         const serialized = JSON.stringify(history.messages);
         const correctedOutput = outputs[3]?.[1]?.output;
         assert.ok(correctedOutput);
-        expect(JSON.parse(correctedOutput)).toMatchObject({ status: "completed", value: 42 });
+        expect(correctedOutput).toBe("42");
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            event: "agent",
+            payload: expect.objectContaining({
+              stream: "tool",
+              data: expect.objectContaining({
+                phase: "result",
+                name: "exec",
+                toolCallId: expect.stringContaining("call_corrected"),
+                isError: false,
+                result: expect.objectContaining({
+                  details: expect.objectContaining({ status: "completed", value: 42 }),
+                }),
+              }),
+            }),
+          }),
+        );
         expect(
           requests.map(
             (body) => body.input?.filter((item) => item.type === "function_call").length ?? 0,

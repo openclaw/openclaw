@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import {
   getServiceInspectionClock,
   runServiceInspectionGuard,
@@ -17,10 +18,7 @@ beforeEach(() => {
   now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 it("excludes nested guards and refusals, but charges async work", async () => {
   const budget = makeBudget();
@@ -90,7 +88,6 @@ it.each([true, false])("keeps queued budgets scope-local (shared=%s)", async (sh
     });
     const second = b.run(() => queue.run(50, execute));
     const settled = shared ? second : expect(second).rejects.toThrow("deadline expired");
-    // The old timer is due after a slow guard; only its own scope discounts it.
     guard(shared ? 1_000 : 100);
     await vi.advanceTimersByTimeAsync(50);
     if (!shared) {

@@ -3,7 +3,6 @@ import { createSignal, onSettled, Show } from "solid-js";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 
-/** Retains exiting file content; disclosure state and data remain with the caller. */
 export function FileDisclosure(props: {
   variant: "folder" | "review";
   open: boolean;
@@ -11,7 +10,6 @@ export function FileDisclosure(props: {
   instant: boolean;
   children: JSX.Element;
 }) {
-  // Render initially open content synchronously and retain it through exit.
   const [present, setPresent] = createSignal<boolean>(
     (previous) => props.open || previous || false,
   );
@@ -35,7 +33,6 @@ export function FileDisclosure(props: {
   function move(from: number, to?: number, opacity = 1) {
     animation?.cancel();
     animation = undefined;
-    // Folder content is measured after revealing/cancelling; Review supplies its settled target.
     const destination = to ?? (current.open ? content.getBoundingClientRect().height : 0);
     height = destination;
     if (
@@ -69,7 +66,12 @@ export function FileDisclosure(props: {
       if (!next) {
         return undefined;
       }
-      if (next === applied) {
+      if (
+        applied &&
+        next.open === applied.open &&
+        next.active === applied.active &&
+        next.instant === applied.instant
+      ) {
         if (folder()) {
           if (!animation || !current.open || content.getBoundingClientRect().height === height) {
             return undefined;

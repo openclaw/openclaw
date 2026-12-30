@@ -1,11 +1,11 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
-import type { MessageGroup, SystemEventGroup } from "../../lib/chat/chat-types.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
+import type { ChatItem, MessageGroup, SystemEventGroup } from "../../lib/chat/chat-types.ts";
 import {
   assistantMessageCanOwnTurnActions,
-  assistantMessageIsInterrupted,
   groupEndsRunInFailure,
-  resolveAssistantReplyPhase,
+  hasTerminalRunOutcome,
 } from "./chat-assistant-reply.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import {
@@ -13,6 +13,7 @@ import {
   chatItemStartsUserTurn,
   hasForwardedSource,
   assistantGroupIsIndependentBoundary,
+  type ProjectedContinuationSource,
 } from "./chat-turn-boundary.ts";
 import {
   joinActivityRuns,
@@ -28,6 +29,8 @@ type AgentRunFramePart =
   | ActivityRunRenderItem
   | StreamRunRenderItem;
 
+type FrameWake = { source: ProjectedContinuationSource; timestamp: number };
+
 export type AgentRunFrameRenderItem = {
   kind: "agent-run-frame";
   key: string;
@@ -39,7 +42,7 @@ export type AgentRunFrameRenderItem = {
     | { kind: "interrupted" }
     | { kind: "failed" };
   parts: AgentRunFramePart[];
-  /** Completed runs share one identity/footer across independently virtualized rows. */
+  wakes?: ReadonlyMap<AgentRunFramePart, FrameWake>;
   fragment?: {
     source: AgentRunFrameRenderItem;
     first: boolean;
@@ -49,14 +52,13 @@ export type AgentRunFrameRenderItem = {
     firstBubbleKey: string | null;
     work: WorkGroupRenderItem | undefined;
   };
-  /** This run's groups held by an earlier rollup that no visible reply owns. */
   detachedGroups?: MessageGroup[];
 };
 
 type AgentRunFrameInput = CompletedTurnRenderItem | ActivityRunRenderItem;
 
 export function chatItemGroups(
-  item: AgentRunFrameInput | AgentRunFrameRenderItem | SystemEventGroup,
+  item: AgentRunFrameInput | AgentRunFrameRenderItem | SystemEventGroup | ChatItem,
 ): MessageGroup[] {
   if (item.kind === "agent-run-frame") {
     return item.parts.flatMap(chatItemGroups);
@@ -75,8 +77,6 @@ function itemRunId(item: AgentRunFramePart): string | undefined {
     if (item.replyRunId) {
       return item.replyRunId;
     }
-    // Matching execution IDs cannot erase a forwarded presentation boundary
-    // or frame a rollup that no visible reply owns.
     if (item.ownerless || item.groups.some(hasForwardedSource)) {
       return undefined;
     }
@@ -149,33 +149,30 @@ export function agentRunFrameActiveStatusParts(
     : undefined;
 }
 
-/** Wrap semantic work/activity rows in one run-owned presentation frame. */
 export function coalesceAgentRunFrames(
   items: AgentRunFrameInput[],
   opts: {
     searchActive?: boolean;
-    /** Source history includes silent/empty terminals omitted from rendered groups. */
+    showToolCalls?: boolean;
     messages?: readonly unknown[];
     activeRunId?: string | null;
+    activeRunIds?: readonly string[];
+    session?: Pick<GatewaySessionRow, "lastRunId" | "abortedLastRun">;
   } = {},
 ): Array<AgentRunFrameInput | AgentRunFrameRenderItem> {
   if (opts.searchActive) {
     return items;
   }
   const result: Array<AgentRunFrameInput | AgentRunFrameRenderItem> = [];
-  const lastAssistantByRun = new Map<string, unknown>();
   const terminalRuns = new Set<string>();
+  const activeRunIds = new Set(opts.activeRunIds);
   for (const message of opts.messages ?? []) {
     const id = transcriptRunId(message);
     const record = asRecord(message);
     if (id && record?.role === "assistant") {
-      lastAssistantByRun.set(id, message);
-      if (
-        record.stopReason === "stop" ||
-        record.stopReason === "error" ||
-        assistantMessageIsInterrupted(message) ||
-        resolveAssistantReplyPhase(message) === "final_answer"
-      ) {
+      const terminal = hasTerminalRunOutcome(message, id);
+      if (terminal) {
+        activeRunIds.delete(id);
         terminalRuns.add(id);
       }
     }
@@ -187,21 +184,27 @@ export function coalesceAgentRunFrames(
   let runId: string | undefined;
   let parts: AgentRunFramePart[] = [];
   let detached: MessageGroup[] = [];
-  // A run that resumes a handoff continues the open frame: one answer, one
-  // footer. The frame keeps the identity it opened with, so resuming reuses its
-  // row; `resuming` lets exactly the next run in.
   let opened: { runId: string; boundaryId: string | undefined } | undefined;
   let resuming = false;
-  // No row marks a handoff, so operations on either side of one are one log.
   let afterHandoff = false;
+  let wake: FrameWake | undefined;
+  let wakes = new Map<AgentRunFramePart, FrameWake>();
   const addPart = (item: AgentRunFramePart) => {
     const last = parts.at(-1);
-    const joined = afterHandoff && last ? joinActivityRuns(last, item) : undefined;
+    const joined =
+      afterHandoff && last && (!wake || (wake.source === "exec" && opts.showToolCalls !== false))
+        ? joinActivityRuns(last, item)
+        : undefined;
+    const opening = joined ? last && wakes.get(last) : wake;
     afterHandoff = false;
+    wake = undefined;
     if (joined) {
       parts[parts.length - 1] = joined;
     } else {
       parts.push(item);
+    }
+    if (opening) {
+      wakes.set(joined ?? item, opening);
     }
   };
   const flush = (failed = false) => {
@@ -211,27 +214,20 @@ export function coalesceAgentRunFrames(
     opened = undefined;
     resuming = false;
     afterHandoff = false;
+    wake = undefined;
     if (!runId || !frameRunId || parts.length === 0) {
       return;
     }
-    const active = runId === opts.activeRunId || parts.some(itemIsActive);
-    // A stopped history snapshot can end between tool iterations. Keep its
-    // saved output, but never claim that the absent final answer completed.
+    const active =
+      runId === opts.activeRunId || activeRunIds.has(runId) || parts.some(itemIsActive);
     const interrupted =
       !active &&
       !handedOff &&
       !terminalRuns.has(runId) &&
       frameRunId !== opts.activeRunId &&
-      asRecord(lastAssistantByRun.get(runId))?.stopReason === "toolUse";
+      opts.session?.abortedLastRun === true &&
+      opts.session.lastRunId === runId;
     const actionOwner = active || failed ? null : completedFrameActionOwner(parts);
-    if (!openedBoundaryId && !active && !actionOwner && !interrupted) {
-      result.push(...parts);
-      parts = [];
-      runId = undefined;
-      return;
-    }
-    // A history window can start inside a known run. This frame-local identity
-    // supplies no prompt/recipient facts and must not leak into the next run.
     const frameBoundaryId = openedBoundaryId ?? `send:${frameRunId}`;
     const frameSegmentId =
       segmentId ??
@@ -239,8 +235,6 @@ export function coalesceAgentRunFrames(
         .flatMap((part) => (part.kind === "stream-run" ? part.parts : []))
         .find((part) => part.kind === "stream" && part.key.includes(":after:"))?.key;
     const semanticKey = frameKey(frameRunId, frameBoundaryId, frameSegmentId);
-    // A peer input can split one causal run into separate presentation rows.
-    // Reopening it must not reuse the earlier row’s DOM or measured height.
     const key = emittedFrameKeys.has(semanticKey)
       ? frameKey(
           frameRunId,
@@ -263,16 +257,27 @@ export function coalesceAgentRunFrames(
             ? { kind: "interrupted" }
             : { kind: "completed", actionOwner },
       parts,
+      ...(wakes.size > 0 ? { wakes } : {}),
       ...(detachedGroups.length > 0 ? { detachedGroups } : {}),
     });
     parts = [];
+    wakes = new Map();
     runId = undefined;
   };
   for (const item of items) {
-    if (item.kind === "notice" && item.handoffBoundary && runId && parts.length > 0) {
+    if (
+      item.kind === "notice" &&
+      item.handoffBoundary &&
+      !item.startsTurn &&
+      runId &&
+      parts.length > 0
+    ) {
       opened ??= { runId, boundaryId };
       resuming = true;
       afterHandoff = true;
+      if (item.continuationSource) {
+        wake = { source: item.continuationSource, timestamp: item.timestamp };
+      }
       continue;
     }
     if (
@@ -306,33 +311,24 @@ export function coalesceAgentRunFrames(
       }
       boundaryId = nextBoundaryId;
     }
-    const candidateBoundaryId = item.kind === "stream-run" ? item.boundaryId : undefined;
     const candidateRunId = itemRunId(item);
     if (
       resuming &&
       !candidateRunId &&
-      ((item.kind === "stream-run" && !candidateBoundaryId) ||
-        (item.kind === "group" && item.role === "assistant"))
+      (item.kind === "stream-run" || (item.kind === "group" && item.role === "assistant"))
     ) {
-      // The resumed run can be working before the pane learns its run id, and a
-      // handoff reports its result without one. Both belong to the open answer,
-      // so the block does not split into separate turns.
       addPart(item);
       continue;
     }
     if (resuming && candidateRunId && candidateRunId !== runId) {
-      // Rows the handing-off run recorded after its handoff call still belong to
-      // it. Once the next run arrives, later parts compare against that run.
-      boundaryId = candidateBoundaryId;
+      boundaryId = undefined;
       runId = candidateRunId;
       resuming = false;
     }
-    if (candidateBoundaryId) {
-      const effectiveBoundaryId = boundaryId ?? (runId ? `send:${runId}` : undefined);
-      if (candidateBoundaryId !== effectiveBoundaryId) {
-        flush();
-      }
-      boundaryId = candidateBoundaryId;
+    if (runId && candidateRunId && runId !== candidateRunId) {
+      flush();
+      boundaryId = undefined;
+      segmentId = undefined;
     }
     if (!candidateRunId) {
       flush();
@@ -341,8 +337,6 @@ export function coalesceAgentRunFrames(
         detached.push(...item.groups);
       }
       if (item.kind === "activity-run") {
-        // A mixed-run log owns no frame, but does not end its surrounding turn.
-        // Retain the latest projected boundary for subsequent replies and status.
         const lastBoundary = item.groups.findLast(chatItemStartsUserTurn);
         if (lastBoundary) {
           boundaryId = groupBoundaryId(lastBoundary);
@@ -358,20 +352,17 @@ export function coalesceAgentRunFrames(
       }
       continue;
     }
-    // A later reply owns completed work; recovered failures remain in the log,
-    // while the reply itself determines its frame’s terminal outcome.
     const failed =
       !(item.kind === "work-group" && item.replyRunId) &&
       chatItemGroups(item).some(groupEndsRunInFailure);
-    if (runId && runId !== candidateRunId) {
-      flush();
-    }
     runId = candidateRunId;
     addPart(item);
     if (failed) {
       flush(true);
       boundaryId = undefined;
       segmentId = item.key;
+    } else if (item.kind === "group" && item.recipientSession) {
+      flush();
     }
   }
   flush();

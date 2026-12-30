@@ -12,7 +12,6 @@ import { requestCurrentGitHubOAuthRefresh } from "../github-oauth-lifecycle.js";
 import { currentGitHubPublicationConfig } from "../github-publication-availability.js";
 import { assertRepositoryDispatchAdmission } from "../repository-dispatch.js";
 
-/** Checkout requires identity admission; optional publication discovery cannot authorize anonymous Git. */
 export async function prepareRepositoryGitHubIdentity(
   agentId: string,
   assertCurrent: () => void,
@@ -22,7 +21,6 @@ export async function prepareRepositoryGitHubIdentity(
     repositoryUrl: string;
   },
 ) {
-  // Worker dispatch supplies source options; local materialization keeps its own admission.
   const assertReadCurrent = options
     ? composeSessionSourceAssertion(
         [captureExternalSessionCommitGuard(assertCurrent)],
@@ -58,7 +56,6 @@ export async function prepareRepositoryGitHubIdentity(
     return identity;
   } catch (error) {
     assertReadCurrent();
-    // Credential storage/subprocess failures need safe, actionable identity guidance.
     throw error instanceof GitHubIdentityError ? error : new GitHubIdentityError("unverified");
   }
 }

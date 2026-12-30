@@ -1,3 +1,4 @@
+import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
 import { normalizeUpdatePostInstallDoctorWarnings } from "../infra/update-doctor-result.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type {
@@ -15,16 +16,42 @@ import type {
   HealthRepairEffect,
 } from "./health-checks.js";
 
+const legacyOwnedRepairs = new WeakSet<object>();
+
 export function legacyOwnedRepair(
   collectEffects: (ctx: HealthRepairContext) => Promise<readonly HealthRepairEffect[]>,
   reason: string,
 ): NonNullable<HealthCheck["repair"]> {
-  return async (ctx) => {
+  const repair: NonNullable<HealthCheck["repair"]> = async (ctx) => {
     const effects = await collectEffects(ctx);
     return ctx.dryRun === true
       ? { status: "repaired", changes: [], effects }
       : { status: "skipped", reason, changes: [], effects };
   };
+  legacyOwnedRepairs.add(repair);
+  return repair;
+}
+
+export async function checkDoctorHealthRepairsPending(
+  context: HealthRepairContext,
+  checks: readonly DoctorHealthCheck[],
+): Promise<DoctorMaintenancePending> {
+  if (context.dryRun === true) {
+    return "none";
+  }
+  for (const check of checks) {
+    const ownRepair: unknown = Object.getOwnPropertyDescriptor(check, "repair")?.value;
+    if (
+      check.repair === undefined ||
+      (typeof ownRepair === "function" && legacyOwnedRepairs.has(ownRepair))
+    ) {
+      continue;
+    }
+    if ((await check.detect(context)).length > 0) {
+      return "work";
+    }
+  }
+  return "none";
 }
 
 type DoctorContributionOptions = {
@@ -32,8 +59,26 @@ type DoctorContributionOptions = {
   healthChecks?: DoctorContributionHealthCheck | readonly DoctorContributionHealthCheck[];
   required?: true;
   updateWork?: DoctorHealthContribution["updateWork"];
+  pending?: DoctorHealthContribution["pending"];
+  placement?: DoctorHealthContribution["placement"];
   run?: DoctorHealthContribution["run"];
 };
+
+export function coreHealthContribution(
+  checkId: string,
+): Pick<DoctorHealthContribution, "run" | "pending"> {
+  return {
+    async run(ctx) {
+      const { runCoreContributionHealth } = await import("./doctor-health-contribution-core.js");
+      await runCoreContributionHealth(ctx, [checkId]);
+    },
+    async pending(ctx) {
+      const { checkCoreContributionRepairsPending } =
+        await import("./doctor-health-contribution-core.js");
+      return checkCoreContributionRepairsPending(ctx, [checkId]);
+    },
+  };
+}
 
 export function createDoctorHealthContribution(
   id: string,
@@ -60,9 +105,18 @@ export function createDoctorHealthContribution(
     });
   }
   const healthCheckIds = params.healthCheckIds ?? healthChecks.map((check) => check.id);
+  if (params.placement !== undefined && params.pending !== "diagnostic-only") {
+    throw new Error(`doctor contribution ${id} runs after the restart but is not diagnostic-only`);
+  }
   if (params.run === undefined && healthChecks.length === 0) {
     throw new Error(`doctor contribution ${id} must define run or healthChecks`);
   }
+  const pending =
+    params.pending ??
+    (params.run === undefined
+      ? (ctx: DoctorHealthFlowContext) =>
+          checkDoctorHealthRepairsPending(createDefaultRunContext(ctx), healthChecks)
+      : undefined);
   return {
     id,
     label,
@@ -70,24 +124,15 @@ export function createDoctorHealthContribution(
     healthCheckIds,
     ...(params.required ? { required: true as const } : {}),
     ...(params.updateWork ? { updateWork: params.updateWork } : {}),
+    ...(pending ? { pending } : {}),
+    ...(params.placement ? { placement: params.placement } : {}),
     run:
       params.run ??
       (async (ctx) => {
         const { runDoctorHealthRepairs } = await import("./doctor-repair-flow.js");
-        const workspaceDir = resolveDoctorWorkspaceDir(ctx.cfg, ctx.env);
         const dryRun = !ctx.prompter.shouldRepair;
         const configBeforeRepair = JSON.stringify(ctx.cfg);
-        const context: HealthRepairContext & DoctorHealthCheckContext = {
-          mode: "fix",
-          runtime: ctx.runtime,
-          cfg: ctx.cfg,
-          env: ctx.env,
-          cwd: workspaceDir,
-          configPath: ctx.configPath,
-          dryRun,
-          allowExecSecretRefs: ctx.options.allowExec === true,
-          agentDatabaseRefusals: ctx.agentDatabaseRefusals,
-        };
+        const context = createDefaultRunContext(ctx);
         const result = await runDoctorHealthRepairs(context, {
           checks: healthChecks,
           dryRun,
@@ -95,7 +140,6 @@ export function createDoctorHealthContribution(
         });
         ctx.cfg = result.config;
         renderStructuredHealthFindings(ctx, dryRun ? result.findings : result.remainingFindings);
-        // Repaired findings are absent from both the summary and updater warnings.
         recordDoctorHealthWarnings(
           ctx,
           dryRun ? result.findings : result.remainingFindings,
@@ -115,6 +159,43 @@ export function createDoctorHealthContribution(
           }
         }
       }),
+  };
+}
+
+export function createDoctorReportContribution(
+  id: string,
+  label: string,
+  options: Pick<DoctorContributionOptions, "updateWork" | "healthChecks" | "healthCheckIds">,
+  during: NonNullable<DoctorHealthContribution["backgroundReport"]>["during"] | undefined,
+  prepare: NonNullable<DoctorHealthContribution["backgroundReport"]>["prepare"],
+): DoctorHealthContribution {
+  return {
+    ...createDoctorHealthContribution(id, label, {
+      ...options,
+      pending: "diagnostic-only",
+      placement: "after-restart",
+      run: async (ctx) => {
+        const report = await prepare(ctx);
+        await report();
+      },
+    }),
+    ...(during ? { backgroundReport: { during, prepare } } : {}),
+  };
+}
+
+function createDefaultRunContext(
+  ctx: DoctorHealthFlowContext,
+): HealthRepairContext & DoctorHealthCheckContext {
+  return {
+    mode: "fix",
+    runtime: ctx.runtime,
+    cfg: ctx.cfg,
+    env: ctx.env,
+    cwd: resolveDoctorWorkspaceDir(ctx.cfg, ctx.env),
+    configPath: ctx.configPath,
+    dryRun: !ctx.prompter.shouldRepair,
+    allowExecSecretRefs: ctx.options.allowExec === true,
+    agentDatabaseRefusals: ctx.agentDatabaseRefusals,
   };
 }
 
@@ -165,7 +246,6 @@ export function showDoctorHealthSummary(
   const findings = ctx.healthFindings?.splice(0) ?? [];
   const log = createSubsystemLogger("doctor");
   for (const finding of findings) {
-    // Debug console lines do not automatically print structured metadata.
     log.debug("Doctor finding", { ...finding, consoleMessage: JSON.stringify(finding) });
   }
   const selected = findings.filter(
@@ -193,7 +273,6 @@ export function showDoctorHealthSummary(
   }
 }
 
-/** Preserve priority order in the updater receipt independently of summary rendering. */
 export function collectDoctorHealthResultWarnings(params: {
   healthContext?: Pick<DoctorHealthFlowContext, "updateWarnings" | "updateBudget">;
   startupWarnings?: readonly string[];
@@ -215,7 +294,6 @@ export function collectDoctorHealthResultWarnings(params: {
   ]);
 }
 
-/** Startup repairs may report before the full health context exists. */
 export function createDoctorHealthFindingBuffer(runtime: DoctorHealthFlowContext["runtime"]) {
   const buffer: Pick<DoctorHealthFlowContext, "runtime" | "healthFindings" | "updateWarnings"> & {
     healthFindings: HealthFinding[];

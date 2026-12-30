@@ -1,13 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { IconButton, type IconButtonProps } from "./icon-button.tsx";
 
-/** A panel header action: an IconButton at the rail's 28px box. */
 export function PanelIconButton(props: {
   label: string;
   icon: IconButtonProps["icon"];
   onClick: () => void;
   class: JSX.ClassValue;
-  title?: string;
+  title?: string | false;
   disabled?: boolean;
   busy?: boolean;
   pressed?: boolean;

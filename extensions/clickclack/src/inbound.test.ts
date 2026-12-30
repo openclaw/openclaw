@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import "./discussions/session-authority.test-support.js";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
@@ -71,6 +72,7 @@ describe("handleClickClackInbound", () => {
   ) {
     publishAccountConfig(runtime, account, config);
     await handleClickClackInbound({
+      buildContext: buildChannelInboundEventContext,
       account,
       config,
       message: createMessage(message),
@@ -95,6 +97,7 @@ describe("handleClickClackInbound", () => {
   ) {
     vi.mocked(runtime.config.current).mockReturnValue(config);
     await handleClickClackInbound({
+      buildContext: buildChannelInboundEventContext,
       account,
       config,
       message: createMessage({ channel_id: "chn_1", body }),
@@ -363,6 +366,7 @@ describe("handleClickClackInbound", () => {
     });
 
     await handleClickClackInbound({
+      buildContext: buildChannelInboundEventContext,
       account,
       config: {} satisfies CoreConfig,
       message: createMessage({ channel_id: "chn_unknown", body: "Maybe managed" }),
@@ -392,6 +396,7 @@ describe("handleClickClackInbound", () => {
     } satisfies CoreConfig;
     vi.mocked(runtime.config.current).mockReturnValue(currentConfig);
     await handleClickClackInbound({
+      buildContext: buildChannelInboundEventContext,
       account,
       config: currentConfig,
       message: createMessage({ channel_id: "chn_1", body: "Use the normal route" }),
@@ -531,7 +536,12 @@ describe("ClickClack direct-model response prefix", () => {
       const account = createModelAccount();
       publishAccountConfig(runtime, account, cfg);
       setClickClackRuntime(runtime);
-      await handleClickClackInbound({ account, config: cfg, message: createModelMessage() });
+      await handleClickClackInbound({
+        buildContext: buildChannelInboundEventContext,
+        account,
+        config: cfg,
+        message: createModelMessage(),
+      });
 
       expect(runtime.channel.inbound.dispatch).not.toHaveBeenCalled();
       expect(runtime.agent.runEmbeddedAgent).not.toHaveBeenCalled();
@@ -548,6 +558,7 @@ describe("ClickClack direct-model response prefix", () => {
     publishAccountConfig(runtime, account, config);
     setClickClackRuntime(runtime);
     await handleClickClackInbound({
+      buildContext: buildChannelInboundEventContext,
       account,
       config,
       message: createModelMessage(),
@@ -574,11 +585,13 @@ describe("ClickClack direct-model bot loop protection", () => {
     );
 
     await handleClickClackInbound({
+      buildContext: buildChannelInboundEventContext,
       account,
       config: {} as CoreConfig,
       message,
     });
     await handleClickClackInbound({
+      buildContext: buildChannelInboundEventContext,
       account,
       config: {} as CoreConfig,
       message: { ...message, id: "msg_01arz3ndektsv4rrffq69g5fby" },
@@ -603,9 +616,19 @@ describe("ClickClack direct-model bot loop protection", () => {
     );
 
     await expect(
-      handleClickClackInbound({ account, config: {} as CoreConfig, message }),
+      handleClickClackInbound({
+        buildContext: buildChannelInboundEventContext,
+        account,
+        config: {} as CoreConfig,
+        message,
+      }),
     ).rejects.toThrow("transient model failure");
-    await handleClickClackInbound({ account, config: {} as CoreConfig, message });
+    await handleClickClackInbound({
+      buildContext: buildChannelInboundEventContext,
+      account,
+      config: {} as CoreConfig,
+      message,
+    });
 
     expect(complete).toHaveBeenCalledTimes(2);
     expect(sendClickClackTextMock).toHaveBeenCalledTimes(1);

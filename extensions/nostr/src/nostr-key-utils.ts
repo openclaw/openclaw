@@ -16,7 +16,6 @@ export function normalizePubkey(input: string): string {
     if (decoded.type !== "npub" || typeof decoded.data !== "string") {
       throw new Error("Invalid npub key");
     }
-    // nip19.decode(npub).data is already the hex pubkey (string), not Uint8Array.
     return decoded.data.toLowerCase();
   }
 

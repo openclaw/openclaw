@@ -1,7 +1,7 @@
-// Exercise the shared Gateway mock wiring with real reply dispatchers.
 import "./test-helpers.mocks.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { getTotalPendingReplies } from "../auto-reply/reply/dispatcher-registry.js";
 import { dispatchInboundMessageMock } from "./test-helpers.runtime-state.js";
@@ -46,8 +46,7 @@ describe("Gateway projected-dispatch mock ownership", () => {
     "drains queued delivery before mocked dispatches %s",
     async (outcome) => {
       const pendingBefore = getTotalPendingReplies();
-      const deliveryStarted = createDeferred();
-      const releaseDelivery = createDeferred();
+      const deliveryGate = createEnteredGate();
       const deliverySettled = createDeferred();
       const result = { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
       const error = new Error("mocked dispatch failed after enqueue");
@@ -63,10 +62,7 @@ describe("Gateway projected-dispatch mock ownership", () => {
         ctx: { Body: "hello", Surface: "webchat" },
         cfg: {},
         dispatcherOptions: {
-          deliver: async () => {
-            deliveryStarted.resolve();
-            await releaseDelivery.promise;
-          },
+          deliver: deliveryGate.wait,
           onDeliverySettled: () => deliverySettled.resolve(),
         },
       });
@@ -76,15 +72,14 @@ describe("Gateway projected-dispatch mock ownership", () => {
         return results;
       });
       try {
-        await deliveryStarted.promise;
-        // Give a prematurely returned dispatch promise a turn to settle while delivery is held.
+        await deliveryGate.entered;
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
         expect(dispatchSettled).toBe(false);
         expect(getTotalPendingReplies()).toBeGreaterThan(pendingBefore);
       } finally {
-        releaseDelivery.resolve();
+        deliveryGate.release();
         await completion;
         await deliverySettled.promise;
       }

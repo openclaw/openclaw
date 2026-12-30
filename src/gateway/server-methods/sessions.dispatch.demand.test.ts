@@ -1,10 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentSummary } from "../../../packages/gateway-protocol/src/index.js";
+import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { restoreAndClearMocks } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import { createChatRunState } from "../server-chat-state.js";
@@ -43,6 +46,7 @@ function connectedNode(deviceId: string): NodeWorkerSupervisorNodeProof {
     workerHost: {
       capturedExecPolicy: true,
       promptContext: 1,
+      sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
     },
     commands: ["system.run"],
   });
@@ -59,6 +63,20 @@ async function withDemandFixture(
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     setRuntimeConfigSnapshot({});
+    // OpenClaw device placements consume no worker slot; demand accounting covers plugin
+    // harnesses that declare slot use.
+    registerAgentHarness({
+      id: "slot-runtime",
+      label: "Slot runtime",
+      cloudPlacement: {
+        mode: "remote-exec",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      },
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+    });
     const sessionRuntime =
       await vi.importActual<typeof import("../session-utils.js")>("../session-utils.js");
     dispatchTestMocks.resolveTarget.mockImplementation(
@@ -159,7 +177,6 @@ async function withDemandFixture(
       }),
     };
     const heldTurns = new Map<string, HeldTurn>();
-    // Preserve the real admission/ACK; the simulated node has not published a physical launch yet.
     vi.spyOn(chatDispatch, "startChatDispatch").mockImplementation(async (turn) => {
       heldTurns.set(turn.session.entry!.sessionId, turn);
     });
@@ -196,6 +213,9 @@ async function withDemandFixture(
           updatedAt: Date.now(),
           providerOverride: "anthropic",
           modelOverride: "claude-test",
+          agentHarnessId: "slot-runtime",
+          agentRuntimeOverride: "slot-runtime",
+          modelSelectionLocked: true,
           worktree: { id: key, branch: "test", repoRoot: state.workspaceDir },
         },
       );
@@ -239,10 +259,7 @@ async function withDemandFixture(
 }
 
 describe("sessions.dispatch after admitted sessions.send", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.clearAllMocks();
-  });
+  afterEach(restoreAndClearMocks);
 
   it("spreads later Auto work while a completed dispatch awaits physical slot publication", async () => {
     await withDemandFixture(async ({ dispatch, send, nodes, placements, service }) => {

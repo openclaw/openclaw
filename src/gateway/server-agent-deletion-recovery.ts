@@ -28,7 +28,6 @@ async function restorePendingDeletionFences() {
   }
 }
 
-/** Restart resumes the durable intent through the same owner as agents.delete. */
 export async function resumeAgentDeletions(
   context: GatewayRequestContext,
   signal?: AbortSignal,
@@ -47,8 +46,6 @@ export async function resumeAgentDeletions(
       await deleteGatewayAgent(journal.agentId, journal.deleteFiles, context, {
         recoveryOperationId: journal.operationId,
       });
-    } catch {
-      // The deletion owner records one actionable outcome after its bounded retries.
-    }
+    } catch {}
   }
 }

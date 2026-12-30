@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Measures CLI startup memory with an isolated home and an in-process bench entry.
 import { spawnSync as defaultSpawnSync } from "node:child_process";
 import {
   closeSync,
@@ -222,15 +221,8 @@ function reserveReports(options) {
 }
 function resolveDefaultLimitsMb(platform = process.platform) {
   return {
-    // Linux CI is the tight startup regression signal. macOS consistently reports
-    // higher RSS for the same launcher path, so keep it supported without hiding
-    // Linux help-path regressions.
     help: platform === "darwin" ? 300 : 100,
-    // Plugin discovery is heavier than help, but must stay below the doctor/channel
-    // runtime graph that an empty metadata-only invocation must not import.
     pluginsList: platform === "darwin" ? 500 : 400,
-    // Node 24 status startup reaches ~430 MB on current Linux runner images;
-    // retain useful regression headroom without failing on allocator variance.
     statusJson: 450,
     gatewayStatus: 500,
   };
@@ -337,11 +329,7 @@ function buildBenchEnv(homeDir = tmpHome) {
   if (process.env.CI) {
     env.CI = process.env.CI;
   }
-  // Keep the regression check focused on app/runtime startup, not Node's
-  // one-shot compile cache overhead, which varies across runner builds.
   env.NODE_DISABLE_COMPILE_CACHE = process.env.NODE_DISABLE_COMPILE_CACHE || "1";
-  // Keep the benchmark on a single process so RSS reflects the actual command
-  // path rather than the warning-suppression respawn wrapper.
   env.OPENCLAW_NO_RESPAWN = "1";
   return env;
 }
@@ -418,8 +406,6 @@ function formatRssSamples(samplesMb) {
 function runCase(testCase, params = {}) {
   let report;
   const samples = [];
-  // Shared CI runners occasionally produce a single allocator/RSS spike. Independent
-  // homes plus a median keep that outlier from masking regressions; two high samples fail.
   for (let sampleIndex = 0; sampleIndex < STARTUP_MEMORY_SAMPLE_COUNT; sampleIndex += 1) {
     report = runCaseSample(testCase, sampleIndex, params);
     if (report.status !== "pass" || report.maxRssMb == null) {
@@ -497,11 +483,6 @@ function runStartupMemoryCheck(argv = process.argv.slice(2), params = {}) {
   try {
     tmpHome = mkdtempSync(path.join(os.tmpdir(), "openclaw-startup-memory-"));
     benchEntryPath = path.join(tmpHome, "bench-entry.mjs");
-    // Run the real launcher in-process so peak RSS is self-reported at exit
-    // without --import/--require flags: the entry declines its dist ESM resolve
-    // fast path when preload hooks may be registered, so an injected hook would
-    // measure a slower non-default resolution configuration instead of what a
-    // plain `node openclaw.mjs ...` invocation pays.
     const launcherPath = path.join(repoRoot, "openclaw.mjs");
     writeFileSync(
       benchEntryPath,
@@ -573,9 +554,6 @@ function runStartupMemoryCheck(argv = process.argv.slice(2), params = {}) {
   }
   return outcome;
 }
-/**
- * Test-only access to pure startup memory helper functions.
- */
 export const testing = {
   cases,
   parseArgs,

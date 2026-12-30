@@ -1,6 +1,4 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithAbortSignal } from "../../agent-tools.abort.js";
-import { isOpenClawSystemUpdateMessage } from "../../internal-runtime-context.js";
 import {
   agentSessionQueuePromptContext,
   agentSessionSetPromptPreparation,
@@ -14,21 +12,22 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 type SystemPromptUpdate = {
   systemPrompt: string;
   update?: RuntimeContextCustomMessage;
+  updateFor?: (history: readonly unknown[]) => RuntimeContextCustomMessage | undefined;
   commit?: () => void;
 };
 
 export type SystemPromptUpdatePreparation = (
   freshPrompt: string,
   freshlyRendered?: boolean,
+  permissionNotice?: string,
 ) => SystemPromptUpdate | Promise<SystemPromptUpdate>;
 
-/** Owns permission generations and their initial/continuing prompt admission. */
 export function installAttemptPermissionPrompt(input: {
   activeSession: AgentSession;
   attempt: Pick<
     EmbeddedRunAttemptParams,
     "pluginRuntimeRefreshPending" | "registerPluginRuntimeRefreshConsumer"
-  > & { model: Pick<EmbeddedRunAttemptParams["model"], "api"> };
+  >;
   runAbortSignal: AbortSignal;
   setActiveSessionSystemPrompt: (systemPrompt: string) => string;
   prepareInitialUserTurnReplay?: InitialUserTurnReplayPreparation;
@@ -67,7 +66,11 @@ export function installAttemptPermissionPrompt(input: {
           const currentPrompt = prompt ?? activeSession.agent.state.systemPrompt;
           const freshPrompt = refresh ? refresh(currentPrompt) : currentPrompt;
           prepared = prepareSystemPromptUpdate
-            ? await prepareSystemPromptUpdate(freshPrompt, refresh?.freshlyRendered === true)
+            ? await prepareSystemPromptUpdate(
+                freshPrompt,
+                refresh?.freshlyRendered === true,
+                refresh?.permissionNotice,
+              )
             : undefined;
           runSignal.throwIfAborted();
           if (preparation !== permissionPreparation) {
@@ -91,8 +94,10 @@ export function installAttemptPermissionPrompt(input: {
             if (prepared) {
               prepared.commit?.();
               setActiveSessionSystemPrompt(prepared.systemPrompt);
-              if (prepared.update) {
-                activeSession[agentSessionQueuePromptContext](prepared.update);
+              const update =
+                prepared.updateFor?.(activeSession.agent.state.messages) ?? prepared.update;
+              if (update) {
+                activeSession[agentSessionQueuePromptContext](update);
               }
             }
           };
@@ -109,8 +114,6 @@ export function installAttemptPermissionPrompt(input: {
         return { systemPrompt, admitReplay: admit };
       } catch (error) {
         runSignal.throwIfAborted();
-        // Replacement wakes this boundary even if the old plugin never settles.
-        // Its late rejection cannot fail the newer permission generation.
         if (preparation !== permissionPreparation) {
           continue;
         }
@@ -149,38 +152,6 @@ export function installAttemptPermissionPrompt(input: {
             inherited?.systemPrompt ?? context.systemPrompt,
             signal,
           );
-          // Anthropic clears turn-scoped system messages at later user-role messages, including tool
-          // results (`clear_at`), so renew there. Other in-history routes keep the carrier visible;
-          // renewing it would stack copies.
-          if (attempt.model.api === "anthropic-messages") {
-            let runtimeContextCleared = false;
-            for (let index = context.messages.length - 1; index >= 0; index--) {
-              const message = context.messages[index]!;
-              if (message.role === "user") {
-                break;
-              }
-              if (message.role === "toolResult") {
-                runtimeContextCleared = true;
-              } else if (message.role === "custom" && !message.excludeFromContext) {
-                if (!isOpenClawSystemUpdateMessage(message)) {
-                  runtimeContextCleared = true;
-                  continue;
-                }
-                const details = asOptionalRecord(message.details);
-                if (details?.kind === "runtime-context" && details.turnScoped === true) {
-                  if (runtimeContextCleared) {
-                    input.runAbortSignal.throwIfAborted();
-                    signal?.throwIfAborted();
-                    activeSession[agentSessionQueuePromptContext]({
-                      ...message,
-                      timestamp: Date.now(),
-                    });
-                  }
-                  break;
-                }
-              }
-            }
-          }
           return {
             systemPrompt: systemPrompt ?? inherited?.systemPrompt ?? context.systemPrompt,
             tools: activeSession.agent.state.tools.slice(),

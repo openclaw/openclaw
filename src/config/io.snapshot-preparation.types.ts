@@ -5,7 +5,6 @@ import type {
   ValidateConfigWithPluginsResult,
 } from "./validation.types.js";
 
-// Snapshot preparation needs reader inputs, not the config I/O implementation or registry.
 export type ConfigSnapshotPreparationContext = {
   deps: { env: NodeJS.ProcessEnv };
   pathResolution: { env: NodeJS.ProcessEnv; homedir?: () => string };

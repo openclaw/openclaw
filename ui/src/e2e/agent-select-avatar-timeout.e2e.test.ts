@@ -69,7 +69,6 @@ suite.define(() => {
       await expect.poll(() => face.isVisible()).toBe(true);
       expect(await avatar.boundingBox()).toMatchObject({ width, height });
 
-      // Updating the label rerenders the existing image without changing its source.
       await picker.evaluate(async (element: AgentSelectElement) => {
         element.accessibleLabel = "Choose agent";
         await element.updateComplete;

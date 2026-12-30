@@ -11,7 +11,8 @@ const serviceWorkerPath = path.join(here, "../../public/sw.js");
 export type ServiceWorkerFetchRequest = Pick<
   Request,
   "url" | "method" | "mode" | "cache" | "headers"
->;
+> &
+  Partial<Pick<Request, "credentials" | "destination" | "redirect">>;
 type CacheRequest = string | ServiceWorkerFetchRequest;
 const importMap = JSON.stringify({
   imports: { "./assets/_app.js": "./assets/app-AbCd1234.js" },
@@ -102,6 +103,7 @@ export function createFetchServiceWorker(
   });
   const fetch = vi.fn<(request: CacheRequest, options?: RequestInit) => Promise<Response>>();
   const skipWaiting = vi.fn(async () => undefined);
+  const serviceWorker = Object.assign(new EventTarget(), { state: "installing" });
   const navigator = { onLine: options.online ?? true };
   const probeReply = vi.fn();
   const info = vi.fn();
@@ -155,6 +157,7 @@ export function createFetchServiceWorker(
       location: new URL("sw.js", scope),
       registration: { scope },
       navigator,
+      serviceWorker,
       skipWaiting,
       clients: {
         get: getClient,
@@ -185,6 +188,10 @@ export function createFetchServiceWorker(
     getClient,
     matchClients,
     skipWaiting,
+    setState(state: ServiceWorkerState) {
+      serviceWorker.state = state;
+      serviceWorker.dispatchEvent(new Event("statechange"));
+    },
     waitUntil,
     probeReply,
     foregroundActivity(active: boolean, windowIndex = 0) {
@@ -242,7 +249,12 @@ export function createFetchServiceWorker(
             `${scope}__openclaw__/assistant-media?source=media://inbound/image`,
           method: requestOptions.method ?? "GET",
           mode: requestOptions.mode ?? "cors",
-          cache: requestOptions.cache ?? "default",
+          credentials: requestOptions.credentials,
+          destination: requestOptions.destination,
+          redirect: requestOptions.redirect,
+          get cache() {
+            return requestOptions.cache ?? "default";
+          },
           headers: requestOptions.headers ?? new Headers(),
         },
         clientId: requestOptions.clientId ?? "requesting-window",

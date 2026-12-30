@@ -42,7 +42,6 @@ export function parseCanonicalSessionPeerShape(
   scopedSessionKey: string,
 ): CanonicalSessionPeerShape | undefined {
   const parts = scopedSessionKey.split(":");
-  // A second agent wrapper is opaque plugin identity, never a channel route.
   if (parts[0] === "agent" || hasAmbiguousCanonicalSessionPeerShape(scopedSessionKey)) {
     return undefined;
   }
@@ -61,8 +60,6 @@ export function parseCanonicalSessionPeerShape(
     peerKind = parts[2];
     peerIdStart = 3;
   }
-  // Peer ids are opaque tails and may contain empty colon-delimited segments.
-  // Only the structural prefix and first peer-id segment must be present.
   if (!peerKind || !parts[peerIdStart]) {
     return undefined;
   }
@@ -88,18 +85,19 @@ function deriveBuiltInLegacySessionChatType(
   return undefined;
 }
 
-/** Best-effort classification across canonical and legacy session-key formats. */
 export function deriveSessionChatTypeFromKey(
   sessionKey: string | undefined | null,
   deriveLegacySessionChatTypes: Array<
     (scopedSessionKey: string) => SessionKeyChatType | undefined
   > = [],
+  agentKeyRest?: string | null,
 ): SessionKeyChatType {
-  const raw = normalizeLowercaseStringOrEmpty(sessionKey);
+  const raw = agentKeyRest?.toLowerCase() ?? normalizeLowercaseStringOrEmpty(sessionKey);
   if (!raw) {
     return "unknown";
   }
-  const scopedSessionKey = parseAgentSessionKey(raw)?.rest ?? raw;
+  const scopedSessionKey =
+    agentKeyRest === undefined ? (parseAgentSessionKey(raw)?.rest ?? raw) : raw;
   const canonical = parseCanonicalSessionPeerShape(scopedSessionKey)?.chatType;
   if (canonical) {
     return canonical;

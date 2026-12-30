@@ -20,7 +20,6 @@ type CodexSettledTurnSelection = {
   authProfileId?: string;
 };
 
-/** Only the Codex owner interprets this bounded, detached replay projection. */
 export class CodexSettledTurnContext {
   readonly source = "harness";
 
@@ -30,7 +29,6 @@ export class CodexSettledTurnContext {
   ) {}
 }
 
-/** Verifies and captures a detached replay projection while reading the active branch. */
 export async function captureCodexSettledTurnFinalizationContext(
   params: CodexMirroredSessionHistoryTarget &
     SettledTurnMessages &
@@ -64,7 +62,6 @@ export async function captureCodexSettledTurnFinalizationContext(
   } catch (error) {
     reason = params.signal?.aborted ? "cancelled" : codexHistoryRejectionReason(error);
   }
-  // Capture follows settled side effects; a rejected read must preserve the incomplete turn.
   embeddedAgentLog.warn("codex settled-turn finalization context capture failed", { reason });
   return undefined;
 }

@@ -50,7 +50,7 @@ describe("downloadLineMedia", () => {
     delayMock.mockReset().mockResolvedValue(undefined);
     saveMediaStreamMock.mockReset().mockImplementation(async (stream: AsyncIterable<Buffer>) => {
       for await (const chunk of stream) {
-        void chunk; // Drain through EOF so body errors and cleanup remain observable.
+        void chunk;
       }
       return savedMedia;
     });

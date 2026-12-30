@@ -1,4 +1,3 @@
-// Shared Skill Workshop plugin policy migration for runtime, doctor, and config writes.
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "../utils.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -17,19 +16,10 @@ function hasSkillWorkshopPluginMigrationMarker(value: unknown): boolean {
 const isWorkshopId = (id: unknown) =>
   typeof id === "string" && id.trim().toLowerCase() === SKILL_WORKSHOP_PLUGIN_ID;
 
-/** A non-empty allowlist without Workshop, which would turn the plugin off. */
 function allowlistOmitsWorkshop(allow: unknown): allow is unknown[] {
   return Array.isArray(allow) && allow.length > 0 && !allow.some(isWorkshopId);
 }
 
-/**
- * Releases from 2026.10.1 ignored all `skill-workshop` plugin policy while the id was retired,
- * and Workshop ran regardless. Unmarked configs keep that outcome: an entry or deny id authored
- * before the plugin returned is dropped, and an allowlist from then gains the plugin, since it
- * never governed Workshop. Only policy that also exists in `previousConfig` is from that era.
- * The global `plugins.enabled: false` switch is never rewritten; Doctor's health check reports
- * that it keeps the plugin off.
- */
 export function materializeSkillWorkshopPlugin(
   cfg: OpenClawConfig,
   previousConfig: unknown = cfg,
@@ -56,7 +46,6 @@ export function materializeSkillWorkshopPlugin(
     }
     plugins.entries = entries;
   }
-  // Malformed lists stay for config validation to report.
   const previousDeny = Array.isArray(previous?.deny) ? previous.deny : [];
   if (
     plugins &&
@@ -85,10 +74,6 @@ export function materializeSkillWorkshopPlugin(
   };
 }
 
-/**
- * Runtime and validation view of an unmarked config: older `skill-workshop` policy is ignored,
- * not validated against the restored plugin's schema. Doctor removes it and records the marker.
- */
 export function projectSkillWorkshopPluginPolicy<T extends OpenClawConfig>(
   cfg: T,
 ): { config: T; ignored: boolean } {
@@ -121,7 +106,6 @@ export function projectSkillWorkshopPluginPolicy<T extends OpenClawConfig>(
   };
 }
 
-/** Writes record the migration only when nothing older needs repair; Doctor owns the repair. */
 export function stampSkillWorkshopPluginMigration(
   cfg: OpenClawConfig,
   previousConfig: unknown,
@@ -130,16 +114,11 @@ export function stampSkillWorkshopPluginMigration(
   return migrated.changes.length === 0 ? migrated.config : cfg;
 }
 
-/**
- * A `plugins` write against ignored older Workshop policy could be ignored or later removed by
- * Doctor, so writers refuse it with the next step instead of guessing which part is new.
- */
 export function findSkillWorkshopPolicyWriteRefusal(params: {
   previousConfig: OpenClawConfig;
   nextConfig: unknown;
   writesPlugins: boolean;
 }): string | undefined {
-  // Doctor's repair is the write that records the marker.
   return params.writesPlugins &&
     !hasSkillWorkshopPluginMigrationMarker(params.nextConfig) &&
     projectSkillWorkshopPluginPolicy(params.previousConfig).ignored
@@ -147,7 +126,6 @@ export function findSkillWorkshopPolicyWriteRefusal(params: {
     : undefined;
 }
 
-/** The settings the plugin owns; anything else under the retired key was retired earlier. */
 function pickSkillWorkshopSettings(source: unknown): Record<string, unknown> {
   const record = isRecord(source) ? source : {};
   const autonomous = isRecord(record.autonomous) ? record.autonomous : {};
@@ -166,12 +144,6 @@ function pickSkillWorkshopSettings(source: unknown): Record<string, unknown> {
   return picked;
 }
 
-/**
- * Moves retired core `skills.workshop` into `plugins.entries.skill-workshop.config`; settings
- * already in the plugin config win. Core owns this move so update admission, which previews
- * only core Doctor migrations, accepts configs that still carry the retired key. It runs after
- * the policy repair above, so an unmarked entry left by an older release is already gone.
- */
 export function moveSkillWorkshopSettings(raw: Record<string, unknown>): string[] {
   const skills = isRecord(raw.skills) ? raw.skills : undefined;
   if (!skills || !Object.hasOwn(skills, "workshop")) {
@@ -201,7 +173,6 @@ export function moveSkillWorkshopSettings(raw: Record<string, unknown>): string[
     ...plugins,
     entries: { ...entries, [SKILL_WORKSHOP_PLUGIN_ID]: { ...entry, config } },
   };
-  // Nothing older is left to repair, so the marker keeps later passes from dropping this entry.
   const meta = isRecord(raw.meta) ? raw.meta : {};
   const migrations = isRecord(meta.migrations) ? meta.migrations : {};
   raw.meta = { ...meta, migrations: { ...migrations, skillWorkshopPlugin: true } };

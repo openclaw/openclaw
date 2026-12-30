@@ -396,7 +396,6 @@ function renderPanel(
 
 export function renderRunInspector(props: RunInspectorProps) {
   const request = createMemo(() => props.request);
-  // Pagination readiness must not hold accepted receipts or a new inspection scope.
   const read = createDeferred(() => request()?.completion.promise);
   const initialRequest = createMemo(() => (props.state.status === "ready" ? undefined : request()));
   const identity = createMemo(() => {

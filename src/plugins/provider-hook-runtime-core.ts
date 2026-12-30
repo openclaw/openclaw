@@ -60,12 +60,10 @@ export function createProviderHookRuntime(
   providers: ReturnType<typeof createProviderRegistryResolver>,
 ) {
   const { resolvePluginProviderRegistryCore, resolvePluginProvidersCore } = providers;
-  /** Carries one attempt's prepared provider plugin through the model transport boundary. */
   function attachModelProviderRuntimePluginHandle<TModel extends object>(
     model: TModel,
     runtimeHandle: ProviderRuntimePluginHandle,
   ): TModel {
-    // Replacement must clear the previous owner's reconciler when the new provider has none.
     const preparedModel = attachModelProviderLocalServiceReconciler(
       model,
       runtimeHandle.plugin?.reconcileLocalService,
@@ -77,9 +75,7 @@ export function createProviderHookRuntime(
     model: object | undefined,
   ): ProviderRuntimePluginHandle | undefined {
     return model
-      ? // Generic AI model types omit the attempt-local handle.
-        // SAFETY: Only attachModelProviderRuntimePluginHandle writes this optional in-process symbol.
-        (model as ModelWithProviderRuntimePluginHandle)[MODEL_PROVIDER_RUNTIME_PLUGIN_HANDLE_SYMBOL]
+      ? (model as ModelWithProviderRuntimePluginHandle)[MODEL_PROVIDER_RUNTIME_PLUGIN_HANDLE_SYMBOL] // SAFETY: Only attachModelProviderRuntimePluginHandle writes this optional in-process symbol.
       : undefined;
   }
 
@@ -196,7 +192,6 @@ export function createProviderHookRuntime(
     return captureProviderRuntimePluginHandle(params, selection, ownerRefs);
   }
 
-  /** Doctor callbacks own a fresh provider inspection until their asynchronous work settles. */
   async function withProviderRuntimePlugin<T>(
     params: ProviderRuntimePluginLookupParams,
     run: (plugin: ProviderPlugin | undefined) => Promise<T>,
@@ -227,8 +222,9 @@ export function createProviderHookRuntime(
     config?: OpenClawConfig;
     workspaceDir?: string;
     env?: NodeJS.ProcessEnv;
+    runtimeHandle?: ProviderRuntimePluginHandle;
   }): ProviderPlugin | undefined {
-    const runtimePlugin = resolveProviderRuntimePlugin(params);
+    const runtimePlugin = ensureProviderRuntimePluginHandle(params).plugin;
     if (runtimePlugin) {
       return runtimePlugin;
     }

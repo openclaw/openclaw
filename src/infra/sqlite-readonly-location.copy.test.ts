@@ -11,11 +11,11 @@ import { listDirectoryTreeStrictSync } from "./directory-walk.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import * as sqliteCopy from "./sqlite-file-copy.js";
 import {
-  inspectSqliteSchemaHeaderInProcess,
   prepareSqliteReadOnlyCopyInProcess,
   prepareSqliteReadOnlyLocationInProcess,
   prepareSqliteReadOnlyLocationSyncInProcess,
 } from "./sqlite-readonly-location.js";
+import { inspectSqliteSchemaHeaderInProcess } from "./sqlite-schema-header-inspection.js";
 import { MAX_SNAPSHOT_ATTEMPTS } from "./sqlite-snapshot-policy.js";
 import { createSqliteSnapshotStagingDirectorySync } from "./sqlite-snapshot-staging.js";
 import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
@@ -139,7 +139,6 @@ function afterPrivateCopy(stagingRoot: string, operation: (pathname: string) => 
   const fsync = fs.fsyncSync.bind(fs);
   vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
     fsync(descriptor);
-    // Native cloning returns an owned fd without going through fs.openSync.
     const copied = fs.fstatSync(descriptor, { bigint: true });
     const target = listDirectoryTreeStrictSync(stagingRoot)
       .map((walkEntry) => walkEntry.relativePath)
@@ -163,16 +162,13 @@ function snapshotSqliteFamily(pathname: string) {
   });
 }
 
-function interceptSourceReads(
-  sourcePath: string,
+function interceptReads(
   operation: (
     descriptor: number,
     buffer: NodeJS.ArrayBufferView,
     options: fs.ReadOptions,
   ) => number,
 ): void {
-  const source = fs.statSync(sourcePath, { bigint: true });
-  const read = fs.readSync.bind(fs);
   vi.spyOn(fs, "readSync").mockImplementation(
     (
       descriptor: number,
@@ -185,10 +181,7 @@ function interceptSourceReads(
         typeof offsetOrOptions === "number"
           ? { offset: offsetOrOptions, length, position }
           : offsetOrOptions;
-      const opened = fs.fstatSync(descriptor, { bigint: true });
-      return opened.dev === source.dev && opened.ino === source.ino
-        ? operation(descriptor, buffer, options)
-        : read(descriptor, buffer, options);
+      return operation(descriptor, buffer, options);
     },
   );
 }
@@ -292,7 +285,6 @@ it.each(["replacement", "disappearance"])(
     const open = fs.openSync.bind(fs);
     let injected = false;
     vi.spyOn(fs, "openSync").mockImplementation((pathname, flags, mode) => {
-      // The guarded helper uses native read flags after our named-path pin.
       if (!injected && String(pathname) === canonicalSource && typeof flags === "number") {
         injected = true;
         fs.renameSync(fixture.sourcePath, original);
@@ -470,7 +462,6 @@ it.each([512])("preserves a malformed catalog beside a cold %i-byte journal", (b
   const before = snapshotSqliteFamily(fixture.sourcePath);
   const prepared = fixture.prepare();
   try {
-    // The consumer, not snapshot preparation, owns catalog diagnostics and repair.
     withDatabase(
       prepared.location,
       (snapshot) => {
@@ -550,42 +541,30 @@ it.each(["append", "restart"] as const)("captures a committed prefix across WAL 
         copiedWalReaders.delete(descriptor);
         copiedWalWriters.delete(descriptor);
       });
-      vi.spyOn(fs, "readSync").mockImplementation(
-        (
-          descriptor: number,
-          buffer: NodeJS.ArrayBufferView,
-          offsetOrOptions: number | fs.ReadOptions = {},
-          length?: number,
-          position?: fs.ReadPosition | null,
-        ) => {
-          const options =
-            typeof offsetOrOptions === "number"
-              ? { offset: offsetOrOptions, length, position }
-              : offsetOrOptions;
-          const opened = fs.fstatSync(descriptor, { bigint: true });
-          const source = opened.dev === sourceWal.dev && opened.ino === sourceWal.ino;
-          const compared = copiedWalReaders.has(descriptor)
-            ? "copy"
-            : source && copiedWalReaders.size > 0
-              ? "source"
-              : undefined;
-          const requested = options.length ?? buffer.byteLength - (options.offset ?? 0);
-          const maxBytes = compared === "source" ? 8191 : 4093;
-          if (compared && requested > maxBytes) {
-            shortReads[compared] += 1;
-          }
-          const bytesRead = read(descriptor, buffer, {
-            ...options,
-            length: compared ? Math.min(requested, maxBytes) : requested,
-          });
-          if (source && !appendedDuringCopy && requested > 32 && bytesRead > 0) {
-            appendedDuringCopy = true;
-            insert.run("during-copy");
-            sourceAfterWrites = snapshotSqliteFamily(fixture.sourcePath);
-          }
-          return bytesRead;
-        },
-      );
+      interceptReads((descriptor, buffer, options) => {
+        const opened = fs.fstatSync(descriptor, { bigint: true });
+        const source = opened.dev === sourceWal.dev && opened.ino === sourceWal.ino;
+        const compared = copiedWalReaders.has(descriptor)
+          ? "copy"
+          : source && copiedWalReaders.size > 0
+            ? "source"
+            : undefined;
+        const requested = options.length ?? buffer.byteLength - (options.offset ?? 0);
+        const maxBytes = compared === "source" ? 8191 : 4093;
+        if (compared && requested > maxBytes) {
+          shortReads[compared] += 1;
+        }
+        const bytesRead = read(descriptor, buffer, {
+          ...options,
+          length: compared ? Math.min(requested, maxBytes) : requested,
+        });
+        if (source && !appendedDuringCopy && requested > 32 && bytesRead > 0) {
+          appendedDuringCopy = true;
+          insert.run("during-copy");
+          sourceAfterWrites = snapshotSqliteFamily(fixture.sourcePath);
+        }
+        return bytesRead;
+      });
       vi.spyOn(fs, "fsyncSync").mockImplementation((descriptor) => {
         fsync(descriptor);
         if (copiedWalWriters.has(descriptor)) {
@@ -594,7 +573,6 @@ it.each(["append", "restart"] as const)("captures a committed prefix across WAL 
         }
       });
     } else {
-      // PASSIVE leaves a restarted generation followed by stale frames.
       expect(capturedWalBytes).toBeGreaterThan(MIB);
       afterPrivateCopy(fixture.stagingRoot, (target) => {
         if (target.endsWith("-wal")) {
@@ -664,7 +642,6 @@ it("rejects a reset WAL paired with checkpoint-restored main bytes during native
       } else if (reset && !restored && target.endsWith("-wal")) {
         restored = true;
         const copiedWal = fs.readFileSync(target);
-        // Restore both pages in one commit: A/C must never be a committed state.
         writer.exec(`
             BEGIN IMMEDIATE;
             UPDATE left_value SET value = 'A';
@@ -794,11 +771,15 @@ it.runIf(process.platform !== "win32")(
     fs.writeFileSync(replacementPath, after, { mode: 0o600 });
     const firstCopied = afterFirstCopy(() => {});
     const read = fs.readSync.bind(fs);
+    const source = fs.statSync(fixture.sourcePath, { bigint: true });
     let replaced = false;
-    interceptSourceReads(fixture.sourcePath, (descriptor, buffer, options) => {
+    interceptReads((descriptor, buffer, options) => {
+      const opened = fs.fstatSync(descriptor, { bigint: true });
+      if (opened.dev !== source.dev || opened.ino !== source.ino) {
+        return read(descriptor, buffer, options);
+      }
       const bytesRead = read(descriptor, buffer, options);
       const requested = options.length ?? buffer.byteLength - (options.offset ?? 0);
-      // A later header probe cannot substitute for the complete second pass.
       if (firstCopied() && !replaced && bytesRead > 0 && requested > 20) {
         replaced = true;
         fs.renameSync(fixture.sourcePath, displacedPath);
@@ -841,7 +822,6 @@ it("releases pinned source handles when closing the private comparison handle fa
     if (privateRead && !injected) {
       sourcesAtFailure = [...owned].filter(([, owner]) => owner.source).map(([fd]) => fd);
       injected = true;
-      // A native close can release its descriptor before reporting an I/O error.
       close(descriptor);
       owned.delete(descriptor);
       throw closeError;
@@ -975,8 +955,6 @@ it("copies the admitted source and rejects an identical successor at every obser
     let sourceOpens = 0;
     let replacementDescriptor: number | undefined;
     let injected = false;
-    // Keep the successor installed for the real descriptor's entire lifetime;
-    // the original pathname identity is restored before overall acceptance.
     const opening = vi.spyOn(fs, "openSync").mockImplementation((pathname, flags, mode) => {
       if (String(pathname) === canonicalSource && ++sourceOpens === targetOpen) {
         fs.renameSync(source, archived);

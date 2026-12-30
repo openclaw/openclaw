@@ -6,7 +6,6 @@ export type AcpSessionRuntimeLocator = Readonly<
   Pick<SessionAcpMeta, "backend" | "runtimeSessionName">
 >;
 
-/** A cleanup target constraint; live task and actor authority remain separate. */
 export type AcpSessionControlBinding = Readonly<{
   sessionId: string;
   lifecycleRevision?: string;
@@ -26,7 +25,6 @@ export type AcpSessionSourceReadInput = {
   expectedControlBinding?: AcpSessionControlBinding;
 };
 
-/** Declarative target constraints are rechecked inside the owning worker transaction. */
 export type AcpSessionControlConstraint = AcpSessionSourceReadInput & {
   sharedSource: { path: string; identity: DatabasePathIdentity };
   ownerKey: string | undefined;

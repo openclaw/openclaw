@@ -3,11 +3,8 @@ import type { MemoryProviderStatus } from "../memory-host-sdk/host/types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { delegateMemoryAudience, resolveMemoryAudienceFromEntry } from "./memory-audience.js";
 import { fakeSessionOwner } from "./memory-audience.test-support.js";
-import type {
-  MemoryAudience,
-  MemoryCallerContext,
-  MemoryProviderHandle,
-} from "./memory-provider-types.js";
+import type { MemoryProviderHandle } from "./memory-provider-runtime-types.js";
+import type { MemoryAudience, MemoryCallerContext } from "./memory-provider-types.js";
 import type {
   MemoryPluginCapability,
   MemoryProviderRuntime,
@@ -27,9 +24,11 @@ vi.mock("../config/sessions/session-entry-read-runtime.js", async () => {
   const { fakeSessionEntryReadModule } = await import("./memory-audience.test-support.js");
   return fakeSessionEntryReadModule;
 });
+// mock-isolation: each test swaps the selected memory capability without touching the shared registry.
 vi.mock("./memory-state.js", () => ({
   getMemoryRuntime: () => state.capability.runtime,
   getMemoryProviderRuntime: () => state.capability.providerRuntime,
+  listMemoryBackendRegistrations: () => [],
   getMemoryCapabilityRegistration: () => ({
     pluginId: "test-memory",
     capability: state.capability,
@@ -241,7 +240,6 @@ it.each([null, {}])(
   async (providerRuntime) => {
     const old = legacy(manager());
     state.capability = { runtime: old };
-    // Plugins execute JavaScript; invalid advertisements must not select the old store.
     Reflect.set(state.capability, "providerRuntime", providerRuntime);
     await expect(open()).rejects.toThrow("providerRuntime must implement");
     expect(old.getMemorySearchManager).not.toHaveBeenCalled();
@@ -332,7 +330,6 @@ it("withholds legacy session hits without authorization and enumerates no candid
   state.capability.runtime = old;
   const bound = (await open()).provider!;
   await expect(bound.search({ query: "q" })).resolves.toMatchObject({ hits: [] });
-  // Automatic recall consumers keep their legacy manager paths.
   expect(bound.capabilities).toEqual({
     sources: ["memory", "sessions"],
     pagination: false,

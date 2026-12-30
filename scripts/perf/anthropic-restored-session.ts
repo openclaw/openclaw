@@ -1,4 +1,3 @@
-/** Restored-session mode of anthropic-request-construction.ts; synthetic data only. */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -13,7 +12,7 @@ import { normalizeMessagesForLlmBoundary } from "../../src/agents/embedded-agent
 import { createToolResultPromptProjectionState } from "../../src/agents/embedded-agent-runner/session-prompt-state.js";
 import type { AgentMessage } from "../../src/agents/runtime/index.js";
 import { convertToLlm } from "../../src/agents/sessions/messages.js";
-import { cloneSessionModelContextEntries } from "../../src/agents/sessions/session-manager-codec.js";
+import { projectSessionModelContextEntries } from "../../src/agents/sessions/session-manager-codec.js";
 import { SessionManager } from "../../src/agents/sessions/session-manager.js";
 import { SettingsManager } from "../../src/agents/sessions/settings-manager.js";
 import { transformTransportMessages } from "../../src/agents/transport-message-transform.js";
@@ -103,11 +102,10 @@ async function fixture() {
       await sessionManager.appendMessageAsync(message);
     }
   }
-  // Use hydration's writable model-view owner, not hand-frozen transport payloads.
-  const restored = cloneSessionModelContextEntries(sessionManager.getEntries()).flatMap((entry) =>
-    entry.type === "message" ? [entry.message] : [],
+  const restored = projectSessionModelContextEntries(sessionManager.getEntries()).flatMap(
+    (entry) => (entry.type === "message" ? [entry.message] : []),
   );
-  assert(restored.every((message) => !Object.isFrozen(message)));
+  assert(restored.every((message) => Object.isFrozen(message)));
   const agent = { state: { messages: restored } };
   const input = {
     attempt: {
@@ -153,7 +151,6 @@ async function appendToolTurn(target: Awaited<ReturnType<typeof fixture>>, turn:
   }
 }
 
-/** Measures cold preparation separately from warm, growing-history transport turns. */
 export async function measureRestoredAnthropicSession(options: {
   iterations: number;
   allocation: boolean;
@@ -177,17 +174,24 @@ export async function measureRestoredAnthropicSession(options: {
   };
   let wire = new Uint8Array();
   let payload: unknown;
-  let encodedAsBlob = false;
+  let encodedBodyKind = "";
   configureAiTransportHost({
     transformTransportMessages,
     immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData, isPlainData },
     buildModelFetch: () => async (_url, init) => {
-      assert(init?.body instanceof Blob || typeof init?.body === "string");
-      encodedAsBlob = init.body instanceof Blob;
+      assert(
+        init?.body instanceof Blob ||
+          typeof init?.body === "string" ||
+          init?.body instanceof Uint8Array,
+      );
+      encodedBodyKind =
+        typeof init.body === "string" ? "string" : init.body instanceof Blob ? "blob" : "bytes";
       wire =
         init.body instanceof Blob
           ? new Uint8Array(await init.body.arrayBuffer())
-          : new TextEncoder().encode(init.body);
+          : typeof init.body === "string"
+            ? new TextEncoder().encode(init.body)
+            : new Uint8Array(init.body);
       return new Response(responseBody, { headers: { "content-type": "text/event-stream" } });
     },
   });
@@ -244,7 +248,6 @@ export async function measureRestoredAnthropicSession(options: {
           wholePayloadEncodes++;
         }
       }
-      // Preserve both native replacer overloads while counting one serialization.
       if (typeof replacer === "function") {
         return stringify(value, replacer, space);
       }
@@ -272,10 +275,9 @@ export async function measureRestoredAnthropicSession(options: {
       secondRequestMessages: second.length,
       messageEncodes,
       wholePayloadEncodes,
-      encodedAsBlob,
+      encodedBodyKind,
       reusedFragments: wholePayloadEncodes ? 0 : second.length - messageEncodes,
     };
-    // Warm imports/JIT on a separate history so the measured session starts cold.
     for (let turn = 0; turn < 5; turn++) {
       await send(proof.agent.state.messages);
     }
@@ -286,7 +288,6 @@ export async function measureRestoredAnthropicSession(options: {
     };
   }
   const { scenarioHashes, proofCounts, sourceRefs } = await collectProof();
-  // Release the proof session before measuring a separate, initially cold session.
   wire = new Uint8Array();
   payload = undefined;
   for (let turn = 0; turn < 3; turn++) {

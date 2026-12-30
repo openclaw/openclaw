@@ -127,7 +127,7 @@ describe("OpenAI realtime voice bridge events", () => {
     bridge.setMediaTimestamp(1500);
     bridge.handleBargeIn?.();
     expectTruncations(secondSocket, ["replacement-audio", 500]);
-    currentAck(); // The cleared mark is harmless too.
+    currentAck();
     await bridge.close();
   });
 

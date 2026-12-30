@@ -1,5 +1,3 @@
-// Internal SQLite persistence for channel pairing requests and allow entries.
-
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -98,7 +96,6 @@ export function readChannelAllowEntries(database: EngineConnection, channel: Pai
 export const pairingReadOperations = {
   "pairing.allowFrom": (input: { channel: string; accountId: string }, db) => ({
     type: "pairing.allowFrom" as const,
-    // Match the native reader's refusal of inherited, non-array account keys.
     entries: (readChannelAllowEntries(db, input.channel)[input.accountId] ?? []).slice(),
   }),
 } satisfies WorkerOperationHandlers<EngineConnection>;
@@ -113,8 +110,6 @@ function normalizePairingRequestRows(rows: readonly PairingRequestRow[]): Pairin
         meta = undefined;
       }
     }
-    // The indexed column owns request scope. Duplicated metadata may be absent or stale and
-    // must never move a request or approval across accounts during a state rewrite.
     meta = { ...meta, accountId: resolveAllowFromAccountId(row.account_id) };
     const request = normalizePersistedPairingRequest({
       id: row.request_id,
@@ -151,7 +146,6 @@ export function readChannelPairingSnapshotFromDatabase(
 ) {
   const db = getNodeSqliteKysely<PairingDatabase>(database.db);
   const channelKey = safeChannelKey(channel);
-  // Both row families share one statement snapshot; unused fields only align the union.
   const rows = executeSqliteQuerySync(
     database.db,
     db

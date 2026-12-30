@@ -4,7 +4,6 @@ import { deriveContextPromptTokens, type NormalizedUsage } from "../../agents/us
 import type { OpenClawConfig } from "../../config/config.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { PluginHookReplyUsageState } from "../../plugins/hook-types.js";
-import { estimateAggregateUsageCost } from "../../utils/usage-format.js";
 
 const TTL_MS = 5 * 60_000;
 const MAX_REPLY_USAGE_STATE_ENTRIES = 1_024;
@@ -15,8 +14,9 @@ function projectHookUsage(usage?: NormalizedUsage): PluginHookReplyUsageState["u
   if (!usage) {
     return undefined;
   }
-  const { input, output, cacheRead, cacheWrite, total } = usage;
-  return { input, output, cacheRead, cacheWrite, total };
+  const { input, output, cacheRead, cacheWrite, cacheTelemetry, cacheUnmeasuredInput, total } =
+    usage;
+  return { input, output, cacheRead, cacheWrite, cacheTelemetry, cacheUnmeasuredInput, total };
 }
 
 export function buildReplyUsageState(
@@ -25,7 +25,7 @@ export function buildReplyUsageState(
     "resolvedRef" | "requested" | "turnUsd" | "identity" | "usage" | "lastUsage"
   > & {
     config: OpenClawConfig;
-    agentDir: string;
+    turnUsd?: number;
     agentId: string;
     sessionId: string;
     fallbackExhausted?: boolean;
@@ -57,13 +57,7 @@ export function buildReplyUsageState(
       params.requestedProvider && params.requestedModel
         ? `${params.requestedProvider}/${params.requestedModel}`
         : undefined,
-    turnUsd: estimateAggregateUsageCost({
-      usage: params.usage,
-      provider: params.provider,
-      model: params.model,
-      config: params.config,
-      agentDir: params.agentDir,
-    }),
+    turnUsd: params.turnUsd,
     durationMs: params.durationMs,
     identity: resolveAgentIdentity(params.config, params.agentId),
     compactionCount: params.compactionCount,
@@ -81,8 +75,6 @@ function prune(now: number): void {
       store.delete(key);
     }
   }
-  // This handoff is best-effort metadata for an optional hook. Bound bursts so
-  // completed runs cannot retain one full snapshot each for the whole TTL.
   pruneMapToMaxSize(store, MAX_REPLY_USAGE_STATE_ENTRIES);
 }
 

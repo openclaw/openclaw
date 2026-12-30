@@ -24,7 +24,6 @@ const jobId = "hourly-cleanup";
 const storeKey = "/fixture/cron/jobs.json";
 const hourMs = 60 * 60_000;
 const firstStartedAt = Date.UTC(2026, 10, 1);
-// Retained history (~144 MiB of payload) exceeds the worker heap; one run (~3 MiB) does not.
 const retainedRuns = 48;
 const targetStartedAt = firstStartedAt + retainedRuns * hourMs;
 const interruptedStartedAt = targetStartedAt + hourMs;
@@ -89,7 +88,6 @@ it("recovers runs of a job whose retained history exceeds the SQLite worker heap
   const dbPath = await seedRetainedHistory();
   const pool = createRecoveryPool();
 
-  // A run interrupted before it recorded history resolves to its receipt identity.
   const interruptedReceipt = "interrupted-receipt";
   await expect(
     pool.run(
@@ -107,7 +105,6 @@ it("recovers runs of a job whose retained history exceeds the SQLite worker heap
     receiptId: interruptedReceipt,
   });
 
-  // A recorded run is finalized from its own complete payload.
   const recovered = await pool.run(
     {
       path: dbPath,

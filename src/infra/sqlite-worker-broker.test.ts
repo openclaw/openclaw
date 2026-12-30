@@ -29,6 +29,7 @@ import {
   appendWorkerRow as append,
   readWorkerRows as read,
 } from "./sqlite-worker-fixture.test-support.js";
+import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
 import {
   reserveSqliteWorkerInputPreparation,
   runSqliteWorkerStoreOperation,
@@ -115,7 +116,7 @@ it.for(["resume", "replace", "replace-inode", "symlink", "release"] as const)(
   "keeps dispatch responsive to slow physical owner checks and refuses %s custody changes",
   async (ending, { signal, skip }) => {
     if (ending === "symlink" && process.platform === "win32") {
-      skip(); // File symlinks require privileges on Windows.
+      skip();
     }
     const pause = new Int32Array(new SharedArrayBuffer(8));
     const blocked = createDeferredCore();
@@ -189,7 +190,6 @@ it.for(["resume", "replace", "replace-inode", "symlink", "release"] as const)(
       });
       expect(hostOwnerReads).toBe(0);
       await withinTest(blocked.promise, signal);
-      // The real heartbeat worker is blocked inside fs; the host remains responsive.
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 0);
       });
@@ -363,6 +363,63 @@ function openBroker(broker: SqliteWorkerBroker, pathname: string, cancel?: Abort
   );
 }
 
+it.each([false, true])(
+  "reports OPEN phase stamps only with detailed timing: %s",
+  async (detailed) => {
+    const completed = detailed
+      ? collectRequests((event) => event.phase === "completed")
+      : undefined;
+    const replies = vi.spyOn(Worker.prototype, "emit");
+    const broker = new SqliteWorkerBroker();
+    const file = databasePath();
+    try {
+      await broker.open<FixtureOperations>(
+        {
+          moduleUrl: new URL("./sqlite-worker-store.test-support.ts", import.meta.url),
+          databasePath: file,
+          input: undefined,
+        },
+        undefined,
+        undefined,
+        {
+          createAdmission: () => ({
+            admission: createSqliteWorkerOperationAdmission((_request, grant) => grant()),
+            nativeLocations: [file],
+          }),
+        },
+      );
+      const reply = replies.mock.calls.find(
+        ([event, value]) => event === "message" && isRecord(value) && value.ok === true,
+      )?.[1];
+      assert(isRecord(reply));
+      if (!detailed) {
+        expect(reply.timing).toBeUndefined();
+        return;
+      }
+      await waitForDiagnosticEventsDrained();
+      const timing = completed?.[0]?.timing;
+      assert(timing);
+      const stages = [
+        "received",
+        "backendLoadStarted",
+        "backendLoadFinished",
+        "openGrantStarted",
+        "openGrantFinished",
+        "factoryStarted",
+        "factoryFinished",
+        "serialized",
+        "replied",
+        "replyReceived",
+      ] as const;
+      const stamps = stages.map((stage) => timing[stage]);
+      expect(stamps).toEqual(stages.map(() => expect.any(Number)));
+      expect(stamps).toEqual(stamps.toSorted((a, b) => a! - b!));
+    } finally {
+      await broker.close();
+    }
+  },
+);
+
 it("waits for schema publication after opening, then dispatches queued writes once in order", async () => {
   const file = databasePath();
   const { store, access } = await openWithRetainedAccess(file);
@@ -525,12 +582,11 @@ it("releases broker client capacity and drains after synchronous cold path failu
   skip,
 }) => {
   if (process.platform === "win32") {
-    skip(); // File symlinks require privileges on Windows.
+    skip();
   }
   const broker = new SqliteWorkerBroker();
   const loop = databasePath();
   fs.symlinkSync(loop, loop);
-  // Exhaust the client limit if any failed open keeps its reservation.
   for (let index = 0; index < 64; index++) {
     await expect(openBroker(broker, loop)).rejects.toMatchObject({ code: "ELOOP" });
   }
@@ -553,7 +609,6 @@ it("lets a cold admission turn open its database while a later open waits on tha
       const file = databasePath();
       const entered = createDeferredCore();
       const proceed = createDeferredCore();
-      // A cold agent writer holds the database's turn, then opens its worker inside it.
       const owner = runWithSqliteDatabaseAdmissionTurn([file], async () => {
         entered.resolve();
         await proceed.promise;
@@ -562,7 +617,6 @@ it("lets a cold admission turn open its database while a later open waits on tha
       const pending: Promise<unknown>[] = [owner];
       try {
         await withinTest(entered.promise, signal);
-        // An unrelated open of the same cold file arrives outside that turn.
         const later = openBroker(broker, file);
         pending.push(later);
         proceed.resolve();
@@ -639,7 +693,6 @@ poolIt("keeps an independent database responsive while another worker is at capa
     const completed = expect(append(independent, "independent write")).resolves.toMatchObject({
       writes: 1,
     });
-    // A different worker must not spend the busy worker's admission timeout waiting for room.
     vi.advanceTimersByTime(10_000);
     await completed;
     expect(await read(independent)).toEqual(["independent write"]);
@@ -685,7 +738,6 @@ poolIt("keeps an independent database responsive while another worker is at capa
     "later arrival",
   ]);
   await waitForDiagnosticEventsDrained();
-  // Admission retries retain one observation; the canceled waiter never starts.
   expect(requests.filter((event) => event.phase === "queued")).toHaveLength(135);
   expect(requests.filter((event) => event.phase === "started")).toHaveLength(134);
   expect(requests.filter((event) => event.phase === "completed")).toHaveLength(135);
@@ -723,7 +775,6 @@ it.each([
     const write = (scope: Pick<SqliteWorkerStore<FixtureOperations>, "execute">) =>
       scope.execute({ type: "append", input: { value: "queued" } });
 
-    // Both commands enqueue before a Worker reply can dispatch the guarded follower.
     const predecessor = append(store, "before");
     const queued = caller.run(owner, () =>
       writeAdmission

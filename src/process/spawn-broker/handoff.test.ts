@@ -56,9 +56,7 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())("spawn broker pipe hando
       const child = command?.nodeChildProcess ?? spawn(source, options.stdin);
       ok(child instanceof BrokerChild, "Fixture did not use the broker");
       await Promise.resolve();
-      for (const resumeAt = performance.now() + 200; performance.now() < resumeAt;) {
-        /* Model an event-loop stall during asynchronous descriptor transfer. */
-      }
+      for (const resumeAt = performance.now() + 200; performance.now() < resumeAt;) {}
       await child.ready();
       expect(child.stdout!.readableEnded).toBe(false);
       expect(child.stderr!.readableEnded).toBe(false);

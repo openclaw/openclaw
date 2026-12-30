@@ -6,6 +6,7 @@ import {
   lazy,
   Loading,
   onSettled,
+  Repeat,
   Show,
 } from "solid-js";
 import type { ApplicationContext } from "../app/context.ts";
@@ -15,10 +16,10 @@ import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
 import { TemplateArtwork } from "../pages/agents-home/template-artwork.tsx";
-import { searchTemplates } from "../pages/agents-home/templates-catalog-client.ts";
+import { readTemplateReferenceEntry } from "../pages/agents-home/templates-catalog-client.ts";
 import { Popover } from "./solid/popover.tsx";
 import type { TemplateReference, TemplateReferenceSource } from "./template-reference-surface.tsx";
-import "../styles/template-reference.css";
+import "../styles/templates-catalog.css";
 
 registerEnglishCatalog(registerTemplatesEnglish);
 const TemplateDialog = lazy(() => import("../pages/agents-home/templates-catalog-dialog.tsx"), {
@@ -58,7 +59,6 @@ function ScopedTemplateReferenceView(props: {
   onDismiss: () => void;
 }) {
   const [opened, setOpened] = createSignal<TemplateReference | null>(null);
-  // A click is an opening command, not hover state; leaving must not close its modal.
   onSettled(() => {
     if (props.intent.type === "click") {
       setOpened(props.intent);
@@ -70,12 +70,10 @@ function ScopedTemplateReferenceView(props: {
       props.onDismiss();
     }
   }, 180);
-  // Hover/leave commands do not replace the card or repeat its catalog read.
   const target = createMemo(() => props.intent, {
     equals: (a, b) =>
       a.anchor === b.anchor && a.client === b.client && a.sessionKey === b.sessionKey,
   });
-  // These listeners only exist while a reference is mounted, never at chat boot.
   onSettled(() => {
     const initialAnchor = target().anchor;
     const leave = () => close.schedule();
@@ -86,7 +84,6 @@ function ScopedTemplateReferenceView(props: {
       listen(initialAnchor, "pointerenter", enter),
       listen(initialAnchor, "focusin", enter),
     ];
-    // A cold lazy load can finish after the pointer already left the initialAnchor.
     if (!initialAnchor.matches(":hover, :focus")) {
       leave();
     }
@@ -97,12 +94,10 @@ function ScopedTemplateReferenceView(props: {
     <>
       <Show when={!preview() && target()} keyed>
         {(value) => {
-          const entry = createMemo(async () => {
+          const entry = createMemo(() => {
             const packageName = value.anchor.dataset.templatePackage;
             return packageName
-              ? ((await searchTemplates(value.client, packageName, 100)).find(
-                  (item) => item.packageName === packageName,
-                ) ?? null)
+              ? readTemplateReferenceEntry(props.application.gateway.snapshot, packageName)
               : null;
           });
           return (
@@ -127,37 +122,51 @@ function ScopedTemplateReferenceView(props: {
                 onFocusOut={() => close.schedule(180)}
               >
                 <Errored fallback={() => <p role="status">{t("templatesCatalog.unavailable")}</p>}>
-                  <Loading fallback={<p role="status">{t("templatesCatalog.loading")}</p>}>
+                  <Loading
+                    fallback={
+                      <div role="status" aria-label={t("templatesCatalog.loading")}>
+                        <header class="row" aria-hidden="true">
+                          <span class="template-art skeleton" />
+                          <span>
+                            <strong class="skeleton" />
+                            <small class="skeleton" />
+                          </span>
+                        </header>
+                        <p class="template-reference-card__lines" aria-hidden="true">
+                          <Repeat count={3}>{() => <span class="skeleton skeleton-line" />}</Repeat>
+                        </p>
+                      </div>
+                    }
+                  >
                     <Show
                       when={entry()}
                       fallback={<p role="status">{t("templatesCatalog.unavailable")}</p>}
                     >
                       {(item) => (
                         <>
-                          <header>
-                            <span class="template-reference-card__art">
-                              <TemplateArtwork src={item().iconUrl} />
+                          <header class="row">
+                            <span class="template-art">
+                              <TemplateArtwork
+                                src={item().iconUrl}
+                                packageName={item().packageName}
+                              />
                             </span>
                             <span>
                               <strong>{item().displayName}</strong>
-                              <small>
+                              <small class="muted">
                                 {t("templatesCatalog.byCreator", {
                                   creator: `@${item().ownerHandle}`,
                                 })}
                               </small>
                             </span>
                           </header>
-                          <p>{item().summary}</p>
+                          <p class="template-reference-card__summary">{item().summary}</p>
                         </>
                       )}
                     </Show>
                   </Loading>
                 </Errored>
-                <button
-                  type="button"
-                  class="btn template-reference-card__view"
-                  onClick={() => setOpened(value)}
-                >
+                <button type="button" class="btn" onClick={() => setOpened(value)}>
                   {t("templatesCatalog.viewTemplate")}
                 </button>
               </div>

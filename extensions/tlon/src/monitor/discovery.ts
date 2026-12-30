@@ -3,10 +3,6 @@ import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { asNullableRecord as asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Foreigns } from "../urbit/foreigns.js";
 
-/**
- * Fetch groups-ui init data, returning channels and foreigns.
- * This is a single scry that provides both channel discovery and pending invites.
- */
 export async function fetchInitData(
   api: { scry: (path: string) => Promise<unknown> },
   runtime: RuntimeEnv,

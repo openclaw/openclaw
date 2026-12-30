@@ -108,8 +108,6 @@ if (threads.isMainThread) record("ready");
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line)),
-    // A historical Gateway owns immutable payload bytes; its fixture must not
-    // renew mtime while the child probe's unchanged-state snapshot is measured.
     gateway: acquireFileLockSync(lockPath, {
       lockPath,
       payload: () => ({

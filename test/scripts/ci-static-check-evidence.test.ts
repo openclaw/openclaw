@@ -124,12 +124,38 @@ it.each(["tsgo", "oxlint"] as const)("accepts %s after the graph joins", (kind) 
   expectReport(log, kind, [kind === "tsgo" ? realTypeSignature : lintSignature]);
 });
 
+it("preserves failure signatures beside valid lint phase timings", () => {
+  const timing = "[oxlint:timing] id=batch:0 native_ms=123 parity_ms=45";
+  const log = completeStaticLog("oxlint").replace("##[endgroup]", `##[endgroup]\n${timing}`);
+  expectReport(log, "oxlint", [lintSignature]);
+  expectReport(log.replace(timing, `${timing}\nError: native worker crashed`), "oxlint", []);
+  expectReport(
+    completeStaticLog("tsgo").replace("##[endgroup]", `##[endgroup]\n${timing}`),
+    "tsgo",
+    [],
+  );
+});
+
+it.each([
+  "id=batch:0 native_ms=-1 parity_ms=45",
+  "id=batch:0 native_ms=1.5 parity_ms=45",
+  "id=batch:0 native_ms=123 parity_ms=NaN",
+  "id=batch/0 native_ms=123 parity_ms=45",
+  "id=batch:0 native_ms=123 parity_ms=45 extra=1",
+])("rejects malformed lint phase timing: %s", (payload) => {
+  const log = completeStaticLog("oxlint").replace(
+    "##[endgroup]",
+    `##[endgroup]\n[oxlint:timing] ${payload}`,
+  );
+  expectReport(log, "oxlint", []);
+});
+
 it("normalizes native lint JSON to the same signatures as its flat rendering", () => {
-  const warning = { ...lint, severity: "warning", code: "eslint(max-lines)" };
+  const warning = { ...lint, severity: "warning", code: "eslint(no-debugger)" };
   const report = { diagnostics: [lint, warning], number_of_errors: 1, number_of_warnings: 1 };
   expect(parseStaticDiagnostics(JSON.stringify(report), "oxlint")).toEqual([lintSignature]);
   const warningText =
-    "ui/page.ts:1:0: warning: Too many lines. (eslint(max-lines))\n  Split this file.\nFound 1 warning and 0 errors.";
+    "ui/page.ts:1:0: warning: Unexpected debugger statement. (eslint(no-debugger))\n  Remove the statement.\nFound 1 warning and 0 errors.";
   for (const output of [warningText, JSON.stringify({ diagnostics: [warning] })]) {
     expect(parseStaticDiagnostics(output, "oxlint")).toEqual([]);
   }

@@ -29,7 +29,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
     resetPluginStateStoreForTests({ closeDatabase: false });
     resetPluginRuntimeStateForTest();
     sessionBindingTesting.resetSessionBindingAdaptersForTests();
-    // Binding reset writes state; close its handle before removing the fixture.
     const resetDatabase = openOpenClawStateDatabase();
     await closeOpenClawStateDatabaseAsync();
     expect(resetDatabase.db.isOpen).toBe(false);

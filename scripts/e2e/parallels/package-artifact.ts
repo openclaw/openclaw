@@ -1,4 +1,3 @@
-// Package Artifact script supports OpenClaw repository automation.
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -155,8 +154,6 @@ export async function packOpenClaw(input: {
     });
     const shortHead = run("git", ["rev-parse", "--short", "HEAD"]).stdout.trim();
     const tgzPath = path.join(input.destination, `openclaw-main-${shortHead}.tgz`);
-    // The canonical helper inventories the package, bundles private workspace runtime code,
-    // and rejects tarballs that still depend on unpublished workspace packages.
     const packedPath = run("node", [
       "scripts/package-openclaw-for-docker.mjs",
       "--allow-unreleased-changelog",
@@ -178,8 +175,6 @@ export async function packOpenClaw(input: {
     }
     const version = await packageVersionFromTgz(tgzPath);
     const registryDir = path.join(input.destination, "plugins");
-    // Source-built core and required official plugins must describe one exact
-    // checkout; the canonical artifact creator rejects dirty or mismatched sources.
     const registry = input.requiredCompanionPackages?.length
       ? createPrepublishPluginRegistryArtifact({
           repoRoot,

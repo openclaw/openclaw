@@ -1,5 +1,4 @@
 import { createProviderHttpError } from "openclaw/plugin-sdk/provider-http";
-// Msteams tests cover http error plugin behavior.
 import { describe, expect, it } from "vitest";
 
 function bodyOnlyErrorResponse(body: string, status = 429): Response {

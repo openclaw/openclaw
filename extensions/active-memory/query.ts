@@ -1,5 +1,4 @@
 import {
-  DEFAULT_PROVIDER,
   parseModelRef,
   resolveAgentEffectiveModelPrimary,
   resolveDefaultModelForAgent,
@@ -17,7 +16,6 @@ import {
   type ResolvedActiveRecallPluginConfig,
 } from "./types.js";
 
-// Keep recall input small enough to leave room for instructions and tool results.
 const MAX_RECALL_QUERY_CHARS = 4_000;
 
 export function buildQuery(params: {
@@ -74,7 +72,6 @@ export function buildQuery(params: {
   }
   const marker = "[Older conversation content omitted]\n";
   const available = MAX_RECALL_QUERY_CHARS - header.length - 1 - marker.length - suffix.length;
-  // Current text has priority over history and its presentation labels.
   return available > 0
     ? `${header}\n${marker}${sliceUtf16Safe(history, -available)}${suffix}`
     : latest;
@@ -235,7 +232,7 @@ export function getModelRef(
   const configuredDefaultModel = resolveAgentEffectiveModelPrimary(runtimeConfig, agentId)
     ? resolveDefaultModelForAgent({ cfg: runtimeConfig, agentId })
     : undefined;
-  const defaultProvider = configuredDefaultModel?.provider ?? DEFAULT_PROVIDER;
+  const defaultProvider = configuredDefaultModel?.provider ?? ctx?.modelProviderId;
   const candidates = [
     config.model,
     currentRunModel,
@@ -245,10 +242,10 @@ export function getModelRef(
     config.modelFallback,
   ];
   for (const candidate of candidates) {
-    if (candidate) {
-      return (
-        parseModelRef(candidate, defaultProvider) ?? { provider: defaultProvider, model: candidate }
-      );
+    const provider =
+      defaultProvider ?? (candidate?.includes("/") ? candidate.split("/")[0] : undefined);
+    if (candidate && provider) {
+      return parseModelRef(candidate, provider) ?? { provider, model: candidate };
     }
   }
   return undefined;

@@ -1,5 +1,5 @@
 import { t } from "../../i18n/index.ts";
-import { buildChatMarkdown } from "../../pages/chat/export.ts";
+import { buildChatMarkdown, isChatMarkdownTurn } from "../../pages/chat/export.ts";
 import { loadCompleteChatHistory } from "../chat/complete-history.ts";
 import { copyToClipboard } from "../clipboard.ts";
 import { readSessionMethodAccess } from "../session-method-access.ts";
@@ -9,7 +9,8 @@ import type { SessionNavigationTarget } from "./session-menu-navigation.ts";
 
 export async function copySessionMarkdown<TRouteId extends string>(
   params: SessionNavigationTarget<TRouteId>,
-): Promise<boolean> {
+  currentCopy?: () => boolean,
+): Promise<boolean | undefined> {
   if (!params.isCurrent()) {
     throw new Error(t("sessionsView.copyTranscriptChanged"));
   }
@@ -33,13 +34,19 @@ export async function copySessionMarkdown<TRouteId extends string>(
     gateway.snapshot.client === client &&
     gateway.snapshot.phase === "connected" &&
     gateway.snapshot.hello === hello;
-  const messages = await loadCompleteChatHistory({
-    client,
-    sessionKey: session.key,
-    sessionId: session.sessionId,
-    agentId,
-    isCurrent,
-  });
+  const messages = await loadCompleteChatHistory(
+    {
+      client,
+      sessionKey: session.key,
+      sessionId: session.sessionId,
+      agentId,
+      isCurrent,
+    },
+    isChatMarkdownTurn,
+  );
+  if (currentCopy && !currentCopy()) {
+    return undefined;
+  }
   const assistantName =
     context.agents.state.agentsList?.agents.find((agent) => agent.id === agentId)?.name ??
     "OpenClaw";

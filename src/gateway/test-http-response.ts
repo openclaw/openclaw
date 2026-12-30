@@ -1,5 +1,3 @@
-// Gateway HTTP test helpers build minimal request/response doubles and collect
-// client response bodies.
 import { EventEmitter } from "node:events";
 import { IncomingMessage, type ServerResponse } from "node:http";
 import { Socket } from "node:net";
@@ -7,15 +5,12 @@ import { PassThrough } from "node:stream";
 import { vi } from "vitest";
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
 
-/**
- * Minimal HTTP response mock used by gateway handler tests.
- */
-export function makeMockHttpResponse(): {
+export function makeMockHttpResponse(options?: ConstructorParameters<typeof PassThrough>[0]): {
   res: ServerResponse;
   setHeader: ReturnType<typeof vi.fn>;
   end: ReturnType<typeof vi.fn>;
 } {
-  const stream = new PassThrough();
+  const stream = new PassThrough(options);
   const streamEnd = stream.end.bind(stream);
   const setHeader = vi.fn();
   const end = vi.fn((chunk?: unknown) => {

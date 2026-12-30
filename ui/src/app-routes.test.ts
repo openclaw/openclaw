@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferredCore } from "../../src/shared/deferred.ts";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  nextEventLoopTurn,
+} from "../../test/helpers/promise.js";
 import {
   APP_ROUTE_IDS,
   pathForRoute,
@@ -16,7 +20,7 @@ it.each([
   "navigates General %s directly to its live destination",
   async (hash, target, search, targetHash) => {
     const router = createApplicationRouter();
-    const destination = createDeferredCore<{ renderSolid: () => null }>();
+    const destination = createDeferred<{ renderSolid: () => null }>();
     const page = router.getRoute(target)!;
     const component = vi.spyOn(page, "component").mockReturnValue(destination.promise);
     const loader = vi.spyOn(page, "loader").mockReturnValue(undefined);
@@ -44,11 +48,6 @@ it.each([
   },
 );
 
-// Page definitions derive path/aliases from the route table via routePageSpec,
-// so router matching cannot disagree with routeIdFromPath/base-path inference
-// about a registered page. This guards the remaining seam: every table id must
-// be registered with the router exactly once, and no page may reintroduce
-// hand-written paths that shadow the table.
 describe("application router registration", () => {
   const router = createApplicationRouter();
 
@@ -99,11 +98,14 @@ it("prepares a cold page's selected language before returning its renderer", asy
   const { en } = await import("./i18n/locales/en.ts");
   const { i18n } = await import("./i18n/lib/translate.ts");
   const { createLazyLocaleCatalog } = await import("./i18n/lib/lazy-catalog.ts");
-  const { createDeferred } = await import("../../test/helpers/promise.js");
   const { createApplicationRouter: createRouter } = await import("./app-routes.ts");
   expect(en.searchPage).toEqual({});
   const page = createDeferred<{ default: { searchPage: { queryDefault: string } } }>();
-  const loadPage = vi.fn(() => page.promise);
+  const loadStarted = createDeferred();
+  const loadPage = vi.fn(() => {
+    loadStarted.resolve();
+    return page.promise;
+  });
   const loadUnopened = vi.fn();
   i18n.registerTranslation(
     "de",
@@ -114,14 +116,14 @@ it("prepares a cold page's selected language before returning its renderer", asy
   );
   await i18n.setLocale("de");
   expect(loadPage).not.toHaveBeenCalled();
-  let settled = false;
-  const loading = Promise.resolve(createRouter().getRoute("search")!.component()).then((module) => {
-    settled = true;
-    return module;
-  });
+  const loading = Promise.resolve(createRouter().getRoute("search")!.component());
   try {
-    await vi.waitFor(() => expect(loadPage).toHaveBeenCalledOnce());
-    expect(settled).toBe(false);
+    await awaitGateBeforeSettlement(
+      loadStarted.promise.then(nextEventLoopTurn),
+      loading,
+      "Search returned its renderer before the selected language was ready",
+    );
+    expect(loadPage).toHaveBeenCalledOnce();
     expect(loadUnopened).not.toHaveBeenCalled();
     page.resolve({ default: { searchPage: { queryDefault: "OpenClaw Dokumentation" } } });
     await loading;
@@ -134,9 +136,15 @@ it("prepares a cold page's selected language before returning its renderer", asy
 });
 
 it.each([
+  ["/ui/settings/memory/dreams?agent=main#anchor", "/ui/settings/memory?agent=main#anchor"],
   ["/ui/settings?keep=1#anchor", "/ui/chat?keep=1#anchor"],
   ["/ui/communications?section=%20channels%20&drop=1#anchor", "/ui/settings/channels#anchor"],
   ["/ui/automation?section=plugins&drop=1#anchor", "/ui/settings/plugins?tab=advanced#anchor"],
+  ["/ui/settings/plugins/discover?query=calendar#featured", "/ui/plugins?query=calendar#featured"],
+  [
+    "/ui/plugins/ch_QG9wZW5jbGF3L2xpbmVhcg?probe=1#catalog",
+    "/ui/plugins/openclaw/linear?probe=1#catalog",
+  ],
 ])("canonicalizes bookmark and history entry %s", async (requestedUrl, expectedUrl) => {
   const location = (url: string) => {
     const parsed = new URL(url, "https://control.test");

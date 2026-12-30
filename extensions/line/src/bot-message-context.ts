@@ -1,7 +1,6 @@
 import type { webhook } from "@line/bot-sdk";
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
-  buildChannelInboundEventContext,
   formatInboundMediaUnavailableText,
   formatInboundEnvelope,
   formatLocationText,
@@ -27,6 +26,7 @@ import {
   resolvePinnedMainDmOwnerFromAllowlist,
   resolveConfiguredBindingRoute,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { agentControlText } from "openclaw/plugin-sdk/interactive-runtime";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import {
   parseAgentSessionKey,
@@ -44,6 +44,7 @@ import { normalizeLineAllowEntry } from "./bot-access.js";
 import { resolveLineGroupConfigEntry } from "./group-keys.js";
 import { resolveLineMentionStrippedText } from "./mentions.js";
 import { readLineQuoteToken, recordLineQuoteToken } from "./quote-tokens.js";
+import { getLineRuntime } from "./runtime.js";
 import { getLineGroupName, getUserProfile } from "./send.js";
 import type { ResolvedLineAccount } from "./types.js";
 
@@ -62,7 +63,6 @@ interface BuildLineMessageContextParams {
   event: MessageEvent;
   allMedia: MediaRef[];
   mediaUnavailable?: boolean;
-  /** Parts LINE announced for this send but never delivered. */
   missingParts?: number;
   cfg: OpenClawConfig;
   account: ResolvedLineAccount;
@@ -73,7 +73,6 @@ interface BuildLineMessageContextParams {
   ) => Promise<ResolvedChannelMessageIngress>;
   inboundHistory?: HistoryEntry[];
   mentions?: LineInboundMentionAccess;
-  buildContext?: typeof buildChannelInboundEventContext;
 }
 
 type LineSourceInfo = {
@@ -135,7 +134,6 @@ export async function prepareLineInboundRoute(params: {
       "LINE conversation binding owner is temporarily unavailable; retry the message.",
     );
   }
-  // Use the binding owner before consulting ordinary agent selection or channel bindings.
   const resolveScopeRoute = (agentId?: string) =>
     resolveAgentRoute({
       ...routeInput,
@@ -216,15 +214,7 @@ async function resolveLineInboundRoute(params: {
   return prepared;
 }
 
-/**
- * Describe a sticker from what its webhook actually carries: LINE sends up to
- * 15 keywords for the sticker, and a message sticker also carries the sender's
- * own text. The package name is not among those facts and cannot be derived
- * from the package id, so it is not part of the description.
- */
 function describeLineSticker(sticker: StickerEventMessage): string {
-  // Sender-authored text is authoritative; LINE's experimental keywords are a
-  // random selection and only describe stickers that carry no sender text.
   const description =
     readNonEmptyStringPreservingWhitespace(sticker.text) ??
     normalizeStringEntries(sticker.keywords ?? [])
@@ -235,8 +225,6 @@ function describeLineSticker(sticker: StickerEventMessage): string {
 
 export function readLineTextMessageBody(message: webhook.TextMessageContent): string {
   let text = message.text;
-  // LINE can send an empty "()" alternative; retain meaningful alternatives.
-  // Replace from the end so LINE's UTF-16 offsets survive earlier replacements.
   for (const { index, length } of (message.emojis ?? []).toSorted((a, b) => b.index - a.index)) {
     if (index >= 0 && length === 2 && text.slice(index, index + length) === "()") {
       text = `${text.slice(0, index)}[emoji]${text.slice(index + length)}`;
@@ -299,9 +287,7 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
   locationContext?: ReturnType<typeof toLocationContext>;
   inboundHistory?: Pick<HistoryEntry, "sender" | "body" | "timestamp">[];
   mentions?: LineInboundMentionAccess;
-  buildContext?: typeof buildChannelInboundEventContext;
 }) {
-  // Conversation bindings can replace the base route; bind only to the final route.
   const channelIngress = await params.resolveChannelIngress?.({
     agentId: params.route.agentId,
     sessionKey: params.route.sessionKey,
@@ -314,9 +300,6 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
     accountId: params.account.accountId,
     channelAccessToken: params.account.channelAccessToken,
   };
-  // A LINE webhook carries no display name and no group name, so both are
-  // separate lookups. They are cached, they run in parallel, and either one
-  // failing degrades to the raw id rather than failing the turn.
   const [senderName, groupName] = await Promise.all([
     params.source.userId
       ? getUserProfile(params.source.userId, {
@@ -374,7 +357,7 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
     envelope: envelopeOptions,
   });
 
-  const ctxPayload = (params.buildContext ?? buildChannelInboundEventContext)({
+  const ctxPayload = getLineRuntime().channel.inbound.buildContext({
     channelIngress,
     channel: "line",
     accountId: params.route.accountId,
@@ -432,7 +415,6 @@ async function finalizeLineInboundContext<Event extends MessageEvent | PostbackE
     route: params.route,
     replyToken: params.event.replyToken,
     accountId: params.account.accountId,
-    // A group's configured skill scope belongs to the turn that answers it.
     skillFilter: groupConfig?.skills,
     turn: {
       storePath,
@@ -504,8 +486,6 @@ export async function buildLineMessageContext(params: BuildLineMessageContextPar
       : nativeMediaKind
         ? [{ kind: nativeMediaKind }]
         : [];
-  // The turn answers what arrived. Saying so keeps the agent from describing a
-  // short set as the whole send.
   const shortfallNotice = params.missingParts
     ? `[line: ${params.missingParts === 1 ? "1 more image in this send was" : `${params.missingParts} more images in this send were`} not delivered]`
     : undefined;
@@ -523,8 +503,6 @@ export async function buildLineMessageContext(params: BuildLineMessageContextPar
     return null;
   }
 
-  // Quoting a message back needs the token that arrived with it, and only a
-  // message the agent is given can later be named as the one being answered.
   recordLineQuoteToken({
     accountId: account.accountId,
     chatId: peerId,
@@ -550,14 +528,11 @@ export async function buildLineMessageContext(params: BuildLineMessageContextPar
     source,
     rawBody,
     agentBody,
-    // The agent still reads the message as sent; only command parsing drops the
-    // mention, which LINE requires before a group message reaches the bot.
     commandBody: resolveLineMentionStrippedText(message) || rawBody,
     mentions: params.mentions,
     messageSid: messageId,
     commandAuthorized,
     resolveChannelIngress: params.resolveChannelIngress,
-    buildContext: params.buildContext,
     media: mediaFacts,
     locationContext,
     inboundHistory,
@@ -572,7 +547,6 @@ export async function buildLinePostbackContext(params: {
   resolveChannelIngress?: (
     contextBinding: ChannelIngressContextBinding,
   ) => Promise<ResolvedChannelMessageIngress>;
-  buildContext?: typeof buildChannelInboundEventContext;
 }) {
   const { event, cfg, account, commandAuthorized } = params;
 
@@ -587,15 +561,13 @@ export async function buildLinePostbackContext(params: {
   if (!rawBody) {
     return null;
   }
-  let agentBody = rawBody;
-  if (rawBody.includes("line.action=")) {
+  let agentBody = agentControlText(rawBody) ?? rawBody;
+  if (agentBody === rawBody && rawBody.includes("line.action=")) {
     const searchParams = new URLSearchParams(rawBody);
     const action = searchParams.get("line.action") ?? "";
     const device = searchParams.get("line.device");
     agentBody = device ? `line action ${action} device ${device}` : `line action ${action}`;
   }
-  // LINE returns picker and rich-menu choices separately from callback data.
-  // Sort them for stable prompt bytes, but keep rawBody unchanged for command auth.
   for (const [key, value] of Object.entries(event.postback.params ?? {}).toSorted(
     ([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
   )) {
@@ -617,7 +589,6 @@ export async function buildLinePostbackContext(params: {
     messageSid,
     commandAuthorized,
     resolveChannelIngress: params.resolveChannelIngress,
-    buildContext: params.buildContext,
     media: [],
   });
 }

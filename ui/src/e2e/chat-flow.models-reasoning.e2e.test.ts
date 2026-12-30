@@ -128,6 +128,7 @@ suite.define(() => {
       const trigger = page.locator('[data-chat-thinking-select="true"]');
       const menu = page.locator(".chat-controls__effort-menu");
       const slider = menu.locator('input[type="range"]');
+      await attribute(trigger, "aria-disabled").toBe("false");
       await trigger.click();
       await menu.waitFor({ state: "visible" });
       expect(await menu.locator(".chat-controls__speed-panel").count()).toBe(
@@ -190,22 +191,22 @@ suite.define(() => {
     const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
     const picker = pane.locator(".chat-controls__model-picker");
     await control(picker, "model-select").click();
-    const toggle = picker.locator("[data-chat-context-window-toggle]");
-    await attribute(toggle, "aria-checked").toBe("true");
+    const toggle = picker.locator(".chat-controls__context-trigger");
+    await attribute(toggle, "aria-label").toBe("Context window: 1M");
     await gateway.deferNext("sessions.patch");
     const patchCount = (await gateway.getRequests("sessions.patch")).length;
     await toggle.click();
+    await picker.getByRole("menuitemradio", { name: "200K", exact: true }).click();
     const patch = await gateway.waitForRequest("sessions.patch", { after: patchCount });
     expect(requireRecord(patch.params)).toMatchObject({
       key: sessionKey,
       contextWindow: "200k",
     });
-    // Patch acknowledgements and history must see the same committed context window.
     await gateway.setSessionsListResponse(
       chatSessionListResponse([{ ...session, contextWindow: "200k" }]),
     );
     await gateway.resolveDeferred("sessions.patch");
-    await attribute(toggle, "aria-checked").toBe("false");
+    await attribute(toggle, "aria-label").toBe("Context window: 200K");
     await expect
       .poll(async () =>
         (await picker.locator("[data-chat-model-context-badge]").textContent())?.trim(),
@@ -241,7 +242,7 @@ suite.define(() => {
 
       await page.setViewportSize({ height: 320, width: 1280 });
       await controls.evaluate((element) => {
-        (element as HTMLElement).style.top = "48px"; // Keep the fixture below the pane header.
+        (element as HTMLElement).style.top = "48px";
       });
       await expectMenuPlacement(menu, trigger, false, 320);
       await trigger.click();
@@ -290,7 +291,6 @@ suite.define(() => {
     await modelScroller.evaluate((element) => {
       element.scrollTop = 0;
     });
-    // The wheel owns this scroll assertion; Playwright must not scroll ancestors first.
     await modelScroller.hover({ scroll: "none" });
     expect(await page.evaluate(() => window.scrollY)).toBe(300);
     await page.mouse.wheel(0, -5_000);
@@ -448,10 +448,8 @@ suite.define(() => {
     await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
     await page.getByRole("button", { name: "Send message" }).click();
 
-    await page.locator(".chat-queue").getByText("Applying session settings").waitFor({
-      timeout: 10_000,
-    });
-    await page.locator(".chat-queue").getByText(prompt).waitFor({ timeout: 10_000 });
+    await page.locator(".chat-group.user").getByText(prompt).waitFor({ timeout: 10_000 });
+    expect(await page.locator(".chat-queue__item").count()).toBe(0);
     expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
     await gateway.resolveDeferred("sessions.patch", {});

@@ -14,6 +14,7 @@ import {
 
 export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Record<string, unknown> {
   const {
+    requiresOperatorSource,
     streamSandbox: rawStreamSandbox,
     streamOperatorSource: rawStreamOperatorSource,
     runtimeAuthority: _runtimeAuthority,
@@ -42,9 +43,9 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
       `Cannot persist plugin command cron job ${job.id} without its reserved payload`,
     );
   }
-  // Runtime state and authority have separate owners; JSON is canonical for config.
   return {
     ...rest,
+    ...(rest.useTransferredOwnerAccount ? { ownerTransferPending: true } : {}),
     ...(rawStreamOperatorSource !== undefined
       ? { streamOperatorSource: decodeCronStreamOperatorSource(rawStreamOperatorSource) }
       : {}),
@@ -54,8 +55,20 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
     ...(payload && storedToolsAllow
       ? { payload: { ...payload, toolsAllow: storedToolsAllow } }
       : {}),
-    // Hosts without command schedules quarantine this unknown kind as invalid-payload. A
-    // persisted agentTurn would instead run there as an unbounded ordinary model prompt.
+    ...(requiresOperatorSource && payload
+      ? { payload: { ...payload, kind: "operatorScript", toolsAllow: storedToolsAllow } }
+      : {}),
+    ...(rest.cyberAccessProgram !== undefined &&
+    payload?.kind === "agentTurn" &&
+    rest.pluginCommand === undefined
+      ? {
+          payload: {
+            ...payload,
+            ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
+            kind: "accessAgentTurn",
+          },
+        }
+      : {}),
     ...(rest.pluginCommand !== undefined
       ? { payload: { kind: "pluginCommand", toolsAllow: storedToolsAllow ?? toolsAllow } }
       : {}),
@@ -67,8 +80,6 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
 }
 
 export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): string {
-  // Match job_json: drop ordinary undefined fields after deliveryToJson has
-  // encoded meaningful explicit destination clears as null.
   const storedDefinition = safeParseJsonRecord(JSON.stringify(stripJobRuntimeFields(job)));
   if (!storedDefinition) {
     throw new Error(`Cannot canonicalize cron job ${job.id} for grant revision`);
@@ -77,36 +88,37 @@ export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): strin
     enabled: _enabled,
     state: _state,
     ownerProfileId: _ownerProfileId,
+    pendingOwnerProfileId: _offer,
     ownerTransferPending: _ownerTransferPending,
     ...definition
   } = storedDefinition;
   return hashCronJobDefinition(definition);
 }
 
-/** Restore supported runtime config without changing the marker retained for recovery. */
 export function decodeStoredCronJobConfig(
   jobJson: Record<string, unknown>,
 ): Record<string, unknown> {
   const schedule = isRecord(jobJson.schedule) ? jobJson.schedule : undefined;
   const payload = isRecord(jobJson.payload) ? jobJson.payload : undefined;
   const streamSandbox = parseCronStreamSandboxTarget(jobJson.streamSandbox);
-  // Older stores retained the trusted human creator before management ownership was explicit.
-  const actor = isRecord(jobJson.createdActor) ? jobJson.createdActor : undefined;
-  const ownerProfileId =
-    jobJson.ownerProfileId ??
-    (actor?.type === "human" && actor.source === "profile" && typeof actor.id === "string"
-      ? actor.id
-      : undefined);
+  const config = decodeDeliveryConfig(jobJson);
+  if (jobJson.useTransferredOwnerAccount === true) {
+    delete config.ownerTransferPending;
+  }
   return {
-    ...decodeDeliveryConfig(jobJson),
+    ...config,
     ...(jobJson.streamOperatorSource !== undefined
       ? { streamOperatorSource: decodeCronStreamOperatorSource(jobJson.streamOperatorSource) }
       : {}),
-    ...(ownerProfileId ? { ownerProfileId } : {}),
+    ...(payload?.kind === "operatorScript"
+      ? { payload: { ...payload, kind: "script" }, requiresOperatorSource: true }
+      : {}),
     ...(schedule?.kind === "sandbox-stream" && streamSandbox
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
-    // Only the private envelope selects the reserved runner; without it the row stays invalid.
+    ...(payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined
+      ? { payload: { ...payload, kind: "agentTurn" } }
+      : {}),
     ...(payload?.kind === "pluginCommand" && isRecord(jobJson.pluginCommand)
       ? {
           payload: {
@@ -117,4 +129,21 @@ export function decodeStoredCronJobConfig(
         }
       : {}),
   };
+}
+
+export function decodeRuntimeCronJobConfig(
+  jobJson: Record<string, unknown>,
+): Record<string, unknown> {
+  const config = decodeStoredCronJobConfig(jobJson);
+  const actor = isRecord(config.createdActor) ? config.createdActor : undefined;
+  if (
+    config.ownerProfileId == null &&
+    actor?.type === "human" &&
+    actor.source === "profile" &&
+    typeof actor.id === "string" &&
+    actor.id.trim()
+  ) {
+    config.ownerProfileId = actor.id;
+  }
+  return config;
 }

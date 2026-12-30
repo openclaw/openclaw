@@ -1,5 +1,5 @@
-import os from "node:os";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveClaudeCliProjectsDir } from "../../agents/command/claude-cli-project-dir.js";
 import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
 import { readLegacyCompactionMetrics } from "../../config/sessions/legacy-compaction-history.js";
 import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
@@ -21,10 +21,7 @@ import * as sessionTranscriptReaders from "../session-transcript-readers.js";
 
 function prepareChatHistoryParams<Params extends ChatHistoryPageParams>(input: Params): Params {
   return getCliSessionBinding(input.entry, "claude-cli")?.sessionId
-    ? {
-        ...input,
-        cliHistoryHomeDir: process.env.HOME || os.homedir(),
-      }
+    ? { ...input, cliHistoryProjectsDir: resolveClaudeCliProjectsDir() }
     : input;
 }
 
@@ -151,7 +148,6 @@ export type ChatHistoryMessageProjector = {
   project: (messages: unknown[]) => Promise<unknown[]>;
 };
 
-/** Enrich only the admitted display copy, then budget the bytes actually sent. */
 export async function readChatHistoryPage(
   input: ChatHistoryPageParams,
   signal?: AbortSignal,

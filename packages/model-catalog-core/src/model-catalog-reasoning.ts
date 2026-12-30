@@ -4,7 +4,6 @@ import type { ModelCatalogModel } from "./model-catalog-types.js";
 
 const OPENROUTER_REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** Preserve OpenRouter's declared effort choices and mandatory-thinking wire contract. */
 export function normalizeOpenRouterModelReasoning(
   value: unknown,
 ): Pick<ModelCatalogModel, "reasoning" | "compat" | "thinkingLevelMap"> | undefined {
@@ -17,7 +16,6 @@ export function normalizeOpenRouterModelReasoning(
   ) {
     return undefined;
   }
-  // OpenRouter uses null for all gateway efforts; omission means no effort selector.
   const efforts =
     rawEfforts === undefined
       ? undefined

@@ -22,7 +22,6 @@ export type CronMutationCompletion = {
   run: <T>(run: () => Promise<T>) => Promise<T>;
 };
 
-/** One in-process invocation may preserve only the effect its actual mutation owner accepted. */
 export function createCronMutationCompletion(method: string): CronMutationCompletion | undefined {
   if (!mutationMethods.has(method)) {
     return undefined;
@@ -31,7 +30,6 @@ export function createCronMutationCompletion(method: string): CronMutationComple
     method,
     open: true,
     committed: false,
-    // Gateway dispatch installs its own scope; admission retains the originating tool.
     ...(method === "cron.run" ? { trackAdmission: captureAsyncWorkTracker() } : {}),
   };
   return {
@@ -49,7 +47,6 @@ export function createCronMutationCompletion(method: string): CronMutationComple
   };
 }
 
-/** Capture resource ownership before acknowledgement, independently of authorization. */
 export function captureCronRunAdmissionTracker():
   | ReturnType<typeof captureAsyncWorkTracker>
   | undefined {
@@ -66,7 +63,6 @@ export function captureCronRunAdmissionTracker():
   };
 }
 
-/** Capture at the effect owner; a late callback cannot mark a later invocation. */
 export function captureCronMutationCommit(method: string): (() => undefined) | undefined {
   const state = currentMutation.getStore();
   if (!state?.open || state.method !== method) {

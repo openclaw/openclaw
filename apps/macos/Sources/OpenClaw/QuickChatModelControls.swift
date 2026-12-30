@@ -10,7 +10,7 @@ struct QuickChatModelControlSnapshot: Sendable {
     let thinkingOptions: [OpenClawChatThinkingLevelOption]
     let defaultProvider: String?
     var modelSelectionPolicy: OpenClawChatModelSelectionPolicy?
-    var catalogMessage: String?
+    var availabilityIsSessionScoped = true
     var catalogRefreshFailed = false
     var speed = OpenClawChatFastModeProfile.resolve(session: nil, model: nil)
 }

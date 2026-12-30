@@ -1,5 +1,3 @@
-// Repo-local helpers for music, image, and video generation tests.
-
 export { encodePngRgba, fillPixel } from "../media/png-encode.js";
 export {
   parseLiveCsvFilter as parseCsvFilter,

@@ -79,7 +79,6 @@ vi.mock("node:worker_threads", async (importOriginal) => {
 // mock-isolation: Simulated Bun admission must not execute the host's native SQLite close probe.
 vi.mock("./bun-sqlite-close-probe.js", () => ({ probeSqliteNativeClose: native.closeProbe }));
 
-// Test startup preloads this owner before file mocks; reevaluate its native imports under them.
 vi.resetModules();
 export const {
   captureSqliteWorkerClosePolicy,

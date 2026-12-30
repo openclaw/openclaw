@@ -38,7 +38,6 @@ export function createMSTeamsConversationStoreState(params?: {
 
   const isExpired = (reference: StoredConversationReference): boolean => {
     const lastSeenAt = parseDateStringTimestampMs(reference.lastSeenAt);
-    // Preserve migrated legacy entries that have no lastSeenAt until they're seen again.
     return lastSeenAt != null && Date.now() - lastSeenAt > MSTEAMS_CONVERSATION_TTL_MS;
   };
 
@@ -109,8 +108,6 @@ export function createMSTeamsConversationStoreState(params?: {
       return null;
     }
 
-    // Shared conversations carry the sender's aadObjectId too; never return one
-    // for a user-targeted DM. Confirmed personal DMs outrank legacy unknown types.
     let preferred: MSTeamsConversationStoreEntry | null = null;
     let preferredIsPersonal = false;
     let preferredTimestamp = 0;
@@ -150,10 +147,6 @@ export function createMSTeamsConversationStoreState(params?: {
       const previous = existing ?? undefined;
       const nowIso = new Date().toISOString();
       await register(normalizedId, {
-        // Preserve fields from the previous entry that may not be present on every
-        // inbound activity. Without this, sparse activities (e.g. conversationUpdate,
-        // reactions) would clear previously captured values. Some fields are only
-        // populated opportunistically, such as timezone from clientInfo entities.
         ...(previous?.timezone && !reference.timezone ? { timezone: previous.timezone } : {}),
         ...(previous?.tenantId && !reference.tenantId ? { tenantId: previous.tenantId } : {}),
         ...(previous?.aadObjectId && !reference.aadObjectId

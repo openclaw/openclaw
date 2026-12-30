@@ -24,8 +24,6 @@ function channel<T extends object>(
   };
 }
 
-// Fixed adapter outputs, not copies of channel parsers. The context owner tests
-// cover which command/message facts reach a plugin; these tests consume its result.
 export function setMinimalAcpCommandRegistryForTests(): void {
   setActivePluginRegistry(
     createTestRegistry([

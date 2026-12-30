@@ -351,7 +351,6 @@ export class MatrixDecryptBridge<TRawEvent extends DecryptBridgeRawEvent> {
         });
       }
     } catch {
-      // Retry with backoff until we hit the configured retry cap.
     } finally {
       state.inFlight = false;
     }

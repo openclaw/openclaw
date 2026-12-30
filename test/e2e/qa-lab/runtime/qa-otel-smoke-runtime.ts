@@ -1,5 +1,3 @@
-// QA OTEL Smoke runtime supports OpenClaw repository automation.
-
 import { spawn } from "node:child_process";
 /* oxlint-disable typescript/unbound-method -- the original stream method is invoked with process.stdout through Reflect.apply below. */
 import { randomUUID } from "node:crypto";
@@ -30,7 +28,6 @@ import {
   decodeRequestBody,
   type OtlpSignal,
   readPositiveIntegerEnv,
-  readRequestBody,
   startLocalOtlpReceiver,
 } from "./otel-test-support.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
@@ -280,9 +277,6 @@ function createBoundedTextAccumulator(maxBytes: number) {
         return;
       }
       tail = nextTail;
-    },
-    byteLength(): number {
-      return tail.byteLength;
     },
     text(): string {
       const output = tail.toString("utf8");
@@ -1182,13 +1176,8 @@ async function main() {
 export const testing = {
   appendCapturedBodyText,
   assertSmoke,
-  createBoundedTextAccumulator,
-  createStdoutDiagnosticLogCapture,
   decodeRequestBody,
   parseArgs,
-  parseStdoutDiagnosticLogLine,
-  readPositiveIntegerEnv,
-  readRequestBody,
   startLocalOtlpReceiver,
   startDockerOtelCollector,
 };

@@ -1,4 +1,5 @@
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { markGatewayRestartTrace } from "../../gateway/restart-trace.js";
 import type { GatewayServerOptions, GatewayStartupOperation } from "../../gateway/server-public.js";
 import type { startGatewayServer } from "../../gateway/server.js";
@@ -11,21 +12,29 @@ import type { GatewayOwnerSupervisor } from "../../infra/gateway-owner-lease.typ
 import type { GatewayRestartEmitter } from "../../infra/restart.js";
 import { SqliteIntegrityWorkerInterruptedError } from "../../infra/sqlite-integrity-worker-error.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
+import { ExitError } from "../../runtime.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { formatCliCommand } from "../command-format.js";
+import { getGatewayStartupStopExitCode } from "../signal-exit-barrier.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
 import { resolveGatewayShutdownBudget } from "./run-loop-shutdown-budget.js";
 
 const lifecycleRuntimeLoader = createLazyImportLoader(() => import("./lifecycle.runtime.js"));
 
-/** Prime lifecycle code and acquire initial custody before installing signal handlers. */
+function assertGatewayStartupNotStopped(): void {
+  const code = getGatewayStartupStopExitCode();
+  if (code !== undefined) {
+    throw new ExitError(code);
+  }
+}
+
 export async function prepareGatewayRunLoop(
   params: { lockPort?: number; lifecycleLockDeadlineMs?: number },
   logger: Pick<SubsystemLogger, "info" | "warn">,
 ) {
-  // Updates rotate dist chunks; signal handling must retain this exact runtime.
+  assertGatewayStartupNotStopped();
   const lifecycleRuntime = await measureGatewayBootstrapStep(
     "cli.bootstrap.lifecycle-runtime",
     () => lifecycleRuntimeLoader.load(),
@@ -33,18 +42,29 @@ export async function prepareGatewayRunLoop(
   const supervisor = lifecycleRuntime.detectGatewayRespawnSupervisorIdentity();
   const supervisorMode = supervisor?.kind ?? null;
   const restartDecision = lifecycleRuntime.resolveGatewayRestartDecision();
-  // Resolve the native deadline before acquiring custody that needs final settlement.
   const startupBudget = await resolveGatewayShutdownBudget(supervisorMode, logger);
-  const lock = await measureGatewayBootstrapStep("cli.bootstrap.gateway-lock", () =>
-    acquireGatewayLock({
-      port: params.lockPort,
-      listenerMode: supervisorMode ? "supervised" : "foreground",
-      supervisor,
-      ...(params.lifecycleLockDeadlineMs !== undefined
-        ? { lifecycleDeadlineMs: params.lifecycleLockDeadlineMs }
-        : {}),
-    }),
-  );
+  let lock: Awaited<ReturnType<typeof acquireGatewayLock>>;
+  try {
+    lock = await measureGatewayBootstrapStep("cli.bootstrap.gateway-lock", () =>
+      acquireGatewayLock({
+        port: params.lockPort,
+        listenerMode: supervisorMode ? "supervised" : "foreground",
+        supervisor,
+        ...(params.lifecycleLockDeadlineMs !== undefined
+          ? { lifecycleDeadlineMs: params.lifecycleLockDeadlineMs }
+          : {}),
+        assertCurrent: assertGatewayStartupNotStopped,
+      }),
+    );
+  } catch (error) {
+    assertGatewayStartupNotStopped();
+    throw error;
+  }
+  if (getGatewayStartupStopExitCode() !== undefined) {
+    await lock?.release();
+    logger.info("released Gateway state ownership after a stop during startup");
+    assertGatewayStartupNotStopped();
+  }
   return { lifecycleRuntime, supervisor, supervisorMode, restartDecision, startupBudget, lock };
 }
 
@@ -58,7 +78,7 @@ type GatewayRunLoopStartOptions = Pick<
   | "gatewayStateOwner"
 > & { requestHotReloadRecovery?: GatewayRestartEmitter };
 
-export type GatewayRestartStartupFailureHandler = (
+type GatewayRestartStartupFailureHandler = (
   error: unknown,
   signal: AbortSignal,
 ) => Promise<"completed" | "failed" | void>;
@@ -67,34 +87,54 @@ export type GatewayRunLoopParams = {
   start: (
     params?: GatewayRunLoopStartOptions,
   ) => Promise<Awaited<ReturnType<typeof startGatewayServer>>>;
-  /** Grants this run loop authority over the process it exclusively owns. */
   ownsProcessLifecycle?: boolean;
   lockPort?: number;
+  resolveRestartPort?: () => Promise<number>;
   lifecycleLockDeadlineMs?: number;
   healthHost?: string;
+  healthConfig?: OpenClawConfig;
   beginBoot?: (
     startedAtMs: number,
     previousOwner?: { pid: number; heartbeatAt?: number },
   ) => void | Promise<void>;
   completeBoot?: (completion: GatewayBootLifecycleCompletion) => void | Promise<void>;
-  /** Reports terminal cleanup disposition, never mere invocation or exit intent. */
   onProcessResourcesSettled?: (outcome: "drained" | "retained") => void;
   onRestartStartupFailure?: GatewayRestartStartupFailureHandler;
 };
 
 export function createGatewayRestartRecovery(
-  {
-    onRestartStartupFailure: onFailure,
-  }: {
-    onRestartStartupFailure?: GatewayRestartStartupFailureHandler;
-  },
+  params: Pick<GatewayRunLoopParams, "onRestartStartupFailure" | "resolveRestartPort" | "lockPort">,
   logger: Pick<SubsystemLogger, "info" | "error">,
   supervisor: GatewayOwnerSupervisor | null,
 ) {
+  const onFailure = params.onRestartStartupFailure;
+  let preparationFailure: { error: unknown } | undefined;
   let work:
     | { controller: AbortController; settled: ReturnType<GatewayRestartStartupFailureHandler> }
     | undefined;
   return {
+    async reacquireLock() {
+      preparationFailure = undefined;
+      let port: number | undefined;
+      try {
+        port = (await params.resolveRestartPort?.()) ?? params.lockPort;
+      } catch (error) {
+        preparationFailure = { error };
+        return null;
+      }
+      return acquireGatewayLock({
+        port,
+        listenerMode: supervisor ? "supervised" : "foreground",
+        supervisor,
+      });
+    },
+    throwPreparationFailure() {
+      if (preparationFailure) {
+        const failure = preparationFailure;
+        preparationFailure = undefined;
+        throw failure.error;
+      }
+    },
     reportInstallationReplacement(
       replacement: GatewayInstallationReplacement,
     ): GatewayBootLifecycleCompletion {
@@ -187,12 +227,11 @@ export function createGatewayStartupOperations(): {
   const scope = new AsyncWorkScope();
   let stopCompletion: Promise<void> | undefined;
   const failures = new Set<unknown>();
-  // A process-group stop can kill a child before its separate admission owner is cancelled.
   const cancelledWith = (error: unknown) =>
     scope.signal.aborted &&
     (error === scope.signal.reason ||
       (error instanceof SqliteIntegrityWorkerInterruptedError &&
-        (error.signal === "SIGTERM" || error.signal === "SIGINT")));
+        (error.signal === "SIGTERM" || error.signal === "SIGINT" || error.signal === "SIGHUP")));
   const run: GatewayStartupOperation = async (operation) => {
     if (scope.isClosing) {
       throw scope.signal.reason;
@@ -223,8 +262,6 @@ export function createGatewayStartupOperations(): {
     },
     async drain() {
       await scope.drain();
-      // AsyncWorkScope joins descendants with allSettled; failed cleanup must
-      // still make the accepted stop fail rather than certify a clean exit.
       if (failures.size > 0) {
         throw failures.values().next().value;
       }
@@ -232,13 +269,11 @@ export function createGatewayStartupOperations(): {
   };
 }
 
-/** Join the retired generation and reset its admission before the next Gateway boot. */
 export async function prepareGatewayRestartIteration(
   runtime: typeof import("./lifecycle.runtime.js"),
   logger: Pick<SubsystemLogger, "warn">,
   isCurrent: () => boolean,
 ): Promise<void> {
-  // Retire stale activity counts and timers; execution owners restore durable work.
   const {
     abortActiveCronTaskRuns,
     advanceCronActiveJobGeneration,
@@ -251,13 +286,11 @@ export async function prepareGatewayRestartIteration(
     waitForActiveCronJobs,
     waitForActiveCronTaskRuns,
   } = runtime;
-  // Rotation aborts rootless stale owners before reset pumps preserved queues.
   rotateAgentEventLifecycleGeneration();
   advanceCronActiveJobGeneration();
   abortActiveCronTaskRuns();
   const cronTaskDrain = await waitForActiveCronTaskRuns(1_000);
   const cronDrain = await waitForActiveCronJobs(1_000);
-  // A terminal decision made during these joins must not reopen root admission.
   if (!isCurrent()) {
     return;
   }
@@ -268,13 +301,10 @@ export async function prepareGatewayRestartIteration(
   }
   retireActiveCronTaskRunTracking();
   resetCronActiveJobs();
-  // Resume the retired scheduler before resetAllLanes invalidates its
-  // suspension admission callback and discards the coordinator entry.
   resetGatewaySuspendCoordinatorForLifecycleRestart();
   resetAllLanes();
   clearRuntimeConfigSnapshot();
   resetGatewayRestartStateForInProcessRestart();
-  // Failed startup has no close handle; restart hooks can also recreate shared slots.
   try {
     await drainGlobalSingletonLifecycleState("restart");
   } catch (error) {

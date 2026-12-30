@@ -1,4 +1,3 @@
-// Google tests cover oauth token shared plugin behavior.
 import { describe, expect, it } from "vitest";
 import { formatGoogleOauthApiKey, parseGoogleOauthApiKey } from "./oauth-token-shared.js";
 

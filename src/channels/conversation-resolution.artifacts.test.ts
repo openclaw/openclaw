@@ -1,4 +1,3 @@
-// Cold conversation resolution uses narrow artifacts before full plugin loading.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
@@ -71,8 +70,6 @@ describe("bundled channel thread binding fast path", () => {
   });
 
   it("treats missing artifacts as absent hints", () => {
-    // "absent" is a synthetic channel; real bundled artifacts are covered by
-    // the thread-binding artifact parity contract test.
     expect(resolveChannelDefaultBindingPlacement("absent")).toBeUndefined();
     expect(
       resolveInboundConversationResolution({

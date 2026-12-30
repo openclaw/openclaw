@@ -1,5 +1,32 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { FilterableSelectList } from "./components/filterable-select-list.js";
+import { SearchableSelectList } from "./components/searchable-select-list.js";
+import {
+  createTuiCommandHandlersHarness,
+  firstMockArg,
+} from "./tui-command-handlers-test-support.js";
 import { buildSessionChoices, resolveResumeSession } from "./tui-session-picker.js";
+
+it.each(["sessions", "agents"])("cancels /%s before its list arrives", async (command) => {
+  const held = createDeferred<boolean>();
+  const h = createTuiCommandHandlersHarness({
+    listSessions: vi.fn(() =>
+      held.promise.then(() => ({ sessions: [{ key: "agent:main:late" }] })),
+    ),
+    refreshAgents: vi.fn(() => held.promise),
+    agents: [{ id: "late" }],
+  });
+  const pending = h.handleCommand(`/${command}`);
+  const picker = firstMockArg(h.openOverlay, "openOverlay");
+  assert(picker instanceof FilterableSelectList || picker instanceof SearchableSelectList);
+  picker.handleInput("\x1b");
+  expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
+  held.resolve(true);
+  await pending;
+  expect(h.openOverlay).toHaveBeenCalledOnce();
+  expect(picker.render(80).join("\n")).not.toContain("late");
+});
 
 describe("buildSessionChoices", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -35,6 +62,17 @@ describe("buildSessionChoices", () => {
 });
 
 describe("resolveResumeSession", () => {
+  it("requires a literal match when the query contains only fuzzy separators", () => {
+    const session = { key: "agent:main:alpha" };
+    expect(resolveResumeSession([session], "/")).toEqual({ kind: "none" });
+    expect(resolveResumeSession([session], "/ / ")).toEqual({ kind: "none" });
+    expect(resolveResumeSession([{ ...session, label: "dev/ops" }], "/")).toMatchObject({
+      kind: "match",
+      session: { value: session.key },
+    });
+    expect(resolveResumeSession([session], "al/pha").kind).toBe("match");
+  });
+
   it.each(["Café", "한국어"])("matches canonically equivalent titles for %s", (title) => {
     for (const [stored, query] of [
       [title.normalize("NFD"), title],

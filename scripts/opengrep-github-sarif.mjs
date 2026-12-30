@@ -16,8 +16,6 @@ try {
     }
     const resultCount = run.results.length;
     run.results = run.results.filter((result) => {
-      // Opengrep 1.27.1 emits inSource without status for ignored matches;
-      // GitHub ignores SARIF suppressions. Keep unknown or disputed decisions.
       const suppressions = result?.suppressions;
       return !(
         Array.isArray(suppressions) &&

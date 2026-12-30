@@ -1,4 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import type { BoardGetParams } from "@openclaw/gateway-protocol";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { ControlUiViewContext } from "../../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -7,6 +10,7 @@ import {
   createGatewayHarness,
   createTestSessionCapability,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
 import {
   createApplicationContextProvider,
   createApplicationGateway,
@@ -74,10 +78,12 @@ const selectOps = async (view: HTMLElementTagNameMap["openclaw-board-view"]) => 
   await waitForSolid(() => expect(view.activeTabId).toBe("ops"));
 };
 
+const describeGlobal = async () => ({
+  session: { key: "global", agentId: "work", kind: "global" as const, updatedAt: 1 },
+});
+
 it("binds an acknowledged conversation only while the dashboard document is mounted", async () => {
-  const describe = vi.fn(async () => ({
-    session: { key: "global", agentId: "work", kind: "global" as const, updatedAt: 1 },
-  }));
+  const describe = vi.fn(describeGlobal);
   const request = vi.fn(async () => ({
     sessionKey: "agent:work:global",
     revision: 1,
@@ -129,6 +135,103 @@ it("binds an acknowledged conversation only while the dashboard document is moun
   expect(request).toHaveBeenLastCalledWith("board.get", { sessionKey: "global", agentId: "work" });
 });
 
+it("keeps the mobile panel through page navigation and board updates until a saved tab is focused", async () => {
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const signal = new AbortController().signal;
+  const host = createInertViewHost(signal);
+  host.navigation.openPage = vi.fn();
+  const panel = {
+    key: "example/inbox",
+    pluginId: "example",
+    host,
+    signal,
+    value: {
+      id: "inbox",
+      label: "Inbox",
+      mount(container: HTMLElement, view: ControlUiViewContext<BoardGetParams>) {
+        const link = document.createElement("button");
+        link.textContent = view.props.sessionKey;
+        link.addEventListener("click", () =>
+          view.host.navigation.openPage({ id: "console", params: { tab: "commands" } }),
+        );
+        container.append(link);
+      },
+    },
+  };
+  const page = {
+    ...panel,
+    key: "example/console",
+    value: {
+      id: "console",
+      label: "Console",
+      mount(container: HTMLElement, view: ControlUiViewContext<Record<string, string>>) {
+        const back = document.createElement("button");
+        back.textContent = [view.props.tab, view.host.sessions.selectedKey].join(" ");
+        back.addEventListener("click", () =>
+          view.host.ui.openPanel("inbox", { sessionKey: view.host.sessions.selectedKey }),
+        );
+        container.append(back);
+      },
+    },
+  };
+  let board = snapshot({ sessionKey: "global", tabs: [], widgets: [] });
+  const client = createTestGatewayClient(async () => board);
+  const source = createGatewayHarness(client);
+  client.addEventListener = source.gateway.subscribeEvents;
+  const gatewaySnapshot = connected(client, gatewayHelloForMethods(["board.get"]));
+  const provider = createApplicationContextProvider({
+    gateway: createApplicationGateway(gatewaySnapshot).gateway,
+    plugins: {
+      registrations: (kind: string) =>
+        kind === "panels" ? [panel] : kind === "pages" ? [page] : [],
+      subscribe: () => () => {},
+    },
+  } as unknown as ApplicationContext);
+  const element = mountDocument(
+    {
+      sessions: {
+        ...createTestSessionCapability(source.gateway),
+        describe: describeGlobal,
+      },
+      sessionKey: "agent:work:main",
+      gatewaySnapshot,
+    },
+    provider,
+  );
+  const button = (label: string) =>
+    waitForSolid(() => {
+      const match = Array.from(element.querySelectorAll("button")).find(
+        (node) => node.textContent === label && !node.closest("[hidden]"),
+      );
+      expect(match, label).toBeDefined();
+      return match!;
+    });
+  (await button("global")).click();
+  (await button("commands agent:work:main")).click();
+  await button("global");
+
+  board = snapshot({ sessionKey: "global", revision: 2 });
+  source.emitEvent({ type: "event", event: "board.changed", payload: { sessionKey: "global" } });
+  const view = await waitForView(element, 2);
+  expect(view.active).toBe(false);
+  source.emitEvent({
+    type: "event",
+    event: "board.command",
+    payload: {
+      sessionKey: "global",
+      agentId: "work",
+      command: { kind: "focus_tab", tabId: "ops" },
+    },
+  });
+  await waitForSolid(() => {
+    expect(view.activeTabId).toBe("ops");
+    expect(view.active).toBe(true);
+  });
+});
+
 it("uses a prepared gallery session without describing it again", async () => {
   const request = vi.fn(async (method: string) => {
     if (method === "sessions.describe") {
@@ -152,6 +255,71 @@ it("uses a prepared gallery session without describing it again", async () => {
     }),
   );
   expect(request).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["a plugin's full-bleed board", "ios", {}, true],
+  ["the same board in a browser", undefined, {}, false],
+  ["the same widget pinned without it", "ios", { presentation: undefined }, false],
+  ["a narrower one", "ios", { sizeW: 8 }, false],
+  ["one saved with a chosen height", "ios", { heightMode: "fixed" }, false],
+  ["a full-bleed HTML widget", "ios", { contentKind: "html" }, false],
+  ["a full-bleed report", "ios", { pluginKind: "session:report" }, false],
+] as const)("keeps the bar and fills the page only for %s", async (_, platform, widget, page) => {
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", platform && { platform, formFactor: "phone" });
+  const plugin = boardWidget({
+    contentKind: "plugin",
+    pluginKind: "example:board",
+    presentation: "full-bleed",
+    sizeW: 12,
+    ...widget,
+  });
+  const board = snapshot({
+    tabs: [{ tabId: "main", title: "Main", position: 0, chatDock: "right" }],
+    widgets: [plugin],
+  });
+  const client = documentClient(vi.fn(async () => board));
+  const element = mountDocument({
+    preparedSession,
+    gatewaySnapshot: connected(client, gatewayHelloForMethods(["board.get"])),
+  });
+  const view = await waitForView(element);
+  await settleCells(view);
+  expect(element.querySelectorAll(".board-widget__bar")).toHaveLength(1);
+  expect(element.querySelector(".board-view--page") !== null).toBe(page);
+  expect(element.querySelector(".board-widget__resize-handle") === null).toBe(page);
+});
+
+it("leaves the page layout while a plugin's board has company", async () => {
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+  const plugin = boardWidget({
+    contentKind: "plugin",
+    pluginKind: "example:board",
+    presentation: "full-bleed",
+    sizeW: 12,
+  });
+  const alone = snapshot({ widgets: [plugin] });
+  const element = mountDocument({
+    preparedSession,
+    gatewaySnapshot: connected(
+      documentClient(vi.fn(async () => alone)),
+      gatewayHelloForMethods(["board.get"]),
+    ),
+  });
+  const view = await waitForView(element);
+  await settleCells(view);
+  const cell = view.querySelector(".board-widget");
+  const others = [boardWidget({ name: "notes", position: 1 })];
+  for (const [widgets, page] of [
+    [[plugin, ...others], false],
+    [[plugin], true],
+  ] as const) {
+    view.snapshot = { ...alone, widgets: [...widgets] };
+    await settleCells(view);
+    expect(view.querySelectorAll(".board-widget__bar")).toHaveLength(widgets.length);
+    expect(view.querySelector(".board-view--page") !== null).toBe(page);
+    expect(view.querySelector(".board-widget")).toBe(cell);
+  }
 });
 
 it("retains the board and selected tab across transport loss but retires them for another client", async () => {
@@ -209,6 +377,38 @@ it("retains the board and selected tab across transport loss but retires them fo
   };
   await element.updateComplete;
   expect(element.querySelector("openclaw-board-view")).toBeNull();
+});
+
+it("replaces a dashboard that no longer exists with its error and recovers on reconnect", async () => {
+  const initial = snapshot({ widgets: [] });
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(initial)
+    .mockRejectedValueOnce(
+      new GatewayProtocolRequestError({
+        code: "INVALID_REQUEST",
+        message: "Session was not found.",
+      }),
+    )
+    .mockResolvedValue({ ...initial, revision: 2 });
+  const online = connected(createTestGatewayClient(request), gatewayHelloForMethods(["board.get"]));
+  const element = mountDocument({ preparedSession, gatewaySnapshot: online });
+  await waitForView(element);
+
+  const reconnect = async () => {
+    element.gatewaySnapshot = { ...online, phase: "reconnecting" };
+    await element.updateComplete;
+    element.gatewaySnapshot = online;
+  };
+  await reconnect();
+  await waitForSolid(() =>
+    expect(element.querySelector('[role="alert"]')?.textContent).toContain(
+      "Session was not found.",
+    ),
+  );
+  expect(element.querySelector("openclaw-board-view")).toBeNull();
+  await reconnect();
+  await waitForView(element, 2);
+  expect(request).toHaveBeenCalledTimes(3);
 });
 
 it.each(["account", "recovery"] as const)(

@@ -12,9 +12,11 @@ import {
   user,
 } from "./shard-fixtures.test-support.js";
 import {
+  collectFileOperationMessageFact,
   computeFileLists,
   createFileOps,
   extractFileOpsFromMessages,
+  extractFileOpsFromFacts,
   formatFileOperations,
   mergeSummaryFileOperations,
   serializeConversation,
@@ -27,6 +29,12 @@ function serializeToolResult(text: string): string {
 function fileLists(messages: AgentMessage[]) {
   const fileOps = createFileOps();
   extractFileOpsFromMessages(messages, fileOps);
+  const factOps = createFileOps();
+  extractFileOpsFromFacts(
+    messages.map((message) => collectFileOperationMessageFact(message)),
+    factOps,
+  );
+  expect(factOps).toEqual(fileOps);
   return computeFileLists(fileOps);
 }
 it.each([false, true, undefined])("extracts namespaced outcomes: %s", (changed) => {

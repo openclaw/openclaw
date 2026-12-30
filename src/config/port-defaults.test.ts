@@ -1,4 +1,3 @@
-// Verifies default port config values and overrides.
 import { describe, expect, it } from "vitest";
 import { deriveDefaultBrowserCdpPortRange } from "./port-defaults.js";
 

@@ -28,7 +28,6 @@ const respond = (field: Record<string, string>) =>
   runner.mockResolvedValue({ stdout: JSON.stringify(field), stderr: "" });
 
 beforeAll(async () => {
-  // Only the immutable interpreter is shared; executable and token trust stay per-test.
   // openclaw-temp-dir: allow plugin tests cannot import the core-only tracker.
   interpreterRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-onepassword-node-"));
   interpreter = createTrustedNodeFixture(interpreterRoot);

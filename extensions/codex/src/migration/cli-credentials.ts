@@ -1,4 +1,3 @@
-/** Explicit migration reads the storage selected by the native credential owner. */
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -71,7 +70,6 @@ export async function readCodexCliCredentialsAsync(
   options: CodexCredentialReadOptions,
 ): Promise<CodexCliCredentials | undefined> {
   options.signal?.throwIfAborted();
-  // Native startup loads auth before config/read can identify the selected storage.
   if (!options.allowKeychainPrompt) {
     return undefined;
   }
@@ -114,11 +112,8 @@ export async function readCodexCliCredentialsAsync(
   let credential: CodexCliCredentials | undefined;
   try {
     credential = await readNativeCredential(client, home, options, signal);
-  } catch {
-    // Unsupported or unavailable native storage leaves interactive sign-in available.
-  }
+  } catch {}
   signal.removeEventListener("abort", abort);
-  // 2026-09-09: the pinned native reader took five seconds to exit after replying.
   const closed = await client.closeAndWait({ forceKillDelayMs: 6_000, exitTimeoutMs: 7_000 });
   if (!closed.exited || closed.cleanup !== "closed") {
     throw new Error("The Codex credential reader could not stop. No credential was imported.", {
@@ -140,8 +135,6 @@ async function readNativeCredential(
   if (client.getRuntimeIdentity()?.codexHome !== home) {
     return undefined;
   }
-  // Startup can announce account/updated during inspection. Retry one invalidated
-  // snapshot within the same deadline, including native storage selection.
   for (let attempt = 0; attempt < 2; attempt++) {
     const revision = client.getModelCatalogRevision();
     const configured = await client.request<CodexConfigReadResponse>(
@@ -154,7 +147,6 @@ async function readNativeCredential(
       {},
       { signal },
     );
-    // The native requirements override configuration; File is the pinned dependency's default.
     const mode =
       required.requirements?.cli_auth_credentials_store ??
       configured.config.cli_auth_credentials_store ??
@@ -182,7 +174,6 @@ async function readNativeCredential(
     const oauth = options.credentialKind === "api_key" ? undefined : parseOAuthCredential(record);
     let apiKey = options.credentialKind === "oauth" ? undefined : parseApiKeyCredential(record);
     if (apiKey) {
-      // Account lookup gates the API key only; legacy OAuth remains independently importable.
       const account = await client
         .request<CodexGetAccountResponse>("account/read", { refreshToken: false }, { signal })
         .catch(() => undefined);

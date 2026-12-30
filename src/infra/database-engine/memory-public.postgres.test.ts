@@ -162,7 +162,6 @@ function admitStateAnchor(stateRoot: string) {
 }
 
 async function createStateRoot(stateRoot: string) {
-  // Raw Vitest workers need the anchor file before its native open.
   await fs.mkdir(path.join(stateRoot, "state"));
   await fs.writeFile(path.join(stateRoot, "state", "openclaw.sqlite"), "", { flag: "wx" });
 }

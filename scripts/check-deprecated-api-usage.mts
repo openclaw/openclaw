@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Scans source files for usage of deprecated API markers.
 import fs from "node:fs";
 import path from "node:path";
 import { collectDeprecatedInternalConfigApiViolations } from "./lib/config-boundary-guard.mts";
@@ -112,14 +111,10 @@ function createModuleSpecifierRuleCollector(rule: DeprecatedRule) {
 const internalFacadeImportPatterns = [
   /\bimport\s+(?:type\s+)?(?:[^"']+?\s+from\s+)?["']([^"']+)["']/gu,
   /\bexport\s+(?:type\s+)?(?:\*\s+(?:as\s+\w+\s+)?from\s+|[^"']+?\s+from\s+)["']([^"']+)["']/gu,
-  // Trailing [,)] keeps `import("spec", { with: ... })` attribute forms covered.
   /\bimport\s*\(\s*["']([^"']+)["']\s*[,)]/gu,
   /\brequire\s*\(\s*["']([^"']+)["']\s*\)/gu,
 ];
 
-// Maps any import form (package specifier or relative path) to an extension-less
-// repo module path so banned facades cannot be reached through any spelling.
-// tsconfig aliases both openclaw/plugin-sdk/* and @openclaw/plugin-sdk/* to src/plugin-sdk/*.
 function resolveInternalFacadeModulePath(repoPath: string, specifier: string) {
   const stripped = specifier.replace(/\.[cm]?[jt]sx?$/u, "");
   const packageSubpath = stripped.replace(/^@?openclaw\/plugin-sdk\//u, "");
@@ -174,7 +169,6 @@ const rules: Array<DeprecatedRule & { id: string }> = [
     message: "extensions must use focused non-deprecated plugin SDK subpaths",
   },
   {
-    // Internal code must not reach deprecated or retired facades by any import form.
     id: "facade-internal-imports",
     roots: ["src", "extensions"],
     collectFile: collectBannedInternalFacadeImportViolations,
@@ -220,22 +214,36 @@ const scans = selectedRules.map((rule) => ({
       : createIdentifierRuleCollector(rule)),
 }));
 
-for (const root of new Set(scans.flatMap((scan) => [...scan.byRoot.keys()]))) {
-  const rootScans = scans.filter((scan) => scan.byRoot.has(root));
-  for (const filePath of walk(path.join(repoRoot, root))) {
-    const repoPath = toRepoPath(filePath);
-    const fileScans = rootScans.filter((scan) => !scan.allowedFiles.has(repoPath));
-    if (fileScans.length === 0) {
-      continue;
-    }
-    const source = fs.readFileSync(filePath, "utf8");
-    for (const scan of fileScans) {
-      scan.byRoot.get(root)!.push(...scan.collectFile({ repoPath, source }));
-    }
+const report = process.argv.includes("--report-sdk-imports")
+  ? (await import("./lib/deprecated-plugin-sdk-report.mts")).createSdkImportReport()
+  : undefined;
+const roots = new Set(scans.flatMap((scan) => [...scan.byRoot.keys()]));
+if (report) {
+  for (const root of ["src", "extensions", "packages"]) {
+    roots.add(root);
   }
 }
+try {
+  for (const root of roots) {
+    const rootScans = scans.filter((scan) => scan.byRoot.has(root));
+    for (const filePath of walk(path.join(repoRoot, root))) {
+      const repoPath = toRepoPath(filePath);
+      const fileScans = rootScans.filter((scan) => !scan.allowedFiles.has(repoPath));
+      if (!report && fileScans.length === 0) {
+        continue;
+      }
+      const source = fs.readFileSync(filePath, "utf8");
+      report?.add(repoPath, source);
+      for (const scan of fileScans) {
+        scan.byRoot.get(root)!.push(...scan.collectFile({ repoPath, source }));
+      }
+    }
+  }
+  report?.print();
+} finally {
+  report?.close();
+}
 
-// Keep rule and root diagnostic order while each source is read only once.
 const violations = scans.flatMap(({ rule, violations: collected, byRoot }) =>
   (collected ?? [...byRoot.values()].flat()).map((violation) => `${rule.id}: ${violation}`),
 );
@@ -245,7 +253,7 @@ if (violations.length > 0) {
   for (const violation of violations) {
     console.error(`- ${violation}`);
   }
-  process.exit(1);
+  process.exitCode = 1;
+} else {
+  console.log("deprecated API usage guard passed");
 }
-
-console.log("deprecated API usage guard passed");

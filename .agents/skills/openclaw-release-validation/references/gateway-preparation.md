@@ -79,8 +79,10 @@ or clone/import/plugin inventory reveals any absolute plugin install or source
 path outside the target environment, do not build, upgrade, or start the
 candidate. Do not normalize or copy the path manually. State that OCM isolation
 could not be proven and offer the tester the mode choice again, including the
-explicit in-place lane. This protects against the unresolved source-state escape
-tracked in `openclaw/ocm#98`.
+explicit in-place lane. A separate environment name and port do not prove isolation:
+npm lifecycle scripts that inherit the caller's state paths can migrate the source
+Gateway's database and leave it unable to restart. OCM 0.2.47 fixed that inheritance
+during runtime installation. The containment checks above still apply to each copy.
 
 Before activating copied channel credentials, obtain explicit per-task
 approval to stop their current owner unless already authorized. Stop that owner

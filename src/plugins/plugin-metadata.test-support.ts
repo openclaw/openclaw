@@ -22,7 +22,6 @@ export function createPluginManifestRecordFixture(
   };
 }
 
-/** Keeps fixture indexes and manifest-derived views on the same complete contract. */
 export function createPluginMetadataSnapshotFixture(
   registry: {
     plugins: Array<Partial<PluginManifestRecord> & Pick<PluginManifestRecord, "id">>;

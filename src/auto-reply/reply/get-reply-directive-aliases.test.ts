@@ -42,30 +42,6 @@ const directiveModel: ModelDefinitionConfig = makeConfiguredModel({
   maxTokens: 8192,
 });
 const directiveCatalog = [{ provider: "anthropic", ...directiveModel }];
-const directiveMetadata = createPluginMetadataSnapshotFixture();
-const preparedDirectiveCatalog: ModelCatalogSnapshot = {
-  entries: directiveCatalog,
-  routeVariants: directiveCatalog,
-};
-prepareModelCatalogThinkingPolicies({
-  catalog: preparedDirectiveCatalog,
-  metadataSnapshot: directiveMetadata,
-  pluginRegistry: {
-    ...createEmptyPluginRegistry(),
-    providers: [
-      {
-        pluginId: "anthropic",
-        source: "test",
-        provider: {
-          id: "anthropic",
-          label: "Anthropic",
-          auth: [],
-          resolveThinkingProfile: () => undefined,
-        },
-      },
-    ],
-  },
-});
 
 // mock-isolation: Observe parsed directive overrides without applying live session changes.
 vi.mock("./get-reply-directives-apply.js", () => ({
@@ -140,6 +116,30 @@ async function resolveModelDirective(params: {
       providers: {
         anthropic: { baseUrl: "https://directive.invalid", models: [directiveModel] },
       },
+    },
+  });
+  const directiveMetadata = createPluginMetadataSnapshotFixture();
+  const preparedDirectiveCatalog: ModelCatalogSnapshot = {
+    entries: directiveCatalog,
+    routeVariants: directiveCatalog,
+  };
+  prepareModelCatalogThinkingPolicies({
+    catalog: preparedDirectiveCatalog,
+    metadataSnapshot: directiveMetadata,
+    pluginRegistry: {
+      ...createEmptyPluginRegistry(),
+      providers: [
+        {
+          pluginId: "anthropic",
+          source: "test",
+          provider: {
+            id: "anthropic",
+            label: "Anthropic",
+            auth: [],
+            resolveThinkingProfile: () => undefined,
+          },
+        },
+      ],
     },
   });
   using ambientPolicy = vi
@@ -296,6 +296,18 @@ describe("reply directive resolution", () => {
       cleaned: "",
       expected: { rawModelDirective: "localfast" },
     },
+    {
+      body: "/default",
+      cfg: { commands: { text: true } },
+      cleaned: "",
+      expected: { rawModelDirective: "default", modelDirectiveSource: "alias" },
+    },
+    {
+      body: "/think high/DEFAULT now",
+      cfg: { commands: { text: true } },
+      cleaned: "now",
+      expected: { hasThinkDirective: true, thinkLevel: "high", rawModelDirective: "DEFAULT" },
+    },
   ])(
     "routes model aliases at the full reply boundary: $body",
     async ({ cleaned, expected, ...params }) => {
@@ -306,6 +318,14 @@ describe("reply directive resolution", () => {
       });
       expect(sessionCtx.Body).toBe(cleaned);
       expect(sessionEntry).toEqual(createSessionEntry());
+    },
+  );
+
+  it.each(["/defaults please", "see https://example.test/default now"])(
+    "does not treat %s as the /default shortcut",
+    async (body) => {
+      const { result } = await resolveModelDirective({ body, cfg: { commands: { text: true } } });
+      expect(continued(result).directives.hasModelDirective).toBe(false);
     },
   );
 
@@ -335,20 +355,35 @@ describe("reply directive resolution", () => {
     expect(sessionEntry).toEqual(createSessionEntry());
   });
 
-  it("still routes model directives after unknown skill references", async () => {
-    const body = "Please use $missing_skill then /model anthropic/claude-opus-4-6";
+  it.each([
+    {
+      body: "Please use $missing_skill then /model anthropic/claude-opus-4-6",
+      cleanedBody: "Please use $missing_skill then /model anthropic/claude-opus-4-6",
+      selectsModel: false,
+    },
+    {
+      body: "/model anthropic/claude-opus-4-6 Please use $missing_skill",
+      cleanedBody: "Please use $missing_skill",
+      selectsModel: true,
+    },
+  ])(
+    "keeps unknown skill references independent of slash admission: $body",
+    async ({ body, cleanedBody, selectsModel }) => {
+      const { result } = await resolveModelDirective({
+        body,
+        cfg: { commands: { text: true } } as OpenClawConfig,
+        surface: "webchat",
+      });
 
-    const { result } = await resolveModelDirective({
-      body,
-      cfg: { commands: { text: true } } as OpenClawConfig,
-      surface: "webchat",
-    });
-
-    expect(continued(result)).toMatchObject({
-      directives: { hasModelDirective: true, rawModelDirective: "anthropic/claude-opus-4-6" },
-      cleanedBody: "Please use $missing_skill then",
-    });
-  });
+      expect(continued(result)).toMatchObject({
+        directives: {
+          hasModelDirective: selectsModel,
+          rawModelDirective: selectsModel ? "anthropic/claude-opus-4-6" : undefined,
+        },
+        cleanedBody,
+      });
+    },
+  );
 
   it.each([
     {

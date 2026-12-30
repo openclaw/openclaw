@@ -312,7 +312,6 @@ describe("forced worker environment abandonment", () => {
           if (!pending) {
             throw new Error("Successor reclaim did not reserve its workspace result");
           }
-          // Result abandonment does not release the reclaim producer's exact claim.
           await store.abandonWorkspaceResult(pending);
         }
         await store.authorizeWorkerTurnTools(successor, ["sessions_send"]);

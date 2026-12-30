@@ -119,7 +119,6 @@ it("persists queue, platform, and correlated reply evidence", async () => {
     }),
   ).toEqual(replied);
   expect(await get("operation-2")).toEqual(replied);
-  // Late queue/sent callbacks cannot regress a completed correlated reply.
   expect(await queue("operation-2", "queue-late")).toEqual(replied);
   expect(await send("operation-2", "platform-late")).toEqual(replied);
 });

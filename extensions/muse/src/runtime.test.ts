@@ -50,11 +50,11 @@ describe("Muse process pool", () => {
         const same = await pool.acquire(workspace, apiKey, false);
         same.release();
         expect(same.runtime).toBe(managed.runtime);
-        const spawns = (await readFile(log, "utf8"))
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line))
-          .filter((request) => request.event === "spawn");
+        const lines = (await readFile(log, "utf8")).trim().split("\n");
+        const requests = lines.map((line) => JSON.parse(line));
+        const initialize = requests.find((request) => request.method === "initialize");
+        expect(initialize.params.capabilities).toEqual({ userInputDialogs: false });
+        const spawns = requests.filter((request) => request.event === "spawn");
         expect(spawns).toHaveLength(3);
         expect(spawns[0].credentialBackend).toBeUndefined();
         expect(spawns[2]).toMatchObject({
@@ -63,7 +63,6 @@ describe("Muse process pool", () => {
         });
       } finally {
         await pool.dispose();
-        vi.unstubAllEnvs();
       }
     },
   );
@@ -86,6 +85,27 @@ describe("Muse process pool", () => {
       await other.runtime.host.exited;
     } finally {
       vi.useRealTimers();
+      await pool.dispose();
+    }
+  });
+
+  it("releases terminated session hosts while keeping active hosts", async () => {
+    const pool = new MusePool(fixture);
+    const registrySize = () => (Reflect.get(pool, "entries") as Map<unknown, unknown>).size;
+    try {
+      const first = await pool.acquire(workspace, undefined, false, undefined, "first");
+      const active = await pool.acquire(workspace, undefined, false, undefined, "active");
+      expect(registrySize()).toBe(2);
+      await first.runtime.close();
+      await first.runtime.host.exited;
+      first.release();
+      expect(registrySize()).toBe(1);
+      expect(active.runtime.closing).toBe(false);
+      await active.runtime.close();
+      await active.runtime.host.exited;
+      active.release();
+      expect(registrySize()).toBe(0);
+    } finally {
       await pool.dispose();
     }
   });

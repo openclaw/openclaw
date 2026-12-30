@@ -40,7 +40,7 @@ const EXAMPLES = [
   ["openclaw channels add", "Add or update a chat channel account with guided prompts."],
   ["openclaw channels status", "See connected messaging accounts and login state."],
   ["openclaw --dev gateway", "Run a dev Gateway (isolated state/config) on ws://127.0.0.1:19001."],
-  ["openclaw gateway run --force", "Start the Gateway and replace anything bound to its port."],
+  ["openclaw gateway run --force", "Start the Gateway after stopping another program on its port."],
   ["openclaw models status", "Show model/provider auth health before running agents."],
   ["openclaw plugins list", "Inspect enabled, disabled, and installed plugins."],
   [
@@ -54,7 +54,6 @@ const EXAMPLES = [
 ] as const;
 
 export function formatProgramHelpOutput(str: string): string {
-  // Commander emits plain section labels; decorate them after command-specific help renders.
   let output = str;
   const isRootHelp = new RegExp(
     `^Usage:\\s+${CLI_NAME_PATTERN}\\s+\\[options\\]\\s+\\[command\\]\\s*$`,
