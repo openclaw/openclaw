@@ -352,14 +352,18 @@ async function flushPendingUsageCostRefresh(
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = losses.missing;
   const missingArchivePaths = new Set<string>();
+  const hasSurvivingArchiveAlias = (file: string) =>
+    missingArchivePaths.has(file) && aliases(file).some((name) => !missingArchivePaths.has(name));
   const clearLoss = (file: string, publication: "pending" | "published") => {
+    if (publication === "published") {
+      missingArchivePaths.delete(file);
+    }
     for (const name of aliases(file)) {
-      if (name !== file && missingArchivePaths.has(name)) {
+      if (name !== file && requestedPaths?.has(name) && missingArchivePaths.has(name)) {
         continue;
       }
       if (publication === "published" || lost.get(name) === "missing") {
         lost.delete(name);
-        missingArchivePaths.delete(name);
       }
     }
   };
@@ -369,7 +373,7 @@ async function flushPendingUsageCostRefresh(
     linkArchives,
     resolve(source, file) {
       if (file !== undefined) {
-        if (lost.size) {
+        if (lost.size || missingArchivePaths.size) {
           clearLoss(file, "published");
         }
         if (archives.has(file)) {
@@ -389,12 +393,15 @@ async function flushPendingUsageCostRefresh(
   ) {
     linkArchives(selected);
     for (const absent of missingPaths ?? []) {
+      missingArchivePaths.add(absent);
       if (requestedPaths?.has(absent)) {
-        missingArchivePaths.add(absent);
         lost.set(absent, lost.get(absent) ?? "missing");
       }
     }
     for (const file of files) {
+      if (!unreadable?.has(file) && hasSurvivingArchiveAlias(file)) {
+        continue;
+      }
       if (requestedPaths?.has(file) && archives.has(file) && !unreadable?.has(file)) {
         missingArchivePaths.add(file);
       }
