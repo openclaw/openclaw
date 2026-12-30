@@ -212,29 +212,27 @@ export function createBackgroundCompactionHarness() {
           : {}),
         models: {
           mode: "replace",
-          providers: {
-            ...Object.fromEntries(
-              [model.providerId, OTHER_PROVIDER].map((provider) => [
-                provider,
-                {
-                  ...model.config,
-                  api: "anthropic-messages",
-                  baseUrl: model.config.baseUrl.replace(/\/v1\/?$/u, ""),
-                  models: [model.modelId, OTHER_MODEL].map((id) => ({
-                    id,
-                    name: id,
-                    api: "anthropic-messages" as const,
-                    reasoning: false,
-                    input: ["text" as const],
-                    contextWindow:
-                      id === OTHER_MODEL ? (fx.otherWindow ?? fx.contextWindow) : fx.contextWindow,
-                    maxTokens: fx.maxTokens,
-                    cost: fx.price,
-                  })),
-                },
-              ]),
-            ),
-          },
+          providers: Object.fromEntries(
+            [model.providerId, OTHER_PROVIDER].map((provider) => [
+              provider,
+              {
+                ...model.config,
+                api: "anthropic-messages",
+                baseUrl: model.config.baseUrl.replace(/\/v1\/?$/u, ""),
+                models: [model.modelId, OTHER_MODEL].map((id) => ({
+                  id,
+                  name: id,
+                  api: "anthropic-messages" as const,
+                  reasoning: false,
+                  input: ["text" as const],
+                  contextWindow:
+                    id === OTHER_MODEL ? (fx.otherWindow ?? fx.contextWindow) : fx.contextWindow,
+                  maxTokens: fx.maxTokens,
+                  cost: fx.price,
+                })),
+              },
+            ]),
+          ),
         },
       };
     },

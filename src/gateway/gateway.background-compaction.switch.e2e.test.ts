@@ -182,8 +182,9 @@ it.each(["with a ready summary", "without one"])(
   180_000,
 );
 
-it("has the previous model save notes and summarize a large chat it hands over", async () => {
+it("has the previous model save notes and summarize a chat the new one has no room for", async () => {
   fx.contextWindow = 1_000_000;
+  fx.otherWindow = 200_000;
   fx.summaries = "write";
   await start("memory");
   const key = "agent:main:switch-large-notes";
