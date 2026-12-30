@@ -31,6 +31,7 @@ import { drainPendingSessionDelivery } from "../infra/session-delivery-queue-rec
 import * as queue from "../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryAcknowledgementFinalizeError } from "../infra/session-delivery-queue.records.js";
 import { MediaFetchError } from "../media/fetch.js";
+import { MediaSizeLimitError } from "../media/web-media.js";
 import { ensureGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
 import { addTestHook } from "../plugins/hooks.test-helpers.js";
@@ -171,9 +172,12 @@ describe("original requester media handoff", () => {
           "https://media.example.test/private-video/opaque-file.mp4?X-Amz-Signature=synthetic-signature";
         send.mockResolvedValue({
           status: "failed",
-          error: new MediaFetchError(
-            "max_bytes",
-            `Failed to fetch media from ${url}: payload exceeds maxBytes 4`,
+          error: new MediaSizeLimitError(
+            4,
+            new MediaFetchError(
+              "max_bytes",
+              `Failed to fetch media from ${url}: payload exceeds maxBytes 4`,
+            ),
           ),
         });
         expect(await wake([{ type: "video", url }])).toEqual({ status: "queued" });
@@ -195,136 +199,118 @@ describe("original requester media handoff", () => {
     { name: "default-sized video", sizeMb: 6, rejected: false },
     { name: "oversized video", sizeMb: 17, rejected: true },
     { name: "legacy queued oversized video", sizeMb: 17, rejected: true, legacy: true },
-    { name: "channel limit", sizeMb: 20, rejected: false, channelMb: 24 },
-    { name: "account limit", sizeMb: 20, rejected: false, channelMb: 1, accountMb: 24 },
-  ])(
-    "settles a Slack $name without competing retries",
-    ({ sizeMb, rejected, channelMb, accountMb, legacy }) =>
-      withMediaSession(
-        async ({ state, scope, original, config, mediaPath, send, wake, pending, drain }) => {
-          send.mockRestore();
-          const attempt = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
-          const received: number[] = [];
-          const sendMedia = vi.fn<NonNullable<ChannelOutboundAdapter["sendMedia"]>>(
-            async ({ mediaUrl, onPlatformSendDispatch }) => {
-              assert(mediaUrl, "Expected staged video");
-              await onPlatformSendDispatch?.();
-              received.push((await fs.readFile(mediaUrl)).length);
-              return { channel: "slack", messageId: "video-message" };
+  ])("settles a Slack $name without competing retries", ({ sizeMb, rejected, legacy }) =>
+    withMediaSession(
+      async ({ state, scope, original, mediaPath, send, wake, pending, drain }) => {
+        send.mockRestore();
+        const attempt = vi.spyOn(messageRuntime, "sendDurableMessageBatchCore");
+        const received: number[] = [];
+        const sendMedia = vi.fn<NonNullable<ChannelOutboundAdapter["sendMedia"]>>(
+          async ({ mediaUrl, onPlatformSendDispatch }) => {
+            assert(mediaUrl, "Expected staged video");
+            await onPlatformSendDispatch?.();
+            received.push((await fs.readFile(mediaUrl)).length);
+            return { channel: "slack", messageId: "video-message" };
+          },
+        );
+        const plugin = createOutboundTestPlugin({
+          id: "slack",
+          outbound: { deliveryMode: "direct", sendText: vi.fn(), sendMedia },
+        });
+        plugin.capabilities.mediaMaxMb = { outbound: "media-kind" };
+        const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
+        const reply = rejected
+          ? "I could not upload this video because it exceeds the size limit."
+          : "Your video was delivered.";
+        const callGateway = vi.fn<SubagentAnnounceDeliveryTestDeps["callGateway"]>(async () => {
+          await appendTranscriptMessage(
+            { ...scope, sessionId: original.sessionId },
+            { message: { role: "assistant", content: [{ type: "text", text: reply }] } },
+          );
+          return {
+            result: {
+              payloads: [{ text: reply }],
+              deliveryStatus: { status: "sent", resultCount: 1 },
+            },
+          };
+        });
+        setSubagentAnnounceDeliveryDepsForTest({ callGateway });
+        if (legacy) {
+          const enqueue = queue.enqueueClaimedSessionDelivery;
+          vi.spyOn(queue, "enqueueClaimedSessionDelivery").mockImplementationOnce(
+            (payload, leaseMs, context) => {
+              assert(payload.kind === "agentTurn");
+              const { requesterBinding: _binding, ...stored } = payload;
+              return enqueue(stored, leaseMs, context);
             },
           );
-          const plugin = createOutboundTestPlugin({
-            id: "slack",
-            outbound: { deliveryMode: "direct", sendText: vi.fn(), sendMedia },
-          });
-          const registry = createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]);
-          const reply = rejected
-            ? "I could not upload this video because it exceeds the size limit."
-            : "Your video was delivered.";
-          const callGateway = vi.fn<SubagentAnnounceDeliveryTestDeps["callGateway"]>(async () => {
-            await appendTranscriptMessage(
-              { ...scope, sessionId: original.sessionId },
-              { message: { role: "assistant", content: [{ type: "text", text: reply }] } },
-            );
-            return {
-              result: {
-                payloads: [{ text: reply }],
-                deliveryStatus: { status: "sent", resultCount: 1 },
+        }
+        await fs.mkdir(state.statePath("media"), { recursive: true });
+        const bytes = Buffer.alloc(sizeMb * 1024 * 1024);
+        Buffer.from("0000001c6674797069736f6d0000020069736f6d69736f326d703431", "hex").copy(bytes);
+        await fs.writeFile(mediaPath, bytes);
+        const additionalAttachments: AgentGeneratedAttachment[] = rejected
+          ? [
+              {
+                type: "video",
+                url: "https://example.test/video.mp4?api_key=synthetic-private-key",
               },
-            };
-          });
-          setSubagentAnnounceDeliveryDepsForTest({ callGateway });
+            ]
+          : [];
+        await withPluginRuntimeRegistryScope(registry, async () => {
+          expect(await wake(additionalAttachments)).toEqual({ status: "queued" });
+          const [entry] = await pending();
+          assert(entry, "Expected queued video completion");
           if (legacy) {
-            const enqueue = queue.enqueueClaimedSessionDelivery;
-            vi.spyOn(queue, "enqueueClaimedSessionDelivery").mockImplementationOnce(
-              (payload, leaseMs, context) => {
-                assert(payload.kind === "agentTurn");
-                const { requesterBinding: _binding, ...stored } = payload;
-                return enqueue(stored, leaseMs, context);
-              },
-            );
+            expect(entry).not.toHaveProperty("requesterBinding");
           }
-          if (channelMb !== undefined) {
-            setRuntimeConfigSnapshot({
-              ...config,
-              channels: {
-                slack: {
-                  mediaMaxMb: channelMb,
-                  ...(accountMb !== undefined
-                    ? { accounts: { videos: { mediaMaxMb: accountMb } } }
-                    : {}),
-                },
-              },
-            });
-          }
-          await fs.mkdir(state.statePath("media"), { recursive: true });
-          const bytes = Buffer.alloc(sizeMb * 1024 * 1024);
-          Buffer.from("0000001c6674797069736f6d0000020069736f6d69736f326d703431", "hex").copy(
-            bytes,
-          );
-          await fs.writeFile(mediaPath, bytes);
-          const additionalAttachments: AgentGeneratedAttachment[] = rejected
-            ? [
-                {
-                  type: "video",
-                  url: "https://example.test/video.mp4?api_key=synthetic-private-key",
-                },
-              ]
-            : [];
-          await withPluginRuntimeRegistryScope(registry, async () => {
-            expect(await wake(additionalAttachments)).toEqual({ status: "queued" });
-            const [entry] = await pending();
-            assert(entry, "Expected queued video completion");
-            if (legacy) {
-              expect(entry).not.toHaveProperty("requesterBinding");
-            }
-            await drain(entry.id);
-            expect(await pending()).toEqual([]);
-            await drain(entry.id);
-            expect.soft(attempt).toHaveBeenCalledOnce();
-            expect(received).toEqual(rejected ? [] : [bytes.length]);
-            expect(await wake(additionalAttachments)).toEqual({ status: "delivered" });
-            expect(callGateway).toHaveBeenCalledOnce();
-            expect(callGateway.mock.calls[0]?.[0]).toMatchObject({
-              params: {
-                internalEvents: [
-                  expect.objectContaining({
-                    status: "ok",
-                    mediaUrls: undefined,
-                    attachments: undefined,
-                  }),
-                ],
-              },
-            });
-            if (rejected) {
-              const request = JSON.stringify(callGateway.mock.calls[0]?.[0]);
-              const events = await loadTranscriptEvents({
-                ...scope,
-                sessionId: original.sessionId,
-              });
-              const visibleReplies = events
-                .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
-                .map(extractStoredAssistantText)
-                .filter(Boolean);
-              expect(visibleReplies).toEqual([reply]);
-              const uploadAttempt = attempt.mock.results[0];
-              assert(uploadAttempt?.type === "return");
-              const rejectedUpload = await uploadAttempt.value;
-              assert(rejectedUpload.status === "failed");
-              assert(rejectedUpload.error instanceof Error);
-              expect(request).not.toContain(rejectedUpload.error.message);
-              expect(request).not.toContain(mediaPath);
-              expect(request).toContain("automatic media delivery failed");
-              expect(request).toContain("too large");
-              expect(request).not.toContain("The host sends its files");
-              expect(request).not.toContain("synthetic-private-key");
-            }
-            expect(await fs.stat(mediaPath)).toMatchObject({ size: bytes.length });
+          await drain(entry.id);
+          expect(await pending()).toEqual([]);
+          await drain(entry.id);
+          expect.soft(attempt).toHaveBeenCalledOnce();
+          expect(received).toEqual(rejected ? [] : [bytes.length]);
+          expect(await wake(additionalAttachments)).toEqual({ status: "delivered" });
+          expect(callGateway).toHaveBeenCalledOnce();
+          expect(callGateway.mock.calls[0]?.[0]).toMatchObject({
+            params: {
+              internalEvents: [
+                expect.objectContaining({
+                  status: "ok",
+                  mediaUrls: undefined,
+                  attachments: undefined,
+                }),
+              ],
+            },
           });
-        },
-        "slack",
-        { kind: "video", accountId: "videos" },
-      ),
+          if (rejected) {
+            const request = JSON.stringify(callGateway.mock.calls[0]?.[0]);
+            const events = await loadTranscriptEvents({
+              ...scope,
+              sessionId: original.sessionId,
+            });
+            const visibleReplies = events
+              .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+              .map(extractStoredAssistantText)
+              .filter(Boolean);
+            expect(visibleReplies).toEqual([reply]);
+            const uploadAttempt = attempt.mock.results[0];
+            assert(uploadAttempt?.type === "return");
+            const rejectedUpload = await uploadAttempt.value;
+            assert(rejectedUpload.status === "failed");
+            assert(rejectedUpload.error instanceof Error);
+            expect(request).not.toContain(rejectedUpload.error.message);
+            expect(request).not.toContain(mediaPath);
+            expect(request).toContain("16MB limit");
+            expect(request).toContain("channels.slack.mediaMaxMb");
+            expect(request).not.toContain("The host sends its files");
+            expect(request).not.toContain("synthetic-private-key");
+          }
+          expect(await fs.stat(mediaPath)).toMatchObject({ size: bytes.length });
+        });
+      },
+      "slack",
+      { kind: "video", accountId: "videos" },
+    ),
   );
 
   it.each(["rewrite", "cancel", "empty", "no-hook", "legacy", "platform-ack-loss"] as const)(

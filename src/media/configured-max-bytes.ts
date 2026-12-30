@@ -1,6 +1,7 @@
 import { maxBytesForKind, type MediaKind } from "@openclaw/media-core/constants";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
+import { resolveChannelPluginRegistration } from "../channels/plugins/registry.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveChatAttachmentMaxBytes } from "../gateway/chat-attachment-policy.js";
@@ -95,6 +96,7 @@ export function resolveChannelMediaLimit(params: {
   cfg: OpenClawConfig;
   channel: string;
   accountId?: string | null;
+  direction?: "inbound" | "outbound";
 }): ChannelMediaLimit {
   const cfg = createRuntimeConfigReader(params.cfg)();
   const channel = params.channel.trim();
@@ -120,9 +122,12 @@ export function resolveChannelMediaLimit(params: {
     };
   }
   const channelKey = `channels.${channel}.mediaMaxMb`;
-  const platformBytes = mbToBytes(
-    getLoadedChannelPluginForRead(channel)?.capabilities.mediaMaxMb?.inbound,
-  );
+  const declared =
+    params.direction === "outbound"
+      ? resolveChannelPluginRegistration(channel, { loadedOnly: true })?.plugin.capabilities
+          .mediaMaxMb?.outbound
+      : getLoadedChannelPluginForRead(channel)?.capabilities.mediaMaxMb?.inbound;
+  const platformBytes = mbToBytes(typeof declared === "number" ? declared : undefined);
   if (platformBytes !== undefined) {
     return { ...base, maxBytes: platformBytes, source: "platform", configKey: channelKey };
   }
@@ -158,27 +163,20 @@ export function resolveOutboundMediaMaxBytes(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
   accountId?: string | null;
-}): number {
+}): number | undefined {
+  const channel = params.channel?.trim().toLowerCase();
+  const declared = channel
+    ? resolveChannelPluginRegistration(channel, { loadedOnly: true })?.plugin.capabilities
+        .mediaMaxMb?.outbound
+    : undefined;
   const limitMb =
     resolveChannelAccountMediaMaxMb(params) ??
     params.cfg.agents?.defaults?.mediaMaxMb ??
-    (params.channel?.trim().toLowerCase() === "telegram"
-      ? TELEGRAM_DEFAULT_MEDIA_MAX_MB
-      : undefined);
+    (typeof declared === "number" ? declared : undefined) ??
+    (channel === "telegram" ? TELEGRAM_DEFAULT_MEDIA_MAX_MB : undefined);
   return typeof limitMb === "number" && Number.isFinite(limitMb) && limitMb > 0
     ? Math.floor(limitMb * MB)
-    : MEDIA_MAX_BYTES;
-}
-
-export function resolveOutboundMediaStagingMaxBytes(
-  params: Parameters<typeof resolveOutboundMediaMaxBytes>[0],
-): number | undefined {
-  if (
-    params.channel?.trim().toLowerCase() === "slack" &&
-    (resolveChannelAccountMediaMaxMb(params) ?? params.cfg.agents?.defaults?.mediaMaxMb) ===
-      undefined
-  ) {
-    return undefined;
-  }
-  return resolveOutboundMediaMaxBytes(params);
+    : declared === "media-kind"
+      ? undefined
+      : MEDIA_MAX_BYTES;
 }

@@ -213,7 +213,12 @@ describe("loadWebMedia", () => {
         ...options,
         maxBytes: buffer.length - 1,
       }),
-    ).rejects.toThrow(/^GIF exceeds /);
+    ).rejects.toMatchObject({
+      name: "MediaSizeLimitError",
+      retryable: false,
+      maxBytes: buffer.length - 1,
+      cause: { name: "ImageOptimizationLimitError" },
+    });
     const result = await media.loadWebMedia("https://example.test/explicit-cap.gif", {
       ...options,
       maxBytes: buffer.length,
@@ -355,9 +360,12 @@ describe("loadWebMedia", () => {
         }
       },
     });
-    await expect(media.loadWebMediaRaw(file, localOptions({ maxBytes }))).rejects.toThrow(
-      "Media exceeds 1.50MB limit",
-    );
+    await expect(media.loadWebMediaRaw(file, localOptions({ maxBytes }))).rejects.toMatchObject({
+      name: "MediaSizeLimitError",
+      retryable: false,
+      maxBytes,
+      cause: { code: "too-large", cause: { code: "too-large" } },
+    });
     expect(observedOpen).toBe(true);
     expect(unboundedRead).not.toHaveBeenCalled();
     expect(bytesRead).toBeLessThanOrEqual(maxBytes + 1);

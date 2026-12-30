@@ -42,8 +42,10 @@ describe("animated WebP delivery", () => {
       });
       if (constraint === "byte") {
         await expect(result).rejects.toMatchObject({
-          name: "ImageOptimizationLimitError",
+          name: "MediaSizeLimitError",
           maxBytes: 1024,
+          retryable: false,
+          cause: { name: "ImageOptimizationLimitError" },
         });
       } else {
         await expect(result).rejects.toThrow(/dimensions exceed model image limits/i);

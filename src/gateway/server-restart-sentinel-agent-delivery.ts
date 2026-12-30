@@ -22,7 +22,6 @@ import {
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-sqlite.js";
 import type { DeliveryQueueCompletionRetention } from "../infra/delivery-queue-sqlite.types.js";
-import { collectErrorGraphCandidates, extractErrorCode, readErrorCauses } from "../infra/errors.js";
 import { outboundDeliveryQueueName } from "../infra/outbound/delivery-queue-namespaces.js";
 import { buildOutboundSessionContext } from "../infra/outbound/session-context.js";
 import {
@@ -40,6 +39,7 @@ import {
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { canShareVideoUrl } from "../media-generation/video-url.js";
 import { getMediaDir } from "../media/store.js";
+import { findMediaSizeLimitError } from "../media/web-media.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
@@ -453,13 +453,9 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
         if (receipt.status === "pending") {
           return await deferToOutboundOwner();
         }
-        if (
-          result.status === "failed" &&
-          !durableMessageBatchMayHaveReachedRecipient(result) &&
-          collectErrorGraphCandidates(result.error, readErrorCauses).some((error) =>
-            ["too-large", "max_bytes"].includes(extractErrorCode(error) ?? ""),
-          )
-        ) {
+        const sizeFailure =
+          result.status === "failed" ? findMediaSizeLimitError(result.error) : undefined;
+        if (sizeFailure && !durableMessageBatchMayHaveReachedRecipient(result)) {
           const transcript = await acquireTranscriptLease(
             sessionGeneration,
             binding ?? expectDefined(sessionEntry, "queued media requester"),
@@ -483,7 +479,7 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
                 customType: `openclaw.generated-media-upload-failure:${entry.id}`,
                 appendMode: "side",
                 timestamp: Date.now(),
-                data: { reason: "too-large" },
+                data: { reason: "too-large", maxBytes: sizeFailure.maxBytes },
               },
               () => {
                 assertRequesterAdmissionCurrent();

@@ -138,7 +138,7 @@ export async function readCurrentMediaGenerationRequester(handle: MediaGeneratio
 
 export async function retainBlockedMediaCompletion(params: {
   handle: MediaGenerationTaskHandle | null;
-  terminalResult: RequiredCompletionTerminalResult | undefined;
+  terminalResult?: RequiredCompletionTerminalResult;
   attachments?: AgentGeneratedAttachment[];
   mediaUrls?: string[];
   silent?: boolean;
@@ -148,7 +148,7 @@ export async function retainBlockedMediaCompletion(params: {
   if (
     !handle ||
     !target ||
-    params.terminalResult?.terminalOutcome !== "blocked" ||
+    (params.terminalResult?.terminalOutcome !== "blocked" && !params.silent) ||
     hasMediaGenerationCustodyObligation(handle)
   ) {
     return;
@@ -641,7 +641,6 @@ async function wakeMediaGenerationTaskCompletionOnce(
         if (explained) {
           await retainBlockedMediaCompletion({
             handle,
-            terminalResult: { terminalOutcome: "blocked" },
             attachments,
             mediaUrls,
             silent: true,

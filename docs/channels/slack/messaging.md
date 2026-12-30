@@ -250,7 +250,8 @@ SSH sandboxes copy files up to the largest of 50 MiB, `agents.defaults.mediaMaxM
 
 - Text chunks use `channels.slack.textChunkLimit` (default `8000`, capped at Slack's message-length limit).
 - Long captions use the first chunk as the upload comment and send the rest as follow-up messages.
-- The outbound media cap is `channels.slack.mediaMaxMb` when set; otherwise defaults depend on the media type.
+- Outbound files use `channels.slack.accounts.<id>.mediaMaxMb`, then `channels.slack.mediaMaxMb`, then `agents.defaults.mediaMaxMb` when configured. Otherwise the defaults are 6 MB for images, 16 MB for audio and video, and 100 MB for documents. These are OpenClaw limits, not Slack’s upload limit. An operator can raise `channels.slack.mediaMaxMb`.
+- A generated file rejected as too large is not retried unchanged. While the Gateway stays running, the requester gets a recovery turn with the limit and the setting to raise. After a restart, that recovery explanation is not guaranteed.
 
 ### Delivery targets
 

@@ -16,9 +16,15 @@ import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-c
 import { uniqueValues } from "@openclaw/normalization-core/string-normalization";
 import { resolveCanvasHttpPathToLocalPath } from "../canvas/documents.js";
 import { logVerbose } from "../globals.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import {
+  collectErrorGraphCandidates,
+  extractErrorCode,
+  formatErrorMessage,
+  readErrorCauses,
+} from "../infra/errors.js";
 import { FsSafeError } from "../infra/fs-safe.js";
 import type { PinnedDispatcherPolicy, SsrFPolicy } from "../infra/net/ssrf.js";
+import { PlatformMessageNotDispatchedError } from "../infra/outbound/deliver-types.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -72,6 +78,22 @@ export type WebMediaResult = {
   fileName?: string;
   trustedGeneratedHtmlSource?: boolean;
 };
+
+export class MediaSizeLimitError extends PlatformMessageNotDispatchedError {
+  constructor(
+    readonly maxBytes: number,
+    cause: unknown,
+  ) {
+    super(formatErrorMessage(cause), { cause, retryable: false });
+    this.name = "MediaSizeLimitError";
+  }
+}
+
+export function findMediaSizeLimitError(error: unknown): MediaSizeLimitError | undefined {
+  return collectErrorGraphCandidates(error, readErrorCauses).find(
+    (candidate): candidate is MediaSizeLimitError => candidate instanceof MediaSizeLimitError,
+  );
+}
 
 type WebMediaOptions = {
   maxBytes?: number;
@@ -533,9 +555,7 @@ export function rethrowLocalMediaReadError(
     throw err;
   }
   if (err.code === "too-large") {
-    throw new Error(`Media exceeds ${formatMediaSize(sourceReadCap)} limit`, {
-      cause: err,
-    });
+    throw SaveMediaSourceError.tooLarge(sourceReadCap, { cause: err });
   }
   if (err.code === "not-found") {
     throw localMediaNotFoundError(mediaUrl, err);
@@ -560,6 +580,32 @@ export function rethrowLocalMediaReadError(
 }
 
 async function loadWebMediaInternal(
+  mediaUrlInput: string,
+  options: WebMediaOptions = {},
+): Promise<WebMediaResult> {
+  try {
+    return await loadWebMediaSource(mediaUrlInput, options);
+  } catch (error) {
+    const failure = collectErrorGraphCandidates(error, readErrorCauses).find(
+      (candidate) =>
+        candidate instanceof ImageOptimizationLimitError ||
+        ["too-large", "max_bytes"].includes(extractErrorCode(candidate) ?? ""),
+    );
+    if (!failure) {
+      throw error;
+    }
+    const maxBytes =
+      failure instanceof ImageOptimizationLimitError || failure instanceof SaveMediaSourceError
+        ? failure.maxBytes
+        : undefined;
+    throw new MediaSizeLimitError(
+      maxBytes ?? resolveWebMediaSourceReadCap(options.maxBytes, options.optimizeImages),
+      error,
+    );
+  }
+}
+
+async function loadWebMediaSource(
   mediaUrlInput: string,
   options: WebMediaOptions = {},
 ): Promise<WebMediaResult> {
@@ -612,7 +658,11 @@ async function loadWebMediaInternal(
     }
     if (params.buffer.length > cap) {
       const label = params.kind === "image" && params.contentType === "image/gif" ? "GIF" : "Media";
-      throw new SaveMediaSourceError("too-large", formatCapLimit(label, cap, params.buffer.length));
+      throw new SaveMediaSourceError(
+        "too-large",
+        formatCapLimit(label, cap, params.buffer.length),
+        { maxBytes: cap },
+      );
     }
     if (params.kind === "image") {
       assertImageSatisfiesHardDimensionPolicy(params.buffer, imageCompression);

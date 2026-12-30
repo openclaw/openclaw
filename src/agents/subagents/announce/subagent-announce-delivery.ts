@@ -9,6 +9,10 @@ import {
 } from "../../../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryDeadLetteredError } from "../../../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
+import {
+  formatChannelMediaLimitExceeded,
+  resolveChannelMediaLimit,
+} from "../../../media/configured-max-bytes.js";
 import { defaultRuntime } from "../../../runtime.js";
 import {
   INTERNAL_PROVENANCE_SOURCE_CHANNEL,
@@ -198,19 +202,36 @@ async function deliverSubagentAnnouncementBound(
               },
             ).catch(() => undefined)
           : undefined;
-        const tooLarge =
-          asOptionalRecord(asOptionalRecord(failure?.event)?.data)?.reason === "too-large";
+        const failureData = asOptionalRecord(asOptionalRecord(failure?.event)?.data);
+        if (
+          failureData?.reason !== "too-large" ||
+          typeof failureData.maxBytes !== "number" ||
+          !Number.isFinite(failureData.maxBytes) ||
+          failureData.maxBytes <= 0
+        ) {
+          throw new SessionDeliveryDeadLetteredError(
+            "generated media session handoff was already dead-lettered",
+          );
+        }
+        const limit = resolveChannelMediaLimit({
+          cfg,
+          channel: queuedRoute.route.channel,
+          accountId: queuedRoute.route.accountId,
+          direction: "outbound",
+        });
+        const limitMessage = formatChannelMediaLimitExceeded({
+          ...limit,
+          maxBytes: failureData.maxBytes,
+        });
         internalEvents = params.internalEvents?.map((event) => ({
           ...event,
           mediaUrls: undefined,
           attachments: undefined,
-          result: tooLarge
-            ? "Automatic media delivery failed because the generated file is too large for the destination."
-            : "Automatic media delivery could not be confirmed.",
+          result: `The generated file was not uploaded because it is ${limitMessage}.`,
           replyInstruction: [
-            "Generation succeeded, but automatic media delivery failed. Delivery was not confirmed; some files may already have reached the chat.",
+            "Generation succeeded, but the file was rejected before upload because it exceeded the configured media limit.",
             "Do not replay the original attachments blindly. Check delivery before retrying. Only offer to resize or reshare an original if you can access it through the current tools; otherwise offer a new generation, clearly described as new.",
-            "Tell the user what happened and continue recovery where possible. Do not claim that the files were delivered.",
+            "Explain the failure in your own words, including the actual limit and the setting an operator can raise. Continue recovery where possible. Do not claim that the files were delivered.",
             "Keep internal task/session details private.",
           ].join("\n"),
         }));

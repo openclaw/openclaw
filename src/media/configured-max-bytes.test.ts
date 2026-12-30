@@ -17,13 +17,14 @@ import {
   formatChannelMediaLimitExceeded,
   resolveChannelMediaLimit,
   resolveOutboundMediaMaxBytes,
-  resolveOutboundMediaStagingMaxBytes,
   resolveStagedInputMaxBytes,
 } from "./configured-max-bytes.js";
 
 const MB = 1024 * 1024;
 
 describe("outbound routed account media limits", () => {
+  afterEach(() => resetPluginRuntimeStateForTest());
+
   it.each([
     { accountId: "roomy", accounts: { Roomy: { mediaMaxMb: 2 } }, expected: 2 },
     {
@@ -36,31 +37,38 @@ describe("outbound routed account media limits", () => {
   ])(
     "uses the selected $accountId account cap with exact-key precedence",
     ({ accountId, accounts, expected }) => {
-      for (const channel of ["qa-channel", "slack"]) {
-        const cfg: OpenClawConfig = {
-          agents: { defaults: { mediaMaxMb: 4 } },
-          channels: { [channel]: { mediaMaxMb: 1, accounts } },
-        };
-        expect(resolveOutboundMediaMaxBytes({ cfg, channel, accountId })).toBe(expected * MB);
-        expect(resolveOutboundMediaStagingMaxBytes({ cfg, channel, accountId })).toBe(
-          expected * MB,
-        );
-      }
+      const cfg: OpenClawConfig = {
+        agents: { defaults: { mediaMaxMb: 4 } },
+        channels: { "qa-channel": { mediaMaxMb: 1, accounts } },
+      };
+      expect(resolveOutboundMediaMaxBytes({ cfg, channel: "qa-channel", accountId })).toBe(
+        expected * MB,
+      );
     },
   );
 
-  it.each([
-    { channel: "telegram", maxBytes: 100 * MB, stagingMaxBytes: 100 * MB },
-    { channel: "discord", maxBytes: 5 * MB, stagingMaxBytes: 5 * MB },
-    { channel: "slack", maxBytes: 5 * MB, stagingMaxBytes: undefined },
-  ])(
-    "uses $channel transport defaults only after explicit limits",
-    ({ channel, maxBytes, stagingMaxBytes }) => {
-      expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel })).toBe(maxBytes);
-      expect(resolveOutboundMediaStagingMaxBytes({ cfg: {}, channel })).toBe(stagingMaxBytes);
-      const cfg: OpenClawConfig = { agents: { defaults: { mediaMaxMb: 8 } } };
-      expect(resolveOutboundMediaMaxBytes({ cfg, channel })).toBe(8 * MB);
-      expect(resolveOutboundMediaStagingMaxBytes({ cfg, channel })).toBe(8 * MB);
+  it.each([16, "media-kind"] as const)(
+    "uses the declared outbound policy %s after overrides",
+    (outbound) => {
+      const plugin = createChannelTestPluginBase({
+        id: "roomchat",
+        capabilities: { chatTypes: ["direct"], mediaMaxMb: { inbound: 1024, outbound } },
+      });
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]),
+      );
+      expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "roomchat" })).toBe(
+        outbound === "media-kind" ? undefined : 16 * MB,
+      );
+      expect(
+        resolveOutboundMediaMaxBytes({
+          cfg: { agents: { defaults: { mediaMaxMb: 8 } } },
+          channel: "roomchat",
+        }),
+      ).toBe(8 * MB);
+      expect(resolveChannelMediaLimit({ cfg: {}, channel: "roomchat" }).maxBytes).toBe(1024 * MB);
+      expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "telegram" })).toBe(100 * MB);
+      expect(resolveOutboundMediaMaxBytes({ cfg: {}, channel: "discord" })).toBe(5 * MB);
     },
   );
 });

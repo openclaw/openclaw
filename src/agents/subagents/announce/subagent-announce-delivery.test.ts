@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateAgentParams } from "../../../../packages/gateway-protocol/src/index.js";
 import { formatValidationErrors } from "../../../../packages/gateway-protocol/src/validation-errors.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import * as transcriptMatch from "../../../config/sessions/session-transcript-match.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { InternalAgentTurnDispatchOptions } from "../../../gateway/agent-turn/internal-facade.types.js";
@@ -961,8 +962,26 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         claimed: false,
         status,
       });
+      using failure = vi.spyOn(transcriptMatch, "findTranscriptEvent");
+      failure.mockResolvedValue({
+        event: {
+          type: "custom",
+          customType: "openclaw.generated-media-upload-failure:session-delivery-media",
+          data: { reason: "too-large", maxBytes: 16 * 1024 * 1024 },
+        },
+      });
       const { callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "image_generate",
+        preparedRequester: {
+          binding: {
+            agentId: "main",
+            sessionKey: "agent:main:discord:channel:media",
+            storePath: "/synthetic/sessions.db",
+            sessionId: "media",
+            lifecycleRevision: null,
+          },
+          entry: { sessionId: "media", updatedAt: 1 },
+        },
         inputAttachments: [
           { type: "image", mimeType: "image/png", content: png.toString("base64") },
         ],
@@ -1183,7 +1202,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
   });
 
   it.each(["unavailable", "failed"] as const)(
-    "handles %s durable media persistence",
+    "refuses an unconfirmed media handoff when persistence is %s",
     async (status) => {
       if (status === "unavailable") {
         sessionDeliveryQueueMocks.enqueueClaimedSessionDelivery.mockImplementationOnce(() => {
@@ -1196,57 +1215,17 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
           status,
         });
       }
-      const runTurn = vi.fn<NonNullable<AnnouncementInput["runTurn"]>>((run) => run());
-      const providerUrl = "https://example.test/track.mp3?signature=synthetic-access-parameter";
-      const generationResult = `Generated 1 track.\n- url=${JSON.stringify(providerUrl)}\nSandbox file: /synthetic/generated-track.mp3`;
       const { result, callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "music_generate",
-        internalEvents: musicCompletionEvents({
-          result: generationResult,
-          mediaUrls: [providerUrl],
-          attachments: [{ type: "audio", url: providerUrl }],
-        }),
-        response: {
-          result: {
-            payloads: [{ text: "The generated music could not be uploaded." }],
-            deliveryStatus: sentDeliveryStatus,
-          },
-        },
-        runTurn,
+        internalEvents: musicCompletionEvents(),
       });
-
-      expectRecordFields(
-        result,
-        status === "unavailable"
-          ? {
-              delivered: false,
-              path: "none",
-              reason: "completion_handoff_unavailable",
-            }
-          : { delivered: true, path: "direct" },
-      );
-      expect(runTurn).toHaveBeenCalledTimes(status === "failed" ? 1 : 0);
-      expect(callGateway).toHaveBeenCalledTimes(status === "failed" ? 1 : 0);
-      expect(sendMessage).not.toHaveBeenCalled();
-      if (status !== "unavailable") {
-        expect(runTurn).toHaveBeenCalledWith(expect.any(Function), false);
-        expect(sessionDeliveryQueueMocks.scheduleSessionDelivery).not.toHaveBeenCalled();
-        const input = expectGatewayAgentParams(callGateway, {
-          internalEvents: [
-            expect.objectContaining({
-              source: "music_generation",
-              status: "ok",
-              mediaUrls: undefined,
-              attachments: undefined,
-              result: expect.stringContaining("Automatic media delivery could not be confirmed."),
-            }),
-          ],
-        });
-        const isValid = validateAgentParams(input);
-        expect(isValid ? "" : formatValidationErrors(validateAgentParams.errors)).toBe("");
-        expect(JSON.stringify(input)).not.toContain(providerUrl);
-        expect(JSON.stringify(input)).not.toContain("/synthetic/generated-track.mp3");
-      }
+      expectRecordFields(result, {
+        delivered: false,
+        path: "none",
+        reason: "completion_handoff_unavailable",
+      });
+      expectNoExternalDelivery(callGateway, sendMessage);
+      expect(sessionDeliveryQueueMocks.scheduleSessionDelivery).not.toHaveBeenCalled();
     },
   );
 

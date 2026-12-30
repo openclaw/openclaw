@@ -346,15 +346,6 @@ export async function uploadSlackFile(params: {
     mediaLocalRoots: params.mediaLocalRoots,
     mediaReadFile: params.mediaReadFile,
     ...(params.optimizeImages !== undefined ? { optimizeImages: params.optimizeImages } : {}),
-  }).catch((error: unknown) => {
-    const code = extractErrorCode(error);
-    if (code === "too-large" || code === "max_bytes") {
-      throw new PlatformMessageNotDispatchedError("Slack media exceeds the upload size limit", {
-        cause: error,
-        retryable: false,
-      });
-    }
-    throw error;
   });
   const uploadFileName =
     params.uploadFileName ?? fileName ?? `upload${extensionForMime(contentType) ?? ""}`;

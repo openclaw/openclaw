@@ -189,7 +189,7 @@ export type ChannelCapabilities = {
   groupManagement?: boolean;
   threads?: boolean;
   media?: boolean;
-  mediaMaxMb?: { inbound?: number };
+  mediaMaxMb?: { inbound?: number; outbound?: number | "media-kind" };
   tts?: {
     voice?: ChannelTtsVoiceDeliveryCapabilities;
   };

@@ -26,15 +26,24 @@ type SaveMediaSourceErrorCode =
 
 export class SaveMediaSourceError extends Error {
   code: SaveMediaSourceErrorCode;
+  readonly maxBytes?: number;
 
-  constructor(code: SaveMediaSourceErrorCode, message: string, options?: ErrorOptions) {
+  constructor(
+    code: SaveMediaSourceErrorCode,
+    message: string,
+    options?: ErrorOptions & { maxBytes?: number },
+  ) {
     super(message, options);
     this.code = code;
+    this.maxBytes = options?.maxBytes;
     this.name = "SaveMediaSourceError";
   }
 
   static tooLarge(maxBytes: number, options?: ErrorOptions): SaveMediaSourceError {
     const limit = formatMediaSize(maxBytes);
-    return new SaveMediaSourceError("too-large", `Media exceeds ${limit} limit`, options);
+    return new SaveMediaSourceError("too-large", `Media exceeds ${limit} limit`, {
+      ...options,
+      maxBytes,
+    });
   }
 }
