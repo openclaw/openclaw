@@ -189,6 +189,13 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
+  const collapsedChildRunning = createMemo(() => {
+    const row = session();
+    const working = (
+      counts: Pick<SidebarRecentSession, "runningChildCount" | "queuedChildCount">,
+    ) => counts.runningChildCount - (counts.queuedChildCount ?? 0);
+    return !childrenExpanded() && working(row) > working(row.subagentSummary ?? row);
+  });
   const rowDraggable = createMemo(() => pinnable() || movable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
@@ -383,12 +390,18 @@ function renderRecentSessionRow(params: RecentSessionParams) {
               session: label(),
             },
           )}
+          aria-description={collapsedChildRunning() ? t("sessionsView.activeRun") : undefined}
           onClick={() => host().toggleSessionChildren(actionSession())}
         >
           <span class="sidebar-child-session-toggle__icon" aria-hidden="true">
             <Icon name={childrenExpanded() ? "chevronDown" : "chevronRight"} />
           </span>
-          <span class="sidebar-child-session-toggle__count">{childCount()}</span>
+          <span class="sidebar-child-session-toggle__count">
+            {childCount()}
+            <Show when={collapsedChildRunning()}>
+              <span class="session-run-spinner" aria-hidden="true" />
+            </Show>
+          </span>
         </button>
       </Show>
       <span class="sidebar-recent-session__aside session-row-aside">

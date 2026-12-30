@@ -50,14 +50,13 @@
   }
 
   > .sidebar-recent-session__aside {
+    grid-column: auto;
     inset: 50% auto auto;
     inset-inline-end: 0;
     padding: 0;
   }
 
   > .sidebar-child-session-toggle {
-    flex: 0 0 auto;
-    width: auto;
     min-width: 32px;
     margin-inline-start: 0;
     padding: 0;
