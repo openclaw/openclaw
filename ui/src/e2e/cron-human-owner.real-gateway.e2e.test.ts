@@ -381,6 +381,7 @@ const suite = createControlUiE2eSuite({
             agentId: "main",
             ownerProfileId: profiles[0],
             pendingOwnerProfileId: profiles[2],
+            createdActor: { type: "human", source: "profile", id: profiles[0]! },
             enabled: true,
             createdAtMs: 1,
             updatedAtMs: 1,
@@ -604,10 +605,11 @@ suite.define(() => {
       .toBe("Hourly ping edited by Alice");
     const activeRun = rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 });
     await expect.poll(() => heldProviderResponse !== undefined).toBe(true);
-    await admin.goto(new URL("automations?job=" + job.id, urls[0]).toString());
-    await waitForControlUiGatewayReady(admin);
-    await admin.locator('[data-test-id="cron-take-over"]').click();
-    await admin.locator(".confirm-dialog button.primary").click();
+    const takeover = await admin.context().newPage();
+    await takeover.goto(new URL("automations?job=" + job.id, urls[0]).toString());
+    await waitForControlUiGatewayReady(takeover);
+    await takeover.locator('[data-test-id="cron-take-over"]').click();
+    await takeover.locator(".confirm-dialog button.primary").click();
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).ownerProfileId)
       .toBe(profiles[0]);
@@ -629,6 +631,8 @@ suite.define(() => {
     await expect(
       rpc(alice, "cron.update", { id: job.id, patch: { name: "Former owner cannot edit" } }),
     ).rejects.toThrow();
+    await admin.goto(new URL("automations?job=" + job.id, urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
     await admin.locator('[data-test-id="cron-edit"]').click();
     await admin.locator("#cron-name").fill("Hourly ping edited by the administrator");
     await admin.locator('[data-test-id="cron-submit"]').click();
