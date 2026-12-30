@@ -15,7 +15,11 @@ import {
   readRequestText,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  createOpenAiResponsesTextEvents,
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { stopTaskExecProcesses } from "../agents/bash-process-control.js";
 import {
@@ -37,6 +41,7 @@ import {
   wrapStoreSaveRemoteMedia,
 } from "../media/store-network.test-support.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import type { GatewayClient } from "./client.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import {
@@ -320,7 +325,7 @@ async function startModelServer(fetchesMedia: boolean, workspaceDir: string) {
   };
 }
 
-async function writeArtifactPlugin(dir: string) {
+async function writeArtifactPlugin(dir: string, observeSignal = false) {
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(
     path.join(dir, "openclaw.plugin.json"),
@@ -330,7 +335,16 @@ async function writeArtifactPlugin(dir: string) {
       contracts: { tools: ["fetch_artifact"] },
       configSchema: {
         type: "object",
-        properties: { url: { type: "string" } },
+        properties: {
+          url: { type: "string" },
+          ...(observeSignal
+            ? {
+                alternateUrl: { type: "string" },
+                observationPath: { type: "string" },
+                observationWorkspace: { type: "string" },
+              }
+            : {}),
+        },
         required: ["url"],
         additionalProperties: false,
       },
@@ -340,7 +354,45 @@ async function writeArtifactPlugin(dir: string) {
   await fs.writeFile(
     path.join(dir, "index.js"),
     [
+      ...(observeSignal ? ['import fs from "node:fs/promises";'] : []),
       'export default { id: "artifact-proof", register(api) {',
+      ...(observeSignal
+        ? [
+            "  let pending = Promise.resolve(), queued = 0, completed = 0, failure;",
+            "  const receipt = async (settled) => {",
+            '    const file = api.pluginConfig.observationPath + ".status";',
+            '    await fs.writeFile(file + ".tmp", JSON.stringify({ queued, completed, failure: failure ?? null, settled }));',
+            '    await fs.rename(file + ".tmp", file);',
+            "  };",
+            '  api.on("llm_output", (event, ctx) => {',
+            "    const row = { runId: event.runId, sessionId: event.sessionId, sessionKey: ctx.sessionKey,",
+            "      workspaceDir: ctx.workspaceDir, channel: ctx.channel, accountId: ctx.accountId,",
+            "      assistantTexts: Object.freeze([...event.assistantTexts]), complete: true };",
+            '    if (row.channel !== "signal" || row.accountId !== "default" || row.workspaceDir !== api.pluginConfig.observationWorkspace || event.model !== "signal-selection-proof") return;',
+            "    const sequence = ++queued;",
+            "    pending = pending.then(async () => {",
+            '      const encoded = JSON.stringify({ ...row, sequence }) + "\\n";',
+            '      if (sequence > 8 || Buffer.byteLength(encoded) > 32768) throw new Error("Signal observation exceeded fixture bounds");',
+            "      await fs.appendFile(api.pluginConfig.observationPath, encoded);",
+            "      completed = sequence; await receipt(false);",
+            "    }).catch(async (error) => { failure = String(error); await receipt(false); throw error; });",
+            "    return pending;",
+            "  });",
+            '  api.on("after_tool_call", (event, ctx) => {',
+            '    if (event.toolName !== "fetch_artifact") return;',
+            "    const row = { runId: event.runId, sessionId: ctx.sessionId, sessionKey: ctx.sessionKey,",
+            "      toolCallId: event.toolCallId, error: event.error ?? null,",
+            '      text: event.result?.content?.filter((item) => item.type === "text").map((item) => item.text).join(""),',
+            "      mediaUrls: [...(event.result?.details?.media?.mediaUrls ?? [])] };",
+            '    pending = pending.then(() => fs.writeFile(api.pluginConfig.observationPath + ".tool", JSON.stringify(row)))',
+            "      .catch(async (error) => { failure = String(error); await receipt(false); throw error; });",
+            "    return pending;",
+            "  });",
+            "  api.lifecycle.onDispose(async () => {",
+            "    await pending; await receipt(true);",
+            "  });",
+          ]
+        : []),
       "  const url = api.pluginConfig.url;",
       "  api.registerTool({",
       '    name: "fetch_artifact", label: "fetch_artifact",',
@@ -348,7 +400,7 @@ async function writeArtifactPlugin(dir: string) {
       '    parameters: { type: "object", properties: {} },',
       "    async execute() {",
       '      return { content: [{ type: "text", text: "Fetched the artifact." }],',
-      "        details: { media: { mediaUrls: [url] } } };",
+      "        details: { media: { mediaUrls: [url, api.pluginConfig.alternateUrl].filter(Boolean) } } };",
       "    },",
       '  }, { names: ["fetch_artifact"], workspaceAccess: false });',
       "} };",
@@ -638,3 +690,743 @@ it.each([
     }
   },
 );
+
+const SIGNAL_ACCOUNT = "+15555550100";
+const SIGNAL_SENDER = "+15555550123";
+const SIGNAL_PROMPT = "Fetch both artifacts, choose A, and wait for the long check.";
+const SIGNAL_DONE = "SIGNAL-DONE-74ce";
+const SIGNAL_PNG_B = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGM4byn9HwAFIQIjdQ0PMQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+type SignalSend = { message: string; attachments: Buffer[]; runId?: string; sessionKey?: string };
+
+// Each request completes one assistant message before its tool call. A second
+// provider request, after the exec result, creates the later selection payload.
+function writeSignalStep(response: ServerResponse, text: string, name: string, args: object) {
+  const id = randomUUID();
+  const events = createOpenAiResponsesTextEvents({
+    text,
+    messageId: `message-${id}`,
+    responseId: `response-${id}`,
+  });
+  const completed = events.pop()! as { response: { output: unknown[] } };
+  const tool = {
+    type: "function_call",
+    id: `function-${id}`,
+    call_id: `call-${id}`,
+    name,
+    arguments: JSON.stringify(args),
+    status: "completed",
+  };
+  writeOpenAiResponsesSse(response, [
+    ...events,
+    {
+      type: "response.output_item.added",
+      output_index: 1,
+      item: { ...tool, arguments: "", status: "in_progress" },
+    },
+    {
+      type: "response.function_call_arguments.done",
+      item_id: tool.id,
+      output_index: 1,
+      arguments: tool.arguments,
+    },
+    { type: "response.output_item.done", output_index: 1, item: tool },
+    {
+      type: "response.completed",
+      response: { ...completed.response, output: [...completed.response.output, tool] },
+    },
+  ]);
+}
+
+async function startSignalArtifacts() {
+  const pngs = new Map([
+    ["/artifact.png", PNG],
+    ["/other.png", SIGNAL_PNG_B],
+  ]);
+  const server = createServer((request, response) => {
+    const bytes = pngs.get(request.url ?? "");
+    if (request.method !== "GET" || !bytes) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { "content-type": "image/png", "content-length": bytes.length });
+    response.end(bytes);
+  });
+  let restore: (() => void) | undefined;
+  const close = async () => {
+    try {
+      restore?.();
+    } finally {
+      if (server.listening) {
+        await closeHttpServer(server);
+      }
+    }
+  };
+  try {
+    const base = await listenLoopback(server);
+    const urls = [...pngs.keys()].map((path) => base + path);
+    const save = wrapStoreSaveRemoteMedia(mediaFetch.saveRemoteMedia);
+    const spy = vi.spyOn(mediaFetch, "saveRemoteMedia");
+    restore = () => spy.mockRestore();
+    spy.mockImplementation((options) => {
+      const url = urls.find((url) => url === options.url);
+      return url ? withStoreRemoteFixture({ url }, () => save(options)) : save(options);
+    });
+    return { urls, close };
+  } catch (error) {
+    try {
+      await close();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Signal artifacts rollback failed", {
+        cause: cleanupError,
+      });
+    }
+    throw error;
+  }
+}
+
+async function startSignalTransport(inspect: (send: SignalSend) => void) {
+  const opened = createDeferred();
+  const streamClosed = createDeferred();
+  const sends: SignalSend[] = [];
+  const errors: unknown[] = [];
+  let events: ServerResponse | undefined;
+  let connections = 0;
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (request.method === "GET" && url.pathname === "/api/v1/events") {
+        expect(url.searchParams.get("account")).toBe(SIGNAL_ACCOUNT);
+        expect(connections++).toBe(0);
+        events = response;
+        response.on("close", () => streamClosed.resolve());
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "cache-control": "no-store",
+        });
+        response.flushHeaders();
+        opened.resolve();
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/v1/check") {
+        response.writeHead(200).end("ok");
+        return;
+      }
+      expect([request.method, url.pathname]).toEqual(["POST", "/api/v1/rpc"]);
+      const rpc = JSON.parse(await readRequestText(request)) as {
+        jsonrpc: string;
+        id: string;
+        method: string;
+        params?: {
+          account?: string;
+          recipient?: string[];
+          message?: string;
+          attachments?: string[];
+        };
+      };
+      expect(rpc.jsonrpc).toBe("2.0");
+      expect(typeof rpc.id).toBe("string");
+      let result: unknown = {};
+      if (rpc.method === "version") {
+        result = { version: "synthetic-signal-1" };
+      } else if (rpc.method === "send") {
+        expect(rpc.params?.account).toBe(SIGNAL_ACCOUNT);
+        expect(rpc.params?.recipient).toEqual([SIGNAL_SENDER]);
+        const send = {
+          message: rpc.params?.message ?? "",
+          attachments: await Promise.all(
+            (rpc.params?.attachments ?? []).map((file) => fs.readFile(file)),
+          ),
+        };
+        inspect(send);
+        sends.push(send);
+        result = {
+          timestamp: Date.now(),
+          results: [{ type: "SUCCESS", recipientAddress: { number: SIGNAL_SENDER } }],
+        };
+      } else {
+        expect(rpc.method).toBe("sendTyping");
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result }));
+    })().catch((error: unknown) => {
+      errors.push(error);
+      if (!response.headersSent) {
+        response.writeHead(500);
+      }
+      response.end();
+    });
+  });
+  try {
+    const url = await listenLoopback(server);
+    return {
+      url,
+      sends,
+      errors,
+      opened: opened.promise,
+      sendInbound() {
+        expect(events).toBeDefined();
+        events!.write(
+          `event: receive\ndata: ${JSON.stringify({
+            envelope: {
+              sourceNumber: SIGNAL_SENDER,
+              sourceName: "Synthetic sender",
+              timestamp: Date.now(),
+              dataMessage: { timestamp: Date.now(), message: SIGNAL_PROMPT },
+            },
+          })}\n\n`,
+        );
+      },
+      async waitForClosed() {
+        if (events) {
+          await within(
+            streamClosed.promise,
+            10_000,
+            () => "Signal SSE did not close after account stop",
+          );
+        }
+      },
+      async close() {
+        if (server.listening) {
+          await closeHttpServer(server);
+        }
+      },
+    };
+  } catch (error) {
+    if (server.listening) {
+      await closeHttpServer(server);
+    }
+    throw error;
+  }
+}
+
+async function startSignalModel(workspaceDir: string, chosenUrl: string) {
+  const chosen = `Chosen A.\n![artifact A](${chosenUrl})`;
+  const command = nodeCommand(
+    [
+      'const fs = require("node:fs");',
+      'const timer = setInterval(() => { if (fs.existsSync("release-watcher")) {',
+      `console.log(${JSON.stringify(WATCHER_EXIT)}); clearInterval(timer); } }, 50);`,
+    ].join(""),
+  );
+  const owns = (session: ProcessSession) =>
+    session.command === command && session.cwd === workspaceDir;
+  const requests: unknown[] = [];
+  const errors: unknown[] = [];
+  let watcher:
+    | { session: ProcessSession; id: string; runId: string; sessionKey: string; cwd: string }
+    | undefined;
+  let completions = 0;
+  let yieldIssued = false;
+  let released = false;
+  const server = await startOpenAiResponsesModelServer({
+    modelId: "signal-selection-proof",
+    bindError: "Expected Signal selection model",
+    onRequest: async (request, response) => {
+      try {
+        const body: unknown = JSON.parse(await readRequestText(request));
+        requests.push(body);
+        const calls = calledTools(body);
+        if (!calls.includes("fetch_artifact")) {
+          expect(requests).toHaveLength(1);
+          writeToolCall(response, "fetch_artifact", {});
+        } else if (!calls.includes("exec")) {
+          expectArtifactFetched(body);
+          writeSignalStep(response, "Waiting.", "exec", {
+            command,
+            yieldMs: 10,
+            timeoutSeconds: 120,
+          });
+        } else if (!calls.includes("sessions_yield")) {
+          expectArtifactFetched(body);
+          expect(toolOutput(body, "exec")).toBeTruthy();
+          const sessions = listRunningSessions().filter(owns);
+          expect(sessions).toHaveLength(1);
+          const session = sessions[0]!;
+          expect(session.startedByRunId).toEqual(expect.any(String));
+          expect(session.sessionKey).toEqual(expect.any(String));
+          watcher = {
+            session,
+            id: session.id,
+            runId: session.startedByRunId!,
+            sessionKey: session.sessionKey!,
+            cwd: session.cwd!,
+          };
+          writeSignalStep(response, chosen, "sessions_yield", {});
+          yieldIssued = true;
+        } else {
+          expect(promptStrings(body).join("\n")).toContain(WATCHER_EXIT);
+          expect(++completions).toBe(1);
+          writeOpenAiResponsesText(response, {
+            text: SIGNAL_DONE,
+            messageId: "signal-done",
+            responseId: "signal-done-response",
+          });
+        }
+      } catch (error) {
+        errors.push(error);
+        throw error;
+      }
+    },
+  });
+  return {
+    ...server,
+    chosen,
+    requests,
+    errors,
+    get completions() {
+      return completions;
+    },
+    get watcher() {
+      return watcher;
+    },
+    get yieldIssued() {
+      return yieldIssued;
+    },
+    get released() {
+      return released;
+    },
+    async releaseWatcher() {
+      released = true;
+      await fs.writeFile(path.join(workspaceDir, "release-watcher"), "release\n");
+    },
+    expectRunningWatcher() {
+      expect(watcher).toBeDefined();
+      const sessions = listRunningSessions().filter(owns);
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0]).toBe(watcher!.session);
+      expect(sessions[0]).toMatchObject({
+        id: watcher!.id,
+        startedByRunId: watcher!.runId,
+        sessionKey: watcher!.sessionKey,
+        cwd: watcher!.cwd,
+        backgrounded: true,
+        exited: false,
+      });
+    },
+    async stopWatcher() {
+      const sessions = listExecSessionsForCancellation().filter(owns);
+      const failures: unknown[] = [];
+      // Even a failed media assertion releases this exact command normally,
+      // so its known continuation can settle before account teardown.
+      if (sessions.some((session) => !session.exited)) {
+        try {
+          released = true;
+          await fs.writeFile(path.join(workspaceDir, "release-watcher"), "release\n");
+          await within(
+            Promise.all(sessions.map(waitForExecSession)),
+            30_000,
+            () => "Signal watcher did not settle after release",
+          );
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+      try {
+        await stopTaskExecProcesses(owns, () => undefined);
+      } catch (error) {
+        failures.push(error);
+      }
+      const settled = await Promise.allSettled(
+        sessions.map(async (session) => {
+          expect(session.exited).toBe(true);
+          await waitForExecSession(session);
+          expect(session.cleanupUncertain).not.toBe(true);
+          expect(session.finalizationFailed).not.toBe(true);
+        }),
+      );
+      for (const result of settled) {
+        if (result.status === "rejected") {
+          failures.push(result.reason);
+        }
+      }
+      if (failures.length) {
+        throw new AggregateError(failures, "Signal watcher cleanup failed");
+      }
+    },
+  };
+}
+
+async function createSignalYieldFixture(rejectAfterCleanup: FixtureAcquisitionRollback) {
+  let state: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
+  let artifacts: Awaited<ReturnType<typeof startSignalArtifacts>> | undefined;
+  let model: Awaited<ReturnType<typeof startSignalModel>> | undefined;
+  let transport: Awaited<ReturnType<typeof startSignalTransport>> | undefined;
+  let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+  let retainState = false;
+  const observations = async () => {
+    const file = state!.statePath("signal-observations.jsonl");
+    const content = await fs.readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") {
+        return "";
+      }
+      throw error;
+    });
+    const lines = content.split("\n");
+    lines.pop();
+    return lines.filter(Boolean).map(
+      (line) =>
+        JSON.parse(line) as {
+          runId: string;
+          sessionId: string;
+          sessionKey: string;
+          workspaceDir: string;
+          channel: string;
+          accountId: string;
+          assistantTexts: string[];
+          complete: boolean;
+          sequence: number;
+        },
+    );
+  };
+  const observedFetch = async () =>
+    JSON.parse(await fs.readFile(state!.statePath("signal-observations.jsonl.tool"), "utf8")) as {
+      runId: string;
+      sessionId: string;
+      sessionKey: string;
+      toolCallId: string;
+      text: string;
+      mediaUrls: string[];
+      error: string | null;
+    };
+  const observationStatus = async () => {
+    return JSON.parse(
+      await fs.readFile(state!.statePath("signal-observations.jsonl.status"), "utf8"),
+    ) as {
+      queued: number;
+      completed: number;
+      failure: string | null;
+      settled: boolean;
+    };
+  };
+  const cleanup = async () => {
+    const failures: unknown[] = [];
+    if (retainState) {
+      failures.push(new Error("Signal setup still owns fixture state"));
+    }
+    let stopped = false;
+    try {
+      await model?.stopWatcher();
+      if (model?.yieldIssued) {
+        await expect
+          .poll(
+            () => {
+              expect([...model.errors, ...(transport?.errors ?? [])]).toEqual([]);
+              return transport?.sends.filter((send) => send.message === SIGNAL_DONE).length;
+            },
+            { timeout: 30_000 },
+          )
+          .toBe(1);
+      }
+      stopped = true;
+    } catch (error) {
+      failures.push(error);
+    }
+    let channelStopped = !gateway;
+    if (stopped && gateway) {
+      try {
+        const result = await gateway.client.request<{ stopped: boolean }>("channels.stop", {
+          channel: "signal",
+          accountId: "default",
+        });
+        expect(result.stopped).toBe(true);
+        await transport?.waitForClosed();
+        channelStopped = true;
+        if (model?.watcher) {
+          await expect
+            .poll(
+              async () => {
+                const status = await observationStatus();
+                expect(status.failure).toBeNull();
+                return status.completed > 0 && status.completed === status.queued;
+              },
+              { timeout: 10_000 },
+            )
+            .toBe(true);
+        }
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    let gatewayClosed = !gateway;
+    if (channelStopped && gateway) {
+      try {
+        await disconnectGatewayClient(gateway.client);
+      } catch (error) {
+        failures.push(error);
+      }
+      try {
+        await gateway.server.close({ reason: "Signal selection proof complete" });
+        gatewayClosed = true;
+        const status = await observationStatus();
+        expect(status).toMatchObject({ settled: true, failure: null });
+        expect(status.completed).toBe(status.queued);
+        expect((await observations()).length).toBe(status.completed);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (gatewayClosed) {
+      const servers = await Promise.allSettled([
+        model?.close(),
+        transport?.close(),
+        artifacts?.close(),
+      ]);
+      for (const result of servers) {
+        if (result.status === "rejected") {
+          failures.push(result.reason);
+        }
+      }
+    }
+    if (stopped && gatewayClosed && !retainState && failures.length === 0) {
+      await state?.cleanup();
+    }
+    if (failures.length) {
+      throw new AggregateError(
+        failures,
+        `Signal fixture cleanup unverified for ${state?.root ?? "setup"}`,
+      );
+    }
+  };
+  try {
+    state = await createOpenClawTestState({
+      label: "signal-later-selection",
+      env: {
+        OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
+        OPENCLAW_SKIP_CHANNELS: undefined,
+        OPENCLAW_SKIP_PROVIDERS: undefined,
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+      },
+    });
+    artifacts = await startSignalArtifacts();
+    model = await startSignalModel(state.workspaceDir, artifacts.urls[0]!);
+    transport = await startSignalTransport((send) => {
+      if (send.attachments.length && !model!.released) {
+        model!.expectRunningWatcher();
+        send.runId = model!.watcher!.runId;
+        send.sessionKey = model!.watcher!.sessionKey;
+        expect(send.message).toBe("");
+        expect(send.attachments).toEqual([PNG]);
+      }
+    });
+    const pluginDir = state.statePath("artifact-proof-plugin");
+    await writeArtifactPlugin(pluginDir, true);
+    const { signalPlugin } = await loadBundledPluginFacade<{
+      signalPlugin: { id: string; gateway?: { startAccount?: unknown } };
+    }>({
+      pluginId: "signal",
+      artifactBasename: "api.js",
+    });
+    expect(signalPlugin.id).toBe("signal");
+    expect(typeof signalPlugin.gateway?.startAccount).toBe("function");
+    const base = createSubagentModelConfig(state.workspaceDir, {
+      baseUrl: model.baseUrl + "/v1",
+      modelId: "signal-selection-proof",
+      runtime: true,
+    });
+    gateway = await startGatewayWithClient({
+      cfg: {
+        ...base,
+        plugins: {
+          allow: ["artifact-proof", "signal"],
+          load: { paths: [pluginDir] },
+          slots: { memory: "none" },
+          entries: {
+            signal: { enabled: true },
+            "artifact-proof": {
+              enabled: true,
+              hooks: { allowConversationAccess: true },
+              config: {
+                url: artifacts.urls[0],
+                alternateUrl: artifacts.urls[1],
+                observationPath: state.statePath("signal-observations.jsonl"),
+                observationWorkspace: state.workspaceDir,
+              },
+            },
+          },
+        },
+        channels: {
+          signal: {
+            enabled: true,
+            account: SIGNAL_ACCOUNT,
+            transport: { kind: "external-native", url: transport.url },
+            dmPolicy: "allowlist",
+            allowFrom: [SIGNAL_SENDER],
+            groupPolicy: "disabled",
+            streaming: { block: { enabled: false } },
+            sendReadReceipts: false,
+            reactionLevel: "off",
+            reactionNotifications: "off",
+            replyToMode: "off",
+          },
+        },
+        tools: {
+          ...base.tools,
+          alsoAllow: ["fetch_artifact"],
+          exec: { host: "gateway", security: "full", ask: "off", notifyOnExit: true },
+        },
+        gateway: { controlUi: { enabled: false } },
+      },
+      configPath: state.configPath,
+      token: "signal-selection-token",
+    });
+    return {
+      state,
+      artifacts,
+      model,
+      transport,
+      gateway,
+      observations,
+      observedFetch,
+      observationStatus,
+      cleanup,
+    };
+  } catch (error) {
+    retainState =
+      hasUnjoinedWork(error) ||
+      collectNestedErrorCandidates(error).some(
+        (candidate) => candidate instanceof GatewayStartupCleanupError,
+      );
+    return rejectAfterCleanup(error, cleanup);
+  }
+}
+
+it("delivers a later selected Signal image once while its command is running", async () => {
+  await previousCleanup;
+  const lifetime = createFixtureLifetime();
+  try {
+    const fixture = await lifetime.acquire(createSignalYieldFixture);
+    const { state, model, transport, gateway } = fixture;
+    await gateway.server.startupSettled;
+    await within(transport.opened, 30_000, () => "Gateway did not start the Signal SSE monitor");
+    transport.sendInbound();
+    await expect
+      .poll(
+        () => {
+          expect([...model.errors, ...transport.errors]).toEqual([]);
+          return model.watcher?.runId;
+        },
+        { timeout: 30_000 },
+      )
+      .toEqual(expect.any(String));
+    const waitingRunId = model.watcher!.runId;
+    model.expectRunningWatcher();
+    await expect
+      .poll(
+        async () => {
+          const records = await fixture.observations();
+          const matches = records.filter((entry) => entry.runId === waitingRunId);
+          if (!matches.length) {
+            return undefined;
+          }
+          expect(matches).toHaveLength(1);
+          const observed = matches[0]!;
+          expect(observed).toMatchObject({
+            complete: true,
+            sequence: 1,
+            sessionId: expect.any(String),
+            sessionKey: model.watcher!.sessionKey,
+            workspaceDir: state.workspaceDir,
+            channel: "signal",
+            accountId: "default",
+          });
+          return observed.assistantTexts;
+        },
+        { timeout: 30_000 },
+      )
+      .toEqual(["Waiting.", model.chosen]);
+    await expect
+      .poll(
+        async () => {
+          try {
+            return await fixture.observedFetch();
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+              return undefined;
+            }
+            throw error;
+          }
+        },
+        { timeout: 30_000 },
+      )
+      .toMatchObject({
+        runId: waitingRunId,
+        sessionKey: model.watcher!.sessionKey,
+        toolCallId: inputItems(model.requests[1]).find((item) => item.name === "fetch_artifact")
+          ?.call_id,
+        text: "Fetched the artifact.",
+        mediaUrls: fixture.artifacts.urls,
+        error: null,
+      });
+    expect(fixture.artifacts.urls).toHaveLength(2);
+    await expect
+      .poll(
+        () => {
+          expect([...model.errors, ...transport.errors]).toEqual([]);
+          model.expectRunningWatcher();
+          return transport.sends.filter((send) => send.attachments.length).length;
+        },
+        {
+          timeout: 30_000,
+          message:
+            "selected image A must reach Signal while the exact watcher is running after two completed waiting messages",
+        },
+      )
+      .toBe(1);
+    const imageSend = transport.sends.find((send) => send.attachments.length)!;
+    expect(imageSend).toMatchObject({ runId: waitingRunId, sessionKey: model.watcher!.sessionKey });
+    expect(model.requests).toHaveLength(3);
+    expect(model.completions).toBe(0);
+    expect(transport.sends).toHaveLength(1);
+    expect(imageSend.attachments).toEqual([PNG]);
+    expect(PNG.equals(SIGNAL_PNG_B)).toBe(false);
+    await delay(3000);
+    model.expectRunningWatcher();
+    expect(model.requests).toHaveLength(3);
+    expect(transport.sends).toHaveLength(1);
+    await model.releaseWatcher();
+    await expect
+      .poll(
+        () => {
+          expect([...model.errors, ...transport.errors]).toEqual([]);
+          return transport.sends.filter((send) => send.message === SIGNAL_DONE).length;
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(1);
+    expect(model.completions).toBe(1);
+    expect(transport.sends).toHaveLength(2);
+    expect(transport.sends.flatMap((send) => send.attachments)).toEqual([PNG]);
+    await expect
+      .poll(
+        async () => {
+          const records = await fixture.observations();
+          if (records.length !== 2) {
+            return false;
+          }
+          expect(records[1]).toMatchObject({
+            complete: true,
+            sequence: 2,
+            sessionKey: imageSend.sessionKey,
+            workspaceDir: state.workspaceDir,
+            channel: "signal",
+            accountId: "default",
+            assistantTexts: [SIGNAL_DONE],
+          });
+          const status = await fixture.observationStatus();
+          expect(status.failure).toBeNull();
+          return status.queued === 2 && status.completed === 2;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+  } finally {
+    previousCleanup = lifetime
+      .cleanup()
+      .then(() => resetSubagentRegistryForTests({ persist: false }));
+    await previousCleanup;
+  }
+}, 120_000);
