@@ -7,6 +7,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import pMap from "p-map";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { resolveRecordedRequester } from "../agents/subagents/registry/subagent-child-owner-match.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionCache } from "../infra/gateway-work-metrics.js";
@@ -764,7 +765,14 @@ export function prepareProjectedSessionList(params: {
     params.personalPins !== undefined &&
     (!opts.activeOnly || !params.personalPins?.size) &&
     (opts.sortBy ?? "updatedAt") === "updatedAt";
-  const prepared = prepareSessionRowSelection(projection, opts, {
+  const globalParent =
+    opts.subagentView &&
+    opts.spawnedBy === "global" &&
+    projection.state.cfg.session?.scope === "global"
+      ? opts.agentId?.trim().toLowerCase()
+      : undefined;
+  const rosterOptions = globalParent ? { ...opts, agentId: undefined } : opts;
+  const prepared = prepareSessionRowSelection(projection, rosterOptions, {
     key: exactKey,
     candidateKeys: params.candidateKeys,
     now,
@@ -824,6 +832,18 @@ export function prepareProjectedSessionList(params: {
           const target = prepared.getTarget(key)!;
           if (!isSubagentSessionKey(target.key)) {
             return undefined;
+          }
+          if (globalParent) {
+            const run = presentation.rowContext.subagentRuns.latestRunsByChildSessionKey.get(
+              target.key,
+            );
+            const owner =
+              run?.requesterSessionKey === "global"
+                ? resolveRecordedRequester(run)
+                : target.agentId;
+            if (owner !== globalParent) {
+              return undefined;
+            }
           }
           const { fields, directActive } = projectGatewaySessionRunState({
             visibleDescendantActivity: false,

@@ -260,7 +260,11 @@ export abstract class ChatPaneStateOwner {
   agentId?: string = undefined;
   inputRegion: ChatInputRegion = "page";
   compact = false;
-  subagentReader?: { component: typeof SubagentReaderHeader; onBack: () => void } = undefined;
+  subagentReader?: {
+    component: typeof SubagentReaderHeader;
+    globalParentAgentId?: string;
+    onBack: () => void;
+  } = undefined;
   workContext?: ChatWorkContext = undefined;
   workContextAttachment?: ChatWorkContext & { focusComposer?: boolean } = undefined;
   private conversationVisible?: boolean;

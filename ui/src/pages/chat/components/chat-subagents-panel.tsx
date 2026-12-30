@@ -316,10 +316,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
       const feedback = createMemo(() => data().recoveryFeedback);
       return (
         <Show
-          when={
-            props.presented &&
-            (offer() || feedback()?.messages.length || data().recovery?.reason || feedback()?.error)
-          }
+          when={props.presented && (offer() || feedback()?.messages.length || feedback()?.error)}
         >
           <div
             class="chat-subagents__recovery filters muted"
@@ -328,9 +325,6 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
             <For each={feedback()?.messages}>
               {(message) => <span role="status">{message}</span>}
             </For>
-            <Show when={data().recovery?.reason}>
-              {(reason) => <span role="status">{reason()}</span>}
-            </Show>
             <Show when={feedback()?.error}>
               {(error) => (
                 <span class="chat-subagents__error" role="alert">
@@ -704,6 +698,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
                   prop:presented={props.presented}
                   prop:subagentReader={{
                     component: SubagentReaderHeader,
+                    globalParentAgentId: data().selection.globalParentAgentId,
                     onBack: () => setSelected(null),
                   }}
                   prop:onPaneSessionChange={(

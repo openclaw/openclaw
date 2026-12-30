@@ -310,6 +310,22 @@ it.each([
         expect(run.controllerStorePath).toBeTruthy();
         expect(recoveryControl.isRecoverablePause(run)).toBe(true);
       }
+      const checkGlobalRoster = async (subagentView: "working" | "finished") => {
+        for (const agentId of ["research", "worker"]) {
+          const page = await gateway.client.request<{ sessions: { key: string }[] }>(
+            "sessions.list",
+            {
+              agentId,
+              spawnedBy: "global",
+              subagentView,
+              configuredAgentsOnly: true,
+            },
+          );
+          expect(page.sessions.some((row) => row.key === childSessionKey)).toBe(
+            agentId === "research",
+          );
+        }
+      };
       if (globalParent) {
         expect(run).toMatchObject({
           requesterSessionKey: "global",
@@ -318,6 +334,7 @@ it.each([
           childAgentId: childAgent,
         });
         expect(run.controllerStorePath).toBe(run.requesterStorePath);
+        await checkGlobalRoster("working");
       }
       const input = {
         key: childSessionKey,
@@ -690,6 +707,9 @@ it.each([
       const terminal = await waitForRun(successor!.runId);
       expect(childModels).toEqual(retry ? ["checklist"] : ["checklist", "checklist"]);
       expect(terminal.status).toBe(limited ? "error" : "ok");
+      if (globalParent) {
+        await checkGlobalRoster("finished");
+      }
       if (limited) {
         expect(session?.modelOverrideSource).toBe("auto");
         const after = await readSessionEntryReadOnlyInWorker({

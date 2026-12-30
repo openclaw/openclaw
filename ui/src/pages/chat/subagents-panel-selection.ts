@@ -37,6 +37,7 @@ type ParentScope = {
   agentId: string;
   includeDescendants: boolean;
   query: { spawnedBy: string; agentId?: string };
+  hasRecoveryCheck: (session: GatewaySessionRow, parentKey: string) => boolean;
 };
 
 export class SubagentsPanelSelection {
@@ -74,6 +75,10 @@ export class SubagentsPanelSelection {
   get selectedParentKey(): string | undefined {
     const session = this.selectedSession;
     return session ? (this.parentOf(session.key) ?? this.missingInspection?.parentKey) : undefined;
+  }
+
+  get globalParentAgentId(): string | undefined {
+    return this.input?.query.spawnedBy === "global" ? this.input.query.agentId : undefined;
   }
 
   select(key: string | null, agentId?: string): void {
@@ -335,14 +340,20 @@ export class SubagentsPanelSelection {
         const agent =
           parseAgentSessionKey(parent)?.agentId ??
           resolveUiSessionRowAgentId(session, target.agentId);
-        const isRoot =
-          areUiSessionKeysEquivalent(parent, root.spawnedBy) &&
-          (!root.agentId || root.agentId === agent);
+        const rootKey = areUiSessionKeysEquivalent(parent, root.spawnedBy);
         const placed = input.includeDescendants && this.placements.get(parent);
-        const anchor = isRoot ? root.spawnedBy : parent;
+        const anchor = rootKey ? root.spawnedBy : parent;
         const firstParent =
           session.childOwnerSessionKeys &&
           (target === check.targets[0] ? anchor : target.firstParent);
+        const isRoot =
+          rootKey &&
+          (!root.agentId ||
+            root.agentId === agent ||
+            (parent === "global" &&
+              firstParent &&
+              check.session &&
+              input.hasRecoveryCheck(check.session, firstParent)));
         if (
           isRoot ||
           (placed && resolveUiSessionRowAgentId(placed.session, input.agentId) === agent)
@@ -351,7 +362,7 @@ export class SubagentsPanelSelection {
           check.parentKey = firstParent;
           return;
         }
-        if (input.includeDescendants) {
+        if (input.includeDescendants && parent !== "global") {
           add(parent, agent, firstParent);
         }
       }

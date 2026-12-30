@@ -1083,6 +1083,74 @@ it.each(["listed", "off-page"])(
   },
 );
 
+it("reconciles an off-page helper under the original global parent across agents", async () => {
+  const helper = {
+    ...waitingChild("reviewer"),
+    spawnedBy: "global",
+    parentSessionKey: "global",
+    childOwnerSessionKeys: ["global"],
+  };
+  const done = {
+    ...finishedChild("reviewer"),
+    spawnedBy: "global",
+    parentSessionKey: "global",
+    childOwnerSessionKeys: ["global"],
+  };
+  let reconnected = false;
+  const requests: Record<string, unknown>[] = [];
+  const f = mountRows(
+    (query) => (query?.spawnedBy === "global" && query.agentId === "research" ? [helper] : []),
+    false,
+    {
+      list: ({ subagentView }) =>
+        reconnected
+          ? subagentView === "finished"
+            ? page([finishedChild("other")], { hasMore: true, nextOffset: 1, totalCount: 20 })
+            : page([])
+          : undefined,
+      describe: (key) => ({ session: key === helper.key ? done : null }),
+      recovery: (request) => {
+        requests.push(request);
+        if (request.action === "resume") {
+          throw new Error("Connection lost");
+        }
+        if (request.operation) {
+          return reconnected
+            ? { status: "accepted", operation: "resume", target: recoveryTarget, actions: [] }
+            : { status: "unconfirmed", actions: [] };
+        }
+        return reconnected
+          ? { status: "inspect-only", actions: [] }
+          : { status: "available", actions: ["resume"], target: recoveryTarget };
+      },
+    },
+  );
+  f.panel.sessionKey = "global";
+  f.panel.agentId = "research";
+  await f.waitForCount(openSelector(false), 1);
+  f.find(openSelector(false))!.click();
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Resume"));
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
+  reconnected = true;
+  f.connection.publish({ phase: "reconnecting" });
+  f.connection.publish({ phase: "connected" });
+  await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+  expect(requests[0]).toMatchObject({ key: helper.key, agentId: "worker", parentKey: "global" });
+  expect(f.panel.querySelector("openclaw-chat-pane")?.subagentReader).toMatchObject({
+    globalParentAgentId: "research",
+  });
+  const check = { ...requests[0], operation: "resume", target: recoveryTarget };
+  expect(requests.filter((request) => request.operation)).toEqual([check, check]);
+  expect(requests.filter((request) => request.action !== "inspect")).toEqual([
+    { ...requests[0], action: "resume", target: recoveryTarget },
+  ]);
+  expect(f.request).not.toHaveBeenCalledWith(
+    "sessions.describe",
+    expect.objectContaining({ key: "global", agentId: "worker" }),
+  );
+});
+
 it("does not use unverified ancestry for an off-page recovery", async () => {
   const coordinator = child("coordinator");
   const helper = { ...waitingChild("reviewer"), childOwnerSessionKeys: [coordinator.key] };
@@ -1333,21 +1401,37 @@ it.each(["resume", "retry"])(
   },
 );
 
-it("shows a definitive refusal without suggesting the request might have succeeded", async () => {
-  const f = mountRows(() => [finishedChild("selected")], false, {
-    recovery: ({ action }) =>
-      action === "inspect"
-        ? { status: "available", actions: ["resume"], target: recoveryTarget }
-        : { status: "rejected", actions: [], reason: "Ask a Gateway admin to restore access." },
-  });
-  await f.waitForCount(openSelector(false), 1);
-  f.find(openSelector(false))!.click();
-  await f.waitForCount(recoveryButtons, 1);
-  f.find(recoveryButtons)!.click();
-  await waitForSolid(() => expect(f.panel.textContent).toContain("Ask a Gateway admin"));
-  expect(f.panel.textContent).not.toContain("wasn’t repeated");
-  expect(f.find(recoveryButtons)).toBeNull();
-});
+it.each(["before claim", "after claim"])(
+  "shows a definitive refusal once without suggesting an uncertain outcome: %s",
+  async (stage) => {
+    const reason = "Ask a Gateway admin to restore access.";
+    const calls: unknown[] = [];
+    const f = mountRows(() => [finishedChild("selected")], false, {
+      recovery: ({ action }) => {
+        calls.push(action);
+        if (calls.length === 1) {
+          return { status: "available", actions: ["resume"], target: recoveryTarget };
+        }
+        const refusal = { status: "rejected", actions: [], reason };
+        return action === "resume" && stage === "after claim"
+          ? { ...refusal, operation: action, target: recoveryTarget }
+          : refusal;
+      },
+    });
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    await f.waitForCount(recoveryButtons, 1);
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.panel.textContent).toContain(reason));
+    await nextFrame();
+    expect(calls).toEqual(
+      stage === "after claim" ? ["inspect", "resume", "inspect"] : ["inspect", "resume"],
+    );
+    expect(f.find(".chat-subagents__recovery")?.textContent).toBe(reason);
+    expect(f.panel.textContent).not.toContain("wasn’t repeated");
+    expect(f.find(recoveryButtons)).toBeNull();
+  },
+);
 
 it.each([
   { mobile: false, action: "resume", label: "Resume" },

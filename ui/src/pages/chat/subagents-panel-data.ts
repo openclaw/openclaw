@@ -322,6 +322,19 @@ export class SubagentsPanelData {
         agentId: this.input.agentId,
         includeDescendants: this.input.includeDescendants === true,
         query,
+        hasRecoveryCheck: (session, parentKey) => {
+          for (const { request } of this.unresolved) {
+            if (
+              request.parentKey === parentKey &&
+              request.key === session.key &&
+              request.sessionId === session.sessionId &&
+              request.agentId === resolveUiSessionRowAgentId(session, request.agentId)
+            ) {
+              return true;
+            }
+          }
+          return false;
+        },
       },
       scope,
       this.children,
@@ -639,6 +652,9 @@ export class SubagentsPanelData {
       messages.push(
         t("chat.subagentsPanel.recovery.unconfirmedCount", { count: String(checks.length) }),
       );
+    }
+    if (recovery.reason && !messages.includes(recovery.reason)) {
+      messages.push(recovery.reason);
     }
     return {
       messages,
