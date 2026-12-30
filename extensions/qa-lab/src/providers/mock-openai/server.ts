@@ -113,6 +113,7 @@ import {
   type MockToolPlan,
   type ResponsesInputItem,
   type FindMockToolPlan,
+  matchesMockCall,
   MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   sourceDiscoveryReadPathForProvider,
   subagentHandoffTaskForProvider,
@@ -627,10 +628,15 @@ async function buildResponsesPayload(
   if (QA_RESTART_CODE_MODE_WAIT_PROMPT_RE.test(allInputText)) {
     const currentControlCallId = options.completion.toolOutputCallId;
     const latestControlCall = input.findLast(
-      (item) => item.name === "exec" || item.name === "wait",
+      (item) =>
+        (item.type === "function_call" || item.type === "custom_tool_call") &&
+        (item.name === "exec" || item.name === "wait"),
     );
-    const currentControlOutputIsLatest =
-      currentControlCallId.length > 0 && latestControlCall?.call_id === currentControlCallId;
+    const currentControlOutputIsLatest = matchesMockCall(
+      currentControlCallId,
+      latestControlCall?.call_id,
+      latestControlCall?.id,
+    );
 
     if (currentControlOutputIsLatest) {
       if (

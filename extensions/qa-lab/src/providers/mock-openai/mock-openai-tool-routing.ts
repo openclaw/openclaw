@@ -451,12 +451,12 @@ function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
   recovering: ResponsesInputItem | undefined,
+  receipts: Map<string, ResponsesInputItem>,
   completedCalls: Map<string, ResponsesInputItem>,
 ) {
   const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
   calls.set(plan.plannedToolCallId, plan);
   const unseen = recovering ? new Set(calls.keys()) : undefined;
-  const receipts = new Map<string, ResponsesInputItem>();
   const parents = new Set<string>();
   const conflict = input.some((call) => {
     if (isResponsesToolCallOutput(call)) {
@@ -664,7 +664,14 @@ function readEchoedWaits(
   return { matchedWait, waits: waits.slice(-MOCK_OPENAI_DEBUG_REQUEST_LIMIT) };
 }
 
-function hasIssuedYieldAcknowledgement(input: ResponsesInputItem[], receipt: ResponsesInputItem) {
+function hasIssuedYieldAcknowledgement(
+  input: ResponsesInputItem[],
+  receipt: ResponsesInputItem | undefined,
+  yieldCallId: string,
+) {
+  if (!receipt) {
+    return false;
+  }
   for (let i = input.lastIndexOf(receipt) + 1; i < input.length; i++) {
     const call = input[i];
     if (
@@ -676,6 +683,9 @@ function hasIssuedYieldAcknowledgement(input: ResponsesInputItem[], receipt: Res
       continue;
     }
     const target = readScenarioCompletedTool(call);
+    if (target?.name === "sessions_yield" && call.call_id !== yieldCallId) {
+      return false;
+    }
     if (
       target?.name === "message" &&
       target.args?.action === "send" &&
@@ -779,6 +789,7 @@ export function readScenarioToolCompletion(
     !plan && echoedPlan && typeof rootCall?.name === "string" && !hasCodeModeControlOutput
       ? scenarioToolDefinition(toolDeclarationBody, rootCall.name)
       : undefined;
+  const receipts = new Map<string, ResponsesInputItem>();
   const completedCalls = new Map<string, ResponsesInputItem>();
   const conflictingEcho = Boolean(
     (wait !== undefined && (plan?.retired || !wait.target || (!plan && !currentCall))) ||
@@ -788,7 +799,13 @@ export function readScenarioToolCompletion(
     (declaration?.definition &&
       toolNamespace(rootCall?.namespace) !== toolNamespace(declaration.namespace)) ||
     (validationPlan &&
-      conflictsWithToolPlan(input, validationPlan, plan ? undefined : rootCall, completedCalls)),
+      conflictsWithToolPlan(
+        input,
+        validationPlan,
+        plan ? undefined : rootCall,
+        receipts,
+        completedCalls,
+      )),
   );
   const currentTaskReceipt = plan !== undefined && !plan.retired && !conflictingEcho;
   const terminal =
@@ -854,8 +871,8 @@ export function readScenarioToolCompletion(
     completedToolName,
     yieldAcknowledged:
       completedToolName === "sessions_yield" &&
-      output !== undefined &&
-      hasIssuedYieldAcknowledgement(input, output),
+      !conflictingEcho &&
+      hasIssuedYieldAcknowledgement(input, receipts.get(baseCallId(toolOutputCallId)), rootCallId),
     echoedPlan,
     echoedWaits: recovered?.waits ?? [],
     completedToolCallId: plan?.plannedToolCallId,

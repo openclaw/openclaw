@@ -3847,6 +3847,12 @@ describe("qa mock openai server", () => {
         (foreground ? " Also run sleep 30 in the foreground." : "");
       const options = { tools: CODE_MODE_TOOLS };
       const input: unknown[] = [makeUserInput(instruction)];
+      const receiptId = (call: Record<string, unknown>) => {
+        expect(call.call_id).toBeTypeOf("string");
+        expect(call.id).toBeTypeOf("string");
+        const id = callIdOf(call, "call");
+        return foreground ? id : `${id}|${String(call.id)}`;
+      };
       for (const phase of [1, 2, 3]) {
         const exec = findToolCall(await respondOpenAi(server, input, options), "exec");
         const args = callArgs(exec);
@@ -3854,10 +3860,7 @@ describe("qa mock openai server", () => {
         expect(code.includes("sleep 30")).toBe(foreground && phase === 1);
         expect(code).toContain(`CHECKPOINT-${phase}`);
         const runId = `cell-${phase}`;
-        const pending = toolResult(
-          callIdOf(exec, "exec"),
-          JSON.stringify({ status: "waiting", runId }),
-        );
+        const pending = toolResult(receiptId(exec), JSON.stringify({ status: "waiting", runId }));
         const changed = (source: string) => [
           ...input,
           {
@@ -3884,12 +3887,26 @@ describe("qa mock openai server", () => {
             await respondOpenAi(server, changed(code.replace("sleep 30", "sleep 1")), options),
           );
         }
+        if (!foreground) {
+          expectNoTool(
+            await respondOpenAi(
+              server,
+              [...input, exec, { ...pending, call_id: `${callIdOf(exec, "exec")}|wrong` }],
+              options,
+            ),
+          );
+        }
         input.push(exec, pending);
-        const wait = findToolCall(await respondOpenAi(server, input, options), "wait");
+        let wait = findToolCall(await respondOpenAi(server, input, options), "wait");
         expect(callArgs(wait)).toEqual({ runId });
+        if (!foreground) {
+          input.push(wait, { ...pending, call_id: receiptId(wait) });
+          wait = findToolCall(await respondOpenAi(server, input, options), "wait");
+          expect(callArgs(wait)).toEqual({ runId });
+        }
         input.push(
           wait,
-          toolResult(callIdOf(wait, "wait"), "The run was aborted."),
+          toolResult(receiptId(wait), "The run was aborted."),
           makeUserInput(GATEWAY_RESTART_RESUME_TEXT),
         );
       }
@@ -3977,6 +3994,14 @@ describe("qa mock openai server", () => {
         "message",
       );
       expect(callArgs(ack)).toMatchObject({ message: "QA-YIELD-REJECTION-ACK", final: false });
+      expect(wait.id).toBeTypeOf("string");
+      const duplicateReceipt = { ...done, call_id: `${callIdOf(wait, "wait")}|${String(wait.id)}` };
+      const restored = await respondOpenAi(server, [...replay, ack, duplicateReceipt], {
+        ...options,
+        client_metadata: { session_id: "restored-" + id },
+      });
+      expectNoTool(restored);
+      expect(outputText(restored)).toBe("");
       for (const request of [[done], userInputs(prompt, done), replay]) {
         const duplicate = await respondOpenAi(server, request, options);
         expectNoTool(duplicate);
@@ -4036,6 +4061,19 @@ describe("qa mock openai server", () => {
     const ack = findToolCall(await replay("original", rejected), "message");
     expectNoTool(await replay("restored", [...rejected, ack]));
     expectNoTool(await replay("restored", rejected));
+    for (const sequence of [[...rejected, ack, { ...receipt }], rejected]) {
+      const duplicate = await replay("cold-duplicate", sequence);
+      expectNoTool(duplicate);
+      expect(outputText(duplicate)).toBe("");
+    }
+    expectNoTool(
+      await replay("same-yield", [...rejected, { ...call }, { ...receipt }, ack, { ...receipt }]),
+    );
+    const newer = functionCall("sessions_yield", {}, "newer");
+    findToolCall(
+      await replay("different-yield", [...rejected, newer, ack, { ...receipt }]),
+      "message",
+    );
     const other = functionCall("message", { ...callArgs(ack), message: "different" }, "elsewhere");
     findToolCall(await replay("different", [...rejected, other]), "message");
     findToolCall(await replay("earlier", userInputs(prompt, ack, call, receipt)), "message");
