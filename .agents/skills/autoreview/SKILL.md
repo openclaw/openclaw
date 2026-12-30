@@ -5,8 +5,10 @@ description: Structured code review through the selected Auto Review skill.
 
 # Auto Review
 
-In an **OpenClaw sandbox**, use the session's `autoreview` tool. The [Gateway setup guide](https://docs.openclaw.ai/tools/autoreview#install-a-sandbox-skill)
-covers Python skill libraries and native guest installations.
+In an **OpenClaw sandbox**, use the session's `autoreview` tool when available.
+If the tool is unavailable, tell the operator and link to [Gateway enablement](https://docs.openclaw.ai/tools/autoreview#enable)
+and [sandbox skill installation](https://docs.openclaw.ai/tools/autoreview#install-a-sandbox-skill).
+End the sandbox workflow here.
 
 For reviews outside the sandbox, read `~/.agents/skills/autoreview/SKILL.md` (or
 the operator-selected installation) and its required references before running a
