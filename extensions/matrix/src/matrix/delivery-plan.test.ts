@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MatrixError } from "matrix-js-sdk/lib/matrix.js";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getMatrixRuntime } from "../runtime.js";
 import { installMatrixTestRuntime, resetMatrixTestStores } from "../test-runtime.js";
@@ -170,6 +171,47 @@ it("persists one exact plan and rejects a different plan for the same queue part
   await expect(persistEvents(changedEvents, planTarget(deliveryIdentity))).rejects.toThrow(
     "no longer matches the prepared event batch",
   );
+});
+
+it("replays a copied version-1 stored plan without replacing its event or transaction", async () => {
+  const stored = {
+    version: 1,
+    queueId: "queue-1",
+    accountId: "default",
+    roomId: "!room:example.org",
+    wireEventType: "m.room.message",
+    endpointPrefix: "/_matrix/client/v3/rooms/!room%3Aexample.org/send/m.room.message/",
+    transactionScopeId: "scope-1",
+    partIndex: 0,
+    partCount: 1,
+    events: [
+      {
+        transactionId: "oc_0b4cnCdXITJ3Ym2NEhs3hG16TwJrTYk64YG4elGOUQw",
+        receiptKind: "text",
+        content: { msgtype: "m.text", body: "original stored event" },
+      },
+    ],
+  };
+  await replaceStoredPlan("queue-1", new TextEncoder().encode(JSON.stringify(stored)));
+  await resetMatrixTestStores();
+  const copied = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-matrix-plan-copy-"));
+  fs.cpSync(stateDir, copied, { recursive: true });
+  fs.rmSync(stateDir, { recursive: true, force: true });
+  stateDir = copied;
+  installMatrixTestRuntime({ stateDir });
+  await expect(loadMatrixDeliveryPlan(planTarget())).resolves.toEqual(stored);
+  await expect(reconcileMatrixUnknownSend(reconciliationContext())).resolves.toMatchObject({
+    status: "sent",
+    messageId: "$oc_0b4cnCdXITJ3Ym2NEhs3hG16TwJrTYk64YG4elGOUQw",
+  });
+  expect(client.sendMessage).toHaveBeenCalledWith(
+    "!room:example.org",
+    { msgtype: "m.text", body: "original stored event" },
+    "oc_0b4cnCdXITJ3Ym2NEhs3hG16TwJrTYk64YG4elGOUQw",
+    expect.any(Function),
+    reconciliationContext(),
+  );
+  await expect(loadMatrixDeliveryPlan(planTarget())).resolves.toEqual(stored);
 });
 
 it.each([{ queueId: "different-queue" }, { partIndex: 1 }])(
@@ -381,6 +423,7 @@ it.each([
   ["resume", 403],
   ["room", 503],
   ["resume", 503],
+  ["preparation", 403],
 ] as const)("preserves saved-plan refusal phase %s status %s", async (phase, status) => {
   const plan = await persist();
   const refusal = new MatrixError(
@@ -390,18 +433,18 @@ it.each([
   if (phase === "room") {
     client.getMessageWireEventType.mockRejectedValueOnce(refusal);
   } else {
-    client.sendMessage.mockRejectedValueOnce(refusal);
+    client.sendMessage.mockRejectedValueOnce(
+      phase === "preparation"
+        ? new PlatformMessageNotDispatchedError("room preparation refused", {
+            cause: refusal,
+            retryable: false,
+          })
+        : refusal,
+    );
   }
-  if (status === 403 && phase === "room") {
-    await expect(reconcileMatrixUnknownSend(reconciliationContext())).rejects.toMatchObject({
-      code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-      retryable: false,
-    });
-    await expect(loadMatrixDeliveryPlan({ ...plan, identity: plan })).resolves.not.toBeNull();
-  } else {
-    await expect(reconcileMatrixUnknownSend(reconciliationContext())).resolves.toMatchObject({
-      status: "unresolved",
-      retryable: true,
-    });
-  }
+  await expect(reconcileMatrixUnknownSend(reconciliationContext())).resolves.toMatchObject({
+    status: "unresolved",
+    retryable: true,
+  });
+  await expect(loadMatrixDeliveryPlan({ ...plan, identity: plan })).resolves.toEqual(plan);
 });

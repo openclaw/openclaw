@@ -4,12 +4,8 @@ import type {
   ChannelMessageUnknownSendReconciliationResult,
   MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
-import {
-  formatErrorMessage,
-  PlatformMessageNotDispatchedError,
-} from "openclaw/plugin-sdk/error-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { getMatrixRuntime } from "../runtime.js";
-import { rethrowMatrixRoomPreparationError } from "./errors.js";
 import { resolveMatrixReplyToEventId, resolveMatrixThreadRootId } from "./relations.js";
 import type { MatrixClient } from "./sdk.js";
 import type { MatrixMessageWireDispatch } from "./sdk/message-wire-dispatch.js";
@@ -369,12 +365,8 @@ export async function reconcileMatrixUnknownSend(
       { cfg: ctx.cfg, accountId: ctx.accountId },
       async (client) => {
         const transactionScopeId = await requireTransactionScope(client);
-        const roomId = await resolveMatrixRoomId(client, ctx.to).catch(
-          rethrowMatrixRoomPreparationError,
-        );
-        const wireEventType = await client
-          .getMessageWireEventType(roomId)
-          .catch(rethrowMatrixRoomPreparationError);
+        const roomId = await resolveMatrixRoomId(client, ctx.to);
+        const wireEventType = await client.getMessageWireEventType(roomId);
         const orderedPlans = [...plans].toSorted((left, right) => left.partIndex - right.partIndex);
         const results = new Map<string, MatrixReceiptEvent>();
         for (const plan of orderedPlans) {
@@ -426,9 +418,6 @@ export async function reconcileMatrixUnknownSend(
       },
     );
   } catch (error) {
-    if (error instanceof PlatformMessageNotDispatchedError && !error.retryable) {
-      throw error;
-    }
     const retryable = !(error instanceof MatrixDeliveryPlanInvariantError);
     let cleanupError: unknown;
     if (!retryable) {

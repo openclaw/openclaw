@@ -47,16 +47,22 @@ it.each([
   "wire-ambiguous",
   "saved-wire-ambiguous",
   "saved-client-replaced",
+  "saved-response-lost",
+  "saved-response-uncommitted",
   "media",
   "saved",
-  "saved-settlement-failure",
+  "saved-sdk-preparation",
   "transient",
 ] as const)(
   "recovers production Matrix plugin %s with queue ordering and database reopen",
   async (mode) => {
     const liveWire = mode === "live-wire" || mode === "live-finalization-failure";
     const freshWire = mode === "wire" || liveWire;
-    const savedWire = mode === "saved-wire-ambiguous" || mode === "saved-client-replaced";
+    const responseLoss = mode === "saved-response-lost" || mode === "saved-response-uncommitted";
+    const savedWire =
+      mode === "saved-wire-ambiguous" || mode === "saved-client-replaced" || responseLoss;
+    const acceptedEvents = new Map<string, string>();
+    let lookupRefused = responseLoss;
     const ambiguousWire = mode === "wire-ambiguous" || savedWire;
     const room = "!room:example.org";
     const user = "@bot:example.org";
@@ -114,7 +120,13 @@ it.each([
           sends += 1;
           response.once("finish", () => wireStatuses.push(response.statusCode));
           wirePaths.push(route);
-          if (fault && (freshWire || ambiguousWire)) {
+          if (responseLoss && sends === 1) {
+            if (mode === "saved-response-lost") {
+              acceptedEvents.set(route, "$original-event");
+            }
+            wireStatuses.push(0);
+            response.destroy();
+          } else if (fault && (freshWire || ambiguousWire)) {
             if (ambiguousWire && sends === 1) {
               response.setHeader("retry-after", "0");
               replyJson(
@@ -131,14 +143,23 @@ it.each([
               );
             }
           } else {
-            replyJson(response, { event_id: `$message-${sends}` });
+            const eventId = acceptedEvents.get(route) ?? `$message-${sends}`;
+            acceptedEvents.set(route, eventId);
+            replyJson(response, { event_id: eventId });
           }
         } else if (route.endsWith("/upload")) {
           uploads += 1;
           replyJson(response, { content_uri: "mxc://example.org/fixture" });
         } else if (route.includes("/state/m.room.encryption")) {
           checks += 1;
-          if (fault && !freshWire && !ambiguousWire && (mode !== "media" || checks >= 2)) {
+          if (responseLoss && lookupRefused && sends >= 1) {
+            replyJson(response, { errcode: "M_FORBIDDEN", error: "Room access suspended" }, 403);
+          } else if (
+            fault &&
+            !freshWire &&
+            !ambiguousWire &&
+            ((mode !== "media" && mode !== "saved-sdk-preparation") || checks >= 2)
+          ) {
             const status = mode === "transient" ? 503 : 403;
             if (mode !== "transient") {
               fault = false;
@@ -277,7 +298,7 @@ it.each([
           if (
             mode === "saved" ||
             savedWire ||
-            mode === "saved-settlement-failure" ||
+            mode === "saved-sdk-preparation" ||
             mode === "transient"
           ) {
             const fixture = recoveryFixture;
@@ -307,9 +328,6 @@ it.each([
             }
             return result;
           });
-          if (mode === "saved-settlement-failure") {
-            settlementFailure.mockRejectedValueOnce(new Error("Injected settlement write failure"));
-          }
           await drain();
           const fixture = recoveryFixture;
           const freshPlanRetained = freshWire
@@ -323,18 +341,21 @@ it.each([
             ? await instance.run(() => retainedPlan.planExists())
             : undefined;
           if (retainedPlan) {
-            expect(planRetainedBeforeRetry).toBe(mode !== "saved");
+            expect(planRetainedBeforeRetry).toBe(true);
           }
           expect(checks, JSON.stringify(log.warn.mock.calls)).toBeGreaterThan(0);
           expect(
             getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
             JSON.stringify(log.warn.mock.calls),
           ).toBe(
-            mode === "transient" || ambiguousWire || mode === "saved-settlement-failure"
+            mode === "transient" ||
+              mode === "saved" ||
+              ambiguousWire ||
+              mode === "saved-sdk-preparation"
               ? "pending"
               : "failed",
           );
-          if (mode === "wire" || mode === "media" || mode === "saved") {
+          if (mode === "wire" || mode === "media") {
             expect(firstSettlement).toMatchObject({
               settlement: {
                 error: expect.stringContaining(
@@ -351,19 +372,19 @@ it.each([
             );
           }
           expect(uploads).toBe(0);
-          if (mode === "saved-settlement-failure" && retainedPlan) {
-            expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir)).toBe(
-              "completed",
-            );
-            expect(sends).toBe(1);
-            expect(
-              wirePaths.some((route) => route.endsWith("/" + retainedPlan.transactionId)),
-            ).toBe(false);
-          } else {
-            expect(sends).toBe(
-              mode === "transient" ? 0 : savedWire ? 2 : ambiguousWire ? 3 : freshWire ? 2 : 1,
-            );
-          }
+          expect(sends).toBe(
+            mode === "transient" || mode === "saved" || mode === "saved-sdk-preparation"
+              ? 0
+              : responseLoss
+                ? 1
+                : savedWire
+                  ? 2
+                  : ambiguousWire
+                    ? 3
+                    : freshWire
+                      ? 2
+                      : 1,
+          );
           const afterInitial = {
             first: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
             later: getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir),
@@ -371,9 +392,7 @@ it.each([
           };
           closeDatabases();
           using clock =
-            ambiguousWire || mode === "saved-settlement-failure"
-              ? vi.spyOn(Date, "now")
-              : undefined;
+            ambiguousWire || mode === "saved-sdk-preparation" ? vi.spyOn(Date, "now") : undefined;
           clock?.mockReturnValue(Date.now() + 60_000);
           let replacementClientRecovery: unknown;
           fault = mode === "saved-client-replaced";
@@ -381,6 +400,21 @@ it.each([
             await instance.run(() => fixture.stop());
           }
           await drain();
+          if (responseLoss && retainedPlan) {
+            expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir)).toBe(
+              "pending",
+            );
+            expect(await instance.run(() => retainedPlan.planExists())).toBe(true);
+            expect(sends).toBe(1);
+            expect(acceptedEvents.size).toBe(mode === "saved-response-lost" ? 1 : 0);
+            lookupRefused = false;
+            clock?.mockReturnValue(Date.now() + 60_000);
+            await drain();
+            expect(acceptedEvents.size).toBe(2);
+            if (mode === "saved-response-lost") {
+              expect(acceptedEvents.get(wirePaths[0]!)).toBe("$original-event");
+            }
+          }
           if (mode === "saved-client-replaced" && retainedPlan) {
             expect(wireStatuses).toEqual([503, 403, 403]);
             expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir)).toBe(
@@ -402,7 +436,10 @@ it.each([
             getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, first, stateDir),
             JSON.stringify({ warnings: log.warn.mock.calls, info: log.info.mock.calls }),
           ).toBe(
-            mode === "transient" || ambiguousWire || mode === "saved-settlement-failure"
+            mode === "transient" ||
+              mode === "saved" ||
+              ambiguousWire ||
+              mode === "saved-sdk-preparation"
               ? "completed"
               : "failed",
           );
@@ -410,30 +447,32 @@ it.each([
             "completed",
           );
           expect(sends).toBe(
-            ambiguousWire
-              ? mode === "saved-client-replaced"
-                ? 5
-                : 4
-              : mode === "transient" || freshWire || mode === "saved-settlement-failure"
-                ? 2
-                : 1,
+            responseLoss
+              ? 3
+              : ambiguousWire
+                ? mode === "saved-client-replaced"
+                  ? 5
+                  : 4
+                : mode === "transient" ||
+                    mode === "saved" ||
+                    freshWire ||
+                    mode === "saved-sdk-preparation"
+                  ? 2
+                  : 1,
           );
           const recoveredWirePath =
-            wirePaths[mode === "saved-client-replaced" ? 3 : savedWire ? 2 : 3];
+            wirePaths[mode === "saved-client-replaced" ? 3 : responseLoss ? 1 : savedWire ? 2 : 3];
           if (ambiguousWire) {
-            expect([wirePaths[0], wirePaths[1], recoveredWirePath]).toEqual([
+            expect([
               wirePaths[0],
-              wirePaths[0],
-              wirePaths[0],
-            ]);
-            expect(wirePaths[mode === "saved-client-replaced" ? 4 : savedWire ? 3 : 2]).not.toBe(
-              wirePaths[0],
-            );
-          }
-          if (mode === "saved-settlement-failure" && retainedPlan) {
+              responseLoss ? recoveredWirePath : wirePaths[1],
+              recoveredWirePath,
+            ]).toEqual([wirePaths[0], wirePaths[0], wirePaths[0]]);
             expect(
-              wirePaths.filter((route) => route.endsWith("/" + retainedPlan.transactionId)),
-            ).toHaveLength(1);
+              wirePaths[
+                mode === "saved-client-replaced" ? 4 : responseLoss ? 2 : savedWire ? 3 : 2
+              ],
+            ).not.toBe(wirePaths[0]);
           }
           if (freshWire) {
             expect(await instance.run(() => fixture.planExists(first))).toBe(false);
@@ -462,9 +501,11 @@ it.each([
                 recoveryClockAdvancedMs:
                   mode === "saved-client-replaced"
                     ? 120000
-                    : ambiguousWire || mode === "saved-settlement-failure"
-                      ? 60000
-                      : 0,
+                    : responseLoss
+                      ? 120000
+                      : ambiguousWire || mode === "saved-sdk-preparation"
+                        ? 60000
+                        : 0,
               }),
           );
         } finally {
