@@ -110,26 +110,38 @@ it.each(["missing", "invalid", "inaccessible"])("bounds defaults when storage is
   expect(layout.load(400)).toEqual({ open: false, dock: "bottom", height: 320, width: 400 });
 });
 
-it("saves the resized height without persisting temporary suppression as a close", () => {
-  vi.stubGlobal("innerHeight", 800);
-  const layout = createLayout("bottom");
-  const dock = createDock("test-suppression", { layout });
-  dock.connect();
-  try {
-    dock.setOpen(true);
-    dock.resize(new CustomEvent("resize", { detail: { splitRatio: 0.5 } }));
-    dock.setSuppressed(true);
-    dock.finishResize();
-    expect(layout.load()).toMatchObject({ open: true, height: 400 });
-    expect(dock.setSuppressed(false)).toBe(true);
-    expect(dock.open).toBe(true);
-    dock.setSuppressed(true);
-    dock.setOpen(false);
-    expect(dock.setSuppressed(false)).toBe(false);
-  } finally {
-    dock.dispose();
-  }
-});
+it.each(["suppression", "disconnect"])(
+  "restores the resized dock after %s interrupts a drag",
+  (reason) => {
+    vi.stubGlobal("innerHeight", 800);
+    const layout = createLayout("bottom");
+    let available = true;
+    const dock = createDock("test-suppression", { layout, isAvailable: () => available });
+    dock.connect();
+    try {
+      dock.setOpen(true);
+      dock.resize(new CustomEvent("resize", { detail: { splitRatio: 0.5 } }));
+      if (reason === "suppression") {
+        dock.setSuppressed(true);
+      } else {
+        available = false;
+        dock.hideWithoutPersisting();
+      }
+      dock.finishResize();
+      expect(layout.load()).toMatchObject({ open: true, height: 400 });
+      available = true;
+      expect(reason === "suppression" ? dock.setSuppressed(false) : dock.restoreOpenState()).toBe(
+        true,
+      );
+      expect(dock.open).toBe(true);
+      dock.setSuppressed(true);
+      dock.setOpen(false);
+      expect(dock.setSuppressed(false)).toBe(false);
+    } finally {
+      dock.dispose();
+    }
+  },
+);
 
 it("reads saved intent once per attachment and preserves explicit choices across suppression", () => {
   const layout = createLayout("right");
