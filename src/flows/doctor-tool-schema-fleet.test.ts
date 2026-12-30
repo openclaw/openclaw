@@ -3,7 +3,6 @@ import { configFor, modelDefinition } from "../agents/model-auth.fixtures.test-s
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { collectRuntimeToolSchemaFindings } from "./doctor-tool-schema-runtime.js";
 
-// Doctor owns host-side worker admission; retain real workers inside Vitest.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
