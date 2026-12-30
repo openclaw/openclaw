@@ -29,7 +29,6 @@ export type ChatTranscriptPendingScrollOffset = {
 export type TranscriptCallbacks = {
   geometryEventTarget?: HTMLElement;
   getComposerFloat?: () => HTMLElement | null;
-  getComposerFooter?: () => HTMLElement | null;
   getScrollToLatestBand?: () => HTMLElement | null;
   getComposerActivityLayout?: () => ComposerActivityLayout | null;
   onViewportResize?: () => void;

@@ -1095,7 +1095,8 @@
   }
 }
 
-.chat-thread {
+.chat-thread,
+.chat-footer {
   --chat-thread-inline-inset: max(
     var(--chat-thread-annotation-inset, 0px),
     calc(var(--chat-thread-gutter) + var(--chat-thread-side-inset))
@@ -1113,7 +1114,10 @@
   .chat-footer > .agent-chat__composer-shell {
     --chat-composer-column: var(
       --chat-footer-column-width,
-      var(--chat-loading-column-width, min(var(--chat-thread-max-width, 48rem), 100%))
+      min(
+        var(--chat-thread-max-width, 48rem),
+        100% - 2 * var(--chat-thread-inline-inset) - 2 * var(--scrollbar-size)
+      )
     );
 
     max-width: var(--chat-composer-column) !important;

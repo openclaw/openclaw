@@ -378,6 +378,78 @@ suite.define(() => {
     );
   });
 
+  it.each(["direct", "group"] as const)(
+    "sizes the %s composer to the reading column before and after search hides it",
+    async (kind) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
+        async ({ page }) => {
+          await openScrolledUp(page, kind);
+          await page.setViewportSize({ width: 1000, height: 900 });
+          await waitForLayoutSettled(page, ".agent-chat__input");
+          const input = page.locator(".agent-chat__input");
+          const width = async () => (await input.boundingBox())!.width;
+          const measured = await width();
+          await page.locator(".chat-main__conversation").evaluate((element) => {
+            element.style.removeProperty("--chat-footer-column-width");
+            element
+              .closest(".chat")!
+              .getElementsByClassName("chat-footer")[0]!
+              .setAttribute("style", "");
+          });
+          expect(Math.abs((await width()) - measured)).toBeLessThanOrEqual(8);
+
+          await page.evaluate(
+            (key) => localStorage.setItem(key, JSON.stringify({ chatMessageMaxWidth: "80%" })),
+            controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+          );
+          await openScrolledUp(page, kind);
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await waitForLayoutSettled(page, ".agent-chat__input");
+          await page.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+          await page.getByRole("textbox", { name: "Search loaded messages" }).fill("zzzz-no-match");
+          await expect.poll(() => page.locator(".chat-group").count()).toBe(0);
+          const wide = await width();
+          await page.setViewportSize({ width: 1200, height: 900 });
+          await expect.poll(width).toBeLessThan(wide - 100);
+        },
+      );
+    },
+  );
+
+  it("keeps a linked file diagram's scroll stop separate from opening the file", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        const svg =
+          '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="220"><text x="24" y="34" font-size="12">Canary 0.4%</text></svg>';
+        await installMockGateway(page, {
+          sessionKey,
+          historyMessages: [
+            {
+              role: "assistant",
+              content: `[![Rollback rate](data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")})](src/chart.ts)`,
+              timestamp: 1,
+            },
+          ],
+        });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const viewport = page.locator(".chat-thread .markdown-diagram-viewport");
+        const link = page.locator(".chat-thread a[data-file-path]");
+        const opened = page.locator(".sidebar-region--side-visible");
+        await expect.poll(() => viewport.getAttribute("tabindex")).toBe("0");
+        await viewport.focus();
+        await page.keyboard.press("Space");
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(500);
+        expect(await opened.count()).toBe(0);
+        await link.focus();
+        await page.keyboard.press("Enter");
+        await opened.waitFor();
+      },
+    );
+  });
+
   it("leaves a chosen message width in charge of the prose measure", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },

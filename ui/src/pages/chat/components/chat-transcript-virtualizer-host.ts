@@ -186,7 +186,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#positionRail = createPositionRailGutter(
       () => this.scrollElement,
       () => this.#threadInnerElement,
-      () => this.callbacks.getComposerFooter?.() ?? null,
     );
     this.#viewportRect = new TranscriptViewportRect({
       getScrollElement: () => this.scrollElement,

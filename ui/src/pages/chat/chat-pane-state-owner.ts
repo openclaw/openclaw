@@ -142,7 +142,6 @@ export abstract class ChatPaneStateOwner {
   transcriptAnnouncement: HTMLElement | null = null;
   composerShell: HTMLElement | null = null;
   composerFloat: HTMLElement | null = null;
-  composerFooter: HTMLElement | null = null;
   scrollToLatestBand: HTMLElement | null = null;
   private composerActivityLayout: ComposerActivityLayout | null = null;
   protected readonly onActivityPillsLayout = (layout: ComposerActivityLayout, detached = false) => {
@@ -158,7 +157,6 @@ export abstract class ChatPaneStateOwner {
       | "transcriptAnnouncement"
       | "composerShell"
       | "composerFloat"
-      | "composerFooter"
       | "scrollToLatestBand",
   ) {
     const affectsGeometry = key === "composerFloat" || key === "scrollToLatestBand";
@@ -182,7 +180,6 @@ export abstract class ChatPaneStateOwner {
     this.registerPaneElement("transcriptAnnouncement");
   protected readonly registerComposerShell = this.registerPaneElement("composerShell");
   protected readonly registerComposerFloat = this.registerPaneElement("composerFloat");
-  protected readonly registerComposerFooter = this.registerPaneElement("composerFooter");
   protected readonly registerScrollToLatestBand = this.registerPaneElement("scrollToLatestBand");
 
   protected abstract get usesMobileHost(): boolean;
@@ -524,7 +521,6 @@ export abstract class ChatPaneStateOwner {
     geometryEventTarget: this.element,
     getComposerFloat: () => (this.usesMobileHost ? this.composerFloat : null),
     getComposerActivityLayout: () => (this.usesMobileHost ? this.composerActivityLayout : null),
-    getComposerFooter: () => this.composerFooter,
     getScrollToLatestBand: () => (this.usesMobileHost ? this.scrollToLatestBand : null),
     onViewportResize: () => this.chatState.handleTranscriptResize(),
     deferInitialReveal: () => this.evaluateHistoryEdge(true),

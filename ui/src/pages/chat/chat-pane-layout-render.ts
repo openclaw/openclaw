@@ -252,14 +252,8 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     const paneChatProps: ChatProps = merge(chatProps, {
       onConversationFrameRef: (element) =>
         registerChatDetailsElement(this.detailsElements, "frame", element),
-      onFooterElementRef: (element) => {
-        const releaseDetails = registerChatDetailsElement(this.detailsElements, "footer", element);
-        const releaseComposer = this.registerComposerFooter(element);
-        return () => {
-          releaseDetails();
-          releaseComposer();
-        };
-      },
+      onFooterElementRef: (element) =>
+        registerChatDetailsElement(this.detailsElements, "footer", element),
       onScrollToLatestBandElementRef: this.registerScrollToLatestBand,
       disabledBanner:
         subagentStopInNotice && chatProps.disabledBanner

@@ -236,7 +236,7 @@ function publishLoadingColumn(element: HTMLDivElement) {
     if (element.clientWidth) {
       element
         .closest<HTMLElement>(".chat-main__conversation")
-        ?.style.setProperty("--chat-loading-column-width", `${element.clientWidth}px`);
+        ?.style.setProperty("--chat-footer-column-width", `${element.clientWidth}px`);
     }
   });
   observer.observe(element);
@@ -546,6 +546,13 @@ function ChatThreadContent(
           current().session.handleFocusOut(event);
         }}
         onKeyDown={(event) => {
+          if (
+            event.target instanceof Element &&
+            event.target.matches("openclaw-diagram-viewport")
+          ) {
+            input.props.onHistoryIntent?.(event);
+            return;
+          }
           if (
             !event.defaultPrevented &&
             !event.isComposing &&
