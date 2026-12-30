@@ -15,6 +15,8 @@ import {
 } from "../agents/test-helpers/model-fallback-runner.test-support.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { connectUserModelAccount } from "../state/user-model-accounts.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -129,6 +131,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   beforeEach(async () => {
     state = await createOpenClawTestState({
       label: "cron-auth-propagation",
+      prepareProfileCatalog: true,
       env: { OPENAI_API_KEY: undefined, OPENAI_OAUTH_TOKEN: undefined },
     });
     vi.mocked(resolveAgentDir).mockReturnValue(state.agentDir());
@@ -152,6 +155,12 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
 
   it("honors an explicit legacy account pin over changed defaults", async () => {
     await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth() });
+    const owner = ensureProfileForEmail("recipient@example.test");
+    connectUserModelAccount({
+      ownerProfileId: owner.id,
+      credential: apiKey(),
+      assertCurrent() {},
+    });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
     >("../agents/auth-profiles/session-override.js");
@@ -169,6 +178,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const result = await runWithConfig(
       config(`openai/gpt-4.1@${subscriptionId}`),
       makeAuthJob({
+        ownerProfileId: owner.id,
+        accessSource: { kind: "gateway" },
+        useTransferredOwnerAccount: true,
         inferenceBinding: { source: "user", provider: "openai", profileId: platformId },
       }),
     );

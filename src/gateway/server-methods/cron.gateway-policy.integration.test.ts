@@ -2711,6 +2711,7 @@ it.each([
       expect(accepted.ownerProfileId).toBe(destination.ownerProfileId);
       expect(accepted.pendingOwnerProfileId).toBeUndefined();
       expect(accepted.systemEventAccount).toBeUndefined();
+      expect(accepted.useTransferredOwnerAccount).toBe(true);
     });
   },
 );
