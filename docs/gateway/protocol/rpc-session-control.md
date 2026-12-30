@@ -468,8 +468,8 @@ uses that reply's model. The result (`ChatSteerResultSchema`) has no tools list:
 | `queued`   | Not joined, with a reason: `no_active_run`, `target_ended`, `delivery_unavailable`, `unavailable`, `incompatible` (settings or policy mismatch), or `busy` (another operation has the input). |
 | `settled`  | No longer available for retry.                                                                                                                                                                |
 
-`steerOutcome` holds the last refusal. If delivery is unconfirmed, do not resend: the agent could
-read it twice. Read `chat.history` with `inputRunIds` instead.
+`steerOutcome` holds the last refusal. If you do not know whether a message was delivered, do not send
+it again: the agent could read it twice.
 
 ### Dismiss cancelled input
 
