@@ -134,6 +134,7 @@ async function handleWebhookRequest(
   }
 
   let body: string;
+  let nonce: string;
   let target: RegisteredNextcloudTalkWebhookTarget;
   try {
     const headers = extractNextcloudTalkHeaders(req.headers);
@@ -141,6 +142,7 @@ async function handleWebhookRequest(
       writeWebhookError(res, 400, "Missing signature headers");
       return;
     }
+    nonce = headers.random;
     const targets = requestTargets.filter(
       (entry) => !entry.isBackendAllowed || entry.isBackendAllowed(headers.backend),
     );
@@ -209,7 +211,7 @@ async function handleWebhookRequest(
   }
 
   try {
-    const admission = await target.onWebhook(body);
+    const admission = await target.onWebhook(body, nonce);
     if (admission === "accepted") {
       res.setHeader(NEXTCLOUD_TALK_WEBHOOK_ACCEPTED_HEADER, NEXTCLOUD_TALK_WEBHOOK_ACCEPTED_VALUE);
     }

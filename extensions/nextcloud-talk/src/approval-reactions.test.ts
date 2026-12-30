@@ -69,7 +69,9 @@ type ApprovalFixture = {
   sent: string[];
   offered: string[];
   roomLookups: () => number;
-  setRuntimeConfig: (approvals: OpenClawConfig["approvals"]) => void;
+  config: CoreConfig;
+  setRuntimeConfig: (patch: Partial<OpenClawConfig>) => void;
+  deliverAged: (decision: "allow-once" | "deny", ageMs: number) => Promise<void>;
   react: (body: object, secret?: string) => Promise<number>;
 };
 
@@ -170,7 +172,11 @@ async function withApprovalPrompt(
 
       const request = {
         id: "exec-1",
-        request: { command: "echo hi" },
+        request: {
+          command: "echo hi",
+          agentId: "main",
+          sessionKey: "agent:main:nextcloud-talk:group:allowed",
+        },
         createdAtMs: Date.now(),
         expiresAtMs: Date.now() + (options.expiresInMs ?? HOUR_MS),
       };
@@ -252,9 +258,28 @@ async function withApprovalPrompt(
           sent,
           offered,
           roomLookups: () => roomLookups,
-          setRuntimeConfig: (approvals) => {
-            runtimeConfig = { ...cfg, approvals };
+          config,
+          setRuntimeConfig: (patch) => {
+            runtimeConfig = { ...cfg, ...patch };
           },
+          deliverAged: (approvalDecision, ageMs) =>
+            handleNextcloudTalkInbound({
+              message: {
+                messageId: PROMPT_ID,
+                roomToken: "allowed",
+                roomName: "Approvals",
+                senderId: "users/alice",
+                senderName: "Display Name",
+                text: "",
+                mediaType: "text/plain",
+                timestamp: Date.now() - ageMs,
+                isGroupChat: true,
+                approvalDecision,
+              },
+              account,
+              config,
+              runtime,
+            }),
           react: async (body, secret) => {
             const response = await post(body, secret);
             await spool.waitForIdle();
@@ -360,21 +385,62 @@ it.each([
 });
 
 it.each([
-  ["the route is disabled", { exec: { enabled: false } }],
+  ["the route is disabled", { enabled: false }],
   ["the route is removed", undefined],
-  ["the route only serves explicit targets", { exec: { enabled: true, mode: "targets" } }],
-] as const)("does not settle a pending prompt after %s", async (_name, approvals) => {
+  [
+    "the route only serves explicit targets",
+    {
+      enabled: true,
+      mode: "targets",
+      targets: [{ channel: "nextcloud-talk", to: "allowed", accountId: "work" }],
+    },
+  ],
+  ["the session filter excludes it", { enabled: true, sessionFilter: ["another-session"] }],
+  ["the agent filter excludes it", { enabled: true, agentFilter: ["another-agent"] }],
+] satisfies [string, NonNullable<OpenClawConfig["approvals"]>["exec"]][])("does not settle a pending prompt after %s", async (_name, exec) => {
   await withApprovalPrompt(async ({ bound, react, setRuntimeConfig }) => {
     expect(bound).toBe(true);
-    setRuntimeConfig(approvals);
+    setRuntimeConfig({ approvals: { exec } });
     expect(await react(reactionBody())).toBe(200);
     expect(resolveApproval).not.toHaveBeenCalled();
   });
 });
 
+it("applies the current room policy to a pending prompt", async () => {
+  await withApprovalPrompt(async ({ config, react, setRuntimeConfig }) => {
+    const channel = config.channels!["nextcloud-talk"]!;
+    const work = { ...channel.accounts!.work!, groupAllowFrom: ["bob"] };
+    setRuntimeConfig({
+      channels: { "nextcloud-talk": { ...channel, accounts: { work } } },
+    } as Partial<OpenClawConfig>);
+    expect(await react(reactionBody())).toBe(200);
+    expect(resolveApproval).not.toHaveBeenCalled();
+  });
+});
+
+it("accepts a repeated tap after an earlier one was refused", async () => {
+  await withApprovalPrompt(async ({ react, setRuntimeConfig }) => {
+    setRuntimeConfig({ approvals: { exec: { enabled: false } } });
+    await react(reactionBody());
+    expect(resolveApproval).not.toHaveBeenCalled();
+    setRuntimeConfig({});
+    await react(reactionBody());
+    expect(resolveApproval).toHaveBeenCalledOnce();
+  });
+});
+
+it("ignores a delayed allow but still accepts a delayed deny", async () => {
+  await withApprovalPrompt(async ({ deliverAged }) => {
+    await deliverAged("allow-once", 61_000);
+    expect(resolveApproval).not.toHaveBeenCalled();
+    await deliverAged("deny", 61_000);
+    expect(resolveApproval).toHaveBeenCalledWith(expect.objectContaining({ decision: "deny" }));
+  });
+});
+
 it("keeps the handler available when approvals are enabled after startup", async () => {
   await withApprovalPrompt(async () => {
-    const { availability } = nextcloudTalkApprovalCapability.nativeRuntime!;
+    const { availability } = nextcloudTalkApprovalCapability.nativeRuntimeAsync!;
     const cfg = {
       channels: {
         "nextcloud-talk": {
@@ -393,7 +459,10 @@ it("keeps the handler available when approvals are enabled after startup", async
 });
 
 it("leaves system-agent approvals on the text path", () => {
-  expect(nextcloudTalkApprovalCapability.nativeRuntime?.eventKinds).toEqual(["exec", "plugin"]);
+  expect(nextcloudTalkApprovalCapability.nativeRuntimeAsync?.eventKinds).toEqual([
+    "exec",
+    "plugin",
+  ]);
 });
 
 it.each([

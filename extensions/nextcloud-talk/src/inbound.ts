@@ -33,7 +33,7 @@ import {
   type OpenClawConfig,
   type RuntimeEnv,
 } from "../runtime-api.js";
-import type { ResolvedNextcloudTalkAccount } from "./accounts.js";
+import { resolveNextcloudTalkAccount, type ResolvedNextcloudTalkAccount } from "./accounts.js";
 import {
   classifyNextcloudTalkMediaFailure,
   isNextcloudTalkMediaSenderAllowed,
@@ -70,10 +70,14 @@ export async function handleNextcloudTalkInbound(params: {
   statusSink?: (patch: { lastInboundAt?: number; lastOutboundAt?: number }) => void;
   turnAdoptionLifecycle?: Parameters<typeof bindIngressLifecycleToReplyOptions>[0];
 }): Promise<void> {
-  const { message, account, config, runtime, statusSink } = params;
+  const { message, runtime, statusSink } = params;
   const ingressAbortSignal = params.turnAdoptionLifecycle?.abortSignal;
   ingressAbortSignal?.throwIfAborted();
   const core = getNextcloudTalkRuntime();
+  const config = message.approvalDecision ? (core.config.current() as CoreConfig) : params.config;
+  const account = message.approvalDecision
+    ? resolveNextcloudTalkAccount({ cfg: config, accountId: params.account.accountId })
+    : params.account;
   const pairing = createChannelPairingController({
     core,
     channel: CHANNEL_ID,
@@ -323,6 +327,7 @@ export async function handleNextcloudTalkInbound(params: {
       messageId: message.messageId,
       senderId,
       decision: message.approvalDecision,
+      receivedAtMs: message.timestamp,
       log: (messageLocal) => runtime.log?.(messageLocal),
     });
     return;

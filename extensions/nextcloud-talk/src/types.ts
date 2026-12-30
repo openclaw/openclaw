@@ -89,6 +89,6 @@ export type NextcloudTalkWebhookTarget = {
   isBackendAllowed?: (backend: string) => boolean;
   trustedProxies?: string[];
   allowRealIpFallback?: boolean;
-  onWebhook: (rawBody: string) => Promise<"accepted" | "ignored">;
+  onWebhook: (rawBody: string, nonce: string) => Promise<"accepted" | "ignored">;
   onError?: (error: Error) => void;
 };

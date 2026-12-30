@@ -10,8 +10,8 @@ import {
   buildApprovalReactionPendingContent,
   type ApprovalReactionPendingContent,
 } from "openclaw/plugin-sdk/approval-reaction-runtime";
-import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { resolveDefaultNextcloudTalkAccountId, resolveNextcloudTalkAccount } from "./accounts.js";
 import { normalizeNextcloudTalkApprovalRoom } from "./approval-native.js";
@@ -209,8 +209,10 @@ export const nextcloudTalkApprovalNativeRuntime = createChannelApprovalNativeRun
       });
       if (!messageId) {
         if (Date.now() < view.expiresAtMs) {
-          await send("Reactions are unavailable for this approval. Use the /approve command.").catch(
-            (error: unknown) => log.warn(`approval fallback notice failed: ${String(error)}`),
+          await send(
+            "Reactions are unavailable for this approval. Use the /approve command.",
+          ).catch((error: unknown) =>
+            log.warn(`approval fallback notice failed: ${String(error)}`),
           );
         }
         return { accountId, roomToken };
@@ -222,6 +224,8 @@ export const nextcloudTalkApprovalNativeRuntime = createChannelApprovalNativeRun
           approvalKind: view.approvalKind,
           allowedDecisions: decisions,
           expiresAtMs: view.expiresAtMs,
+          agentId: request.request.agentId ?? undefined,
+          sessionKey: request.request.sessionKey ?? undefined,
         },
       );
       if (!registered) {

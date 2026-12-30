@@ -1,3 +1,4 @@
+import { matchesApprovalRequestFilters } from "openclaw/plugin-sdk/approval-client-runtime";
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
 import {
   createApprovalReactionTargetStore,
@@ -8,6 +9,7 @@ import type { ExecApprovalReplyDecision } from "openclaw/plugin-sdk/approval-rep
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createLazyRuntimeSurface } from "openclaw/plugin-sdk/lazy-runtime";
 import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   canNextcloudTalkApprovalUseReactions,
   getNextcloudTalkApprovalApprovers,
@@ -18,13 +20,28 @@ import type { NextcloudTalkApprovalDecision } from "./types.js";
 
 const MAX_TARGETS = 1000;
 const DEFAULT_TARGET_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_ALLOW_REACTION_AGE_MS = 60_000;
 
 type MessageBinding = { accountId: string; roomToken: string; messageId: string };
 type ApprovalTarget = {
   approvalId: string;
   approvalKind: ChannelApprovalKind;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
+  agentId?: string;
+  sessionKey?: string;
 };
+
+function readApprovalTarget(value: unknown): ApprovalTarget | null {
+  const target = readApprovalReactionTargetRecord(value);
+  if (!target || !isRecord(value)) {
+    return null;
+  }
+  return {
+    ...target,
+    agentId: normalizeOptionalString(value.agentId),
+    sessionKey: normalizeOptionalString(value.sessionKey),
+  };
+}
 
 const loadResolver = createLazyRuntimeSurface(
   () => import("openclaw/plugin-sdk/approval-gateway-runtime"),
@@ -42,7 +59,7 @@ const targets = createApprovalReactionTargetStore<ApprovalTarget>({
     "approval-reaction-state",
     "Nextcloud Talk persistent approval reaction state failed",
   ),
-  readPersistedTarget: readApprovalReactionTargetRecord,
+  readPersistedTarget: readApprovalTarget,
 });
 
 const bindingKey = ({ accountId, roomToken, messageId }: MessageBinding) =>
@@ -62,12 +79,8 @@ export async function registerNextcloudTalkApprovalReaction(
   if (ttlMs <= 0 || target.allowedDecisions.length === 0) {
     return false;
   }
-  const { approvalId, approvalKind, allowedDecisions } = target;
-  await targets.register(
-    bindingKey(binding),
-    { approvalId, approvalKind, allowedDecisions },
-    { ttlMs },
-  );
+  const { expiresAtMs: _expiresAtMs, ...record } = target;
+  await targets.register(bindingKey(binding), record, { ttlMs });
   return true;
 }
 
@@ -82,16 +95,35 @@ export async function resolveNextcloudTalkApprovalReaction(
     cfg: OpenClawConfig;
     senderId: string;
     decision: NextcloudTalkApprovalDecision;
+    receivedAtMs: number;
     log?: (message: string) => void;
   },
 ): Promise<void> {
-  const { cfg, accountId, senderId, decision, log } = params;
+  const { cfg, accountId, senderId, decision, receivedAtMs, log } = params;
   const target = await targets.lookup(bindingKey(params));
   if (!target?.allowedDecisions.includes(decision)) {
     return;
   }
-  const { approvalId, approvalKind } = target;
-  if (!canNextcloudTalkApprovalUseReactions({ cfg, accountId, approvalKind })) {
+  const { approvalId, approvalKind, agentId, sessionKey } = target;
+  if (decision !== "deny" && Date.now() - receivedAtMs > MAX_ALLOW_REACTION_AGE_MS) {
+    log?.(`nextcloud-talk: approval reaction ignored id=${approvalId}; it is too old to allow`);
+    return;
+  }
+  const forwarding = approvalKind === "plugin" ? cfg.approvals?.plugin : cfg.approvals?.exec;
+  if (
+    !canNextcloudTalkApprovalUseReactions({
+      cfg,
+      accountId,
+      approvalKind,
+      nativeSessionOnly: true,
+    }) ||
+    !matchesApprovalRequestFilters({
+      request: { agentId, sessionKey },
+      agentFilter: forwarding?.agentFilter,
+      sessionFilter: forwarding?.sessionFilter,
+      fallbackAgentIdFromSessionKey: true,
+    })
+  ) {
     log?.(`nextcloud-talk: approval reaction denied id=${approvalId}; route is no longer enabled`);
     return;
   }

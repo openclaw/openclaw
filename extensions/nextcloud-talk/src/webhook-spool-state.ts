@@ -14,6 +14,7 @@ export type NextcloudTalkIngressPayload = {
   version: 1;
   receivedAt: number;
   rawEvent: string;
+  nonce?: string;
 };
 
 export type NextcloudTalkLegacyReplayEntry = PersistentDedupeEntry;
@@ -195,7 +196,7 @@ const APPROVAL_REACTIONS = new Map<string, NextcloudTalkApprovalDecision>([
   ["❌", "deny"],
 ]);
 
-function parseNextcloudTalkApprovalReaction(envelope: Record<string, unknown>) {
+function parseNextcloudTalkApprovalReaction(envelope: Record<string, unknown>, nonce = "") {
   const actor = isRecord(envelope.actor) ? envelope.actor : null;
   const object = isRecord(envelope.object) ? envelope.object : null;
   const decision =
@@ -219,7 +220,7 @@ function parseNextcloudTalkApprovalReaction(envelope: Record<string, unknown>) {
     return null;
   }
   return {
-    eventId: `reaction:${JSON.stringify([roomToken, messageId, senderId, decision])}`,
+    eventId: `reaction:${JSON.stringify([roomToken, messageId, senderId, decision, nonce])}`,
     laneKey: `room:${roomToken}:approval`,
     decision,
     senderId,
@@ -232,9 +233,10 @@ function parseNextcloudTalkApprovalReaction(envelope: Record<string, unknown>) {
 
 export function inspectNextcloudTalkWebhookEnvelope(
   rawEvent: string,
+  nonce?: string,
 ): { eventId: string; laneKey: string } | null {
   const envelope = parseRawObject(rawEvent);
-  const reaction = parseNextcloudTalkApprovalReaction(envelope);
+  const reaction = parseNextcloudTalkApprovalReaction(envelope, nonce);
   if (reaction) {
     return { eventId: reaction.eventId, laneKey: reaction.laneKey };
   }
@@ -283,7 +285,7 @@ export function parseClaimedMessage(
   claimedId: string,
 ): NextcloudTalkInboundMessage {
   const rawEnvelope = parseRawObject(payload.rawEvent);
-  const reaction = parseNextcloudTalkApprovalReaction(rawEnvelope);
+  const reaction = parseNextcloudTalkApprovalReaction(rawEnvelope, payload.nonce);
   if (reaction?.eventId === claimedId) {
     return {
       messageId: reaction.messageId,
