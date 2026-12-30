@@ -181,3 +181,15 @@ it("rejects a denied literal model even when the allowed sibling has the same fu
   expect(result.selection).toBeUndefined();
   expect(result.error).toContain("is not allowed");
 });
+
+it("does not switch providers when a declared model is denied", () => {
+  const { result } = resolveDirective({
+    cfg: {
+      ...config({ modelPolicy: { allow: ["openai/safe", "router/vendor/model"] } }),
+      ...providerConfig("vendor", { api: "openai-responses", models: [modelDefinition("model")] }),
+    },
+    raw: "vendor/model",
+  });
+  expect(result.selection).toBeUndefined();
+  expect(result.error).toContain("is not allowed");
+});

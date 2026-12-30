@@ -248,31 +248,32 @@ export function resolveModelDirectiveSelection(params: {
   }
 
   const deniedExplicit = rawTrimmed.includes("/") && !permitted;
+  const deniedDeclared =
+    deniedExplicit &&
+    (hasExactConfiguredProviderModel({ cfg: params.cfg, ...resolved.ref }) ||
+      policy.catalog.some(
+        (entry) =>
+          normalizeProviderId(entry.provider) === resolved.ref.provider &&
+          entry.id === resolved.ref.model,
+      ));
 
-  if (rawTrimmed.includes("/")) {
+  if (deniedExplicit && !deniedDeclared) {
     const slash = rawTrimmed.indexOf("/");
     const provider = normalizeProviderId(rawTrimmed.slice(0, slash).trim());
     const fragment = rawTrimmed.slice(slash + 1).trim();
-    const declared =
-      hasExactConfiguredProviderModel({ cfg: params.cfg, provider, model: fragment }) ||
-      policy.catalog.some(
-        (entry) => normalizeProviderId(entry.provider) === provider && entry.id === fragment,
-      );
     const fuzzy = resolveFuzzy({ provider, fragment });
     if (
       fuzzy &&
-      (!deniedExplicit ||
-        fuzzy.model === fragment ||
-        (!declared &&
-          (modelKey(fuzzy.provider, fuzzy.model) === fragment ||
-            (fuzzy.model.length > fragment.length &&
-              fuzzy.model.toLowerCase().includes(fragment.toLowerCase())))))
+      (fuzzy.model === fragment ||
+        modelKey(fuzzy.provider, fuzzy.model) === fragment ||
+        (fuzzy.model.length > fragment.length &&
+          fuzzy.model.toLowerCase().includes(fragment.toLowerCase())))
     ) {
       return { selection: fuzzy };
     }
   }
 
-  const selection = resolveFuzzy({ fragment: rawTrimmed });
+  const selection = deniedDeclared ? undefined : resolveFuzzy({ fragment: rawTrimmed });
   if (selection && (!deniedExplicit || selection.model === rawTrimmed)) {
     return { selection };
   }
