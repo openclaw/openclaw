@@ -48,10 +48,26 @@ type OwnerResult = {
   missingRequester?: true;
 };
 
+type OpenClawIdMembership = "yes" | "unknown" | "no";
+
 type CreatorProfile =
-  | { assignedRole: string | null; githubLogin: string | null }
+  | {
+      assignedRole: string | null;
+      githubLogin: string | null;
+      openclawIdMember: OpenClawIdMembership;
+    }
   | "missing"
   | "unreadable";
+
+function creatorMembership(row: {
+  invitePlaceholder?: boolean;
+  openclawIdAccountIds?: readonly string[];
+}): OpenClawIdMembership {
+  if (row.invitePlaceholder === true) {
+    return "yes";
+  }
+  return row.openclawIdAccountIds?.length ? "unknown" : "no";
+}
 
 async function readCreatorProfile(
   env: NodeJS.ProcessEnv,
@@ -63,7 +79,11 @@ async function readCreatorProfile(
       row = await readProfileRow(env, row.merged_into);
     }
     return row
-      ? { assignedRole: row.role ?? null, githubLogin: row.githubLogin ?? null }
+      ? {
+          assignedRole: row.role ?? null,
+          githubLogin: row.githubLogin ?? null,
+          openclawIdMember: creatorMembership(row),
+        }
       : "missing";
   } catch {
     return "unreadable";
@@ -116,14 +136,23 @@ function checkRequesterOwnerReadOnly(
       if (typeof profile !== "object") {
         return { owner: sharedOwner, check: "checked" };
       }
-      if (!isNamedOperatorRoleEnforcementEnabled(cfg) || sharedOwner) {
+      if (sharedOwner) {
         return { owner: true, check: "checked" };
+      }
+      if (!isNamedOperatorRoleEnforcementEnabled(cfg)) {
+        if (cfg.gateway?.roles === undefined || profile.openclawIdMember === "no") {
+          return { owner: true, check: "checked" };
+        }
+        if (profile.openclawIdMember === "unknown") {
+          return { owner: false, check: "unverified" };
+        }
       }
       const role = resolveOperatorRolePolicyForAssignment(
         requester.profileId,
         profile.assignedRole,
         cfg,
         profile.githubLogin,
+        { profileId: requester.profileId, openclawIdMember: profile.openclawIdMember === "yes" },
       );
       const admin = operatorScopeSatisfied("operator.admin", role?.scopes ?? []);
       return { owner: admin, check: "checked" };
@@ -134,7 +163,9 @@ function checkRequesterOwnerReadOnly(
         return { owner: true, check: "checked" };
       }
       const linkable = Boolean(
-        isNamedOperatorRoleEnforcementEnabled(cfg) || cfg.gateway?.auth?.identityScopes,
+        isNamedOperatorRoleEnforcementEnabled(cfg) ||
+        (cfg.gateway?.openclawId?.enabled && cfg.gateway?.roles) ||
+        cfg.gateway?.auth?.identityScopes,
       );
       return { owner: false, check: linkable ? "unverified" : "checked" };
     }

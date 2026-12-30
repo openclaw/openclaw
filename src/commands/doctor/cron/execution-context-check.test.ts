@@ -5,10 +5,16 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { CronStoredJob } from "../../../cron/types.js";
 import type { PluginDoctorCronJob } from "../../../plugins/doctor-contract-module.js";
 
+type ProfileFact = {
+  role: string | null;
+  openclawIdAccountIds?: readonly string[];
+  invitePlaceholder?: boolean;
+};
+
 const mocks = vi.hoisted(() => ({
   jobs: [] as Pick<PluginDoctorCronJob, "id" | "definition" | "invalidReason">[],
   sessions: new Map<string, unknown>(),
-  profiles: new Map<string, string | null>(),
+  profiles: new Map<string, string | null | ProfileFact>(),
   readSession: vi.fn(),
   note: vi.fn<(message: string, title?: string) => void>(),
 }));
@@ -32,12 +38,18 @@ vi.mock("../../../config/sessions/session-entry-read-runtime.js", async (importO
 
 vi.mock("../../../state/openclaw-state-db-readonly.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../state/openclaw-state-db-readonly.js")>()),
-  executeExistingOpenClawStateRead: async (_options: unknown, command: { profileId: string }) => ({
-    type: "userProfiles.reconcile",
-    profile: mocks.profiles.has(command.profileId)
-      ? { id: command.profileId, role: mocks.profiles.get(command.profileId) }
-      : undefined,
-  }),
+  executeExistingOpenClawStateRead: async (_options: unknown, command: { profileId: string }) => {
+    const entry = mocks.profiles.get(command.profileId);
+    return {
+      type: "userProfiles.reconcile",
+      profile:
+        entry === undefined
+          ? undefined
+          : typeof entry === "object"
+            ? { id: command.profileId, ...entry }
+            : { id: command.profileId, role: entry },
+    };
+  },
 }));
 
 const { noteScheduledContextReport } = await import("./execution-context-check.js");
@@ -272,6 +284,16 @@ it.each([
     { gateway: { auth: { identityScopes: { "owner@example.test": ["operator.admin"] } } } },
     true,
   ],
+  [
+    "an OpenClaw ID role catalog",
+    {
+      gateway: {
+        openclawId: { enabled: true },
+        roles: { definitions: roleConfig.gateway!.roles!.definitions },
+      },
+    },
+    true,
+  ],
 ] as const)("checks an unlinked channel requester with %s", async (_name, cfg, cannotVerify) => {
   mocks.jobs = [
     jobRow("channel", {
@@ -285,4 +307,45 @@ it.each([
   const text = await noteText(cfg as OpenClawConfig);
   expect(text).toContain(ownerTools);
   expect(text?.includes(unverified)).toBe(cannotVerify);
+});
+
+it("reports an OpenClaw ID member's owner status as unverified when a role catalog has no default", async () => {
+  mocks.jobs = [
+    jobRow("member-requester", { createdActor: profileActor, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map([
+    ["profile-1", { role: "contractor", openclawIdAccountIds: ["acct-1"] }],
+  ]);
+  const text = await noteText({
+    gateway: { roles: { definitions: roleConfig.gateway!.roles!.definitions } },
+  });
+  expect(text).toContain(ownerTools);
+  expect(text).toContain(unverified);
+  expect(text).not.toContain(notOwner);
+});
+
+it("enforces a member-only role catalog for an invited OpenClaw ID profile", async () => {
+  mocks.jobs = [
+    jobRow("invited-requester", { createdActor: profileActor, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map([["profile-1", { role: "contractor", invitePlaceholder: true }]]);
+  const text = await noteText({
+    gateway: { roles: { definitions: roleConfig.gateway!.roles!.definitions } },
+  });
+  expect(text).toContain(ownerTools);
+  expect(text).toContain(notOwner);
+  expect(text).not.toContain(unverified);
+});
+
+it("keeps checking an OpenClaw ID member's role under a default-role catalog", async () => {
+  mocks.jobs = [
+    jobRow("member-default", { createdActor: profileActor, sourceConversation: undefined }),
+  ];
+  mocks.profiles = new Map([
+    ["profile-1", { role: "contractor", openclawIdAccountIds: ["acct-1"] }],
+  ]);
+  const text = await noteText(roleConfig);
+  expect(text).toContain(ownerTools);
+  expect(text).toContain(notOwner);
+  expect(text).not.toContain(unverified);
 });
