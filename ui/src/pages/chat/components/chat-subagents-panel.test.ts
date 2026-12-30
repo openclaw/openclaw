@@ -166,6 +166,7 @@ function mountRows(
     list?: (params: Record<string, unknown>) => unknown;
     abort?: () => unknown;
     history?: () => unknown;
+    describe?: (key: unknown) => unknown;
     recovery?: (params: Record<string, unknown>) => unknown;
   } = {},
 ) {
@@ -196,6 +197,9 @@ function mountRows(
       return history(
         (entries.find((row) => row.key === values?.sessionKey) ?? entries.at(-1))?.sessionId,
       );
+    }
+    if (method === "sessions.describe") {
+      return handlers.describe?.(values?.key) ?? {};
     }
     if (method === "sessions.subagentRecovery") {
       return handlers.recovery?.(values ?? {}) ?? { status: "inspect-only", actions: [] };
@@ -408,15 +412,16 @@ const waitingChild = (id: string): GatewaySessionRow => ({
   yieldWaitReasons: ["message"],
 });
 
-it.each(["failed", "conflicting", "delayed", "accepted"])(
-  "offers the next message wait without a roster run ID while the original receipt is %s",
+it.each(["failed", "conflicting", "delayed", "accepted", "refused", "both failed"])(
+  "checks the next message wait without a roster run ID (reconnect: %s)",
   async (receipt) => {
     const selected = waitingChild("selected");
     const delayed = createDeferred<unknown>();
     onTestFinished(() => delayed.resolve({ status: "unconfirmed", actions: [] }));
     const later = { ...recoveryTarget, runId: "run-four", generation: 4, createdAt: 456 };
     let current = recoveryTarget;
-    let failCurrent = receipt === "accepted";
+    let failCurrent = receipt === "accepted" || receipt === "refused" || receipt === "both failed";
+    const refusal = "Ask a Gateway admin to restore access.";
     const requests: Record<string, unknown>[] = [];
     const f = mountRows(() => [selected], false, {
       recovery: (request) => {
@@ -431,10 +436,13 @@ it.each(["failed", "conflicting", "delayed", "accepted"])(
           if (current === recoveryTarget) {
             return { status: "unconfirmed", actions: [] };
           }
+          if (receipt === "both failed" && failCurrent) {
+            return delayed.promise;
+          }
           if (receipt === "failed") {
             throw new Error("Receipt unavailable");
           }
-          if (receipt === "accepted") {
+          if (receipt === "accepted" || receipt === "refused") {
             return { status: "accepted", operation: "resume", target: recoveryTarget, actions: [] };
           }
           return receipt === "delayed"
@@ -442,6 +450,9 @@ it.each(["failed", "conflicting", "delayed", "accepted"])(
             : { status: "accepted", operation: "takeover", target: recoveryTarget, actions: [] };
         }
         if (current === later && failCurrent) {
+          if (receipt !== "accepted") {
+            return { status: "rejected", actions: [], reason: refusal };
+          }
           throw new Error("Checkpoint unavailable");
         }
         return { status: "available", actions: ["resume", "takeover"], target: current };
@@ -457,8 +468,17 @@ it.each(["failed", "conflicting", "delayed", "accepted"])(
     f.connection.publish({ phase: "reconnecting" });
     f.connection.publish({ phase: "connected" });
     if (failCurrent) {
-      await waitForSolid(() => expect(f.panel.textContent).toContain("Checkpoint unavailable"));
-      await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+      const message = receipt === "accepted" ? "Checkpoint unavailable" : refusal;
+      await waitForSolid(() => expect(f.panel.textContent).toContain(message));
+      if (receipt === "both failed") {
+        delayed.reject(new Error("Receipt unavailable"));
+        await nextFrame();
+        expect(f.panel.textContent).toContain(refusal);
+      } else {
+        await waitForSolid(() =>
+          expect(f.panel.textContent).toContain("Recovery request accepted"),
+        );
+      }
       expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
       failCurrent = false;
       f.find(recoveryButtons)!.click();
@@ -491,68 +511,113 @@ it.each(["failed", "conflicting", "delayed", "accepted"])(
       { ...inspect, action: "resume", target: recoveryTarget },
       { ...inspect, action: "takeover", target: later },
     ]);
-    expect(requests.filter((request) => request.operation)).toEqual([
-      { ...inspect, operation: "resume", target: recoveryTarget },
-      { ...inspect, operation: "resume", target: recoveryTarget },
-    ]);
+    const lookup = { ...inspect, operation: "resume", target: recoveryTarget };
+    expect(requests.filter((request) => request.operation)).toEqual(
+      receipt === "both failed" ? [lookup, lookup, lookup] : [lookup, lookup],
+    );
   },
 );
 
-it("uses the selected helper's supplying parent for takeover and reconnect", async () => {
-  const coordinator = child("coordinator");
-  const helper = { ...waitingChild("reviewer"), spawnedBy: coordinator.key };
-  coordinator.childSessions = [helper.key];
-  let reconnected = false;
-  const requests: Record<string, unknown>[] = [];
-  const f = mountRows(
-    (params) => (params?.spawnedBy === parentKey ? [coordinator] : [helper]),
-    false,
-    {
-      recovery: (request) => {
-        requests.push(request);
-        if (request.key === coordinator.key || request.parentKey !== coordinator.key) {
-          return { status: "inspect-only", actions: [] };
-        }
-        if (request.action === "takeover") {
-          throw new Error("Connection lost");
-        }
-        if (request.operation === "takeover") {
-          return reconnected
-            ? { status: "accepted", operation: "takeover", target: recoveryTarget, actions: [] }
-            : { status: "unconfirmed", actions: [] };
-        }
-        return { status: "available", actions: ["takeover"], target: recoveryTarget };
+it.each(["listed", "off-page"])(
+  "uses the selected helper's supplying parent for takeover and reconnect (%s)",
+  async (placement) => {
+    const coordinator = { ...child("coordinator"), childOwnerSessionKeys: [parentKey] };
+    const helper = {
+      ...waitingChild("reviewer"),
+      spawnedBy: coordinator.key,
+      childOwnerSessionKeys: [coordinator.key],
+    };
+    coordinator.childSessions = [helper.key];
+    let reconnected = false;
+    const requests: Record<string, unknown>[] = [];
+    const f = mountRows(
+      (params) => (params?.spawnedBy === parentKey ? [coordinator] : [helper]),
+      false,
+      {
+        list: ({ subagentView }) =>
+          reconnected && placement === "off-page"
+            ? subagentView === "finished"
+              ? page([finishedChild("other")], { hasMore: true, nextOffset: 1, totalCount: 20 })
+              : page([])
+            : undefined,
+        describe: (key) => ({
+          session: key === helper.key ? helper : key === coordinator.key ? coordinator : null,
+        }),
+        recovery: (request) => {
+          requests.push(request);
+          if (request.key === coordinator.key || request.parentKey !== coordinator.key) {
+            return { status: "inspect-only", actions: [] };
+          }
+          if (request.action === "takeover") {
+            throw new Error("Connection lost");
+          }
+          if (request.operation === "takeover") {
+            return reconnected
+              ? { status: "accepted", operation: "takeover", target: recoveryTarget, actions: [] }
+              : { status: "unconfirmed", actions: [] };
+          }
+          return { status: "available", actions: ["takeover"], target: recoveryTarget };
+        },
       },
+    );
+    const select = async (key: string) => {
+      await f.waitForCount(openSelector(false), 2);
+      f.find('[data-session-key="' + key + '"] ' + openSelector(false))!.click();
+    };
+    await select(coordinator.key);
+    await waitForSolid(() =>
+      expect(requests[0]).toMatchObject({ key: coordinator.key, parentKey }),
+    );
+    f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
+    await select(helper.key);
+    await waitForSolid(() =>
+      expect(requests.at(-1)).toMatchObject({ key: helper.key, parentKey: coordinator.key }),
+    );
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Parent takeover"));
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
+    reconnected = true;
+    f.connection.publish({ phase: "reconnecting" });
+    f.connection.publish({ phase: "connected" });
+    await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+    expect(
+      requests
+        .slice(1)
+        .every((request) => request.key === helper.key && request.parentKey === coordinator.key),
+    ).toBe(true);
+    expect(requests.filter((request) => request.action === "takeover")).toEqual([
+      { ...requests[1], action: "takeover", target: recoveryTarget },
+    ]);
+    const check = { ...requests[1], operation: "takeover", target: recoveryTarget };
+    expect(requests.filter((request) => request.operation)).toEqual([check, check]);
+  },
+);
+
+it("does not use unverified ancestry for an off-page recovery", async () => {
+  const coordinator = child("coordinator");
+  const helper = { ...waitingChild("reviewer"), childOwnerSessionKeys: [coordinator.key] };
+  const recovery = vi.fn(() => ({
+    status: "available",
+    actions: ["resume"],
+    target: recoveryTarget,
+  }));
+  const described = createDeferred();
+  const f = mountRows(() => [helper], false, {
+    list: () => page([], { hasMore: true, nextOffset: 1, totalCount: 2 }),
+    describe: (key) => {
+      if (key === coordinator.key) {
+        described.resolve();
+        return { session: coordinator };
+      }
+      return { session: key === helper.key ? helper : null };
     },
-  );
-  const select = async (key: string) => {
-    await f.waitForCount(openSelector(false), 2);
-    f.find('[data-session-key="' + key + '"] ' + openSelector(false))!.click();
-  };
-  await select(coordinator.key);
-  await waitForSolid(() => expect(requests[0]).toMatchObject({ key: coordinator.key, parentKey }));
-  f.panel.querySelector("openclaw-chat-pane")!.subagentReader?.onBack();
-  await select(helper.key);
-  await waitForSolid(() =>
-    expect(requests.at(-1)).toMatchObject({ key: helper.key, parentKey: coordinator.key }),
-  );
-  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Parent takeover"));
-  f.find(recoveryButtons)!.click();
-  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
-  reconnected = true;
-  f.connection.publish({ phase: "reconnecting" });
-  f.connection.publish({ phase: "connected" });
-  await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
-  expect(
-    requests
-      .slice(1)
-      .every((request) => request.key === helper.key && request.parentKey === coordinator.key),
-  ).toBe(true);
-  expect(requests.filter((request) => request.action === "takeover")).toEqual([
-    { ...requests[1], action: "takeover", target: recoveryTarget },
-  ]);
-  const check = { ...requests[1], operation: "takeover", target: recoveryTarget };
-  expect(requests.filter((request) => request.operation)).toEqual([check, check]);
+    recovery,
+  });
+  f.panel.showRequest = () => helper.key;
+  await described.promise;
+  await nextFrame();
+  expect(f.panel.querySelector("openclaw-chat-pane")?.sessionKey).toBe(helper.key);
+  expect(recovery).not.toHaveBeenCalled();
 });
 
 it("keeps the original action and target through failed rechecks and conflicting receipts", async () => {

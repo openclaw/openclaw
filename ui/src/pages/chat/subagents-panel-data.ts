@@ -609,6 +609,8 @@ export class SubagentsPanelData {
           const { owner, request, version } = recovery;
           this.recovery = { owner, request, version, result };
           this.changed();
+        } else if (result.reason) {
+          recovery.readError = formatUiExternalText(result.reason);
         }
         return;
       }
@@ -639,7 +641,9 @@ export class SubagentsPanelData {
         this.current(generation) &&
         !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")
       ) {
-        recovery.readError = formatUiError(error);
+        if (!check || !recovery.readError) {
+          recovery.readError = formatUiError(error);
+        }
         if (check) {
           recovery.notice = "uncertain";
         }

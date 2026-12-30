@@ -27,7 +27,7 @@ type DetailConfirmation = {
   invalidated?: boolean;
   requestedCover?: boolean;
   session?: GatewaySessionRow | null;
-  targets: SessionRowTarget[];
+  targets: (SessionRowTarget & { firstParent?: string })[];
   anchor?: string;
   parentKey?: string;
   outside?: boolean;
@@ -293,20 +293,21 @@ export class SubagentsPanelSelection {
     }
     const root = input.query;
     let uncertain = false;
-    const add = (key: string, agentId: string) => {
+    const add = (key: string, agentId: string, firstParent?: string) => {
       if (
         !check.targets.some(
           (target) => target.agentId === agentId && areUiSessionKeysEquivalent(target.key, key),
         )
       ) {
-        check.targets.push({ key, agentId });
+        check.targets.push({ key, agentId, firstParent });
       }
     };
     for (const target of check.targets) {
       if (!current()) {
         return;
       }
-      const session = await this.readInspectionTarget(target, scope, current);
+      const { key, agentId } = target;
+      const session = await this.readInspectionTarget({ key, agentId }, scope, current);
       if (!current()) {
         return;
       }
@@ -334,26 +335,24 @@ export class SubagentsPanelSelection {
         const agent =
           parseAgentSessionKey(parent)?.agentId ??
           resolveUiSessionRowAgentId(session, target.agentId);
-        if (
+        const isRoot =
           areUiSessionKeysEquivalent(parent, root.spawnedBy) &&
-          (!root.agentId || root.agentId === agent)
+          (!root.agentId || root.agentId === agent);
+        const placed = input.includeDescendants && this.placements.get(parent);
+        const anchor = isRoot ? root.spawnedBy : parent;
+        const firstParent =
+          session.childOwnerSessionKeys &&
+          (target === check.targets[0] ? anchor : target.firstParent);
+        if (
+          isRoot ||
+          (placed && resolveUiSessionRowAgentId(placed.session, input.agentId) === agent)
         ) {
-          check.anchor = root.spawnedBy;
-          if (target === check.targets[0]) {
-            check.parentKey = root.spawnedBy;
-          }
+          check.anchor = anchor;
+          check.parentKey = firstParent;
           return;
         }
         if (input.includeDescendants) {
-          const placed = this.placements.get(parent);
-          if (placed && resolveUiSessionRowAgentId(placed.session, input.agentId) === agent) {
-            check.anchor = parent;
-            if (target === check.targets[0]) {
-              check.parentKey = parent;
-            }
-            return;
-          }
-          add(parent, agent);
+          add(parent, agent, firstParent);
         }
       }
     }
