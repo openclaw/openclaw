@@ -49,9 +49,8 @@ import { sessionListResult } from "./chat-model.ts";
 import { sidebarGatewayHello } from "./gateway-methods.ts";
 import { waitForSolid } from "./solid-settle.ts";
 
-// Browser tests can load the sidebar before this helper; Chromium cannot remap an imported module.
 if (!("__vitest_browser__" in globalThis)) {
-  // mock-isolation: Keep attention health RPCs out of unit-test call-order assertions.
+  // mock-isolation: Isolate unit RPC order only; Chromium cannot remap an imported sidebar.
   vi.doMock("../components/sidebar-attention.tsx", () => ({
     SidebarAttention: () => document.createElement("openclaw-sidebar-attention"),
   }));
