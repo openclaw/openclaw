@@ -27,7 +27,12 @@ it("explains how to keep or discard an unconfirmed copy without resending", asyn
     requestHandlers: {
       "chat.send": vi.fn().mockRejectedValue(new Error("gateway closed (1006)")),
       "chat.history": () => ({
-        ...idleChatHistory(),
+        sessionInfo: {
+          ...idleChatHistory().sessionInfo,
+          sessionId: "conversation",
+          activeLeafEntryId: "origin",
+        },
+        messages: [{ role: "assistant", content: "Ready", __openclaw: { id: "origin", seq: 1 } }],
         sessionId: "conversation",
         inputReceipts: [],
       }),
@@ -41,6 +46,24 @@ it("explains how to keep or discard an unconfirmed copy without resending", asyn
     inputRunIds: [item.sendRunId],
   });
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(item.sendRunId).toEqual(expect.any(String));
+  expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+    sessionKey: host.sessionKey,
+    sessionId: "conversation",
+    expectedLeafEntryId: "origin",
+    idempotencyKey: item.sendRunId,
+  });
+  expect(host.chatDisplayedLeafEntryId).toBe("origin");
+  expect(host.chatQueue).toMatchObject([
+    {
+      id: item.id,
+      sendRunId: item.sendRunId,
+      sendAttempts: 1,
+      sendState: "held",
+      sessionId: "conversation",
+      expectedLeafEntryId: "origin",
+    },
+  ]);
   const view = renderChatView({
     sessionKey: host.sessionKey,
     historyState: host,
@@ -51,7 +74,14 @@ it("explains how to keep or discard an unconfirmed copy without resending", asyn
     onDiscardQueuedMessage: vi.fn(),
     onQueueRetry: vi.fn(),
   });
-  const status = view.querySelector(".chat-send-status [role=status]");
+  const status = await waitForSolid(() => {
+    const row = view.querySelector('.chat-send-status[data-send-state="held"] [role=status]');
+    expect(row).not.toBeNull();
+    return row;
+  });
+  expect(status?.textContent).toBe(
+    "Delivery unknown. Check without resending. Leave it here to keep your message or play your recording. Discard removes only the local copy and unblocks the queue.",
+  );
   expect(status?.textContent).toContain("Delivery unknown");
   expect(status?.textContent).toContain("without resending");
   expect(status?.textContent).toContain("local copy");
