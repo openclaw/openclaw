@@ -28,7 +28,7 @@ export class SessionOwnerFilter {
 
   get selfUserId(): string | undefined {
     const gateway = this.getGateway();
-    return gateway && (resolvedSessionOwnerProfileId(gateway) ?? rememberedProfileId(gateway));
+    return gateway && sessionOwnerIdentity(gateway).profileId;
   }
 
   get awaitingProfile(): boolean {
@@ -106,7 +106,7 @@ export class SessionOwnerFilter {
     };
     this.userIntent = true;
     const gateway = this.getGateway();
-    const selfUserId = gateway && resolvedSessionOwnerProfileId(gateway);
+    const selfUserId = gateway && sessionOwnerIdentity(gateway).resolvedProfileId;
     if (gateway && selfUserId) {
       storeSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, selfUserId, this.value);
     } else if (gateway && profileUnresolved(gateway)) {
@@ -116,30 +116,40 @@ export class SessionOwnerFilter {
   }
 }
 
-export function resolvedSessionOwnerProfileId(gateway: ApplicationGateway): string | undefined {
-  if (gateway.snapshot.phase === "connected") {
-    const viewerId = gateway.snapshot.hello?.auth?.profileActivityViewerId;
-    if (viewerId !== undefined) {
-      return viewerId ?? undefined;
-    }
-  }
-  return gatewayPresentationScope(gateway).displayUser?.id.trim();
-}
+const remembered = new WeakMap<
+  ApplicationGateway,
+  { key: string; profileId: string | undefined }
+>();
 
-let remembered: [key: string, profileId: string | undefined] | undefined;
-
-function rememberedProfileId(gateway: ApplicationGateway): string | undefined {
-  const recoveryScope = profileUnresolved(gateway) && gateway.snapshot.hello?.auth?.recoveryScope;
-  if (!recoveryScope) {
-    remembered = undefined;
-    return undefined;
+export function sessionOwnerIdentity(gateway: ApplicationGateway) {
+  const { snapshot } = gateway;
+  const { key, displayUser } = gatewayPresentationScope(gateway);
+  const viewer =
+    snapshot.phase === "connected" ? snapshot.hello?.auth?.profileActivityViewerId : undefined;
+  const account = displayUser?.id.trim();
+  const resolvedProfileId = viewer !== undefined ? (viewer ?? undefined) : account;
+  const recoveryScope = snapshot.hello?.auth?.recoveryScope;
+  if (
+    !recoveryScope ||
+    snapshot.client?.offlineRecoveryRetired ||
+    account ||
+    viewer !== undefined
+  ) {
+    return { account, profileId: resolvedProfileId, resolvedProfileId };
   }
   const scope = gatewayCredentialScope(gateway.connection.gatewayUrl);
-  const key = `${gateway.connectionRevision}\n${scope}\n${recoveryScope}`;
-  if (remembered?.[0] !== key) {
-    remembered = [key, readBootRecordProfileId(scope, recoveryScope)];
+  const cacheKey = `${key}\n${scope}\n${recoveryScope}`;
+  let record = remembered.get(gateway);
+  if (snapshot.selfUser === null) {
+    remembered.set(gateway, { key: cacheKey, profileId: undefined });
+  } else if (profileUnresolved(gateway)) {
+    if (record?.key !== cacheKey) {
+      record = { key: cacheKey, profileId: readBootRecordProfileId(scope, recoveryScope) };
+      remembered.set(gateway, record);
+    }
+    return { account: record.profileId, profileId: record.profileId, resolvedProfileId };
   }
-  return remembered[1];
+  return { account, profileId: resolvedProfileId, resolvedProfileId };
 }
 
 function profileUnresolved(gateway: ApplicationGateway): boolean {

@@ -1,7 +1,12 @@
 /* @vitest-environment jsdom */
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { SessionCatalog } from "../../../packages/gateway-protocol/src/index.ts";
+import type {
+  SessionCatalog,
+  SessionCatalogProfileRelation,
+} from "../../../packages/gateway-protocol/src/index.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import type { ApplicationGatewaySnapshot } from "../app/context.ts";
 import {
   catalogPage,
@@ -66,6 +71,7 @@ function freshHosts(
 async function mountTab(
   request: ReturnType<typeof createGatewayRequestMock>,
   selfUser?: ApplicationGatewaySnapshot["selfUser"],
+  rememberReader = false,
 ) {
   const gateway = createGatewayHarness(createTestGatewayClient(request));
   gateway.publish({
@@ -78,6 +84,24 @@ async function mountTab(
       },
     } as ApplicationGatewaySnapshot["hello"],
   });
+  if (rememberReader) {
+    const recoveryScope = gateway.gateway.snapshot.client!.recoveryScope!;
+    const hello = gateway.gateway.snapshot.hello!;
+    gateway.publish({
+      hello: {
+        ...hello,
+        auth: { ...hello.auth!, recoveryScope },
+        policy: { ...hello.policy, hasMultipleSessionSharingIdentities: true },
+      },
+    });
+    const { gatewayUrl } = gateway.gateway.connection;
+    const scope = gatewayCredentialScope(gatewayUrl);
+    localStorage.setItem(
+      `openclaw.control.bootRecord.v1:${scope}`,
+      JSON.stringify(makeBootRecord(scope, { recoveryScope, profileId: "reader" })),
+    );
+    storeSidebarSessionOwnerFilter(gatewayUrl, "reader", { ownerId: "reader", involvingMe: false });
+  }
   const { sidebar } = await mountSidebar(
     gateway.gateway,
     createSessions("main", ["agent:main:main"]),
@@ -632,14 +656,120 @@ it("keeps support across incomplete lists but forgets it on final absence and cl
   expectRows(owner, ["replacement"]);
 });
 
+const mySessions: SessionCatalogProfileRelation = { relationship: "owned", target: { type: "me" } };
+
+function rememberedPage(id: string, cursor?: string) {
+  const page = relationPage(id, cursor);
+  page.catalogs[0]!.hosts[0]!.profileRelation = mySessions;
+  return page;
+}
+
+async function mountRememberedViewer() {
+  const pending = createDeferred<ReturnType<typeof relationPage>>();
+  const request = createGatewayRequestMock()
+    .mockResolvedValueOnce(relationPage("unfiltered"))
+    .mockResolvedValueOnce(rememberedPage("head", "more"))
+    .mockResolvedValueOnce(rememberedPage("deep", "last"))
+    .mockResolvedValueOnce(rememberedPage("current", "next"))
+    .mockReturnValueOnce(pending.promise);
+  const { owner, gateway, sidebar } = await mountTab(request, undefined, true);
+  const self = createDeferred<ApplicationGatewaySnapshot["selfUser"]>();
+  const identified = self.promise.then((selfUser) => gateway.publish({ selfUser }));
+  owner.refreshPresentation();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sidebar.sessionOwnerFilterId).toBe("reader");
+  expectRows(owner, ["head"]);
+  await owner.loadMoreSessionCatalog("beam");
+  expectRows(owner, ["head", "deep"]);
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request.mock.calls[2]?.[1]).toMatchObject({ cursors: { "gateway:local": "more" } });
+  const depths = new Map(owner.sessionCatalogPageDepths);
+  expect(depths.size).toBe(1);
+  return { owner, gateway, sidebar, request, depths, pending, self, identified };
+}
+
+it.each(["startup", "reconnect"])(
+  "keeps the remembered My sessions window as users.self settles during %s",
+  async (phase) => {
+    const { owner, gateway, sidebar, request, depths, pending, self, identified } =
+      await mountRememberedViewer();
+    if (phase === "reconnect") {
+      const { hello } = gateway.gateway.snapshot;
+      gateway.publish({ phase: "reconnecting", hello: null });
+      owner.refreshPresentation();
+      expectRows(owner, ["head", "deep"]);
+      gateway.publish({ phase: "connected", hello });
+      owner.refreshPresentation();
+      expect(owner.sessionCatalogPageDepths).toEqual(depths);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(request.mock.calls[4]?.[1]).toMatchObject({ cursors: { "gateway:local": "next" } });
+    }
+    const generation = owner.sessionScopeGeneration;
+    self.resolve({ id: "reader", name: "Reader" });
+    await identified;
+    owner.refreshPresentation();
+    expect(owner.sessionScopeGeneration).toBe(generation);
+    expect(owner.sessionCatalogPageDepths).toEqual(depths);
+    expect(sidebar.sessionOwnerFilterId).toBe("reader");
+    expect(owner.sessionCatalogProfileRelation).toEqual(mySessions);
+    if (phase === "reconnect") {
+      pending.resolve(rememberedPage("current-deep"));
+      await vi.advanceTimersByTimeAsync(0);
+      expectRows(owner, ["current", "current-deep"]);
+    } else {
+      expectRows(owner, ["head", "deep"]);
+    }
+    expect(request).toHaveBeenCalledTimes(phase === "reconnect" ? 5 : 3);
+    for (const [, params] of request.mock.calls.slice(1)) {
+      expect(params).toHaveProperty("profileRelation", mySessions);
+    }
+  },
+);
+
+it.each(["account", "recovery", "removal", "profile"])(
+  "withdraws remembered rows and in-flight pagination on a change of %s",
+  async (change) => {
+    const { owner, gateway, request, pending, self, identified } = await mountRememberedViewer();
+    const refresh = owner.refreshSessionCatalogs();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request.mock.calls[4]?.[1]).toMatchObject({ cursors: { "gateway:local": "next" } });
+    if (change === "profile") {
+      const hello = gateway.gateway.snapshot.hello!;
+      gateway.publish({
+        hello: { ...hello, auth: { ...hello.auth!, profileActivityViewerId: "other" } },
+      });
+    } else if (change === "recovery") {
+      const hello = gateway.gateway.snapshot.hello!;
+      gateway.publish({
+        hello: { ...hello, auth: { ...hello.auth!, recoveryScope: "other-scope" } },
+      });
+    } else {
+      self.resolve(change === "removal" ? null : { id: "other", name: "Other" });
+      await identified;
+    }
+    owner.refreshPresentation();
+    expect(owner.sessionCatalogPageDepths.size).toBe(0);
+    expect(owner.sessionCatalogs).toEqual([]);
+    pending.resolve(rememberedPage("late"));
+    await refresh;
+    expect(owner.sessionCatalogs).toEqual([]);
+    if (change === "removal") {
+      gateway.publish({ selfUser: undefined });
+      owner.refreshPresentation();
+      expect(owner.sessionCatalogs).toEqual([]);
+      expect(owner.sessionCatalogProfileRelation).toBeUndefined();
+    }
+  },
+);
+
 it.each(["reader", "other"])(
   "keeps the selected owner %s and expanded pages while the account rehydrates",
   async (ownerId) => {
     const user = { id: "reader", name: "Reader" };
-    const relation = {
+    const relation: SessionCatalogProfileRelation = {
       relationship: "owned",
       target: ownerId === user.id ? { type: "me" } : { type: "local-profile", id: ownerId },
-    } as const;
+    };
     const owned = (id: string, cursor?: string) => {
       const page = relationPage(id, cursor);
       page.catalogs[0]!.hosts[0]!.profileRelation = relation;

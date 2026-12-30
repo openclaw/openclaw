@@ -72,7 +72,7 @@ import {
 } from "./session-data-events.ts";
 import { SessionLineageOwner } from "./session-lineage.ts";
 import { SessionMutationOwner } from "./session-mutation-scope.ts";
-import { resolvedSessionOwnerProfileId } from "./session-owner-filter.ts";
+import { sessionOwnerIdentity } from "./session-owner-filter.ts";
 import { SidebarOwnerSessionCounts } from "./sidebar-owner-session-counts.ts";
 
 const chipUnreadQuery = {
@@ -180,7 +180,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     return selectSessionCatalogProfileRelation(
       this.sessionCatalogLive.supportsProfileRelation,
       this.inputs.sidebarSessionOwnerFilter(),
-      resolvedSessionOwnerProfileId(this.context.gateway),
+      sessionOwnerIdentity(this.context.gateway).profileId,
     );
   }
   sessionCatalogAgentId: string | null = null;
@@ -506,7 +506,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     let viewerChanged = false;
     if (gateway.snapshot.phase === "connected") {
       const previous = this.catalogViewer;
-      const { key, displayUser } = gatewayPresentationScope(gateway);
+      const { key } = gatewayPresentationScope(gateway);
       const profile = gateway.snapshot.hello?.auth?.profileActivityViewerId;
       const retainedAbsence =
         previous?.account === null &&
@@ -514,7 +514,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         previous.profile === profile &&
         gateway.snapshot.selfUser === undefined;
       const account =
-        gateway.snapshot.selfUser === null || retainedAbsence ? null : displayUser?.id;
+        gateway.snapshot.selfUser === null || retainedAbsence
+          ? null
+          : sessionOwnerIdentity(gateway).account;
       const firstHydration = previous?.account === undefined && typeof account === "string";
       viewerChanged =
         previous?.presentation !== key ||
@@ -522,7 +524,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
         (previous.account !== account && !firstHydration);
       this.catalogViewer = { presentation: key, profile, account };
     }
-    const relationKey = JSON.stringify(this.sessionCatalogProfileRelation);
+    const relationKey =
+      gateway.snapshot.phase === "connected"
+        ? JSON.stringify(this.sessionCatalogProfileRelation)
+        : this.catalogRelationKey;
     const relationChanged = relationKey !== this.catalogRelationKey;
     if (
       !viewerChanged &&
