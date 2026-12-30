@@ -205,7 +205,10 @@ function* iterateContextSource<T extends ContextEntry>(
       pending.clear();
     }
     for (; cursor < at; cursor++) {
-      const candidate = pathEntries[cursor]!;
+      const candidate = pathEntries[cursor];
+      if (!candidate) {
+        throw new Error(`Missing session context entry at index ${cursor}`);
+      }
       if (retiresPendingBackgroundResults(candidate.type)) {
         pending.clear();
       } else if (candidate.type === "message" && source.pending(candidate)) {
