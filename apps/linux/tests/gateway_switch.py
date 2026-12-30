@@ -552,14 +552,20 @@ class GatewaySwitchFixture(GatewayFixture):
         # XDG can still name the installed package while that removal holds.
         system_index = launcher.with_name("mimeinfo.cache")
         system_index.write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
-        for preference in (preferences, launcher.with_name("mimeapps.list")):
+        package_list = launcher.with_name("mimeapps.list")
+        for preference in (preferences, applications / "mimeapps.list", package_list):
             preference.write_text(f"[Removed Associations]\n{mime}={launcher.name};\n")
             saved = {p: p.read_bytes() for p in (preference, launcher, system_index)}
+            # GLib can still list the package beside its own cache. Both
+            # higher-priority user removals must leave GIO without a handler.
+            before = self.chrome.command("gio", "mime", mime).splitlines()[0]
+            if preference != package_list and not before.startswith("No default applications"):
+                raise RuntimeError("GIO did not honor the user removal before launch")
             app = restart_for_registration()
             if generated.exists() or cache.exists() or any(p.read_bytes() != v for p, v in saved.items()):
                 raise RuntimeError("Registration replaced a removed package under another ID")
-            if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
-                raise RuntimeError("The removed package returned in GIO")
+            if self.chrome.command("gio", "mime", mime).splitlines()[0] != before:
+                raise RuntimeError("Startup changed GIO's existing package removal decision")
             preference.unlink()
         system_index.unlink()
         app = restart_for_registration()
