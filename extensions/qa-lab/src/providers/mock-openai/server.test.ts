@@ -2005,6 +2005,13 @@ describe("qa mock openai server", () => {
     expect(current.call_id).not.toBe(id);
     expect(await openAiReply(server, [created])).toBe("");
     expect(await openAiReply(server, [current])).toBe(marker);
+    const pending = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const replacement = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
+    const pendingId = callIdOf(pending, "write");
+    const replacementId = callIdOf(replacement, "write");
+    expect(replacementId).not.toBe(pendingId);
+    expect(await openAiReply(server, [toolResult(pendingId, compactionNoChange)])).toBe("");
+    expect(await openAiReply(server, [toolResult(replacementId, compactionNoChange)])).toBe(marker);
   });
 
   it("credits a late predecessor only for the pending replacement's identical write", async () => {
