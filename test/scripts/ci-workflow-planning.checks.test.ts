@@ -1405,18 +1405,24 @@ describe("ci workflow guards", () => {
     ]);
   });
 
-  it.each(["github", "hybrid"] as const)(
-    "distributes each compiler partition once on a capable frozen %s target",
-    (profile) => {
+  it.each([
+    ["github", true],
+    ["hybrid", true],
+    ["github", false],
+  ] as const)(
+    "distributes each compiler partition once on a capable frozen %s target (release context %s)",
+    (profile, targetContextCompatibility) => {
       const { outputs } = runBundledManifest({
         eventName: "workflow_dispatch",
         historicalCompatibility: false,
-        targetContextCompatibility: true,
+        targetContextCompatibility,
         releaseGate: false,
         runnerProfile: profile,
         changedCoreTestSupport: true,
         changedPaths: [],
       });
+      expect(outputs.frozen_target).toBe("true");
+      expect(outputs.compatibility_target).toBe(String(targetContextCompatibility));
       expect(outputs.pair_core_type_stripes).toBe("false");
       expect(readJsonOutput(outputs, "core_type_matrix").include).toEqual(
         [1, 2, 3, 4, 5].map((stripe) => ({ stripe })),

@@ -1108,7 +1108,7 @@ const extensionLintRows = compactExtensionLint
   : [1, 2, 3, 4, 5, 6].map((stripe) => ({ stripe }));
 const coreTypeScript = "scripts/run-tsgo-core-test-shards.mts";
 const frozenRunner =
-  compatibilityTarget &&
+  frozenTarget &&
   usesHostedRunnerProfile &&
   targetWorkflow.includes("hosted-runner-profile-contract-v1") &&
   existsSync(coreTypeScript)
