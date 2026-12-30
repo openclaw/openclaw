@@ -241,14 +241,23 @@ function splitQuotedArgs(
       }
       break;
     }
-    if (rejectShellSyntax && /[*?[]/u.test(ch)) {
+    const checkArgv = rejectShellSyntax && !redirectTarget;
+    if (
+      checkArgv &&
+      redirects &&
+      (ch === "~" || (redirects.zsh && ch === "=")) &&
+      /[^\S \t\n]/u.test(raw[i - 1] ?? "")
+    ) {
+      return null;
+    }
+    if (checkArgv && /[*?[]/u.test(ch)) {
       if (!options?.onUnquotedGlob) {
         return null;
       }
       options.onUnquotedGlob(tokens.length);
     }
     if (
-      rejectShellSyntax &&
+      checkArgv &&
       (ch === "#" ||
         ch === "^" ||
         (ch === "=" &&
@@ -257,7 +266,7 @@ function splitQuotedArgs(
       options?.onUnquotedZshExpansion?.(tokens.length);
     }
     if (
-      rejectShellSyntax &&
+      checkArgv &&
       ch === "~" &&
       (!options?.allowLiteralTilde || !wordStarted || /[=:]$/u.test(buf))
     ) {

@@ -365,7 +365,7 @@ function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   };
 }
 
-function redirectedLoginCommand(words: string[]): string[] | null {
+function redirectedLoginCommand(words: string[]): string[] | SystemRunBindingFailure | null {
   let first = 0;
   for (const word of words) {
     const assignment = word.replace(/^(\w+)\+=/u, "$1=");
@@ -392,22 +392,31 @@ function redirectedLoginCommand(words: string[]): string[] | null {
     }
     const entries = argv.slice(env.commandIndex, index).filter(isEnvAssignmentToken);
     child = argv.slice(index);
-    let cleared = false;
+    let needsAbsolutePath = false;
     let skip = 0;
     for (; skip < options.length; skip++) {
       const flag = options[skip];
-      if (flag === "-i" || flag === "--ignore-environment" || flag === "-") {
-        cleared = true;
+      if (flag === "--unset" || /^-i*u$/u.test(flag)) {
+        needsAbsolutePath = true;
+        skip++;
+      } else if (
+        flag === "-" ||
+        flag === "--ignore-environment" ||
+        flag.startsWith("--unset=") ||
+        /^-i+$/u.test(flag) ||
+        /^-i*u.+/u.test(flag)
+      ) {
+        needsAbsolutePath = true;
       } else if ((flag === "-C" || flag === "--chdir") && options[skip + 1] === ".") {
         skip++;
       } else if (flag !== "-C." && flag !== "--chdir=.") {
         break;
       }
     }
-    if (cleared) {
+    if (needsAbsolutePath) {
       const chain = resolveExecWrapperTrustPlan(child).dispatchChain;
       if (!chain?.every(([file]) => path.isAbsolute(file ?? ""))) {
-        return null;
+        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
       if (options[skip] === "--") {
         skip++;
@@ -612,16 +621,15 @@ async function prepareMutableFileBindingsForArgv(params: {
         payloadArgv = splitPayload(text);
       }
       const sourceArgv = payloadArgv ?? undefined;
-      if (
-        !payloadArgv ||
-        (redirectedLogin &&
-          (expansions.size ||
-            (/[^\S \t\n]/u.test(text) && hasUnquotedShellExpansionSource(text, zsh))))
-      ) {
+      if (!payloadArgv || (redirectedLogin && expansions.size)) {
         redirectedLogin = false;
         payloadArgv = await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env);
       } else if (redirectedLogin) {
-        payloadArgv = redirectedLoginCommand(payloadArgv);
+        const command = redirectedLoginCommand(payloadArgv);
+        if (command && !Array.isArray(command)) {
+          return command;
+        }
+        payloadArgv = command;
       }
       if (!payloadArgv) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
