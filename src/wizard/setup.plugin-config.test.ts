@@ -309,6 +309,28 @@ describe("setupPluginConfig", () => {
     });
   });
 
+  it("leaves no gap in a list when the plugin refuses the skipped entry's value", async () => {
+    manifest(
+      { "accounts[0].enabled": {}, "accounts[1].enabled": {} },
+      objectSchema({
+        accounts: {
+          type: "array",
+          items: objectSchema({ enabled: { type: "boolean", const: true } }),
+        },
+      }),
+    );
+    const prompts = prompter();
+    vi.mocked(prompts.select).mockImplementation(async ({ message, options, initialValue }) =>
+      message === "accounts[1].enabled"
+        ? options.find(({ label }) => label === "Yes")!.value
+        : initialValue!,
+    );
+    const result = await configure(pluginConfig(), prompts);
+    expect(result.plugins?.entries?.fixture?.config).toStrictEqual({
+      accounts: [{ enabled: false }, { enabled: true }],
+    });
+  });
+
   it("does not ask again for an entry of a cleared list", async () => {
     manifest(
       { names: {}, "names[1]": {} },

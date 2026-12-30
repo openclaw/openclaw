@@ -343,7 +343,7 @@ async function promptPluginFields(params: {
         ...config.plugins?.entries,
         [plugin.id]: {
           ...config.plugins?.entries?.[plugin.id],
-          config: settingsWithout(skipped),
+          config: settingsWithout(needed === undefined ? [] : skipped),
         },
       },
     },
