@@ -82,6 +82,119 @@ describe("transient outbox delivery recovery", () => {
     },
   );
 
+  it.each(["quota", "ack", "lost ack"] as const)(
+    "commits the reviewed key and leaf before writing a frame (%s)",
+    async (scenario) => {
+      const pending = new GatewayPendingRequests({
+        createRequestId: () => "wire",
+        createRequestError: (error) => new GatewayRequestError(error),
+        nowMs: Date.now,
+      });
+      const frames: RequestFrame[] = [];
+      let stored: ChatQueueItem | undefined;
+      const history = {
+        messages: [{ role: "assistant", content: "Previous" }],
+        sessionId: "original",
+        sessionInfo: {
+          ...idleChatHistory().sessionInfo,
+          sessionId: "original",
+          activeLeafEntryId: "anchor",
+          lifecycleRevision: "one",
+        },
+      };
+      let reject = true;
+      const host = makeChatHost({
+        currentSessionId: "original",
+        chatMessage: "Keep this",
+        client: clientWithRequest((method, params, options) => {
+          if (method !== "chat.send") {
+            return Promise.resolve(history);
+          }
+          if (reject) {
+            reject = false;
+            return Promise.reject(
+              new GatewayRequestError({ code: "INVALID_REQUEST", message: "Rejected" }),
+            );
+          }
+          const write = sessionStorage.setItem.bind(sessionStorage);
+          const quota = vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+            if (scenario === "quota" && value.includes("anchor")) {
+              throw new DOMException("quota exceeded", "QuotaExceededError");
+            }
+            write(key, value);
+          });
+          return pending
+            .request(
+              {
+                send(raw) {
+                  frames.push(JSON.parse(raw));
+                  stored = listStoredChatOutboxes(host)[0]?.queue[0];
+                  if (scenario === "ack") {
+                    pending.handleResponse({
+                      type: "res",
+                      id: frames[0]!.id,
+                      ok: true,
+                      payload: started(params),
+                    });
+                  } else {
+                    pending.flush(new Error("gateway closed (1006)"));
+                  }
+                },
+              },
+              method,
+              params,
+              options,
+            )
+            .finally(() => quota.mockRestore());
+        }),
+      });
+      await loadChatHistory(host, { deferBranches: true });
+      await handleSendChat(host);
+      const failed = host.chatQueue[0]!;
+      expect(failed.sendState).toBe("failed");
+      host.chatMessage = "New draft";
+      await retryQueuedChatMessage(host, failed.id, { source: "user" });
+      expect(host.chatMessage).toBe("New draft");
+      if (scenario === "quota") {
+        expect(frames).toHaveLength(0);
+        expect(host.chatQueue[0]?.text).toBe("Keep this");
+        return;
+      }
+      expect(frames).toHaveLength(1);
+      const key = requireRecord(frames[0]!.params, "reviewed").idempotencyKey;
+      expect(key).not.toBe(failed.sendRunId);
+      expect(stored).toMatchObject({
+        sendRunId: key,
+        expectedLeafEntryId: "anchor",
+        sessionId: "original",
+        text: "Keep this",
+      });
+      if (scenario === "ack") {
+        expectDrained(host);
+        return;
+      }
+      reloadChatDocumentStorage([]);
+      const restored = makeChatHost({
+        currentSessionId: "original",
+        chatDisplayedLeafEntryId: "other",
+        requestHandlers: {
+          "chat.history": {
+            ...history,
+            sessionInfo: { ...history.sessionInfo, activeLeafEntryId: "other" },
+          },
+        },
+      });
+      onTestFinished(chatOutboxOwner(restored).subscribe(restored));
+      await resumeStoredChatOutboxes(restored);
+      expect(requestCalls(restored.request, "chat.send")).toHaveLength(0);
+      expect(restored.chatQueue[0]).toMatchObject({
+        sendRunId: key,
+        expectedLeafEntryId: "anchor",
+        sendState: "held",
+      });
+    },
+  );
+
   it("does not replay a written reviewed frame after losing its acknowledgement", async () => {
     const frames: RequestFrame[] = [];
     const issued = Promise.withResolvers<void>();
@@ -148,6 +261,51 @@ describe("transient outbox delivery recovery", () => {
       sendState: "held",
       expectedLeafEntryId: "anchor",
       sendRunId: requireRecord(frames[0]!.params, "frame").idempotencyKey,
+    });
+  });
+
+  it("does not infer that an unqualified media failure is safe to repeat after reload", async () => {
+    const send = vi
+      .fn(started)
+      .mockRejectedValueOnce(gatewayRequestError("UNAVAILABLE", "Failed to prepare attachments"));
+    const host = makeChatHost({
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "anchor",
+      chatMessage: "",
+      chatAttachments: [
+        {
+          id: "clip",
+          fileName: "voice.wav",
+          mimeType: "audio/wav",
+          recordedAudio: true,
+          recordingRevision: "recorded",
+          dataUrl:
+            "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==",
+        },
+      ],
+      requestHandlers: { "chat.send": send },
+    });
+    await handleSendChat(host);
+    const held = host.chatQueue[0]!;
+    expect(held.attachmentPayload).toBeDefined();
+    reloadChatDocumentStorage(held.attachments ?? []);
+    const restored = makeChatHost({
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "anchor",
+      requestHandlers: {
+        "chat.send": send,
+        "chat.history": { ...idleChatHistory(), sessionId: "original", inputReceipts: [] },
+      },
+    });
+    onTestFinished(chatOutboxOwner(restored).subscribe(restored));
+    await resumeStoredChatOutboxes(restored);
+    await retryQueuedChatMessage(restored, held.id, { source: "user" });
+    expect(send).toHaveBeenCalledOnce();
+    expect(restored.chatQueue[0]).toMatchObject({
+      sendState: "held",
+      sendRunId: held.sendRunId,
+      expectedLeafEntryId: "anchor",
+      attachmentPayload: held.attachmentPayload,
     });
   });
 

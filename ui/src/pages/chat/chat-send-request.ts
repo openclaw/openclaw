@@ -72,7 +72,7 @@ export async function requestChatSend(
     replyToId?: string;
     expectedLeafEntryId?: string | null;
     settingsPrepared?: boolean;
-    onReviewedSend?: (leaf: string | null | undefined) => void;
+    commitReviewedSend?: (leaf: string | null | undefined) => void;
     widgetPrompt?: true;
   },
   pickerScope: "live" | "stored" = "live",
@@ -179,8 +179,9 @@ export async function requestChatSend(
         : notify && !params.detachedCommand && !params.intent
           ? () => notify(client, params.runId)
           : undefined;
+    const matchesLeaf = (leaf?: string | null) => Boolean(leaf) && leaf === expectedLeafEntryId;
     if (sent) {
-      submittedChatLeaves.set(sent, (leaf) => Boolean(leaf) && leaf === expectedLeafEntryId);
+      submittedChatLeaves.set(sent, matchesLeaf);
     }
     payload = await client.request(
       "chat.send",
@@ -213,16 +214,23 @@ export async function requestChatSend(
       {
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
-        ...(params.onReviewedSend
+        ...(params.commitReviewedSend
           ? {
-              onSent: () => {
-                params.onReviewedSend?.(expectedLeafEntryId);
-                onSent?.();
+              beforeSend: () => {
+                params.commitReviewedSend?.(expectedLeafEntryId);
+                if (sent) {
+                  const id = sent.id;
+                  sent = state.chatQueue.find(
+                    (item) => item.id === id && item.sendRunId === params.runId,
+                  );
+                  if (sent) {
+                    submittedChatLeaves.set(sent, matchesLeaf);
+                  }
+                }
               },
             }
-          : onSent
-            ? { onSent }
-            : {}),
+          : {}),
+        ...(onSent ? { onSent } : {}),
         ...(params.detachedCommand
           ? { detachedCommand: true }
           : params.resentOnReconnect

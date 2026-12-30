@@ -21,6 +21,7 @@ export type GatewayProtocolRequestOptions = {
   timeoutMs?: number | null;
   initialHistoryResponseWindow?: boolean | "afterHello" | { beforeHelloMs: number };
   expectFinal?: boolean;
+  beforeSend?: () => void;
   onSent?: (requestId: string) => void;
   onAccepted?: (payload: unknown) => void;
   signal?: AbortSignal;
