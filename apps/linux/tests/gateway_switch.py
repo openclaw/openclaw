@@ -401,7 +401,11 @@ class GatewaySwitchFixture(GatewayFixture):
 
         # A desktop can also persist a removal outside the launcher itself.
         removed = f"[Removed Associations]\n{mime}={generated.name};\n".encode()
-        for entry in (original, original.replace(b" %u\n", b" --user-option %u\n", 1)):
+        for entry in (
+            original,
+            original.replace(b" %u\n", b" --user-option %u\n", 1),
+            original.replace(f"MimeType={mime};".encode(), f"MimeType={mime};text/plain;".encode()),
+        ):
             generated.write_bytes(entry)
             cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\ntext/plain=editor.desktop;\n")
             preferences.write_bytes(removed)
@@ -409,6 +413,8 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The test cache did not retain the removed association")
             app = restart_for_registration()
             expect_no_handler()
+            if b"text/plain;" in entry and b"MimeType=text/plain;" not in generated.read_bytes().splitlines():
+                raise RuntimeError("Removing the scheme also withdrew a different MIME type")
             if preferences.read_bytes() != removed or "text/plain=editor.desktop;" not in cache.read_text().splitlines():
                 raise RuntimeError("Removing one stale association changed another preference")
             if shutil.which("update-desktop-database"):
@@ -419,7 +425,7 @@ class GatewaySwitchFixture(GatewayFixture):
             preferences.unlink()
             app = restart_for_registration()
             expect_handler(generated.name)
-            if sorted(generated.read_bytes().splitlines()) != sorted(entry.splitlines()):
+            if generated.read_bytes() != entry:
                 raise RuntimeError("Re-enabling the association changed the launcher")
             if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
                 raise RuntimeError("Clearing the removal did not restore ordinary discovery")

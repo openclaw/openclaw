@@ -870,12 +870,12 @@ pub(crate) fn register_linux(
         // no cache answers. Withdraw our declaration too. Only a withdrawal
         // we recorded can be undone when the user clears the removal.
         const WITHDRAWN: &str = "X-OpenClaw-Removed";
-        let withdraw = removed
-            && entry
-                .value("Desktop Entry", "MimeType")
-                .is_ok_and(|value| value.strip_suffix(';') == Some(mime.as_str()));
+        let declared = entry.value("Desktop Entry", "MimeType").ok();
+        let types = declared.as_deref().unwrap_or_default();
+        let advertises = types.split(';').any(|value| value == mime);
+        let withdraw = removed && advertises;
         let restore = !removed
-            && !entry.has_key("Desktop Entry", "MimeType")?
+            && declared.is_some()
             && entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
@@ -883,11 +883,20 @@ pub(crate) fn register_linux(
         // retain its arguments, but it must not bypass that removal.
         if (withdraw || restore) && stock && registered.is_some() && !custom_launch(&entry)? {
             if withdraw {
-                entry.remove_key("Desktop Entry", "MimeType")?;
+                // Updating the key in place preserves other types and the
+                // position of a legacy Exec appended by Tauri.
+                let remaining = types
+                    .split(';')
+                    .filter(|value| *value != mime)
+                    .collect::<Vec<_>>()
+                    .join(";");
+                entry.set_value("Desktop Entry", "MimeType", &remaining);
                 entry.set_string("Desktop Entry", WITHDRAWN, &mime);
             } else {
                 entry.remove_key("Desktop Entry", WITHDRAWN)?;
-                entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
+                if !advertises {
+                    entry.set_value("Desktop Entry", "MimeType", &format!("{mime};{types}"));
+                }
             }
             entry.save_to_file(&file)?;
             // Re-enable discovery behind existing routers. An empty user
