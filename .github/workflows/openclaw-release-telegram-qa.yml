@@ -1484,16 +1484,23 @@ jobs:
                       match = re.fullmatch(r'\.qa-telegram-([1-9][0-9]{0,9})', entry.name)
                       if not match or len(frames) >= 128:
                           sys.exit(1)
-                      fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                      try:
+                          fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                      except OSError:
+                          continue
                       try:
                           st = os.fstat(fd)
                           if (not stat.S_ISREG(st.st_mode) or st.st_dev != info.st_dev or st.st_nlink != 1
                                   or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600 or st.st_size != 64):
-                              sys.exit(1)
-                          total, *counts = struct.unpack('<16I', os.read(fd, 65))
-                          if total > 131072 or total != sum(counts):
-                              sys.exit(1)
-                          frames[match[1]] = counts
+                              continue
+                          data = os.read(fd, 65)
+                          if len(data) != 64:
+                              continue
+                          total, *counts = struct.unpack('<16I', data)
+                          if total <= 131072 and total == sum(counts):
+                              frames[match[1]] = counts
+                      except OSError:
+                          continue
                       finally:
                           os.close(fd)
               os.close(directory)
@@ -2285,10 +2292,160 @@ jobs:
           echo "Isolated Telegram SUT UID still owns processes after terminal cleanup." >&2
           exit 1
 
+      - name: Finalize trusted Telegram execution evidence
+        id: finalize_boundary
+        if: always() && steps.terminate_sut.outputs.quiescent == 'true' && steps.run_lane.outputs.output_dir != ''
+        env:
+          BOUNDARY_EVIDENCE_DIR: ${{ steps.create_sut.outputs.boundary_evidence_dir }}
+          CANDIDATE_ROOT: ${{ steps.create_sut.outputs.candidate_root }}
+          OUTPUT_DIR: ${{ steps.run_lane.outputs.output_dir }}
+          RUN_LANE_OUTCOME: ${{ steps.run_lane.outcome }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          context_path="${BOUNDARY_EVIDENCE_DIR}/context.json"
+          runtime_path="${BOUNDARY_EVIDENCE_DIR}/runtime-boundary.json"
+          aggregate_name="telegram-sut-boundary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          aggregate_path="${OUTPUT_DIR}/${aggregate_name}"
+          shopt -s nullglob
+          retain_lease_paths=("${BOUNDARY_EVIDENCE_DIR}"/retain-credential-lease-*.json)
+          ((${#retain_lease_paths[@]} == 0))
+
+          jq -e \
+            --arg runId "$GITHUB_RUN_ID" \
+            --argjson runAttempt "$GITHUB_RUN_ATTEMPT" \
+            --arg targetSha "$TARGET_SHA" \
+            '
+              .version == 1 and
+              .kind == "telegram-sut-boundary" and
+              .runId == $runId and
+              .runAttempt == $runAttempt and
+              (.workflowSha | test("^[a-f0-9]{40}$")) and
+              .targetSha == $targetSha and
+              (.candidateArtifact.id | test("^[1-9][0-9]*$")) and
+              (.candidateArtifact.name | length > 0) and
+              (.candidateArtifact.digest | test("^[a-f0-9]{64}$")) and
+              .candidateArtifact.runId == $runId and
+              .candidateArtifact.runAttempt == $runAttempt and
+              (.candidateArtifact.fileName | length > 0) and
+              (.candidateArtifact.sha256 | test("^[a-f0-9]{64}$")) and
+              .candidateArtifact.sourceSha == $targetSha and
+              (.candidateArtifact.version | length > 0)
+            ' "$context_path" >/dev/null
+
+          # The archive and source tree were independently attested before this step.
+          # A tracked contract opts legacy candidates into the pre-boundary evidence shape.
+          legacy_contract_path="${CANDIDATE_ROOT}/qa/contracts/telegram-execution-evidence.json"
+          if [[ -e "$legacy_contract_path" || -L "$legacy_contract_path" ]]; then
+            [[ -f "$legacy_contract_path" && ! -L "$legacy_contract_path" ]]
+            candidate_version="$(jq -er '.candidateArtifact.version' "$context_path")"
+            jq -e --arg candidateVersion "$candidate_version" '
+              (keys | sort) == ["candidateVersion", "kind", "mode", "version"] and
+              .version == 1 and
+              .kind == "openclaw-release-telegram-execution-evidence" and
+              .mode == "legacy-direct-runner-v1" and
+              .candidateVersion == $candidateVersion
+            ' "$legacy_contract_path" >/dev/null
+            jq --arg executionMode "legacy-direct-runner-v1" \
+              '. + {executionMode: $executionMode}' "$context_path" >"$aggregate_path"
+            chmod 0600 "$aggregate_path"
+            echo "aggregate_path=$aggregate_path" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          runtime_parts=("${BOUNDARY_EVIDENCE_DIR}"/runtime-boundary-*.json)
+          ((${#runtime_parts[@]} > 0))
+          jq -s \
+            '{
+              version: 1,
+              kind: "qa-gateway-process-boundary",
+              launches: [.[].launches[]]
+            }' \
+            "${runtime_parts[@]}" >"${runtime_path}.tmp"
+          chmod 0600 "${runtime_path}.tmp"
+          mv "${runtime_path}.tmp" "$runtime_path"
+
+          jq -e \
+            --arg runLaneOutcome "$RUN_LANE_OUTCOME" \
+            '
+              .version == 1 and
+              .kind == "qa-gateway-process-boundary" and
+              (.launches | type == "array" and length > 0) and
+              all(
+                .launches[];
+                (.generation | test("^[a-f0-9-]{36}$")) and
+                (.pid | type == "number" and . > 1) and
+                (.procStartTicks | test("^[0-9]+$")) and
+                (.pgrp | type == "number" and . > 1) and
+                (.executablePath | length > 0) and
+                (.preEntryCmdlineSha256 | test("^[a-f0-9]{64}$")) and
+                (.commandFile.path | length > 0) and
+                (.commandFile.sha256 | test("^[a-f0-9]{64}$")) and
+                (.identityFile | length > 0) and
+                (.sandboxFile | length > 0) and
+                (.acceptedAt | length > 0) and
+                (.exitedAt | length > 0) and
+                (.quiescedAt | length > 0) and
+                (
+                  (
+                    .terminalState == "ready-exited" and
+                    (.readyAt | length > 0)
+                  ) or
+                  (
+                    .terminalState == "failed-before-ready" and
+                    (.readyAt == null)
+                  )
+                )
+              ) and
+              ([.launches[] | select(.terminalState == "ready-exited")] | length >= 1)
+            ' "$runtime_path" >/dev/null
+
+          while IFS=$'\t' read -r relative_path expected_sha256; do
+            evidence_path="$(realpath -e "${BOUNDARY_EVIDENCE_DIR}/${relative_path}")"
+            case "$evidence_path" in
+              "${BOUNDARY_EVIDENCE_DIR}"/*) ;;
+              *) echo "Process-boundary evidence escaped its trusted directory." >&2; exit 1 ;;
+            esac
+            [[ "$(stat -c '%F:%a' "$evidence_path")" == "regular file:600" ]]
+            if [[ -n "$expected_sha256" ]]; then
+              [[ "$(sha256sum "$evidence_path" | awk '{print $1}')" == "$expected_sha256" ]]
+            fi
+          done < <(
+            jq -r '
+              .launches[] |
+              [.commandFile.path, .commandFile.sha256],
+              [.identityFile, ""],
+              [.sandboxFile, ""] |
+              @tsv
+            ' "$runtime_path"
+          )
+
+          aggregate_tmp="${aggregate_path}.tmp"
+          jq -s '
+            .[0] + {
+              runtimeBoundary: (
+                .[1] |
+                .launches |= map(
+                  .commandFile.path = ("process-boundary/" + .commandFile.path) |
+                  .identityFile = ("process-boundary/" + .identityFile) |
+                  .sandboxFile = ("process-boundary/" + .sandboxFile)
+                )
+              )
+            }
+          ' \
+            "$context_path" \
+            "$runtime_path" >"$aggregate_tmp"
+          chmod 0600 "$aggregate_tmp"
+          mv "$aggregate_tmp" "$aggregate_path"
+          rm -f "$context_path" "$runtime_path" "${runtime_parts[@]}"
+          echo "aggregate_path=$aggregate_path" >>"$GITHUB_OUTPUT"
+
       - name: Capture isolated Telegram runtime diagnostics
         id: capture_diagnostics
         if: always() && steps.terminate_sut.outputs.quiescent == 'true' && steps.run_lane.outputs.output_dir != ''
         env:
+          BOUNDARY_AGGREGATE: ${{ steps.finalize_boundary.outputs.aggregate_path }}
           OUTPUT_DIR: ${{ steps.run_lane.outputs.output_dir }}
           RUNTIME_ROOT: ${{ steps.create_sut.outputs.runtime_root }}
           RUN_LANE_OUTCOME: ${{ steps.run_lane.outcome }}
@@ -2442,7 +2599,7 @@ jobs:
           NODE
           chmod 0600 "$redactor_script"
 
-          /usr/bin/python3 -I -S - "$RUNTIME_ROOT" "$OUTPUT_DIR/process-boundary" "$trusted_temp_root" <<'SELECT'
+          /usr/bin/python3 -I -S - "$RUNTIME_ROOT" "$BOUNDARY_AGGREGATE" "$trusted_temp_root" <<'SELECT'
           import json, os, re, stat, subprocess, sys
           from pathlib import Path
 
@@ -2478,14 +2635,16 @@ jobs:
                       require(root.resolve(strict=True) == root and root.is_dir() and root.lstat().st_uid == uid)
                       subprocess.run(['/usr/local/bin/openclaw-telegram-sut-launcher', '--cleanup-temp-root', str(root)], check=True)
 
+          aggregate = read_private(boundary)
+          legacy = aggregate.get('executionMode') == 'legacy-direct-runner-v1'
           launches = {}
-          for part in children(boundary):
-              if re.fullmatch(r'runtime-boundary-[a-f0-9-]{36}\.json', part.name):
-                  for launch in read_private(part)['launches']:
-                      pid = launch['pid']
-                      require(type(pid) is int and pid > 1 and pid not in launches and len(launches) < 512)
-                      require(re.fullmatch('[0-9]{1,20}', launch['procStartTicks']))
-                      launches[pid] = int(launch['procStartTicks'])
+          if not legacy:
+              for launch in aggregate['runtimeBoundary']['launches']:
+                  pid = launch['pid']
+                  require(type(pid) is int and pid > 1 and pid not in launches and len(launches) < 512)
+                  require(re.fullmatch('[0-9]{1,20}', launch['procStartTicks']))
+                  launches[pid] = int(launch['procStartTicks'])
+              require(launches)
 
           keys = ['initFailed', 'ingressStarted', 'pollStarted', 'pollEmpty', 'pollNonempty', 'pollError',
                   'batchReceived', 'invalidUpdate', 'admitted', 'admissionFailed', 'stalled', 'workerFailed',
@@ -2524,7 +2683,10 @@ jobs:
           for index, pid in enumerate(sorted(records, key=lambda p: (launches[p], p), reverse=True)[:8]):
               with (target / f'tail-{index}').open('x') as out:
                   print(json.dumps(records[pid], separators=(',', ':')), file=out)
-          if not records and unavailable:
+          if legacy:
+              with (target / 'tail-0').open('x') as out:
+                  print('{"countersUnavailable":"legacy-direct-runner-v1"}', file=out)
+          elif not records and unavailable:
               reasons = {reason: list(unavailable.values()).count(reason) for reason in sorted(set(unavailable.values()))}
               with (target / 'tail-0').open('x') as out:
                   print(json.dumps({'countersUnavailable': reasons}, separators=(',', ':')), file=out)
@@ -2567,155 +2729,6 @@ jobs:
               ))
             ' "$proof_path" >/dev/null
           done
-
-      - name: Finalize trusted Telegram execution evidence
-        id: finalize_boundary
-        if: always() && steps.terminate_sut.outputs.quiescent == 'true' && steps.run_lane.outputs.output_dir != ''
-        env:
-          BOUNDARY_EVIDENCE_DIR: ${{ steps.create_sut.outputs.boundary_evidence_dir }}
-          CANDIDATE_ROOT: ${{ steps.create_sut.outputs.candidate_root }}
-          OUTPUT_DIR: ${{ steps.run_lane.outputs.output_dir }}
-          RUN_LANE_OUTCOME: ${{ steps.run_lane.outcome }}
-          TARGET_SHA: ${{ inputs.target_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          context_path="${BOUNDARY_EVIDENCE_DIR}/context.json"
-          runtime_path="${BOUNDARY_EVIDENCE_DIR}/runtime-boundary.json"
-          aggregate_name="telegram-sut-boundary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
-          aggregate_path="${OUTPUT_DIR}/${aggregate_name}"
-          shopt -s nullglob
-          retain_lease_paths=("${BOUNDARY_EVIDENCE_DIR}"/retain-credential-lease-*.json)
-          ((${#retain_lease_paths[@]} == 0))
-
-          jq -e \
-            --arg runId "$GITHUB_RUN_ID" \
-            --argjson runAttempt "$GITHUB_RUN_ATTEMPT" \
-            --arg targetSha "$TARGET_SHA" \
-            '
-              .version == 1 and
-              .kind == "telegram-sut-boundary" and
-              .runId == $runId and
-              .runAttempt == $runAttempt and
-              (.workflowSha | test("^[a-f0-9]{40}$")) and
-              .targetSha == $targetSha and
-              (.candidateArtifact.id | test("^[1-9][0-9]*$")) and
-              (.candidateArtifact.name | length > 0) and
-              (.candidateArtifact.digest | test("^[a-f0-9]{64}$")) and
-              .candidateArtifact.runId == $runId and
-              .candidateArtifact.runAttempt == $runAttempt and
-              (.candidateArtifact.fileName | length > 0) and
-              (.candidateArtifact.sha256 | test("^[a-f0-9]{64}$")) and
-              .candidateArtifact.sourceSha == $targetSha and
-              (.candidateArtifact.version | length > 0)
-            ' "$context_path" >/dev/null
-
-          # The archive and source tree were independently attested before this step.
-          # A tracked contract opts legacy candidates into the pre-boundary evidence shape.
-          legacy_contract_path="${CANDIDATE_ROOT}/qa/contracts/telegram-execution-evidence.json"
-          if [[ -e "$legacy_contract_path" || -L "$legacy_contract_path" ]]; then
-            [[ -f "$legacy_contract_path" && ! -L "$legacy_contract_path" ]]
-            candidate_version="$(jq -er '.candidateArtifact.version' "$context_path")"
-            jq -e --arg candidateVersion "$candidate_version" '
-              (keys | sort) == ["candidateVersion", "kind", "mode", "version"] and
-              .version == 1 and
-              .kind == "openclaw-release-telegram-execution-evidence" and
-              .mode == "legacy-direct-runner-v1" and
-              .candidateVersion == $candidateVersion
-            ' "$legacy_contract_path" >/dev/null
-            jq --arg executionMode "legacy-direct-runner-v1" \
-              '. + {executionMode: $executionMode}' "$context_path" >"$aggregate_path"
-            chmod 0600 "$aggregate_path"
-            echo "aggregate_path=$aggregate_path" >>"$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          runtime_parts=("${BOUNDARY_EVIDENCE_DIR}"/runtime-boundary-*.json)
-          ((${#runtime_parts[@]} > 0))
-          jq -s \
-            '{
-              version: 1,
-              kind: "qa-gateway-process-boundary",
-              launches: [.[].launches[]]
-            }' \
-            "${runtime_parts[@]}" >"${runtime_path}.tmp"
-          chmod 0600 "${runtime_path}.tmp"
-          mv "${runtime_path}.tmp" "$runtime_path"
-
-          jq -e \
-            --arg runLaneOutcome "$RUN_LANE_OUTCOME" \
-            '
-              .version == 1 and
-              .kind == "qa-gateway-process-boundary" and
-              (.launches | type == "array" and length > 0) and
-              all(
-                .launches[];
-                (.generation | test("^[a-f0-9-]{36}$")) and
-                (.pid | type == "number" and . > 1) and
-                (.procStartTicks | test("^[0-9]+$")) and
-                (.pgrp | type == "number" and . > 1) and
-                (.executablePath | length > 0) and
-                (.preEntryCmdlineSha256 | test("^[a-f0-9]{64}$")) and
-                (.commandFile.path | length > 0) and
-                (.commandFile.sha256 | test("^[a-f0-9]{64}$")) and
-                (.identityFile | length > 0) and
-                (.sandboxFile | length > 0) and
-                (.acceptedAt | length > 0) and
-                (.exitedAt | length > 0) and
-                (.quiescedAt | length > 0) and
-                (
-                  (
-                    .terminalState == "ready-exited" and
-                    (.readyAt | length > 0)
-                  ) or
-                  (
-                    .terminalState == "failed-before-ready" and
-                    (.readyAt == null)
-                  )
-                )
-              ) and
-              ([.launches[] | select(.terminalState == "ready-exited")] | length >= 1)
-            ' "$runtime_path" >/dev/null
-
-          while IFS=$'\t' read -r relative_path expected_sha256; do
-            evidence_path="$(realpath -e "${BOUNDARY_EVIDENCE_DIR}/${relative_path}")"
-            case "$evidence_path" in
-              "${BOUNDARY_EVIDENCE_DIR}"/*) ;;
-              *) echo "Process-boundary evidence escaped its trusted directory." >&2; exit 1 ;;
-            esac
-            [[ "$(stat -c '%F:%a' "$evidence_path")" == "regular file:600" ]]
-            if [[ -n "$expected_sha256" ]]; then
-              [[ "$(sha256sum "$evidence_path" | awk '{print $1}')" == "$expected_sha256" ]]
-            fi
-          done < <(
-            jq -r '
-              .launches[] |
-              [.commandFile.path, .commandFile.sha256],
-              [.identityFile, ""],
-              [.sandboxFile, ""] |
-              @tsv
-            ' "$runtime_path"
-          )
-
-          aggregate_tmp="${aggregate_path}.tmp"
-          jq -s '
-            .[0] + {
-              runtimeBoundary: (
-                .[1] |
-                .launches |= map(
-                  .commandFile.path = ("process-boundary/" + .commandFile.path) |
-                  .identityFile = ("process-boundary/" + .identityFile) |
-                  .sandboxFile = ("process-boundary/" + .sandboxFile)
-                )
-              )
-            }
-          ' \
-            "$context_path" \
-            "$runtime_path" >"$aggregate_tmp"
-          chmod 0600 "$aggregate_tmp"
-          mv "$aggregate_tmp" "$aggregate_path"
-          rm -f "$context_path" "$runtime_path" "${runtime_parts[@]}"
-          echo "aggregate_path=$aggregate_path" >>"$GITHUB_OUTPUT"
 
       - name: Validate trusted Telegram evidence
         id: validate_evidence

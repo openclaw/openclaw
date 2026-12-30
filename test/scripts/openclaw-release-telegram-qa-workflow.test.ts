@@ -793,7 +793,7 @@ describe("release Telegram QA workflow", () => {
         proxy,
       );
       const run = () =>
-        spawnSync("/usr/bin/python3", ["-I", "-S", "-", root, boundary, output], {
+        spawnSync("/usr/bin/python3", ["-I", "-S", "-", root, part, output], {
           input: select,
           encoding: "utf8",
         });
@@ -802,7 +802,7 @@ describe("release Telegram QA workflow", () => {
         procStartTicks: String(index + 1),
       }));
       const part = join(boundary, `runtime-boundary-${"a".repeat(36)}.json`);
-      writeFileSync(part, JSON.stringify({ launches }), { mode: 0o600 });
+      writeFileSync(part, JSON.stringify({ runtimeBoundary: { launches } }), { mode: 0o600 });
       const makeRoot = (index: number) => {
         const suite = join(tmp, `openclaw-qa-suite-${index}`);
         mkdirSync(join(suite, "state"), { recursive: true, mode: 0o700 });
@@ -865,16 +865,16 @@ describe("release Telegram QA workflow", () => {
       writeFileSync(join(invalid, "state", ".qa-telegram-11"), "private-message");
       const rejected = run();
       expect(rejected.status, rejected.stderr).toBe(0);
-      expect(rejected.stderr).toContain("rejected stage");
+      expect(rejected.stderr).toContain("missing or rejected frame");
       expect(rejected.stderr).not.toContain("private-message");
       expect(readdirSync(output)).toHaveLength(8);
       expect(existsSync(invalid)).toBe(false);
-      expect(readdirSync(stage).some((name) => name.startsWith("pending."))).toBe(true);
+      expect(readdirSync(stage).some((name) => name.startsWith("pending."))).toBe(false);
       rmSync(output, { recursive: true });
       mkdirSync(output);
       rmSync(stage, { recursive: true });
       mkdirSync(stage);
-      writeFileSync(part, JSON.stringify({ launches: launches.slice(0, 1) }));
+      writeFileSync(part, JSON.stringify({ runtimeBoundary: { launches: launches.slice(0, 1) } }));
       writeFileSync(join(makeRoot(12), "state", ".qa-telegram-1000"), Buffer.alloc(64), {
         mode: 0o600,
       });
@@ -894,6 +894,19 @@ describe("release Telegram QA workflow", () => {
         encoding: "utf8",
       });
       expect(failedLane.status, failedLane.stderr).toBe(0);
+      rmSync(output, { recursive: true });
+      mkdirSync(output);
+      rmSync(stage, { recursive: true });
+      mkdirSync(stage);
+      writeFileSync(part, JSON.stringify({ runtimeBoundary: { launches: [] } }));
+      expect(run().status).not.toBe(0);
+      writeFileSync(part, JSON.stringify({ executionMode: "legacy-direct-runner-v1" }));
+      const direct = run();
+      expect(direct.status, direct.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(join(output, "tail-0"), "utf8"))).toEqual({
+        countersUnavailable: "legacy-direct-runner-v1",
+      });
+      expect(capture).toContain('"$BOUNDARY_AGGREGATE"');
     },
   );
 
@@ -912,6 +925,8 @@ describe("release Telegram QA workflow", () => {
       frame.writeUInt32LE(1, 16);
       writeFileSync(leaf, frame, { mode: 0o600 });
       expect(run().status).toBe(0);
+      writeFileSync(join(state, ".qa-telegram-74"), frame, { mode: 0o600 });
+      const valid = { "74": [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
       for (const bad of [
         Buffer.alloc(65),
         frame.subarray(0, 63),
@@ -920,19 +935,19 @@ describe("release Telegram QA workflow", () => {
       ]) {
         writeFileSync(leaf, bad);
         const result = run();
-        expect(result.status).not.toBe(0);
-        expect(result.stdout).toBe("");
+        expect(result.status).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual(valid);
       }
       writeFileSync(leaf, frame);
       chmodSync(leaf, 0o644);
-      expect(run().status).not.toBe(0);
+      expect(JSON.parse(run().stdout)).toEqual(valid);
       chmodSync(leaf, 0o600);
       const outside = join(root, "other");
       linkSync(leaf, outside);
-      expect(run().status).not.toBe(0);
+      expect(JSON.parse(run().stdout)).toEqual(valid);
       rmSync(leaf);
       symlinkSync(outside, leaf);
-      expect(run().status).not.toBe(0);
+      expect(JSON.parse(run().stdout)).toEqual(valid);
       rmSync(state, { recursive: true });
       symlinkSync(root, state);
       expect(run().status).not.toBe(0);
