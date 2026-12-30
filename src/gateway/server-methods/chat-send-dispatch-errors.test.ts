@@ -895,7 +895,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       const [dispatchError, settlementError] =
         failed === "dispatch" ? [diskFull, lostReply] : [lostReply, diskFull];
       const dedupe = new Map();
-      using _persist = vi
+      using persist = vi
         .spyOn(sessionLifecycleState, "persistGatewaySessionLifecycleEvent")
         .mockResolvedValue(undefined);
       const lifecycle = createChatSendDispatchErrorLifecycle({
@@ -920,6 +920,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       });
       await lifecycle.handleError(dispatchError);
       await lifecycle.finalize();
+      expect(persist).toHaveBeenCalledOnce();
       const { error } = dedupe.get(`chat:${runId}`);
       expect(error).toMatchObject({
         retryable: false,

@@ -174,11 +174,13 @@ it("names the full disk when a write on it could not be confirmed", () => {
     ]);
     expect(result.message).not.toContain("restart OpenClaw");
   }
-  const siblings = [workerError("outcome-unknown"), diskError()];
-  for (const cleanupOnly of [envelope(siblings[0], siblings[1]), new AggregateError(siblings)]) {
-    expect(errorShapeFromError(ErrorCodes.INVALID_REQUEST, cleanupOnly).message).not.toMatch(
-      /disk/,
-    );
+  const lost = workerError("outcome-unknown");
+  for (const cleanupOnly of [
+    envelope(lost, diskError()),
+    new AggregateError([lost, diskError()], "PRIVATE_AGGREGATE"),
+  ]) {
+    const { message } = errorShapeFromError(ErrorCodes.INVALID_REQUEST, cleanupOnly);
+    expect(message).not.toMatch(/disk/);
   }
 });
 
