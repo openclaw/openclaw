@@ -121,12 +121,8 @@ function getConfiguredMemoryEmbeddingProvider(providerId: string, cfg: OpenClawC
   return getMemoryEmbeddingProvider(providerId, cfg);
 }
 
-function normalizeProviderRoute(provider: string): string {
-  return provider.trim().toLowerCase();
-}
-
 function sameProviderRoute(left: string, right: string, cfg: OpenClawConfig): boolean {
-  if (normalizeProviderRoute(left) === normalizeProviderRoute(right)) {
+  if (normalizeProviderId(left) === normalizeProviderId(right)) {
     return sameConfiguredProviderIdentity(left, right, cfg);
   }
   const leftAdapter = getConfiguredMemoryEmbeddingProvider(left, cfg);
@@ -141,7 +137,7 @@ function sameProviderRoute(left: string, right: string, cfg: OpenClawConfig): bo
 }
 
 function sameConfiguredProviderIdentity(left: string, right: string, cfg: OpenClawConfig): boolean {
-  if (normalizeProviderRoute(left) !== normalizeProviderRoute(right)) {
+  if (normalizeProviderId(left) !== normalizeProviderId(right)) {
     return false;
   }
   const leftEntry = resolveConfiguredOpenAICompatibleProvider({ config: cfg, provider: left });
