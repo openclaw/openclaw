@@ -210,6 +210,115 @@ it("names no-provider and user-skip outcomes as kept-current", async () => {
   });
 });
 
+const brave = {
+  ...mockGrokProvider,
+  id: "brave",
+  pluginId: "brave",
+  label: "Brave Search",
+  credentialLabel: "Brave Search API key",
+  envVars: ["BRAVE_API_KEY"],
+  authProviderId: undefined,
+  getConfiguredCredentialValue: () => undefined,
+};
+type SearchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["search"];
+const withSearch = (search: SearchConfig): OpenClawConfig => ({ tools: { web: { search } } });
+const stillBrave = "Your web search provider is still Brave Search.";
+const notSaved = "Your web search choice wasn’t saved.";
+const braveNoKey =
+  "Your web search provider is still Brave Search, but setup found no Brave Search API key for it.";
+const stillOff = "Web search is still off.";
+const savedOff = "Your choice is saved, but web search is still off.";
+const grokOff: OpenClawConfig = {
+  ...withSearch({ enabled: false, provider: "grok" }),
+  plugins: { entries: { xai: { enabled: true } } },
+};
+const openaiModel = { agents: { defaults: { model: { primary: "openai/gpt-5.5" } } } };
+
+it.each<[string, OpenClawConfig, string | undefined, string[], OpenClawConfig?]>([
+  ["nothing set", {}, undefined, [notSaved]],
+  ["Codex recommended", openaiModel, "codex", [notSaved]],
+  ["another provider found by its key", {}, "brave", [stillBrave]],
+  ["another provider set", withSearch({ provider: "brave", enabled: true }), "brave", [stillBrave]],
+  [
+    "another provider set without a key",
+    withSearch({ provider: "brave", enabled: true }),
+    undefined,
+    [braveNoKey],
+  ],
+  [
+    "unlisted provider set",
+    { ...openaiModel, ...withSearch({ provider: "openai" }) },
+    "codex",
+    [notSaved],
+  ],
+  ["same provider set", withSearch({ provider: "grok", enabled: true }), undefined, []],
+  ["search off", withSearch({ enabled: false }), undefined, [savedOff], grokOff],
+  [
+    "search off, provider set",
+    withSearch({ provider: "brave", enabled: false }),
+    undefined,
+    [stillOff],
+  ],
+])(
+  "keeps web search usable when the key is left blank: %s",
+  async (_state, config, available, status, saved) => {
+    webSearchProviderMocks.resolvePluginWebSearchProviders.mockReturnValue([
+      mockGrokProvider,
+      brave,
+      ...(available === "codex" ? [mockCodexProvider] : []),
+    ]);
+    const env = {
+      XAI_API_KEY: undefined,
+      BRAVE_API_KEY: available === "brave" ? "key" : undefined,
+    };
+    await withEnvAsync(env, async () => {
+      const original = structuredClone(config);
+      for (const preserveDisabledSearchState of [false, true]) {
+        const prompter = grokPrompter();
+        expect(await setup(config, prompter, { preserveDisabledSearchState })).toEqual(
+          saved
+            ? { outcome: "completed", config: saved }
+            : { outcome: "kept-current", config: original, reason: "user-skipped" },
+        );
+        expect(prompter.note).toHaveBeenLastCalledWith(
+          [
+            "No xAI API key entered, and setup found none. OpenClaw needs one to use Grok for web search.",
+            ...status,
+            "Get your key at: https://x.ai/api",
+            "Then run: openclaw configure --section web",
+            "Docs: https://docs.openclaw.ai/tools/web",
+          ].join("\n"),
+          "Web search",
+        );
+      }
+    });
+  },
+);
+
+it("keeps a key-free web fetch selection when the search key is left blank", async () => {
+  await withEnvAsync({ XAI_API_KEY: undefined }, async () => {
+    webSearchProviderMocks.resolvePluginWebSearchProviders.mockReturnValue([
+      {
+        ...mockGrokProvider,
+        applySelectionConfig: (config: OpenClawConfig) => ({
+          ...config,
+          tools: { ...config.tools, web: { ...config.tools?.web, fetch: { provider: "xai" } } },
+          plugins: { entries: { xai: { enabled: true } } },
+        }),
+      },
+    ]);
+    const search = { provider: "brave", enabled: true };
+    const result = await setup({ tools: { web: { search } } }, grokPrompter());
+    expect(result).toEqual({
+      outcome: "completed",
+      config: {
+        tools: { web: { search, fetch: { provider: "xai" } } },
+        plugins: { entries: { xai: { enabled: true } } },
+      },
+    });
+  });
+});
+
 it("recommends Codex hosted search first when the configured model uses Codex", async () => {
   webSearchProviderMocks.resolvePluginWebSearchProviders.mockReturnValue([
     mockGrokProvider,
