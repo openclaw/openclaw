@@ -413,14 +413,16 @@ test("bounds cross-agent refreshes and yields partial batches to queued agents",
   });
 
   await vi.waitFor(() => expect(started).toHaveLength(2), { timeout: 1_000, interval: 1 });
-  expect(started.map(({ label }) => label)).toEqual(["refresh-fair-a:full", "refresh-fair-b:full"]);
+  // Both permit holders read their deletion journals independently before reporting a start.
+  const initial = new Map(started.map(({ label, release }) => [label, release]));
+  expect([...initial.keys()].toSorted()).toEqual(["refresh-fair-a:full", "refresh-fair-b:full"]);
   expect(maxActive).toBe(2);
 
-  started[0]!.release.resolve();
+  initial.get("refresh-fair-a:full")?.resolve();
   await vi.waitFor(() => expect(started).toHaveLength(3), { timeout: 1_000, interval: 1 });
   expect(started[2]?.label).toBe("refresh-fair-c:full");
 
-  started[1]!.release.resolve();
+  initial.get("refresh-fair-b:full")?.resolve();
   await vi.waitFor(() => expect(started).toHaveLength(4), { timeout: 1_000, interval: 1 });
   expect(started[3]?.label).toBe("refresh-fair-a:partial");
 
@@ -433,12 +435,7 @@ test("bounds cross-agent refreshes and yields partial batches to queued agents",
   owners.forEach((owner) => owner.beginClose());
   await Promise.all(owners.map((owner) => owner.drain()));
   expect(maxActive).toBe(2);
-  expect(started.map(({ label }) => label)).toEqual([
-    "refresh-fair-a:full",
-    "refresh-fair-b:full",
-    "refresh-fair-c:full",
-    "refresh-fair-a:partial",
-  ]);
+  expect(started).toHaveLength(4);
 });
 
 test("lets a report waiting on refresh bypass the fleet permit queue", async ({
