@@ -175,7 +175,17 @@ export class DesktopClient {
     }
     rfb.background = options.background ?? getComputedStyle(options.target).backgroundColor;
     // Authentication is not proof of a usable image; noVNC must not grab input yet.
-    rfb.viewOnly = true;
+    // noVNC hides the browser pointer over its canvas, and a view-only session may get no remote
+    // shape to draw. Its input is dropped anyway, so let the pointer pass to the surface below.
+    const setViewOnly = (value: boolean) => {
+      rfb.viewOnly = value;
+      // This connection's canvas: a replaced viewer's can still be first under options.target.
+      const canvas = desktopCanvas(viewport.target);
+      if (canvas) {
+        canvas.style.pointerEvents = value ? "none" : "";
+      }
+    };
+    setViewOnly(true);
     rfb.resizeSession = false;
     let retired = false;
     let inputDisabled = false;
@@ -314,7 +324,7 @@ export class DesktopClient {
       clipboardText = undefined;
       inputDisabled = true;
       rfb.resizeSession = false;
-      rfb.viewOnly = true;
+      setViewOnly(true);
     };
     const applySizing = () => {
       rfb.resizeSession = false;
@@ -344,7 +354,7 @@ export class DesktopClient {
       }
       connected = true;
       clearTimeout(connectionTimer);
-      rfb.viewOnly = !presented || options.viewOnly;
+      setViewOnly(!presented || options.viewOnly);
       options.onConnect?.();
       applySizing();
     };
@@ -440,7 +450,7 @@ export class DesktopClient {
           releaseHeldKeys();
         }
         rfb.resizeSession = false;
-        rfb.viewOnly = !presented || options.viewOnly || !connected;
+        setViewOnly(!presented || options.viewOnly || !connected);
         applySizing();
         return true;
       },

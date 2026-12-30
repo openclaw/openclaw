@@ -28,6 +28,7 @@ import {
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
   createRfbClipboardProvide,
+  createRfbCursor,
   createRfbRawFrame,
   installScriptedRfbServer,
 } from "./desktop-rfb-test-support.ts";
@@ -729,6 +730,42 @@ suite.define(() => {
       },
     );
   });
+
+  it.each([true, false])(
+    "keeps the browser pointer over a view-only desktop (touch: %s)",
+    async (hasTouch) => {
+      await suite.withPage({ ...desktopContextOptions, hasTouch }, async ({ page }) => {
+        const { gateway, panel } = await startDesktopDocument(page, "focus/desktop");
+        const rfb = await installScriptedRfbServer(page);
+        await gateway.resolveDeferred("environments.list", { environments: [gatewayEnvironment] });
+        await button(panel, "Connect").click();
+        await expect.poll(() => rfb.events()).toContain("authenticated:1");
+        const screen = panel.locator(".desktop-surface canvas");
+        await expect.poll(() => screen.evaluate((el) => el.style.pointerEvents)).toBe("none");
+        await rfb.send([createRfbCursor()]);
+        const box = (await screen.boundingBox())!;
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        const pointerAt = () =>
+          page.evaluate(
+            ([left, top]) => {
+              const hit = document.querySelector(".desktop-surface")!.getRootNode() as
+                | Document
+                | ShadowRoot;
+              return {
+                cursor: getComputedStyle(hit.elementFromPoint(left!, top!)!).cursor,
+                drawn: [...document.querySelectorAll("body > canvas")].filter(
+                  (el) => getComputedStyle(el).visibility === "visible",
+                ).length,
+              };
+            },
+            [x, y],
+          );
+        await expect.poll(pointerAt).toEqual({ cursor: "auto", drawn: 0 });
+      });
+    },
+  );
 
   it("renders a full-bleed shell-free picker", async () => {
     await suite.withPage(desktopContextOptions, async ({ page }) => {

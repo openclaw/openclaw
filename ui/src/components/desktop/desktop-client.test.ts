@@ -469,8 +469,12 @@ describe("DesktopClient", () => {
       credentials: { username: "operator", password: "secret" },
     });
 
+    // noVNC adds its own canvas; the one already in `target` stands for a replaced viewer's.
+    const screen = document.createElement("canvas");
+    instances[0]!.target.append(screen);
     instances[0]!.dispatchEvent(new Event("connect"));
     expect(instances[0]?.viewOnly).toBe(false);
+    expect(screen.style.pointerEvents).toBe("");
     handle.setSizingMode("fit");
     expect(instances[0]?.scaleViewport).toBe(true);
     handle.sendKeyboardEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK" }));
@@ -485,6 +489,8 @@ describe("DesktopClient", () => {
 
     handle.disableInput();
     expect(instances[0]?.viewOnly).toBe(true);
+    expect(screen.style.pointerEvents).toBe("none");
+    expect(canvas.style.pointerEvents).toBe("");
     handle.disconnect();
     handle.disconnect();
     expect(instances[0]?.disconnect).toHaveBeenCalledOnce();
