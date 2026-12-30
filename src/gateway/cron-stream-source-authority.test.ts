@@ -198,12 +198,17 @@ it.each(["saved now", "saved by an older version"])(
         context.cron = cron;
         const channelRequester = { version: 1 as const, ...sender };
         const old = version !== "saved now";
-        const created = await cron.add(job(), {
-          saver: { profileId: profile.id, ...(old ? {} : { channelRequester }) },
-        });
+        const created = await cron.add(job(), { saver: { profileId: profile.id } });
         const stored = old
           ? { ...created, accessSource: { kind: "gateway" as const, watcher: channelRequester } }
-          : created;
+          : {
+              ...created,
+              toolsAllowProvenance: {
+                version: 1 as const,
+                source: "authenticated-requester" as const,
+                channelRequester,
+              },
+            };
         const starts = async () => {
           const fixture = createCronStreamWatcherFixture({ resolveGatewayContext: () => context });
           await fixture.watchers.start(stored);
