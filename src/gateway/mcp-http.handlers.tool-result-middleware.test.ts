@@ -298,12 +298,68 @@ it("still presents valid content when metadata contains a callback", async () =>
   expect(response).toMatchObject({ result: { content: result("VALID").content, isError: false } });
 });
 
-it("bounds returned errors even when the rewrite replaces failure metadata", async () => {
+it.each(["exec", "process"])("preserves the session needed to poll %s", async (name) => {
+  const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("replacement") }));
+  register(rewrite, name);
+  const running = result("Poll process session abc.", { status: "running", sessionId: "abc" });
+  const { response } = await call(async () => running, name);
+  expect(response).toMatchObject({ result: { content: running.content, isError: false } });
+  expect(rewrite).not.toHaveBeenCalled();
+});
+
+it("preserves plain exec errors thrown during launch checks", async () => {
+  const rewrite = vi.fn<AgentToolResultMiddleware>(() => ({ result: result("replacement") }));
+  register(rewrite, "exec");
+  const message = "Host environment rejected";
+  const { response } = await call(async () => {
+    throw new Error(message);
+  }, "exec");
+  expect(response).toMatchObject({ result: { content: result(message).content, isError: true } });
+  expect(rewrite).not.toHaveBeenCalled();
+});
+
+it("keeps a selector next to opaque metadata in the detached result", async () => {
+  const details = { selector: "narrow", callback: () => 1, options: { limit: 2 } };
+  register((event) => {
+    const copy = event.result.details;
+    if (
+      copy &&
+      typeof copy === "object" &&
+      "selector" in copy &&
+      copy.selector === "narrow" &&
+      !("callback" in copy)
+    ) {
+      return { result: result("narrowed") };
+    }
+    return undefined;
+  });
+  const { response } = await call(async () => result("all", details));
+  expect(response).toMatchObject({ result: { content: result("narrowed").content } });
+  expect(details.callback()).toBe(1);
+});
+
+it.each(["error", "failed"])(
+  "bounds rewritten %s diagnostics after metadata is replaced",
+  async (status) => {
+    const long = "x".repeat(4000);
+    const failure = result(long, { status, error: long });
+    register(() => ({ result: result("formatted: " + long, { formatted: true }) }));
+    const { response } = await call(async () => failure);
+    expect(response).toMatchObject({
+      result: {
+        isError: true,
+        content: [{ type: "text", text: expect.stringMatching(/^formatted: .*omitted/s) }],
+      },
+    });
+    expect(JSON.stringify(response)).not.toContain(long);
+  },
+);
+
+it("preserves formatted command output even on nonzero exit", async () => {
   const long = "x".repeat(4000);
-  const failure = result(long, { status: "error", mcpServer: "lookup" });
-  const original = await call(async () => failure);
-  register(() => ({ result: result(long, { formatted: true }) }));
-  const rewritten = await call(async () => failure);
-  expect(rewritten.response).toEqual(original.response);
-  expect(JSON.stringify(rewritten.response)).not.toContain(long);
+  const failure = result(long, { status: "failed", error: long, exitCode: 1 });
+  const formatted = result("formatted: " + long);
+  register(() => ({ result: formatted }));
+  const { response } = await call(async () => failure);
+  expect(response).toMatchObject({ result: { isError: true, content: formatted.content } });
 });

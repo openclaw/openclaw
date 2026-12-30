@@ -289,7 +289,7 @@ function readErrorDetails(result: DeliverableToolResult, toolName: string) {
 
 export function presentToolErrorResult<T extends DeliverableToolResult>(
   raw: T,
-  source: ToolErrorSource,
+  source: ToolErrorSource & { originalContent?: unknown[] },
   bounded: T = raw,
 ): T {
   const limit = MAX_TOOL_ERROR_TEXT_CHARS - (source.reservedChars ?? 0);
@@ -318,8 +318,17 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     }
   }
   const plainText = blocks.flatMap(({ text, json }) => (json ? [] : [text])).join("\n");
-  if (plainText && details.status !== "error" && details.error !== plainText) {
-    return bounded;
+  if (plainText && details.status !== "error") {
+    const diagnostic = source.originalContent
+      ? joinText(
+          source.originalContent.filter(
+            (block) => isTextBlock(block) && !parseErrorJson(block.text),
+          ),
+        )
+      : plainText;
+    if (diagnostic && details.error !== diagnostic) {
+      return bounded;
+    }
   }
   const whole = typeof details.mcpServer === "string";
   const shown = new Map<number, string>();

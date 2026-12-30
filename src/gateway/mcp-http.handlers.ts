@@ -14,6 +14,7 @@ import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
 import { createAgentToolResultMiddlewareApplier } from "../agents/harness/tool-result-middleware.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
+import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
@@ -80,8 +81,19 @@ function copyMiddlewareDetails(details: unknown): unknown {
   try {
     return copyMiddlewareValue(details);
   } catch {
-    // Opaque plugin metadata (e.g. callbacks) belongs to the original completion.
-    return undefined;
+    if (!isRecord(details)) {
+      return undefined;
+    }
+    // Keep usable fields when an opaque sibling (e.g. a callback) prevents a full copy.
+    const fields: [string, unknown][] = [];
+    for (const key of Object.keys(details)) {
+      try {
+        fields.push([key, copyMiddlewareValue(details[key])]);
+      } catch {
+        continue;
+      }
+    }
+    return Object.fromEntries(fields);
   }
 }
 
@@ -206,12 +218,11 @@ export async function handleMcpJsonRpc(params: {
       const details = readToolResultDetails(result);
       const isError =
         failed || (result !== raw && resolveToolResultFailureKind(result) !== undefined);
-      // The original failure determines the output budget even if a plugin changes its metadata.
-      const presentationDetails = failed ? readToolResultDetails(raw) : details;
+      const rewrittenFailure = failed && result !== raw;
       const response = jsonRpcResult(id, {
         content: presentToolErrorResult(
-          { content, details: presentationDetails, isError },
-          errorSource,
+          { content, details: rewrittenFailure ? readToolResultDetails(raw) : details, isError },
+          rewrittenFailure ? { ...errorSource, originalContent: raw.content } : errorSource,
         ).content,
         isError,
       });
@@ -384,6 +395,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     const output =
       !params.signal?.aborted &&
       (failureKind === undefined || failureKind === "failed" || failureKind === "timed_out") &&
+      status !== "running" &&
       status !== "approval-pending" &&
       status !== "invalid";
     return {
@@ -402,6 +414,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     );
     const output =
       invoked &&
+      !isExecLikeToolName(toolName) &&
       !params.signal?.aborted &&
       !isTrustedToolExecutionPreflightError(error) &&
       !readToolExecutionRefusal(error);
