@@ -255,7 +255,7 @@ async function flushPendingUsageCostRefresh(
   const watching: UsageCostRefreshState[] = [];
   const aliases = usagePublicationFiles(prepared.stores);
   const selectors = sessionFiles && new Set(sessionFiles);
-  const pending = new Set<UsageCostPublication>();
+  const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = new Set<string>();
   const recordLoss = (files: string[]) => {
     for (const file of files.flatMap(aliases)) {
@@ -264,7 +264,12 @@ async function flushPendingUsageCostRefresh(
       }
     }
   };
-  for (const refreshes of usageCostRefreshes.values()) {
+  const clearLoss = (file: string) => {
+    for (const name of aliases(file)) {
+      lost.delete(name);
+    }
+  };
+  for (const [owner, refreshes] of usageCostRefreshes) {
     const state = refreshes.get(key);
     if (!state) {
       continue;
@@ -287,7 +292,7 @@ async function flushPendingUsageCostRefresh(
           state.readingSessionFiles.set(file, completion);
         }
         completion.watchAliases(equivalents);
-        pending.add(completion);
+        pending.set(completion, owner);
       }
     }
     if (pending.size > before) {
@@ -302,9 +307,7 @@ async function flushPendingUsageCostRefresh(
     const reader: UsageCostPublicationReader = {
       resolve(file) {
         if (file !== undefined && lost.size) {
-          for (const name of aliases(file)) {
-            lost.delete(name);
-          }
+          clearLoss(file);
         }
         if (--remaining === 0) {
           published.resolve();
@@ -312,13 +315,22 @@ async function flushPendingUsageCostRefresh(
       },
       reject: published.reject,
     };
-    for (const completion of pending) {
+    for (const completion of pending.keys()) {
       completion.readers.add(reader);
     }
     try {
       await waitForUsageCostPublication(published.promise, maxPublicationWaitMs, signal);
     } finally {
-      for (const completion of pending) {
+      for (const [completion, owner] of pending) {
+        const { state, file } = completion;
+        if (
+          lost.size &&
+          !owner?.aborted &&
+          state.readingSessionFiles.get(file) === completion &&
+          hasUsagePublication(state, file)
+        ) {
+          clearLoss(file);
+        }
         completion.detach(reader);
       }
       for (const state of watching) {

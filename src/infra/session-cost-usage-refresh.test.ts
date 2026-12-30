@@ -1121,6 +1121,10 @@ it.each([
         replace();
       }
       const reading = read(physical);
+      const bounded =
+        phase === "cross scope" || phase === "both missing" || phase === "coalesced"
+          ? read(physical, { maxPublicationWaitMs: 100, requestRefresh: true })
+          : undefined;
       const other = mixed ? read(archive) : undefined;
       const settled = vi.fn();
       void reading.then(settled, settled);
@@ -1143,6 +1147,12 @@ it.each([
         [original],
         phase === "late explicit" ? [original] : selected,
       ]);
+      if (bounded) {
+        await vi.advanceTimersByTimeAsync(100);
+        expect((await bounded).cacheStatus.status).toBe("refreshing");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(refresh.mock.calls.filter(([p]) => p.sessionFiles)).toHaveLength(2);
+      }
       expect(settled).not.toHaveBeenCalled();
       replacement.resolve();
       await vi.advanceTimersByTimeAsync(1);
@@ -1260,7 +1270,7 @@ test("keeps an exact logical-selector read pending across a deferred rebuild", a
   await reading;
 });
 
-test.for(["targeted", "full", "selection"] as const)(
+test.for(["targeted", "full", "selection", "cancelled replacement"] as const)(
   "waits for a replacement published while its predecessor disappears (%s)",
   async (
     scan,
@@ -1272,16 +1282,19 @@ test.for(["targeted", "full", "selection"] as const)(
         refresh,
         hold,
         dirty,
+        scope,
       },
     },
   ) => {
     const actual = await useRealRefresh();
+    const cancelled = scan === "cancelled replacement";
+    const selection = scan === "selection" || cancelled;
     const first = hold("refreshed");
     const next = hold("refreshed");
     refresh
       .mockImplementationOnce(async (params) => {
         await first.promise;
-        if (scan === "selection") {
+        if (selection) {
           params.onMissingTranscripts?.([file]);
           return "refreshed";
         }
@@ -1289,12 +1302,15 @@ test.for(["targeted", "full", "selection"] as const)(
       })
       .mockImplementationOnce(async (params) => {
         await next.promise;
-        return actual(params);
+        return cancelled ? "refreshed" : actual(params);
       })
       .mockResolvedValue("refreshed");
     request(scan === "full" ? {} : { sessionFiles: [file] });
     await tick(0, 1);
     const reading = read(file);
+    const bounded = selection
+      ? read(file, { maxPublicationWaitMs: 100, requestRefresh: true })
+      : undefined;
     const settled = vi.fn();
     void reading.then(settled, settled);
     await fs.writeFile(file, usageLine("replacement"));
@@ -1302,9 +1318,21 @@ test.for(["targeted", "full", "selection"] as const)(
     first.resolve("refreshed");
     await tick(1, 2);
     expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([file]);
+    if (cancelled) {
+      scope.beginClose();
+    }
+    if (bounded) {
+      await tick(99, 2);
+      expect((await bounded).cacheStatus.status).toBe(cancelled ? "partial" : "refreshing");
+      await tick(0, 2);
+    }
     expect(settled).not.toHaveBeenCalled();
     next.resolve("refreshed");
     await vi.advanceTimersByTimeAsync(1);
+    if (cancelled) {
+      expect((await reading).cacheStatus.status).toBe("partial");
+      return;
+    }
     expect(await reading).toMatchObject({
       summaries: [{ totalCost: 1, totalTokens: 10 }],
       cacheStatus: { status: "fresh" },
