@@ -1,5 +1,6 @@
 import { readAssistantThinkingAppend } from "@openclaw/ai/internal/shared";
 import { createInlineCodeState } from "../../packages/markdown-core/src/code-spans.js";
+import { joinFenceLookahead } from "../../packages/markdown-core/src/reply-blocks.js";
 import type { AssistantHistoryMessage, ThinkingContent } from "../llm/types.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import {
@@ -229,11 +230,7 @@ function prepareEmbeddedAssistantTextForPhase(
         index === parts.length - 1,
         part.phase,
         part.contentIndex,
-        () =>
-          parts
-            .slice(index)
-            .map((item) => item.text)
-            .join("\n"),
+        () => joinFenceLookahead(parts.slice(index).map((item) => item.text)),
         part.text,
       );
     }

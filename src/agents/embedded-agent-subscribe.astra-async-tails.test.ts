@@ -1347,6 +1347,20 @@ it.each<{
   { text: "<final></final>", recover: true, delivered: [answer] },
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
+  {
+    text: [
+      '[Tool Result for ID lookup]\n{"title":"[Tool Guide]","detail":"internal output"}',
+      "NO_REPLY",
+    ],
+    enforce: false,
+    recover: false,
+    delivered: [],
+  },
+  {
+    text: "<final>~~~xml\n<tool_call>{}</tool_call>\n~~~\n</final>",
+    recover: false,
+    delivered: ["~~~xml\n<tool_call>{}</tool_call>\n~~~"],
+  },
   { text: "[[reply_to_current]] NO_REPLY", recover: false, delivered: [] },
   {
     text: "<final>[[reply_to_current]] Counter B.</final>",

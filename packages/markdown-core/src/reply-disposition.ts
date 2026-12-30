@@ -57,7 +57,7 @@ function prepareDeliveryText(source: string): string {
   if (!source.includes("<")) {
     return source;
   }
-  const text = filterDeliveryText(source, closed);
+  const text = filterDeliveryText(source.replace(/^(\s*<final>)(?=`{3,}|~{3,})/i, "$1\n"), closed);
   return stripAssistantInternalTraceLines(text, true);
 }
 

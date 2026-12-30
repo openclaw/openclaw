@@ -123,10 +123,8 @@ export function stripDowngradedToolCallText(
   return trimTextPreservingCode(cleaned, options?.preserveTrailingWhitespace ? "start" : "both");
 }
 
-function scanDowngradedPattern(
+function scanHistoricalContext(
   input: string,
-  pattern: RegExp,
-  ownsTail: boolean,
   protectedRegions?: ReturnType<typeof findCodeRegions>,
 ): DowngradedToolCallScan {
   let codeRegions = protectedRegions;
@@ -134,27 +132,51 @@ function scanDowngradedPattern(
   let pending =
     pendingStart > input.lastIndexOf("]") &&
     !isInsideCode(pendingStart, (codeRegions ??= findCodeRegions(input)));
-  const text = input.replace(pattern, (match, offset: number) => {
+  const text = input.replace(/\[Historical context:[^\]]*\]\n?/gi, (match, offset: number) => {
     if (isInsideCode(offset, (codeRegions ??= findCodeRegions(input)))) {
       return match;
     }
-    pending ||=
-      offset + match.length === input.length ||
-      (ownsTail && !input.slice(offset + match.length).includes("[Tool "));
+    pending ||= offset + match.length === input.length;
     return "";
   });
   return { text, pending };
 }
 
 const TOOL_RESULT_HEADER = /\[Tool Result for ID[^\]]*\]/gi;
+const NEXT_TOOL_HEADER = /\r?\n(?=\[Tool (?:Call:|Result for ID)[^\]]*\])/i;
+
+function resultEnd(input: string, headerEnd: number, end: number): number {
+  const rest = input.slice(headerEnd, end);
+  const payload = rest.trimStart();
+  const after = /^[{["]/.test(payload) ? consumeJsonish(rest, 0) : 0;
+  if (after === null) {
+    return end;
+  }
+  const next = rest.slice(after).search(NEXT_TOOL_HEADER);
+  return next < 0 ? end : headerEnd + after + next;
+}
 
 function scanToolResults(text: string, regions?: ReturnType<typeof findCodeRegions>) {
-  return scanDowngradedPattern(
-    text,
-    new RegExp(TOOL_RESULT_HEADER.source + String.raw`\n?[\s\S]*?(?=\n*\[Tool |\n*$)`, "gi"),
-    true,
-    regions,
+  if (!/\[Tool Result for ID/i.test(text)) {
+    return { text, pending: text.lastIndexOf("[") > text.lastIndexOf("]") };
+  }
+  const protectedRegions = regions?.slice() ?? findCodeRegions(text);
+  scanDowngradedToolCalls(text, protectedRegions, (start, end) =>
+    protectedRegions.push({ start, end, block: false }),
   );
+  let cursor = 0;
+  let result = "";
+  for (const match of text.matchAll(TOOL_RESULT_HEADER)) {
+    if (match.index < cursor || isInsideCode(match.index, protectedRegions)) {
+      continue;
+    }
+    result += text.slice(cursor, match.index);
+    cursor = resultEnd(text, match.index + match[0].length, text.length);
+  }
+  return {
+    text: result + text.slice(cursor),
+    pending: cursor === text.length || text.lastIndexOf("[") > text.lastIndexOf("]"),
+  };
 }
 
 export function stripToolCallArguments(text: string): string {
@@ -219,9 +241,7 @@ export function stripBlockToolResults(
       index++;
     }
     const end = ends[index] ?? headerEnd;
-    const rest = source.slice(headerEnd, end);
-    const next = rest.search(/\n*\[Tool /i);
-    hidden.push({ start, end: next < 0 ? end : headerEnd + next });
+    hidden.push({ start, end: resultEnd(source, headerEnd, end) });
   }
   if (!hidden.length) {
     return blocks;
@@ -252,9 +272,4 @@ export function stripBlockToolResults(
 
 export const downgradedScanners: Array<
   (text: string, regions?: ReturnType<typeof findCodeRegions>) => DowngradedToolCallScan
-> = [
-  scanDowngradedToolCalls,
-  scanToolResults,
-  (text, regions) =>
-    scanDowngradedPattern(text, /\[Historical context:[^\]]*\]\n?/gi, false, regions),
-];
+> = [scanToolResults, scanDowngradedToolCalls, scanHistoricalContext];

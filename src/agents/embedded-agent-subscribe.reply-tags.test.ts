@@ -56,6 +56,20 @@ const unfenced = (chunks: string[], marker: string) =>
   chunks.flatMap((chunk) => chunk.split("\n").filter((line) => !line.startsWith(marker))).join("");
 
 describe("fenced block streaming", () => {
+  it("closes an adjacent example across two short marker fragments", async () => {
+    const { emit, subscription, chunks } = fenceHarness(true);
+    const first = "~~~ts\nfirst\n~~~";
+    const second = "~~~\n<final>literal</final>";
+    const message = textAssistant("<final>\n" + first);
+    message.content.push(
+      ...[second, "~~", "~\nAfter\n</final>"].map((text) => ({ type: "text" as const, text })),
+    );
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emit({ type: "message_end", message });
+    await subscription.waitForPendingEvents();
+    expect(chunks().join("").trim()).toBe(first + "\n" + second + "\n~~~\nAfter");
+  });
+
   it.each(["<tool_call>{}</tool_call>", "[Tool Result for ID lookup]\nexample"])(
     "keeps literal tool output across signed answer blocks: %s",
     async (example) => {

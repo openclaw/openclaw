@@ -104,6 +104,16 @@ export function replyBlockSeparator(
   return isMarkdownFenceOpener(line) && startsCompleteFence(remaining?.() ?? next) ? "\n" : "";
 }
 
+export function joinFenceLookahead(blocks: readonly string[]): string {
+  let text = "";
+  for (const block of blocks) {
+    const pending = splitTrailingFenceFragment(text, true).pendingFenceFragment?.trim();
+    const continued = pending && pending.length < 3 && block.startsWith(pending.charAt(0));
+    text += (text && !continued ? "\n" : "") + block;
+  }
+  return text;
+}
+
 function replyBlockSeparators(
   source: readonly string[],
   remainingFromLast?: () => string,
@@ -122,8 +132,8 @@ function replyBlockSeparators(
       index > 0
         ? replyBlockSeparator(state, block, () =>
             remainingFromLast
-              ? [...source.slice(index, -1), remainingFromLast()].join("\n")
-              : source.slice(index).join("\n"),
+              ? joinFenceLookahead([...source.slice(index, -1), remainingFromLast()])
+              : joinFenceLookahead(source.slice(index)),
           )
         : "";
     separators.push(separator);

@@ -193,6 +193,11 @@ describe("sanitizeAssistantVisibleText", () => {
     ['prefix <function_calls><invoke name="find">secret</invoke></function_calls> suffix'],
     ["[Tool Result for ID abc]\nstdout: hello", ""],
     [
+      '[Tool Result for ID lookup]\n{"title":"[Tool Guide]","detail":"hidden"}\n[Tool Call: lookup]\nArguments: {}\nDone.',
+      "Done.",
+    ],
+    ['[Tool Call: lookup]\nArguments: {"query":"[Tool Result for ID old]"}\nDone.', "Done."],
+    [
       [
         '<invoke name="read">payload</invoke></minimax:tool_call>',
         '<tool_result>{"output":"hidden"}</tool_result>',
