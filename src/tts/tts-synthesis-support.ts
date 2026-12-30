@@ -3,6 +3,7 @@ import type { Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
+import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { logVerbose } from "../globals.js";
@@ -107,6 +108,7 @@ export type TtsFallbackApiKeyResolver = (params: {
   provider: string;
   cfg: OpenClawConfig;
   providerConfig: SpeechProviderConfig;
+  modelBaseUrl?: string;
 }) => Promise<string | undefined>;
 
 type TtsRequestSetupParams = {
@@ -404,27 +406,28 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerConfig: merged.providerConfig,
           timeoutMs: resolveSpeechProviderTimeoutMs({ config, provider: candidateProvider }),
         };
+        const resolveProviderConfig = (rawProviderConfig: SpeechProviderConfig) => ({
+          ...rawProviderConfig,
+          ...candidateProvider.resolveConfig?.({
+            cfg,
+            rawConfig: {
+              ...config.rawConfig,
+              [candidateProvider.id]: rawProviderConfig,
+              providers: {
+                ...asNonArrayRecord(config.rawConfig?.providers),
+                [candidateProvider.id]: rawProviderConfig,
+              },
+            },
+            timeoutMs: context.timeoutMs,
+          }),
+        });
         if (
           params.resolveFallbackApiKey &&
           voiceModel &&
           provider !== primaryProvider &&
           candidateProvider.resolveConfig
         ) {
-          context.providerConfig = {
-            ...context.providerConfig,
-            ...candidateProvider.resolveConfig({
-              cfg,
-              rawConfig: {
-                ...config.rawConfig,
-                [candidateProvider.id]: context.providerConfig,
-                providers: {
-                  ...asNonArrayRecord(config.rawConfig?.providers),
-                  [candidateProvider.id]: context.providerConfig,
-                },
-              },
-              timeoutMs: context.timeoutMs,
-            }),
-          };
+          context.providerConfig = resolveProviderConfig(context.providerConfig);
         }
         const isConfigured = () =>
           candidateProvider.isConfiguredAsync
@@ -446,10 +449,27 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           const explicitConfig = { ...raw, ...merged.personaProviderConfig };
           if (!Object.hasOwn(explicitConfig, "apiKey")) {
             params.signal?.throwIfAborted();
+            const modelConfig = resolveMergedModelProviderConfig(cfg, candidateProvider.id);
+            let modelBaseUrl: string | undefined;
+            if (modelConfig?.baseUrl && candidateProvider.resolveConfig) {
+              const inherited = resolveProviderConfig({
+                ...context.providerConfig,
+                baseUrl: undefined,
+              });
+              const explicit = resolveProviderConfig({
+                ...context.providerConfig,
+                baseUrl: modelConfig.baseUrl,
+              });
+              const inheritedBaseUrl = normalizeOptionalString(inherited.baseUrl);
+              if (inheritedBaseUrl === normalizeOptionalString(explicit.baseUrl)) {
+                modelBaseUrl = inheritedBaseUrl;
+              }
+            }
             const apiKey = await params.resolveFallbackApiKey({
               provider: candidateProvider.id,
               cfg,
               providerConfig: context.providerConfig,
+              ...(modelBaseUrl ? { modelBaseUrl } : {}),
             });
             params.signal?.throwIfAborted();
             if (apiKey) {

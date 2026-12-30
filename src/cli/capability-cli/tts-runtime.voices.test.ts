@@ -21,6 +21,9 @@ it("preserves cold speech fallbacks and admits only supported voice models in lo
         ELEVENLABS_API_KEY: undefined,
         XI_API_KEY: undefined,
         OPENAI_API_KEY: undefined,
+        GOOGLE_API_KEY: undefined,
+        GEMINI_API_KEY: undefined,
+        OPENROUTER_API_KEY: undefined,
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
       },
     },
@@ -35,11 +38,20 @@ it("preserves cold speech fallbacks and admits only supported voice models in lo
           },
         },
       });
-      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
-        async () =>
-          new Response(new Uint8Array([73, 68, 51, 0]), {
-            headers: { "content-type": "audio/mpeg" },
-          }),
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+        (url instanceof Request ? url.url : url.toString()).includes(":generateContent")
+          ? Response.json({
+              candidates: [
+                {
+                  content: {
+                    parts: [{ inlineData: { mimeType: "audio/L16;rate=24000", data: "AAAAAA==" } }],
+                  },
+                },
+              ],
+            })
+          : new Response(new Uint8Array([73, 68, 51, 0]), {
+              headers: { "content-type": "audio/mpeg" },
+            }),
       );
       const lookup = vi.spyOn(providerAuth, "resolveProviderAuthProfileApiKey");
       try {
@@ -89,6 +101,45 @@ it("preserves cold speech fallbacks and admits only supported voice models in lo
             });
           }
           expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(conversionConfig);
+        }
+        for (const [provider, model, baseUrl] of [
+          ["google", "gemini-2.5-flash-preview-tts", "https://generativelanguage.googleapis.com"],
+          ["openrouter", "hexgrad/kokoro-82m", "https://openrouter.ai/v1"],
+        ] as const) {
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              [`${provider}:manual`]: {
+                type: "api_key",
+                provider,
+                key: "synthetic-profile-key",
+              },
+            },
+          });
+          const cfg: OpenClawConfig = {
+            models: {
+              providers: {
+                [provider]: { baseUrl, api: "openai-completions", auth: "none", models: [] },
+              },
+            },
+            agents: { defaults: { voiceModel: { fallbacks: [`${provider}/${model}`] } } },
+            tts: { provider: "openai", providers: { microsoft: { enabled: false } } },
+          };
+          await state.writeConfig(cfg);
+          setRuntimeConfigSnapshot(cfg, cfg);
+          lookup.mockClear();
+          fetchMock.mockClear();
+          await expect
+            .soft(
+              runTtsConvert({
+                text: "Keep the inherited route unauthenticated",
+                transport: "local",
+              }),
+            )
+            .rejects.toThrow(`${provider}: not configured`);
+          expect.soft(lookup.mock.calls.map(([params]) => params.provider)).not.toContain(provider);
+          expect.soft(fetchMock).not.toHaveBeenCalled();
+          expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(cfg);
         }
       } finally {
         lookup.mockRestore();
@@ -351,65 +402,81 @@ it("uses saved keys for voice listing and fallback speech while preserving expli
             }
             expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(cfg);
           }
-          const opaqueKey = randomUUID();
-          const message = `Service refused ${opaqueKey}; check account access.`;
-          const echoConfig: OpenClawConfig = {
-            ...bindingConfig,
-            models: {
-              providers: {
-                elevenlabs: { baseUrl, apiKey: opaqueKey, auth: "api-key", models: [] },
-              },
-            },
-            tts: {
-              provider: "openai",
-              providers: { elevenlabs: { baseUrl }, microsoft: { enabled: false } },
-            },
-          };
-          await state.writeConfig(echoConfig);
-          setRuntimeConfigSnapshot(echoConfig, echoConfig);
-          expect(redactSensitiveText(message)).toBe(message);
-          expectedKey = opaqueKey;
-          synthesisFailure = message;
-          const synthesis = vi.spyOn(ttsSynthesis, "textToSpeechCore");
-          const beforeEcho = synthesisKeys.length;
-          try {
-            const failure = await runTtsConvert({
-              text: "Keep rejected credentials out of diagnostics",
-              transport: "local",
-            }).catch((error: unknown) => error);
-            expect(failure).toBeInstanceOf(Error);
-            expect(synthesis).toHaveBeenCalledTimes(1);
-            const observed = synthesis.mock.results[0];
-            if (observed?.type !== "return") {
-              throw new Error("Expected the actual synthesis result");
-            }
-            const retained = await observed.value;
-            expect(retained).toMatchObject({
-              success: false,
-              attempts: [
-                { provider: "openai", outcome: "skipped", reasonCode: "not_configured" },
-                {
-                  provider: "elevenlabs",
-                  outcome: "failed",
-                  reasonCode: "provider_error",
-                  error: expect.stringContaining("ElevenLabs API error (403)"),
+          for (const keySource of ["model", "profile"] as const) {
+            const opaqueKey = keySource === "profile" ? randomUUID().slice(0, 5) : randomUUID();
+            if (keySource === "profile") {
+              await state.writeAuthProfiles({
+                version: 1,
+                profiles: {
+                  "elevenlabs:first": { type: "api_key", provider: "elevenlabs", key: opaqueKey },
                 },
-                { provider: "microsoft", outcome: "skipped", reasonCode: "not_configured" },
-              ],
-            });
-            const diagnostic = retained.attempts?.find(
-              (attempt) => attempt.provider === "elevenlabs",
-            )?.error;
-            expect(String(failure)).toContain("check account access");
-            expect(diagnostic).toContain("check account access");
-            expect.soft(String(failure)).not.toContain(opaqueKey);
-            expect.soft(diagnostic).not.toContain(opaqueKey);
-            expect(synthesisKeys.slice(beforeEcho)).toEqual([opaqueKey]);
-            expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(echoConfig);
-          } finally {
-            synthesis.mockRestore();
-            synthesisFailure = undefined;
-            expectedKey = previousExpectedKey;
+              });
+            }
+            const message = `Service refused ${opaqueKey}; check account access.`;
+            const echoConfig: OpenClawConfig = {
+              ...bindingConfig,
+              models: {
+                providers: {
+                  elevenlabs: {
+                    baseUrl,
+                    ...(keySource === "model"
+                      ? { apiKey: opaqueKey, auth: "api-key" as const }
+                      : {}),
+                    models: [],
+                  },
+                },
+              },
+              tts: {
+                provider: "openai",
+                providers: { elevenlabs: { baseUrl }, microsoft: { enabled: false } },
+              },
+            };
+            await state.writeConfig(echoConfig);
+            setRuntimeConfigSnapshot(echoConfig, echoConfig);
+            expect(redactSensitiveText(message)).toBe(message);
+            expectedKey = opaqueKey;
+            synthesisFailure = message;
+            const synthesis = vi.spyOn(ttsSynthesis, "textToSpeechCore");
+            const beforeEcho = synthesisKeys.length;
+            try {
+              const failure = await runTtsConvert({
+                text: "Keep rejected credentials out of diagnostics",
+                transport: "local",
+              }).catch((error: unknown) => error);
+              expect(failure).toBeInstanceOf(Error);
+              expect(synthesis).toHaveBeenCalledTimes(1);
+              const observed = synthesis.mock.results[0];
+              if (observed?.type !== "return") {
+                throw new Error("Expected the actual synthesis result");
+              }
+              const retained = await observed.value;
+              expect(retained).toMatchObject({
+                success: false,
+                attempts: [
+                  { provider: "openai", outcome: "skipped", reasonCode: "not_configured" },
+                  {
+                    provider: "elevenlabs",
+                    outcome: "failed",
+                    reasonCode: "provider_error",
+                    error: expect.stringContaining("ElevenLabs API error (403)"),
+                  },
+                  { provider: "microsoft", outcome: "skipped", reasonCode: "not_configured" },
+                ],
+              });
+              const diagnostic = retained.attempts?.find(
+                (attempt) => attempt.provider === "elevenlabs",
+              )?.error;
+              expect(String(failure)).toContain("check account access");
+              expect(diagnostic).toContain("check account access");
+              expect.soft(String(failure)).not.toContain(opaqueKey);
+              expect.soft(diagnostic).not.toContain(opaqueKey);
+              expect(synthesisKeys.slice(beforeEcho)).toEqual([opaqueKey]);
+              expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toEqual(echoConfig);
+            } finally {
+              synthesis.mockRestore();
+              synthesisFailure = undefined;
+              expectedKey = previousExpectedKey;
+            }
           }
           await state.writeAuthProfiles({
             version: 1,

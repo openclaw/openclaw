@@ -122,16 +122,20 @@ export async function runTtsConvert(params: {
         signal,
       },
       persistTtsAudioToMediaStore,
-      async ({ provider, cfg: requestConfig, providerConfig }) => {
+      async ({ provider, cfg: requestConfig, providerConfig, modelBaseUrl }) => {
         const providerParams = { provider, cfg: requestConfig };
         const modelConfig = resolveMergedModelProviderConfig(requestConfig, provider);
-        const [speechBaseUrl, modelBaseUrl] = [providerConfig.baseUrl, modelConfig?.baseUrl].map(
-          (value) => {
-            const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
-            return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
-          },
+        const [speechBaseUrl, ...modelBaseUrls] = [
+          providerConfig.baseUrl,
+          modelConfig?.baseUrl,
+          modelBaseUrl,
+        ].map((value) => {
+          const href = URL.parse(normalizeOptionalString(value) ?? "")?.href;
+          return href && !/[?#]/u.test(href) ? href.replace(/\/+$/u, "") : href;
+        });
+        const matchesModelDestination = Boolean(
+          speechBaseUrl && modelBaseUrls.includes(speechBaseUrl),
         );
-        const matchesModelDestination = Boolean(speechBaseUrl && speechBaseUrl === modelBaseUrl);
         if (
           matchesModelDestination &&
           resolveExplicitProviderNoAuth({ provider, providerConfig: modelConfig })
