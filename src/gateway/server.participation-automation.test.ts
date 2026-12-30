@@ -58,11 +58,12 @@ it.each(["isolated", "current"] as const)(
     await withInvitedGuestGateway(
       signal,
       async (fixture) => {
-        const { state, sender, carol, events, providerReplies } = fixture;
-        const { parent, member } = await inviteToGarden(sender, carol.id, signal);
+        const { state, carol, events, providerReplies } = fixture;
+        const { parent, member } = await inviteToGarden(fixture.sender, carol.id, signal);
         const id = await fixture.saveGuestAutomation(parent.key, {
           sessionTarget: sessionTarget === "current" ? `session:${parent.key}` : sessionTarget,
         });
+        const { sender } = fixture;
 
         const forbidden = path.join(state.workspaceDir, "guest-write.txt");
         const ran = createDeferred<{ tools: string[]; output: string }>();
@@ -246,11 +247,12 @@ it("lets a guest change their own automation through the agent", async () => {
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
-      const { sender, invited, carol, providerReplies } = fixture;
-      const { parent, target } = await inviteToGarden(sender, carol.id, signal);
+      const { carol, providerReplies } = fixture;
+      const { parent, target } = await inviteToGarden(fixture.sender, carol.id, signal);
       const id = await fixture.saveGuestAutomation(parent.key, {
         payload: { kind: "agentTurn", message: "Water it" },
       });
+      const { sender, invited } = fixture;
       const changed = createDeferred<string>();
       let sequence = 0;
       providerReplies.reply = (body, response) => {
