@@ -438,19 +438,20 @@ it("sequentially consumes incremental tool fallbacks before one terminal", () =>
   expectTexts(next, "latest ask", "A B Final");
 });
 
-it("replaces live text with the notes a finished CLI run saved", () => {
-  const saved = (text: string, note: string) => {
-    const itemId = `cli-assistant:run:interim:${note}`;
-    return {
-      ...assistant(text),
-      openclawStreamFallback: { replacementText: text, source: "segment", itemId },
-      __openclaw: { id: note, runId: "run", idempotencyKey: itemId },
-    };
+function savedCliNote(text: string, note: string) {
+  const itemId = `cli-assistant:run:interim:${note}`;
+  return {
+    ...assistant(text),
+    openclawStreamFallback: { replacementText: text, source: "segment", itemId },
+    __openclaw: { id: note, runId: "run", idempotencyKey: itemId },
   };
+}
+
+it("replaces live text with the notes a finished CLI run saved", () => {
   const messages = [
     user("Run the checks", 1, "run:user"),
-    saved("Loading the tool first.", "note-1"),
-    saved("The first check passed. Starting the second.", "note-2"),
+    savedCliNote("Loading the tool first.", "note-1"),
+    savedCliNote("The first check passed. Starting the second.", "note-2"),
     assistant("All checks passed."),
   ];
   const live = (chatStream: string, earlier = "Loading the tool first.") =>
@@ -480,4 +481,38 @@ it("replaces live text with the notes a finished CLI run saved", () => {
   expect(
     materialize(messages, live(`${gap}The first check pas`, gap)).map(messageText),
   ).not.toContain("The first check pas");
+});
+
+it("keeps a repeated unsaved fragment when the history page starts after the buffer opening", () => {
+  const opening = "Opening the run.\n\nLoading the tool first.";
+  const latePage = [
+    user("Run the checks", 1, "run:user"),
+    savedCliNote("Loading the tool first.", "note-2"),
+    assistant("All checks passed."),
+  ];
+  const liveAfter = (prefix: string) =>
+    idle({
+      chatRunId: "run",
+      chatStream: `${prefix}\n\nLoading the tool fir`,
+      chatStreamStartedAt: 3,
+      chatStreamSegments: [streamSegment(prefix, 2, { runId: "run", persisted: true })],
+    });
+
+  expect(materialize(latePage, liveAfter(opening)).map(messageText).at(-1)?.trim()).toBe(
+    "Loading the tool fir",
+  );
+
+  expect(materialize(latePage, liveAfter("Opening the run.")).map(messageText).at(-1)?.trim()).toBe(
+    "All checks passed.",
+  );
+
+  const bothSaved = [
+    user("Run the checks", 1, "run:user"),
+    savedCliNote("Loading the tool first.", "note-2"),
+    savedCliNote("Loading the tool first.", "note-3"),
+    assistant("All checks passed."),
+  ];
+  expect(materialize(bothSaved, liveAfter(opening)).map(messageText).at(-1)?.trim()).toBe(
+    "All checks passed.",
+  );
 });

@@ -196,18 +196,41 @@ export function hasAssistantStreamPartReplacement(
     return extractText(message)?.trim() ?? null;
   });
   let nextUnmatched = 0;
-  return [part.replacementText, part.text].some((text) => {
+  let unmatchedPrefix = "";
+  const candidates = [part.replacementText, part.text];
+  return candidates.some((text, attempt) => {
     const candidate = text.trim();
     if (!candidate) {
       return false;
     }
     let tail = candidate;
+    const attemptStart = nextUnmatched;
     for (const [index, saved] of persistedTexts.entries()) {
       if (!saved || index < nextUnmatched) {
         continue;
       }
       if (saved.startsWith(tail)) {
-        return true;
+        if (attempt === 0 || tail !== candidate) {
+          return true;
+        }
+        let earlierOccurrences = 0;
+        for (
+          let at = unmatchedPrefix.indexOf(saved);
+          at >= 0;
+          at = unmatchedPrefix.indexOf(saved, at + saved.length)
+        ) {
+          earlierOccurrences += 1;
+        }
+        let matchingRows = 0;
+        for (let i = attemptStart; i <= index; i++) {
+          if (persistedTexts[i] === saved) {
+            matchingRows += 1;
+          }
+        }
+        if (matchingRows > earlierOccurrences) {
+          return true;
+        }
+        continue;
       }
       if (tail.startsWith(saved)) {
         tail = tail.slice(saved.length).trimStart();
@@ -215,6 +238,11 @@ export function hasAssistantStreamPartReplacement(
       } else if (tail !== candidate) {
         break;
       }
+    }
+    if (attempt === 0) {
+      const suffix = part.text.trim();
+      unmatchedPrefix =
+        suffix && tail.endsWith(suffix) ? tail.slice(0, tail.length - suffix.length) : tail;
     }
     return false;
   });
