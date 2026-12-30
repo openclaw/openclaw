@@ -5,7 +5,7 @@ import {
   publishRuntimeToolInputSchema,
   type RuntimeToolInputSchemaProjection,
 } from "@openclaw/ai/internal/tool-schema";
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import { LruCache } from "../infra/lru-cache.js";
@@ -27,7 +27,6 @@ import { applyToolAvailabilityDescriptions } from "./agent-tools.deferred-follow
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { hasMixedCliInput } from "./cli-runner/input-attribution.js";
 import { fileWriteObserver } from "./sessions/tools/file-write-verification.js";
-import { isMutatingToolCall } from "./tool-mutation.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { DEFAULT_IDENTITY_FILENAME } from "./workspace-bootstrap-policy.js";
 
@@ -146,7 +145,7 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
   if (
     ctx.trigger !== "user" ||
     !ctx.workspaceDir ||
-    !["write", "edit", "apply_patch", "exec", "bash"].includes(tool.name) ||
+    !["write", "edit", "apply_patch"].includes(tool.name) ||
     !isAgentToolExecutionAvailable(tool) ||
     getPluginToolMeta(tool)
   ) {
@@ -155,7 +154,6 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
   const workspaceDir = ctx.workspaceDir;
   const identity = path.resolve(workspaceDir, DEFAULT_IDENTITY_FILENAME);
   const execute: AnyAgentTool["execute"] = async (...args) => {
-    const [, params, signal] = args;
     const caller = getGatewayToolCallerIdentity();
     if (!caller?.receiptAuthority || caller.agentId !== ctx.agentId || caller.workerTurnClaim) {
       return tool.execute(...args);
@@ -163,22 +161,6 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
     const gateway = getInProcessGatewayRequestContext(caller.gatewayContextResolver);
     if (!gateway) {
       return tool.execute(...args);
-    }
-    if (tool.name === "exec" || tool.name === "bash") {
-      const result = await tool.execute(...args);
-      const input = asOptionalRecord(params);
-      const command = input?.command ?? input?.cmd;
-      if (
-        typeof command === "string" &&
-        command.includes(DEFAULT_IDENTITY_FILENAME) &&
-        isMutatingToolCall(tool.name, params)
-      ) {
-        result.content.push({
-          type: "text",
-          text: "Check the live agent name in settings before confirming a rename. A file change alone does not confirm it.",
-        });
-      }
-      return result;
     }
     const cfg = gateway.getRuntimeConfig();
     let change: { before?: string; content: string } | undefined;
@@ -217,7 +199,7 @@ function bindIdentityEdit(tool: AnyAgentTool, ctx: HookContext): AnyAgentTool {
         { filePath: identity, ...change },
         owner && !hasMixedCliInput(caller.operationalRunInstance)
           ? () => {
-              signal?.throwIfAborted();
+              args[2]?.throwIfAborted();
               operatorAuthority?.signal?.throwIfAborted();
               receiptAuthority();
             }

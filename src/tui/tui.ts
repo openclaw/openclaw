@@ -2429,7 +2429,6 @@ async function runConfiguredTui(
     return undefined;
   });
 
-  let rosterRevision = 0;
   const handleConfigChanged = (payload: unknown) => {
     const paths = asOptionalObjectRecord(payload)?.changedPaths;
     if (
@@ -2443,8 +2442,7 @@ async function runConfiguredTui(
       return;
     }
     const generation = connectionGeneration;
-    const revision = ++rosterRevision;
-    const current = () => isCurrentConnection(generation) && revision === rosterRevision;
+    const current = () => isCurrentConnection(generation);
     void refreshAgents(current, { event: "config.changed" }).then(() => {
       if (current()) {
         tui.requestRender();
@@ -2486,9 +2484,8 @@ async function runConfiguredTui(
       setActivityStatus("starting up");
     }
     void (async () => {
-      const initialRoster = state.agents;
-      const prefetchedAgents = client.listAgents();
-      void prefetchedAgents.catch(() => undefined);
+      const prefetched = sessionActions.prefetchAgents();
+      void prefetched.result.catch(() => undefined);
 
       const subscribeTask = (async (): Promise<boolean> => {
         for (let attempt = 0; attempt < SESSION_SUBSCRIPTION_MAX_ATTEMPTS; attempt += 1) {
@@ -2527,9 +2524,7 @@ async function runConfiguredTui(
         reconnectStreamingWatchdog();
       }
 
-      await refreshAgents(() => isCurrent() && state.agents === initialRoster, {
-        prefetched: prefetchedAgents,
-      });
+      await refreshAgents(isCurrent, { prefetched });
       if (!isCurrent()) {
         return;
       }

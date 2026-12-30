@@ -373,9 +373,9 @@ describe("tui session actions", () => {
     ]).toEqual([undefined, undefined, undefined]);
   });
 
-  it("returns success after applying a normalized fresh agent roster", async () => {
+  it("keeps the fresh agent roster when an older picker response arrives last", async () => {
     const agentNames = new Map([["cached", "Cached Agent"]]);
-    const { state, refreshAgents, spies } = createHarness({
+    const { client, state, refreshAgents, spies } = createHarness({
       state: { agents: [{ id: "cached", name: "Cached Agent" }], currentAgentId: "cached" },
       backend: {
         listAgents: vi.fn().mockResolvedValue({
@@ -397,7 +397,17 @@ describe("tui session actions", () => {
       }),
     });
 
+    const picker = createDeferred<Awaited<ReturnType<TuiBackend["listAgents"]>>>();
+    vi.mocked(client.listAgents).mockReturnValueOnce(picker.promise);
+    const pending = refreshAgents();
     await expect(refreshAgents()).resolves.toBe(true);
+    picker.resolve({
+      defaultId: "cached",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "cached", name: "Cached Agent" }],
+    });
+    await pending;
     expect(state).toMatchObject({
       agentDefaultId: "team-lead",
       sessionMainKey: "primary",

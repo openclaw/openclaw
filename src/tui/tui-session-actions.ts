@@ -179,13 +179,22 @@ export function createSessionActions(context: SessionActionContext) {
     return undefined;
   };
 
+  let rosterRequest = 0;
+  let appliedRoster = 0;
+  const prefetchAgents = () => ({ revision: ++rosterRequest, result: client.listAgents() });
+
   const refreshAgents = async (
     ownsRefresh: () => boolean = () => true,
-    options?: { prefetched?: Promise<TuiAgentsList>; event?: "config.changed" },
+    options?: { prefetched?: ReturnType<typeof prefetchAgents>; event?: "config.changed" },
   ): Promise<boolean> => {
     try {
-      const result = await (options?.prefetched ?? client.listAgents());
-      const replacement = ownsRefresh() ? applyAgentsResult(result) : undefined;
+      const request = options?.prefetched ?? prefetchAgents();
+      const result = await request.result;
+      if (!ownsRefresh() || request.revision < appliedRoster) {
+        return true;
+      }
+      appliedRoster = request.revision;
+      const replacement = applyAgentsResult(result);
       if (replacement) {
         if (options?.event === "config.changed") {
           await setSession("", replacement);
@@ -802,6 +811,7 @@ export function createSessionActions(context: SessionActionContext) {
   };
 
   return {
+    prefetchAgents,
     refreshAgents,
     applySessionSelection,
     refreshSessionInfo,
