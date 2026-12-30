@@ -323,23 +323,33 @@ it.each([
   {
     place: "the global session",
     scope: "global",
+    dmScope: "per-channel-peer",
     key: "global",
     advice: "Ask the Gateway owner to route it to its own session.",
   },
   {
+    place: "the global session under a shared-main default",
+    scope: "global",
+    dmScope: "main",
+    key: "global",
+    advice: "Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.",
+  },
+  {
     place: "a DM routed to the global session",
     scope: "per-sender",
+    dmScope: "main",
     key: "global",
     advice: "Ask the Gateway owner to route it to its own session.",
   },
   {
     place: "an alias of the main session",
     scope: "per-sender",
+    dmScope: "per-channel-peer",
     key: "main",
     advice: "Ask the Gateway owner to set `session.dmScope` to `per-channel-peer`.",
   },
-] as const)("refuses /private on in $place", async ({ scope, key, advice }) => {
-  const cfg = { session: { ...isolatedDms.session, scope } } as OpenClawConfig;
+] as const)("refuses /private on in $place", async ({ scope, dmScope, key, advice }) => {
+  const cfg = { session: { scope, dmScope } } as OpenClawConfig;
   const result = await handlePrivateCommand(params("/private on", cfg, { SessionKey: key }), true);
   expect(result?.reply?.text).toContain("/private needs a separate DM session");
   expect(result?.reply?.text).toContain(advice);

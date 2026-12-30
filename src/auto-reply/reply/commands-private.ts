@@ -70,9 +70,7 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
       })
     ) {
       return commandReply(
-        params.sessionKey.trim().toLowerCase() === "global"
-          ? SHARED_GLOBAL_REPLY
-          : SHARED_MAIN_REPLY,
+        isRoutedToGlobalSession(params) ? SHARED_GLOBAL_REPLY : SHARED_MAIN_REPLY,
       );
     }
     const isPrivate = params.sessionEntry?.privateSession === true;
@@ -112,6 +110,12 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
       : await closePrivateSession(params, conversation);
   },
 );
+
+function isRoutedToGlobalSession({ cfg, sessionKey }: HandleCommandsParams): boolean {
+  const sharesMainAsGlobal =
+    cfg.session?.scope === "global" && (cfg.session.dmScope ?? "main") === "main";
+  return sessionKey.trim().toLowerCase() === "global" && !sharesMainAsGlobal;
+}
 
 async function startPrivateSession(
   params: HandleCommandsParams,
