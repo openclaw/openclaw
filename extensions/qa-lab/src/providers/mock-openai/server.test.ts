@@ -2809,6 +2809,31 @@ describe("qa mock openai server", () => {
       const resumedAnswer = await openAiReply(server, [completed], alternate);
       expect(resumedAnswer).toContain("aaaaaaaa-1111");
       expect(resumedAnswer).toContain("bbbbbbbb-2222");
+      for (const retry of [false, true]) {
+        const rotated = { ...options(retry ? "late-parent" : "rotated"), model: alternate.model };
+        const replay = [...history, issued, owned, resumedWait, completed];
+        if (retry) {
+          replay.push(owned);
+        }
+        expect(await openAiReply(server, replay, rotated)).toBe(resumedAnswer);
+        expect((await readDebug(server)).toolOutputCallId).toBe(completed.call_id);
+        expect(await openAiReply(server, [completed], rotated)).toBe(resumedAnswer);
+        expectNoTool(await respondOpenAi(server, [{ ...completed, output }], rotated));
+        expect(findToolCall(await respondOpenAi(server, [owned], rotated), "wait")).toEqual(
+          resumedWait,
+        );
+      }
+      const directReplay = {
+        ...options("rotated-direct"),
+        tools: [READ_TOOL],
+        model: alternate.model,
+      };
+      const echoedRead = functionCall("read", { path: "QA_MODEL_SWITCH.md" }, "alternate-read");
+      const directReceipt = toolResult("alternate-read", fresh);
+      expect(await openAiReply(server, [...history, echoedRead, directReceipt], directReplay)).toBe(
+        resumedAnswer,
+      );
+      expect(await openAiReply(server, [directReceipt], directReplay)).toBe(resumedAnswer);
       const next = toolResult(callIdOf(poll, "wait"), output);
       const marker = "Protocol note: replay unsafe after write.";
       for (const mode of [

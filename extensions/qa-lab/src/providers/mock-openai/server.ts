@@ -2149,13 +2149,15 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         task.write = echoedPlan;
         task.compactionRetry = canonicalWrite ? "idle" : "active";
       } else if (
-        echoedPlan.plannedWireToolName === "exec" &&
-        codeModeControlJson?.status === "waiting" &&
         !compactionTask &&
-        !compactionWrite
+        !compactionWrite &&
+        ((echoedPlan.plannedWireToolName === "exec" && codeModeControlJson?.status === "waiting") ||
+          (echoedPlan.plannedToolName === "read" && bringsRequestedCall))
       ) {
         task.exec =
-          echoedPlan.plannedToolName === "read" ? { ...echoedPlan, readReply } : echoedPlan;
+          echoedPlan.plannedToolName === "read"
+            ? { ...echoedPlan, cursor: 0, readReply }
+            : echoedPlan;
       }
     }
     const completedToolCallId = recovering
