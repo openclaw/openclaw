@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { resolveGatewayStartupTiming } from "../../commands/gateway-startup-timing.js";
 import { resolveLaunchAgentLabel } from "../../daemon/launchd-label.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { assertGatewayServiceUpdateCurrent } from "../../daemon/service-update-authority.js";
@@ -18,7 +19,6 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { releaseOpenClawStateDatabaseCustody } from "../../state/openclaw-state-db-cache.js";
 
 const MAX_RETRIES = 3;
-const SERVICE_TRANSITION_WAIT_MS = 30_000;
 
 export function createServiceRestartIntent(params: {
   serviceNoun: string;
@@ -27,8 +27,7 @@ export function createServiceRestartIntent(params: {
 }) {
   let recorded = false;
   let env = process.env;
-  const readRuntime = async () => {
-    const deadline = performance.now() + SERVICE_TRANSITION_WAIT_MS;
+  const readRuntime = async (deadline: number) => {
     for (;;) {
       const runtime = await params.service.readRuntime(process.env).catch(() => null);
       const inTransition =
@@ -94,7 +93,8 @@ export function createServiceRestartIntent(params: {
       if (params.serviceNoun !== "Gateway" || recorded) {
         return;
       }
-      let runtime = await readRuntime();
+      const deadline = performance.now() + resolveGatewayStartupTiming().deadlineMs;
+      let runtime = await readRuntime(deadline);
       for (let retries = 0; ; retries += 1) {
         try {
           return await record(runtime);
@@ -102,7 +102,7 @@ export function createServiceRestartIntent(params: {
           if (!(error instanceof GatewayRestartPreparationError) || retries >= MAX_RETRIES) {
             throw error;
           }
-          const current = await readRuntime();
+          const current = await readRuntime(deadline);
           if (current?.pid === runtime?.pid && error.reason !== "intent-recording") {
             throw error;
           }

@@ -1,9 +1,12 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewayService } from "../../daemon/service.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
 
 const write = vi.hoisted(() => vi.fn());
 vi.mock("node:timers/promises", () => ({ setTimeout: async () => undefined }));
+vi.mock("../../commands/gateway-startup-timing.js", () => ({
+  resolveGatewayStartupTiming: () => ({ deadlineMs: 45_000 }),
+}));
 vi.mock("../../infra/restart-intent.js", () => ({
   clearGatewayRestartIntentSync: vi.fn(),
   prepareGatewayRestartIntentLegacyProcess: async () => undefined,
@@ -29,6 +32,25 @@ const prepare = () =>
 beforeEach(() => {
   write.mockReset().mockReturnValue(true);
   readRuntime.mockReset().mockResolvedValue({ status: "running", pid: 42 });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it("shares one deadline between all waits for the service manager", async () => {
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (now += 10_000));
+  write.mockImplementation(refuse);
+  let pid = 42;
+  readRuntime.mockImplementation(async () => ({
+    status: "unknown",
+    state: "deactivating",
+    pid: pid++,
+  }));
+  await expect(prepare()).rejects.toMatchObject({ reason: "serving-owner" });
+  expect(readRuntime).toHaveBeenCalledTimes(8);
+  expect(write).toHaveBeenCalledTimes(4);
 });
 
 it("prepares again when the Gateway process was replaced meanwhile", async () => {
