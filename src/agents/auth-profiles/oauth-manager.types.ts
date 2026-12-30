@@ -12,6 +12,7 @@ export type OAuthRefreshParams = {
   cfg?: OpenClawConfig;
   signal?: AbortSignal;
   forceRefresh?: boolean;
+  rejectedAccessToken?: string;
   attemptedCredential: OAuthCredential;
   attemptedCredentials?: OAuthCredential[];
   bootstrapCredential?: OAuthCredential | null;

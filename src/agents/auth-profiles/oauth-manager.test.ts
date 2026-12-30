@@ -315,16 +315,19 @@ describe("createOAuthManager", () => {
     });
   });
 
-  it.each([false, true])(
-    "reuses a saved credential on forced refresh only if its access changed (changed=%s)",
-    async (changed) => {
+  it.each([
+    ["unchanged", "account", "A", undefined, "C"],
+    ["renewed", "account", "B", undefined, "B"],
+    ["replacement bearer with identity", "account", "B", "A", "B"],
+    ["replacement bearer without identity", undefined, "B", "A", undefined],
+  ] as const)(
+    "checks the saved bearer under lock on forced refresh (%s)",
+    async (_scenario, accountId, access, rejectedAccessToken, expected) => {
       await withOAuthAgentDirs("oauth-manager-reuse-", async ({ mainAgentDir }) => {
         const profileId = "openai:default";
-        const accountId = "test-account";
-        const attempted = rotated({ accountId });
-        const saved = rotated({ accountId, access: changed ? "saved-access" : attempted.access });
-        const refreshed = rotated({ accountId, access: "fresh-access", refresh: "fresh-refresh" });
-        const refreshCredential = vi.fn(async () => refreshed);
+        const attempted = rotated({ accountId, access: "A" });
+        const saved = rotated({ accountId, access, refresh: "saved-refresh" });
+        const refreshCredential = vi.fn(async () => rotated({ accountId, access: "C" }));
         const manager = createTestManager({ refreshCredential });
         saveCredential(profileId, saved, mainAgentDir);
         const result = await manager.resolveOAuthAccess({
@@ -332,9 +335,13 @@ describe("createOAuthManager", () => {
           credential: attempted,
           store: { version: 1, profiles: { [profileId]: attempted } },
           forceRefresh: true,
+          rejectedAccessToken,
         });
-        expect(result?.apiKey).toBe(changed ? saved.access : refreshed.access);
-        expect(refreshCredential).toHaveBeenCalledTimes(changed ? 0 : 1);
+        expect(refreshCredential).toHaveBeenCalledTimes(expected === "C" ? 1 : 0);
+        expect(result?.apiKey).toBe(expected);
+        if (rejectedAccessToken) {
+          expect(readStored(mainAgentDir).profiles[profileId]).toEqual(saved);
+        }
       });
     },
   );

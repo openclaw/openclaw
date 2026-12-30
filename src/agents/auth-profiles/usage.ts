@@ -402,17 +402,19 @@ async function runWhamHalfOpenReprobe(params: {
 }): Promise<WhamReprobeResult> {
   const resolveProbeCredential = async (rejectedAccessToken?: string) => {
     const forceRefresh = rejectedAccessToken !== undefined;
-    const { resolveApiKeyForProfile } = await import("./oauth.js");
-    const resolved = await resolveApiKeyForProfile({
-      store: params.store,
-      profileId: params.profileId,
-      agentDir: params.agentDir,
-      cfg: params.cfg,
-      forceRefresh,
+    const { resolveApiKeyForProfileInternal } = await import("./oauth.js");
+    const resolved = await resolveApiKeyForProfileInternal(
+      {
+        store: params.store,
+        profileId: params.profileId,
+        agentDir: params.agentDir,
+        cfg: params.cfg,
+        forceRefresh,
+        allowProfileFallback: false,
+        signal: forceRefresh ? params.refreshSignal : undefined,
+      },
       rejectedAccessToken,
-      allowProfileFallback: false,
-      signal: forceRefresh ? params.refreshSignal : undefined,
-    });
+    );
     return shouldProbeWhamForFailure(resolved?.credential, "rate_limit")
       ? resolved.credential
       : undefined;
@@ -476,8 +478,8 @@ async function runWhamHalfOpenReprobe(params: {
           error.cause instanceof OAuthManagerRefreshError &&
           (error.cause.observerTimedOut ||
             error.cause.code === "refresh_contention" ||
-            (error.cause.code === "OAUTH_PROVIDER_CONFIGURED_UNAVAILABLE" &&
-              !(error.cause.cause instanceof AggregateError))) &&
+            error.cause.code === "OAUTH_PROVIDER_CONFIGURED_UNAVAILABLE") &&
+          !(error.cause.cause instanceof AggregateError) &&
           !isSettledOAuthRefreshFailure(error))
       ) {
         return undefined;

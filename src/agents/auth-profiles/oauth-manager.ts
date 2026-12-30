@@ -122,6 +122,14 @@ export function createOAuthManager() {
       }
       if (!isOAuthRefreshFence(credential)) {
         params.validateCredential?.(credential);
+        if (
+          params.rejectedAccessToken !== undefined &&
+          credential.access !== params.rejectedAccessToken
+        ) {
+          return isSafeOAuthPostClaimSettlement(params.attemptedCredential, credential)
+            ? ({ kind: "use", credential } as const)
+            : ({ kind: "unavailable" } as const);
+        }
         return { kind: "loaded", credential } as const;
       }
       if (isPendingOAuthRefreshFence(credential)) {

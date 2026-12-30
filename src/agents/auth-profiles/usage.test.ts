@@ -9,6 +9,7 @@ import {
   createAuthProfileUsageStore as makeStore,
 } from "./credential-fixtures.test-support.js";
 import {
+  appendOAuthRefreshCleanupErrors,
   markOAuthRefreshFailureSettled,
   OAuthManagerRefreshError,
   OAuthRefreshFailureError,
@@ -105,10 +106,12 @@ function reprobe(
 }
 const fetchMock = vi.hoisted(() => vi.fn());
 const resolveApiKeyForProfileMock = vi.hoisted(() =>
-  vi.fn<typeof import("./oauth.js").resolveApiKeyForProfile>(),
+  vi.fn<typeof import("./oauth.js").resolveApiKeyForProfileInternal>(),
 );
 
-let resolveApiKeyForProfileSpy: MockInstance<typeof oauth.resolveApiKeyForProfile> | undefined;
+let resolveApiKeyForProfileSpy:
+  | MockInstance<typeof oauth.resolveApiKeyForProfileInternal>
+  | undefined;
 
 // mock-isolation: Exercise quota planning and the real reducer without persistence workers.
 vi.mock("./usage-write.js", async () => ({
@@ -130,7 +133,7 @@ beforeEach(() => {
   );
   resetAuthProfileUsageMocks();
   resolveApiKeyForProfileSpy = vi
-    .spyOn(oauth, "resolveApiKeyForProfile")
+    .spyOn(oauth, "resolveApiKeyForProfileInternal")
     .mockImplementation(resolveApiKeyForProfileMock);
   vi.stubGlobal("fetch", fetchMock);
   storeMocks.updateAuthProfileStoreWithLock.mockResolvedValue({ version: 1, profiles: {} });
@@ -387,6 +390,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
             cfg: params.cfg,
             allowProfileFallback: false,
           }),
+          undefined,
         );
         expect(fetchMock).not.toHaveBeenCalled();
         expect(store.usageStats?.[codexId]?.blockedUntil).toBe(blockedUntil);
@@ -445,6 +449,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
           forceRefresh: true,
           allowProfileFallback: false,
         }),
+        profile.access,
       );
       expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual([
         `Bearer ${profile.access}`,
@@ -508,6 +513,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     });
     expect(resolveApiKeyForProfileMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ profileId: codexId, forceRefresh: false }),
+      undefined,
     );
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls[0]?.[1].headers.Authorization).toBe("Bearer refreshed-access");
@@ -582,25 +588,30 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     },
   );
 
-  it.each(["typed", "compound", "settled", "untyped"] as const)(
-    "only treats an unsettled, non-compound observer deadline as inconclusive (%s)",
+  it.each(["typed", "compound", "compound contention", "settled", "untyped"] as const)(
+    "only treats standalone, unsettled refresh timeouts as inconclusive (%s)",
     async (kind) => {
       const store = codexStore(blockedStats(testNow));
       mockLockedUpdatesForStore(store);
       mockWhamResponse(401);
-      const timeout = new OAuthRefreshObserverTimeoutError("observer deadline");
+      const timeout =
+        kind === "compound contention"
+          ? buildRefreshContentionError({
+              provider: "openai",
+              profileId: codexId,
+              cause: new Error("lock timeout"),
+            })
+          : new OAuthRefreshObserverTimeoutError("observer deadline");
+      const compound = kind === "compound" || kind === "compound contention";
       const cause = new OAuthManagerRefreshError({
         credential: oauthProfile(store),
         profileId: codexId,
         refreshedStore: store,
-        cause:
-          kind === "compound"
-            ? new AggregateError([timeout, new Error("cleanup failed")], "compound", {
-                cause: timeout,
-              })
-            : kind === "untyped"
-              ? new Error(timeout.message)
-              : timeout,
+        cause: compound
+          ? appendOAuthRefreshCleanupErrors(timeout, [new Error("reload failed")])
+          : kind === "untyped"
+            ? new Error(timeout.message)
+            : timeout,
       });
       if (kind === "settled") {
         markOAuthRefreshFailureSettled(cause);
@@ -616,7 +627,7 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       }
       resolveApiKeyForProfileMock.mockRejectedValueOnce(failure);
       const result = reprobe(store, { now: testNow });
-      if (kind === "compound" || kind === "untyped") {
+      if (compound || kind === "untyped") {
         await expect(result).rejects.toBe(failure);
       } else {
         await expect(result).resolves.toEqual(
