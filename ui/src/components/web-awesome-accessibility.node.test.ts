@@ -39,7 +39,7 @@ it.runIf(canRunPlaywrightChromium(executablePath))(
             tabs: ["first", "second"].map((id) => ({
               id, domId: id + "-tab", label: id + " tab", closeLabel: "Close " + id + " tab",
             })),
-            activeId: "first", ariaControls: "panel", newLabel: "New tab",
+            activeId: "first", ariaLabel: "Panels", ariaControls: "panel", newLabel: "New tab",
             onSelect: () => {}, onClose: () => {}, onNew: () => {},
           }), root);
           })();
