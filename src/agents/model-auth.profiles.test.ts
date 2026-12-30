@@ -446,14 +446,21 @@ it.each([
   );
 });
 
-it("keeps main's saved login for an only agent with another name", async () => {
+it.each<[string, OpenClawConfig]>([
+  ["an only agent with another name", { agents: { entries: { analyst: {} } } }],
+  [
+    "an agent next to another default agent",
+    { agents: { list: [{ id: "main" }, { id: "ops", default: true }, { id: "analyst" }] } },
+  ],
+])("keeps main's saved login without configured sharing: %s", async (_name, cfg) => {
   await withAuthState(
     async (state) => {
-      writePersistedAuthProfileStoreRaw(
-        authStore({ "openai:main": keyCredential("openai", "main-key") }),
-        state.agentDir("main"),
-      );
-      const cfg: OpenClawConfig = { agents: { entries: { analyst: {} } } };
+      for (const id of ["main", "ops"]) {
+        writePersistedAuthProfileStoreRaw(
+          authStore({ [`openai:${id}`]: keyCredential("openai", `${id}-key`) }),
+          state.agentDir(id),
+        );
+      }
       const agentDir = state.agentDir("analyst");
 
       expect((await resolveAuth({ provider: "openai", cfg, agentDir })).apiKey).toBe("main-key");
