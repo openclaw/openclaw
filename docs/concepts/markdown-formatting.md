@@ -94,9 +94,9 @@ convert old positions.
 
 ### Images without visible labels
 
-These options in `openclaw/plugin-sdk/text-chunking` let your formatter handle
-images whose labels have no visible text. You can also import
-`convertMarkdownTables` from `openclaw/plugin-sdk/markdown-table-runtime`.
+Import `convertMarkdownTables`, `markdownToIR`, and `markdownToIRWithMeta` from
+`openclaw/plugin-sdk/text-chunking`. Use the options below to handle images
+whose labels have no visible text.
 
 | Function                               | Option                                        | Type    | Default        | Effect                                                                                           |
 | -------------------------------------- | --------------------------------------------- | ------- | -------------- | ------------------------------------------------------------------------------------------------ |
