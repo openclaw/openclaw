@@ -217,6 +217,16 @@ function keyAttentionEntries(
 }
 
 function standbyRow(status: OpenClawIdStatusResult): MenuEntry | null {
+  if (status.status.unlinkPending && status.status.reason) {
+    return statusRow(
+      "unlink-pending",
+      status.status.reason,
+      "alertTriangle",
+      undefined,
+      undefined,
+      true,
+    );
+  }
   if (status.status.state !== "standby" || (status.link.version === 2 && !status.link.linked)) {
     return null;
   }
@@ -281,7 +291,8 @@ export function openClawIdMenuEntries(
       (status.channel === "local_operator" && canManageDevices))
       ? [renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor")]
       : [];
-  const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
+  const standbyWarning =
+    status.channel === "local_operator" || status.status.unlinkPending ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
     const items = remoteSetupEntries(status);
     const setup: MenuEntry[] = items.length
@@ -456,7 +467,7 @@ export function openClawIdMenuEntries(
         status.channel === "local_operator" &&
         status.link.linked &&
         status.status.state !== "keys_refused" &&
-        status.status.state !== "standby"
+        !standbyWarning
           ? undefined
           : "sidebar-openclaw-id__card",
       items: card,

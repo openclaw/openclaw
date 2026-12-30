@@ -353,16 +353,17 @@ function expectUnauthorized(response: ReturnType<typeof createResponse>) {
 }
 
 it.each(["operator.admin", "operator.read"])(
-  "createGatewayHttpServer plugin PUT/POST enforces paired %s scopes and refuses revoked tokens",
+  "createGatewayHttpServer plugin GET/PUT/POST enforces paired %s scopes and refuses revoked tokens",
   async (scope) => {
     await withOpenClawTestState({ label: "plugin-device-auth" }, async () => {
       const token = await pairBrowser([scope]);
       const registry = pluginRegistry(
         "/profile",
-        async (_req, res) => {
+        async (req, res) => {
           const runtime = getPluginRuntimeGatewayRequestScope();
           const granted = runtime?.client?.connect.scopes ?? [];
-          const allowed = authorizeOperatorScopesForMethod("set-heartbeats", granted).allowed;
+          const requiredMethod = req.method === "GET" ? "status" : "set-heartbeats";
+          const allowed = authorizeOperatorScopesForMethod(requiredMethod, granted).allowed;
           res.statusCode = allowed ? 200 : 403;
           res.end(JSON.stringify({ scopes: granted }));
           return true;
@@ -393,6 +394,9 @@ it.each(["operator.admin", "operator.read"])(
             expect(response.res.statusCode).toBe(isAdmin ? 200 : 403);
             expect(JSON.parse(response.getBody())).toEqual({ scopes: expectedScopes });
           }
+          const readResponse = await sendRequest(server, profileRequest(token, "GET"));
+          expect(readResponse.res.statusCode).toBe(200);
+          expect(JSON.parse(readResponse.getBody())).toEqual({ scopes: expectedScopes });
           await deviceTokens.revokeDeviceToken({ deviceId: "browser", role: "operator" });
           for (const credential of [token, "wrong-token"]) {
             const rejected = await sendRequest(server, profileRequest(credential));

@@ -48,6 +48,7 @@ export async function prepareMemoryFlushAttempt(params: {
   reusePrompt?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
+  compactionCount: number;
   resolution: MemoryFlushPlanForRunResolution;
   abortSignal?: AbortSignal;
   assertCurrent: () => void;
@@ -210,7 +211,7 @@ export async function prepareMemoryFlushAttempt(params: {
           flushId: deriveMemoryFlushId({
             sourceSessionId: sessionEntry.sessionId,
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
-            compactionCount: sessionEntry.compactionCount ?? 0,
+            compactionCount: params.compactionCount,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
             Array.from(

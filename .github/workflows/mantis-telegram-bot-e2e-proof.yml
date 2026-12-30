@@ -177,6 +177,9 @@ jobs:
         run: |
           npm ci --include=optional --ignore-scripts --no-audit --no-fund
           npm test
+      - name: Check the trusted Telegram proof launcher before leasing
+        if: ${{ inputs.scenario == 'telegram-bot-e2e-proof' }}
+        run: node --test test/scripts/mantis-telegram-proof-child.node.mjs
       - name: Run isolated Test Server DM and trusted capture
         if: ${{ inputs.scenario == 'telegram-bot-e2e-proof' }}
         env:

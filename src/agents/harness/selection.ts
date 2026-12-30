@@ -79,6 +79,7 @@ import {
 import { offerNativeRuntimeConsent } from "./native-consent-offer.js";
 import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
 import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
+import { runWithScheduledOwnerToolPolicyRestricted } from "./scheduled-owner-tool-policy-scope.js";
 import {
   buildAgentHarnessSelectionDecision,
   resolveAgentHarnessSelectionDecision,
@@ -727,7 +728,13 @@ export async function runAgentHarnessAttempt(
                         ? { ...input, toolsAllow: [] }
                         : input;
                     },
-                (prepared) => pluginAttempt.runWithHostScope(() => execute(prepared)),
+                (prepared) =>
+                  pluginAttempt.runWithHostScope(() =>
+                    runWithScheduledOwnerToolPolicyRestricted(
+                      preparedToolPolicies?.scheduledOwnerToolPolicyRestricted === true,
+                      () => execute(prepared),
+                    ),
+                  ),
               );
             },
           );
@@ -857,6 +864,7 @@ function withoutPluginHarnessPrivateState(
     bindWatchdogAttempt: _bindWatchdogAttempt,
     onMemoryFlushModelProgress: _onMemoryFlushModelProgress,
     onMemoryFlushPromptReused: _onMemoryFlushPromptReused,
+    onReplyUsage: _onReplyUsage,
     onContextAccountingEvent: _onContextAccountingEvent,
     onCompactionRequestBudget: _onCompactionRequestBudget,
     contextEngineLogicalTurnLease: _contextEngineLogicalTurnLease,

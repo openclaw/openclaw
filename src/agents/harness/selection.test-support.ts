@@ -98,6 +98,7 @@ export const privateHarnessParamCases = [
   { field: "bindWatchdogAttempt", value: () => undefined },
   { field: "onMemoryFlushModelProgress", value: () => undefined },
   { field: "onMemoryFlushPromptReused", value: () => undefined },
+  { field: "onReplyUsage", value: () => undefined },
   { field: "onContextAccountingEvent", value: () => undefined },
   { field: "onCompactionRequestBudget", value: () => undefined },
   { field: "prepareContinuationRetryCount", value: () => undefined },

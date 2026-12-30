@@ -299,6 +299,7 @@ export function bindPostgresMemoryPublication(
         );
     rebuilding!.hasIndexedChunks ||= hasRows;
     rebuilding!.hasSemanticChunks ||= hasRows && source.model !== "fts-only";
+    rebuilding!.hasIndexedSessions ||= hasRows && source.source === "sessions";
   };
   const execute: Parameters<
     typeof bindSqliteWorkerDatabase<MemoryPublicationOperations>
@@ -393,6 +394,7 @@ export function bindPostgresMemoryPublication(
             serialized: null,
             hasIndexedChunks: false,
             hasSemanticChunks: false,
+            hasIndexedSessions: false,
             invalidatedSources: [],
             vectorState: { state: "empty" },
           };

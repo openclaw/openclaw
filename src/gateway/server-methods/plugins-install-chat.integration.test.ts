@@ -205,7 +205,7 @@ describe("plugin install from a chat card", () => {
         "tool descriptions available for this plugin in the current connection",
       );
       expect(instructions).toContain(
-        "Do not access private data or perform an action just to suggest it",
+        "Keep suggestions hypothetical and use only those descriptions",
       );
       expect(instructions).toContain(
         "If the user asked for a specific task that needs this plugin",
@@ -354,6 +354,7 @@ describe("plugin install from a chat card", () => {
     );
     expect(text).toContain("that you can switch any of them back if they ask");
     expect(text).toContain("The plugin was not loaded when installation finished");
+    expect(text).toContain("Report its other tools as unavailable in this conversation");
   });
 
   it("sets provider defaults for every plugin in an install outside chat and reports them in the receipt instead", async () => {

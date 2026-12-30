@@ -14,6 +14,7 @@ export type MemoryFlushResult = {
 };
 
 export type MemoryFlushRunParams = {
+  backgroundMaintenance?: true;
   recoveryContextTokenBudget?: number;
   reusePrompt?: boolean;
   compactionPending?: true;

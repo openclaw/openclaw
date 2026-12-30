@@ -308,8 +308,8 @@ actor IOSChatMessageSubscriptions {
         guard page.messages != nil else { return nil }
         if page.kind == "delta" { return cursor == nil ? nil : page }
         guard page.sessionKey == response.key else { return nil }
-        if IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(page) { return nil }
-        return page
+        if page.inFlightRun != nil, page.deltaCursor == nil { return nil }
+        return IOSGatewayChatTransport.clipsUnpageableHistory(page) ? nil : page
     }
 
     /// Reviewers, and signed-in people whose own turn may wait for the creator

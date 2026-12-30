@@ -166,12 +166,18 @@ const enAccess = {
     blockedHere: "The role “{role}” no longer exists. Choose another role to restore access.",
     removeDevice: "Remove this device",
     removeDeviceEffect:
-      "It’s signed out right away. What’s running from it stops, but some background commands may keep running. Finished work and conversations stay.",
+      "It’s signed out right away. What it already started isn’t stopped. Conversations stay.",
     removeAlso: "This also removes devices it approved: {devices}.",
-    removeAlsoTools: "Your claw can’t run anything new on {device}.",
+    removeAlsoTools:
+      "Your claw can’t run anything new on {device}. Work that’s using it now may fail.",
     removeConfirm: "Remove {name}?",
     remove: "Remove",
     removed: "{name} was removed.",
+    removedOwnDevice:
+      "{device} was removed. What it started isn’t stopped and runs under your account.",
+    removedDevice:
+      "{device} was removed. What it started isn’t stopped and runs under {name}’s account.",
+    checkRunning: "How to check and stop it",
     removeCurrent: "To remove this device, open Remote access on another one of yours.",
     removeAncestor:
       "This device approved the one you’re using. To remove it, open Remote access on a device it didn’t approve.",
@@ -290,6 +296,9 @@ const enAccess = {
     stepCheckBody: "Choose a device to see when it was added and what approved it.",
     stepRemoveIt: "Remove it if it isn’t yours",
     stepRemoveItBody: "Devices it approved are removed too.",
+    stepCheckRunning: "Stop what it started",
+    stepCheckRunningBody:
+      "Removing a device doesn’t stop what it already started. If you don’t trust it, stop it yourself.",
     stepFromKit: "Does it say “Recovery kit”?",
     stepFromKitBody: "Then someone used your kit, and removing the device isn’t enough.",
   },
