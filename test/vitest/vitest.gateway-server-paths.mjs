@@ -711,6 +711,7 @@ export const gatewayServerIsolatedTestFiles = [
   "src/gateway/session-restart-resume.access-outage.product.test.ts",
   "src/gateway/session-restart-resume.queued-input.product.test.ts",
   "src/gateway/session-restart-resume.visible-chat.product.test.ts",
+  "src/gateway/session-restart-resume.visible-turn.product.test.ts",
   "src/gateway/session-restart-resume.workspace.test.ts",
   "src/gateway/server.chat-queued-followup-operator-authority.product.test.ts",
   "src/gateway/server-chat.retired-projection.test.ts",

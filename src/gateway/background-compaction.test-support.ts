@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi, type MockInstance } from "vitest";
 import { adoptSuiteGatewayRegistryOwnerForTest } from "../../test/setup-openclaw-runtime.js";
@@ -64,6 +65,7 @@ const createDefaultFx = () => ({
   contextWindow: WINDOW,
   otherWindow: undefined as number | undefined,
   usesFallback: false,
+  fastModeDefault: undefined as "auto" | undefined,
   automatic: true,
   primaryDown: false,
   timeoutSeconds: undefined as number | undefined,
@@ -180,6 +182,7 @@ export function createBackgroundCompactionHarness() {
           ...config.agents,
           defaults: {
             ...config.agents?.defaults,
+            ...(fx.fastModeDefault ? { fastModeDefault: fx.fastModeDefault } : {}),
             ...(fx.timeoutSeconds ? { compaction: { timeoutSeconds: fx.timeoutSeconds } } : {}),
             ...(fx.background ? {} : { compaction: { idle: false } }),
             ...(fx.usesFallback
@@ -690,6 +693,25 @@ export function createBackgroundCompactionHarness() {
     ) as { system: unknown; tools: unknown; messages: unknown[] };
     return { system, tools, messages };
   };
+  const expectReusedPrefix = (chatRequest: string, laterRequest: string) => {
+    const read = (body: string) => {
+      const request = prefix(body);
+      for (const message of request.messages) {
+        if (isRecord(message) && typeof message.content === "string") {
+          message.content = [{ type: "text", text: message.content }];
+        }
+      }
+      return request;
+    };
+    const earlier = read(chatRequest);
+    const later = read(laterRequest);
+    expect(later.tools).toEqual(earlier.tools);
+    expect(later.system).toEqual(earlier.system);
+    const changed = earlier.messages.findIndex(
+      (message, index) => !isDeepStrictEqual(message, later.messages[index]),
+    );
+    expect(changed, JSON.stringify(later.messages[changed])?.slice(0, 2_000)).toBe(-1);
+  };
 
   const inFlightIdleSummary = async (key: string) => {
     fx.contextWindow = 400_000;
@@ -837,8 +859,10 @@ export function createBackgroundCompactionHarness() {
       lastHeld(lookups).result.firstKeptEntryId = "not-in-this-history";
     }
     requests.length = 0;
+    const chatRequest = answers.at(-1)!;
     await send(key, "Asked at the trigger", 5_000);
     expect(requests).toEqual(["notes", "summary", "answer"]);
+    expectReusedPrefix(chatRequest, notesBodies.at(-1)!);
     expect(compactions(key)).toBe(1);
   };
 
@@ -851,6 +875,7 @@ export function createBackgroundCompactionHarness() {
     notesBodies,
     summaryKeys,
     held,
+    pendingEarlySummaries,
     helperReplies,
     refused,
     compactionPhases,
@@ -872,6 +897,7 @@ export function createBackgroundCompactionHarness() {
     fillWithSummary,
     billedSummaries,
     prefix,
+    expectReusedPrefix,
     runWaitForHelpersCase,
     runEditedLaterMessageCase,
     runStaleReadySummaryNotesCase,

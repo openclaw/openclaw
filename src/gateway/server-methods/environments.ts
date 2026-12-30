@@ -687,7 +687,14 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       }
       const isAdmin = authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, scopes).allowed;
       const [profiles, suggested] = await Promise.all([
-        params.includeProfiles === false ? [] : listWorkerProfilesWithMachines(context),
+        params.includeProfiles === false
+          ? []
+          : listWorkerProfilesWithMachines(context, {
+              sandboxExec: params.runtimeId
+                ? resolveWorkerPlacementCapabilities(params.runtimeId).devicePlacement
+                    ?.sandboxExec === true
+                : false,
+            }),
         params.includeProfiles === false || !isAdmin
           ? NO_SUGGESTED_WORKER_PROFILES
           : listSuggestedWorkerProfilesOrChecking(context),
