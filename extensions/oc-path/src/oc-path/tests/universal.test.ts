@@ -432,6 +432,40 @@ describe("setOcPath", () => {
 
   it.each([
     [
+      "a block comment that spans lines",
+      ["/* why 1 is the default", "       continued */"],
+      ["/* why 1 is the default", "       continued */"],
+    ],
+    ["a line comment", ["// why 1 is the default"], ["// why 1 is the default"]],
+    ["a one-line block comment", ["/* why 1 */"], ["/* why 1 */"]],
+    [
+      "a block and a line comment",
+      ["/* why 1 */ // and more", "    // still about 1"],
+      ["/* why 1 */ // and more", "    // still about 1"],
+    ],
+  ] as const)(
+    "keeps %s that starts on the opening bracket line with the first item",
+    (_kind, comment, moved) => {
+      const raw = ["{", `  "items": [ ${comment[0]}`, ...comment.slice(1), "    1", "  ]", "}", ""];
+      const result = edit(parseJsonc(raw.join("\n")), "oc://c.jsonc/items/+0", "3");
+      expect(result.raw).toBe(
+        [
+          "{",
+          '  "items": [',
+          "    3,",
+          `    ${moved[0]}`,
+          ...moved.slice(1),
+          "    1",
+          "  ]",
+          "}",
+          "",
+        ].join("\n"),
+      );
+    },
+  );
+
+  it.each([
+    [
       "first",
       "items/+0",
       ["{", '  "items": ['],

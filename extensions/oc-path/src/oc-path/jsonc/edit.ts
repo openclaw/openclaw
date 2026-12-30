@@ -148,6 +148,18 @@ function leadingCommentStart(raw: string, from: number, lineStart: number): numb
   return insertAt;
 }
 
+function commentAfterOpener(raw: string, from: number, lineStart: number): number | undefined {
+  let index = from;
+  while (raw[index] === " " || raw[index] === "\t") {
+    index += 1;
+  }
+  const comments = new Map(commentRanges(raw, from, lineStart));
+  if (!comments.has(index)) {
+    return undefined;
+  }
+  return index;
+}
+
 function findSeparator(
   raw: string,
   from: number,
@@ -244,6 +256,12 @@ function insertEntryOnOwnLine(
         return undefined;
       }
       return `${raw.slice(0, separator.index + 1)}${eol}${indent}${entry},${eol}${indent}${raw.slice(nextComment)}`;
+    }
+    if (!previous) {
+      const openerComment = commentAfterOpener(raw, from, lineStart);
+      if (openerComment !== undefined) {
+        return `${raw.slice(0, from)}${eol}${indent}${entry},${eol}${indent}${raw.slice(openerComment)}`;
+      }
     }
     const insertAt = leadingCommentStart(raw, from, lineStart);
     return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
