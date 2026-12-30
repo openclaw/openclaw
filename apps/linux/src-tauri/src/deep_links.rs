@@ -610,6 +610,12 @@ pub(crate) fn register_linux(
         {
             return Ok(());
         }
+        if registered.as_ref().is_some_and(|old| old != &command) {
+            // Tauri moved Exec to the end. Reappend both stale records
+            // after it, leaving field order untouched on ordinary moves.
+            entry.remove_key("Desktop Entry", REGISTERED_EXEC)?;
+            entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
+        }
         command.as_str() != exec
     } else {
         if !owns_entry(&generated, &file, None)? {
@@ -641,10 +647,6 @@ pub(crate) fn register_linux(
         }
         entry.set_value("Desktop Entry", "MimeType", &list);
         entry.set_string("Desktop Entry", "Exec", &exec);
-        // Restore our key order after a legacy writer moved Exec to the end.
-        if entry.has_key("Desktop Entry", REGISTERED_EXEC)? {
-            entry.remove_key("Desktop Entry", REGISTERED_EXEC)?;
-        }
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
         if let Some(version) = image_version {
             entry.set_string("Desktop Entry", IMAGE_VERSION, version);
