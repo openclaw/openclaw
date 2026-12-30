@@ -563,7 +563,9 @@ describe("origin warnings", () => {
     expect(notes).toEqual(
       noted ? [expect.stringContaining("directly: M1, accessGroup:oncall. They're in")] : [],
     );
-    expect(notes.join("\n").includes('"/allowlist list dm account=work"')).toBe(noted);
+    expect(notes.join("\n").includes('"/allowlist list dm channel=qqbot account=work"')).toBe(
+      noted,
+    );
   });
 
   it("notes QQBot accounts whose allowFrom names no one", async () => {

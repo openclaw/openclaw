@@ -528,7 +528,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
         });
         const stopped = changes.filter((line) => line.includes("any more: M1. "));
         expect(stopped.length > 0).toBe(!moves);
-        expect(stopped.some((line) => line.includes("again: M2."))).toBe(!moves && !file);
+        expect(stopped.some((line) => line.includes("bot too: M2."))).toBe(!moves && !file);
         const again = migrate({
           commands: { allowFrom: { qqbot: ["M9"] } },
           channels: { qqbot: structuredClone(qqbot) },
@@ -537,6 +537,18 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       });
     },
   );
+
+  it("doesn't let in people whose direct sender list had no effect", async () => {
+    await withOpenClawTestState({ label: "qqbot-listed" }, async () => {
+      const entry = { ...groupsOff, dmPolicy: "allowlist", directSenderAllowFrom: ["M2"] };
+      const { qqbot, changes } = migrate({
+        commands: { allowFrom: { qqbot: ["M9"] } },
+        channels: { qqbot: { ...entry, allowFrom: ["M9", "M1"] } },
+      });
+      expect(qqbot).toEqual({ ...entry, allowFrom: m9, directSenderAllowFrom: ["M2", "M1"] });
+      expect(changes.join("\n")).toContain("could then message the bot too: M2.");
+    });
+  });
 
   it("still separates an open list from approvals with the Tencent plugin installed", () => {
     installed.load = () => ({ "openclaw-qqbot": {} });

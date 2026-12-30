@@ -227,14 +227,13 @@ function migrateDirectSenders(
     return;
   }
   entry.allowFrom = kept.length > 0 ? kept : [APPROVALS_DISABLED_SENTINEL];
-  entry.directSenderAllowFrom = uniqueStrings([
-    ...normalizeIds(entry.directSenderAllowFrom),
-    ...lost,
-  ]);
-  const others = readPairedIds(aliasSuffix)?.filter((id) => ![...kept, ...lost].includes(id));
+  const listed = normalizeIds(entry.directSenderAllowFrom);
+  entry.directSenderAllowFrom = uniqueStrings([...listed, ...lost]);
+  const paired = readPairedIds(aliasSuffix);
+  const others = paired?.concat(listed).filter((id) => ![...kept, ...lost].includes(id));
   if (dmPolicy !== "pairing" && others?.length !== 0) {
     changes.push(
-      `These people can't message the bot directly any more: ${lost.join(", ")}. They're now in ${path}.directSenderAllowFrom, but that list needs ${path}.dmPolicy "pairing". Doctor didn't set that, because ${others ? `people paired earlier could then message the bot again: ${others.join(", ")}` : "there may be old pairings, and those people could then message the bot again"}. Run openclaw doctor to see how to check them first.`,
+      `These people can't message the bot directly any more: ${lost.join(", ")}. They're now in ${path}.directSenderAllowFrom, but that list needs ${path}.dmPolicy "pairing". Doctor didn't set that, because ${others ? `these people could then message the bot too: ${uniqueStrings(others).join(", ")}` : "there may be old pairings, and those people could then message the bot again"}. Run openclaw doctor to see how to check them first.`,
     );
     return;
   }
