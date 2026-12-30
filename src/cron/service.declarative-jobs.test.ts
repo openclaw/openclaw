@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronSession } from "./isolated-agent/session.js";
 import { normalizeCronJobCreate } from "./normalize.js";
@@ -64,22 +64,11 @@ it("distinguishes an omitted deletion default from an explicit conflicting redec
   });
   const created = await add(cron, input);
   expect(created.job.deleteAfterRun).toBe(true);
-  const marked = await add(cron, { ...input, lifetime: "temporary" });
-  expect(marked.job).toMatchObject({
-    id: created.job.id,
-    lifetime: "temporary",
-    deleteAfterRun: false,
-  });
+  const kept = { id: created.job.id, lifetime: "temporary", deleteAfterRun: false };
+  expectUpdate(await add(cron, { ...input, lifetime: "temporary" }), created.job.id, kept);
   const normalized = normalizeCronJobCreate(input);
-  if (!normalized) {
-    throw new Error("missing normalized job");
-  }
-  const saved = await add(cron, normalized);
-  expect(saved.job).toMatchObject({
-    id: created.job.id,
-    lifetime: "temporary",
-    deleteAfterRun: false,
-  });
+  assert(normalized);
+  expect((await add(cron, normalized)).job).toMatchObject(kept);
   await expect(add(cron, { ...normalized, deleteAfterRun: true })).rejects.toThrow(
     /deleteAfterRun.*lifetime/,
   );
