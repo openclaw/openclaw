@@ -417,6 +417,13 @@ export function createKnowledgeService(
                 ...(plan.previousCursors?.filter((row) => pending.includes(row.sessionKey)) ?? []),
               ],
             };
+          }).then(async (plan) => {
+            const confirm = context.tool.toolBindings?.knowledge_conversation_empty;
+            const empty: unknown =
+              typeof confirm === "function" ? await confirm(plan, context.signal) : undefined;
+            return Array.isArray(empty) && empty.length
+              ? { ...plan, pending: plan.pending.filter((key) => !empty.includes(key)) }
+              : plan;
           });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;

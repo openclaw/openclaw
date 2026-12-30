@@ -18,6 +18,7 @@ When a span references a local parent and the exporter cannot find that parent o
 
 - HTTP server spans use the request method as their name, such as `GET` or `POST`. Unknown methods use `HTTP` and `http.request.method=_OTHER`. Attributes include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. The span does not include the URL, headers or body.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
+  - `node.event`, `health`, `connect` and `system-event` emit these spans only when the request has a caller trace. [RPC metrics](/gateway/opentelemetry/model-calls-and-metrics#gateway-rpc) still count these requests.
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
   - `chat.history` handler spans add optional `openclaw.gateway.rpc.reply_type` (`page`, `delta`, `reset` or `error`) and `openclaw.gateway.rpc.reply_bytes`
