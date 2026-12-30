@@ -186,6 +186,15 @@ struct ChatActivityTests {
         #expect(ChatSubagentAvatarColors.hue("agent:main:subagent:activity-hotels") == 291)
     }
 
+    @Test(arguments: [(",\"backgroundProcessCount\":1", true), ("", false)])
+    func `a paused helper runs a command until the command ends`(count: String, runs: Bool) throws {
+        let json = #"{"key":"child","subagentRunState":"paused","yieldWaitReasons":["background-command"]"# + count + "}"
+        let row = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(json.utf8))
+        let child = try #require(ChatActivityChild.roster([row]).first)
+        #expect(child.state == .waiting)
+        #expect(child.runsCommand == runs)
+    }
+
     @Test func `a waiting approval leaves only the Goal`() throws {
         let input = try ChatActivityInput(
             approvalPending: true,

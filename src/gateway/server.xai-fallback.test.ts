@@ -1,24 +1,24 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi, type TestContext } from "vitest";
 import type { ChatEvent } from "../../packages/gateway-protocol/src/index.js";
 import { createChatDisplay } from "../../test/helpers/gateway/chat-display-replay.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { loadPreparedModelRuntimeSnapshot } from "../agents/prepared-model-runtime.js";
 import { clearRuntimeConfigSnapshot, loadConfig } from "../config/config.js";
-import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import * as backoff from "../infra/backoff.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { readModelFallbackNotice } from "../shared/model-fallback-notice.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createTrackedProvider } from "./test-helpers.tracked-provider.js";
 import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
 const primaryModel = "grok-4.6";
 const fallbackModel = "fallback-proof";
 const marker = "XAI_FALLBACK_REPLY";
@@ -104,17 +104,32 @@ function messageText(message: unknown): string {
     .join("\n");
 }
 
+function withFallbackState(run: (state: OpenClawTestState, signal: AbortSignal) => Promise<void>) {
+  return ({ signal, onTestFinished }: TestContext) => {
+    const acquisition = createOpenClawTestState({
+      prefix: "openclaw-xai-fallback-",
+      layout: "state-only",
+      applyEnv: false,
+    });
+    const work = acquisition.then((state) => run(state, signal));
+    onTestFinished(async () => {
+      await work.catch(() => undefined);
+      vi.restoreAllMocks();
+      const state = await acquisition.catch(() => undefined);
+      await state?.cleanup();
+    });
+    return work;
+  };
+}
+
 it(
   "chat.send preserves xAI rejection priority and recovers statusless failures",
   {
     timeout: 180_000,
   },
-  async ({ signal }) => {
+  withFallbackState(async (fixture, signal) => {
+    const { root, stateDir: state, workspaceDir: workspace, configPath } = fixture;
     vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async (_, sig) => sig?.throwIfAborted());
-    const root = tempDirs.make("openclaw-xai-fallback-");
-    const state = path.join(root, "state");
-    const workspace = path.join(root, "workspace");
-    await Promise.all([state, workspace].map((directory) => fs.mkdir(directory)));
     for (const name of scenarios) {
       const agentDir = path.join(state, "agents", name, "agent");
       await fs.mkdir(agentDir, { recursive: true });
@@ -123,7 +138,6 @@ it(
         JSON.stringify({ retry: { provider: { maxRetries: 1 } } }),
       );
     }
-    const configPath = path.join(state, "openclaw.json");
     const env = {
       OPENCLAW_STATE_DIR: state,
       OPENCLAW_CONFIG_PATH: configPath,
@@ -544,8 +558,11 @@ it(
     } finally {
       try {
         if (gateway) {
-          await disconnectGatewayClient(gateway.client);
-          await gateway.server.close();
+          try {
+            await disconnectGatewayClient(gateway.client);
+          } finally {
+            await gateway.server.close();
+          }
         }
       } finally {
         try {
@@ -553,9 +570,8 @@ it(
         } finally {
           snapshot.restore();
           clearRuntimeConfigSnapshot();
-          clearSessionStoreCacheForTest();
         }
       }
     }
-  },
+  }),
 );

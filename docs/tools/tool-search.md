@@ -36,7 +36,7 @@ Other runtimes:
 - The structured controls `tool_search`, `tool_describe`, and `dispatch_action`.
 - Full schemas for direct-only tools (`catalogMode: "direct-only"`), core coding primitives, and tools the run's delivery policy requires.
 - `web_search`, when configured, enabled, and allowed. Local models on the native Ollama transport also keep `web_fetch`, `memory_search`, and `memory_get` direct.
-- `progress_card` on the default runner, and the `message` tool, when enabled.
+- `progress_card` on the default runner, and the `message` tool, when enabled. On the default runner, `message` lists its everyday fields and names the rest; `tool_describe` returns its full schema. Calls are checked against the full schema. If `tools.toolSearch` selectors keep `message` out of the catalog, its full schema is listed.
 - In `tools` mode, a separate [MCP tool directory](#mcp-tool-directory).
 
 Client-provided tools can only be found by search.

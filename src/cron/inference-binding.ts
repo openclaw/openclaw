@@ -39,7 +39,6 @@ export function resolveCronSavedSubscription(
     attempt.modelRoutingProvenance.stage !== "initial" ||
     job.payload.kind !== "agentTurn" ||
     job.runtimeAuthority ||
-    job.useTransferredOwnerAccount ||
     binding?.source !== "auto" ||
     binding.provider !== provider
   ) {
