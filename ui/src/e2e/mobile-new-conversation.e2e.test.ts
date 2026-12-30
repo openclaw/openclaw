@@ -287,6 +287,12 @@ suite.define(() => {
           isMobile: !loadsPet,
         },
         async ({ page }) => {
+          const petRequests: string[] = [];
+          page.on("request", (request) => {
+            if (/\/lobster-pet(?:\.tsx|-[\w-]{8}\.js)$/u.test(new URL(request.url()).pathname)) {
+              petRequests.push(request.url());
+            }
+          });
           await installScenario(page);
           await page.goto(suite.server.baseUrl + "new");
           const editor = page.locator(".new-session-page__message");
@@ -306,6 +312,7 @@ suite.define(() => {
           await editor.fill("Plan a trip");
           expect(await editor.inputValue()).toBe("Plan a trip");
           expect(await pet.count()).toBe(loadsPet ? 1 : 0);
+          expect(petRequests).toHaveLength(loadsPet ? 1 : 0);
         },
       );
     },
