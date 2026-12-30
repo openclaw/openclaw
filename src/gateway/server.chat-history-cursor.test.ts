@@ -635,21 +635,27 @@ describe("chat.history cursor catch-up", () => {
     ["~~~", "hello\n~~~", "~~~\nhello\n~~~"],
     ["~~~", "bash\n~~~", "~~~\nbash\n~~~"],
     ["```", "hello\nworld\n```", "```\nhello\nworld\n```"],
+    ["```", "python\n>>> 2 + 2\n4\n```", "```\npython\n>>> 2 + 2\n4\n```"],
   ])(
     "preserves code in ordinary saved replies split after %s before %s",
     async (marker, body, expected) => {
       const { context } = await createCursorSession(
-        [false, true].map((signed, index) =>
+        ["unsigned", "same", "distinct"].map((identity, index) =>
           transcriptEvent(
             "example-" + index,
-            index ? "example-0" : null,
+            index ? "example-" + (index - 1) : null,
             "assistant",
-            [marker, body].map((text) => ({
+            [marker, body].map((text, part) => ({
               type: "text",
               text,
-              textSignature: signed
-                ? JSON.stringify({ v: 1, phase: "final_answer", id: "code" })
-                : undefined,
+              textSignature:
+                identity === "unsigned"
+                  ? undefined
+                  : JSON.stringify({
+                      v: 1,
+                      phase: "final_answer",
+                      id: identity === "same" ? "code" : "code-" + part,
+                    }),
             })),
           ),
         ),
@@ -659,6 +665,7 @@ describe("chat.history cursor catch-up", () => {
       expect(history.payload?.messages.map((row) => extractText(row))).toEqual([
         expected,
         expected,
+        marker + "\n" + body,
       ]);
     },
   );

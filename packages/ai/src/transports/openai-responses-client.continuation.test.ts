@@ -1824,12 +1824,16 @@ describe("native OpenAI Responses SSE continuation", () => {
 
   it.each(
     [false, true].flatMap((changed) =>
-      ["direct", "agent", "adapter"].map((pathway) => ({ changed, pathway })),
+      ["direct", "agent", "adapter", "async adapter", "async direct"].map((pathway) => ({
+        changed,
+        pathway,
+      })),
     ),
   )(
     "continues a compacted split tool round only with the original draft (changed=$changed, pathway=$pathway)",
     async ({ changed, pathway }) => {
-      const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
+      const asyncLookup = pathway.startsWith("async");
+      const requestModel = asyncLookup ? astra : { ...astra, id: "gpt-6.3-astra", reasoning: true };
       const state: ProviderPromptState = {};
       const stream = wrapStreamFnWithProviderPromptState({
         streamFn: createOpenAIResponsesTransportStreamFn(),
@@ -1840,16 +1844,26 @@ describe("native OpenAI Responses SSE continuation", () => {
       const start = (messages: Context["messages"]) =>
         stream(
           requestModel,
-          { messages, tools: [functionTool("lookup")] },
+          {
+            messages,
+            tools: asyncLookup
+              ? [functionTool("lookup"), { ...functionTool("sessions_yield"), async: false }]
+              : [functionTool("lookup")],
+          },
           {
             apiKey: "synthetic",
             sessionId: "session-1",
+            asyncToolExecution: asyncLookup,
             onPayload: (payload) => (isRecord(payload) ? { ...payload, store: true } : payload),
           },
         );
       const send = async (messages: Context["messages"]) => (await start(messages)).result();
       const output = [
-        { ...wireCall("split", "lookup"), status: "completed" },
+        {
+          ...wireCall("split", "lookup"),
+          status: "completed",
+          ...(asyncLookup ? { async: true } : {}),
+        },
         wireMessage("msg_draft", "Checking."),
       ];
       sseState.outcomes.push(
@@ -1864,6 +1878,9 @@ describe("native OpenAI Responses SSE continuation", () => {
       const [call, draft] = original.content;
       if (call?.type !== "toolCall" || draft?.type !== "text") {
         throw new Error("Expected a call followed by a draft");
+      }
+      if (asyncLookup) {
+        expect(call.async).toBe(true);
       }
       const round: Context["messages"] = [
         { ...original, content: [call] },
@@ -1903,10 +1920,10 @@ describe("native OpenAI Responses SSE continuation", () => {
         };
       };
       const resume = async () => {
-        if (pathway === "direct") {
+        if (pathway.endsWith("direct")) {
           return send(messages);
         }
-        if (pathway === "adapter") {
+        if (pathway.endsWith("adapter")) {
           return send(restoreSplitResponses(messages).map(standardFields));
         }
         const agent = new Agent({

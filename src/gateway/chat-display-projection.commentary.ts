@@ -38,6 +38,7 @@ export function sanitizeAssistantPhasedContentBlocks(
   }
   const filtered: unknown[] = [];
   let parts: string[] = [];
+  let itemId: string | undefined;
   let changed = false;
   const finishGroup = () => {
     if (parts.length > 1) {
@@ -52,6 +53,7 @@ export function sanitizeAssistantPhasedContentBlocks(
       }
     }
     parts = [];
+    itemId = undefined;
   };
   for (const block of content) {
     const entry = readObjectRecord(block);
@@ -59,6 +61,11 @@ export function sanitizeAssistantPhasedContentBlocks(
     const selected =
       isText && (!hasPhasedText || assistantBlockPhase(inferFinal, entry) === "final_answer");
     if (selected && typeof entry.text === "string") {
+      const id = openclawSplitAnswer === true ? undefined : parseAssistantTextSignature(entry)?.id;
+      if (id && itemId && id !== itemId) {
+        finishGroup();
+      }
+      itemId = id;
       parts.push(entry.text);
     } else if (parts.length) {
       finishGroup();

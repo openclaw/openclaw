@@ -742,10 +742,17 @@ function connectionIdentity(params: HttpContinuationIdentity): string {
   );
 }
 
-function compactedToolRound(recorded: readonly Message[]) {
+function compactedToolRound(recorded: readonly Message[], phase: "record" | "replay") {
   const last = recorded.findLast((message) => message.role === "assistant");
   const split = last?.openclawSplitAnswer && last.endTurn === false && !last.openclawToolTurnEnded;
-  if (!split && last?.stopReason !== "toolUse") {
+  const convertedAsync =
+    phase === "replay" &&
+    last?.stopReason === "stop" &&
+    last.endTurn === undefined &&
+    last.openclawSplitAnswer === undefined &&
+    !last.openclawToolTurnEnded &&
+    last.content.some((item) => item.type === "toolCall" && item.async);
+  if (!split && !convertedAsync && last?.stopReason !== "toolUse") {
     return undefined;
   }
   const messages = split ? restoreSplitResponses([...recorded]) : recorded;
@@ -768,7 +775,7 @@ function compactedToolBaseline(
   request: ResponsesContinuationRequest,
   messages: readonly Message[],
 ): ResponsesContinuationState | undefined {
-  const round = compactedToolRound(messages);
+  const round = compactedToolRound(messages, "replay");
   if (
     !round ||
     round.response.responseId !== state.lastResponseId ||
@@ -950,7 +957,7 @@ export class PersistentResponsesTurn {
   recordCompaction(messages: readonly Message[]) {
     this.#compacted = Boolean(
       this.#previous &&
-      compactedToolRound(messages)?.response.responseId === this.#previous.lastResponseId,
+      compactedToolRound(messages, "record")?.response.responseId === this.#previous.lastResponseId,
     );
   }
 
