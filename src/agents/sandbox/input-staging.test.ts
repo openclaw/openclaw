@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as globals from "../../globals.js";
 import * as safeFs from "../../infra/fs-safe.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
-import { createSandboxInputStager } from "./input-staging.js";
+import { createSandboxInputStager } from "./input-stager.js";
 
 const roots: string[] = [];
 const content = "first line\nsecond line\n";
