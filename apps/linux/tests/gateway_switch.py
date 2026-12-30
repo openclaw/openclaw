@@ -768,20 +768,26 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_handler(handler.name)
         record("restart preserves the selected handler while its executable is offline")
 
-        # The same outage should still allow a fallback the user selected.
+        # GIO checks both the rest of the list and lower-priority files.
         fallback = f"[Default Applications]\n{mime}={handler.name};{generated.name};\n".encode()
-        preferences.write_bytes(fallback)
-        router.unlink()
-        expect_handler(launcher.name)
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
-        expect_current_handler()
-        if preferences.read_bytes() != fallback:
-            raise RuntimeError("Repair promoted the fallback over the user's preferred handler")
-        router.symlink_to("/usr/bin/true")
-        expect_handler(handler.name)
-        record("restart repairs the selected fallback and keeps the returning app first")
+        for defaults in ({preferences: fallback}, {desktop: saved_defaults, preferences: single_default}):
+            for path, content in defaults.items():
+                path.write_bytes(content)
+            if desktop in defaults:
+                os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            router.unlink()
+            stale_registration()
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            expect_current_handler()
+            if any(path.read_bytes() != content for path, content in defaults.items()):
+                raise RuntimeError("Repair promoted the fallback over the user's preferred handler")
+            router.symlink_to("/usr/bin/true")
+            expect_handler(handler.name)
+        desktop.unlink()
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        record("restart respects fallback order within and across preference files")
 
         # A system-wide router can also use the same ID as Tauri's user
         # entry. Creating that entry would shadow the router on its return.

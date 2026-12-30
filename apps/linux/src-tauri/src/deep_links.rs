@@ -243,11 +243,13 @@ fn saved_registration(
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     // Both resolvers skip unavailable executables. The XDG writer can still
     // replace that saved choice, including a user's ordered fallback list.
-    let mut others: Vec<_> = [xdg, gio]
+    let active = [xdg, gio];
+    let mut others: Vec<_> = active
         .into_iter()
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
     let mut selected = false;
+    let mut offline_choice = false;
     let mut assign = others.is_empty() && gio != generated;
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
@@ -296,10 +298,17 @@ fn saved_registration(
                 // The old package launcher drops URLs. Repair a lone generic
                 // user selection only, never a list or a desktop-specific ID.
                 let single_bare = rest.is_empty() && Some(first.as_str()) == bare;
-                if file == user_default && single_bare && others.is_empty() {
+                if !offline_choice && file == user_default && single_bare && others.is_empty() {
                     return Ok(Registration::SetDefault);
                 }
-                return Ok(Registration::Keep);
+                // An unavailable desktop-specific choice can have its
+                // fallback in a lower-priority file. Repair that launcher
+                // only if explicitly selected, without changing the order.
+                if ids.iter().any(|id| active.contains(&id.as_str())) {
+                    return Ok(Registration::Keep);
+                }
+                offline_choice = true;
+                continue;
             }
             selected = true;
             others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
@@ -308,7 +317,7 @@ fn saved_registration(
             }
         }
     }
-    Ok(if !selected && !others.is_empty() {
+    Ok(if !selected && (offline_choice || !others.is_empty()) {
         Registration::Keep
     } else if assign && installed {
         Registration::IfUnindexed
