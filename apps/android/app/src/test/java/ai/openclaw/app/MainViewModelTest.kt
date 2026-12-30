@@ -1,9 +1,13 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatSessionPatch
+import ai.openclaw.app.gateway.ErrorShape
+import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
 import android.content.Context
@@ -107,10 +111,25 @@ class MainViewModelTest {
       val display = ReflectionHelpers.getField<MutableStateFlow<GatewayConnectionDisplay>>(runtime, "_gatewayConnectionDisplay")
       display.value = display.value.copy(isConnected = true)
       assertTrue(waitUntil { viewModel.isConnected.value })
-      drainWithMainLooper {
-        withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
+      val controller = ReflectionHelpers.getField<ChatController>(runtime, "chat")
+      for ((rejection, message) in listOf(
+        ErrorShape("INVALID_REQUEST", "changed", GatewayErrorDetails(code = null, canRetryWithDeviceToken = false, recommendedNextStep = null, reason = "session-changed")) to
+          "Could not update this thread. It may have moved, so open its menu again.",
+        ErrorShape(
+          "INVALID_REQUEST",
+          "session is read-only for this connection",
+          GatewayErrorDetails(code = "SESSION_PARTICIPATION_REQUIRED", canRetryWithDeviceToken = false, recommendedNextStep = null),
+        ) to "You don't have permission to change this thread.",
+        ErrorShape("FORBIDDEN", "missing scope") to "You don't have permission to change this thread.",
+        ErrorShape("INVALID_REQUEST", "invalid label") to "Could not update this thread. Try again.",
+      )) {
+        val request: suspend (String, String?) -> String = { _, _ -> throw GatewayRequestRejected(rejection) }
+        ReflectionHelpers.setField(controller, "requestGateway", request)
+        drainWithMainLooper {
+          withContext(Dispatchers.Main) { viewModel.patchChatSession(ChatSessionPatch(key = "agent:main:child", category = "Work")) }
+        }
+        assertEquals(message, ShadowToast.getTextOfLatestToast())
       }
-      assertEquals("Could not update this thread. It may have moved, so open its menu again.", ShadowToast.getTextOfLatestToast())
 
       ShadowToast.reset()
       drainWithMainLooper {

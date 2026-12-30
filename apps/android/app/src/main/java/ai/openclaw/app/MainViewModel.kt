@@ -31,6 +31,7 @@ import ai.openclaw.app.chat.defaultChatThinkingLevelSelection
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.runCatchingCancellable
 import ai.openclaw.app.gateway.BrowserProfilesUnavailableException
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayMediaKind
 import ai.openclaw.app.gateway.GatewayProxyCredentials
@@ -1756,13 +1757,15 @@ class MainViewModel internal constructor(
   ): Unit = ensureRuntime().chat.refreshSessions(limit = limit, archived = archived)
 
   internal suspend fun patchChatSession(patch: ChatSessionPatch) {
-    if (ensureRuntime().chat.patchSession(patch)) return
+    var rejection: ErrorShape? = null
+    if (ensureRuntime().chat.patchSession(patch) { rejection = it }) return
     currentCoroutineContext().ensureActive()
     val message =
-      if (isConnected.value) {
-        nativeString("Could not update this thread. It may have moved, so open its menu again.")
-      } else {
-        nativeString("Could not update this thread. Reconnect and try again.")
+      when {
+        !isConnected.value -> nativeString("Could not update this thread. Reconnect and try again.")
+        rejection?.details?.reason == "session-changed" -> nativeString("Could not update this thread. It may have moved, so open its menu again.")
+        rejection?.code == "FORBIDDEN" || rejection?.details?.code == "SESSION_PARTICIPATION_REQUIRED" -> nativeString("You don't have permission to change this thread.")
+        else -> nativeString("Could not update this thread. Try again.")
       }
     Toast.makeText(getApplication(), message, Toast.LENGTH_LONG).show()
   }

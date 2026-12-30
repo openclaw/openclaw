@@ -9,6 +9,7 @@ import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.gateway.ChatSendAck
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
@@ -1476,7 +1477,10 @@ class ChatController internal constructor(
       }
     }
 
-  internal suspend fun patchSession(request: ChatSessionPatch): Boolean =
+  internal suspend fun patchSession(
+    request: ChatSessionPatch,
+    onRejected: (ErrorShape) -> Unit = {},
+  ): Boolean =
     with(request) {
       val sessionKey = key.trim().takeIf { it.isNotEmpty() } ?: return@with false
       val requestCacheScope = currentCacheScope()
@@ -1584,6 +1588,7 @@ class ChatController internal constructor(
         fetchSessionsForCurrentWindow()
         true
       } catch (err: Throwable) {
+        (err as? GatewayRequestRejected)?.let { onRejected(it.gatewayError) }
         updateErrorText(err.message)
         false
       }
