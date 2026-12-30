@@ -3013,6 +3013,7 @@
     {"path":"apps/ios/Sources/Search/RootSearchScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.21e2c4f7ede65cf6","source":"Coding"},
     {"path":"apps/ios/Sources/Search/RootSearchScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4e46dbbbbaa9aca9","source":"Connection"},
     {"path":"apps/ios/Sources/Search/RootSearchScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.56035c69a8935af9","source":"Couldn’t search messages."},
+    {"path":"apps/ios/Sources/Search/RootSearchScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.84089ba2925cbe9f","source":"Indexing older messages — search again shortly."},
     {"path":"apps/ios/Sources/Search/RootSearchScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.fa49e465f1c719e4","source":"New Chat"},
     {"path":"apps/ios/Sources/Search/RootSearchScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.26469eacd7732e28","source":"No matching messages in recent history. Add a distinctive word to search older messages."},
     {"path":"apps/ios/Sources/Search/RootSearchScreen.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.15518a2a743213b1","source":"No results for “%@”"},
