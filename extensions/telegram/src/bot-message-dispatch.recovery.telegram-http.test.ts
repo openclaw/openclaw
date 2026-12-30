@@ -235,7 +235,10 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     });
   };
 
-  it("keeps a flood-refused final queued for recovery without a resend notice", async () => {
+  it.each([
+    { name: "alone", others: [] },
+    { name: "before a delivered final", others: ["A second answer that Telegram accepts."] },
+  ])("keeps a flood-refused final queued without a resend notice: $name", async ({ others }) => {
     const { manager, dispatch } = await transcriptCase("flood-refused-final");
     http.respondToCall = (call) =>
       call.method === "sendMessage" && call.fields.text === recoveredAnswer
@@ -250,9 +253,15 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
         manager.appendMessage(assistant(recoveredAnswer));
         manager.flushPendingPersistence();
       },
-      { allowErrors: true },
+      {
+        allowErrors: true,
+        ...(others.length
+          ? { finalReply: [recoveredAnswer, ...others].map((text) => ({ text })) }
+          : {}),
+      },
     );
-    const notice = /deliver my reply|went wrong|No answer|No response|Please try again/;
+    const notice =
+      /deliver my reply|deliver one of my replies|went wrong|No answer|No response|Please try again/;
     expect(http.texts().filter((text) => notice.test(text) || text === recoveredAnswer)).toEqual(
       [],
     );
