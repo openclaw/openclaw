@@ -74,7 +74,6 @@ function installFullProviderRuntimeDepsForTest() {
         transport: "auto",
       };
     },
-    resolveProviderExtraParamsForTransport: () => undefined,
     wrapProviderStreamFn: (params) => {
       if (
         params.provider === "openai" ||
@@ -98,8 +97,6 @@ function installFullProviderRuntimeDepsForTest() {
 
 function withMinimalProviderRuntimeDepsForTest<T>(run: () => T): T {
   extraParamsTesting.setProviderRuntimeDepsForTest({
-    prepareProviderExtraParams: () => undefined,
-    resolveProviderExtraParamsForTransport: () => undefined,
     wrapProviderStreamFn: (params) => params.context.streamFn,
   });
   try {
@@ -123,7 +120,7 @@ describe("applyExtraParamsToAgent", () => {
     provider: string,
     id: string,
     fields: Partial<
-      Pick<Model<TApi>, "baseUrl" | "compat" | "reasoning" | "thinkingLevelMap">
+      Pick<Model<TApi>, "baseUrl" | "compat" | "reasoning" | "thinkingLevelMap" | "maxTokens">
     > = {},
   ): Model<TApi> {
     return { api, provider, id, ...fields } as Model<TApi>;
@@ -161,41 +158,26 @@ describe("applyExtraParamsToAgent", () => {
   };
 
   const buildResponsesWrapperModel = (params: {
-    provider: string;
     id: string;
-    baseUrl: string;
+    provider?: string;
+    baseUrl?: string;
     compat?: OpenAIResponsesWrapperCompat;
+    reasoning?: boolean;
+    contextWindow?: number;
+    maxTokens?: number;
   }): Model<"openai-responses"> =>
     makeProviderModelFixture<"openai-responses">({
       api: "openai-responses",
-      provider: params.provider,
-      id: params.id,
-      baseUrl: params.baseUrl,
+      provider: "openai",
+      baseUrl: "https://api.openai.com/v1",
       reasoning: true,
       contextWindow: 128_000,
-      ...(params.compat ? { compat: params.compat } : {}),
+      ...params,
     });
-
-  const captureOpenAIResponsesWrapperReplay = (params: {
-    model: Model<"openai-responses">;
-    options?: OpenAIResponsesWrapperOptions;
-  }): boolean | undefined => {
-    let capturedOptions: OpenAIResponsesWrapperOptions | undefined;
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      capturedOptions = options;
-      return createAssistantMessageEventStream();
-    };
-    const streamFn = createOpenAIResponsesContextManagementWrapper(baseStreamFn);
-
-    void streamFn(params.model, { messages: [] }, params.options);
-
-    return capturedOptions?.replayResponsesItemIds;
-  };
 
   it("passes the agent context to a replacement wrapper and drops the base reply guarantee", async () => {
     let capturedContext: WrapProviderStreamFnParams["context"] | undefined;
     extraParamsTesting.setProviderRuntimeDepsForTest({
-      prepareProviderExtraParams: () => undefined,
       wrapProviderStreamFn: (params) => {
         capturedContext = params.context;
         return () => createAssistantMessageEventStream();
@@ -281,7 +263,6 @@ describe("applyExtraParamsToAgent", () => {
       | Model<"openai-completions">
       | Model<"anthropic-messages">
       | Model<"google-generative-ai">;
-    options?: SimpleStreamOptions;
     cfg?: Record<string, unknown>;
     extraParamsOverride?: Record<string, unknown>;
     payload?: Record<string, unknown>;
@@ -304,7 +285,7 @@ describe("applyExtraParamsToAgent", () => {
       params.thinkingLevel,
     );
     const context: Context = { messages: [] };
-    void agent.streamFn?.(params.model, context, params.options ?? {});
+    void agent.streamFn?.(params.model, context, {});
     expect(calls).toBe(1);
     return payload;
   }
@@ -524,14 +505,11 @@ describe("applyExtraParamsToAgent", () => {
     ["max_tokens", 1200, 3000],
     ["max_completion_tokens", 3000, 1200],
   ] as const)("reserves the final extra_body.%s override", async (field, before, after) => {
-    const model = {
-      ...createGoogleCompletionsModel(),
-      provider: "openai",
-      id: "gpt-4.1",
+    const model = sparseModel("openai-completions", "openai", "gpt-4.1", {
       baseUrl: "https://api.openai.com/v1",
       maxTokens: before,
       compat: { maxTokensField: field },
-    };
+    });
     const payload = { [field]: before };
     const wrapped = createOpenAICompletionsPayloadPolicyWrapper(
       (selected, _context, options) => {
@@ -1088,9 +1066,10 @@ describe("applyExtraParamsToAgent", () => {
         transport: preparedTransport,
       }),
       resolveProviderExtraParamsForTransport,
-      wrapProviderStreamFn: (params) => params.context.streamFn,
     });
-    const model = sparseModel("openai-responses", "openai", "gpt-5");
+    const model = explicitTransport
+      ? undefined
+      : sparseModel("openai-responses", "openai", "gpt-5");
     const effectiveExtraParams = resolvePreparedExtraParams({
       cfg: undefined,
       provider: "openai",
@@ -1126,7 +1105,6 @@ describe("applyExtraParamsToAgent", () => {
 
   it("applies transport hook parallel_tool_calls patches to request payloads", () => {
     extraParamsTesting.setProviderRuntimeDepsForTest({
-      prepareProviderExtraParams: () => undefined,
       resolveProviderExtraParamsForTransport: () => ({
         patch: {
           parallel_tool_calls: true,
@@ -1260,14 +1238,15 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.store).toBe(true);
   });
 
-  it.each([
+  it.each<{
+    name: string;
+    model: Model<"openai-responses">;
+    options: OpenAIResponsesWrapperOptions;
+    expectedReplay: boolean;
+  }>([
     {
       name: "direct OpenAI store-enabled requests",
-      model: buildResponsesWrapperModel({
-        provider: "openai",
-        id: "gpt-5",
-        baseUrl: "https://api.openai.com/v1",
-      }),
+      model: buildResponsesWrapperModel({ id: "gpt-5" }),
       options: {},
       expectedReplay: true,
     },
@@ -1303,13 +1282,14 @@ describe("applyExtraParamsToAgent", () => {
       options: {},
       expectedReplay: false,
     },
-  ] satisfies Array<{
-    name: string;
-    model: Model<"openai-responses">;
-    options: OpenAIResponsesWrapperOptions;
-    expectedReplay: boolean;
-  }>)("sets replay item ids for $name", ({ model, options, expectedReplay }) => {
-    expect(captureOpenAIResponsesWrapperReplay({ model, options })).toBe(expectedReplay);
+  ])("sets replay item ids for $name", ({ model, options, expectedReplay }) => {
+    let capturedOptions: OpenAIResponsesWrapperOptions | undefined;
+    const streamFn = createOpenAIResponsesContextManagementWrapper((_model, _context, opts) => {
+      capturedOptions = opts;
+      return createAssistantMessageEventStream();
+    });
+    void streamFn(model, { messages: [] }, options);
+    expect(capturedOptions?.replayResponsesItemIds).toBe(expectedReplay);
   });
 
   it("injects configured text verbosity into Codex Responses payloads", () => {
@@ -1334,11 +1314,7 @@ describe("applyExtraParamsToAgent", () => {
       try {
         const payload = runResponsesPayloadMutationCase({
           cfg: buildModelConfig("openai/gpt-5.4", params),
-          model: buildResponsesWrapperModel({
-            provider: "openai",
-            id: "gpt-5.4",
-            baseUrl: "https://api.openai.com/v1",
-          }),
+          model: buildResponsesWrapperModel({ id: "gpt-5.4" }),
           payload: { text: { format: { type: "text" } } },
         });
         expect(payload.text).toEqual({ format: { type: "text" } });
@@ -1370,19 +1346,15 @@ describe("applyExtraParamsToAgent", () => {
 
   it("keeps existing context_management when stripping store for supportsStore=false models", () => {
     const payload = runResponsesPayloadMutationCase({
-      model: {
-        api: "openai-responses",
+      model: buildResponsesWrapperModel({
         provider: "custom-openai-responses",
         id: "gemini-2.5-pro",
-        name: "gemini-2.5-pro",
         baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/openai",
         reasoning: false,
-        input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 1_000_000,
         maxTokens: 65_536,
         compat: { supportsStore: false },
-      } as unknown as Model<"openai-responses">,
+      }),
       payload: {
         store: false,
         context_management: [{ type: "compaction", compact_threshold: 12_345 }],
