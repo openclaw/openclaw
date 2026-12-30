@@ -58,4 +58,49 @@ describe("official external plugin catalog vendor pins", () => {
       minHostVersion: ">=2026.8.1",
     });
   });
+
+  it("pins the vendor-maintained HIPS provider to the reviewed npm artifact", () => {
+    const entry = expectCatalogEntry("hips");
+
+    expect(entry).toMatchObject({
+      name: "@hips-ai/openclaw-provider-hips",
+      source: "external",
+      kind: "provider",
+      openclaw: {
+        plugin: { id: "hips", label: "HIPS" },
+        providers: [
+          {
+            id: "hips",
+            name: "HIPS",
+            docs: "/providers/hips",
+            envVars: ["HIPS_API_KEY"],
+            authChoices: [
+              {
+                method: "api-key",
+                choiceId: "hips-api-key",
+                choiceLabel: "HIPS API key",
+                choiceHint: "Open-weight models on a distributed GPU network",
+                groupId: "hips",
+                groupLabel: "HIPS",
+                groupHint: "Open-weight models on a distributed GPU network",
+                optionKey: "hipsApiKey",
+                cliFlag: "--hips-api-key",
+                cliOption: "--hips-api-key <key>",
+                cliDescription: "HIPS API key",
+                onboardingScopes: ["text-inference"],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(resolveOfficialExternalPluginInstall(entry)).toEqual({
+      clawhubSpec: "clawhub:@hips-ai/openclaw-provider-hips@0.1.0",
+      npmSpec: "@hips-ai/openclaw-provider-hips@0.1.0",
+      defaultChoice: "npm",
+      expectedIntegrity:
+        "sha512-yRRnxQzZAa+IxW8KydBCcVN2usj62z/8qf5SAuA0zDnu4vJ30eQmg0QIF42i7Oti0boP6wbyUm2vsY1Ol6smmg==",
+      minHostVersion: ">=2026.12.22",
+    });
+  });
 });

@@ -2998,6 +2998,7 @@
                       "providers/google-ai-ultra-plan",
                       "providers/google-vertex",
                       "providers/groq",
+                      "providers/hips",
                       "providers/huggingface",
                       "providers/levanto",
                       "providers/longcat",
