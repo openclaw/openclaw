@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
+import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
 import {
   createMigrationItem,
   markMigrationItemConflict,
@@ -132,24 +133,32 @@ export async function buildSkillItems(params: {
   return items;
 }
 
-// A linked skill stays in the plan under its Claude path, because `--skill` also
-// matches the source folder name. The link is followed only for the copy.
 export async function copySkillItem(
   item: MigrationItem,
   reportDir: string,
   opts: { overwrite?: boolean } = {},
 ): Promise<MigrationItem> {
-  if (!item.source) {
+  if (!item.source || !item.target) {
     return markMigrationItemError(item, MIGRATION_REASON_MISSING_SOURCE_OR_TARGET);
   }
-  let source: string;
+  let result = item;
   try {
-    source = await fs.realpath(item.source);
+    const source = await fs.realpath(item.source);
+    const skillFile = await fs.realpath(path.join(source, "SKILL.md"));
+    if (!isPathInside(source, skillFile)) {
+      return markMigrationItemError(item, "SKILL.md links to a file outside the skill folder");
+    }
+    const copied = await copyMigrationFileItem({ ...item, source }, reportDir, opts);
+    result = { ...copied, source: item.source };
+    const targetFile = path.join(item.target, "SKILL.md");
+    if (result.status === "migrated" && (await fs.lstat(targetFile)).isSymbolicLink()) {
+      await fs.rm(targetFile);
+      await fs.copyFile(skillFile, targetFile);
+    }
+    return result;
   } catch (err) {
-    return markMigrationItemError(item, err instanceof Error ? err.message : String(err));
+    return markMigrationItemError(result, err instanceof Error ? err.message : String(err));
   }
-  const result = await copyMigrationFileItem({ ...item, source }, reportDir, opts);
-  return { ...result, source: item.source };
 }
 
 export async function applyGeneratedSkillItem(

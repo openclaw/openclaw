@@ -114,7 +114,6 @@ posixIt("imports skill folders through symlinks and skips links to anything else
 
   const result = await provider.apply(ctx);
 
-  // The source keeps the link path: `--skill review-v2` must match only the skill of that name.
   const items = result.items.toSorted((a, b) => a.id.localeCompare(b.id));
   expect(items.map((item) => [item.id, item.source, item.status])).toEqual([
     ["skill:review", path.join(skills, "review"), "migrated"],
@@ -124,4 +123,28 @@ posixIt("imports skill folders through symlinks and skips links to anything else
   expect((await fs.lstat(target)).isDirectory()).toBe(true);
   expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe(content);
   expect(await fs.readFile(linked, "utf8")).toBe(content);
+});
+
+posixIt("copies a linked SKILL.md as a file and rejects one outside the skill folder", async () => {
+  const content = "# Shared text\n";
+  const skills = at("project", ".claude/skills");
+  const shared = at("shared/review");
+  await writeFile(path.join(shared, "docs/review.md"), content);
+  await fs.symlink("docs/review.md", path.join(shared, "SKILL.md"));
+  await fs.mkdir(path.join(skills, "outside"), { recursive: true });
+  await fs.symlink(shared, path.join(skills, "review"));
+  const outside = await workspace.write("private.md", "private\n");
+  await fs.symlink(outside, path.join(skills, "outside/SKILL.md"));
+
+  const result = await provider.apply(ctx);
+
+  const items = result.items.toSorted((a, b) => a.id.localeCompare(b.id));
+  expect(items.map((item) => [item.id, item.status])).toEqual([
+    ["skill:outside", "error"],
+    ["skill:review", "migrated"],
+  ]);
+  const target = at("target", "skills/review/SKILL.md");
+  expect((await fs.lstat(target)).isFile()).toBe(true);
+  expect(await fs.readFile(target, "utf8")).toBe(content);
+  await expect(fs.lstat(at("target", "skills/outside"))).rejects.toThrow("ENOENT");
 });
