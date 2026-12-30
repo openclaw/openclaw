@@ -196,13 +196,15 @@ export function collectCheckpointMessages(
     const entry = entryOf(message);
     const ref = entry ? position.get(entry.id) : undefined;
     const text = extractCompactionMessageText(message);
+    const answersLatest =
+      !sentElsewhere && !asOptionalRecord(Reflect.get(message, "__openclaw"))?.replyToId;
     if (ref !== undefined && text && CITABLE_ORIGINS[origin]) {
       messages.push({
         ref,
         origin,
         text,
         entryId: entry!.id,
-        ...(origin === "User" && answered && !sentElsewhere && text.length <= SHORT_REPLY_CHARS
+        ...(origin === "User" && answered && answersLatest && text.length <= SHORT_REPLY_CHARS
           ? { answered: sliceUtf16Safe(answered, -ANSWERED_TAIL_CHARS) }
           : {}),
       });
