@@ -80,8 +80,8 @@ const privatePaths = "$ErrorActionPreference='Stop';$s=[Security.Principal.Secur
   "foreach($p in $env:OPENCLAW_RELEASE_PATHS.Split('|')){$a=[IO.Directory]::GetAccessControl($p);if($ok -notcontains $a.GetOwner($s).Value){exit 1};" +
   "foreach($r in $a.GetAccessRules($true,$true,$s)){if($r.AccessControlType -eq 'Allow' -and ($ok+'S-1-3-0') -notcontains $r.IdentityReference.Value -and ([int]$r.FileSystemRights -band 0x500D0156)){exit 1}}};exit 0";
 function releaseRoot() {
-  finishSwitch();
-  try { fs.lstatSync(path.join(slot, "dist")); return slot; } catch (error) { if (error.errno !== -4094) return slot; }
+  finishSwitch(); try { fs.lstatSync(path.join(slot, "dist")); return slot; } catch (error) { if (error.errno !== -4094) return slot; }
+  if (!informational && positionals[0] === "update" && positionals[1] !== "status") { console.error("OpenClaw can’t update here because Windows couldn’t open the link to the installed version. Nothing was changed. If you’re connected over SSH, run the update in PowerShell directly on the Windows PC."); process.exit(1); }
   const releases = path.join(prefix, "releases"), root = linked(fs.readlinkSync(slot)), paths = [prefix, releases, path.dirname(root), root, path.join(root, "dist")];
   if (!/^\w[\w.-]*[\\/]openclaw$/.test(path.relative(releases, root)) || !paths.every((dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())) return null;
   const env = { ...process.env, OPENCLAW_RELEASE_PATHS: paths.join("|") }, shell = path.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");

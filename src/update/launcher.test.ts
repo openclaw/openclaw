@@ -979,4 +979,7 @@ it.each([
     );
   }
   expect(output.includes("ROOT " + path.join(selected, "dist", "entry.js"))).toBe(starts);
+  const update = start(launcher, ["update", "--yes"], refuse);
+  await expect(update.exited).resolves.toEqual(expect.arrayContaining([1]));
+  expect(update.stdout()).not.toContain("CHECKED");
 });
