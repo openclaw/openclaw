@@ -155,14 +155,18 @@ class SidebarGatewayTouchTest {
       assertEquals(focused, runtime.gatewayConnectionHandoff.value.focusedStableId)
       capture("owner-revoked")
     } finally {
-      registry.entries.value.forEach { assertTrue(registry.remove(it.stableId)) }
-      previousEntries.forEach { entry ->
-        registry.upsert(entry)
-        entry.localName?.let { assertTrue(registry.rename(entry.stableId, it)) }
-      }
+      // A failed preference write must not skip the remaining shared app cleanup.
+      val removed = registry.entries.value.map { registry.remove(it.stableId) }
+      val renamed =
+        previousEntries.mapNotNull { entry ->
+          registry.upsert(entry)
+          entry.localName?.let { registry.rename(entry.stableId, it) }
+        }
       registry.setActive(previousActive)
       previousConnections.forEach { registry.setConnectionEnabled(it, true) }
       app.prefs.setAppearanceThemeMode(previousTheme)
+      assertTrue("Every fixture Gateway was removed", removed.all { it })
+      assertTrue("Every saved Gateway alias was restored", renamed.all { it })
       assertEquals(previousEntries, registry.entries.value)
       assertEquals(previousActive, registry.activeStableId.value)
       assertEquals(previousConnections, registry.connectedStableIds.value)

@@ -13,6 +13,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Condition
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import org.junit.Assert.assertNotNull
@@ -65,9 +66,15 @@ class SidebarAttentionInteractionTest {
     assertTrue(device.wait(Until.hasObject(By.text("Which Android version should we test first?")), 5000))
     assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_ESCAPE))
     assertTrue(device.wait(Until.gone(By.text("Which Android version should we test first?")), 5000))
+    // Step past the button first so reverse traversal must enter it from the next control.
+    assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_TAB))
+    assertTrue(device.wait(Until.hasObject(By.desc(questionLabel).focused(false)), 5000))
     assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON))
-    device.waitForIdle()
-    assertTrue("Shift+Tab returns to Android QA", row.refresh() && row.isFocused)
+    assertTrue("Shift+Tab reaches the question button", device.wait(Until.hasObject(By.desc(questionLabel).focused(true)), 5000))
+    assertTrue(device.wait(Until.hasObject(By.text("Which Android version should we test first?")), 5000))
+    assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON))
+    assertTrue("Shift+Tab returns to Android QA", device.wait(Condition<UiDevice, Boolean> { row.refresh() && row.isFocused }, 5000))
+    assertTrue(device.wait(Until.gone(By.text("Which Android version should we test first?")), 5000))
     val point = device.findObject(By.desc(questionLabel)).visibleCenter
     val now = SystemClock.uptimeMillis()
     val properties =
