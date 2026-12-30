@@ -533,43 +533,31 @@ describe("subagents info", () => {
   });
 
   it.each([
-    ["legacy", undefined, undefined, false],
-    ["consumed", { state: "consumed", runId: "recipient" }, undefined, false],
-    ["matched", undefined, { requesterTurnRunId: "request", batchRunIds: ["matched"] }, true],
+    ["legacy", "delivered", undefined, "settled", undefined],
     [
-      "second",
-      undefined,
-      { requesterTurnRunId: "request", batchRunIds: ["first", "second"] },
-      true,
+      "consumed",
+      "delivered",
+      { state: "consumed", runId: "recipient" },
+      "settled",
+      "marked consumed",
     ],
-    ["other-run", undefined, { requesterTurnRunId: "request", batchRunIds: ["sibling"] }, false],
-    [
-      "other-parent",
-      undefined,
-      { requesterTurnRunId: "old", batchRunIds: ["other-parent"] },
-      false,
-    ],
+    ["waiting", "in_progress", { state: "waiting" }, "in_progress", "waiting"],
   ] as const)(
-    "reports only recorded completion evidence for %s",
-    async (id, requesterDelivery, receipt, sent) => {
+    "reports only recorded completion and input state for %s",
+    async (id, status, requesterDelivery, handling, input) => {
       const now = Date.now();
       const run = timedRun(id, "inspect result", now - 1000, {
         endedAt: now,
-        requesterTurnRunId: "request",
-        delivery: {
-          status: "delivered",
-          requesterDelivery,
-          requesterVisibleFinal: receipt && { ...receipt, batchRunIds: [...receipt.batchRunIds] },
-        },
+        delivery: { status, requesterDelivery },
       });
       const text = await inspectRun(run);
-      expect(text).toContain("Completion handling: settled");
-      expect(text).toContain(
-        sent
-          ? "User-facing reply: delivery confirmed for the parent batch"
-          : "User-facing reply: delivery not confirmed by this record",
-      );
-      expect(text.includes("Parent input: marked consumed")).toBe(id === "consumed");
+      expect(text).toContain(`Completion handling: ${handling}`);
+      if (input) {
+        expect(text).toContain(`Parent input: ${input}`);
+      } else {
+        expect(text).not.toContain("Parent input:");
+      }
+      expect(text).not.toContain("User-facing reply:");
       expect(text).not.toContain("saved in the parent transcript");
       expect(text).not.toContain("Delivery: delivered");
     },

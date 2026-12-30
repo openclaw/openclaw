@@ -3,7 +3,6 @@ import { sanitizeRunStatusText } from "../../../agents/run-status-text.js";
 import { subagentWorkerOutcomeStatus } from "../../../agents/subagents/registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../../../agents/subagents/registry/subagent-registry-memory.js";
 import { createSubagentSessionListReadView } from "../../../agents/subagents/registry/subagent-registry-state.js";
-import { hasRequesterTurn } from "../../../agents/subagents/registry/subagent-requester-turn-custody.js";
 import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
@@ -100,11 +99,6 @@ export async function handleSubagentsInfoAction(
           : formatExecutionObservation(observation ?? { state: "unknown" });
 
       const delivery = run.delivery;
-      const visibleFinal = delivery?.requesterVisibleFinal;
-      const confirmedReply =
-        visibleFinal &&
-        hasRequesterTurn(run, visibleFinal.requesterTurnRunId) &&
-        visibleFinal.batchRunIds.includes(run.runId);
       const lines = [
         "ℹ️ Subagent info",
         ...(activity && activity !== status
@@ -134,16 +128,9 @@ export async function handleSubagentsInfoAction(
           : delivery?.requesterDelivery?.state === "waiting"
             ? "Parent input: waiting"
             : undefined,
-        confirmedReply
-          ? "User-facing reply: delivery confirmed for the parent batch"
-          : delivery?.status === "delivered"
-            ? "User-facing reply: delivery not confirmed by this record"
-            : undefined,
-        run.delivery?.discardReason
-          ? `Delivery disposition: ${run.delivery.discardReason}`
-          : undefined,
-        run.delivery?.discardedAt
-          ? `Delivery retired: ${formatTimestampWithAge(run.delivery.discardedAt)}`
+        delivery?.discardReason ? `Delivery disposition: ${delivery.discardReason}` : undefined,
+        delivery?.discardedAt
+          ? `Delivery retired: ${formatTimestampWithAge(delivery.discardedAt)}`
           : undefined,
       ].filter(Boolean);
 

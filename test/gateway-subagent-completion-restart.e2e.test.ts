@@ -33,6 +33,7 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
+const RESTART_NOTICE = "The Gateway restarted while you were working.";
 const MISSING_REQUESTER_NOTICE =
   "OpenClaw did not resume this run after the Gateway restarted. " +
   "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
@@ -151,9 +152,7 @@ it
               return;
             }
             if (text.includes("CUSTODY_ROOT_TASK")) {
-              const hasRecovery = text.includes(
-                "A running child resumes on its own only after a graceful restart.",
-              );
+              const hasRecovery = text.includes(RESTART_NOTICE);
               rootReceivedRecovery ||= hasRecovery;
               if (hasRecovery && restarted) {
                 rootRecoveryRequests++;
@@ -168,9 +167,7 @@ it
               if (
                 unconsumedAnnounce &&
                 capturedCompletionInputs.length === 0 &&
-                JSON.stringify(latestUserInput).includes(
-                  "The Gateway restarted while you were working.",
-                )
+                JSON.stringify(latestUserInput).includes(RESTART_NOTICE)
               ) {
                 reply("HUB_RESUMED_WAITING_FOR_COMPLETION");
                 return;

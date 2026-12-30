@@ -35,10 +35,10 @@ If delivery still fails, OpenClaw saves the result in the requester conversation
 when possible instead of scheduling more delivery retries. New work is not blocked.
 
 Use `/subagents info <runId>` to check the result and any error.
-`Completion handling: settled` does not mean a reply reached the chat. Check
-`User-facing reply` for delivery confirmation. An unconfirmed reply might still
-have been sent. `cleanup: "delete"` and session cleanup can remove the run or
-its transcript.
+`Completion handling: settled` means OpenClaw finished handling the child’s
+result. `Parent input: marked consumed` means the parent recorded the input.
+Neither tells you whether a reply reached the chat. `cleanup: "delete"` and
+session cleanup can remove the run or its transcript.
 
 ## Liveness and recovery
 

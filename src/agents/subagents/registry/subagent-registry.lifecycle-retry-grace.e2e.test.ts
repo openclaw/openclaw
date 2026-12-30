@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { handleSubagentsCommand } from "../../../auto-reply/reply/commands-subagents.js";
+import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
@@ -325,6 +327,15 @@ function getRequesterWakeCalls() {
   );
 }
 
+async function expectSettledInfo(runId: string) {
+  const info = await handleSubagentsCommand(
+    buildCommandTestParams(`/subagents info ${runId}`, getRuntimeConfig()),
+    true,
+  );
+  expect(info?.reply?.text).toContain("Completion handling: settled");
+  expect(info?.reply?.text).not.toContain("User-facing reply:");
+}
+
 it("delivers a yielded visible child exactly once", async () => {
   const requesterTurnRunId = "run-requester-visible-yield";
   const runId = "run-visible-yield";
@@ -382,6 +393,7 @@ it("delivers a yielded visible child exactly once", async () => {
     sessionKey: REQUESTER,
     message: expect.stringContaining("visible final answer"),
   });
+  await expectSettledInfo(runId);
 
   emitLifecycleEvent(runId, terminalResult, { sessionKey: childSessionKey });
   await advanceAndFlush(30_000);
@@ -406,6 +418,7 @@ it("does not replay a final delivered before requester yield", async () => {
     requesterTurnRunId,
     batchRunIds: [runId],
   });
+  await expectSettledInfo(runId);
   expect(getAgentCalls()).toHaveLength(1);
   expect(await markYielded(requesterTurnRunId)).toBe(1);
   await settleYieldedTurn(requesterTurnRunId, [
@@ -477,6 +490,8 @@ it("settles a yielded batch after racing sibling deliveries", async () => {
 
   await waitForDeliveredCleanup(runId);
   await waitForDeliveredCleanup("run-yield-beta");
+  await expectSettledInfo(runId);
+  await expectSettledInfo("run-yield-beta");
 
   expect(getRequesterWakeCalls()).toHaveLength(1);
   expect(getRequesterWakeCalls()[0]?.params).toMatchObject({
