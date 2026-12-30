@@ -999,6 +999,7 @@ test.each(["live", "removed"] as const)(
         requiredProfile: "required-worker",
         profiles: { "required-worker": { provider: "fake" } },
       },
+      ...(checkout === "removed" ? { worktreeMaxCount: 1, worktreeAcceleration: false } : {}),
     });
     const identity = {
       agentId: "main",
@@ -1018,6 +1019,17 @@ test.each(["live", "removed"] as const)(
         reason: "test-cleanup",
         allowSnapshotLoss: true,
       });
+    }
+    const unrelated =
+      checkout === "removed"
+        ? await managedWorktrees.createEmpty({
+            name: "required-unrelated",
+            ownerKind: "session",
+            ownerId: "agent:main:required-unrelated",
+          })
+        : undefined;
+    if (unrelated) {
+      ownedWorktrees.add(unrelated.id);
     }
     await upsertSessionEntryCore(
       { ...identity, storePath },
@@ -1065,6 +1077,9 @@ test.each(["live", "removed"] as const)(
         await managedWorktrees.findLiveByOwner("session", identity.sessionKey),
       ).toBeUndefined();
       expect(loadSessionEntry({ ...identity, storePath })?.worktree).toBeUndefined();
+      expect(
+        await managedWorktrees.findLiveByOwner("session", "agent:main:required-unrelated"),
+      ).toMatchObject({ id: unrelated?.id });
     }
     expect(dispatch).not.toHaveBeenCalled();
     expect(placements.get(identity.sessionId)).toEqual(active);

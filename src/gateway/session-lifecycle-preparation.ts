@@ -562,6 +562,12 @@ export async function ensureSessionWorkspaceForPlacement(params: {
           "Worker execution needs a session-owned workspace; create a managed-workspace session rather than dropping the current workspace.",
         );
       }
+      if (params.reuseOnly) {
+        const { managedWorktrees } = await loadWorkerPlacementSessionRuntimeModule();
+        if (!(await managedWorktrees.findLiveByOwner("session", target.canonicalKey))) {
+          return entry;
+        }
+      }
       const prepared = await prepareSessionWorktree({
         cfg: params.cfg,
         target: { ...target, key: target.canonicalKey, entry },
