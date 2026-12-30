@@ -4,7 +4,7 @@ import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { prepareThinkingProfileFixture } from "../agents/model-profile-thinking.test-support.js";
 import { prepareThinkingPolicy } from "../auto-reply/thinking.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
@@ -183,7 +183,73 @@ describe("provider public artifacts", () => {
     ).toContain("xhigh");
   });
 
-  it("applies a prepared default through the cold OpenAI catalog", () => {
+  it.each<{
+    scenario: string;
+    level: "high" | "xhigh" | "max";
+    expected: "medium" | "high" | "xhigh" | "max";
+    offered: boolean;
+    api?: ModelCatalogEntry["api"];
+    thinkingFormat?: NonNullable<ModelCatalogEntry["compat"]>["thinkingFormat"];
+    effortMap?: Record<string, string>;
+    levelMap?: ModelCatalogEntry["thinkingLevelMap"];
+    wireModelId?: string;
+  }>([
+    { scenario: "a native level", level: "high", expected: "high", offered: true },
+    {
+      scenario: "mapped xhigh",
+      level: "xhigh",
+      effortMap: { xhigh: "high" },
+      expected: "xhigh",
+      offered: true,
+    },
+    {
+      scenario: "mapped max",
+      level: "max",
+      effortMap: { max: "high" },
+      expected: "max",
+      offered: true,
+    },
+    {
+      scenario: "an explicitly excluded alias",
+      level: "xhigh",
+      effortMap: { xhigh: "high" },
+      levelMap: { xhigh: null },
+      expected: "medium",
+      offered: false,
+    },
+    {
+      scenario: "an unsupported none mapping",
+      level: "xhigh",
+      effortMap: { xhigh: "none" },
+      expected: "medium",
+      offered: false,
+    },
+    {
+      scenario: "a non-OpenAI API",
+      level: "xhigh",
+      api: "anthropic-messages",
+      effortMap: { xhigh: "high" },
+      expected: "medium",
+      offered: false,
+    },
+    {
+      scenario: "a binary Completions presentation",
+      level: "xhigh",
+      api: "openai-completions",
+      thinkingFormat: "qwen-chat-template",
+      effortMap: { xhigh: "high" },
+      expected: "medium",
+      offered: false,
+    },
+    {
+      scenario: "a different profile wire model",
+      level: "xhigh",
+      effortMap: { xhigh: "high" },
+      wireModelId: "other-openai-alias",
+      expected: "medium",
+      offered: true,
+    },
+  ])("resolves $scenario from a prepared default through the cold OpenAI catalog", (test) => {
     const provider = "openai";
     const modelId = "configured-openai-alias";
     const catalog: ModelCatalogSnapshot = {
@@ -192,9 +258,14 @@ describe("provider public artifacts", () => {
           provider,
           id: modelId,
           name: "Configured OpenAI alias",
-          api: "openai-responses",
+          api: test.api ?? "openai-responses",
           reasoning: true,
-          compat: { supportedReasoningEfforts: ["low", "medium", "high"] },
+          compat: {
+            supportedReasoningEfforts: ["low", "medium", "high"],
+            reasoningEffortMap: test.effortMap,
+            thinkingFormat: test.thinkingFormat,
+          },
+          thinkingLevelMap: test.levelMap,
         },
       ],
       routeVariants: [],
@@ -214,8 +285,8 @@ describe("provider public artifacts", () => {
         preparedModelProfile: prepareThinkingProfileFixture({
           provider,
           modelId,
-          wireModelId: modelId,
-          level: "high",
+          wireModelId: test.wireModelId ?? modelId,
+          level: test.level,
         }),
       });
       expect(policy.select("low")).toEqual({
@@ -223,11 +294,19 @@ describe("provider public artifacts", () => {
         level: "low",
         supported: true,
       });
+      expect(policy.supports(test.level)).toBe(test.offered);
+      if (test.offered) {
+        expect(policy.select(test.level)).toEqual({
+          requestedLevel: test.level,
+          level: test.level,
+          supported: true,
+        });
+      }
       expect(policy.select()).toEqual({
-        requestedLevel: "high",
-        level: "high",
+        requestedLevel: test.expected,
+        level: test.expected,
         supported: true,
-        requestedProfileDefault: true,
+        ...(test.expected === test.level ? { requestedProfileDefault: true } : {}),
       });
     });
   });

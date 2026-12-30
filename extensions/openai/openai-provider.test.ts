@@ -874,6 +874,34 @@ describe("buildOpenAIProvider", () => {
       },
     );
 
+    it.each([
+      ["openclaw", "openai-responses", "xhigh", "xhigh"],
+      ["openclaw", "openai-responses", "max", "max"],
+      ["codex", "openai-chatgpt-responses", "xhigh", undefined],
+      ["openclaw", undefined, "xhigh", undefined],
+    ] as const)(
+      "admits mapped %s / %s / %s defaults only when the host offers the level",
+      (agentRuntime, api, level, requestedDefaultLevel) => {
+        expect(
+          getResolver()?.({
+            provider: "openai",
+            modelId: "configured-alias",
+            agentRuntime,
+            api,
+            compat: {
+              supportedReasoningEfforts: ["low", "medium", "high"],
+              reasoningEffortMap: { [level]: "high" },
+            },
+            modelProfileDefaultThinkingLevel: level,
+          }),
+        ).toEqual({
+          levels: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+          defaultLevel: "medium",
+          ...(requestedDefaultLevel === undefined ? {} : { requestedDefaultLevel }),
+        });
+      },
+    );
+
     it("forwards a supported embedded default on the legacy ladder", () => {
       expect(
         getResolver()?.({

@@ -2,6 +2,7 @@ import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderThinkingProfile,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { listMappedAdvancedThinkingLevels } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import { normalizeLowercaseStringOrEmpty as normalizeModelId } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   OPENAI_GPT_53_CODEX_SPARK_MODEL_ID,
@@ -89,7 +90,11 @@ export function resolveUnifiedOpenAIThinkingProfile(
       ? preparedDefault
       : undefined;
   const withPreparedDefault = (profile: ProviderThinkingProfile): ProviderThinkingProfile =>
-    requested !== undefined && profile.levels.some(({ id }) => id === requested)
+    requested !== undefined &&
+    (profile.levels.some(({ id }) => id === requested) ||
+      // The host adds mapped levels after the provider returns a nonempty ladder.
+      (profile.levels.length > 0 &&
+        listMappedAdvancedThinkingLevels({ api, compat }).some((level) => level === requested)))
       ? { ...profile, requestedDefaultLevel: requested }
       : profile;
   const codexEfforts = compat?.supportedReasoningEfforts?.map(normalizeModelId);
