@@ -22,7 +22,7 @@ import {
 } from "./server-worker-placement-session-target.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-worker.js";
 import { resolveCanonicalSessionEntryFromStoreKeys } from "./session-utils-store.js";
-import type { WorkerSessionPlacementRecord } from "./worker-environments/placement-store.js";
+import { activePlacement } from "./worker-environments/placement-suite.test-support.js";
 import { WorkerPlacementWorkspaceUnavailableError } from "./worker-environments/placement-workspace-unavailable.js";
 
 afterEach(() => resetConfigRuntimeState());
@@ -267,15 +267,13 @@ test("binds an active placement to its live worktree after the session entry is 
   withEmptyTargetState("deleted-entry-placement-", async () => {
     const fixture = targetFixture("agent:main:cron:job:run:finished");
     const worktree = await createWorktree("deleted-entry", fixture.identity.sessionKey);
-    const placement = {
-      ...fixture.identity,
-      state: "active",
-      generation: 1,
+    const placement = activePlacement(fixture.identity.sessionId, {
+      sessionKey: fixture.identity.sessionKey,
+      agentId: fixture.identity.agentId,
       environmentId: "env-node",
-      activeOwnerEpoch: 3,
       remoteWorkspaceDir: "/remote/workspace",
       workspaceBaseManifestRef: "manifest-ref",
-    } as WorkerSessionPlacementRecord;
+    });
     const runtime = sessionRuntime();
     const resolve = createWorkerPlacementNodeWorkspaceBindingResolver({
       placements: { get: () => placement, getAsync: async () => placement },
