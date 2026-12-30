@@ -1043,7 +1043,7 @@ it("keeps committed launches when post-claim timer maintenance fails", () => {
   expect(scheduler.job("repair").state.nextRunAtMs).toBeUndefined();
   expect(started.logs).toContainEqual({
     level: "warn",
-    fields: { err: expect.objectContaining({ message: "database is locked" }) },
+    fields: { err: "Error: database is locked" },
     message: "cron timer maintenance failed after claims committed; retrying on a later tick",
   });
   const ticked = scheduler.tick(now + minute, minute);
