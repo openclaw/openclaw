@@ -49,11 +49,15 @@ struct ChatMessageMetadataTests {
         #expect(self.footers([message])[message.id]?.model == nil)
     }
 
-    @Test
-    func `one footer uses first time and last recorded model without splitting on model changes`() throws {
+    @Test(arguments: [
+        ("gateway-injected", ""),
+        ("delivery-mirror", #""provider":"openclaw""#),
+        ("command", #""provider":"openclaw""#),
+    ])
+    func `one footer uses first time and the last model that answered`(notice: String, fields: String) throws {
         let first = try self.message(timestamp: 1000, model: "\"provider/model-a\"")
         let second = try self.message(timestamp: 2000, model: "\"provider/model-b\"")
-        let last = try self.message(timestamp: 3000, model: "\"gateway-injected\"")
+        let last = try self.message(timestamp: 3000, model: "\"\(notice)\"", fields: fields)
         let metadata = self.footers([first, second, last])
         #expect(metadata.count == 1)
         #expect(metadata[last.id] == ChatMessageMetadata(timestamp: 1000, model: "provider/model-b"))

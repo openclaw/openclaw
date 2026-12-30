@@ -332,9 +332,15 @@ class QuickChatFixture(GatewayFixture):
         fill("Show an interactive checklist.")
         click("Send message")
         fourth = self.wait_for_send(4)
+        self.chrome.until(lambda: value() == "", "the accepted message to clear")
+        fill("Keep this")
         self.reply(fourth, "Track the review here.", "final", widget=True)
         disclosure(WIDGET_HEIGHT)
         wait("Mark item reviewed", ("button", "push button"))
+        # Keep typing without clicking the composer again when the child appears.
+        self.chrome.command("xdotool", "type", "--clearmodifiers", "--delay", "10", " draft.")
+        self.chrome.until(lambda: value() == "Keep this draft.", "typing through widget arrival")
+        self.record("an incoming widget leaves keyboard focus in the draft")
         click("Mark item reviewed")
         wait("Items reviewed: 1")
         self.chrome.until(
@@ -375,6 +381,11 @@ class QuickChatFixture(GatewayFixture):
         if self.widget_loads != 1:
             raise RuntimeError("Collapsing or reopening recreated the native child document")
         self.capture("widget-reopened")
+        self.chrome.command("xdotool", "key", "--clearmodifiers", "space")
+        self.chrome.until(
+            lambda: self.widget_state == {"count": 3, "trusted": True},
+            "the clicked widget to receive keyboard input",
+        )
         self.record("widget hides on collapse and retains interactive state on reopening")
 
         click("Collapse reply")

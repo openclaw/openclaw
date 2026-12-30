@@ -71,7 +71,11 @@ import {
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
-import { canJoinSessionTurn } from "./chat-send-queue-state.ts";
+import {
+  canJoinSessionTurn,
+  canSteerSessionTurn,
+  chatSendJoinsRun,
+} from "./chat-send-queue-state.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
@@ -642,11 +646,6 @@ async function submitChat(
       setChatError(host, t("mcpServers.sessionUnavailable"));
       return false;
     }
-    const goalIsBusy = () => intent && (isChatBusy(host) || hasDirectSessionRun(host));
-    if (goalIsBusy()) {
-      setChatError(host, t("chat.goals.busy"));
-      return false;
-    }
     if (!editIsCurrent()) {
       return false;
     }
@@ -659,7 +658,7 @@ async function submitChat(
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
-    const applyRunPolicy = hasDirectSessionRun(host) || awaitingInitialHistory;
+    const applyRunPolicy = hasDirectSessionRun(host) || isChatBusy(host) || awaitingInitialHistory;
     const refreshTarget =
       !connectionBound && !recoveryRunId && !applyRunPolicy
         ? getChatRefreshSendTarget(host)
@@ -671,16 +670,19 @@ async function submitChat(
         : (opts.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
-    const allowActiveRunSend =
+    const allowFollowUpDuringRun =
       !intent &&
       followUpMode !== "queue" &&
       (awaitingInitialHistory || canJoinSessionTurn(host, followUpMode));
-    const inheritedSteer =
+    const keepsOfflineOrder =
       followUpMode === "steer" &&
       !opts.followUpMode &&
       !host.settings?.chatFollowUpMode &&
-      !inlineEdit;
-    const activeRunQueueMode = allowActiveRunSend && !inheritedSteer ? followUpMode : undefined;
+      !inlineEdit &&
+      (reconnectSafeQueuedSendState(host) === "waiting-reconnect" ||
+        host.chatQueue.some((item) => item.sendState === "waiting-reconnect"));
+    const activeRunQueueMode =
+      allowFollowUpDuringRun && !keepsOfflineOrder ? followUpMode : undefined;
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;
@@ -745,16 +747,22 @@ async function submitChat(
         return false;
       }
       queued = { ...queued, ...payload.update };
-      const hold = admissionHoldReason();
-      if (hold || goalIsBusy()) {
+      if (admissionHoldReason()) {
         retireOutboxPayload(queued);
-        if (!hold) {
-          setChatError(host, t("chat.goals.busy"));
-        }
         return false;
       }
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
     }
+    const allowActiveRunSend = intent
+      ? isChatBusy(host) || canSteerSessionTurn(host)
+      : allowFollowUpDuringRun;
+    queued.waitingForInjection = chatSendJoinsRun(
+      host,
+      sendRunId,
+      allowActiveRunSend &&
+        !awaitingInitialHistory &&
+        (Boolean(intent) || (!keepsOfflineOrder && followUpMode !== "interrupt")),
+    );
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {
       ...clearComposer(

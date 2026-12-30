@@ -424,6 +424,8 @@ export function projectDependencyInputs(rows, audit, readBlob) {
       files.add(prefix.slice(0, slash.index));
     }
   }
+  const installPath =
+    /(?:^|\/)(?:node_modules|binding\.gyp|package\.(?:json5?|yaml)|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)(?:\/|$)/;
   let inputs = rows.filter((row, index) => {
     const path = names[index];
     const name = path.toLowerCase();
@@ -431,8 +433,7 @@ export function projectDependencyInputs(rows, audit, readBlob) {
       files.has(name) ||
       name === "pnpm-lock.yaml" ||
       name.startsWith("patches/") ||
-      /(?:^|\/)node_modules(?:\/|$)/.test(name) ||
-      /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
+      installPath.test(name) ||
       (name.endsWith("/tsconfig.json") &&
         codeInputs.some((input) => input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
       generated.some((prefix) => name.startsWith(prefix)) ||
@@ -885,6 +886,7 @@ async function materializeDependencies() {
           "entities",
           "execa",
           "hosted-git-info",
+          "iconv-lite",
           "import-meta-resolve",
           "ipaddr.js",
           "jiti",

@@ -12,8 +12,6 @@ export function gatewayInputOriginScopeError(
     : `${fields} fields require admin scope`;
 }
 
-const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
-
 const refusalCauses = {
   "access-ended": {
     why: "Your access to this Gateway has ended.",
@@ -104,21 +102,9 @@ const refusalCauses = {
     nextStep:
       "Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
   },
-  "automation-script-source-required": {
-    why: "This copy needs the permissions of the person who made it.",
-    nextStep: makeNewScriptCopy,
-  },
-  "automation-script-sign-in-ended": {
-    why: "The sign-in used to make this copy is no longer valid.",
-    nextStep: makeNewScriptCopy,
-  },
   "automation-script-source-unsupported": {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
-  },
-  "automation-gateway-secret-changed": {
-    why: "OpenClaw's sign-in token or password changed, which stops automations approved before then.",
-    nextStep: "Its owner needs to sign in with the new one, then turn this automation on again.",
   },
   "automation-channel-settings": {
     why: "An agent created this automation in a conversation, so it cannot change channel settings.",
@@ -162,11 +148,6 @@ const refusalCauses = {
     why: "Its pinned inference account no longer exists.",
     nextStep:
       "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
-  },
-  "automation-channel-and-gateway": {
-    why: "This automation has no recorded creator channel. Chat access alone can't renew its original Gateway authorization.",
-    nextStep:
-      'To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
@@ -271,25 +252,16 @@ function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
 }
 
 const automationEditMessages = {
-  reviewHere:
-    "This automation is paused because your previous sign-in ended. Choose Edit to review and save it on this device.",
-  askOwner:
-    "This automation is paused because the owner’s sign-in ended. Ask the owner to review and save it again.",
-  transfer:
-    "This automation is paused until the new owner accepts it. Ask them to choose “Accept and use my account”.",
-  changed:
-    "This automation changed after it was approved. Create a new one with the instructions you want.",
   owner: "Only this automation’s owner or an administrator can change it.",
   takeOwnership:
     "To change what this automation does, take ownership of it on the Automations page first.",
   separately: "Change this automation’s owner and what it does in separate saves.",
+  ownerOnPage: "Change the automation’s owner on the Automations page.",
+  notTransferable:
+    "This automation can’t be handed over because it uses its owner’s access. Keep its current owner. If they’ve left, an administrator can create it again.",
   enableSeparately: "Save this change first, then turn the automation on.",
-  ownerApproval:
-    "This automation changed after its owner approved it. Ask the owner to review and save it again.",
   ownAuthorization:
-    "This automation has its own script, app or process authorization, so only its owner can change what it does. Make your own copy instead.",
-  device:
-    "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
+    "Only this automation’s owner can change what it does. Ask them to make the change.",
 };
 
 export class AutomationEditError extends TypeError {

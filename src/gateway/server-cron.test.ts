@@ -7,7 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createRequireRecord } from "../../test/helpers/record.js";
 import { AgentDeletionCommitUncertainError } from "../agents/agent-deletion-errors.js";
+import { addSession, getSession, markExited } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import {
+  abortAndDrainEmbeddedAgentRunByRunId,
   detachActiveEmbeddedRun,
   isEmbeddedAgentRunHandleActive,
   attachActiveEmbeddedRun,
@@ -116,6 +120,7 @@ const mocks = vi.hoisted(() => {
     supervisor: vi.fn(() => ({
       acquireScopeCleanup: vi.fn(() => async () => {}),
       spawn: vi.fn(),
+      cancel: vi.fn(),
       cancelScope: vi.fn(),
     })),
     scriptRuntime: vi.fn(),
@@ -182,6 +187,15 @@ vi.mock("../cron/isolated-agent.js", () => ({
 vi.mock("../plugins/hook-runner-global.js", () => ({
   getGlobalHookRunner: mocks.hooks,
 }));
+
+// mock-isolation: Timeout cleanup cases make the real embedded-run drain fail on demand.
+vi.mock("../agents/embedded-agent-runner/runs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/embedded-agent-runner/runs.js")>();
+  return {
+    ...actual,
+    abortAndDrainEmbeddedAgentRunByRunId: vi.fn(actual.abortAndDrainEmbeddedAgentRunByRunId),
+  };
+});
 
 vi.mock("../agents/agent-bundle-mcp-manager-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/agent-bundle-mcp-manager-api.js")>()),
@@ -397,7 +411,7 @@ function mockCronSupervisor(...runs: ReturnType<typeof createWatchedRun>[]) {
       return closing;
     };
   });
-  mocks.supervisor.mockReturnValue({ acquireScopeCleanup, spawn, cancelScope });
+  mocks.supervisor.mockReturnValue({ acquireScopeCleanup, spawn, cancel: vi.fn(), cancelScope });
   return { spawn, cancelScope };
 }
 
@@ -461,6 +475,7 @@ describe("buildGatewayCronService", () => {
     mocks.supervisor.mockReset().mockReturnValue({
       acquireScopeCleanup: vi.fn(() => async () => {}),
       spawn: vi.fn(),
+      cancel: vi.fn(),
       cancelScope: vi.fn(),
     });
     mocks.trigger.mockReset().mockResolvedValue({ kind: "evaluated", fire: false });
@@ -1400,6 +1415,75 @@ describe("buildGatewayCronService", () => {
               detachActiveEmbeddedRun(sessionId, registered.handle, sessionKey);
             }
             await registered.release();
+          }
+        });
+      },
+    );
+
+    it.each([
+      ["the drain settles", false],
+      ["forced cleanup fails", true],
+    ])(
+      "stops the timed-out run's commands but not a shared chat's when %s",
+      async (_, drainFails) => {
+        const cancel = vi.fn((id: string) => {
+          const session = getSession(id);
+          if (session) {
+            markExited(session, null, "SIGTERM", "killed", "manual-cancel");
+          }
+        });
+        mocks.supervisor.mockReturnValue({
+          acquireScopeCleanup: vi.fn(() => async () => {}),
+          spawn: vi.fn(),
+          cancelScope: vi.fn(),
+          cancel,
+        });
+        const runCommand = (id: string, scopeKey: string) => {
+          const session = createProcessSessionFixture({ id, backgrounded: true });
+          session.scopeKey = scopeKey;
+          addSession(session);
+          return session;
+        };
+        await withCronService(createCronConfig("server-cron-timeout-commands"), async (state) => {
+          const job = await addAgentTurnJob(state, "timed-out writer", "work");
+          const runSessionKey = `agent:main:cron:${job.id}:run:cron-session`;
+          const timedOut = runCommand("timed-out-run-command", runSessionKey);
+          const chat = runCommand("chat-command", sessionKey);
+          try {
+            const cleanup = getCronDeps(state).cleanupTimedOutAgentRun;
+            await cleanup?.({
+              job,
+              timeoutMs: 600_000,
+              execution: { jobId: job.id, sessionId, sessionKey, runId: "chat-run" },
+            });
+            const drainFailure = new Error("forced cleanup failed");
+            const drain = createDeferred<never>();
+            if (drainFails) {
+              vi.mocked(abortAndDrainEmbeddedAgentRunByRunId).mockReturnValueOnce(drain.promise);
+            }
+            const timedOutCleanup = cleanup?.({
+              job,
+              timeoutMs: 600_000,
+              execution: {
+                jobId: job.id,
+                sessionId: "cron-session",
+                sessionKey: runSessionKey,
+                runId: "cron-run",
+              },
+            });
+            if (drainFails) {
+              expect(cancel).toHaveBeenCalledExactlyOnceWith(timedOut.id, "manual-cancel");
+              drain.reject(drainFailure);
+              await expect(timedOutCleanup).rejects.toBe(drainFailure);
+            } else {
+              await timedOutCleanup;
+            }
+
+            expect(cancel).toHaveBeenCalledExactlyOnceWith(timedOut.id, "manual-cancel");
+            expect(timedOut.exited).toBe(true);
+            expect(chat.exited).toBe(false);
+          } finally {
+            resetProcessRegistryForTests();
           }
         });
       },

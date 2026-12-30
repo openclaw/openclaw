@@ -93,7 +93,9 @@ it.each([false, true])(
         expect(scheduler?.result?.kind).toBe("completed");
         const drained = waitForSessionMaintenance(scope.sessionKey).then(() => record("drained"));
         await flush.started;
-        const operation = memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0].replyOperation;
+        const params = memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0];
+        expect(params).toMatchObject({ backgroundMaintenance: true });
+        const operation = params?.replyOperation;
         expect(operation !== undefined && isCurrentSessionControllerOperation(operation)).toBe(
           true,
         );

@@ -335,6 +335,7 @@ export type CronServiceDeps = {
     runAtMs?: number;
     channel: CronMessageChannel;
     target?: ResolvedFailureAlert["target"];
+    listedOwnerOnly?: true;
     directPolicy?: ResolvedFailureAlert["directPolicy"];
     to?: string;
     mode?: "announce" | "webhook";
@@ -355,6 +356,7 @@ export type CronFailureRepairRequest = {
   jobId: string;
   repairId: string;
   onAccepted?: () => void;
+  onOwnerTold?: () => void;
   timeoutMs: number;
   agentId?: string;
   sessionKey: string;
@@ -661,9 +663,7 @@ export type CronAddInput = CronJobCreate;
 export type CronUpdateInput = CronJobPatch;
 export type CronUpdateOptions = Pick<
   CronAddOptions,
-  | "operatorSource"
-  | "directGatewayCapture"
-  | "operatorSourceExecutionRevision"
+  | "saver"
   | "sourceConversation"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
@@ -673,14 +673,11 @@ export type CronUpdateOptions = Pick<
   | "execPolicy"
   | "streamExecApproval"
   | "streamSandbox"
-  | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
   offerOwnerProfileId?: string | null;
   expectedOfferedOwner?: string;
-  requireOwnerReauthorization?: true;
   reauthorizeOpenClawId?: true;
-  operatorSourceCaptured?: true;
   editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   watchedCommandExited?: true;
