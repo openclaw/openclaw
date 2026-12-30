@@ -82,6 +82,7 @@ function DeviceUpdateAction(props: {
   const status = () => props.item.updateStatus;
   const [sending, setSending] = createSignal(false);
   const [requestError, setRequestError] = createSignal<{ text: string; after?: string }>();
+  const [chatError, setChatError] = createSignal<string>();
   const progress = () => {
     switch (status()?.phase) {
       case "preparing":
@@ -128,16 +129,17 @@ function DeviceUpdateAction(props: {
     statusElement.focus({ preventScroll: true });
     setSending(true);
     setRequestError(undefined);
+    setChatError(undefined);
     void props.item
       .onUpdate?.()
       .catch((error: unknown) => setRequestError({ text: formatUiError(error), after }))
       .finally(() => setSending(false));
   });
   const investigate = nativeListener("click", () => {
-    const after = status()?.requestId;
+    setChatError(undefined);
     void props.item
       .onInvestigateUpdate?.(failure() ?? "")
-      .catch((error: unknown) => setRequestError({ text: formatUiError(error), after }));
+      .catch((error: unknown) => setChatError(formatUiError(error)));
   });
   return (
     <>
@@ -158,6 +160,9 @@ function DeviceUpdateAction(props: {
         <button type="button" class="btn btn--sm" ref={investigate}>
           {t("newSession.updateInvestigate")}
         </button>
+        <Show when={chatError()}>
+          <div role="alert">{chatError()}</div>
+        </Show>
       </Show>
       <Show when={needsCommands()}>
         <UpdateCommands />
