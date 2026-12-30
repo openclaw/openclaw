@@ -67,7 +67,10 @@ export function findMarkdownCodeRegions(
     if (
       phase === "enter" &&
       imageDepth === 0 &&
-      (token.type === "codeText" || token.type === "codeFenced" || token.type === "codeIndented")
+      (token.type === "codeText" ||
+        token.type === "codeFenced" ||
+        token.type === "codeIndented" ||
+        token.type === "htmlFlow")
     ) {
       regions.push({
         start: token.start.offset,

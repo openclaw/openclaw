@@ -36,64 +36,49 @@ export function exportChatMarkdown(messages: unknown[], assistantName: string): 
   return "downloaded";
 }
 
-function closeOpenFence(value: string): string {
-  const last = findMarkdownCodeRegions(value, {
-    includeFenceBounds: true,
-    includeHtmlFlow: true,
-  }).at(-1);
-  if (
-    !last?.block ||
-    !last.fence ||
-    last.fence.closeStart !== undefined ||
-    last.end !== value.length
-  ) {
-    return value;
-  }
-  const lineStart =
-    last.start === 0
-      ? 0
-      : Math.max(value.lastIndexOf("\n", last.start - 1), value.lastIndexOf("\r", last.start - 1)) +
-        1;
-  const indent = value.slice(lineStart, last.start);
-  if (!/^ {0,3}$/u.test(indent)) {
-    return value;
-  }
-  const marker = /^(`{3,}|~{3,})/u.exec(value.slice(last.start, last.fence.openEnd))?.[1];
-  if (!marker) {
-    return value;
-  }
-  const separator = value.endsWith("\n") || value.endsWith("\r") ? "" : "\n";
-  return `${value}${separator}${indent}${marker}`;
+function joinMarkdownBlocks(blocks: string[]): string {
+  let openHtml = "";
+  const closed = blocks.map((block) => {
+    if (!openHtml && !/[`~<]/u.test(block)) {
+      return block;
+    }
+    const text = `${openHtml}\n\n${block}\n\n`;
+    const last = findMarkdownCodeRegions(`${text}\`x\``, { includeHtmlFlow: true }).at(-1);
+    const open = last ? text.slice(last.start) : "";
+    const marker = /^(?:`+|~+)/u.exec(open)?.[0];
+    openHtml = marker ? "" : (open.split(/[\r\n]/u, 1)[0] ?? "");
+    return marker ? `${block}${/[\r\n]$/u.test(block) ? "" : "\n"}${marker}` : block;
+  });
+  return `${closed.join("\n\n")}\n`;
 }
 
 export function buildChatMarkdown(messages: unknown[], assistantName: string): string | null {
   const history = visibleChatHistoryMessages(messages.map(removePrivateChatDisplay));
-  const lines: string[] = [];
+  const blocks: string[] = [];
   const seen = new Set<string>();
   for (const [index, msg] of history.entries()) {
     const role = chatMarkdownRole(msg);
     if (!role) {
       continue;
     }
-    const rawText = extractTextCached(msg) ?? "";
+    const text = extractTextCached(msg) ?? "";
     const views = pluginInlineViewItems(
       { kind: "message", key: "export:" + index, message: msg },
       seen,
     );
     const summaries = views
       .map((view) => extractTextCached(view.message) ?? "")
-      .filter((summary) => summary !== rawText.trim());
-    const parts = summaries.length ? [rawText, ...summaries].filter(Boolean) : [rawText];
+      .filter((summary) => summary !== text.trim());
+    const parts = summaries.length ? [text, ...summaries].filter(Boolean) : [text];
     if (!parts.some((part) => part.trim())) {
       continue;
     }
-    const content = parts.map(closeOpenFence).join("\n\n");
     const speaker =
       role === "user"
         ? (resolveMessageSenderLabel(msg) ?? t("chat.messages.unattributedSender"))
         : (resolveMessageSenderLabel(msg) ?? assistantName);
     const ts = timestampMsToIsoString(asOptionalRecord(msg)?.timestamp) ?? "";
-    lines.push(`## ${speaker}${ts ? ` (${ts})` : ""}`, "", content, "");
+    blocks.push(`## ${speaker}${ts ? ` (${ts})` : ""}`, ...parts);
   }
-  return lines.length > 0 ? [`# Chat with ${assistantName}`, "", ...lines].join("\n") : null;
+  return blocks.length > 0 ? joinMarkdownBlocks([`# Chat with ${assistantName}`, ...blocks]) : null;
 }
