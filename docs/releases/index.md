@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.25" href="/releases/2026.12.25">
-    Fixes for OpenRouter privacy restrictions and MiniMax M3.1 Flash replies that stopped early.
+    Fixes for long chats, missing replies, scheduled work after sleep, and model settings.
   </Card>
   <Card title="v2026.12.23" href="/releases/2026.12.23">
     More reliable follow-up messages, chat recovery, plugin updates, and model switching.
