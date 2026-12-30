@@ -532,8 +532,9 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const thinkingSelectable =
       thinking.options.some((option) => option.value !== "") ||
       thinking.selection.source === "override";
+    const thinkingBlocked = !thinkingSelectable || Boolean(props.thinkingMutationDisabledReason);
     const thinkingDisabled =
-      commonDisabled || effortMutationDisabled || !catalogState.hasSnapshot || !thinkingSelectable;
+      commonDisabled || effortMutationDisabled || !catalogState.hasSnapshot || thinkingBlocked;
     const contextWindowOwner =
       props.contextWindowTarget ?? props.selectedSession ?? props.sessionsResult?.defaults;
     const contextWindows = contextWindowOwner?.contextWindows ?? [];
@@ -563,7 +564,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
     const effortDisabled =
       commonDisabled ||
       !hasResolvableModel ||
-      ((effortMutationDisabled || (!thinkingSelectable && fastMode.disabled)) &&
+      ((effortMutationDisabled || (thinkingBlocked && fastMode.disabled)) &&
         (!showAccessProgram || accessProgramDisabled));
     const confirmedEmptyCatalog =
       catalogState.hasSnapshot &&
@@ -647,7 +648,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
               }
             : undefined,
         disabled: effortDisabled,
-        disabledReason: props.effortMutationDisabledReason,
+        disabledReason: props.effortMutationDisabledReason ?? props.thinkingMutationDisabledReason,
         fastMode: {
           ...fastMode,
           disabled: fastMode.disabled || commonDisabled || effortMutationDisabled,

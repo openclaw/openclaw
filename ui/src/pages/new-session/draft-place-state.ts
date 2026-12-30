@@ -186,7 +186,7 @@ export class DraftPlaceState {
         this.read().context?.navigate("new-session", {
           search: newSessionSearch(this.agentIdValue, { catalogId }),
         }),
-      () => this.gateway.readPreference(this.agentIdValue),
+      () => this.gateway.preferenceLoading,
     );
   }
 

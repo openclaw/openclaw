@@ -84,8 +84,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     changed: () => void,
     onSelectionChange: ModelSelectionChange = () => undefined,
     private readonly onCatalogTargetSelect: (catalogId: string) => void = () => undefined,
-    private readonly readSavedPreference: () => NewSessionPreference | null | undefined = () =>
-      undefined,
+    private readonly savedPreferenceLoading: () => boolean = () => false,
   ) {
     super(onSelectionChange, changed);
     this.catalogTargets = new CatalogTargetDiscovery(this.notify);
@@ -184,6 +183,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   private configuredDefaults = false;
+  private preferenceWasLoading = false;
 
   private get catalog(): ModelCatalogEntry[] {
     return this.metadataState.catalog;
@@ -335,6 +335,11 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const client = snapshot?.client;
     const normalizedAgentId = agentId.trim() ? normalizeAgentId(agentId) : "";
     this.pendingContext = context;
+    const preferenceLoading = this.savedPreferenceLoading();
+    if (this.preferenceWasLoading !== preferenceLoading) {
+      this.preferenceWasLoading = preferenceLoading;
+      this.notify();
+    }
     if (
       this.agentId !== normalizedAgentId ||
       (this.metadataClient && this.metadataClient !== client) ||
@@ -556,10 +561,20 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
   }
 
+  // The saved model this draft would use; configured defaults keep history out of the draft.
+  private hiddenSavedModel(): string | undefined {
+    return this.selected ? undefined : this.pendingPreference?.model;
+  }
+
   private awaitsSavedModel(): boolean {
+    if (this.selected) {
+      return false;
+    }
+    if (this.savedPreferenceLoading() && this.modelDefaultsPolicy !== "configured") {
+      return true;
+    }
     return Boolean(
-      !this.selected &&
-      this.readSavedPreference()?.model &&
+      this.hiddenSavedModel() &&
       (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
     );
   }
@@ -642,9 +657,16 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.effectiveModel,
       this.ownsMetadata() && this.metadataState.status === "ready",
     );
+    const clearsHiddenModel = !value && Boolean(this.hiddenSavedModel());
+    if (!value) {
+      this.pendingPreference = { ...this.pendingPreference, model: "" };
+    }
     if (change === false) {
-      if (!value && this.readSavedPreference()?.model) {
+      if (clearsHiddenModel) {
+        this.markExplicitSelection();
         this.persistSelection();
+        this.onDraftSelectionChange?.();
+        this.notify();
       }
       return;
     }
@@ -719,8 +741,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ownsAccountScope() && this.metadataState.accountSelection === accountSelection;
     return {
       ...modelControls,
-      defaultResetsHiddenModel: Boolean(!this.selected && this.readSavedPreference()?.model),
-      effortMutationDisabledReason: this.awaitsSavedModel()
+      defaultResetsHiddenModel: Boolean(this.hiddenSavedModel()),
+      thinkingMutationDisabledReason: this.awaitsSavedModel()
         ? t("newSession.effortAwaitsSavedModel")
         : undefined,
       renderAccountSection: (model) =>

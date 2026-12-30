@@ -1279,8 +1279,6 @@ function heldModel() {
   const control = managed.make(
     () => undefined,
     (patch) => Object.assign(stored, patch),
-    undefined,
-    () => stored,
   );
   const agent = { id: "main", model: { primary: "example/default" } };
   const props = () =>
@@ -1316,10 +1314,10 @@ function heldModel() {
 it("blocks Effort while the saved model is still loading", async () => {
   const held = heldModel();
   await held.start();
-  expect(held.props().effortMutationDisabledReason).toBeTruthy();
+  expect(held.props().thinkingMutationDisabledReason).toBeTruthy();
   const remembered = { ...held.fallback, id: "a", name: "a", provider: "remembered" };
   await held.publish({ models: [held.fallback, remembered] });
-  expect(held.props().effortMutationDisabledReason).toBeUndefined();
+  expect(held.props().thinkingMutationDisabledReason).toBeUndefined();
   expect(held.stored).toMatchObject({ model: "remembered/a", thinkingLevel: "high" });
 });
 
@@ -1329,7 +1327,7 @@ it("blocks Effort again when a later list drops the saved model while partial", 
   const remembered = { ...held.fallback, id: "a", name: "a", provider: "remembered" };
   await held.publish({ models: [held.fallback, remembered] });
   await held.publish(held.partial);
-  expect(held.props().effortMutationDisabledReason).toBeTruthy();
+  expect(held.props().thinkingMutationDisabledReason).toBeTruthy();
 });
 
 it.each(["while it is loading", "after it is confirmed gone"])(
@@ -1350,6 +1348,6 @@ it.each(["while it is loading", "after it is confirmed gone"])(
     await vi.waitFor(() => expect(findDefault()).toBeDefined());
     findDefault()!.click();
     expect(held.stored).toMatchObject({ model: "" });
-    expect(held.props().effortMutationDisabledReason).toBeUndefined();
+    expect(held.props().thinkingMutationDisabledReason).toBeUndefined();
   },
 );

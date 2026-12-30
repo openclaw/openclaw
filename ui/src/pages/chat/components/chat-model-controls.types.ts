@@ -42,6 +42,8 @@ export type ChatModelControlsProps = {
   modelSettingsPending?: boolean;
   modelMutationDisabledReason?: string;
   effortMutationDisabledReason?: string;
+  /** Blocks only the Effort level; Fast and Standard stay available. */
+  thinkingMutationDisabledReason?: string;
   contextWindowMutationDisabledReason?: string;
   fastModeTarget?: ChatFastModeTarget;
   fastModeDisplay?: ChatFastModePresentation;
