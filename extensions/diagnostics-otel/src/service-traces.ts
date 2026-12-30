@@ -246,7 +246,10 @@ export function createDiagnosticsTraceRuntime(
       exportedSpanContextForDiagnosticTraceContext(traceContext, "span", owner) ??
       exportedSpanContextForDiagnosticTraceContext(traceContext, "parent", owner);
     if (!span) {
-      return traceContext.parentSpanId ? null : parentless;
+      return traceContext.parentSpanId ||
+        (evt.type === "exec.process.completed" && traceContext.spanId)
+        ? null
+        : parentless;
     }
     return trace.setSpanContext(otelContextApi.active(), span);
   };
