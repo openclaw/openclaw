@@ -1287,7 +1287,11 @@ extension OpenClawChatViewModel {
 
         if phase == "start" {
             guard let sequence = evt.seq else { return nil }
-            _ = self.acceptLiveRunSequence(runID: evt.runId, sequence: sequence)
+            if self.acceptLiveRunSequence(runID: evt.runId, sequence: sequence), let startedAt = evt.ts,
+               let source = evt.data["continuation"]?.dictionaryValue?["source"]?.stringValue
+            {
+                self.liveWake = ChatLiveWake(runID: evt.runId, source: source, at: Double(startedAt))
+            }
             return nil
         }
         guard isTerminalPhase || isFailure || aborted || isSuccessfulStatus else { return nil }
