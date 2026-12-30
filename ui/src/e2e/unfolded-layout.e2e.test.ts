@@ -118,6 +118,20 @@ suite.define(() => {
         await page.touchscreen.tap(740, 280);
         await page.locator(".shell--nav-drawer-open").waitFor({ state: "detached" });
         await protocol.detach();
+        await page.setViewportSize({ width: portrait.width, height: 858 });
+        await editor.tap();
+        await page.setViewportSize({ width: portrait.width, height: 540 });
+        await waitForLayoutSettled(page, ".shell, .agent-chat__composer-shell");
+        await page.locator(".mobile-nav-toggle:visible").first().tap();
+        const drawer = page.locator(".shell--nav-drawer-open");
+        await drawer.waitFor();
+        for (const height of [820, 858]) {
+          await page.setViewportSize({ width: portrait.width, height });
+          await waitForLayoutSettled(page, ".shell");
+          expect(await drawer.isVisible()).toBe(true);
+        }
+        await page.touchscreen.tap(740, 280);
+        await drawer.waitFor({ state: "detached" });
         for (const [before, after] of [
           [965, 600],
           [858, 820],

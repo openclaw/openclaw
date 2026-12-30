@@ -37,14 +37,12 @@ export function mobileNavLayoutMediaQuery(): string {
   ].join(", ");
 }
 
-const TOUCH_DRAWER = `(max-width: ${MOBILE_NAV_MAX_WIDTH}px) and (pointer: coarse)`;
-
 export function isMobileNavLayout(): boolean {
   return (
     globalThis.matchMedia(mobileNavLayoutMediaQuery()).matches ||
     (shellViewport.portraitKeyboard &&
-      !isNativeWebChromeHost() &&
-      globalThis.matchMedia(TOUCH_DRAWER).matches)
+      window.innerWidth <= MOBILE_NAV_MAX_WIDTH &&
+      !isNativeWebChromeHost())
   );
 }
 
@@ -56,13 +54,9 @@ export function listenNavigationLayout(update: () => void) {
       update();
     }
   });
-  const stopResize = listen(window, "resize", update);
-  const stopTouch = listen(matchMedia(TOUCH_DRAWER), "change", update);
   const stopDrawer = listen(matchMedia(mobileNavLayoutMediaQuery()), "change", update);
   return () => {
     stopKeyboard();
-    stopResize();
-    stopTouch();
     stopDrawer();
   };
 }
