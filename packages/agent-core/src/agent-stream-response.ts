@@ -870,7 +870,7 @@ export async function streamAgentResponse(
           }
           const settleReply = (message: AssistantMessage & { display?: boolean }) => {
             if (
-              !answer ||
+              (!answer && !(recoveryEnabled && config.enforceFinalTag)) ||
               message.endTurn === false ||
               message.stopReason !== "stop" ||
               signal?.aborted ||
@@ -879,16 +879,18 @@ export async function streamAgentResponse(
             ) {
               return message;
             }
-            if (answer.kind === "silent") {
+            if (answer?.kind === "silent") {
               return { ...message, display: false };
             }
-            if (!answer.displayText) {
+            if (answer && !answer.displayText) {
               return message;
             }
             const display = message.content.filter((block) => block.type !== "text");
             return {
               ...message,
-              openclawDisplayContent: [...display, { type: "text", text: answer.displayText }],
+              openclawDisplayContent: answer?.displayText
+                ? [...display, { type: "text", text: answer.displayText }]
+                : display,
             };
           };
           if (split) {

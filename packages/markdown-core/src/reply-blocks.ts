@@ -1,5 +1,5 @@
 import { buildCodeSpanIndex } from "./code-spans.js";
-import { scanFenceSpans, type FenceScanState } from "./fences.js";
+import { isMarkdownFenceOpener, scanFenceSpans, type FenceScanState } from "./fences.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
 
 function isPotentialTrailingFinalTagFragment(fragment: string): boolean {
@@ -88,6 +88,7 @@ export function replyBlockSeparator(
   const line = next.split("\n", 1)[0] ?? "";
   const extended =
     next.startsWith(open.markerChar) &&
+    !isMarkdownFenceOpener(line) &&
     !scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open;
   return extended ? "" : "\n";
 }

@@ -338,6 +338,7 @@ export function readTerminalSourceReplyDeliveryMirror(
 }
 
 type AssistantSilenceBlockFact = {
+  raw?: string;
   ignored: boolean;
   text?: string | null;
   phase?: AssistantPhase;
@@ -356,6 +357,7 @@ function collectAssistantSilenceBlockFact(
   const text = tagged && tagged.text === undefined ? SILENT_REPLY_TOKEN : raw;
   const trimmed = text?.trim().toUpperCase();
   return {
+    raw,
     ignored:
       block?.type === "thinking" ||
       block?.type === "reasoning" ||
@@ -396,13 +398,10 @@ function assistantSilenceOverride(message: unknown): boolean | undefined {
 }
 
 function isSilentAssistantFromFacts(
-  override: boolean | undefined,
+  split: boolean,
   blocks: readonly AssistantSilenceBlockFact[] | undefined,
   phase?: AssistantPhase,
 ): boolean {
-  if (override !== undefined) {
-    return override;
-  }
   if (!blocks) {
     return false;
   }
@@ -416,6 +415,14 @@ function isSilentAssistantFromFacts(
       (block.phase ?? (explicit ? undefined : phase)) === "final_answer",
   );
   const selected = final.length > 0 ? final : blocks.filter((block) => !block.ignored);
+  if (split && selected.length > 1) {
+    const tagged = readTaggedReplyControl(
+      joinReplyBlocks(selected.map((block) => block.raw ?? "")),
+    );
+    if (tagged) {
+      return tagged.text === undefined;
+    }
+  }
   return (
     !selected.some((block) => block.text === null) &&
     isSilentReplyText(selected.map((block) => block.text).join(""))
@@ -424,9 +431,13 @@ function isSilentAssistantFromFacts(
 
 export function isSilentAssistantTranscriptMessage(message: unknown): boolean {
   const record = asOptionalObjectRecord(message);
+  const override = assistantSilenceOverride(message);
+  if (override !== undefined) {
+    return override;
+  }
   const inferFinal = record ? inferSplitAnswerPhase(record) : false;
   return isSilentAssistantFromFacts(
-    assistantSilenceOverride(message),
+    record?.openclawSplitAnswer === true,
     Array.isArray(record?.content)
       ? record.content.map((block) => collectAssistantSilenceBlockFact(inferFinal, block))
       : undefined,

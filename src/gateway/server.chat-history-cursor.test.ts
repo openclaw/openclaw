@@ -420,6 +420,8 @@ describe("chat.history cursor catch-up", () => {
 
   test.each([
     { text: "<tool_call>", enforce: false, replies: ["Counter B."] },
+    { text: "", followUp: "Checking again.", enforce: true, replies: [] },
+    { text: "", followUp: "Counter B.", enforce: false, replies: ["Counter B."] },
     { text: "Checking again. <final>Counter B.</final>", enforce: true, replies: ["Counter B."] },
     {
       text: "Checking again. <final>Counter B.</final>",
@@ -451,7 +453,7 @@ describe("chat.history cursor catch-up", () => {
       replies: [],
     },
   ])(
-    "reopens a blocked call without publishing control text: $text (enforced=$enforce)",
+    "reopens a blocked call without publishing control text: $text (enforced=$enforce, follow-up=$followUp)",
     async ({ text, enforce, replies, followUp }) => {
       const { context, storePath } = await createCursorSession([]);
       const scope = currentScope(storePath);

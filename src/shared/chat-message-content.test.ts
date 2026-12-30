@@ -43,13 +43,22 @@ it.each(["The final answer.", "NO_REPLY"])(
 );
 
 it.each([
-  ["<fi", "nal>Done</final>"],
-  ["<final>Done</fi", "nal>"],
-])("keeps split tag fragments together after %s", (first, second) => {
+  ["<fi", "nal>Done</final>", false],
+  ["<final>Done</fi", "nal>", false],
+  ["<fi", "nal>NO_REPLY</final>", true],
+  ["<final>NO_REPLY</fi", "nal>", true],
+] as const)("keeps split tag fragments together after %s", (first, second, silent) => {
   const blocks = [first, second].map((text) => ({ type: "text", text }));
   const message = { ...assistant(blocks), openclawSplitAnswer: true };
-  expect(phaseText(message)).toBe("<final>Done</final>");
-  expect(extract(message, { phase: "final_answer" })).toBe("<final>Done</final>");
+  expect(phaseText(message)).toBe(first + second);
+  expect(extract(message, { phase: "final_answer" })).toBe(first + second);
+  expect(isSilentAssistantTranscriptMessage(message)).toBe(silent);
+  expect(
+    isSilentAssistantTranscriptMessage({
+      ...message,
+      openclawDelivery: { mediaUrls: ["https://example.test/counter.png"] },
+    }),
+  ).toBe(false);
 });
 
 it("retains a pending tool lead as progress without reviving the unselected answer draft", () => {
