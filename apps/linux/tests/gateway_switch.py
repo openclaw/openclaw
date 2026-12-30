@@ -684,8 +684,24 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_handler(router.name)
         if preferences.exists() or desktop.read_bytes() != single_default:
             raise RuntimeError("Restoring an XFCE command changed a saved preference")
-        desktop.unlink()
         record("restart repairs an XFCE selection without changing the shared fallback")
+        # XFCE can already resolve the saved ID while both routers are
+        # the only cached entries. Adding it must leave their order intact.
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        cache.write_text(f"[MIME Cache]\n{mime}={router.name};{alternate_router.name};\n")
+        expect_current_handler()
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        del os.environ["XDG_CURRENT_DESKTOP"]
+        expect_handler(router.name)
+        if f"{mime}={router.name};{alternate_router.name};{generated.name};" not in cache.read_text().splitlines():
+            raise RuntimeError("Indexing the desktop default displaced a shared router")
+        if preferences.exists() or desktop.read_bytes() != single_default:
+            raise RuntimeError("Indexing a saved command changed a preference")
+        desktop.unlink()
+        record("restart adds a missing index entry behind both shared routers")
         router.unlink()
         alternate_router.unlink()
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")

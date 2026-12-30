@@ -904,19 +904,20 @@ pub(crate) fn register_linux(
         }
         entry.save_to_file(&file)?;
     }
-    if !cached || matches!(action, Registration::Reindex { .. }) {
+    let refresh = !cached || matches!(action, Registration::Reindex { .. });
+    if refresh {
         refresh_association(&applications, &mime, &generated)?;
     }
+    // A saved selection can work without an index entry. In that case
+    // the existing cache still determines delivery on other desktops.
+    let shared_order = !prior_order.is_empty() && (cached || current_id.is_some());
+    let old_package_wins = drops_url && current_id.as_deref() == Some(launcher.as_str());
     let promote_to = match action {
         Registration::Reindex {
             restore_order: true,
-        } => Some(0),
-        Registration::Reindex { .. }
-            if cached && !(drops_url && current_id.as_deref() == Some(launcher.as_str())) =>
-        {
-            // A desktop-specific default can select us even though a
-            // different handler came first in the shared cache. Keep
-            // surviving predecessors ahead of us on other desktops.
+        } if cached => Some(0),
+        _ if refresh && shared_order && !old_package_wins => {
+            // An unindexed handler follows all surviving predecessors.
             let rebuilt = cached_handlers(&applications, &mime).unwrap_or_default();
             Some(
                 prior_order
@@ -926,9 +927,7 @@ pub(crate) fn register_linux(
                     .count(),
             )
         }
-        Registration::Reindex {
-            restore_order: false,
-        } => {
+        Registration::Reindex { .. } => {
             // Generic XDG can hit another offline entry after a refresh.
             let winner = lookup()?;
             (winner != generated
@@ -946,7 +945,7 @@ pub(crate) fn register_linux(
             return None;
         }
         cached_before(&applications, &mime, &launcher, &generated)
-            .filter(|index| *index == 0 || current_id.as_deref() == Some(launcher.as_str()))
+            .filter(|index| *index == 0 || old_package_wins)
     });
     if position.is_some() {
         update_cached_handler(
