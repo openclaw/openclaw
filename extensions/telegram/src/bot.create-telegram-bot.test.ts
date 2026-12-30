@@ -1192,8 +1192,12 @@ describe("createTelegramBot", () => {
     const download = createDeferred<ReturnType<typeof writeSavedPhoto>>();
     const resolveMedia = vi
       .spyOn(telegramMediaResolver, "resolveMedia")
-      .mockResolvedValue(writeSavedPhoto())
-      .mockReturnValueOnce(download.promise);
+      .mockImplementation(async ({ ctx }) => {
+        if (!ctx.message?.photo) {
+          return null;
+        }
+        return ctx.message.media_group_id ? writeSavedPhoto() : await download.promise;
+      });
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     replySpy.mockResolvedValue(undefined);
     try {
@@ -1238,7 +1242,7 @@ describe("createTelegramBot", () => {
     configureNativeGroupStop();
     const resolveMedia = vi
       .spyOn(telegramMediaResolver, "resolveMedia")
-      .mockResolvedValue(writeSavedPhoto());
+      .mockImplementation(async ({ ctx }) => (ctx.message?.text ? null : writeSavedPhoto()));
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     replySpy.mockResolvedValue(undefined);
     const chat = { id: nextForumCacheChatId(), type: "supergroup", title: "OpenClaw Ops" };
@@ -1260,8 +1264,10 @@ describe("createTelegramBot", () => {
       });
       await vi.advanceTimersByTimeAsync(10_000);
 
-      await vi.waitFor(() => expect(replySpy).toHaveBeenCalledTimes(2), { timeout: 10_000 });
-      expect(replySpy.mock.calls.map(([ctx]) => ctx.MessageSid)).toEqual(["477", "478"]);
+      await vi.waitFor(
+        () => expect(replySpy.mock.calls.map(([ctx]) => ctx.MessageSid)).toEqual(["477", "478"]),
+        { timeout: 10_000 },
+      );
     } finally {
       vi.useRealTimers();
       resolveMedia.mockRestore();
