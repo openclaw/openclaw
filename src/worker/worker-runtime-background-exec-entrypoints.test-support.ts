@@ -6,6 +6,11 @@ export const workerBackgroundExecEntrypoints = {
     sourceWorkerName: "worker-process",
     distWorkerPath: "worker/worker-process.js",
   },
+  shellPath: {
+    currentModuleUrl,
+    sourceWorkerName: "../infra/gateway-shell-path",
+    distWorkerPath: "infra/gateway-shell-path.js",
+  },
   supervisor: {
     currentModuleUrl,
     sourceWorkerName: "../node-host/node-worker-supervisor",

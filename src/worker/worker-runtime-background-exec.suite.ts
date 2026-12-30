@@ -54,6 +54,7 @@ import { parseWorkerProcessMessage, type WorkerProcessResult } from "./worker-pr
 import { workerBackgroundExecEntrypoints } from "./worker-runtime-background-exec-entrypoints.test-support.js";
 
 const workerProcessUrl = resolveRuntimeWorkerUrl(workerBackgroundExecEntrypoints.worker);
+const shellPathUrl = resolveRuntimeWorkerUrl(workerBackgroundExecEntrypoints.shellPath);
 const supervisorUrl = resolveRuntimeWorkerUrl(workerBackgroundExecEntrypoints.supervisor);
 const moduleLoaderUrl = resolveRuntimeWorkerUrl(workerBackgroundExecEntrypoints.moduleLoader);
 const thinkingUrl = resolveRuntimeWorkerUrl(workerBackgroundExecEntrypoints.thinking);
@@ -196,7 +197,21 @@ export function registerWorkerBackgroundExecLifecycleTests({
                 'process.on("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0));',
               ]
             : []),
-          "await runWorkerProcess({ internalWorkerIpc: true, managed: true });",
+          `const { startGatewayShellPath, readGatewayShellPath } = await import(${JSON.stringify(shellPathUrl.href)});`,
+          "const owner = new AbortController();",
+          "const cwd = process.cwd();",
+          "const path = process.env.PATH;",
+          "process.chdir(process.env.HOME);",
+          'process.env.PATH = "/usr/bin:/bin";',
+          "startGatewayShellPath({}, owner.signal);",
+          "await readGatewayShellPath();",
+          "process.env.PATH = path;",
+          "process.chdir(cwd);",
+          "try {",
+          "  await runWorkerProcess({ internalWorkerIpc: true, managed: true });",
+          "} finally {",
+          "  owner.abort();",
+          "}",
         ].join("\n"),
       );
       const { connectionEndpoint, ...plan } = launch;

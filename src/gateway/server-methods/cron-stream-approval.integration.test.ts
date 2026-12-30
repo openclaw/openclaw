@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { usePreparedGatewayShellPath } from "../../infra/gateway-shell-path.test-support.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
   ensureCanonicalUserProfileForEmail,
@@ -47,6 +48,8 @@ const expectedApproval = (approvalId: string) => ({
 });
 
 describe("agent stream approval through the automation tool", () => {
+  usePreparedGatewayShellPath();
+
   it.each([
     { invalid: "shape", schedule: undefined, message: /invalid cron.add params/ },
     {
