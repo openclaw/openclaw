@@ -177,6 +177,7 @@ export async function resolveAutomaticAuthProfileId(params: {
   });
   const order = resolveAuthProfileOrderWithMetadata({
     ...params,
+    forModel:params.modelId,
     store,
     enforceQuotaReserve: true,
   });

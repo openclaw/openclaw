@@ -128,6 +128,7 @@ async function runBoundTurn(params: {
       let threadId = binding.threadId;
       const requestedWorkspaceDir = binding.cwd || params.data.workspaceDir;
       const authProfileId = await resolveConversationAuthProfileId({
+        modelId:binding.model,
         authProfileId: binding.authProfileId,
         source: params.data.source,
         ...agentLookup,

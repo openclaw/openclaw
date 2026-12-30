@@ -140,6 +140,7 @@ export async function resolveHarnessAuthProfileSelection(params: {
     cfg: params.config,
     store,
     provider: harnessAuthProvider,
+    forModel: params.modelId,
     enforceQuotaReserve: true,
   })[0];
 
