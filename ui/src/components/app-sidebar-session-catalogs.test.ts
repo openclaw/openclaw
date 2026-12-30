@@ -7,13 +7,11 @@ import type {
 import type { GatewaySessionRow } from "../api/types.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import { formatSidebarTimestamp } from "./app-sidebar-session-catalog-row.ts";
-import {
-  findCatalogSessionHovercardRow,
-  projectSidebarSessionCatalogs,
-} from "./app-sidebar-session-catalogs.ts";
+import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import { projectSidebarSnoozeCatalogs } from "./app-sidebar-session-snooze-visibility.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
 import { SessionDataOwner } from "./session-data.ts";
+import { findCatalogSessionHovercardRow } from "./session-hovercard-catalog.ts";
 
 const session = (
   threadId: string,

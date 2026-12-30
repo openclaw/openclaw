@@ -17,6 +17,7 @@ struct ChatUserSendPresentation {
 
     let phase: Phase
     let actions: ChatOutboxMessageActions?
+    private(set) var dropped: ChatDroppedInput?
 
     init(phase: Phase) {
         self.phase = phase
@@ -45,6 +46,7 @@ struct ChatUserSendPresentation {
         case let .failed(reason):
             self.phase = reason == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
                 ? .deliveryUnknown : .notSent
+            self.dropped = ChatDroppedInput(error: reason)
         }
         self.actions = state.isFailed ? ChatOutboxMessageActions(
             viewModel: viewModel, messageID: message.id, state: state, onEdit: onEdit) : nil
@@ -105,7 +107,10 @@ struct ChatUserMessageStatus: View {
                 HStack(spacing: 5) {
                     Image(systemName: "exclamationmark.circle")
                         .accessibilityHidden(true)
-                    if self.send.phase == .notSent {
+                    if let dropped = self.send.dropped {
+                        Text(dropped.title)
+                            .multilineTextAlignment(.trailing)
+                    } else if self.send.phase == .notSent {
                         Text("Not sent")
                     } else {
                         Text("May not have sent")

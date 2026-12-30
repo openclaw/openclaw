@@ -224,7 +224,9 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
   </Accordion>
 
   <Accordion title="DM topic auto-naming">
-    In private chats with topics enabled, OpenClaw names an unnamed or automatically suggested topic from your first task. It skips text-only greetings like `hey` and commands like `/model`. The title appears in Telegram and the Control UI. `channels.telegram.autoTopicLabel` is on by default. OpenClaw keeps explicit names and does not rename group forum topics.
+    In private chats with topics enabled, OpenClaw names an unnamed or automatically suggested topic from your first task. It skips commands like `/model` and asks the label model to defer greeting-only messages. The title appears in Telegram and the Control UI. `channels.telegram.autoTopicLabel` is on by default.
+
+    After `/reset`, an unnamed topic or a Telegram suggestion can still get a title from the next task. Reset does not replace an established title, even one OpenClaw generated. Telegram may not report a manual rename, so OpenClaw cannot safely infer the current title from its cache. To change an established title, rename it in Telegram or use `topic-edit`. OpenClaw does not automatically rename group forum topics.
 
     - `false` disables automatic naming.
     - `{ prompt: "..." }` sets a custom prompt.

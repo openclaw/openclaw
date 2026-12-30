@@ -322,7 +322,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "sessions",
     },
     expected: {
-      authority: "false/none",
+      authority: "false/profile-role",
       status: "error",
       lastError: expect.stringContaining(SESSIONS_REFUSED),
       dispatched: [],
@@ -340,7 +340,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "gateway",
     },
     expected: {
-      authority: "false/none",
+      authority: "false/profile-role",
       status: "error",
       lastError: expect.stringContaining('"gated":true'),
       dispatched: [],
@@ -358,7 +358,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "sessions",
     },
     expected: {
-      authority: "false/none",
+      authority: "false/profile-role",
       status: "error",
       lastError: expect.stringContaining(SESSIONS_REFUSED),
       dispatched: [],
@@ -376,7 +376,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "sessions",
     },
     expected: {
-      authority: "false/none",
+      authority: "false/profile-role",
       status: "error",
       lastError: expect.stringContaining(SESSIONS_REFUSED),
       dispatched: [],
@@ -397,7 +397,7 @@ const ROWS: Array<{ name: string; testCase: Case; expected: Record<string, unkno
       tool: "sessions",
     },
     expected: {
-      authority: "false/none",
+      authority: "false/profile-role",
       status: "error",
       lastError: expect.stringContaining(SESSIONS_REFUSED),
       dispatched: [],

@@ -124,7 +124,7 @@ extension OpenClawChatViewModel {
             }
             await self.confirmOutboxCommandsNow(
                 in: older,
-                cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
+                cancelledInputs: payload.cancelledInputs.filter { self.outboxMessageIDsByCommandID[$0.key] != nil })
             await acceptedPageWrite?.value
             return prepended ? .prepended : (next == nil ? .stopped : .empty)
         } catch {

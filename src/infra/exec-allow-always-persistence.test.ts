@@ -97,7 +97,7 @@ describe("resolveAllowAlwaysPersistenceDecision", () => {
           allowlist: resolveExecApprovalsFromFile({ file: current, agentId: "main" }).allowlist,
           safeBins: new Set(),
         });
-      expect((await evaluate("tsx ./run.ts")).allowlistSatisfied).toBe(true);
+      expect((await evaluate("tsx ./run.ts")).allowlistSatisfied).toBe(false);
       expect((await evaluate("yarn exec -- tsx ./run.ts")).allowlistSatisfied).toBe(true);
       expect((await evaluate("npx tsx ./run.ts")).allowlistSatisfied).toBe(false);
 
@@ -123,10 +123,10 @@ describe("resolveAllowAlwaysPersistenceDecision", () => {
           pattern: npx,
           source: "allow-always",
           argPattern:
-            "sha256:cwd-argv:v1:3f9cf475e55b2115411e9372153485066163dc67e973aa30dfefe24df7c0142c",
+            "sha256:cwd-argv:v2:3f9cf475e55b2115411e9372153485066163dc67e973aa30dfefe24df7c0142c",
         }),
       ]);
-      expect((await evaluate("tsx ./run.ts", reloaded)).allowlistSatisfied).toBe(true);
+      expect((await evaluate("tsx ./run.ts", reloaded)).allowlistSatisfied).toBe(false);
       expect(
         (await evaluate("yarn dlx tsx ./other.ts", reloaded, "/elsewhere")).allowlistSatisfied,
       ).toBe(true);
