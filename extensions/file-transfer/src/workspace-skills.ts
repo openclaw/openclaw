@@ -123,7 +123,11 @@ export function createNodeWorkspaceSkills(options: NodeWorkspaceWorkerOptions): 
       active,
     );
     const value = JSON.parse(text);
-    if (!operation.startsWith("clawhub")) {
+    if (operation === "recordSource" && value === null) {
+      // SAFETY: Only the void recordSource operation returned a bare null on older workers.
+      return undefined as T;
+    }
+    if (!operation.startsWith("clawhub") && operation !== "recordSource") {
       return value;
     }
     const envelope = asOptionalRecord(value);

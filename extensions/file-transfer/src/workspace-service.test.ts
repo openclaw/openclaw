@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
+import { loadSkillSourceInstallerForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -656,6 +657,33 @@ describe("workspace Skill lifecycle", () => {
     );
     setRuntimeConfigSnapshot(f.api.config);
     registerNodeWorkspaces(f.api);
+  });
+
+  it("checks a write-only lock on the node before publishing a source skill", async () => {
+    f.nodePolicy.allowReadPaths = [f.remote, remote("skills"), remote("skills", "**")];
+    f.nodePolicy.allowWritePaths.push(remote(".clawhub", "**"), remote(".clawdhub", "**"));
+    f.nodePolicy.maxBytes = 4096;
+    await startStream();
+    const installSkillFromSource = await loadSkillSourceInstallerForTest();
+    const { directory, instructions } = await writeSkill(local("source"), slug);
+    const install = () => installSkillFromSource({ workspaceDir: f.local, spec: directory });
+    const lock = remote(".clawhub", "lock.json");
+    const damaged = '{"version":1,"skills":[]}';
+    await put(lock, damaged);
+    await expect(install()).rejects.toThrow("Malformed workspace ClawHub lockfile");
+    await expectMissing(remote("skills", slug));
+    expect(await textFile(lock)).toBe(damaged);
+
+    const entry = { version: "1.0.0", installedAt: 1 };
+    const skills = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`other-${i}`, entry]));
+    const valid = JSON.stringify({ version: 1, skills });
+    expect(Buffer.byteLength(valid)).toBeGreaterThan(f.nodePolicy.maxBytes);
+    await put(lock, valid);
+    await install();
+    expect(await textFile(remote("skills", slug, "SKILL.md"))).toBe(instructions);
+    const origin = await textFile(remote("skills", slug, ".openclaw", "source-origin.json"));
+    expect(JSON.parse(origin)).toMatchObject({ slug, source: "path" });
+    expect(await textFile(lock)).toBe(valid);
   });
 
   it("installs, tracks, updates and removes paired-host Skills", async () => {

@@ -198,6 +198,7 @@ export type WorkspaceSkillLifecycle = {
     workspaceDir: string;
     targetDir: string;
     origin: SkillSourceOrigin;
+    validateOnly?: boolean;
   }) => Promise<void>;
   resolveClawHubSkillVerificationTarget: (params: {
     workspaceDir: string;

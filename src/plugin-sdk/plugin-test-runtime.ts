@@ -415,6 +415,9 @@ export async function createIsolatedCompletionBoundaryFixture(
 export async function loadWebFetchToolFactoryForTest() {
   return (await import("../agents/tools/web-fetch.js")).createWebFetchTool;
 }
+export async function loadSkillSourceInstallerForTest() {
+  return (await import("../skills/lifecycle/source-install.js")).installSkillFromSource;
+}
 export async function loadUserTurnTranscriptRecorderFactoryForTest() {
   return (await import("../sessions/user-turn-transcript.js")).createUserTurnTranscriptRecorder;
 }

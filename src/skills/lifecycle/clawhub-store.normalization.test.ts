@@ -32,7 +32,10 @@ it("distinguishes missing origin metadata from falsy JSON", async () => {
     expect((await readClawHubSkillOriginStrict(dir)).kind).toBe("missing");
     for (const value of [null, false, 0, ""]) {
       await writeJson(path.join(dir, ".clawhub", "origin.json"), value);
-      expect.soft((await readClawHubSkillOriginStrict(dir)).kind, String(value)).toBe("malformed");
+      expect(await readClawHubSkillOriginStrict(dir)).toMatchObject({
+        kind: "malformed",
+        error: expect.stringContaining("reinstall the skill from its trusted ClawHub source"),
+      });
     }
   });
 });

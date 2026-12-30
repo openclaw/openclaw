@@ -22,7 +22,6 @@ import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js"
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { tryRealpath } from "../loading/symlink-targets.js";
 import { installExtractedSkillRoot } from "./archive-install.js";
-import { readClawHubSkillsLockfile } from "./clawhub-store.js";
 import { resolveWorkspaceSkillInstallDir, validateRequestedSkillSlug } from "./install-paths.js";
 import { recordSkillSourceInstall, type SkillSourceOrigin } from "./source-install-metadata.js";
 
@@ -129,11 +128,6 @@ async function installLocalSkillDir(
   if (access && !access.recordSkillSourceInstall) {
     throw new Error("Remote workspace skill source tracking is unavailable");
   }
-  if (access) {
-    await access.clawHubSkills?.readClawHubSkillsLockfile(params.workspaceDir);
-  } else {
-    await readClawHubSkillsLockfile(params.workspaceDir);
-  }
   const name = resolveChosenSkillName({
     workspaceDir: params.workspaceDir,
     slug,
@@ -142,6 +136,20 @@ async function installLocalSkillDir(
     config,
   });
   const recordInstall = access?.recordSkillSourceInstall ?? recordSkillSourceInstall;
+  const originBase: Omit<SkillSourceOrigin, "installedAt"> = {
+    version: 1,
+    source: params.source,
+    spec: params.sourceSpec,
+    slug,
+    ...(name ? { name } : {}),
+    ...(params.git ? { git: params.git } : {}),
+  };
+  await recordInstall({
+    workspaceDir: params.workspaceDir,
+    targetDir: resolveWorkspaceSkillInstallDir(params.workspaceDir, slug),
+    origin: { ...originBase, installedAt: Date.now() },
+    validateOnly: true,
+  });
   const install = await installExtractedSkillRoot({
     workspaceDir: params.workspaceDir,
     slug,
@@ -178,15 +186,7 @@ async function installLocalSkillDir(
   await recordInstall({
     workspaceDir: params.workspaceDir,
     targetDir: install.targetDir,
-    origin: {
-      version: 1,
-      source: params.source,
-      spec: params.sourceSpec,
-      slug,
-      ...(name ? { name } : {}),
-      installedAt: Date.now(),
-      ...(params.git ? { git: params.git } : {}),
-    },
+    origin: { ...originBase, installedAt: Date.now() },
   });
   try {
     const { refreshSkillsDiscovery } = await import("../runtime/refresh.js");

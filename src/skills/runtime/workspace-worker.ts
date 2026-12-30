@@ -316,12 +316,18 @@ export async function serveWorkspaceSkills(options: {
       const request = decoded as Pick<Parameters<typeof recordSkillSourceInstall>[0], "origin">;
       const { recordSkillSourceInstall } = await import("../lifecycle/source-install-metadata.js");
       const { resolveWorkspaceSkillInstallDir } = await import("../lifecycle/install-paths.js");
-      await recordSkillSourceInstall({
-        workspaceDir: workspace,
-        targetDir: resolveWorkspaceSkillInstallDir(workspace, request.origin.slug),
-        origin: request.origin,
-      });
-      await write(null);
+      try {
+        await recordSkillSourceInstall({
+          workspaceDir: workspace,
+          targetDir: resolveWorkspaceSkillInstallDir(workspace, request.origin.slug),
+          origin: request.origin,
+          ...(decoded.validateOnly === true ? { validateOnly: true } : {}),
+        });
+      } catch (error) {
+        await write({ error: error instanceof Error ? error.message : String(error) });
+        return;
+      }
+      await write({ result: null });
       return;
     }
     case "resolveResource": {

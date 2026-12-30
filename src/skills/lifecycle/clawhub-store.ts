@@ -336,6 +336,14 @@ export function readClawHubSkillsLockfileStatusSync(
   return { kind: "missing" };
 }
 
+function malformedOrigin(candidate: string, reason: string): StrictOriginReadResult {
+  return {
+    kind: "malformed",
+    path: candidate,
+    error: `${reason}. Restore the tracking file from a known-good copy or reinstall the skill from its trusted ClawHub source.`,
+  };
+}
+
 function originResult(
   raw: Partial<ClawHubSkillOrigin> | null,
   candidate: string,
@@ -343,11 +351,10 @@ function originResult(
   const origin = normalizeClawHubSkillOrigin(raw);
   return origin
     ? { kind: "found", origin, path: candidate }
-    : {
-        kind: "malformed",
-        path: candidate,
-        error: "expected version 1 origin with registry, slug, installedVersion, and installedAt",
-      };
+    : malformedOrigin(
+        candidate,
+        "expected version 1 origin with registry, slug, installedVersion, and installedAt",
+      );
 }
 
 export async function readClawHubSkillOrigin(skillDir: string): Promise<ClawHubSkillOrigin | null> {
@@ -368,7 +375,7 @@ export function readClawHubSkillOriginStatusSync(skillDir: string): StrictOrigin
       return originResult(read.value as Partial<ClawHubSkillOrigin>, candidate);
     }
   } catch (err) {
-    return { kind: "malformed", path: candidate, error: formatErrorMessage(err) };
+    return malformedOrigin(candidate, formatErrorMessage(err));
   }
   return { kind: "missing" };
 }
@@ -385,7 +392,7 @@ export async function readClawHubSkillOriginStrict(
     if (err instanceof JsonFileReadError && hasErrnoCode(err.cause, "ENOENT")) {
       return { kind: "missing" };
     }
-    return { kind: "malformed", path: candidate, error: formatErrorMessage(err) };
+    return malformedOrigin(candidate, formatErrorMessage(err));
   }
   return { kind: "missing" };
 }

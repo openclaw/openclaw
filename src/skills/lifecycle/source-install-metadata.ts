@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { writeJson } from "../../infra/json-files.js";
-import { untrackClawHubSkill } from "./clawhub-store.js";
+import { readClawHubSkillsLockfile, untrackClawHubSkill } from "./clawhub-store.js";
 import type { WorkspaceSkillLifecycle } from "./workspace-types.js";
 
 export type { SkillSourceOrigin } from "./workspace-types.js";
@@ -9,6 +9,10 @@ export type { SkillSourceOrigin } from "./workspace-types.js";
 export async function recordSkillSourceInstall(
   params: Parameters<WorkspaceSkillLifecycle["recordSkillSourceInstall"]>[0],
 ): Promise<void> {
+  if (params.validateOnly) {
+    await readClawHubSkillsLockfile(params.workspaceDir);
+    return;
+  }
   await Promise.all([
     fs.rm(path.join(params.targetDir, ".clawhub"), { recursive: true, force: true }),
     fs.rm(path.join(params.targetDir, ".clawdhub"), { recursive: true, force: true }),
