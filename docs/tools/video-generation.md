@@ -231,7 +231,10 @@ OpenClaw resolves the model in this order:
    configured. The current default provider comes first, then the others
    alphabetically.
 
-If a provider fails, the next one is tried.
+If generation fails, the next provider is tried. If a download error identifies a
+completed provider task, OpenClaw stops instead of generating another video. Use
+the task ID in the error to look up and download the existing output through the
+provider’s API.
 
 <a id="configuration" />
 

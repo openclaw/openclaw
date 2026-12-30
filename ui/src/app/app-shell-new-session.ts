@@ -1,4 +1,5 @@
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
+import { newSessionSearch } from "../pages/new-session/location.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
@@ -41,7 +42,12 @@ export function openShellNewSession(
   ) {
     return false;
   }
-  host.shellNavigation.openNewSession(context.agentSelection.state.selectedId ?? "");
+  const agent = context.agentSelection.state.selectedId ?? "";
+  context.newSessionFocus =
+    source === "shortcut" && host.routeOutlet
+      ? { composerSearch: newSessionSearch(agent) }
+      : undefined;
+  host.shellNavigation.openNewSession(agent);
   if (source === "shortcut") {
     host.routeOutlet?.renderedElement?.("openclaw-new-session-page")?.focusComposer();
   }

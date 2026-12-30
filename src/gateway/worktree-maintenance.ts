@@ -135,7 +135,9 @@ export function startWorktreeMaintenance(params: {
   let nextRemovalAt = 0;
   let pressureBackoffUntil = 0;
   const scratchCursor: ScratchCleanupCursor = {};
-  const scratchDeferred = new ScratchCleanupPressureError("host IO pressure");
+  const savedOutputDeferred = new ScratchCleanupPressureError(
+    "host IO pressure or Btrfs metadata reservations",
+  );
   const probeHostPressure = createHostIoPressureProbe();
   const hasIoPressure = async () => {
     const pressured = await probeHostPressure();
@@ -391,16 +393,15 @@ export function startWorktreeMaintenance(params: {
                 };
                 try {
                   await updateStoragePressure();
-                  const assertScratchCurrent = () => {
+                  const assertSavedOutputCurrent = () => {
                     assertBetweenRemovals();
                     if (storagePressure || scheduler.now() < pressureBackoffUntil) {
-                      throw scratchDeferred;
+                      throw savedOutputDeferred;
                     }
                   };
-                  assertScratchCurrent();
                   const pacing = {
                     now: scheduler.now(),
-                    assertCurrent: assertScratchCurrent,
+                    assertCurrent: assertBetweenRemovals,
                     pause: async (milliseconds: number) => {
                       assertBetweenRemovals();
                       await pause(milliseconds, suspension.signal);
@@ -422,8 +423,10 @@ export function startWorktreeMaintenance(params: {
                   } finally {
                     scratch.release();
                   }
+                  assertSavedOutputCurrent();
                   await cleanSavedOutput({
                     ...pacing,
+                    assertCurrent: assertSavedOutputCurrent,
                     root: tmpdir(),
                     directory: spillRootName(),
                     listRunning: listRunningOutput,
@@ -432,8 +435,12 @@ export function startWorktreeMaintenance(params: {
                   });
                 } catch (error) {
                   assertCurrent();
-                  if (error === scratchDeferred) {
-                    current.scratchDeferred = "io-pressure";
+                  if (error === savedOutputDeferred && current.scratch) {
+                    current.scratch.deferred++;
+                    current.scratch.errors = [
+                      `saved output: ${savedOutputDeferred.message}`,
+                      ...current.scratch.errors.slice(0, 15),
+                    ];
                   } else {
                     params.onError(`Scratch cleanup failed: ${String(error)}`);
                   }
@@ -503,7 +510,6 @@ export function startWorktreeMaintenance(params: {
                 }
                 assertCurrent();
                 result.scratch = current.scratch;
-                result.scratchDeferred = current.scratchDeferred;
                 result.removalPressure = current.removalPressure;
                 Object.assign(current, result);
                 params.onComplete(result);

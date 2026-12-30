@@ -1,5 +1,6 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
+import { claimSessionPlacementRecoveries } from "../../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { reviewPrivateComposerDraft } from "../chat/components/private-composer-recovery-dialog.tsx";
 import * as catalog from "./catalog-target.ts";
 import type { DraftSubmissionFlow } from "./draft-submission-flow.ts";
@@ -89,5 +90,17 @@ export function restoreDraftOwner(
     gatewayUrl,
     recoveryScope,
     Boolean(submission.pendingPlacement.sessionKey),
+  );
+  const untouched = () =>
+    submission.gateway.gatewayUrl === gatewayUrl &&
+    submission.gateway.recoveryScope === recoveryScope &&
+    !submission.pendingPlacement.sessionKey &&
+    !submission.message &&
+    !submission.attachmentDraft.attachments.length;
+  claimSessionPlacementRecoveries(
+    gatewayUrl,
+    recoveryScope,
+    (_key, _row, creating) => creating && untouched(),
+    () => restoreDraftOwner(submission, gatewayUrl, recoveryScope),
   );
 }

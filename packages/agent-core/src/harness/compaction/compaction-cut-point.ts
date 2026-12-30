@@ -142,6 +142,7 @@ function findPreviousTurnStart(
 export interface CompactionRetentionConstraints {
   storedHistory?: {
     maxBytes: number;
+    targetBytes: number;
     maxEvents: number;
     entryBytes: ReadonlyMap<string, number>;
     emptyTailEntryId: string;
@@ -447,9 +448,10 @@ export function findCutPointFromFacts(
       const entry = entries[i];
       retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;
       retainedEvents++;
+      const maxBytes = fittingCut === endIndex ? stored.maxBytes : stored.targetBytes;
       if (
         (unseenStart < cutIndex || i < unseenStart) &&
-        (retainedBytes > stored.maxBytes || retainedEvents > stored.maxEvents)
+        (retainedBytes > maxBytes || retainedEvents > stored.maxEvents)
       ) {
         break;
       }

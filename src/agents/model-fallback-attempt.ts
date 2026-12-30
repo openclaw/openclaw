@@ -296,6 +296,7 @@ export async function runFallbackAttempt<T>(
           reason: "local_runtime_coordination",
           ...context,
           error: err,
+          pluginGenerationFailure: fallbackError.pluginGenerationFailure,
         });
         throw err;
       }
