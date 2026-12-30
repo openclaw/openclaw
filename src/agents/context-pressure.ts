@@ -73,6 +73,30 @@ export function endHeldSummaryWait(runId: string | undefined): boolean {
   return true;
 }
 
+const SWITCH_SUMMARY_KEY = Symbol.for("openclaw.switchSummaryRuns");
+const switchSummaryRuns = resolveGlobalSingleton(SWITCH_SUMMARY_KEY, () => new Set<string>());
+
+export function claimSwitchSummary(runId: string | undefined): boolean {
+  if (!runId || switchSummaryRuns.has(runId)) {
+    return false;
+  }
+  switchSummaryRuns.add(runId);
+  return true;
+}
+
+const CANCELLED_KEY = Symbol.for("openclaw.cancelledCompactionRuns");
+const cancelledRuns = resolveGlobalSingleton(CANCELLED_KEY, () => new Set<string>());
+
+export function keepCompactionCancel(runId: string | undefined): void {
+  if (runId) {
+    cancelledRuns.add(runId);
+  }
+}
+
+export function takeCompactionCancel(runId: string | undefined): boolean {
+  return runId !== undefined && cancelledRuns.delete(runId);
+}
+
 const DECLINED_KEY = Symbol.for("openclaw.engineCompactionDeclined");
 const declinedRuns = resolveGlobalSingleton(DECLINED_KEY, () => new Set<string>());
 
@@ -93,4 +117,6 @@ export function clearBoundaryMaintenance(runId: string): void {
   deferredRuns.delete(runId);
   summaryWaits.delete(runId);
   declinedRuns.delete(runId);
+  switchSummaryRuns.delete(runId);
+  cancelledRuns.delete(runId);
 }

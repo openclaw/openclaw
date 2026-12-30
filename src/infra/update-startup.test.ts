@@ -1375,4 +1375,25 @@ describe("update-startup", () => {
       await stop();
     },
   );
+
+  it("tells you to restart the Gateway when the catalog download fails", async () => {
+    refreshCatalog.mockResolvedValueOnce({
+      status: "error",
+      error: "TypeError: fetch failed",
+      providers: 0,
+      models: 0,
+    });
+    const info = vi.fn();
+    const stop = scheduleGatewayUpdateCheck({
+      cfg: { update: { channel: "extended-stable", checkOnStart: false } },
+      log: { info },
+    });
+
+    await clock.advanceBy(0);
+    expect(info).toHaveBeenCalledWith(
+      "remote model catalog refresh failed; next check in 6 hours, or restart the Gateway after the problem is fixed (interrupts running agents)",
+      { error: "TypeError: fetch failed" },
+    );
+    await stop();
+  });
 });

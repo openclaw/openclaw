@@ -1059,8 +1059,12 @@ export async function admitScheduledRequesterGrant(
       facts = { kind: "recorded", snapshot: linked.operatorProfile, agentId };
     } else {
       const { profileId } = requester;
-      const current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
-      enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
+      const unsavedOwner =
+        profileId === GATEWAY_OWNER_PROFILE_ID && !readResidentUserProfileId(profileId);
+      const current = unsavedOwner
+        ? { profileId }
+        : captureResidentUserProfileAccess(profileId).readCurrentFacts();
+      enforced = !unsavedOwner && isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
       if (!enforced) {
         const access =
           startScope &&

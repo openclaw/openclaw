@@ -3,6 +3,9 @@ import {
   createPluginMetadataSnapshot,
   makeRegistry,
 } from "../../../config/plugin-auto-enable.test-helpers.js";
+import * as nodeCatalog from "../../../gateway/node-catalog-read.js";
+import { NodeRegistry } from "../../../gateway/node-registry.js";
+import { createSessionMutationTestContext } from "../../../gateway/server-methods/sessions-mutations.owner.test-support.js";
 import { withDiagnosticsTimelineObserver } from "../../../infra/diagnostics-timeline.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
@@ -26,6 +29,7 @@ import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
 import { listPersistedRuntimeToolSchemaQuarantines } from "../../tool-schema-quarantine-health.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
+import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 
 const mocks = vi.hoisted(() => ({
   createBundleLspToolRuntime: vi.fn(),
@@ -118,6 +122,88 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
   }
 
   const toolNames = (tools: Array<{ name: string }>) => tools.map((tool) => tool.name);
+
+  it("omits an absent local mobile UI route without narrowing inherited tools", async () => {
+    const inherited = ["mobile_ui", "nodes"];
+    const input = createInput(inherited, ["nodes", "mobile_ui"].map(createStubTool));
+    const context = createSessionMutationTestContext(input.attempt.config ?? {});
+    context.nodeRegistry = new NodeRegistry();
+    using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog");
+    const render = (bound = true) =>
+      withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:mobile-catalog",
+          ...(bound ? { gatewayContextResolver: () => context } : {}),
+        },
+        () => prepare(input),
+      );
+    const list = async (bound = true) => toolNames((await render(bound)).uncompactedEffectiveTools);
+    const android = {
+      nodeId: "synthetic-android",
+      platform: "android",
+      caps: ["mobileUI"],
+      commands: ["mobile.ui.observe", "mobile.ui.act"],
+      connected: false,
+    };
+    input.attempt.config = {
+      gateway: { mode: "local", remote: { url: "wss://remote.example.test" } },
+    };
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes"]);
+    expect(inherited).toEqual(expect.arrayContaining(["mobile_ui", "nodes"]));
+    expect(input.preparedToolBase.cronCreatorToolAllowlist).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "mobile_ui" })]),
+    );
+
+    const mobileUi = createStubTool("mobile_ui");
+    input.preparedToolBase.toolsRaw.splice(1, 1, gateAgentToolExecution(mobileUi, "Not allowed"));
+    const held = await render();
+    expect(toolNames(held.uncompactedEffectiveTools)).toEqual(["nodes"]);
+    expect(held.absentMobileUiRoute?.otherwiseCallable).toBe(false);
+    input.preparedToolBase.toolsRaw.splice(1, 1, mobileUi);
+
+    catalog.mockClear();
+    input.attempt.sessionForkRequest = {
+      ownOutputLimit: false,
+      cachedReply: true,
+      pin: { prefix: "Pinned", tools: [mobileUi] },
+    };
+    const replay = await render();
+    expect(toolNames(replay.uncompactedEffectiveTools)).toEqual(["nodes", "mobile_ui"]);
+    expect(replay.absentMobileUiRoute).toBeUndefined();
+    expect(catalog).not.toHaveBeenCalled();
+    input.attempt.sessionForkRequest = undefined;
+
+    catalog.mockResolvedValue({
+      nodes: [{ ...android, commands: ["mobile.ui.observe"], connected: true }],
+      connectedNodes: [],
+    });
+    expect(await list()).toEqual(["nodes"]);
+
+    catalog.mockResolvedValue({ nodes: [android], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+
+    catalog.mockRejectedValue(new Error("catalog unavailable"));
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+
+    catalog.mockClear();
+    input.attempt.config = {
+      gateway: { mode: "remote", remote: { url: "wss://remote.example.test" } },
+    };
+    expect(await list(false)).toEqual(["nodes", "mobile_ui"]);
+    expect(catalog).not.toHaveBeenCalled();
+
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes"]);
+
+    catalog.mockClear();
+    input.attempt.config = {};
+    input.preparedToolBase.toolsRaw.splice(1, 1, pluginTool("mobile_ui", "fixture"));
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    expect(await list()).toEqual(["nodes", "mobile_ui"]);
+    expect(catalog).not.toHaveBeenCalled();
+  });
 
   function pluginTool(name: string, pluginId: string) {
     const tool = createStubTool(name);

@@ -1029,9 +1029,14 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let abort = try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
         self.isOwnerAborted = (try? abort?.decode(Bool.self, forKey: .aborted)) == true
         self.activity = try? container.decodeIfPresent([OpenClawAgentActivityItem].self, forKey: .activity)
-        let completions = (try? container.decodeIfPresent(
+        var completions = (try? container.decodeIfPresent(
             [ChatLossySubagentCompletion].self,
             forKey: .subagentCompletions))?.compactMap(\.value)
+        if completions == nil, wireCustomType == ChatTaskNotice.customType {
+            completions = (try? container.nestedContainer(keyedBy: TaskNoticeKeys.self, forKey: .details)
+                .decode([ChatLossySubagentCompletion].self, forKey: .completions))?
+                            .compactMap(\.value).filter { $0.outcome != "update" }
+        }
         self.subagentCompletions = completions?.isEmpty == false ? completions : nil
         self.turnBoundary = decodedOpenClaw?.turnBoundary
         self.steerTargetRunID = decodedOpenClaw?.steerTargetRunId
@@ -1289,6 +1294,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         }
         #endif
         try container.encode(self.privateCommandRedactedContent ?? self.content, forKey: .content)
+    }
+
+    private enum TaskNoticeKeys: String, CodingKey {
+        case completions
     }
 
     private enum AbortKeys: String, CodingKey {

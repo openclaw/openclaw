@@ -71,7 +71,7 @@ struct ChatDelegatedActivity: Hashable {
         guard liveWake != nil || rows.contains(where: { row in
             guard let message = row.workMessage else { return false }
             return message.resumesProjectedTurn || message.subagentCompletionReceipts != nil ||
-                message.hasConfirmedSessionsYield
+                message.hasConfirmedSessionsYield || ChatTaskNotice.finishedChildren(in: message) != nil
         }) else { return rows }
 
         var output: [ChatTranscriptRow] = []
@@ -133,6 +133,29 @@ struct ChatDelegatedActivity: Hashable {
                     carried = nil
                 }
                 output.append(row)
+                continue
+            }
+            if var children = ChatTaskNotice.finishedChildren(in: message) {
+                var earlier: Self?
+                if case let .delegatedActivity(line) = output.last, case let .completion(previous) = line.kind {
+                    func repeats(_ old: ChatSubagentCompletion, _ new: ChatSubagentCompletion) -> Bool {
+                        new.sessionKey == old.sessionKey && (new.runId == old.runId || new.outcome == old.outcome)
+                    }
+                    if line.runID == nil, line.elapsed == nil {
+                        children = previous.filter { old in !children.contains { repeats(old, $0) } } + children
+                        earlier = line
+                        output.removeLast()
+                    } else {
+                        children.removeAll { new in previous.contains { repeats($0, new) } }
+                        if children.isEmpty { continue }
+                    }
+                }
+                output.append(.delegatedActivity(Self(
+                    id: earlier?.id ?? row.id,
+                    runID: nil,
+                    timestamp: message.timestamp,
+                    kind: .completion(children),
+                    elapsed: nil)))
                 continue
             }
             let receipts = message.subagentCompletionReceipts ?? []
