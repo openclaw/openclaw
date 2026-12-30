@@ -563,6 +563,7 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
 }
 
 export function describeFailoverError(err: unknown): {
+  errorType?: string;
   message: string;
   rawError?: string;
   timeout?: FailoverError["timeout"];
@@ -599,6 +600,7 @@ export function describeFailoverError(err: unknown): {
       reason: err.reason,
       status: normalizeFailoverStatus(err.status, err.code),
       code: err.code,
+      errorType: err.errorType,
       provider: err.provider,
       model: err.model,
       profileId: err.profileId,
@@ -667,6 +669,7 @@ export function coerceToFailoverError(
           authMode: err.authMode ?? context?.authMode,
           status,
           code: err.code,
+          errorType: err.errorType,
           userMessage: err.userMessage,
           providerAuthoredUserMessage: err.providerAuthoredUserMessage,
           rawError:
@@ -723,6 +726,7 @@ export function coerceToFailoverError(
         lane: context?.lane,
         status,
         code,
+        errorType: signal.errorType,
         rawError: message,
         cause: err instanceof Error ? err : undefined,
         timeout: context?.timeout,

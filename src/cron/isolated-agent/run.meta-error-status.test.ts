@@ -618,6 +618,8 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     { kind: "codex-prompt", hadPotentialSideEffects: false },
     { kind: "assistant-payload", hadPotentialSideEffects: true },
     { kind: "wrapped-tpm", hadPotentialSideEffects: false, wait: 118 },
+    { kind: "plan-quota", hadPotentialSideEffects: false },
+    { kind: "wrapped-plan-quota", hadPotentialSideEffects: false },
     ...perMinuteRefusals.map(({ kind, message }) => ({
       kind,
       message,
@@ -670,7 +672,10 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     async ({ kind, hadPotentialSideEffects, attempts, message, wait }) => {
       const learning = kind !== "codex-prompt" && kind !== "assistant-payload";
       await useRealOutcome();
-      const ctx = { provider: "openai", model: "gpt-5.4" };
+      const quota = kind.endsWith("plan-quota");
+      const ctx = quota
+        ? { provider: "google", model: "gemini" }
+        : { provider: "openai", model: "gpt-5.4" };
       const codexErr =
         kind === "codex-prompt"
           ? Object.assign(new Error("You've hit your usage limit."), {
@@ -684,6 +689,12 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         errorMessage:
           codexErr?.message ?? (learning ? (message ?? tpmMessage) : "429 Too Many Requests"),
         ...(kind === "assistant-payload" && { retryAfterMs: 300_000 }),
+        ...(quota && {
+          errorMessage: "HTTP 429: Resource exhausted. Retry-After: 30 seconds",
+          errorType: "usage_limit_reached",
+          errorCode: "google_plan_allowance_exhausted",
+          retryAfterMs: 30_000,
+        }),
       });
       const payloads = codexErr
         ? undefined
@@ -707,7 +718,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       });
       expectComplete(resolved);
       expect(resolved.result.meta.error?.fallbackSafe).toBe(learning && !hadPotentialSideEffects);
-      if (kind === "wrapped-tpm") {
+      if (kind.startsWith("wrapped-")) {
         const failure = classifyEmbeddedRunnerResultForModelFallback({
           ...ctx,
           result: resolved.result,

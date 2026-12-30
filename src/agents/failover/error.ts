@@ -45,6 +45,7 @@ export type FallbackAttemptRecord = {
   reason: FailoverReason;
   status?: number;
   code?: string;
+  errorType?: string;
   authMode?: string;
   error?: string;
   /** The attempt's error is the underlying provider diagnostic, not a formatted failure. */
@@ -66,6 +67,7 @@ export class FailoverError extends Error {
   readonly authMode?: string;
   readonly status?: number;
   readonly code?: string;
+  readonly errorType?: string;
   readonly rawError?: string;
   readonly userMessage?: string;
   readonly providerAuthoredUserMessage?: true;
@@ -98,6 +100,7 @@ export class FailoverError extends Error {
     this.authMode = params.authMode;
     this.status = params.status;
     this.code = params.code;
+    this.errorType = params.errorType;
     this.rawError = params.rawError;
     this.userMessage = params.userMessage;
     this.providerAuthoredUserMessage = params.providerAuthoredUserMessage;

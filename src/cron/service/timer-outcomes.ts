@@ -241,7 +241,9 @@ export function applyJobResult(
     previousScheduleState.pacedNextRunAtMs > result.endedAt
       ? previousScheduleState.pacedNextRunAtMs
       : undefined;
-  const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
+  const billingWait = job.state.lastErrorReason === "billing" ? pendingLearningWait : undefined;
+  const retryFloorMs =
+    result.status === "error" ? Math.max(result.rateLimitResetAt ?? 0, billingWait ?? 0) : 0;
   const uncertainLearningWrite =
     result.hadPotentialSideEffects === true && !result.learningEffectsVerified;
   const computeNaturalNext = (
@@ -499,7 +501,9 @@ export function applyJobResult(
       learning &&
       isJobEnabled(job) &&
       (learningRetryAtMs !== undefined ||
-        (pendingLearningWait !== undefined && result.status !== "ok") ||
+        (pendingLearningWait !== undefined &&
+          billingWait === undefined &&
+          result.status !== "ok") ||
         (result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
@@ -900,11 +904,17 @@ export function applyOutcomeToAuthoritativeJob(
     };
   },
 ): boolean {
-  const scheduleOwnership = resolveCronRunScheduleOwnership({
-    admittedJob: result.job,
-    currentJob: job,
-    activeJobMarker: result.activeJobMarker,
-  });
+  const scheduleOwnership =
+    result.status === "error" &&
+    keepsLearning(result.job) &&
+    !sameLearningTarget(result.job, job) &&
+    !(result.hadPotentialSideEffects && !result.learningEffectsVerified)
+      ? "stale"
+      : resolveCronRunScheduleOwnership({
+          admittedJob: result.job,
+          currentJob: job,
+          activeJobMarker: result.activeJobMarker,
+        });
   const triggerOwnership = opts.triggerStateRetired
     ? "stale"
     : resolveCronRunTriggerOwnership({

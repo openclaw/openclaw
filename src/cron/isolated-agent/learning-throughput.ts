@@ -10,6 +10,7 @@ import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/rep
 import type { CronRunErrorClassification } from "../types.js";
 
 type Refusal = {
+  errorType?: string;
   reason?: string | null;
   code?: string;
   rawError?: string;
@@ -22,7 +23,8 @@ function throughputDeadline(refusal: Refusal, now: number) {
     reason !== "rate_limit" ||
     !rawError ||
     isBillingErrorMessage(rawError) ||
-    classifyRateLimitWindow({ message: rawError, errorType: code }, now).kind !== "short"
+    classifyRateLimitWindow({ message: rawError, errorType: refusal.errorType ?? code }, now)
+      .kind !== "short"
   ) {
     return undefined;
   }
@@ -106,6 +108,7 @@ export function classifyLearningThroughput(
         throughputDeadline(
           {
             code: failure.code,
+            errorType: failure.errorType,
             reason: failure.reason,
             rateLimitResetAt: failure.rateLimitResetAt,
             rawError: failure.rawError ?? failure.message,

@@ -163,6 +163,16 @@ export function finalizeUpdatedJob(params: {
   ) {
     nextJob.state.oneShotEnded = true;
   }
+  const retiredLearningTarget = keepsLearning(job) && !sameLearningTarget(job, nextJob);
+  if (retiredLearningTarget && !schedulingInputsChanged) {
+    if (job.state.consecutiveErrors || job.state.runningAtMs !== undefined) {
+      nextJob.state.pacedNextRunAtMs = undefined;
+      if (isJobEnabled(nextJob)) {
+        nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);
+      }
+    }
+    nextJob.state.consecutiveErrors = 0;
+  }
   if (schedulingInputsChanged) {
     if (!enablementOnly || nextJob.schedule.kind !== "at") {
       delete nextJob.state.admissionDeferred;
@@ -178,7 +188,7 @@ export function finalizeUpdatedJob(params: {
     ) {
       nextJob.state.pacedNextRunAtMs = job.state.pacedNextRunAtMs;
     }
-    if (movesOneShot(job, nextJob) || (keepsLearning(job) && !sameLearningTarget(job, nextJob))) {
+    if (movesOneShot(job, nextJob) || retiredLearningTarget) {
       nextJob.state.consecutiveErrors = 0;
     }
     nextJob.state.forcePreservedNextRunAtMs = enablementOnly

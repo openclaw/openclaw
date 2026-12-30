@@ -322,6 +322,7 @@ export function buildEmbeddedRunPayloads(params: {
                   reason: failureFacts?.reason ?? null,
                   rawError: rawErrorMessage,
                   code: assistantForPayload.errorCode,
+                  errorType: assistantForPayload.errorType,
                   ...(typeof assistantForPayload.retryAfterMs === "number" &&
                   Number.isFinite(assistantForPayload.retryAfterMs) &&
                   assistantForPayload.retryAfterMs > 0
