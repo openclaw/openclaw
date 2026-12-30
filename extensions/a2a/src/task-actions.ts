@@ -5,12 +5,7 @@ import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { z } from "zod";
 import { A2aPeerReadError, requestA2aPeer, resolveA2aOutboundPeer } from "./outbound.js";
 import { extractA2aMessageText } from "./protocol.js";
-import {
-  a2aPeerScope,
-  getTaskReceipt,
-  pruneTaskReceipts,
-  taskReceiptSource,
-} from "./task-receipts.js";
+import { getTaskReceipt, pruneTaskReceipts, taskReceiptSource } from "./task-receipts.js";
 
 export { clearA2aTaskReadReceipts } from "./task-receipts.js";
 
@@ -18,16 +13,12 @@ const TaskSchema = z.object({
   id: z.string().min(1),
   contextId: z.string().min(1),
   status: z.object({
-    // Conforming peers may report a state this build does not enumerate (for example
-    // TASK_STATE_UNSPECIFIED); the reader normalizes any value and treats only the known
-    // terminal states as terminal instead of rejecting the whole task.
     state: z.string().min(1),
     message: z.object({ parts: z.array(z.unknown()) }).optional(),
   }),
   artifacts: z.array(z.object({ parts: z.array(z.unknown()) })).optional(),
 });
 
-// The inbound decoder stringifies data-only parts. Task reads expose only text.
 function taskText(parts: unknown[]): string {
   const textParts = parts.filter(
     (part) =>
@@ -38,15 +29,6 @@ function taskText(parts: unknown[]): string {
       (!("kind" in part) || part.kind === "text"),
   );
   return extractA2aMessageText(textParts) ?? "";
-}
-
-function peerScope(ctx: ChannelMessageActionContext, to: string): string {
-  const { accountId, peerName, peer } = resolveA2aOutboundPeer({
-    cfg: ctx.cfg,
-    accountId: ctx.accountId,
-    to,
-  });
-  return a2aPeerScope({ accountId, peerName, url: peer.url, outboundToken: peer.outboundToken });
 }
 
 export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
@@ -63,12 +45,12 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
     throw new Error("A2A read requires the remote task ID as messageId");
   }
   const assertAuthority = captureChannelReadAuthority();
-  const scope = peerScope(ctx, to);
+  const peer = resolveA2aOutboundPeer({ cfg: ctx.cfg, accountId: ctx.accountId, to });
   const directOperator = ctx.conversationReadOrigin === "direct-operator";
   assertAuthority?.();
   ctx.assertDirectAdapterHandoff?.();
   pruneTaskReceipts();
-  const receipt = getTaskReceipt(scope, taskId);
+  const receipt = getTaskReceipt(peer.scope, taskId);
   if (
     !directOperator &&
     (!assertAuthority || !receipt || receipt.source !== taskReceiptSource(ctx))
@@ -83,11 +65,8 @@ export async function handleA2aTaskAction(ctx: ChannelMessageActionContext) {
   let response: Awaited<ReturnType<typeof requestA2aPeer>>;
   try {
     response = await requestA2aPeer({
-      cfg: ctx.cfg,
-      accountId: ctx.accountId,
-      to,
+      peer,
       method: "GetTask",
-      receiptProtocolVersion: directOperator ? undefined : receipt?.protocolVersion,
       rpcParams: { id: taskId, historyLength: 0 },
     });
   } catch (error) {

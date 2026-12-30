@@ -116,20 +116,7 @@ function fixture() {
     }
     return reply(rpc.id, tasks.get(rpc.params.id!));
   });
-  const cardFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
-    Response.json({
-      supportedInterfaces: [
-        {
-          url: "https://peer.example.test/a2a/v1",
-          protocolBinding: "JSONRPC",
-          protocolVersion: "1.0",
-        },
-      ],
-    }),
-  );
-  vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
-    init?.method === "GET" ? cardFetch(url, init) : fetchMock(url, init),
-  );
+  vi.spyOn(globalThis, "fetch").mockImplementation(fetchMock);
   const read = (messageId = "task-1", overrides: Partial<ChannelMessageActionContext> = {}) =>
     handleA2aTaskAction({
       ...context,
@@ -143,7 +130,6 @@ function fixture() {
     tasks,
     methods,
     fetchMock,
-    cardFetch,
     assertCurrent,
     read,
     revoke: () => {
@@ -194,10 +180,8 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
-    f.cardFetch.mockClear();
     await expect(f.read("uncorrelated-task")).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("invalidates a prior delegated receipt when a legacy send reuses its task ID", async () => {
@@ -207,36 +191,9 @@ describe("A2A source-bound task reads", () => {
     const accepted = await handleA2aTaskAction(f.context);
     expect(accepted.details).toMatchObject({ messageId: "task-1", readAvailable: false });
     f.fetchMock.mockClear();
-    f.cardFetch.mockClear();
     await expect(f.read()).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
-
-  it.each(["mismatched", "contradictory"] as const)(
-    "revokes a reused task ID from a rejected %s response before read I/O",
-    async (kind) => {
-      const f = fixture();
-      await handleA2aTaskAction(f.context);
-      f.fetchMock.mockImplementationOnce(async (_url, init) => {
-        const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
-        return Response.json({
-          jsonrpc: "2.0",
-          id: kind === "mismatched" ? "other-request" : rpc.id,
-          result: { task: { id: "task-1", contextId: "ctx-oc-alpha" } },
-          ...(kind === "contradictory"
-            ? { error: { code: -32601, message: "Method not found" } }
-            : {}),
-        });
-      });
-      await expect(handleA2aTaskAction({ ...f.context, sessionId: "other" })).rejects.toThrow();
-      f.fetchMock.mockClear();
-      f.cardFetch.mockClear();
-      await expect(f.read()).rejects.toThrow("SendMessage receipt");
-      expect(f.fetchMock).not.toHaveBeenCalled();
-      expect(f.cardFetch).not.toHaveBeenCalled();
-    },
-  );
 
   it("reports an accepted task without carrying forward read access on invalid context", async () => {
     const f = fixture();
@@ -249,10 +206,8 @@ describe("A2A source-bound task reads", () => {
     expect(accepted.details).toMatchObject({ messageId: "task-1", readAvailable: false });
     expect(accepted.details).not.toHaveProperty("contextId");
     f.fetchMock.mockClear();
-    f.cardFetch.mockClear();
     await expect(f.read()).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("preserves message whitespace and the exact task ID", async () => {
@@ -280,41 +235,6 @@ describe("A2A source-bound task reads", () => {
     });
     expect((await f.read(" task-1 ")).details).toMatchObject({ taskId: " task-1 " });
   });
-
-  it.each(["", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(
-    "keeps the exact peer task ID %j separate from the accepted delivery ID",
-    async (taskId) => {
-      const f = fixture();
-      f.fetchMock.mockImplementationOnce(async (_url, init) => {
-        const rpc = JSON.parse(requestBodyText(init?.body)) as { id: string };
-        return reply(rpc.id, { task: { id: taskId, contextId: "ctx-oc-alpha" } });
-      });
-      const sent = await handleA2aTaskAction(f.context);
-      expect(sent.details).toMatchObject({
-        ok: true,
-        messageId: expect.any(String),
-        taskId,
-        readAvailable: taskId.length > 0,
-      });
-      expect((sent.details as { messageId: string }).messageId).not.toBe(taskId);
-      if (!taskId) {
-        return;
-      }
-      f.fetchMock.mockImplementationOnce(async (_url, init) => {
-        const rpc = JSON.parse(requestBodyText(init?.body)) as {
-          id: string;
-          params: { id: string };
-        };
-        expect(rpc.params.id).toBe(taskId);
-        return reply(rpc.id, {
-          id: taskId,
-          contextId: "ctx-oc-alpha",
-          status: { state: "working" },
-        });
-      });
-      expect((await f.read(taskId)).details).toMatchObject({ taskId });
-    },
-  );
 
   it("reads a long task repeatedly without starting work or treating timeout as cancellation", async () => {
     const f = fixture();
@@ -371,17 +291,14 @@ describe("A2A source-bound task reads", () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear();
-    f.cardFetch.mockClear();
     await expect(f.read("task-1", overrides)).rejects.toThrow();
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("does not accept caller-authored identity or a task ID as read authority", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear();
-    f.cardFetch.mockClear();
     await expect(
       f.read("task-1", {
         sessionId: "different",
@@ -396,14 +313,12 @@ describe("A2A source-bound task reads", () => {
     vi.mocked(fetchRuntime.captureChannelReadAuthority).mockReturnValue(undefined);
     await expect(f.read()).rejects.toThrow("exact agent/session");
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("invalidates receipts after restart/expiry or endpoint and credential changes", async () => {
     const f = fixture();
     await handleA2aTaskAction(f.context);
     f.fetchMock.mockClear();
-    f.cardFetch.mockClear();
     const peer = f.cfg.channels!.a2a!.peers!.alpha!;
     const token = peer.outboundToken;
     peer.outboundToken = "rotated-fixture";
@@ -419,7 +334,6 @@ describe("A2A source-bound task reads", () => {
     clearA2aTaskReadReceipts();
     await expect(f.read()).rejects.toThrow("do not resend");
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("retries only the legacy GetTask method with the same request binding", async () => {
@@ -722,7 +636,6 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
-    f.cardFetch.mockClear();
     await expect(f.read()).rejects.toThrow("SendMessage receipt");
     await expect(
       handleA2aTaskAction({
@@ -733,7 +646,6 @@ describe("A2A source-bound task reads", () => {
       }),
     ).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
     expect(f.methods).toEqual(["SendMessage", "SendMessage"]);
   });
 
@@ -815,10 +727,8 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
-    f.cardFetch.mockClear();
     await expect(f.read()).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("revokes an earlier receipt when the replacement send cannot store its peer context", async () => {
@@ -839,10 +749,8 @@ describe("A2A source-bound task reads", () => {
       readAvailable: false,
     });
     f.fetchMock.mockClear();
-    f.cardFetch.mockClear();
     await expect(f.read()).rejects.toThrow("SendMessage receipt");
     expect(f.fetchMock).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("normalizes a conforming unknown state as nonterminal instead of rejecting the task", async () => {

@@ -80,20 +80,7 @@ function fixture(taskIdOverride?: string) {
       { headers: { "content-type": "application/json" } },
     );
   });
-  const cardFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () =>
-    Response.json({
-      supportedInterfaces: [
-        {
-          url: "https://peer.example.test/a2a/v1",
-          protocolBinding: "JSONRPC",
-          protocolVersion: "1.0",
-        },
-      ],
-    }),
-  );
-  vi.spyOn(globalThis, "fetch").mockImplementation((url, init) =>
-    init?.method === "GET" ? cardFetch(url, init) : fetch(url, init),
-  );
+  vi.spyOn(globalThis, "fetch").mockImplementation(fetch);
   const context: ChannelMessageActionContext = {
     channel: "a2a",
     action: "send",
@@ -145,7 +132,6 @@ function fixture(taskIdOverride?: string) {
       initializeGlobalHookRunner(owner.registry);
     },
     fetch,
-    cardFetch,
     methods,
     complete: () => {
       state = "TASK_STATE_COMPLETED";
@@ -257,347 +243,173 @@ describe("A2A task reads through real host action admission", () => {
     expect(methods).toEqual(["SendMessage", "GetTask"]);
   });
 
-  it.each([
-    "v1",
-    "legacy",
-    "advertised-legacy",
-    "advertised-legacy-idless",
-    "cardless-legacy",
-    "cardless-modern",
-    "offline-legacy",
-    "offline-modern",
-    "cardless-legacy-correlated",
-    "offline-legacy-correlated",
-    "cardless-legacy-pinned",
-    "offline-legacy-pinned",
-    "cardless-modern-idless",
-    "offline-modern-idless",
-    "cardless-modern-idless-legacy-pin",
-    "offline-modern-idless-legacy-pin",
-    "cardless-modern-pinned",
-    "offline-modern-pinned",
-  ] as const)("handles a %s HTTP peer through host admission", async (protocol) => {
-    const legacy =
-      protocol === "legacy" ||
-      protocol.startsWith("advertised-legacy") ||
-      protocol.startsWith("cardless-legacy") ||
-      protocol.startsWith("offline-legacy");
-    const pinned = protocol.endsWith("-pinned") || protocol.endsWith("-legacy-pin");
-    const pinnedVersion = legacy || protocol.endsWith("-legacy-pin") ? "0.3" : "1.0";
-    const ambiguousRejection =
-      protocol === "advertised-legacy-idless" || protocol.includes("-modern-idless");
-    let cardOffline = false;
-    const advertisedLegacy = protocol.startsWith("advertised-legacy");
-    const f = fixture(advertisedLegacy ? "legacy-task-1" : undefined);
-    vi.restoreAllMocks();
-    const taskId = f.readContext.params.messageId;
-    const requests: {
-      id: string;
-      method: string;
-      version: string | undefined;
-      messageId?: string;
-      historyLength?: number;
-    }[] = [];
-    const cardRequests: {
-      path: string | undefined;
-      authorization: string | undefined;
-      cookie: string | undefined;
-    }[] = [];
-    let endpoint = "";
-    let contextId = "";
-    const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
-      if (req.method === "GET") {
-        cardRequests.push({
-          path: req.url,
-          authorization: req.headers.authorization,
-          cookie: req.headers.cookie,
-        });
-        if (cardOffline) {
-          // A repeat lookup during the delegated read would time out.
-          return;
+  it.each(["v1", "legacy", "legacy-idless"] as const)(
+    "sends to and reads from a %s HTTP peer through host admission",
+    async (protocol) => {
+      const legacy = protocol !== "v1";
+      const f = fixture();
+      vi.restoreAllMocks();
+      const taskId = f.readContext.params.messageId;
+      const methods: string[] = [];
+      let contextId = "";
+      const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) {
+          chunks.push(Buffer.from(chunk));
         }
-        if (protocol.startsWith("offline-") || protocol.startsWith("cardless-")) {
-          res.writeHead(protocol.startsWith("offline-") ? 503 : 404).end();
-          return;
-        }
-        const binding = advertisedLegacy
-          ? { url: endpoint, preferredTransport: "JSONRPC", protocolVersion: "0.3.0" }
-          : {
-              supportedInterfaces: [
-                { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
-              ],
-            };
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            ...binding,
-            name: "Fixture peer",
-            description: "Synthetic A2A HTTP peer",
-            version: "1.0.0",
-            capabilities: {},
-            defaultInputModes: ["text/plain"],
-            defaultOutputModes: ["text/plain"],
-            skills: [],
-          }),
-        );
-        return;
-      }
-      const chunks: Buffer[] = [];
-      for await (const chunk of req) {
-        chunks.push(Buffer.from(chunk));
-      }
-      const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-        id: string;
-        method: string;
-        params: {
-          message?: {
-            kind?: string;
-            messageId: string;
-            contextId: string;
-            role: string;
-            parts: { kind?: string }[];
-          };
-          configuration?: { blocking?: boolean; returnImmediately?: boolean };
-          historyLength?: number;
+        const rpc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          id: string;
+          method: string;
+          params: { message?: { contextId: string }; historyLength?: number };
         };
-      };
-      const versionHeader = req.headers["a2a-version"];
-      const version = typeof versionHeader === "string" ? versionHeader : undefined;
-      requests.push({
-        id: rpc.id,
-        method: rpc.method,
-        version,
-        messageId: rpc.params.message?.messageId,
-        historyLength: rpc.params.historyLength,
-      });
-      if (
-        (legacy && version === "1.0") ||
-        (protocol.endsWith("-modern") && version === "0.3") ||
-        protocol === "advertised-legacy-idless" ||
-        protocol.includes("-modern-idless")
-      ) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: protocol === "legacy" || protocol.endsWith("-correlated") ? rpc.id : undefined,
+        methods.push(rpc.method);
+        const respond = (body: Record<string, unknown>) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", ...body }));
+        };
+        const supported = legacy ? ["message/send", "tasks/get"] : ["SendMessage", "GetTask"];
+        if (!supported.includes(rpc.method)) {
+          respond({
+            ...(protocol === "legacy-idless" ? {} : { id: rpc.id }),
             error: { code: -32601, message: "Method not found" },
-          }),
-        );
-        return;
-      }
-      const expectedVersion = legacy ? "0.3" : "1.0";
-      const expectedSend = legacy ? "message/send" : "SendMessage";
-      const expectedRead = legacy ? "tasks/get" : "GetTask";
-      if (
-        version !== expectedVersion ||
-        req.headers.authorization !== "Bearer fixture-outbound" ||
-        ![expectedSend, expectedRead].includes(rpc.method) ||
-        (legacy &&
-          rpc.params.message &&
-          (rpc.params.message.kind !== "message" ||
-            rpc.params.message.role !== "user" ||
-            rpc.params.message.parts[0]?.kind !== "text" ||
-            rpc.params.configuration?.blocking !== false))
-      ) {
-        res.writeHead(400, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: rpc.id,
-            error: { code: -32602, message: "Invalid wire contract" },
-          }),
-        );
-        return;
-      }
-      contextId = rpc.params.message?.contextId ?? contextId;
-      const task = {
-        id: taskId,
-        contextId,
-        status: { state: legacy ? "completed" : "TASK_STATE_COMPLETED" },
-        artifacts: [{ parts: [{ text: "Synthetic HTTP answer" }] }],
-        ...(rpc.method === expectedRead && rpc.params.historyLength !== 0
-          ? { history: "h".repeat(1024 * 1024 + 1) }
-          : {}),
-      };
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          jsonrpc: "2.0",
+          });
+          return;
+        }
+        contextId = rpc.params.message?.contextId ?? contextId;
+        const task = {
+          id: taskId,
+          contextId,
+          status: { state: legacy ? "completed" : "TASK_STATE_COMPLETED" },
+          artifacts: [{ parts: [{ text: "Synthetic HTTP answer" }] }],
+          ...(!rpc.params.message && rpc.params.historyLength !== 0
+            ? { history: "h".repeat(1024 * 1024 + 1) }
+            : {}),
+        };
+        respond({
           id: rpc.id,
-          result:
-            rpc.method === expectedSend ? (legacy ? { ...task, kind: "task" } : { task }) : task,
-        }),
-      );
-    };
-    const peer = createServer((req, res) => {
-      void handleRequest(req, res).catch((error: unknown) => {
-        res.destroy(error instanceof Error ? error : new Error(String(error)));
+          result: rpc.params.message ? (legacy ? { ...task, kind: "task" } : { task }) : task,
+        });
+      };
+      const peer = createServer((req, res) => {
+        void handleRequest(req, res).catch((error: unknown) => {
+          res.destroy(error instanceof Error ? error : new Error(String(error)));
+        });
       });
-    });
-    await new Promise<void>((resolve, reject) => {
-      peer.once("error", reject);
-      peer.listen(0, "127.0.0.1", resolve);
-    });
-    try {
-      const address = peer.address();
-      if (!address || typeof address === "string") {
-        throw new Error("HTTP peer did not bind a TCP port");
-      }
-      endpoint = `http://127.0.0.1:${address.port}/a2a`;
-      const cfg = {
-        channels: {
-          a2a: {
-            enabled: true,
-            peers: {
-              peer: {
-                token: "fixture-inbound",
-                outboundToken: "fixture-outbound",
-                url: endpoint,
-                ...(pinned ? { outboundProtocolVersion: pinnedVersion } : {}),
+      await new Promise<void>((resolve, reject) => {
+        peer.once("error", reject);
+        peer.listen(0, "127.0.0.1", resolve);
+      });
+      try {
+        const address = peer.address();
+        if (!address || typeof address === "string") {
+          throw new Error("HTTP peer did not bind a TCP port");
+        }
+        const cfg = {
+          channels: {
+            a2a: {
+              enabled: true,
+              peers: {
+                peer: {
+                  token: "fixture-inbound",
+                  outboundToken: "fixture-outbound",
+                  url: `http://127.0.0.1:${address.port}/a2a`,
+                },
               },
             },
           },
-        },
-      };
-      const send = { ...f.context, cfg };
-      const read = { ...f.readContext, cfg };
-      if (ambiguousRejection) {
-        await expect(sendThroughCore(send)).rejects.toThrow("Method not found");
-        const attempts =
-          pinned || advertisedLegacy ? ["message/send"] : ["SendMessage", "message/send"];
-        expect(requests.map((request) => request.method)).toEqual(attempts);
-        expect(cardRequests).toHaveLength(pinned ? 0 : 1);
-        await expect(dispatchChannelMessageAction(read)).rejects.toThrow(/receipt/i);
-        expect(requests).toHaveLength(attempts.length);
-        expect(cardRequests).toHaveLength(pinned ? 0 : 1);
-        return;
-      }
-      await expect(sendThroughCore(send)).resolves.toMatchObject({
-        details: { messageId: taskId, taskId, readAvailable: true },
-      });
-      cardOffline = true;
-      await expect(dispatchChannelMessageAction(read)).resolves.toMatchObject({
-        details: { terminal: true, text: "Synthetic HTTP answer" },
-      });
-      cardOffline = false;
-      await expect(
-        dispatchChannelMessageAction({ ...read, sessionKey: "agent:main:other" }),
-      ).rejects.toThrow("exact agent/session");
-      const expected = legacy
-        ? pinned || advertisedLegacy
-          ? ["message/send", "tasks/get"]
-          : ["SendMessage", "message/send", "tasks/get"]
-        : ["SendMessage", "GetTask"];
-      expect(requests.map((request) => request.method)).toEqual(expected);
-      expect(requests.map((request) => request.version)).toEqual(
-        expected.map((method) =>
-          method === "message/send" || method === "tasks/get" ? "0.3" : "1.0",
-        ),
-      );
-      if (expected.length === 3) {
-        expect(requests[0]?.id).not.toBe(requests[1]?.id);
-        expect(requests[0]?.messageId).toEqual(expect.any(String));
-        expect(requests[1]?.messageId).toBe(requests[0]?.messageId);
-      }
-      const anonymousCardRequest = {
-        path: "/.well-known/agent-card.json",
-        authorization: undefined,
-        cookie: undefined,
-      };
-      expect(cardRequests).toEqual(pinned ? [] : [anonymousCardRequest]);
-      expect(
-        requests
-          .filter((request) => request.method === "GetTask" || request.method === "tasks/get")
-          .every((request) => request.historyLength === 0),
-      ).toBe(true);
-      await expect(
-        sendThroughCore({ ...send, sessionKey: "agent:main:other" }),
-      ).resolves.toMatchObject({ details: { readAvailable: false } });
-      await expect(dispatchChannelMessageAction(read)).rejects.toThrow("exact agent/session");
-      expect(requests.map((request) => request.method)).toEqual([
-        ...expected,
-        ...expected.filter((method) => method === "SendMessage" || method === "message/send"),
-      ]);
-      expect(cardRequests).toEqual(pinned ? [] : [anonymousCardRequest, anonymousCardRequest]);
-    } finally {
-      peer.closeAllConnections();
-      await new Promise<void>((resolve, reject) => {
-        peer.close((error) => {
-          if (error) {
-            reject(error);
-          } else {
-            resolve();
-          }
+        };
+        const send = { ...f.context, cfg };
+        const read = { ...f.readContext, cfg };
+        await expect(sendThroughCore(send)).resolves.toMatchObject({
+          details: { messageId: taskId, taskId, readAvailable: true },
         });
-      });
-    }
-  });
+        await expect(dispatchChannelMessageAction(read)).resolves.toMatchObject({
+          details: { terminal: true, text: "Synthetic HTTP answer" },
+        });
+        expect(methods).toEqual(
+          legacy
+            ? ["SendMessage", "message/send", "GetTask", "tasks/get"]
+            : ["SendMessage", "GetTask"],
+        );
 
-  it.each(["peer-task", "", " ", "unknown", "  UNKNOWN ", "skipped", "suppressed"])(
-    "settles an accepted send with task ID %j when the caller closes after peer acceptance",
-    async (taskId) => {
-      const f = fixture(taskId);
-      let callerOpen = true;
-      const original = f.fetch.getMockImplementation()!;
-      f.fetch.mockImplementationOnce(async (...args) => {
-        const response = await original(...args);
-        callerOpen = false;
-        return response;
-      });
-
-      const result = await runMessageAction({
-        cfg: f.context.cfg,
-        action: "send",
-        params: { channel: "a2a", target: "peer", message: "Synthetic request" },
-        agentId: f.context.agentId ?? undefined,
-        sessionKey: f.context.sessionKey ?? undefined,
-        sessionId: f.context.sessionId ?? undefined,
-        messageActionSource:
-          f.context.agentId && f.context.sessionKey && f.context.sessionId
-            ? {
-                agentId: f.context.agentId,
-                sessionKey: f.context.sessionKey,
-                sessionId: f.context.sessionId,
-                sessionLifecycleRevision: f.context.sessionLifecycleRevision,
-              }
-            : undefined,
-        defaultAccountId: "default",
-        gatewayOwnedDelivery: true,
-        skipQueue: true,
-        messageActionAuthorization: {
-          requesterAccountId: f.context.requesterAccountId ?? undefined,
-          toolContext: f.context.toolContext,
-        },
-        assertDirectAdapterHandoff: () => {
-          if (!callerOpen) {
-            throw new Error("synthetic caller closed");
-          }
-        },
-      });
-
-      expect(result).toMatchObject({
-        kind: "send",
-        handledBy: "core",
-        payload: {
-          taskId,
-          readAvailable: taskId.length > 0,
-          result: { meta: { taskId, readAvailable: taskId.length > 0 } },
-        },
-      });
-      if (result.kind !== "send") {
-        throw new Error("expected a send result");
+        methods.length = 0;
+        const other = { sessionKey: "agent:main:other" };
+        await expect(dispatchChannelMessageAction({ ...read, ...other })).rejects.toThrow(
+          "exact agent/session",
+        );
+        expect(methods).toEqual([]);
+        await expect(sendThroughCore({ ...send, ...other })).resolves.toMatchObject({
+          details: { readAvailable: false },
+        });
+        await expect(dispatchChannelMessageAction(read)).rejects.toThrow("exact agent/session");
+        expect(methods).toEqual(legacy ? ["SendMessage", "message/send"] : ["SendMessage"]);
+      } finally {
+        peer.closeAllConnections();
+        await new Promise<void>((resolve, reject) => {
+          peer.close((error) => {
+            if (error) {
+              reject(error);
+            } else {
+              resolve();
+            }
+          });
+        });
       }
-      const payload = result.payload as { result: { messageId: string; meta: { taskId: string } } };
-      const request = JSON.parse(requestBodyText(f.fetch.mock.calls[0]?.[1]?.body)) as {
-        params: { message: { messageId: string } };
-      };
-      expect(payload.result.messageId).toBe(
-        taskId === "peer-task" ? taskId : request.params.message.messageId,
-      );
-      expect(f.methods).toEqual(["SendMessage"]);
     },
   );
+
+  it("settles an accepted send when the caller closes after peer acceptance", async () => {
+    const taskId = "peer-task";
+    const f = fixture(taskId);
+    let callerOpen = true;
+    const original = f.fetch.getMockImplementation()!;
+    f.fetch.mockImplementationOnce(async (...args) => {
+      const response = await original(...args);
+      callerOpen = false;
+      return response;
+    });
+
+    const result = await runMessageAction({
+      cfg: f.context.cfg,
+      action: "send",
+      params: { channel: "a2a", target: "peer", message: "Synthetic request" },
+      agentId: f.context.agentId ?? undefined,
+      sessionKey: f.context.sessionKey ?? undefined,
+      sessionId: f.context.sessionId ?? undefined,
+      messageActionSource:
+        f.context.agentId && f.context.sessionKey && f.context.sessionId
+          ? {
+              agentId: f.context.agentId,
+              sessionKey: f.context.sessionKey,
+              sessionId: f.context.sessionId,
+              sessionLifecycleRevision: f.context.sessionLifecycleRevision,
+            }
+          : undefined,
+      defaultAccountId: "default",
+      gatewayOwnedDelivery: true,
+      skipQueue: true,
+      messageActionAuthorization: {
+        requesterAccountId: f.context.requesterAccountId ?? undefined,
+        toolContext: f.context.toolContext,
+      },
+      assertDirectAdapterHandoff: () => {
+        if (!callerOpen) {
+          throw new Error("synthetic caller closed");
+        }
+      },
+    });
+
+    expect(result).toMatchObject({
+      kind: "send",
+      handledBy: "core",
+      payload: {
+        taskId,
+        readAvailable: true,
+        result: { messageId: taskId, meta: { taskId, readAvailable: true } },
+      },
+    });
+    expect(f.methods).toEqual(["SendMessage"]);
+  });
 
   it.each([
     { label: "512 bytes", contextId: "c".repeat(512), readable: true },
@@ -640,7 +452,6 @@ describe("A2A task reads through real host action admission", () => {
     const f = fixture();
     await expect(dispatchChannelMessageAction(f.context)).resolves.toBeNull();
     expect(f.fetch).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("refuses required delivery before peer I/O", async () => {
@@ -652,7 +463,6 @@ describe("A2A task reads through real host action admission", () => {
       }),
     ).rejects.toThrow(/durable|reconciliation/i);
     expect(f.fetch).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
     await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(
       "SendMessage receipt",
     );
@@ -663,7 +473,6 @@ describe("A2A task reads through real host action admission", () => {
     const dry = await sendThroughCore({ ...f.context, dryRun: true });
     expect(dry.result.payload).toMatchObject({ dryRun: true });
     expect(f.fetch).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
     const sent = await sendThroughCore({ ...f.context, sessionId: undefined });
     expect(sent.details).toMatchObject({ readAvailable: false });
     await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(
@@ -697,12 +506,10 @@ describe("A2A task reads through real host action admission", () => {
       suppressionReason: "cancelled_by_message_sending_hook",
     });
     expect(f.fetch).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
     await expect(dispatchChannelMessageAction(f.readContext)).rejects.toThrow(
       "SendMessage receipt",
     );
     expect(f.fetch).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("sends only the hook-rewritten text and grants the originating session a receipt", async () => {
@@ -770,7 +577,6 @@ describe("A2A task reads through real host action admission", () => {
     const f = fixture();
     await sendThroughCore(f.context);
     f.fetch.mockClear();
-    f.cardFetch.mockClear();
     await expect(
       dispatchChannelMessageAction({
         ...f.readContext,
@@ -779,7 +585,6 @@ describe("A2A task reads through real host action admission", () => {
       }),
     ).rejects.toThrow(/exact agent\/session|default account/);
     expect(f.fetch).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("refuses a read after the admitting plugin is revoked while provider I/O is pending", async () => {
@@ -832,7 +637,6 @@ describe("A2A task reads through real host action admission", () => {
     const f = fixture();
     await sendThroughCore(f.context);
     f.fetch.mockClear();
-    f.cardFetch.mockClear();
     for (const params of [
       { to: "unknown-peer", messageId: f.readContext.params.messageId },
       { to: "peer", messageId: "unknown-task" },
@@ -840,7 +644,6 @@ describe("A2A task reads through real host action admission", () => {
       await expect(dispatchChannelMessageAction({ ...f.readContext, params })).rejects.toThrow();
     }
     expect(f.fetch).not.toHaveBeenCalled();
-    expect(f.cardFetch).not.toHaveBeenCalled();
   });
 
   it("permits explicit host-attested operator reconciliation without a sender receipt", async () => {

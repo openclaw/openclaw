@@ -72,7 +72,6 @@ describe("A2A gateway account lifecycle", () => {
         taskId: "task-1",
         source: "fixture-source",
         contextId: "fixture-context",
-        protocolVersion: "1.0",
         generation: currentReceiptGeneration(),
       }),
     ).toBe(true);
