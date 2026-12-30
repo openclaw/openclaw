@@ -388,7 +388,7 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         record("restart recovers an unindexed handler beside a package that drops URLs")
 
-        previous = Path.home() / "Previous install" / "OpenClaw.AppImage"
+        previous = Path.home() / "Previous install" / binary.name
         previous.parent.mkdir()
         # Tauri quoted Exec and omitted the trailing MIME delimiter.
         old_entry = (
@@ -454,6 +454,9 @@ class GatewaySwitchFixture(GatewayFixture):
             if name == binary.name:
                 generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
                 app = restart_with_receiver(generated.name, offline=wrapper)
+            if name == "OpenClaw.AppImage":
+                generated.write_text(indexed_entry.replace(str(previous), str(wrapper)) + f"TryExec={wrapper}\n")
+                app = restart_with_receiver(generated.name, offline=wrapper)
             wrapper.rename(receiver)
         # The same symlink can select a different program after startup.
         alias = installed / binary.name
@@ -469,14 +472,14 @@ class GatewaySwitchFixture(GatewayFixture):
         alias.symlink_to(binary)
         record("restart keeps user wrappers, executable symlinks and directory symlinks")
 
-        def stale_registration():
+        def stale_registration(cached_id=generated.name):
             os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
             generated.write_text(old_entry)
             # Seed the same cache bytes even on systems without desktop-file-utils.
-            for entry in (generated, launcher):
-                entry.with_name("mimeinfo.cache").write_text(f"[MIME Cache]\n{mime}={entry.name};\n")
-            if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-                raise RuntimeError("The desktop cache did not retain the old AppImage handler")
+            for entry, cached in ((generated, cached_id), (launcher, launcher.name)):
+                entry.with_name("mimeinfo.cache").write_text(f"[MIME Cache]\n{mime}={cached};\n")
+            if self.chrome.command("xdg-mime", "query", "default", mime) != cached_id:
+                raise RuntimeError("The desktop cache did not retain the offline handler")
             expect_handler(launcher.name)
 
         ordered = f"[Default Applications]\n{mime}={generated.name};{launcher.name};\n".encode()
@@ -525,8 +528,8 @@ class GatewaySwitchFixture(GatewayFixture):
             cache.write_bytes(saved_cache)
         record("restart restores a missing handler with the same fallback order")
 
-        # An upgrade can leave the old copy executable. Older xdg-mime
-        # skips its quoted path and finds the system default instead.
+        # The package and portable image share a desktop ID. Starting
+        # the native binary must not take over a working portable image.
         handler = applications / "test-handler.desktop"
         router = Path.home() / "Link Router"
         router.symlink_to("/usr/bin/true")
@@ -542,9 +545,11 @@ class GatewaySwitchFixture(GatewayFixture):
         if echo[:4] != b"\x7fELF" or echo[8:11] != bytes(3):
             raise RuntimeError("Expected an ELF echo with unused AppImage marker bytes")
         echo[8:11] = b"AI\x02"
-        previous.write_bytes(echo)
-        previous.chmod(0o700)
-        generated.write_text(old_entry)
+        image = previous.with_name("OpenClaw.AppImage")
+        image.write_bytes(echo)
+        image.chmod(0o700)
+        image_entry = old_entry.replace(str(previous), str(image))
+        generated.write_text(image_entry)
         (launcher.parent / "mimeapps.list").write_text(f"[Default Applications]\n{mime}={launcher.name};\n")
         expect_handler(generated.name)
         if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
@@ -567,18 +572,18 @@ class GatewaySwitchFixture(GatewayFixture):
         finally:
             primary_config.write_bytes(saved_config)
             disabled_cli.rename(cli)
-        expect_current_handler()
-        if preferences.read_bytes() != mixed:
-            raise RuntimeError("Repair changed the fallback to another app")
-        if self.chrome.command("gio", "open", "openclaw://dashboard") == "openclaw://dashboard":
-            raise RuntimeError("The old image still received the link after the upgrade")
-        record("restart refreshes a working old copy and retains the third-party fallback")
+        if preferences.read_bytes() != mixed or generated.read_text() != image_entry:
+            raise RuntimeError("Native startup changed the selected image or its fallback")
+        if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+            raise RuntimeError("The portable image lost the dashboard link to the native application")
+        record("native restart keeps the selected AppImage and its third-party fallback")
 
         # A generic user default created in one session would mask a
         # different desktop's system preference on the next login.
         os.environ["XDG_DATA_DIRS"] = system_data
         cache.unlink()
-        generated.write_text(old_entry)
+        legacy_native = old_entry.replace(str(previous), str(binary))
+        generated.write_text(legacy_native)
         preferences.unlink()
         os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
         system_config = Path(os.environ["XDG_CONFIG_DIRS"])
@@ -605,7 +610,7 @@ class GatewaySwitchFixture(GatewayFixture):
         # override either. The other session still needs its own default.
         os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
         desktop.unlink()
-        generated.write_text(old_entry)
+        generated.write_text(legacy_native)
         cache.write_bytes(saved_cache)
         expect_handler(generated.name)
         app = restart()
@@ -647,7 +652,7 @@ class GatewaySwitchFixture(GatewayFixture):
         # GIO chooses it automatically while the preferred copy is missing.
         del os.environ["XDG_CURRENT_DESKTOP"]
         gnome.unlink()
-        previous.unlink()
+        image.unlink()
         generated.write_text(old_entry)
         preferences.write_bytes(single_default)
         cache.write_text(f"[MIME Cache]\n{mime}={handler.name};{generated.name};\n")
@@ -776,7 +781,7 @@ class GatewaySwitchFixture(GatewayFixture):
             if desktop in defaults:
                 os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
             router.unlink()
-            stale_registration()
+            stale_registration(handler.name if desktop in defaults else generated.name)
             app = restart()
             wait("Studio Gateway", "heading")
             wait("Selected: Studio Gateway")

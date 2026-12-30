@@ -74,47 +74,54 @@ fn release_filename<'a>(path: &'a Path, product: &str) -> Option<&'a str> {
 }
 
 #[cfg(target_os = "linux")]
-fn same_or_missing(previous: &Path, target: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
-    if previous == target {
-        return true;
-    }
-    match std::fs::symlink_metadata(previous) {
-        Ok(old) => std::fs::metadata(target)
-            .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino())),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
-#[cfg(target_os = "linux")]
 const IMAGE_VERSION: &str = "X-AppImage-Version";
 
 #[cfg(target_os = "linux")]
-fn upgrades_image(
+fn can_repair_target(
     entry: &KeyFile,
     previous: &Path,
+    target: &Path,
     product: &str,
     mime: &str,
-    running: &str,
+    image_version: Option<&str>,
 ) -> bool {
     use crate::updater::calendar_release_key;
+    use std::os::unix::fs::MetadataExt;
 
-    if previous.extension() != Some(OsStr::new("AppImage")) || !is_release_image(previous) {
+    let other_copy = match std::fs::symlink_metadata(previous) {
+        Ok(old) => !std::fs::metadata(target)
+            .is_ok_and(|new| (old.dev(), old.ino()) == (new.dev(), new.ino())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return false,
+    };
+    // The same desktop ID is used by both distributions. A portable image
+    // on an unmounted drive remains a separate installation from the DEB.
+    let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
+    let image = recorded.is_some() || previous.extension() == Some(OsStr::new("AppImage"));
+    let Some(running) = image_version else {
+        return !image && !other_copy;
+    };
+    if !image && previous.file_name() != target.file_name() {
         return false;
     }
-    // In-place updates can leave an old version in the filename. Never
-    // replace a live image unless we are newer than both sources.
-    let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
+    if other_copy && !is_release_image(previous) {
+        return false;
+    }
+    // In-place updates can leave an old version in the filename. Compare
+    // both sources even if the old path is absent. A move can keep the
+    // same release, but switching between live copies requires an upgrade.
     let named = release_filename(previous, product);
     if recorded.is_some() || named.is_some() {
         let Some(current) = calendar_release_key(running) else {
             return false;
         };
-        return named
-            .into_iter()
-            .chain(recorded.as_deref())
-            .all(|version| calendar_release_key(version).is_some_and(|old| old < current));
+        return named.into_iter().chain(recorded.as_deref()).all(|version| {
+            calendar_release_key(version)
+                .is_some_and(|old| old < current || (!other_copy && old == current))
+        });
+    }
+    if !other_copy {
+        return true;
     }
     // Tauri's original unversioned launcher predates this registrar. Its
     // quoted Exec and single unterminated MIME type identify that first move.
@@ -126,6 +133,23 @@ fn upgrades_image(
             .is_ok_and(|v| v.as_str() == mime)
         && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false)
         && matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
+}
+
+#[cfg(target_os = "linux")]
+fn custom_launch(entry: &KeyFile) -> Result<bool, glib::Error> {
+    // Neither OpenClaw nor the Tauri registrar adds launch conditions.
+    // Keep them with their original command, even if it is offline.
+    Ok(
+        entry.string("Desktop Entry", "Type")?.as_str() != "Application"
+            || entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
+            || entry.boolean("Desktop Entry", "Terminal").unwrap_or(false)
+            || entry.keys("Desktop Entry")?.iter().any(|key| {
+                matches!(
+                    key.as_str(),
+                    "TryExec" | "Path" | "DBusActivatable" | "Actions" | "OnlyShowIn" | "NotShowIn"
+                )
+            }),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -241,10 +265,18 @@ fn saved_registration(
     gio: &str,
     installed: bool,
 ) -> Result<Registration, Box<dyn std::error::Error>> {
-    // Both resolvers skip unavailable executables. The XDG writer can still
-    // replace that saved choice, including a user's ordered fallback list.
-    let active = [xdg, gio];
-    let mut others: Vec<_> = active
+    use gtk::gio::{prelude::AppInfoExt, AppInfo};
+
+    // Generic xdg-mime can return an offline ID straight from mimeinfo.cache.
+    // Check that ID only for a disputed preference. A working router need
+    // not advertise the scheme, so a MIME-filtered lookup would miss it.
+    let installed_xdg = std::cell::LazyCell::new(|| {
+        AppInfo::all()
+            .iter()
+            .any(|app| app.id().as_deref() == Some(xdg))
+    });
+    let active = |id: &str| !id.is_empty() && (id == gio || (id == xdg && *installed_xdg));
+    let mut others: Vec<_> = [xdg, gio]
         .into_iter()
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
@@ -286,7 +318,10 @@ fn saved_registration(
                 // One resolver can honor a different, lower-priority file.
                 // Protect that explicit choice, unlike an implicit fallback
                 // found just by scanning installed desktop entries.
-                if ids.iter().any(|id| others.contains(&id.as_str())) {
+                if ids
+                    .iter()
+                    .any(|id| others.contains(&id.as_str()) && active(id))
+                {
                     return Ok(Registration::Keep);
                 }
                 continue;
@@ -304,7 +339,7 @@ fn saved_registration(
                 // An unavailable desktop-specific choice can have its
                 // fallback in a lower-priority file. Repair that launcher
                 // only if explicitly selected, without changing the order.
-                if ids.iter().any(|id| active.contains(&id.as_str())) {
+                if ids.iter().any(|id| active(id)) {
                     return Ok(Registration::Keep);
                 }
                 offline_choice = true;
@@ -401,7 +436,7 @@ pub(crate) fn register_linux(
             && entry
                 .value("Desktop Entry", "Exec")
                 .is_ok_and(|command| OsStr::new(command.as_str()) == name)
-            && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
+            && !custom_launch(&entry)?
             && owns_entry(&launcher, &path, Some(name))?
     } else {
         false
@@ -431,6 +466,7 @@ pub(crate) fn register_linux(
     let entry = KeyFile::new();
     let appimage = app.env().appimage;
     let version = app.package_info().version.to_string();
+    let image_version = appimage.as_ref().map(|_| version.as_str());
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
     let Some(exec) = desktop_exec(target) else {
         return Ok(());
@@ -459,12 +495,11 @@ pub(crate) fn register_linux(
                 .value("Desktop Entry", "MimeType")
                 .is_ok_and(|types| !types.ends_with(';'));
         if entry.value("Desktop Entry", "Name")?.as_str() != product
-            || entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
+            || custom_launch(&entry)?
             || redirected
             || edited
             || !owns_entry(&generated, &file, Some(OsStr::new(command.as_str())))?
-            || (!same_or_missing(&previous, target)
-                && !upgrades_image(&entry, &previous, product, &mime, &version))
+            || !can_repair_target(&entry, &previous, target, product, &mime, image_version)
         {
             return Ok(());
         }
@@ -485,7 +520,6 @@ pub(crate) fn register_linux(
     let types = entry.value("Desktop Entry", "MimeType").unwrap_or_default();
     let needs_type = !types.split(';').any(|value| value == mime);
     // Preserve the package version even if a user renames the AppImage.
-    let image_version = appimage.as_ref().map(|_| version.as_str());
     let recorded = entry.value("Desktop Entry", IMAGE_VERSION).ok();
     let changed =
         moved || needs_type || !types.ends_with(';') || recorded.as_deref() != image_version;
@@ -502,8 +536,6 @@ pub(crate) fn register_linux(
         entry.set_string("Desktop Entry", "Exec", &exec);
         if let Some(version) = image_version {
             entry.set_string("Desktop Entry", IMAGE_VERSION, version);
-        } else if recorded.is_some() {
-            entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
         }
         entry.save_to_file(&file)?;
     }
@@ -664,23 +696,33 @@ mod tests {
         let renamed = dir.join("OpenClaw.AppImage");
         let entry = KeyFile::new();
         let mime = "x-scheme-handler/openclaw";
-        let upgrade =
-            |file: &Path, version| upgrades_image(&entry, file, "OpenClaw", mime, version);
+        let target = dir.join("New.AppImage");
+        let repair = |file: &Path, version| {
+            can_repair_target(&entry, file, &target, "OpenClaw", mime, version)
+        };
+        let upgrade = |file: &Path, version| repair(file, Some(version));
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0\0\0\0").unwrap();
         let other_program = upgrade(&image, "2026.12.24");
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
         let versions = ["2026.12.22", "2026.12.23", "2026.12.23-1", "2026.12.24"];
+        let native = repair(&image, None);
         let named = versions.map(|v| upgrade(&image, v));
         entry.set_string("Desktop Entry", IMAGE_VERSION, "2026.12.23-1");
         let updated = versions.map(|v| upgrade(&image, v));
         std::fs::rename(&image, &renamed).unwrap();
         let moved = versions.map(|v| upgrade(&renamed, v));
+        std::fs::remove_file(&renamed).unwrap();
+        let detached = versions.map(|v| upgrade(&renamed, v));
+        let native_offline = repair(&renamed, None);
         entry.set_string("Desktop Entry", IMAGE_VERSION, "unknown");
         let unknown = upgrade(&renamed, "2026.12.24");
-        std::fs::remove_file(&renamed).unwrap();
+        entry.remove_key("Desktop Entry", IMAGE_VERSION).unwrap();
+        let missing = versions.map(|v| upgrade(&image, v));
         std::fs::remove_dir(dir).unwrap();
-        assert!(!other_program && !unknown);
+        assert!(!other_program && !unknown && !native && !native_offline);
+        assert_eq!(detached, [false, false, true, true]);
+        assert_eq!(missing, [false, true, true, true]);
         assert_eq!(named, [false, false, true, true]);
         assert_eq!(updated, [false, false, false, true]);
         assert_eq!(moved, updated);
