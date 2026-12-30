@@ -1113,7 +1113,7 @@
   .chat-footer > .agent-chat__composer-shell {
     --chat-composer-column: var(
       --chat-footer-column-width,
-      min(var(--chat-thread-max-width, 48rem), 100%)
+      var(--chat-loading-column-width, min(var(--chat-thread-max-width, 48rem), 100%))
     );
 
     max-width: var(--chat-composer-column) !important;

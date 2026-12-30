@@ -231,6 +231,18 @@ export function ChatThread(input: ChatThreadInput) {
   );
 }
 
+function publishLoadingColumn(element: HTMLDivElement) {
+  const observer = new ResizeObserver(() => {
+    if (element.clientWidth) {
+      element
+        .closest<HTMLElement>(".chat-main__conversation")
+        ?.style.setProperty("--chat-loading-column-width", `${element.clientWidth}px`);
+    }
+  });
+  observer.observe(element);
+  return () => observer.disconnect();
+}
+
 function ChatThreadContent(
   input: ChatThreadInput & { presented: boolean; projectAutomations?: AutomationProjection },
 ) {
@@ -431,7 +443,7 @@ function ChatThreadContent(
   const contents = createMemo(() => {
     if (!renderReady()) {
       return (
-        <div class="chat-thread-inner">
+        <div class="chat-thread-inner" ref={[elementRef(publishLoadingColumn)]}>
           {input.props.selectedSession?.hasMessages === true && <ChatConversationLoading route />}
         </div>
       );
@@ -446,7 +458,7 @@ function ChatThreadContent(
     }
     if (isLoading() || isEmpty()) {
       return (
-        <div class="chat-thread-inner">
+        <div class="chat-thread-inner" ref={[elementRef(publishLoadingColumn)]}>
           {isEmpty() && !showLoadingSkeleton() ? historyHeader()?.content : undefined}
           {showLoadingSkeleton() ? (
             mobile() ? (

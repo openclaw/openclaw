@@ -167,7 +167,7 @@ describe("toSanitizedMarkdownHtml", () => {
   it("marks SVG images as diagrams apart from photos", () => {
     const fragment = render(
       "![Chart](data:image/svg+xml;base64,PHN2Zy8+) ![Photo](data:image/png;base64,Qg==)",
-      { interactiveImages: true },
+      { interactiveImages: true, diagramPanning: true },
     );
     const diagrams = fragment.querySelectorAll(".markdown-inline-image--diagram");
 
@@ -194,7 +194,11 @@ describe("toSanitizedMarkdownHtml", () => {
     const source = "![Chart](data:image/svg+xml;base64,PHN2Zy8+)";
 
     for (const options of [{}, { mode: "document" }] as const) {
-      expect(render(source, options).querySelector("openclaw-diagram-viewport")).toBeNull();
+      const fragment = render(source, options);
+      const image = fragment.querySelector("img");
+
+      expect(image?.className).toBe("markdown-inline-image");
+      expect(image?.parentElement?.localName).toBe("p");
     }
     expect(
       render(source, { diagramPanning: true }).querySelector("openclaw-diagram-viewport"),

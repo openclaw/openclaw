@@ -294,11 +294,19 @@ suite.define(() => {
     );
   });
 
-  it.each([undefined, "120px"])(
-    "keeps the group composer width as history arrives with a saved width of %s",
-    async (saved) => {
+  it.each([
+    [undefined, 1440],
+    ["120px", 1440],
+    ["100%", 1000],
+    ["80%", 1000],
+  ] as const)(
+    "keeps the group composer width as history arrives with a saved width of %s at %i px",
+    async (saved, viewportWidth) => {
       await suite.withPage(
-        { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
+        {
+          ...createControlUiE2eContextOptions(),
+          viewport: { width: viewportWidth, height: 900 },
+        },
         async ({ page }) => {
           if (saved) {
             await page.addInitScript(
