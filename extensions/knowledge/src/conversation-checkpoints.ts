@@ -161,7 +161,12 @@ function tabCursor(line: string, receipts: Receipts) {
   const mentions =
     owned !== undefined
       ? [owned]
-      : exact && (legacyKey || key === "main" || requestId || /^\d{13}$/u.test(activity ?? ""))
+      : exact &&
+          (legacyKey ||
+            key === "main" ||
+            key === "global" ||
+            requestId ||
+            /^\d{13}$/u.test(activity ?? ""))
         ? [key]
         : tokens(line).filter((name) => name.startsWith("agent:"));
   const names = mentions.length ? mentions : bare ? [key] : [];
@@ -576,7 +581,6 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let best = Infinity;
     const entries: Entry[] = [];
     for (const { location, entries: candidates } of latest) {
-      // Row ownership permits edits, but only a matching receipt proves wider coverage.
       const current = candidates.filter(
         (entry) =>
           !scoped ||

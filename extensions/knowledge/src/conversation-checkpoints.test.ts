@@ -917,6 +917,19 @@ it.each([
   );
 });
 
+it("keeps a receiptless global checkpoint with its owner when its remark names another chat", () => {
+  const earlier = through - 60_000;
+  const rows = [
+    ["global", iso, `see ${key}`].join("\t"),
+    [key, new Date(earlier).toISOString()].join("\t"),
+  ];
+  const resolve = conversationCheckpoints(new Map([[1, note(1, rows.join("\n"))]]), receipts);
+  expect([resolve("global").cursor?.through, resolve(key).cursor?.through]).toEqual([
+    through,
+    earlier,
+  ]);
+});
+
 it("keeps a completed decorated tab row with a skip mentioned in a remark", () => {
   const row = [`\`${key}\``, iso, "(1 tool message skipped)"].join("\t");
   expect(conversationCheckpoints(new Map([[1, note(1, row)]]), receipts)(key).cursor?.through).toBe(
