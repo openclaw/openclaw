@@ -969,14 +969,27 @@ class GatewaySwitchFixture(GatewayFixture):
             offline.rename(system_router)
             expect_handler(system_router.name)
             cache.unlink(missing_ok=True)
-            system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
+            # Without an index only generic xdg-utils scan the bare
+            # desktop files. Keep their working backup reachable too.
+            system_cache.unlink()
+            app = restart_for_registration(inner)
+            offline = system_router.rename(system_router.with_suffix(".offline"))
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "backup openclaw://dashboard":
+                raise RuntimeError("A new AppImage displaced an unindexed system backup")
+            offline.rename(system_router)
+            if generated.exists() or cache.exists() or preferences.read_bytes() != primary:
+                raise RuntimeError("AppImage startup changed the unindexed system route")
+            system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};{system_router.name};\n")
             saved_prefix = os.environ.get("XDG_MENU_PREFIX")
             for prefix in ("", "xfce-", "kde-"):
-                # The session holding the backup can start later.
+                # Only the menu preference identifies this unavailable
+                # backup at startup. GIO needs its slot once it returns.
                 os.environ["XDG_MENU_PREFIX"] = "" if prefix == "kde-" else prefix
                 defaults = alternate / f"{prefix}defaults.list"
                 defaults.write_text(f"[Default Applications]\n{mime}={backup.name};\n")
+                hidden = backup.rename(backup.with_suffix(".offline"))
                 app = restart_for_registration(inner)
+                hidden.rename(backup)
                 os.environ["XDG_MENU_PREFIX"] = prefix
                 offline = system_router.rename(system_router.with_suffix(".offline"))
                 for opener in (("xdg-open",), ("gio", "open")):
@@ -1070,16 +1083,49 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_handler(router.name)
             if "X-OpenClaw-Exec=" not in generated.read_text() or cache.read_bytes() != listed:
                 raise RuntimeError("The running legacy candidate was not adopted in place")
+            # Installing a system backup must not strand the existing
+            # user cache slot at its old path when the image moves.
+            listed = f"[MIME Cache]\n{mime}={generated.name};\n".encode()
+            cache.write_bytes(listed)
+            backup.write_text(
+                f"[Desktop Entry]\nType=Application\nName=Backup\nExec=/usr/bin/echo backup %u\nMimeType={mime};\n"
+            )
+            system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};\n")
             outer = outer.rename(outer.with_name("Moved.AppImage"))
             os.environ["APPIMAGE"] = str(outer)
             app = restart_for_registration(inner)
             expect_handler(router.name)
             if cache.read_bytes() != listed or preferences.read_bytes() != saved_router:
                 raise RuntimeError("Moving the portable candidate changed the saved route or cache order")
+            offline = router.rename(router.with_suffix(".offline"))
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
+                    raise RuntimeError("Moving the existing candidate stranded its cache slot")
+            offline.rename(router)
+            backup.unlink()
+            system_cache.unlink()
             self.chrome.command("xdg-mime", "default", generated.name, mime)
             expect_current_handler(outer)
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
                 raise RuntimeError("Selecting the portable image did not deliver the link")
+            # Generic xdg-utils skip Tauri's quoted command and use the
+            # lower saved router. GIO still honors the user's first choice.
+            preferences.write_bytes(single_default)
+            lower = alternate / "mimeapps.list"
+            lower.write_bytes(saved_router)
+            generated.write_text(legacy_entry.replace(str(previous), str(outer)))
+            app = restart_for_registration(inner)
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "router openclaw://dashboard":
+                raise RuntimeError("In-place adoption changed the lower XDG route")
+            if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("In-place adoption lost the GIO selection")
+            outer = outer.rename(outer.with_name("Renamed.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_current_handler(outer)
+            if preferences.read_bytes() != single_default or lower.read_bytes() != saved_router:
+                raise RuntimeError("Moving a selected AppImage changed saved preferences")
+            lower.unlink()
         finally:
             del os.environ["APPIMAGE"], os.environ["APPDIR"]
         inner.unlink()

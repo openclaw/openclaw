@@ -663,15 +663,19 @@ fn saved_registration(
         )
     };
     let backup = |id: &str| !id.is_empty() && id != gio && id != generated;
-    // A working backup can live only in the system index. Advertising a
-    // new user launcher would put it first even after a database rebuild.
+    // A new user entry precedes system backups. Without an index,
+    // generic xdg-mime also scans the applications' own declarations.
     let has_backup = || {
         use gtk::gio::{prelude::AppInfoExt, AppInfo};
 
-        AppInfo::all_for_type(mime).iter().any(|app| {
+        let other = |app: &AppInfo| {
             app.id()
                 .is_none_or(|id| backup(id.as_str()) && Some(id.as_str()) != bare)
-        })
+        };
+        AppInfo::all_for_type(mime).iter().any(other)
+            || AppInfo::all()
+                .iter()
+                .any(|app| other(app) && app.supported_types().iter().any(|ty| ty.as_str() == mime))
     };
     let mut selected = None;
     let mut higher_default = false;
@@ -791,7 +795,10 @@ fn saved_registration(
                         && !rest.iter().any(|id| backup(id.as_str()))
                         && (name == "mimeapps.list" || user_defaults)
                         && literal_default(&file, mime, gio)
-                        && (rest.iter().any(|id| id.as_str() == generated) || !has_backup());
+                        // Repairing an existing slot does not reorder backups.
+                        && (user_cache.iter().any(|id| id == generated)
+                            || rest.iter().any(|id| id.as_str() == generated)
+                            || !has_backup());
                     selected = Some(if offer {
                         Registration::Offer { user_defaults }
                     } else {
@@ -1097,6 +1104,7 @@ pub(crate) fn register_linux(
         _ => false,
     };
     let offer = appimage.is_some() && shared_router;
+    let record_only = keep && !offer;
     let removed = matches!(action, Registration::Removed { .. });
     let recover_xdg = matches!(action, Registration::RecoverXdg);
     // MIME Applications §2 permits per-desktop defaults but reserves
@@ -1109,7 +1117,7 @@ pub(crate) fn register_linux(
             ..
         } | Registration::Removed { desktop_only: true }
     );
-    if !installed && ((keep && !offer) || (removed && !desktop_only)) {
+    if !installed && (record_only || (removed && !desktop_only)) {
         // An orphan in the user index still blocks the next router. A
         // nested or system launcher can legitimately share this ID.
         if removed && cached && owns_entry(&generated, None, None)? {
@@ -1222,8 +1230,12 @@ pub(crate) fn register_linux(
                 return Ok(());
             }
         }
+        // GIO can select the legacy image while XDG skips its quoted Exec
+        // and honors a lower router. Record an in-place upgrade without
+        // changing either resolver's command, declaration or cache.
         let repair = stock
-            && (!keep || offer)
+            && (!record_only
+                || (appimage.is_some() && current_id.as_deref() == Some(generated.as_str())))
             && !custom_launch(&entry)?
             && command.as_deref().is_some_and(|command| {
                 let Some(previous) =
@@ -1231,6 +1243,9 @@ pub(crate) fn register_linux(
                 else {
                     return false;
                 };
+                if record_only && previous != target {
+                    return false;
+                }
                 // A router still owns delivery. Adopt a legacy candidate
                 // in place, then require its record before following a move.
                 if offer {
@@ -1281,10 +1296,10 @@ pub(crate) fn register_linux(
                 entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
             }
         }
-        let write = registered.is_none()
-            || (!desktop_only && types == mime)
+        let write = registered.as_deref() != Some(exec.as_str())
+            || (!record_only && !desktop_only && types == mime)
             || restore_order
-            || command.as_deref() != Some(exec.as_str())
+            || (!record_only && command.as_deref() != Some(exec.as_str()))
             || entry.value("Desktop Entry", IMAGE_VERSION).ok().as_deref() != image_version;
         (exec, write)
     } else {
@@ -1310,18 +1325,20 @@ pub(crate) fn register_linux(
             }
             entry.set_value("Desktop Entry", "MimeType", "");
             entry.set_string("Desktop Entry", WITHDRAWN, &mime);
-        } else if !desktop_only {
+        } else if !desktop_only && !record_only {
             // The generic cacheless scan needs a literal trailing delimiter.
             entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
         }
-        entry.set_string("Desktop Entry", "Exec", &exec);
+        if !record_only {
+            entry.set_string("Desktop Entry", "Exec", &exec);
+        }
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &exec);
         if let Some(version) = image_version {
             entry.set_string("Desktop Entry", IMAGE_VERSION, version);
         }
         entry.save_to_file(&file)?;
     }
-    if removed {
+    if removed || record_only {
         return Ok(());
     }
     if offer {
