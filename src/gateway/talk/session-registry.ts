@@ -157,7 +157,7 @@ export function prepareTalkConnectionClose(
   const started = new WeakSet<TalkConnectionCleanup>();
   let early: Promise<void> | undefined;
   let final: Promise<void> | undefined;
-  const selectUnstartedCleanups = (connIds: Iterable<string>) => {
+  const selectUnstartedCleanups = (connIds: Iterable<string>, phase: TalkCleanupPhase) => {
     const selected: Array<{
       connId: string;
       kind: TalkConnectionCleanupKind;
@@ -166,7 +166,7 @@ export function prepareTalkConnectionClose(
     for (const connId of connIds) {
       const cleanups = [...(talkConnectionCleanups.get(connId) ?? [])];
       for (const [kind, cleanup] of cleanups) {
-        if (started.has(cleanup)) {
+        if (started.has(cleanup) || (phase === "early" && kind === "voice-selection")) {
           continue;
         }
         started.add(cleanup);
@@ -187,7 +187,7 @@ export function prepareTalkConnectionClose(
     const connIds = Array.from(clients, (client) => client.connId);
     // Select unstarted callbacks BEFORE entering voice-session settlement: an empty
     // final scan must not enter (and fail on) the sealed state-read admission.
-    const selected = selectUnstartedCleanups(connIds);
+    const selected = selectUnstartedCleanups(connIds, phase);
     const cleanup = () => closeSelectedCleanups(selected, phase);
     const pending =
       selected.length === 0
