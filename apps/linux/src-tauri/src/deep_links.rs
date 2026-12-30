@@ -409,6 +409,7 @@ enum Registration {
         promote_quoted: bool,
     },
     Repair,
+    BehindBackup,
     RecoverXdg,
 }
 
@@ -471,9 +472,14 @@ fn refresh_association(
 ) -> Result<(), Box<dyn std::error::Error>> {
     match Command::new("update-desktop-database").arg(dir).status() {
         Ok(status) if status.success() => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            update_cached_handler(&dir.join("mimeinfo.cache"), mime, handler, Some(0), &[])
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => update_cached_handler(
+            &dir.join("mimeinfo.cache"),
+            mime,
+            handler,
+            Some(0),
+            &[],
+            None,
+        ),
         result => Err(format!("update-desktop-database failed: {}", result?).into()),
     }
 }
@@ -485,6 +491,7 @@ fn update_cached_handler(
     handler: &str,
     position: Option<usize>,
     prior_order: &[String],
+    unindexed: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gtk::gio::{
         self,
@@ -520,6 +527,11 @@ fn update_cached_handler(
         );
     }
     if let Some(index) = position {
+        // A first user index replaces generic XDG's directory scan. Retain
+        // its verified local choice unless another writer supplied an index.
+        if ids.is_empty() {
+            ids.extend(unindexed);
+        }
         // A rebuild can sort fallbacks by filename. Preserve the order of
         // survivors and leave any newly discovered handlers after them.
         if !prior_order.is_empty() {
@@ -869,6 +881,31 @@ fn missing_default(
 }
 
 #[cfg(target_os = "linux")]
+fn local_backup(dir: &Path, mime: &str, id: &str) -> bool {
+    if !id.ends_with(".desktop") || id.contains(['/', ';', '\\', '\n', '\r']) {
+        return false;
+    }
+    let path = dir.join(id);
+    let entry = KeyFile::new();
+    let group = "Desktop Entry";
+    let mut bytes = Vec::new();
+    !path.is_symlink()
+        && path.is_file()
+        && read_desktop(&path, &mut bytes, 1024 * 1024).unwrap_or(false)
+        && entry
+            .load_from_bytes(&glib::Bytes::from(bytes.as_slice()), KeyFileFlags::NONE)
+            .is_ok()
+        && entry
+            .value(group, "Type")
+            .is_ok_and(|kind| kind.as_str() == "Application")
+        && !entry.boolean(group, "Hidden").unwrap_or(false)
+        && entry
+            .value(group, "Exec")
+            .is_ok_and(|exec| !exec.trim().is_empty())
+        && lists_handler(&entry, group, "MimeType", mime)
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
@@ -897,7 +934,7 @@ fn saved_registration(
     // GIO skips missing commands. When XDG has no usable answer, the
     // local index still orders implicit handlers after saved choices.
     let no_xdg = xdg.is_empty() || stale_index;
-    let repair = if stale_index {
+    let mut repair = if stale_index {
         others.retain(|id| *id != xdg);
         Registration::RecoverXdg
     } else {
@@ -1126,6 +1163,25 @@ fn saved_registration(
                     && missing_default(&ids, package, launcher, legacy_profile.as_ref())
                 {
                     others.retain(|id| *id != first.as_str());
+                    // Only the retired first choice belongs to this profile.
+                    // xdg-utils 1.1.3 needs the first cache slot to reach a
+                    // named backup as soon as its command returns.
+                    if !xdg.is_empty()
+                        && xdg != first.as_str()
+                        && rest.iter().any(|id| id.as_str() == xdg)
+                    {
+                        repair = if user_cache.first().is_some_and(|id| id == xdg) {
+                            Registration::Repair
+                        } else if user_cache.is_empty()
+                            && !stale_index
+                            && local_backup(&glib::user_data_dir().join("applications"), mime, xdg)
+                        {
+                            others.retain(|id| *id != xdg);
+                            Registration::BehindBackup
+                        } else {
+                            Registration::Keep
+                        };
+                    }
                     continue;
                 }
                 offline_choice = true;
@@ -1403,7 +1459,8 @@ fn run_registration(
     let worker = std::thread::Builder::new().spawn(move || {
         let admitted = std::cell::OnceCell::new();
         work(&|| {
-            if *admitted.get_or_init(|| Instant::now() < deadline && request.send(()).is_ok()) {
+            // A pending send can rendezvous with a late receiver.
+            if *admitted.get_or_init(|| request.send(()).is_ok() && Instant::now() < deadline) {
                 Ok(())
             } else {
                 Err(std::io::Error::other("Desktop registration expired"))
@@ -1617,9 +1674,14 @@ fn register_handler(
             &launcher,
             position,
             &[],
+            None,
         );
     }
     let mut cached = prior_order.contains(&generated);
+    let unindexed = match action {
+        Registration::BehindBackup => default.as_deref().ok(),
+        _ => None,
+    };
     let set_position = |position| {
         begin_write()?;
         update_cached_handler(
@@ -1628,6 +1690,7 @@ fn register_handler(
             &generated,
             position,
             &[],
+            unindexed,
         )
     };
     let keep = matches!(
@@ -1884,10 +1947,12 @@ fn register_handler(
         // that kept us out of the user cache may have gone away.
         if association && !selection_only && exec.is_none() {
             let append = !cached
-                && ((restore && shared_router) || matches!(action, Registration::Repair) || offer);
+                && ((restore && shared_router)
+                    || matches!(action, Registration::Repair | Registration::BehindBackup)
+                    || offer);
             let front = recover_xdg || missing_backup;
             if (front || append) && (restore || installed_handler(&generated)) {
-                set_position(Some(if front { 0 } else { prior_order.len() }))?;
+                set_position(Some(if front { 0 } else { usize::MAX }))?;
             }
         }
         let Some(exec) = exec else {
@@ -1971,7 +2036,10 @@ fn register_handler(
         // A test-profile launch must not rebuild and reorder production
         // associations. Update only the test scheme in the shared index.
         if profile.is_some() {
-            set_position(Some(0))?;
+            set_position(Some(if recover_xdg { 0 } else { usize::MAX }))?;
+            if !drops_url {
+                return Ok(());
+            }
         } else {
             begin_write()?;
             refresh_association(&applications, &mime, &generated)?;
@@ -2013,6 +2081,7 @@ fn register_handler(
             &generated,
             position,
             &prior_order,
+            None,
         )?;
     }
     Ok(())
@@ -2384,17 +2453,32 @@ mod tests {
         let file = dir.join("mimeinfo.cache");
         let mime = "x-scheme-handler/openclaw";
         let id = "current.desktop";
-        let update =
-            |advertised: bool| update_cached_handler(&file, mime, id, advertised.then_some(0), &[]);
+        let update = |advertised: bool| {
+            update_cached_handler(&file, mime, id, advertised.then_some(0), &[], None)
+        };
         update(true).unwrap();
         assert_eq!(cache_position(&dir, mime, id), Some(0));
         update(false).unwrap();
         assert_eq!(cache_position(&dir, mime, id), None);
 
+        let backup = "backup.desktop";
+        let path = dir.join(backup);
+        let desktop =
+            format!("[Desktop Entry]\nType=Application\nExec=/offline %u\nMimeType={mime};\n");
+        std::fs::write(&path, &desktop).unwrap();
+        assert!(local_backup(&dir, mime, backup));
+        assert!(!local_backup(&dir, "text/plain", backup));
+        assert!(!local_backup(&dir, mime, "../backup.desktop"));
+        std::fs::write(&path, format!("{desktop}Hidden=true\n")).unwrap();
+        assert!(!local_backup(&dir, mime, backup));
+        std::fs::remove_file(path).unwrap();
+        update_cached_handler(&file, mime, id, Some(usize::MAX), &[], Some(backup)).unwrap();
+        assert_eq!(cached_handlers(&dir, mime).unwrap(), [backup, id]);
+
         let other =
             format!("[MIME Cache]\ntext/plain=editor.desktop;\n{mime}=one.desktop;two.desktop;\n");
         std::fs::write(&file, &other).unwrap();
-        update_cached_handler(&file, mime, id, Some(1), &[]).unwrap();
+        update_cached_handler(&file, mime, id, Some(1), &[], Some(backup)).unwrap();
         let cache = cached_handlers(&dir, mime).unwrap();
         assert_eq!(cached_before(&cache, id, "two.desktop"), Some(1));
         assert_eq!(cached_before(&cache, id, "one.desktop"), None);
@@ -2412,6 +2496,7 @@ mod tests {
             id,
             Some(0),
             &["gone.desktop".into(), "two.desktop".into()],
+            None,
         )
         .unwrap();
         assert!(std::fs::read_to_string(&file)
