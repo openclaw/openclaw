@@ -67,16 +67,6 @@ struct SidebarDrawerGesturePolicy: Equatable {
         return .open
     }
 
-    /// Card displacement while a pan is tracking, relative to its resting position.
-    static func trackingOffset(for intent: Intent, translation: CGFloat, sidebarWidth: CGFloat) -> CGFloat {
-        switch intent {
-        case .open:
-            max(0, min(sidebarWidth, translation))
-        case .close:
-            max(-sidebarWidth, min(0, translation))
-        }
-    }
-
     /// Where the card settles when the pan ends; a flick back toward the start cancels.
     static func action(for intent: Intent, translation: CGFloat, velocity: CGFloat) -> Action {
         let direction: CGFloat = intent == .open ? 1 : -1
@@ -92,7 +82,6 @@ struct SidebarDrawerGesturePolicy: Equatable {
 struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
     let intent: SidebarDrawerGesturePolicy.Intent
     let policy: SidebarDrawerGesturePolicy
-    let sidebarWidth: CGFloat
     let opensTowardLeading: Bool
     /// Decides where the card settles from the pan's translation and velocity.
     let settleAction: (SidebarDrawerGesturePolicy.Intent, CGFloat, CGFloat) -> SidebarDrawerGesturePolicy.Action
@@ -130,10 +119,7 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
         switch recognizer.state {
         case .began, .changed:
             if recognizer.state == .began { Self.mark(self.intent, "began") }
-            self.onChanged(SidebarDrawerGesturePolicy.trackingOffset(
-                for: self.intent,
-                translation: translation,
-                sidebarWidth: self.sidebarWidth))
+            self.onChanged(translation)
         case .ended:
             let action = self.settleAction(self.intent, translation, recognizer.drawerVelocity)
             Self.mark(self.intent, "ended:\(action)")

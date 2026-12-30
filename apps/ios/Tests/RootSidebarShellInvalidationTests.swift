@@ -344,8 +344,10 @@ struct RootSidebarShellInvalidationTests {
         let grabbed = motion.translation * sign
         #expect(grabbed > 0 && grabbed < 300, "\(grabbed)")
         #expect(motion.action(for: .close, translation: -70, velocity: 0) == .close)
-        motion.track(dragOffset: -10)
-        #expect(abs(motion.translation * sign - max(0, grabbed - 10)) < 0.01)
+        for drag: CGFloat in [10, -10] {
+            motion.track(dragOffset: drag)
+            #expect(abs(motion.translation * sign - max(0, grabbed + drag)) < 0.01)
+        }
         window.layer.speed = 1
 
         motion.endTracking(isPresented: true, velocity: 0)

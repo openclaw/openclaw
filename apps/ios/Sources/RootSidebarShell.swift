@@ -112,7 +112,6 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
         // that pops to the root cannot open the drawer with the same touch.
         .modifier(RootSidebarDrawerGestures(
             presentation: self.presentation,
-            sidebarWidth: self.sidebarWidth,
             isDrawerLayout: self.isDrawerLayout,
             openingRegion: self.openingRegion,
             reduceMotion: self.reduceMotion,
@@ -176,7 +175,6 @@ private struct RootSidebarCardContent<Detail: View>: View {
 
 private struct RootSidebarDrawerGestures: ViewModifier {
     let presentation: RootSidebarPresentation
-    let sidebarWidth: CGFloat
     let isDrawerLayout: Bool
     let openingRegion: SidebarDrawerGesturePolicy.OpeningRegion
     let reduceMotion: Bool
@@ -203,7 +201,6 @@ private struct RootSidebarDrawerGestures: ViewModifier {
         SidebarDrawerPanGesture(
             intent: intent,
             policy: policy,
-            sidebarWidth: self.sidebarWidth,
             opensTowardLeading: self.opensTowardLeading,
             settleAction: self.settleAction,
             onChanged: self.onChanged,
