@@ -1066,7 +1066,7 @@ extension OpenClawChatView {
                     part,
                     metadata: transcript.metadata,
                     inputs: inputs,
-                    desktopActionGroup: group.runID == nil ? nil : group)
+                    desktopActionGroup: group.desktopActionGroup(for: part))
             }
             if group.runID != nil {
                 ChatAssistantRunFrame(showsAssistantAvatar: self.showsAssistantAvatars) {
@@ -1111,6 +1111,7 @@ extension OpenClawChatView {
             key: key,
             owner: self.scroll.readingPosition,
             isLiveAnswer: cell.id == .live,
+            showsOnlyWorking: cell.id == .live && !self.hasVisibleStreamingAssistantText,
             listID: cell.id))
         .environment(\.openClawReadingAnswerRun, key.answerRun)
     }

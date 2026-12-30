@@ -18,15 +18,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each(["Steer", "Goal"] as const)(
-  "keeps a reply known only from its session row after a %s acknowledgment",
+it.each(["steer", "followup", "collect", "Goal"] as const)(
+  "keeps a reply known only from its session row after a %s message",
   async (kind) => {
+    let readWaiting = (): unknown => undefined;
+    let waiting: unknown;
     const host = makeChatHost({
       requestHandlers: {
-        "chat.send": { status: "started", runId: "steer-input" },
+        "chat.send": () => {
+          waiting = readWaiting();
+          return { status: "started", runId: "steer-input" };
+        },
       },
       chatMessage: "also report the time",
     });
+    readWaiting = () => host.chatQueue.map((item) => item.waitingForInjection);
     host.sessionsResult = {
       ...sessionsResult(
         [
@@ -46,12 +52,13 @@ it.each(["Steer", "Goal"] as const)(
     await handleSendChat(
       host,
       undefined,
-      kind === "Goal" ? { intent, followUpMode: "queue" } : { followUpMode: "steer" },
+      kind === "Goal" ? { intent, followUpMode: "queue" } : { followUpMode: kind },
     );
 
     expect(findRequestPayload(host.request, "chat.send", "steer payload")).toMatchObject(
-      kind === "Goal" ? { intent } : { queueMode: "steer" },
+      kind === "Goal" ? { intent } : { queueMode: kind },
     );
+    expect(waiting).toEqual([true]);
     expect(host.chatRunId).toBeNull();
     handleChatGatewayEvent(host, {
       sessionKey: host.sessionKey,

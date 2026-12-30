@@ -47,6 +47,7 @@ function createDurableHarness(
   threadId: string,
   persisted: boolean,
   startedThread: (count: number) => string,
+  listTurns = () => ({ data: [] as unknown[] }),
 ) {
   let threads = 0;
   let turns = 0;
@@ -60,6 +61,9 @@ function createDurableHarness(
       }
       if (method === "turn/start") {
         return turnStartResult(`turn-${++turns}`);
+      }
+      if (method === "thread/turns/list") {
+        return listTurns();
       }
       if (method === "mcpServerStatus/list") {
         return { data: [], nextCursor: null };
@@ -259,6 +263,238 @@ it("hands off durable notes once on resume without replaying transient context",
   await nativeHookRelayUnregisterQueue.flush();
   const nextRequest = harness.requests.findLast((item) => item.method === "turn/start");
   expect(JSON.stringify(nextRequest?.params)).not.toContain("Imported durable result");
+});
+
+it.each(["listed", "half listed", "unlisted", "unavailable", "completed"] as const)(
+  "sends missed messages again unless Codex already has them (%s)",
+  async (outcome) => {
+    const { params, target } = await createDurableParams(`missed-${outcome.replace(" ", "-")}`);
+    const threadId = "thread-existing";
+    const now = Date.now();
+    await writeCodexAppServerBinding(params.sessionFile, {
+      threadId,
+      cwd: params.workspaceDir,
+      model: params.modelId,
+      modelProvider: "openai",
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(outcome === "completed" ? now : now - 10_000).toISOString(),
+      webSearchThreadConfigFingerprint: JSON.stringify({
+        "features.standalone_web_search": false,
+        web_search: "disabled",
+      }),
+    });
+    const texts = ["ACCEPTED", "STEERED", "SAME_TEXT", "SAME_TEXT", "NEVER_ACCEPTED"];
+    for (const [index, content] of texts.entries()) {
+      const message = {
+        role: "user" as const,
+        content,
+        timestamp: now - 9_000 + index,
+        idempotencyKey: index === 0 ? "key-0\nkey-4" : `key-${index}`,
+      };
+      SessionManager.open(target).appendMessage(message);
+    }
+    const turn = (...clientIds: Array<string | null>) => ({
+      id: "turn-before",
+      items: clientIds.map((clientId, index) => ({
+        type: "userMessage",
+        id: `${index}`,
+        clientId,
+      })),
+    });
+    let lists = 0;
+    const { harness } = createDurableHarness(
+      threadId,
+      true,
+      () => "thread-1",
+      () => {
+        lists += 1;
+        if (outcome === "unavailable" || (outcome === "half listed" && lists === 2)) {
+          throw new Error("history unavailable");
+        }
+        return {
+          data: [
+            outcome === "listed" || outcome === "half listed"
+              ? turn('"key-0\\nkey-4"', 'openclaw:turn-before:steer:1\n"key-1"\n"key-2"')
+              : turn(null),
+          ],
+        };
+      },
+    );
+    const nextParams = createParams(params.sessionFile, params.workspaceDir, {
+      runId: "next-run",
+      prompt: "Next question.",
+    });
+    nextParams.sessionTarget = params.sessionTarget;
+    const next = runCodexAppServerAttempt(nextParams);
+    await next.waitForTurnAccepted();
+    const request = harness.requests.find((item) => item.method === "turn/start");
+    expect(request?.params).toMatchObject({ threadId });
+    const input = JSON.stringify(request?.params);
+    const sent = Object.fromEntries(
+      [...new Set(texts)].map((text) => [text, input.split(`\\n${text}\\n`).length - 1]),
+    );
+    expect({ sent, asked: lists > 0 }).toEqual({
+      sent:
+        outcome === "listed" || outcome === "half listed"
+          ? { ACCEPTED: 0, STEERED: 0, SAME_TEXT: 1, NEVER_ACCEPTED: 1 }
+          : outcome === "completed"
+            ? { ACCEPTED: 0, STEERED: 0, SAME_TEXT: 0, NEVER_ACCEPTED: 0 }
+            : { ACCEPTED: 1, STEERED: 1, SAME_TEXT: 2, NEVER_ACCEPTED: 1 },
+      asked: outcome !== "completed",
+    });
+    await harness.completeTurn({ threadId, turnId: "turn-1" });
+    await next;
+    await nativeHookRelayUnregisterQueue.flush();
+  },
+);
+
+it("prepares missed history once and adds nothing when Codex already has all of it", async () => {
+  const now = Date.now();
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now });
+  const texts = ["MISSED_ONE", "MISSED_TWO"];
+  const send = async (name: string, coveredThrough: number, listed: string[]) => {
+    const { params, target } = await createDurableParams(name);
+    const threadId = "thread-existing";
+    await writeCodexAppServerBinding(params.sessionFile, {
+      threadId,
+      cwd: params.workspaceDir,
+      model: params.modelId,
+      modelProvider: "openai",
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(coveredThrough).toISOString(),
+      webSearchThreadConfigFingerprint: JSON.stringify({
+        "features.standalone_web_search": false,
+        web_search: "disabled",
+      }),
+    });
+    for (const [index, content] of texts.entries()) {
+      SessionManager.open(target).appendMessage({
+        role: "user" as const,
+        content,
+        timestamp: now - 9_000 + index,
+        idempotencyKey: content,
+      } as Parameters<SessionManager["appendMessage"]>[0]);
+    }
+    const { harness } = createDurableHarness(
+      threadId,
+      true,
+      () => "thread-1",
+      () => ({
+        data: [
+          {
+            id: "turn-before",
+            items: listed.map((key) => ({
+              type: "userMessage",
+              id: key,
+              clientId: JSON.stringify(key),
+            })),
+          },
+        ],
+      }),
+    );
+    const prepared: unknown[] = [];
+    params.prompt = "  Next question.\n";
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareContextMedia: async ({ message }) => {
+        prepared.push("content" in message ? message.content : undefined);
+        return { images: [] };
+      },
+    };
+    const attempt = runCodexAppServerAttempt(params);
+    await attempt.waitForTurnAccepted();
+    const request = harness.requests.find((item) => item.method === "turn/start");
+    if (!request) {
+      throw new Error("turn/start was not sent");
+    }
+    await harness.completeTurn({ threadId, turnId: "turn-1" });
+    await attempt;
+    await nativeHookRelayUnregisterQueue.flush();
+    harness.close();
+    return { input: (request.params as { input?: unknown }).input, prepared };
+  };
+  try {
+    const nothingMissed = await send("nothing-missed", now, []);
+    const allListed = await send("all-listed", now - 10_000, texts);
+    const noneListed = await send("none-listed", now - 10_000, []);
+    expect.soft(allListed.input).toEqual(nothingMissed.input);
+    for (const { prepared } of [allListed, noneListed]) {
+      expect.soft(prepared).toHaveLength(texts.length);
+      expect.soft(new Set(prepared)).toEqual(new Set(texts));
+    }
+    for (const text of texts) {
+      expect(JSON.stringify(noneListed.input)).toContain(text);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not resend an interrupted message that got its id when it was saved", async () => {
+  const { params, target } = await createDurableParams("unkeyed-message");
+  const threadId = "thread-existing";
+  const binding = {
+    threadId,
+    cwd: params.workspaceDir,
+    model: params.modelId,
+    modelProvider: "openai",
+    dynamicToolsFingerprint: "[]",
+    historyCoveredThrough: new Date(Date.now() - 10_000).toISOString(),
+    webSearchThreadConfigFingerprint: JSON.stringify({
+      "features.standalone_web_search": false,
+      web_search: "disabled",
+    }),
+  };
+  await writeCodexAppServerBinding(params.sessionFile, binding);
+  const clientIds: unknown[] = [];
+  const { harness } = createDurableHarness(
+    threadId,
+    true,
+    () => "thread-1",
+    () => ({
+      data: [
+        {
+          id: "turn-1",
+          items: clientIds.map((clientId) => ({ type: "userMessage", id: "0", clientId })),
+        },
+      ],
+    }),
+  );
+  const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const recorder = createRecorder({
+    input: { text: "UNKEYED_MESSAGE" },
+    target: { ...target, sessionEntry: undefined },
+  });
+  await recorder.persistApproved();
+  const start = (runId: string, prompt: string, userTurnTranscriptRecorder?: typeof recorder) => {
+    const attempt = createParams(params.sessionFile, params.workspaceDir, { runId, prompt });
+    attempt.sessionTarget = params.sessionTarget;
+    attempt.userTurnTranscriptRecorder = userTurnTranscriptRecorder;
+    return runCodexAppServerAttempt(attempt);
+  };
+  const first = start("first-run", "UNKEYED_MESSAGE", recorder);
+  await first.waitForTurnAccepted();
+  const turnStarts = () => harness.requests.filter((item) => item.method === "turn/start");
+  clientIds.push(
+    (turnStarts()[0]!.params as { clientUserMessageId?: unknown }).clientUserMessageId,
+  );
+  await harness.notify({
+    method: "turn/completed",
+    params: {
+      threadId,
+      turnId: "turn-1",
+      turn: { id: "turn-1", status: "interrupted", items: [] },
+    },
+  });
+  await first.catch(() => undefined);
+  await nativeHookRelayUnregisterQueue.flush();
+  const next = start("next-run", "Next question.");
+  await next.waitForTurnAccepted();
+  expect(clientIds).toEqual([expect.any(String)]);
+  expect(JSON.stringify(turnStarts()[1]!.params)).not.toContain("UNKEYED_MESSAGE");
+  await harness.completeTurn({ threadId, turnId: "turn-2" });
+  await next;
+  await nativeHookRelayUnregisterQueue.flush();
 });
 
 it("does not replay covered history on the same thread after local message-tool completion", async () => {

@@ -305,43 +305,37 @@ function collectSourceSpacingEdits(
   text: string,
   { ir: sourceIR, lines: sourceLines, lineStarts: sourceLineStarts }: MarkdownSource,
 ): TextEdit[] {
+  const firstMarkerByLine = new Map<number | undefined, number>();
+  for (const { sourceStartLine, sourceMarker } of sourceIR.listItems ?? []) {
+    const first = firstMarkerByLine.get(sourceStartLine) ?? Number.POSITIVE_INFINITY;
+    firstMarkerByLine.set(sourceStartLine, Math.min(first, sourceMarker?.start ?? first));
+  }
   const boundaries = [
     ...(ir.blocks ?? []).map((block) =>
       Object.assign({}, block, {
-        sameLineNested: (sourceIR.listItems ?? []).some(
-          (item) => item.sourceStartLine === block.sourceStartLine,
-        ),
+        sameLineNested: firstMarkerByLine.has(block.sourceStartLine),
       }),
     ),
-    ...(ir.listItems ?? []).flatMap((item, itemIndex) =>
-      item.start !== undefined &&
-      item.end !== undefined &&
-      item.sourceStartLine !== undefined &&
-      item.sourceEndLine !== undefined
-        ? [
-            {
-              start: item.start,
-              end: item.end,
-              sourceStartLine: item.sourceStartLine,
-              sourceEndLine: item.sourceEndLine,
-              sameLineNested: (() => {
-                const sourceItem = sourceIR.listItems?.[itemIndex];
-                if (!sourceItem?.sourceMarker || sourceItem.sourceStartLine === undefined) {
-                  return false;
-                }
-                const lineStart = sourceLineStarts[sourceItem.sourceStartLine] ?? 0;
-                const firstMarker = (sourceIR.listItems ?? [])
-                  .filter((candidate) => candidate.sourceStartLine === sourceItem.sourceStartLine)
-                  .reduce(
-                    (first, candidate) => Math.min(first, candidate.sourceMarker?.start ?? first),
-                    Number.POSITIVE_INFINITY,
-                  );
-                return sourceItem.sourceMarker.start > Math.max(lineStart, firstMarker);
-              })(),
-            },
-          ]
-        : [],
-    ),
+    ...(ir.listItems ?? []).flatMap((item, itemIndex) => {
+      const { start, end, sourceStartLine, sourceEndLine } = item;
+      if (
+        start === undefined ||
+        end === undefined ||
+        sourceStartLine === undefined ||
+        sourceEndLine === undefined
+      ) {
+        return [];
+      }
+      const sourceItem = sourceIR.listItems?.[itemIndex];
+      const line = sourceItem?.sourceStartLine;
+      const marker = sourceItem?.sourceMarker?.start;
+      const firstMarker = firstMarkerByLine.get(line) ?? Number.POSITIVE_INFINITY;
+      const sameLineNested =
+        line !== undefined &&
+        marker !== undefined &&
+        marker > Math.max(sourceLineStarts[line] ?? 0, firstMarker);
+      return [{ start, end, sourceStartLine, sourceEndLine, sameLineNested }];
+    }),
   ];
   const edits: TextEdit[] = [];
   const sourceLineHasContent = (lineIndex: number): boolean =>
