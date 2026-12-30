@@ -364,7 +364,7 @@ describe("installPackageDir", () => {
     if (location === "external") {
       expect(overlap).toBeUndefined();
     } else if (location === "unresolved") {
-      expect(overlap).toContain("Cannot verify Git ref storage");
+      expect(overlap).toContain("Cannot verify Git storage");
     } else {
       expect(overlap).toContain("overlaps the install directory");
     }
@@ -375,18 +375,29 @@ describe("installPackageDir", () => {
     await expectText(targetDir, "old");
   });
 
-  it.skipIf(process.platform === "win32").each(["external", "target", "nested"])(
-    "checks a linked refs directory without publishing (%s)",
-    async (location) => {
+  it
+    .skipIf(process.platform === "win32")
+    .each(
+      ["refs/heads", "objects/pack", "reftable", "alternate/pack"].flatMap((storage) =>
+        ["external", "target", "nested"].map((location) => ({ storage, location })),
+      ),
+    )(
+    "checks linked $storage directory without publishing ($location)",
+    async ({ storage, location }) => {
       const { fixtureRoot, sourceDir, targetDir, installBaseDir } =
         await createFixture("ref-directory");
       const gitDir = path.join(sourceDir, ".git");
       await fs.mkdir(path.join(gitDir, "refs"), { recursive: true });
       await fs.mkdir(path.join(gitDir, "objects"));
-      const namespace = path.join(location === "target" ? targetDir : fixtureRoot, "heads");
+      if (storage === "alternate/pack") {
+        await fs.mkdir(path.join(gitDir, "alternate"));
+        await fs.mkdir(path.join(gitDir, "objects", "info"));
+        await fs.writeFile(path.join(gitDir, "objects", "info", "alternates"), "../alternate\n");
+      }
+      const namespace = path.join(location === "target" ? targetDir : fixtureRoot, "backing");
       await fs.mkdir(namespace);
-      await fs.symlink(namespace, path.join(gitDir, "refs", "heads"));
-      const file = path.join(namespace, "fixture");
+      await fs.symlink(namespace, path.join(gitDir, storage));
+      const file = path.join(namespace, storage === "reftable" ? "tables.list" : "fixture");
       if (location === "nested") {
         await fs.symlink(path.join(targetDir, "marker.txt"), file);
       } else {

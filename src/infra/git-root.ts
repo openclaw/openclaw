@@ -416,6 +416,7 @@ export function readGitObjectStorageDependencies(
   commonDir: string,
   assertBudget: () => void,
   encoding: GitPathEncoding = "utf8",
+  onObjectDirectory?: (directory: string) => void,
 ): GitObjectStorageDependencies {
   const paths = new Set<string>();
   const visited = new Set<string>();
@@ -439,6 +440,7 @@ export function readGitObjectStorageDependencies(
         return;
       }
       visited.add(key);
+      onObjectDirectory?.(directory);
       if (!fs.lstatSync(nativeGitPath(marker, encoding), { throwIfNoEntry: false })) {
         return;
       }

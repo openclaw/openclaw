@@ -107,7 +107,7 @@ function checkGitSourceOverlap(
   origin: string | Buffer,
   targetDir: string,
   originGitDir?: string | Buffer,
-): boolean | "unresolved-refs" {
+): boolean | "unresolved-storage" {
   const windows = process.platform === "win32";
   const encoding = windows ? "utf8" : "latin1";
   const project = (name: string | Buffer) => Buffer.from(name).toString(encoding);
@@ -131,9 +131,9 @@ function checkGitSourceOverlap(
   if (inside(source)) {
     return true;
   }
-  // Preserve POSIX bytes while checking ref storage. Match the strict directory
+  // Preserve POSIX bytes while checking Git storage. Match the strict directory
   // walker's bounds; inspect a linked namespace only after checking its path.
-  const usesTargetStorage = (dir: string): boolean | "unresolved-refs" => {
+  const usesTargetStorage = (dir: string): boolean | "unresolved-storage" => {
     try {
       for (const name of ["packed-refs", "shallow"]) {
         const file = path.join(dir, name);
@@ -142,19 +142,35 @@ function checkGitSourceOverlap(
             return true;
           }
           if (!fsSync.statSync(native(file)).isFile()) {
-            return "unresolved-refs";
+            return "unresolved-storage";
           }
         }
       }
-      const refs = path.join(dir, "refs");
-      const pending = fsSync.lstatSync(native(refs), { throwIfNoEntry: false })
-        ? [{ entry: refs, depth: 0 }]
-        : [];
+      const roots = [path.join(dir, "refs"), path.join(dir, "reftable")];
+      // Include the primary object store and each resolved alternate without
+      // walking every loose object or reading pack or table contents.
+      const objects = readGitObjectStorageDependencies(
+        dir,
+        () => {},
+        encoding,
+        (objectDir) => {
+          roots.push(path.join(objectDir, "pack"));
+        },
+      );
+      if (objects.paths.some(traversesTarget)) {
+        return true;
+      }
+      if (!objects.complete) {
+        return "unresolved-storage";
+      }
+      const pending = roots
+        .filter((entry) => fsSync.lstatSync(native(entry), { throwIfNoEntry: false }))
+        .map((entry) => ({ entry, depth: 0 }));
       const visited = new Set<string>();
       let remaining = 100_000;
       for (let next = pending.pop(); next; next = pending.pop()) {
         if (next.depth > 64) {
-          return "unresolved-refs";
+          return "unresolved-storage";
         }
         if (inside(next.entry)) {
           return true;
@@ -169,13 +185,13 @@ function checkGitSourceOverlap(
           continue;
         }
         if (!stat.isDirectory()) {
-          return "unresolved-refs";
+          return "unresolved-storage";
         }
         const directory = fsSync.opendirSync(native(resolved), { encoding });
         try {
           for (let child = directory.readSync(); child; child = directory.readSync()) {
             if (--remaining < 0) {
-              return "unresolved-refs";
+              return "unresolved-storage";
             }
             if (child.isDirectory() || child.isSymbolicLink()) {
               pending.push({ entry: path.join(resolved, child.name), depth: next.depth + 1 });
@@ -186,9 +202,9 @@ function checkGitSourceOverlap(
         }
       }
     } catch {
-      return "unresolved-refs";
+      return "unresolved-storage";
     }
-    return readGitObjectStorageDependencies(dir, () => {}, encoding).paths.some(traversesTarget);
+    return false;
   };
   if (
     fsSync.statSync(origin).isFile() &&
@@ -275,8 +291,8 @@ export function describeInstallSourceOverlap(params: {
   }
   for (const { originPath, originGitDir } of params.sourceOrigins ?? []) {
     const overlap = checkGitSourceOverlap(originPath, targetDir, originGitDir);
-    if (overlap === "unresolved-refs") {
-      return "Cannot verify Git ref storage. Check the checkout’s packed-refs, loose refs and shallow file before retrying.";
+    if (overlap === "unresolved-storage") {
+      return "Cannot verify Git storage. Check the checkout’s ref, pack and shallow file links before retrying.";
     }
     if (overlap) {
       return `source ${originPath.toString()} overlaps the install directory ${params.targetDir}. Move or clone the checkout outside the install directory and retry.`;
