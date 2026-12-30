@@ -66,6 +66,7 @@ describe("detectToolCallShapedText", () => {
   it.each([
     `Let me save that note.\n\n${consumedOpenerCall}\n</tool_call>`,
     `${consumedOpenerCall}\n</tool_call>`,
+    "<function=exec>\n<parameter=command>\necho </parameter></function>\n</parameter>\n</function>",
     `Let me save that note.\n${consumedOpenerCall}`,
     `<function=NO_REPLY>\n<parameter=x>\nquiet\n${consumedOpenerCall}`,
   ])("detects a registered XML call whose <tool_call> opener was consumed: %j", (text) => {
