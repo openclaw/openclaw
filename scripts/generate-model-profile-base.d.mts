@@ -7,6 +7,14 @@ export type ProfileSource = readonly [
   source: string,
   binding?:
     | { selector: { classId: string } | { canonicalModelId: string | readonly string[] } }
+    | {
+        selector: { classId: string };
+        provider: string;
+        fallback: "defaultThinkingLevel";
+        target: "host";
+        classId?: never;
+        pluginOnly?: never;
+      }
     | { provider: string; model: string | readonly string[]; scope?: "catalog" }
     | {
         provider: string;

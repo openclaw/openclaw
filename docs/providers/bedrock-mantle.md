@@ -142,6 +142,7 @@ below. Omit `models` to keep the automatic catalog.
 
     - Opus 5 and Mythos 5 have a 1M-token context window and a 128K output limit. Opus 5 costs `$5/$25` per million input/output tokens and accepts images.
     - Opus 5 supports `/think xhigh` and `/think max`. Mythos Preview maps them to `high`.
+    - Claude Opus 5.5 defaults to `medium` and requires adaptive thinking when configured for the Anthropic Messages API.
     - `temperature` works only on Mythos Preview.
 
   </Accordion>

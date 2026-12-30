@@ -5,11 +5,13 @@ import {
   resolveClaudeMessagesThinkingProfile,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
+  resolveClaudeOpus55ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   requiresClaudeMandatoryAdaptiveThinking,
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
 } from "@openclaw/llm-core/model-contracts/anthropic";
+import { ANTHROPIC_OPUS_55_DEFAULT_THINKING_LEVEL } from "../agents/model-profiles/anthropic-opus-5-5-defaults.generated.js";
 import type { ProviderThinkingProfile } from "./provider-thinking.types.js";
 
 const BASE_CLAUDE_THINKING_LEVELS = [
@@ -35,7 +37,9 @@ export function resolveClaudeThinkingProfile(
   const ref = { id: modelId, params };
   const messages = resolveClaudeMessagesThinkingProfile(ref);
   if (messages) {
-    return messages;
+    return resolveClaudeOpus55ModelIdentity(ref)
+      ? { ...messages, defaultLevel: ANTHROPIC_OPUS_55_DEFAULT_THINKING_LEVEL }
+      : messages;
   }
   if (resolveClaudeMythos5ModelIdentity(ref)) {
     return { ...CLAUDE_FABLE_5_THINKING_PROFILE, defaultLevel: "high" };

@@ -222,7 +222,12 @@ const profileSources = /** @type {const} */ ([
   [
     "ANTHROPIC_OPUS_55",
     "extensions/anthropic/model-profiles/opus-5-5.yml",
-    { selector: { classId: "openclaw:anthropic-opus-5-5" } },
+    {
+      provider: "anthropic",
+      selector: { classId: "openclaw:anthropic-opus-5-5" },
+      fallback: "defaultThinkingLevel",
+      target: "host",
+    },
   ],
   [
     "ELEVENLABS_REALTIME_TRANSCRIPTION",
@@ -1097,7 +1102,9 @@ function resolvePluginLeaf(profile, prepared, association) {
   const profileId = `${profile.metadata.namespace}/${profile.metadata.name}`;
   const validClass =
     classId === undefined
-      ? task === "speech-synthesis" || "defaultThinkingLevels" in association
+      ? task === "speech-synthesis" ||
+        "defaultThinkingLevels" in association ||
+        "selector" in association
       : classId.length > 0 && classId === classId.trim();
   const validProviders =
     associationProviders.length > 0 &&
@@ -1321,7 +1328,7 @@ export async function generateModelProfileModules(sources = profileSources) {
     exportStem,
     source,
     binding,
-    association: binding && "selector" in binding ? undefined : binding,
+    association: binding && "selector" in binding && !("target" in binding) ? undefined : binding,
     profile: parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8")),
   }));
   const prepared = prepareAgentProfileRegistryV2({
@@ -1380,7 +1387,8 @@ export async function generateModelProfileModules(sources = profileSources) {
     const hostScalar = manifestDefault && "target" in manifestDefault;
     if (
       hostScalar &&
-      (manifestDefault.task !== "speech-synthesis" || manifestDefault.target !== "host")
+      (manifestDefault.target !== "host" ||
+        ("task" in manifestDefault && manifestDefault.task !== "speech-synthesis"))
     ) {
       throw new Error(`Invalid profile defaults target: ${source}`);
     }
@@ -1426,7 +1434,11 @@ export async function generateModelProfileModules(sources = profileSources) {
       }
       const byModel = "defaultThinkingLevels" in manifestDefault && "fallback" in manifestDefault;
       if (!("defaultThinkingLevels" in manifestDefault) || manifestDefault.pluginOnly || byModel) {
-        const target = hostScalar ? hostTarget : source.replace(/\.yml$/, ".generated.ts");
+        const target = hostScalar
+          ? audio
+            ? hostTarget
+            : `${profileDir}/${name}-defaults.generated.ts`
+          : source.replace(/\.yml$/, ".generated.ts");
         if (outputs.has(target)) {
           throw new Error(`Duplicate model profile output ${target} from ${source}`);
         }

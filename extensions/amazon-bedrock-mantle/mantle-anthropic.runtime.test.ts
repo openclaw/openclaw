@@ -7,7 +7,7 @@ import {
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createMantleAnthropicStreamFn } from "./mantle-anthropic.runtime.js";
+import { createMantleAnthropicStreamFn, resolveMantleReply } from "./mantle-anthropic.runtime.js";
 
 vi.mock("@anthropic-ai/sdk", { spy: true });
 vi.mock("openclaw/plugin-sdk/llm", { spy: true });
@@ -66,6 +66,28 @@ function createReasoningModel(id: string, name: string, overrides: Partial<Model
     params: { canonicalModelId: id },
     ...overrides,
   });
+}
+
+async function captureMessagesPayload(
+  model: Model,
+  options: SimpleStreamOptions,
+  send = createMantleAnthropicStreamFn(),
+) {
+  let payload: unknown;
+  const events = await send(
+    model,
+    { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+    {
+      apiKey: "synthetic-test-key",
+      ...options,
+      onPayload: (request) => {
+        payload = request;
+        throw new Error("payload captured before network");
+      },
+    },
+  );
+  await events.result();
+  return requireRecord(payload, "Mantle payload");
 }
 
 describe("createMantleAnthropicStreamFn", () => {
@@ -177,25 +199,41 @@ describe("createMantleAnthropicStreamFn", () => {
   it.each(["low", "medium", "high"] as const)(
     "sends Opus 4.7 %s reasoning as native adaptive effort",
     async (reasoning) => {
-      let payload: unknown;
-      const events = await createMantleAnthropicStreamFn()(
+      const payload = await captureMessagesPayload(
         createTestModel({ reasoning: true, params: { canonicalModelId: "claude-opus-4-7" } }),
-        { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
-        {
-          apiKey: "synthetic-test-key",
-          reasoning,
-          maxTokens: 1000,
-          onPayload: (request) => {
-            payload = request;
-            throw new Error("payload captured before network");
-          },
-        },
+        { reasoning, maxTokens: 1000 },
       );
-      await events.result();
-      expect(requireRecord(payload, "Mantle payload")).toMatchObject({
+      expect(payload).toMatchObject({
         max_tokens: 1000,
         thinking: { type: "adaptive" },
         output_config: { effort: reasoning },
+      });
+    },
+  );
+
+  it.each([
+    { id: "claude-opus-5-5", reasoning: undefined, effort: "medium" },
+    { id: "claude-opus-5-5", reasoning: "high", effort: "high" },
+    { id: "claude-opus-5-5", reasoning: "off", effort: "medium" },
+    { id: "claude-fable-5", reasoning: undefined, effort: "medium" },
+    { id: "claude-fable-5", reasoning: "off", effort: "medium" },
+    { id: "claude-opus-5", reasoning: "off", effort: undefined },
+  ] as const)(
+    "agrees with the Messages body for $id at $reasoning",
+    async ({ id, reasoning, effort }) => {
+      const model = createReasoningModel(id, id);
+      const options = { reasoning, maxTokens: 1000, temperature: 0.2 };
+      const payload = await captureMessagesPayload(model, options);
+      expect(payload).toMatchObject({
+        max_tokens: 1000,
+        thinking: { type: effort ? "adaptive" : "disabled" },
+      });
+      expect(payload.output_config).toEqual(effort ? { effort } : undefined);
+      expect(payload).not.toHaveProperty("temperature");
+      expect(resolveMantleReply(model, options)).toEqual({
+        maxTokens: 1000,
+        thinkingEnabled: effort !== undefined,
+        ...(effort ? { effort } : {}),
       });
     },
   );
@@ -207,6 +245,23 @@ describe("createMantleAnthropicStreamFn", () => {
     );
     expect(options).toMatchObject({ maxTokens: 1500, thinkingEnabled: false });
     expect(options).not.toHaveProperty("thinkingBudgetTokens");
+  });
+
+  it.each([
+    { name: "remapping", thinkingLevelMap: { medium: "low" } },
+    {
+      name: "exclusion",
+      thinkingLevelMap: { medium: null, high: null, xhigh: null, max: null },
+    },
+  ] as const)("honors Opus 5.5 effort $name in the Messages body", async ({ thinkingLevelMap }) => {
+    const model = createReasoningModel("claude-opus-5-5", "Claude Opus 5.5", {
+      thinkingLevelMap,
+    });
+    expect(await captureMessagesPayload(model, { maxTokens: 1000 })).toMatchObject({
+      max_tokens: 1000,
+      thinking: { type: "adaptive" },
+      output_config: { effort: "low" },
+    });
   });
 
   it("preserves Mantle's xhigh legacy budget independently of high", () => {
@@ -251,24 +306,12 @@ describe("createMantleAnthropicStreamFn", () => {
       const { createMantleAnthropicStreamFn: create } =
         await import("./mantle-anthropic.runtime.js");
       const send = create();
-      async function capture(id: string, reasoning?: SimpleStreamOptions["reasoning"]) {
-        let payload: unknown;
-        const events = await send(
+      function capture(id: string, reasoning?: SimpleStreamOptions["reasoning"]) {
+        return captureMessagesPayload(
           createReasoningModel(id, id),
-          { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
-          {
-            apiKey: "synthetic-test-key",
-            maxTokens: 1000,
-            temperature: 0.2,
-            reasoning,
-            onPayload: (request) => {
-              payload = request;
-              throw new Error("payload captured before network");
-            },
-          },
+          { maxTokens: 1000, temperature: 0.2, reasoning },
+          send,
         );
-        await events.result();
-        return requireRecord(payload, "Mantle payload");
       }
       for (const id of [
         "claude-opus-5",
