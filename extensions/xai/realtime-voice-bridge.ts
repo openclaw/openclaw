@@ -511,11 +511,12 @@ export class XaiRealtimeVoiceBridge
             const messages = output.filter(
               (item) => item.type === "message" && item.role === "assistant",
             );
-            const items = new Map<string | symbol, string>(
+            const pending = new Map(
               this.config.onIncompleteTranscript ? this.assistantTranscript : undefined,
             );
-            const buffered = Array.from(items.values()).join("");
-            const unmatched = new Map(items);
+            const buffered = Array.from(pending.values()).join("");
+            const terminalIds = new Set(messages.map((item) => item.id));
+            const confirmed: string[] = [];
             for (const item of messages) {
               const text = (Array.isArray(item.content) ? item.content.filter(isRecord) : [])
                 .map((part) =>
@@ -530,41 +531,55 @@ export class XaiRealtimeVoiceBridge
                 continue;
               }
               const id = typeof item.id === "string" && item.id ? item.id : undefined;
-              if (id && !items.has(id) && items.get("") === text) {
-                items.delete("");
-                unmatched.delete("");
-              }
-              let confirmed = text;
-              if (!id && unmatched.size) {
-                // Match each earlier item at most once. A snapshot can also cover the entire prefix.
-                if (buffered && text.startsWith(buffered)) {
-                  confirmed = text.slice(buffered.length);
-                  unmatched.clear();
-                } else {
-                  const match = Array.from(unmatched).find(([, value]) => value === text);
-                  if (match) {
-                    unmatched.delete(match[0]);
-                    continue;
-                  }
-                }
-              }
-              if (!confirmed) {
+              if (!this.config.onIncompleteTranscript) {
+                confirmed.push(text);
                 continue;
               }
-              const key =
-                this.config.onIncompleteTranscript && id ? id : Symbol("unkeyed transcript item");
-              unmatched.delete(key);
-              if (
-                this.config.onIncompleteTranscript &&
-                items.get(key) !== confirmed &&
-                outcome.status === "completed"
-              ) {
-                this.config.onAssistantTranscriptItem?.(confirmed, id);
+              if (!id && messages.length === 1 && buffered && text.startsWith(buffered)) {
+                const tail = text.slice(buffered.length);
+                if (tail && outcome.status === "completed") {
+                  this.config.onAssistantTranscriptItem?.(tail);
+                }
+                confirmed.push(buffered, tail);
+                pending.clear();
+                continue;
               }
-              items.set(key, confirmed);
+              // A terminal item may acquire an ID after its anonymous completion.
+              const key =
+                id && pending.has(id)
+                  ? id
+                  : Array.from(pending).find(
+                      ([candidate, value]) =>
+                        (!id || !candidate || typeof candidate === "symbol") && value === text,
+                    )?.[0];
+              const previous = key === undefined ? undefined : pending.get(key);
+              if (key !== undefined) {
+                // Keep omitted earlier items ahead of the first terminal item they precede.
+                for (const [earlier, value] of pending) {
+                  if (earlier !== key && terminalIds.has(earlier)) {
+                    continue;
+                  }
+                  pending.delete(earlier);
+                  if (earlier === key) {
+                    break;
+                  }
+                  confirmed.push(value);
+                }
+              }
+              if (previous !== text && outcome.status === "completed") {
+                this.config.onAssistantTranscriptItem?.(text, id);
+              }
+              if (
+                key === undefined &&
+                !Array.from(pending.keys()).some((entry) => terminalIds.has(entry))
+              ) {
+                confirmed.push(...pending.values());
+                pending.clear();
+              }
+              confirmed.push(text);
             }
             this.flushAssistantTranscript(
-              Array.from(items.values()).join(""),
+              [...confirmed, ...pending.values()].join(""),
               outcome.status !== "completed",
             );
           }

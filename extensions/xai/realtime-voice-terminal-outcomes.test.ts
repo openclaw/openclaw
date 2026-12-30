@@ -546,3 +546,62 @@ it("does not duplicate an anonymous delta confirmed with an ID", async () => {
     { speaker: "assistant", text: "Hi", final: true },
   ]);
 });
+it.each([
+  {
+    name: "partial first revision",
+    early: { item_id: "a", text: "Draft. " },
+    last: { item_id: "b", text: "Second." },
+    output: [["a", "First. "]],
+    expected: "First. Second.",
+  },
+  {
+    name: "reverse arrival",
+    early: { item_id: "b", text: "Second." },
+    last: { item_id: "a", text: "First. " },
+    output: [
+      ["a", "First. "],
+      ["b", "Second."],
+    ],
+    expected: "First. Second.",
+  },
+  { name: "late ID", early: { text: "Hi" }, output: [["a", "Hi"]], expected: "Hi" },
+  {
+    name: "earlier terminal item",
+    early: { item_id: "b", text: "Second." },
+    output: [
+      ["a", "First. "],
+      ["b", "Second."],
+    ],
+    expected: "First. Second.",
+  },
+  {
+    name: "middle terminal item",
+    early: { item_id: "a", text: "First. " },
+    last: { item_id: "c", text: "Third." },
+    output: [
+      ["a", "First. "],
+      ["b", "Second. "],
+      ["c", "Third."],
+    ],
+    expected: "First. Second. Third.",
+  },
+])("uses provider order with $name", async ({ early, last, output, expected }) => {
+  const result = await captureRealtimeOutcome(
+    [
+      { type: "response.output_text.done", ...early },
+      ...(last ? [{ type: "response.output_text.done", ...last }] : []),
+      terminal("completed", {
+        output: output.map(([id, text]) => ({
+          type: "message",
+          id,
+          role: "assistant",
+          content: [{ type: "output_text", text }],
+        })),
+      }),
+    ],
+    { onIncompleteTranscript: vi.fn(), observeItem: true },
+  );
+  expect(result.transcripts.filter((t) => t.final)).toEqual([
+    { speaker: "assistant", text: expected, final: true },
+  ]);
+});
