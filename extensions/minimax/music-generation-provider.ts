@@ -13,6 +13,7 @@ import {
   postJsonRequest,
   resolveProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
+import { iterateSseFrames } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -184,18 +185,21 @@ export function buildMinimaxMusicGenerationProvider(
           const chunks: Buffer[] = [];
           let decodedBytes = 0;
           let completed = false;
-          const text = new TextDecoder().decode(
-            await readResponseBufferWithDeadline(
-              res,
-              resolveStreamEnvelopeMaxBytes(maxGeneratedMusicBytes),
-            ),
+          let unread: Uint8Array | undefined = await readResponseBufferWithDeadline(
+            res,
+            resolveStreamEnvelopeMaxBytes(maxGeneratedMusicBytes),
           );
-          for (const rawLine of text.split(/\r?\n/u)) {
-            const line = rawLine.trim();
-            if (!line.startsWith("data:")) {
-              continue;
-            }
-            const json = line.slice("data:".length).trim();
+          for await (const { frame: event } of iterateSseFrames(async () => {
+            const value = unread;
+            unread = undefined;
+            return value ? { done: false, value } : { done: true, value };
+          })) {
+            const json = event
+              .split(/\r\n|\n|\r/u)
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice("data:".length).trimStart())
+              .join("\n")
+              .trim();
             if (!json || json === "[DONE]") {
               continue;
             }
