@@ -108,6 +108,7 @@ async function deliverSubagentAnnouncementBound(
   }
   const expectedMedia = collectExpectedMediaFromInternalEvents(params.internalEvents);
   let internalEvents = params.internalEvents;
+  let inputAttachments = params.inputAttachments;
   let filesSent = false;
   const durableGeneratedMediaHandoff =
     expectedMedia.expectedMediaUrls.length > 0 &&
@@ -188,6 +189,7 @@ async function deliverSubagentAnnouncementBound(
             enqueueContext,
           );
       if (queued.status === "failed") {
+        inputAttachments = undefined;
         const failure = params.preparedRequester
           ? await findTranscriptEvent(
               { ...params.preparedRequester.binding, env: queueContext.environment },
@@ -325,6 +327,7 @@ async function deliverSubagentAnnouncementBound(
     sendSubagentAnnounceDirectly({
       ...params,
       internalEvents,
+      inputAttachments,
       createUserTurnTranscriptRecorder: createCompletionUserTurnTranscriptRecorder,
       onDeliveryError: (error) => {
         directError = error;

@@ -947,59 +947,64 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     });
   });
 
-  it("admits only the delivered generation as image input without widening workspace discovery", async () => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", mediaTempDirs.make("openclaw-generated-inspection-"));
-    try {
-      const png = Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
-        "base64",
-      );
-      const generated = await saveMediaBuffer(png, "image/png", "tool-image-generation");
-      const unrelated = await saveMediaBuffer(png, "image/png", "tool-image-generation");
-      sessionDeliveryQueueMocks.enqueueClaimedSessionDelivery.mockReturnValueOnce({
-        id: "session-delivery-media",
-        claimed: false,
-        status: "completed",
-      });
-      const { callGateway, sendMessage } = await runDelivery("discord", {
-        sourceTool: "image_generate",
-        inputAttachments: [
-          { type: "image", mimeType: "image/png", content: png.toString("base64") },
-        ],
-        internalEvents: imageCompletionEvents({
-          mediaUrls: [generated.path],
-          attachments: [buildSavedMediaAttachment("image", generated)],
-        }),
-      });
-      const request = mockCallArg(callGateway);
-      const input = request.params;
-      if (!input || typeof input !== "object") {
-        throw new Error("Expected completion agent input");
+  it.each(["completed", "failed"] as const)(
+    "keeps image inspection tied to %s handoff without widening workspace discovery",
+    async (status) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", mediaTempDirs.make("openclaw-generated-inspection-"));
+      try {
+        const png = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+          "base64",
+        );
+        const generated = await saveMediaBuffer(png, "image/png", "tool-image-generation");
+        const unrelated = await saveMediaBuffer(png, "image/png", "tool-image-generation");
+        sessionDeliveryQueueMocks.enqueueClaimedSessionDelivery.mockReturnValueOnce({
+          id: "session-delivery-media",
+          claimed: false,
+          status,
+        });
+        const { callGateway, sendMessage } = await runDelivery("discord", {
+          sourceTool: "image_generate",
+          inputAttachments: [
+            { type: "image", mimeType: "image/png", content: png.toString("base64") },
+          ],
+          internalEvents: imageCompletionEvents({
+            mediaUrls: [generated.path],
+            attachments: [buildSavedMediaAttachment("image", generated)],
+          }),
+        });
+        const request = mockCallArg(callGateway);
+        const input = request.params;
+        if (!input || typeof input !== "object") {
+          throw new Error("Expected completion agent input");
+        }
+        const attachments = Reflect.get(input, "attachments");
+        expect(attachments).toEqual(
+          status === "completed"
+            ? [expect.objectContaining({ mimeType: "image/png", content: png.toString("base64") })]
+            : undefined,
+        );
+        const parsed = await parseMessageWithAttachments("Review the generated image", attachments);
+        const prepared = await detectAndLoadPromptImages({
+          prompt: `Inspect ${unrelated.path}`,
+          workspaceDir: mediaTempDirs.make("openclaw-inspection-workspace-"),
+          workspaceOnly: true,
+          model: { input: ["text", "image"] },
+          existingImages: parsed.images,
+          media: parsed.media,
+          imageOrder: parsed.imageOrder,
+        });
+        expect(prepared.images).toHaveLength(status === "completed" ? 1 : 0);
+        expect(prepared.skippedCount).toBe(1);
+        expect(sendMessage).not.toHaveBeenCalled();
+        expect(input).toMatchObject({
+          internalEvents: [{ mediaUrls: undefined, attachments: undefined }],
+        });
+      } finally {
+        vi.unstubAllEnvs();
       }
-      const attachments = Reflect.get(input, "attachments");
-      expect(attachments).toEqual([
-        expect.objectContaining({ mimeType: "image/png", content: png.toString("base64") }),
-      ]);
-      const parsed = await parseMessageWithAttachments("Review the generated image", attachments);
-      const prepared = await detectAndLoadPromptImages({
-        prompt: `Inspect ${unrelated.path}`,
-        workspaceDir: mediaTempDirs.make("openclaw-inspection-workspace-"),
-        workspaceOnly: true,
-        model: { input: ["text", "image"] },
-        existingImages: parsed.images,
-        media: parsed.media,
-        imageOrder: parsed.imageOrder,
-      });
-      expect(prepared.images).toHaveLength(1);
-      expect(prepared.skippedCount).toBe(1);
-      expect(sendMessage).not.toHaveBeenCalled();
-      expect(input).toMatchObject({
-        internalEvents: [{ mediaUrls: undefined, attachments: undefined }],
-      });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
+    },
+  );
 
   registerDescendantWakeCurrencyTests({
     createRoleRestrictedInProcessGatewayMock,
