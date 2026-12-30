@@ -195,14 +195,15 @@ export function hasAssistantStreamPartReplacement(
     }
     return extractText(message)?.trim() ?? null;
   });
+  let nextUnmatched = 0;
   return [part.replacementText, part.text].some((text) => {
     const candidate = text.trim();
     if (!candidate) {
       return false;
     }
     let tail = candidate;
-    for (const saved of persistedTexts) {
-      if (!saved) {
+    for (const [index, saved] of persistedTexts.entries()) {
+      if (!saved || index < nextUnmatched) {
         continue;
       }
       if (saved.startsWith(tail)) {
@@ -210,6 +211,7 @@ export function hasAssistantStreamPartReplacement(
       }
       if (tail.startsWith(saved)) {
         tail = tail.slice(saved.length).trimStart();
+        nextUnmatched = index + 1;
       } else if (tail !== candidate) {
         break;
       }

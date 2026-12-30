@@ -453,12 +453,12 @@ it("replaces live text with the notes a finished CLI run saved", () => {
     saved("The first check passed. Starting the second.", "note-2"),
     assistant("All checks passed."),
   ];
-  const live = (chatStream: string) =>
+  const live = (chatStream: string, earlier = "Loading the tool first.") =>
     idle({
       chatRunId: "run",
       chatStream,
       chatStreamStartedAt: 3,
-      chatStreamSegments: [streamSegment("Loading the tool first.", 2, { runId: "run" })],
+      chatStreamSegments: [streamSegment(earlier, 2, { runId: "run" })],
     });
 
   expect(materialize(messages, live("Loading the tool first.\n\nThe first check pas"))).toBe(
@@ -470,4 +470,14 @@ it("replaces live text with the notes a finished CLI run saved", () => {
       .at(-1)
       ?.trim(),
   ).toBe("Never saved");
+  expect(
+    materialize(messages, live("Loading the tool first.\n\nLoading the tool fir"))
+      .map(messageText)
+      .at(-1)
+      ?.trim(),
+  ).toBe("Loading the tool fir");
+  const gap = "Loading the tool first.\n\nNever saved\n\n";
+  expect(
+    materialize(messages, live(`${gap}The first check pas`, gap)).map(messageText),
+  ).not.toContain("The first check pas");
 });
