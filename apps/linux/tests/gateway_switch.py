@@ -951,15 +951,23 @@ class GatewaySwitchFixture(GatewayFixture):
             if preferences.read_bytes() != ordered or generated.exists() or cache.exists():
                 raise RuntimeError("A fresh image changed discovery ahead of a saved backup")
             backup = alternate / "backup.desktop"
-            backup.write_text(
+            backup_entry = (
                 f"[Desktop Entry]\nType=Application\nName=Backup\nExec=/usr/bin/echo backup %u\nMimeType={mime};\n"
             )
+            backup.write_text(backup_entry)
             primary = f"[Default Applications]\n{mime}={system_router.name};\n".encode()
             preferences.write_bytes(primary)
             system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};{system_router.name};\n")
             app = restart_for_registration(inner)
             if generated.exists() or cache.exists() or preferences.read_bytes() != primary:
                 raise RuntimeError("A new AppImage changed discovery ahead of an indexed system backup")
+            # GIO omits the backup while its executable is disconnected.
+            program = Path.home() / "backup-program"
+            backup.write_text(backup_entry.replace("/usr/bin/echo", str(program)))
+            app = restart_for_registration(inner)
+            if generated.exists() or cache.exists():
+                raise RuntimeError("An offline system backup lost its slot")
+            program.symlink_to("/usr/bin/echo")
             if shutil.which("update-desktop-database"):
                 self.chrome.command("update-desktop-database", str(applications))
             offline = system_router.rename(system_router.with_suffix(".offline"))
@@ -968,6 +976,8 @@ class GatewaySwitchFixture(GatewayFixture):
                     raise RuntimeError("A fresh image displaced a backup found only in the system index")
             offline.rename(system_router)
             expect_handler(system_router.name)
+            backup.write_text(backup_entry)
+            program.unlink()
             cache.unlink(missing_ok=True)
             # Without an index only generic xdg-utils scan the bare
             # desktop files. Keep their working backup reachable too.
@@ -1087,10 +1097,9 @@ class GatewaySwitchFixture(GatewayFixture):
             # user cache slot at its old path when the image moves.
             listed = f"[MIME Cache]\n{mime}={generated.name};\n".encode()
             cache.write_bytes(listed)
-            backup.write_text(
-                f"[Desktop Entry]\nType=Application\nName=Backup\nExec=/usr/bin/echo backup %u\nMimeType={mime};\n"
-            )
+            backup.write_text(backup_entry)
             system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};\n")
+            menu.write_text(f"[Default Applications]\n{mime}={backup.name};\n")
             outer = outer.rename(outer.with_name("Moved.AppImage"))
             os.environ["APPIMAGE"] = str(outer)
             app = restart_for_registration(inner)
@@ -1102,6 +1111,7 @@ class GatewaySwitchFixture(GatewayFixture):
                 if self.chrome.command(*opener, "openclaw://dashboard") != "openclaw://dashboard":
                     raise RuntimeError("Moving the existing candidate stranded its cache slot")
             offline.rename(router)
+            menu.unlink()
             backup.unlink()
             system_cache.unlink()
             self.chrome.command("xdg-mime", "default", generated.name, mime)
@@ -1119,10 +1129,15 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("In-place adoption changed the lower XDG route")
             if self.chrome.command("gio", "open", "openclaw://dashboard") != "openclaw://dashboard":
                 raise RuntimeError("In-place adoption lost the GIO selection")
+            # A quoted lower router still serves GIO during the move.
+            # Generic XDG now relies on the existing user slot.
+            router.write_text(direct.replace("/usr/bin/echo", '"/usr/bin/echo"'))
             outer = outer.rename(outer.with_name("Renamed.AppImage"))
             os.environ["APPIMAGE"] = str(outer)
             app = restart_for_registration(inner)
             expect_current_handler(outer)
+            if self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("XDG still resolves the old AppImage path")
             if preferences.read_bytes() != single_default or lower.read_bytes() != saved_router:
                 raise RuntimeError("Moving a selected AppImage changed saved preferences")
             lower.unlink()

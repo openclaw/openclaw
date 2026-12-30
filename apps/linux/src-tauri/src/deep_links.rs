@@ -662,17 +662,27 @@ fn saved_registration(
             )
         )
     };
+    let indexed = user_cache.iter().any(|id| id == generated);
     let backup = |id: &str| !id.is_empty() && id != gio && id != generated;
     // A new user entry precedes system backups. Without an index,
     // generic xdg-mime also scans the applications' own declarations.
     let has_backup = || {
         use gtk::gio::{prelude::AppInfoExt, AppInfo};
 
-        let other = |app: &AppInfo| {
-            app.id()
-                .is_none_or(|id| backup(id.as_str()) && Some(id.as_str()) != bare)
-        };
-        AppInfo::all_for_type(mime).iter().any(other)
+        // GIO skips launchers on a disconnected drive. Preserve a system
+        // slot with a desktop file even while its command is unavailable.
+        let candidate = |id: &str| backup(id) && Some(id) != bare;
+        let other = |app: &AppInfo| app.id().as_deref().is_none_or(candidate);
+        application_directories().skip(1).any(|dir| {
+            cached_handlers(&dir, mime).is_some_and(|ids| {
+                ids.iter().any(|id| {
+                    candidate(id)
+                        && id.ends_with(".desktop")
+                        && !id.contains('/')
+                        && has_other_entry(&dir, id, None).unwrap_or(true)
+                })
+            })
+        }) || AppInfo::all_for_type(mime).iter().any(other)
             || AppInfo::all()
                 .iter()
                 .any(|app| other(app) && app.supported_types().iter().any(|ty| ty.as_str() == mime))
@@ -758,7 +768,8 @@ fn saved_registration(
                 // One resolver can honor a different, lower-priority file.
                 // Protect that explicit choice, unlike an implicit fallback
                 // found just by scanning installed desktop entries.
-                if (matches!(selected, Some(Registration::Offer { .. }))
+                if (!indexed
+                    && matches!(selected, Some(Registration::Offer { .. }))
                     && ids.iter().any(|id| backup(id.as_str())))
                     || ids
                         .iter()
@@ -796,7 +807,7 @@ fn saved_registration(
                         && (name == "mimeapps.list" || user_defaults)
                         && literal_default(&file, mime, gio)
                         // Repairing an existing slot does not reorder backups.
-                        && (user_cache.iter().any(|id| id == generated)
+                        && (indexed
                             || rest.iter().any(|id| id.as_str() == generated)
                             || !has_backup());
                     selected = Some(if offer {
@@ -844,10 +855,13 @@ fn saved_registration(
                     && !rest.iter().any(|id| id.as_str() == leader),
             });
             others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
-            // XDG and GIO can both skip a missing desktop-specific first
-            // choice and report the generic default. That fallback has
-            // lower priority here but still applies on other desktops.
-            if !offline_choice && first.as_str() == generated && (no_xdg || xdg == gio) {
+            // Both resolvers can fall through to a shared router, or XDG
+            // can stop at our stale slot. A lower GIO fallback must not
+            // block repair of the higher choice in this session.
+            if !offline_choice
+                && first.as_str() == generated
+                && (no_xdg || xdg == gio || (indexed && xdg == generated))
+            {
                 others.clear();
             }
         }
@@ -879,7 +893,7 @@ fn saved_registration(
     let other = |id: &str| !id.is_empty() && id != generated;
     if let Some(mut action) = selected {
         match &mut action {
-            Registration::Offer { .. } if menu_conflict(mime, backup)? => {
+            Registration::Offer { .. } if !indexed && menu_conflict(mime, backup)? => {
                 return Ok(Registration::Keep);
             }
             Registration::Selected {
@@ -911,7 +925,7 @@ fn saved_registration(
             && gio.is_empty()
             && !matches!(launcher, PackageLauncher::Other)
             && (no_xdg || xdg == generated || xdg == package)
-            && user_cache.iter().any(|id| id == generated)
+            && indexed
         {
             return Ok(repair);
         }
