@@ -258,11 +258,21 @@ describe("backup traversal", () => {
         await fs.symlink(rawName(excluded), alias);
         vi.stubEnv("OPENCLAW_OAUTH_DIR", path.join(alias, "oauth"));
 
-        await expect(createVerifiedBackup(state)).rejects.toThrow(/oauth-parent.*invalid UTF-8/u);
+        await expect(createVerifiedBackup(state)).rejects.toThrow(
+          /oauth-parent.*invalid UTF-8.*Rename .*Update any affected links.*same data/u,
+        );
         await expectAbsent(state.path("backup.tar.gz"));
         await expect(createVerifiedBackup(state, { onlyConfig: true })).resolves.toMatchObject({
           verified: true,
         });
+
+        const renamed = path.join(excluded, "cafe");
+        await fs.rename(rawName(excluded), renamed);
+        await fs.unlink(alias);
+        await fs.symlink(renamed, alias);
+        const retry = await createVerifiedBackup(state, { output: state.path("retry.tar.gz") });
+        const entries = await listArchiveEntryDetails(retry.archivePath);
+        expect(entries.some((entry) => entry.path.endsWith("/oauth/sample.json"))).toBe(true);
       });
     },
   );

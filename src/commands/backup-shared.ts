@@ -197,7 +197,7 @@ async function resolveBackupSourcePath(sourcePath: string, stateDir: string): Pr
   const target = await resolveBackupTarget(sourcePath);
   if (Buffer.isBuffer(target) && !isUpdateCapturePath(sourcePath, stateDir)) {
     throw new Error(
-      `Backup source ${shortenHomePath(sourcePath)} resolves to a path with invalid UTF-8. Rename the target or update the link and retry.`,
+      `Backup source ${shortenHomePath(sourcePath)} resolves to a path with invalid UTF-8. Rename the affected file or directory. Update any affected links and confirm this path still reaches the same data before retrying.`,
     );
   }
   return typeof target === "string" ? target : path.resolve(sourcePath);
