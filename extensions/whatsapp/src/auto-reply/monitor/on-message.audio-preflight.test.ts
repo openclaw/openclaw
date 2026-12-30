@@ -310,7 +310,7 @@ describe("createWebOnMessageHandler audio preflight", () => {
       });
       const handler = makeHandler({
         cfg: {
-          channels: { whatsapp: { ackReaction: { enabled: true } } },
+          channels: { whatsapp: { ackReaction: { emoji: "👀" } } },
           messages: { groupChat: { mentionPatterns: ["openclaw"] } },
           tools: { media: { audio: { echoTranscript: true, echoFormat: "Heard {transcript}" } } },
         },

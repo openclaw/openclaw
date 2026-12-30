@@ -94,15 +94,12 @@ describe("Signal durable ingress", () => {
     };
     const tasks: Promise<void>[] = [];
     const signal = { dmPolicy: "allowlist" as const, allowFrom: ["+15550001111"] };
-    const deps = createBaseSignalEventHandlerDeps(
-      {
-        cfg: { messages: { inbound: { debounceMs: 500 } }, channels: { signal } },
-        channelRuntime: runtime.channel,
-        ...signal,
-        runTrackedTask: (task) => tasks.push(task()),
-      },
-      runtime,
-    );
+    const deps = createBaseSignalEventHandlerDeps({
+      cfg: { messages: { inbound: { debounceMs: 500 } }, channels: { signal } },
+      channelRuntime: runtime.channel,
+      ...signal,
+      runTrackedTask: (task) => tasks.push(task()),
+    });
     const monitor = await start(createSignalEventHandler(deps));
     const first = signalEvent({ timestamp: 1 });
     await receive(monitor, first);

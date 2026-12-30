@@ -211,15 +211,17 @@ module.exports = {
     resumeProvider,
     lookupStarted,
     resumeLookup,
-    withEnvironment(run: () => Promise<void>) {
+    async withEnvironment(run: () => Promise<void>) {
       useNoBundledPlugins();
-      return withEnvAsync(nativeFixtureEnv(dir), run).finally(async () => {
+      try {
+        await withEnvAsync(nativeFixtureEnv(dir), run);
+      } finally {
         resumeLookup.resolve();
         resumeProvider.resolve();
         resumeGeneration.resolve();
         cleanupNativeFixture(key, connections);
         await cleanupSessionStateForTest({ stateDir: dir });
-      });
+      }
     },
   };
 }

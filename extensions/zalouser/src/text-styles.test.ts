@@ -105,7 +105,7 @@ describe("parseZalouserTextStyles", () => {
   });
 
   it("bounds a long failing marker-line check in a Node child", async () => {
-    const node = await resolveNodeRuntimeExecutableAsync({ deadline: Date.now() + 5_000 });
+    const node = await resolveNodeRuntimeExecutableAsync();
     if (!node) {
       throw new Error("A supported Node runtime is required for the regexp regression");
     }
