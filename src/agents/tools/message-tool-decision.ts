@@ -120,14 +120,6 @@ export function createMessageToolDecisionRecorder(params: {
         "Only send follow-up text when it adds information beyond the recorded poll vote.",
       );
     },
-    recordNoReplyControlTokenSuppressed() {
-      recordSuppression(
-        "message_suppressed_no_reply_control_token",
-        "Outbound text was intentionally suppressed because it was only the NO_REPLY control token.",
-        "end_turn_without_sending",
-        "NO_REPLY is a private final-answer token. Finish the turn with the reply or result it owes, or with a silent final answer if it owes none.",
-      );
-    },
     recordActionResult(result: MessageActionResult, trustedChannel?: string) {
       if (
         result.kind !== "action" &&

@@ -5,6 +5,8 @@ import type {
   MessageActionResult,
 } from "./message-action-contracts.js";
 
+export class EmptyMessageSendError extends Error {}
+
 export type SendPayloadParts = {
   message: string;
   payload: ReplyPayload;

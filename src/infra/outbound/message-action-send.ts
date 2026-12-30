@@ -65,6 +65,7 @@ import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import {
   applySendLocationToActionParams,
   applySendPayloadPartsToActionParams,
+  EmptyMessageSendError,
   resolveReplyMediaAttachmentType,
   type SendPayloadParts,
   updateSendPayloadPartsFromReplyPayload,
@@ -76,6 +77,7 @@ import {
 } from "./message-action-threading.js";
 import {
   executeSendAction,
+  hasChannelPreparedContent,
   hasCorePresentationDelivery,
   materializeMessagePresentationFallback,
 } from "./outbound-send-service.js";
@@ -105,6 +107,7 @@ export async function buildMessagePayload(params: {
   target?: string;
   accountId?: string | null;
   agentId?: string;
+  hasChannelContent?: () => Promise<boolean>;
 }): Promise<SendPayloadParts> {
   const { actionParams, input } = params;
   if (actionParams.pin === true && actionParams.delivery == null) {
@@ -262,6 +265,23 @@ export async function buildMessagePayload(params: {
   }
   applySendLocationToActionParams(actionParams, location);
 
+  const mediaUrl = readToolStringParam(actionParams, "media", { trim: false });
+  if (
+    !voiceText &&
+    !hasReplyPayloadContent({
+      text: message,
+      mediaUrl,
+      mediaUrls: mergedMediaUrls,
+      presentation: actionParams.presentation,
+      interactive: actionParams.interactive,
+      location,
+      channelData: params.resolvedChannelData,
+    }) &&
+    !(await params.hasChannelContent?.())
+  ) {
+    throw new EmptyMessageSendError("send requires text or media or location");
+  }
+
   if (params.channel && params.target) {
     const { channel, target } = params;
     message = await withChannelReadAuthority(
@@ -282,21 +302,6 @@ export async function buildMessagePayload(params: {
     );
   }
 
-  const mediaUrl = readToolStringParam(actionParams, "media", { trim: false });
-  if (
-    !voiceText &&
-    !hasReplyPayloadContent({
-      text: message,
-      mediaUrl,
-      mediaUrls: mergedMediaUrls,
-      presentation: actionParams.presentation,
-      interactive: actionParams.interactive,
-      location,
-      channelData: params.resolvedChannelData,
-    })
-  ) {
-    throw new Error("send requires text or media or location");
-  }
   updateActionMessage();
   const gifPlayback = readBooleanParam(actionParams, "gifPlayback") ?? false;
   const forceDocument =
@@ -401,6 +406,7 @@ export async function executeMessageSend(
     target: to,
     accountId,
     agentId,
+    hasChannelContent: () => hasChannelPreparedContent(ctx, to),
   });
 
   const responsePrefix = resolveResponsePrefixTemplate(
