@@ -295,17 +295,16 @@ export function readRecoveryCheckpoint(
   }
   const calls = assistant.content.map(asOptionalRecord).filter((item) => item?.type === "toolCall");
   const call = calls[0];
+  const args = asOptionalRecord(call?.arguments);
   if (
     calls.length !== 1 ||
     !call ||
     call.id !== result.toolCallId ||
     call.name !== result.toolName ||
-    asOptionalRecord(call.arguments)?.waitFor !== "message"
+    !args ||
+    readToolStringParam(args, "waitFor") !== "message" ||
+    (args.acknowledgment !== undefined && typeof args.acknowledgment !== "string")
   ) {
-    return undefined;
-  }
-  const args = asOptionalRecord(call.arguments);
-  if (!args || (args.acknowledgment !== undefined && typeof args.acknowledgment !== "string")) {
     return undefined;
   }
   const acknowledgment = readToolStringParam(args, "acknowledgment");

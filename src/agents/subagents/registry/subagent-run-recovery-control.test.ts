@@ -55,20 +55,28 @@ it.each([
   { argument: "  Progress saved.  ", receipt: "Progress saved.", expected: "Progress saved." },
   { argument: undefined, receipt: undefined, expected: undefined },
   { argument: "   ", receipt: undefined, expected: undefined },
+  { wait: { wait_for: "message" }, argument: " ok ", receipt: "ok", expected: "ok" },
+  { wait: { waitFor: " message " }, argument: undefined, receipt: undefined, expected: undefined },
+  {
+    wait: { waitFor: "other", wait_for: "message" },
+    argument: undefined,
+    receipt: undefined,
+    expected: false,
+  },
   { argument: "different", receipt: "Progress saved.", expected: false },
   { argument: 42, receipt: undefined, expected: false },
   { argument: undefined, receipt: 42, expected: false },
   { argument: "   ", receipt: "  ", expected: false },
 ])(
-  "matches the yield tool argument $argument against receipt $receipt",
-  ({ argument, receipt, expected }) => {
+  "matches the yield tool arguments and receipt %#",
+  ({ argument, receipt, expected, wait = { waitFor: "message" } }) => {
     const run = failed("pause", { model: "example/model" });
     const call = {
       type: "toolCall",
       id: "yield",
       name: "sessions_yield",
       arguments: {
-        waitFor: "message",
+        ...wait,
         ...(argument !== undefined ? { acknowledgment: argument } : {}),
       },
     };
