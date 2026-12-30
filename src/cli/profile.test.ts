@@ -1,6 +1,10 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatCliCommand } from "./command-format.js";
+import {
+  formatCliCommand,
+  formatNonDevRecoveryCommand,
+  formatRecoveryCommand,
+} from "./command-format.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
 function inheritedEnv(profile = "main", overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -168,5 +172,33 @@ describe("formatCliCommand", () => {
     ],
   ])("formats %s with %j", (cmd, env, expected = cmd) => {
     expect(formatCliCommand(cmd, env)).toBe(expected);
+  });
+});
+
+describe("recovery command formatting", () => {
+  it.each<[string, NodeJS.ProcessEnv, string?]>([
+    ["openclaw gateway restart", { OPENCLAW_PROFILE: "Default" }],
+    ["openclaw gateway restart", { OPENCLAW_PROFILE: "default" }],
+    ["openclaw gateway restart", { OPENCLAW_PROFILE: "bad profile" }],
+    [
+      "openclaw gateway restart",
+      { OPENCLAW_PROFILE: "  jbopenclaw  " },
+      "openclaw --profile jbopenclaw gateway restart",
+    ],
+  ])("formats recovery %s with %j", (cmd, env, expected = cmd) => {
+    expect(formatRecoveryCommand(cmd, env)).toBe(expected);
+  });
+
+  it.each<[string, NodeJS.ProcessEnv, string?]>([
+    ["openclaw gateway install --force", { OPENCLAW_PROFILE: "Default" }],
+    ["openclaw gateway install --force", { OPENCLAW_PROFILE: "dev" }],
+    ["openclaw gateway install --force", { OPENCLAW_PROFILE: "Dev" }],
+    [
+      "openclaw gateway install --force",
+      { OPENCLAW_PROFILE: "work" },
+      "openclaw --profile work gateway install --force",
+    ],
+  ])("formats non-dev recovery %s with %j", (cmd, env, expected = cmd) => {
+    expect(formatNonDevRecoveryCommand(cmd, env)).toBe(expected);
   });
 });
