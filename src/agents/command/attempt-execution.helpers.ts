@@ -310,6 +310,7 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
   return await readCliTranscriptFile(expectedPath, false, async (fh, size) => {
     let lastAssistantToolUseIds: Set<string> = new Set();
     let answeredToolResultIds: Set<string> = new Set();
+    let activeAssistantMessageId: string | undefined;
     const visit = (rec: Record<string, unknown> | undefined) => {
       if (rec?.isSidechain === true || (rec?.type !== "user" && rec?.type !== "assistant")) {
         return;
@@ -317,8 +318,14 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
       const message = asOptionalRecord(rec.message);
       const role = message?.role;
       if (role === "assistant") {
-        lastAssistantToolUseIds = new Set();
-        answeredToolResultIds = new Set();
+        const messageId = normalizeOptionalString(message?.id);
+        const sameAssistantMessage =
+          messageId !== undefined && messageId === activeAssistantMessageId;
+        if (!sameAssistantMessage) {
+          lastAssistantToolUseIds = new Set();
+          answeredToolResultIds = new Set();
+        }
+        activeAssistantMessageId = messageId;
       } else if (role !== "user") {
         return;
       }
