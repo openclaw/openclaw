@@ -121,13 +121,12 @@ export function registerLlamaCppProvider(
       ) {
         return undefined;
       }
-      const timedModel =
+      const timeoutKey = "plugin.llama-cpp.inference";
+      const requestTimeoutMs =
         model.requestTimeoutMs === undefined && provider.timeoutSeconds === undefined
-          ? {
-              ...model,
-              requestTimeoutMs: resolveTimeoutMs("plugin.llama-cpp.inference", 600_000, config),
-            }
-          : undefined;
+          ? resolveTimeoutMs(timeoutKey, 0, config, {}) || resolveTimeoutMs(timeoutKey, 0)
+          : 0;
+      const timedModel = requestTimeoutMs ? { ...model, requestTimeoutMs } : undefined;
       const source = model.params?.modelPath;
       if (
         model.parameterCount !== undefined ||

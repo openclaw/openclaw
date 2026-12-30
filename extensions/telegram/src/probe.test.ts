@@ -75,6 +75,39 @@ describe("probeTelegram retry logic", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["headers", "body"] as const)(
+    "does not accept getMe %s at the deadline",
+    async (phase) => {
+      const now = vi.spyOn(performance, "now").mockReturnValue(0);
+      try {
+        fetchMock.mockImplementationOnce(() => {
+          now.mockReturnValue(phase === "headers" ? 4_000 : 3_500);
+          return new Response(
+            new ReadableStream(
+              {
+                pull(controller) {
+                  now.mockReturnValue(4_000);
+                  controller.enqueue(
+                    Buffer.from(JSON.stringify({ ok: true, result: telegramBotInfoForTest })),
+                  );
+                  controller.close();
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+          );
+        });
+        expect(await probeTelegram(token, 4_000, { includeWebhookInfo: false })).toMatchObject({
+          ok: false,
+          error: expect.stringMatching(/timed out/),
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      } finally {
+        now.mockRestore();
+      }
+    },
+  );
+
   it("should NOT retry if getMe returns a 401 Unauthorized", async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ ok: false, description: "Unauthorized" }), { status: 401 }),

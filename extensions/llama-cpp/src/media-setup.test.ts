@@ -297,7 +297,7 @@ it.each(["local", "local-media"] as const)(
     expect(timeout).toHaveBeenCalledWith(1_200_000);
     timeout.mockRestore();
     delete ctx.config.timeouts;
-    expect(normalizedModel()?.requestTimeoutMs).toBe(600_000);
+    expect(normalizedModel() ?? model).not.toHaveProperty("requestTimeoutMs");
   },
 );
 

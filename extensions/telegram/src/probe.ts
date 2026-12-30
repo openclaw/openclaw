@@ -85,19 +85,72 @@ export function resolveProbeTransport(
   return transport;
 }
 
+export function remainingTelegramDiagnosticMs(deadlineMs: number): number {
+  const remainingMs = deadlineMs - performance.now();
+  if (remainingMs <= 0) {
+    throw new Error("Telegram diagnostic request timed out");
+  }
+  return remainingMs;
+}
+
 export async function readTelegramDiagnosticJson(
   response: Response,
-  timeoutMs: number,
+  deadlineMs: number,
+  options?: { label?: string; request?: { signal: AbortSignal; chunkTimeoutMs: number } },
 ): Promise<unknown> {
+  const { label = "Telegram diagnostic", request } = options ?? {};
+  let remainingMs: number;
+  try {
+    remainingMs = remainingTelegramDiagnosticMs(deadlineMs);
+    request?.signal.throwIfAborted();
+  } catch (error) {
+    void response.body?.cancel(error).catch(() => {});
+    throw error;
+  }
   const body = await readResponseWithLimit(response, TELEGRAM_BOT_API_MAX_RESPONSE_BYTES, {
-    timeoutMs,
-    chunkTimeoutMs: timeoutMs / 2,
+    signal: request?.signal,
+    timeoutMs: request ? undefined : remainingMs,
+    chunkTimeoutMs: request?.chunkTimeoutMs ?? remainingMs / 2,
     onIdleTimeout: ({ chunkTimeoutMs }) =>
-      new Error(`Telegram diagnostic response body stalled for ${chunkTimeoutMs}ms`),
+      new Error(`${label} response body stalled for ${chunkTimeoutMs}ms`),
     onTimeout: ({ timeoutMs: resolvedTimeoutMs }) =>
-      new Error(`Telegram diagnostic response body timed out after ${resolvedTimeoutMs}ms`),
+      new Error(`${label} response body timed out after ${resolvedTimeoutMs}ms`),
   });
-  return JSON.parse(body.toString("utf8"));
+  const reply: unknown = JSON.parse(body.toString("utf8"));
+  remainingTelegramDiagnosticMs(deadlineMs);
+  request?.signal.throwIfAborted();
+  return reply;
+}
+
+export async function fetchTelegramDiagnosticJson(
+  url: string,
+  init: RequestInit,
+  deadlineMs: number,
+  fetcher: typeof fetch,
+): Promise<{ response: Response; reply: unknown }> {
+  const timeoutMs = remainingTelegramDiagnosticMs(deadlineMs);
+  const controller = new AbortController();
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, controller.signal])
+    : controller.signal;
+  const timeout = setTimeout(
+    () => controller.abort(new Error("Telegram diagnostic request timed out")),
+    Math.ceil(timeoutMs),
+  );
+  timeout.unref();
+  try {
+    signal.throwIfAborted();
+    const response = await fetcher(url, { ...init, signal });
+    const reply = await readTelegramDiagnosticJson(response, deadlineMs, {
+      request: { signal, chunkTimeoutMs: timeoutMs / 2 },
+    });
+    return { response, reply };
+  } catch (error) {
+    controller.abort(error);
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export async function probeTelegram(
@@ -107,9 +160,9 @@ export async function probeTelegram(
 ): Promise<TelegramProbe> {
   return await runChannelProbe(
     undefined,
-    async ({ startedAt }) => {
+    async () => {
       const timeoutBudgetMs = Math.max(1, Math.floor(timeoutMs));
-      const deadlineMs = startedAt + timeoutBudgetMs;
+      const deadlineMs = performance.now() + timeoutBudgetMs;
       const options =
         typeof proxyOrOptions === "string"
           ? proxyOrOptions
@@ -130,7 +183,7 @@ export async function probeTelegram(
           fetcher,
         );
       const retryDelayMs = Math.max(50, Math.min(1000, Math.floor(timeoutBudgetMs / 5)));
-      const resolveRemainingBudgetMs = () => Math.max(0, deadlineMs - Date.now());
+      const resolveRemainingBudgetMs = () => Math.max(0, deadlineMs - performance.now());
       const result: Omit<TelegramProbe, "elapsedMs"> = {
         ok: false,
         status: null,
@@ -173,10 +226,7 @@ export async function probeTelegram(
         );
       }
 
-      const meJson = (await readTelegramDiagnosticJson(
-        meRes,
-        Math.min(timeoutBudgetMs, resolveRemainingBudgetMs()),
-      )) as {
+      const meJson = (await readTelegramDiagnosticJson(meRes, deadlineMs)) as {
         ok?: boolean;
         description?: string;
         result?: unknown;
@@ -213,10 +263,7 @@ export async function probeTelegram(
           const webhookRemainingBudgetMs = resolveRemainingBudgetMs();
           if (webhookRemainingBudgetMs > 0) {
             const webhookRes = await fetchMethod("getWebhookInfo", webhookRemainingBudgetMs);
-            const webhookJson = (await readTelegramDiagnosticJson(
-              webhookRes,
-              Math.min(timeoutBudgetMs, resolveRemainingBudgetMs()),
-            )) as {
+            const webhookJson = (await readTelegramDiagnosticJson(webhookRes, deadlineMs)) as {
               ok?: boolean;
               result?: { url?: string; has_custom_certificate?: boolean };
             };

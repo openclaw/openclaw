@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { telegramBotSettings } from "./bot-settings-adapter.js";
 import { setTelegramReadsAllGroupMessages } from "./bot-settings.js";
 
@@ -15,7 +15,11 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
   return body ? JSON.parse(body) : {};
 }
 
-async function startBotApi(mode: "applies" | "ignores" | "rejects", onCheck?: () => void) {
+async function startBotApi(
+  mode: "applies" | "ignores" | "rejects",
+  onCheck?: () => void,
+  onChange?: () => void,
+) {
   const changes: unknown[] = [];
   let readsAll = false;
   const server = createServer((request, response) => {
@@ -26,6 +30,7 @@ async function startBotApi(mode: "applies" | "ignores" | "rejects", onCheck?: ()
         onCheck?.();
       }
       if (isChange) {
+        onChange?.();
         changes.push(body);
         if (mode === "applies") {
           readsAll = (body as { can_read_all_group_messages: boolean }).can_read_all_group_messages;
@@ -66,6 +71,35 @@ it("sends only the privacy setting and confirms it", async () => {
   await setTelegramReadsAllGroupMessages({ token: "123:test", readAll: true, connection });
   expect(changes).toEqual([{ can_read_all_group_messages: true }]);
 });
+
+it.each(["write", "verification"] as const)(
+  "does not confirm a late settings %s",
+  async (phase) => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const onCheck = vi.fn(() => {
+      now.mockReturnValue(4_000);
+    });
+    try {
+      const { connection, changes } = await startBotApi("applies", onCheck, () => {
+        now.mockReturnValue(phase === "write" ? 4_000 : 3_500);
+      });
+      await expect(
+        setTelegramReadsAllGroupMessages({
+          token: "123:test",
+          readAll: true,
+          connection: {
+            ...connection,
+            cfg: { timeouts: { "plugin.telegram.bot-settings": 4_000 } },
+          },
+        }),
+      ).rejects.toThrow(/timed out.*\/setprivacy/);
+      expect(changes).toEqual([{ can_read_all_group_messages: true }]);
+      expect(onCheck).toHaveBeenCalledTimes(phase === "write" ? 0 : 1);
+    } finally {
+      now.mockRestore();
+    }
+  },
+);
 
 it.each([
   ["ignores", /Telegram still reports the old setting.*\/setprivacy → Disable/],

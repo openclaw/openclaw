@@ -7,9 +7,10 @@ import {
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/setup";
+import { withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { telegramSetupPlugin } from "./channel.setup.js";
-import { probeTelegram } from "./probe.js";
+import * as probeRuntime from "./probe.js";
 
 vi.mock(import("./probe.js"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -25,7 +26,7 @@ type Sent = { text: string; id: number; chat?: string };
 
 let close: (() => Promise<void>) | undefined;
 
-async function runSetup(params: {
+type SetupInputs = {
   messages: (code: string) => Sent[];
   accept?: boolean;
   skipAfter?: number;
@@ -38,7 +39,9 @@ async function runSetup(params: {
   groupAllowFrom?: string[];
   accounts?: Record<string, object>;
   timeouts?: OpenClawConfig["timeouts"];
-}) {
+};
+
+async function runSetup(params: SetupInputs) {
   let code = "";
   let polls = 0;
   const requests: { offset?: number; timeout: number }[] = [];
@@ -70,7 +73,24 @@ async function runSetup(params: {
       server.close(() => resolve());
     });
   const apiRoot = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  vi.mocked(probeTelegram).mockResolvedValue({
+  const wizard = await configureOwnerWizard(
+    params,
+    apiRoot,
+    (value) => {
+      code = value;
+    },
+    () => params.skipAfter !== undefined && polls >= params.skipAfter,
+  );
+  return { ...wizard, offsets: requests.map((request) => request.offset), requests };
+}
+
+async function configureOwnerWizard(
+  params: Omit<SetupInputs, "messages">,
+  apiRoot: string,
+  setCode: (code: string) => void,
+  skipPoll: () => boolean,
+) {
+  vi.mocked(probeRuntime.probeTelegram).mockResolvedValue({
     ok: true,
     elapsedMs: 1,
     bot: { username: "my_bot" },
@@ -96,13 +116,13 @@ async function runSetup(params: {
     prompter: {
       ...prompter,
       openUrl: async (url: string) => {
-        code = new URL(url).searchParams.get("start") ?? code;
+        setCode(new URL(url).searchParams.get("start") ?? "");
       },
       select: (async ({ message, initialValue }) => {
         if (!message.startsWith("Open @my_bot")) {
           return initialValue;
         }
-        return params.skipAfter !== undefined && polls >= params.skipAfter ? "skip" : "tapped";
+        return skipPoll() ? "skip" : "tapped";
       }) as typeof prompter.select,
       confirm: async ({ message }: { message: string }) => {
         questions.push(message);
@@ -115,8 +135,6 @@ async function runSetup(params: {
   return {
     telegram: cfg.channels?.telegram,
     questions,
-    offsets: requests.map((request) => request.offset),
-    requests,
     prompter,
   };
 }
@@ -125,7 +143,7 @@ describe("connecting your own Telegram account during setup", () => {
   afterEach(async () => {
     await close?.();
     close = undefined;
-    vi.mocked(probeTelegram).mockReset();
+    vi.mocked(probeRuntime.probeTelegram).mockReset();
   });
 
   it("allows only the account that sent the one-time code privately", async () => {
@@ -260,6 +278,118 @@ describe("connecting your own Telegram account during setup", () => {
         expect.stringContaining("hasn't received your Start message"),
         "Connect your Telegram account",
       );
+    },
+  );
+
+  it.each([
+    ["default", undefined, 19_000, 19_999, true, false],
+    ["default expired", undefined, 19_000, 20_001, false, false],
+    ["short", 4_000, 3_500, 4_500, false, false],
+    ["longer", 40_000, 29_000, 30_000, true, false],
+    ["longer expired", 40_000, 39_000, 40_001, false, false],
+    ["at expiry", 4_000, 3_500, 4_000, false, true],
+    ["past expiry", 4_000, 3_500, 4_001, false, true],
+    ["expired headers", 4_000, 4_000, 4_000, false, true],
+  ] as const)(
+    "only confirms an on-time owner-link reply: %s",
+    async (_name, budget, headersAt, bodyAt, allowed, lateTimer) => {
+      vi.useFakeTimers();
+      const started = Promise.withResolvers<void>();
+      const headers = Promise.withResolvers<Response>();
+      let signal: AbortSignal | null | undefined;
+      const request = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        signal = init?.signal;
+        started.resolve();
+        return headers.promise;
+      });
+      const fetcher = withFetchPreconnect(request);
+      vi.spyOn(probeRuntime, "resolveProbeTransport").mockReturnValue({
+        fetch: fetcher,
+        sourceFetch: fetcher,
+        close: async () => {},
+      });
+      try {
+        let code = "";
+        const wizard = configureOwnerWizard(
+          {
+            timeouts:
+              budget === undefined ? undefined : { "plugin.telegram.owner-link-request": budget },
+          },
+          "https://telegram.example.test",
+          (value) => {
+            code = value;
+          },
+          () => request.mock.calls.length > 0,
+        );
+        await started.promise;
+        const now = performance.now();
+        const setTime = async (elapsed: number) => {
+          if (lateTimer) {
+            vi.spyOn(performance, "now").mockReturnValue(now + elapsed);
+          } else {
+            await vi.advanceTimersByTimeAsync(now + elapsed - performance.now());
+          }
+        };
+        await setTime(headersAt);
+        const cancel = vi.fn();
+        let writer!: ReadableStreamDefaultController<Uint8Array>;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            writer = controller;
+          },
+          cancel,
+        });
+        const getReader = vi.spyOn(stream, "getReader");
+        const response = new Response(stream);
+        headers.resolve(response);
+        await vi.advanceTimersByTimeAsync(0);
+        if (!allowed && !lateTimer) {
+          const cutoff = budget ?? 20_000;
+          await setTime(cutoff - 1);
+          expect(signal?.aborted).toBe(false);
+          await setTime(cutoff);
+          expect(signal?.aborted).toBe(true);
+          expect(cancel).toHaveBeenCalledOnce();
+        }
+        await setTime(bodyAt);
+        if (cancel.mock.calls.length === 0) {
+          writer.enqueue(
+            Buffer.from(
+              JSON.stringify({
+                ok: true,
+                result: [
+                  {
+                    message: {
+                      text: `/start ${code}`,
+                      chat: { type: "private" },
+                      from: { id: 42 },
+                    },
+                  },
+                ],
+              }),
+            ),
+          );
+          writer.close();
+        }
+        const { telegram, questions, prompter } = await wizard;
+        expect(telegram?.allowFrom).toEqual(allowed ? ["42"] : undefined);
+        expect(questions.some((message) => message.startsWith("That was"))).toBe(allowed);
+        if (!allowed) {
+          expect(prompter.note).toHaveBeenCalledWith(
+            expect.stringContaining("No valid reply"),
+            "Connect your Telegram account",
+          );
+          expect(signal?.aborted).toBe(true);
+        }
+        if (headersAt === bodyAt) {
+          expect(cancel).toHaveBeenCalledOnce();
+          expect(getReader).not.toHaveBeenCalled();
+        }
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
     },
   );
 

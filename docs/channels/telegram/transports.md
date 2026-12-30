@@ -26,6 +26,8 @@ For example, setting `plugin.telegram.get-updates-request` to `180000` allows th
 
 By default, the watchdog waits at least as long as the active request allows. After the response arrives, the usual inactivity limit applies again. An explicit watchdog setting takes precedence and can stop a longer request early.
 
+Linking your account during setup uses separate timeouts. `plugin.telegram.owner-link-request` covers the headers and body of each check (default 20000 ms). `plugin.telegram.owner-link-long-poll` controls how long Telegram waits (default 5000 ms), with the same five-second reserve.
+
 ## Webhook mode
 
 Point your public HTTPS address at the Gateway HTTP port (default `18789`) and `webhookPath`.

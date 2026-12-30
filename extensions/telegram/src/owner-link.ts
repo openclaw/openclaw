@@ -2,12 +2,11 @@ import { renderQrTerminal } from "openclaw/plugin-sdk/media-runtime";
 import { createSetupTranslator } from "openclaw/plugin-sdk/setup";
 import type { ChannelSetupWizard } from "openclaw/plugin-sdk/setup";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { fetchWithTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { resolveTelegramApiBase } from "./fetch.js";
 import { createTelegramLinkCode } from "./link-code.js";
 import {
-  readTelegramDiagnosticJson,
+  fetchTelegramDiagnosticJson,
   resolveProbeTransport,
   type TelegramProbeOptions,
 } from "./probe.js";
@@ -70,9 +69,10 @@ export async function linkTelegramOwner(params: {
       20_000,
       connection.cfg,
     );
-    const response = await fetchWithTimeout(
+    const { response, reply } = await fetchTelegramDiagnosticJson(
       `${resolveTelegramApiBase(connection.apiRoot)}/bot${token}/getUpdates`,
       {
+        signal: connection.abortSignal,
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -84,10 +84,9 @@ export async function linkTelegramOwner(params: {
           limit: UPDATE_BATCH_LIMIT,
         }),
       },
-      timeoutMs,
+      performance.now() + timeoutMs,
       fetcher,
     );
-    const reply = await readTelegramDiagnosticJson(response, timeoutMs);
     if (!isRecord(reply) || !Array.isArray(reply.result)) {
       const reason = isRecord(reply) && typeof reply.description === "string" && reply.description;
       return { problem: reason || `HTTP ${response.status}` };

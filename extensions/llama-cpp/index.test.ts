@@ -17,10 +17,14 @@ import {
   buildOpenAICompletionsParams as buildParams,
   failTransportStream,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   discoverServer: vi.fn(),
@@ -222,6 +226,72 @@ describe("llama.cpp provider plugin", () => {
       }),
     ).resolves.toBeUndefined();
     expect(mocks.discoverServer).not.toHaveBeenCalled();
+  });
+
+  const timeoutKey = "plugin.llama-cpp.inference";
+  const timeoutCases: [
+    string,
+    { map?: number; installed?: number; env?: number; providerSeconds?: number; modelMs?: number },
+    number | undefined,
+  ][] = [
+    ["inherits runner timing", {}, undefined],
+    ["ignores invalid limits", { map: 0, installed: -1, env: 2_147_000_001 }, undefined],
+    ["honors a shorter limit", { map: 12_000 }, 12_000],
+    ["honors an explicit ten minutes", { map: 600_000 }, 600_000],
+    ["prefers a longer request map", { map: 1_200_000, installed: 90_000, env: 8_000 }, 1_200_000],
+    ["uses the installed map", { installed: 90_000, env: 8_000 }, 90_000],
+    ["uses the environment", { env: 8_000 }, 8_000],
+    ["leaves provider timing to the host", { providerSeconds: 600, map: 12_000 }, undefined],
+    [
+      "preserves the resolved provider limit",
+      { providerSeconds: 600, modelMs: 600_000, map: 12_000 },
+      600_000,
+    ],
+    ["preserves an explicit model limit", { modelMs: 42_000, map: 1_200_000 }, 42_000],
+  ];
+
+  it.each(timeoutCases)("sizes the managed recipe and %s", (_label, limits, expected) => {
+    onTestFinished(() => {
+      clearRuntimeConfigSnapshot();
+      vi.unstubAllEnvs();
+    });
+    const { config, model, providerConfig } = fixture;
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      limits.env === undefined ? undefined : JSON.stringify({ [timeoutKey]: limits.env }),
+    );
+    setRuntimeConfigSnapshot({
+      timeouts: limits.installed === undefined ? {} : { [timeoutKey]: limits.installed },
+    });
+    if (limits.providerSeconds !== undefined) {
+      providerConfig.timeoutSeconds = limits.providerSeconds;
+    }
+    const normalize = expectDefined(registerTextProvider().normalizeResolvedModel, "model hook");
+    const selected = {
+      ...model,
+      compat: undefined,
+      params: { modelPath: DEFAULT_LLAMA_CPP_MODEL_URI },
+      ...(limits.modelMs !== undefined && { requestTimeoutMs: limits.modelMs }),
+    };
+    const resolved = normalize({
+      config: {
+        ...config,
+        timeouts: limits.map === undefined ? undefined : { [timeoutKey]: limits.map },
+      },
+      provider: PROVIDER_ID,
+      modelId: model.id,
+      model: selected,
+      phase: "configured",
+    });
+    expect(resolved).toMatchObject({
+      parameterCount: 7_518_069_290,
+      params: { modelPath: DEFAULT_LLAMA_CPP_MODEL_URI },
+    });
+    if (expected === undefined) {
+      expect(resolved).not.toHaveProperty("requestTimeoutMs");
+    } else {
+      expect(resolved).toHaveProperty("requestTimeoutMs", expected);
+    }
   });
 
   it("uses the managed recipe source for size before the first stream", () => {

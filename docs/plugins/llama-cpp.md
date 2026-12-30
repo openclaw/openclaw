@@ -76,11 +76,14 @@ is needed. Confirm the host, backend, model, and download size. Setup tests a
 reply and a tool call (90 seconds each by default). Failure or cancellation keeps
 your previous default and completed downloads.
 
-[Operation timeouts](/gateway/configuration-reference#operation-timeouts) default
-to 600000 ms for chat (`plugin.llama-cpp.inference`) and 120000 ms for startup
-(`plugin.llama-cpp.server-ready`). Verifying a new media setup defaults to 30000 ms
-for startup. Saved `models.providers.llama-cpp` values win, including older defaults.
-Remove `timeoutSeconds` or `localService.readyTimeoutMs` to inherit that setting.
+Managed chat inherits the agent’s first-event and idle limits. Set
+`plugin.llama-cpp.inference` in [operation timeouts](/gateway/configuration-reference#operation-timeouts)
+to override both in milliseconds, within the run limit. Remove any saved
+`models.providers.llama-cpp.timeoutSeconds` first: it takes precedence, including
+`600` from older setups.
+
+Startup (`plugin.llama-cpp.server-ready`) defaults to 120000 ms, or 30000 ms for
+media setup verification. Saved `localService.readyTimeoutMs` takes precedence.
 
 OpenClaw restores missing managed executables. For custom paths or older
 installations, repair the executable or rerun setup.
