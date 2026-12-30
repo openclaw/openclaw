@@ -4,6 +4,7 @@ import type {
 } from "@openclaw/gateway-protocol";
 import { pathForRoute } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { TerminalGatewayClient } from "../../components/terminal/terminal-connection.ts";
 import { catalogSessionSearch, type CatalogSessionKey } from "./catalog-key.ts";
 
@@ -32,6 +33,8 @@ export async function startCatalogSessionInTerminal(
   params: SessionsCatalogStartTerminalParams,
   isCurrent: () => boolean,
 ): Promise<SessionsCatalogStartTerminalResult> {
-  const { prepareCatalogTerminal } = await import("./catalog-terminal-start.ts");
+  const { prepareCatalogTerminal } = await retryControlUiImport(
+    () => import("./catalog-terminal-start.ts"),
+  );
   return prepareCatalogTerminal(client, params, isCurrent);
 }

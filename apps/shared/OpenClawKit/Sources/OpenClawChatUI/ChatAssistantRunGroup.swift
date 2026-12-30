@@ -6,7 +6,7 @@ struct ChatAssistantRunGroup: Identifiable {
     enum ID: Hashable {
         case row(UUID)
         case tool(String)
-        case run(String, UUID, Int)
+        case run(String, UUID?, Int)
         case live
     }
 
@@ -39,6 +39,14 @@ struct ChatAssistantRunGroup: Identifiable {
             if case let .row(row) = self, row.startsTurn { return row.id }
             return nil
         }
+
+        fileprivate func startsRunGroup(hasInput: Bool) -> Bool {
+            switch self {
+            case .row(.delegatedActivity): false
+            case let .row(.message(message)): hasInput || !message.isNestedToolActivity
+            default: true
+            }
+        }
     }
 
     let id: ID
@@ -46,15 +54,32 @@ struct ChatAssistantRunGroup: Identifiable {
     var parts: [Part]
     var includesLive = false
 
+    func desktopActionGroup(for part: Part) -> Self? {
+        guard case .run(_, _?, _) = self.id, part.boundaryID == nil else { return nil }
+        return self
+    }
+
     var answerID: UUID? {
-        self.parts.reversed().compactMap { part -> UUID? in
+        for part in self.parts.reversed() {
             if case let .row(.message(message)) = part, message.presentationOwnsFooter,
                message.isCompletedReply { return message.presentationID }
-            return nil
-        }.first
+        }
+        return nil
     }
 
     /// Merge live starts and durable receipts before either platform groups its rows.
+    /// `run:call` keys of tool calls the transcript records; a live step hands off only to its own run's call.
+    static func recordedToolCalls(in messages: [OpenClawChatMessage]) -> Set<String> {
+        Set(messages.flatMap { message in
+            // A nested call also stands for its retired dispatcher envelope.
+            message.content.filter(\.isToolCall).flatMap { block in
+                [block.id ?? "", block.parentToolCallId].compactMap { id in
+                    id.flatMap { id in message.workRunID.map { "\($0):\(id)" } }
+                }
+            }
+        })
+    }
+
     static func orderedParts(_ rows: [ChatTranscriptRow], tools: [OpenClawChatPendingToolCall]) -> [Part] {
         guard !tools.isEmpty else { return rows.map(Part.row) }
         let liveOwners = Dictionary(grouping: tools, by: \.id).mapValues { Set($0.compactMap(\.runID)) }
@@ -73,19 +98,11 @@ struct ChatAssistantRunGroup: Identifiable {
         var parts = rows.map(Part.row)
         // Use the producer's start time, not the active-first tool list order.
         // Persisted calls take over their live copy without duplicating activity.
-        let recordedCalls = Set(rows.flatMap { row -> [String] in
-            let messages: [OpenClawChatMessage] = switch row {
+        let recordedCalls = Self.recordedToolCalls(in: rows.flatMap { row -> [OpenClawChatMessage] in
+            switch row {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
             default: []
-            }
-            return messages.flatMap { message in
-                // A nested call also stands for its retired dispatcher envelope.
-                message.content.filter(\.isToolCall).flatMap { block in
-                    [block.id ?? "", block.parentToolCallId].compactMap { id in
-                        id.flatMap { id in message.workRunID.map { "\($0):\(id)" } }
-                    }
-                }
             }
         })
         for tool in tools.sorted(by: {
@@ -93,8 +110,8 @@ struct ChatAssistantRunGroup: Identifiable {
             return ($0.startedAt ?? .infinity) < ($1.startedAt ?? .infinity)
         }) {
             if let runID = tool.runID, recordedCalls.contains("\(runID):\(tool.id)") { continue }
-            // Live yield context is never a tool row either (web chat-sessions-yield.ts:290-293).
-            if ChatToolActivityItem(live: tool).isYieldContext { continue }
+            // Live hidden calls are never a tool row either (web chat-sessions-yield.ts:290-293).
+            if ChatToolActivityItem(live: tool).isHiddenFromTranscript { continue }
             let index = tool.startedAt.flatMap { startedAt in
                 parts.firstIndex { ($0.timestamp.map { $0 > startedAt }) == true }
             } ?? parts.endIndex
@@ -115,22 +132,22 @@ struct ChatAssistantRunGroup: Identifiable {
         var boundaries: [String: UUID] = [:]
         var segments: [String: Int] = [:]
         for part in parts {
+            let runID = searchActive ? nil : part.runID
+            var joins = runID != nil && groups.last?.runID == runID
             // Overlapping runs retain their own input even after another turn
             // begins. Metadata-free inputs never establish guessed ownership.
             if case let .row(.message(message)) = part, part.boundaryID != nil,
-               let runID = message.workRunID
+               let owner = message.workRunID
             {
-                boundaries[runID] = message.id
+                joins = joins && boundaries[owner] == message.id
+                boundaries[owner] = message.id
             }
-            let runID = searchActive ? nil : part.runID
-            if let runID, let boundary = boundaries[runID] {
-                if groups.last?.runID == runID {
-                    groups[groups.count - 1].parts.append(part)
-                } else {
-                    let segment = segments[runID, default: 0]
-                    segments[runID] = segment + 1
-                    groups.append(Self(id: .run(runID, boundary, segment), runID: runID, parts: [part]))
-                }
+            if joins {
+                groups[groups.count - 1].parts.append(part)
+            } else if let runID, part.startsRunGroup(hasInput: boundaries[runID] != nil) {
+                let segment = segments[runID, default: 0]
+                segments[runID] = segment + 1
+                groups.append(Self(id: .run(runID, boundaries[runID], segment), runID: runID, parts: [part]))
             } else {
                 let id: ID = switch part {
                 case let .row(row): .row(row.id)
@@ -141,7 +158,10 @@ struct ChatAssistantRunGroup: Identifiable {
         }
         if hasLiveContent {
             // Unknown ownership must never make unrelated runs look like one reply.
-            if !searchActive, let liveRunID, let boundary = boundaries[liveRunID] {
+            if !searchActive, let liveRunID,
+               boundaries[liveRunID] != nil || groups.last?.runID == liveRunID
+            {
+                let boundary = boundaries[liveRunID]
                 // A waiting follow-up must not move the current stream into
                 // a new frame. Reuse its latest segment for the same input.
                 if let index = groups.lastIndex(where: { group in
@@ -184,15 +204,20 @@ extension ChatTranscriptRow {
     fileprivate var assistantRunID: String? {
         switch self {
         case let .message(message):
-            guard !self.startsTurn,
-                  message.isNestedToolActivity ||
-                  ["assistant", "tool", "toolresult", "tool_result"].contains(message.role.lowercased())
+            let role = message.role.lowercased()
+            guard !self.startsTurn || (role == "assistant" && !message.isForwardedTurnBoundary),
+                  message.isNestedToolActivity || ["assistant", "tool", "toolresult", "tool_result"].contains(role)
             else { return nil }
             return message.workRunID
         case let .completedWork(work):
             let runs = work.messages.map(\.workRunID)
             guard let first = runs.first, let first, runs.allSatisfy({ $0 == first }) else { return nil }
             return first
+        #if os(iOS)
+        case let .pluginViews(views): return views.runID
+        #endif
+        case let .delegatedActivity(activity):
+            return activity.runID
         case .systemNotice, .historyDivider:
             return nil
         }
@@ -203,13 +228,14 @@ struct ChatAssistantRunFrame<Content: View>: View {
     let showsAssistantAvatar: Bool
     var joinsAbove = false
     var joinsBelow = false
+    var hidesIcon = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         #if os(iOS)
         HStack(alignment: .top, spacing: 8) {
             if self.showsAssistantAvatar {
-                if self.joinsAbove {
+                if self.joinsAbove || self.hidesIcon {
                     ChatAssistantAvatar()
                         .hidden()
                         .frame(height: 0)

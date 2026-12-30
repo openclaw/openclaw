@@ -1,6 +1,7 @@
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
+import { readSessionMemberProfile } from "./session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import type { SessionRowReadView } from "./session-row-prepared-read.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
@@ -35,7 +36,11 @@ export function authorizeSessionDescribe(params: {
       row &&
       identity &&
       (sharing.sessionCap === "none" || sharing.sessionCap === "invited") &&
-      sharing.entryFilter?.(row.key, row.entry, row.membership.has(identity.id)) === false
+      sharing.entryFilter?.(
+        row.key,
+        row.entry,
+        readSessionMemberProfile(identity.id, row.membership).present,
+      ) === false
     ) {
       return hiddenSessionNotFound(target.sessionKey);
     }

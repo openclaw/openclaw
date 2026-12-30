@@ -208,10 +208,9 @@ function encodeSetupCode(payload: SetupPayload): string {
 
 function buildPairingFlowLines(stepTwo: string): string[] {
   return [
-    "1) Open the iOS app → Settings → Gateway",
+    "1) In the OpenClaw iOS app, open Settings → Gateway and tap Add Gateway or Upgrade access. If the QR scanner is already open, tap Paste setup code instead.",
     `2) ${stepTwo}`,
     "3) Back here, run /pair approve",
-    "4) If this code leaks or you are done, run /pair cleanup",
   ];
 }
 
@@ -224,7 +223,9 @@ function buildSecurityNoticeLines(params: {
   const securityPrefix = params.markdown ? "- " : "";
   const importantLine = params.markdown
     ? `**Important:** Run ${cleanupCommand} after pairing finishes.`
-    : `IMPORTANT: After pairing finishes, run ${cleanupCommand}.`;
+    : params.kind === "setup code"
+      ? `IMPORTANT: Run ${cleanupCommand} when you’re done with this setup code.`
+      : `IMPORTANT: After pairing finishes, run ${cleanupCommand}.`;
   return [
     `${securityPrefix}Security: single-use bootstrap token`,
     `${securityPrefix}Expires: ${formatDurationMinutes(params.expiresAtMs)}`,
@@ -244,10 +245,14 @@ function buildQrFollowUpLines(autoNotifyArmed: boolean): string[] {
     : ["After scanning, run `/pair approve` to complete pairing."];
 }
 
-function formatSetupReply(payload: SetupPayload, authLabel: string): string {
+function formatSetupReply(
+  payload: SetupPayload,
+  authLabel: string,
+  heading = "Pairing setup code generated.",
+): string {
   const setupCode = encodeSetupCode(payload);
   return [
-    "Pairing setup code generated.",
+    heading,
     "",
     ...buildPairingFlowLines("Paste the setup code below and tap Connect"),
     "",
@@ -268,7 +273,7 @@ function formatSetupInstructions(expiresAtMs: number): string {
   return [
     "Pairing setup code generated.",
     "",
-    ...buildPairingFlowLines("Paste the setup code from my next message and tap Connect"),
+    ...buildPairingFlowLines("Paste the setup code from the next message and tap Connect"),
     "",
     ...buildSecurityNoticeLines({
       kind: "setup code",
@@ -338,7 +343,6 @@ async function issueSetupPayload(params: {
   const { issueDeviceBootstrapToken, PAIRING_SETUP_BOOTSTRAP_PROFILE } =
     await loadDevicePairApiModule();
   const hasPlaintextRoute = !isFullAccessMobilePairingUrl(params.url);
-  // Admin handoff needs both an authorized issuer and TLS (or same-host loopback).
   const fullAccess = params.allowFullAccess && !hasPlaintextRoute;
   const accessDowngraded = params.allowFullAccess && hasPlaintextRoute;
   const issuedBootstrap = await issueDeviceBootstrapToken({
@@ -413,11 +417,12 @@ export default definePluginEntry({
         assertOwnerCurrent?.();
 
         if (action === "status" || action === "pending") {
-          const [{ listDevicePairing }, { formatPendingRequests }] = await Promise.all([
-            loadDevicePairApiModule(),
-            loadNotifyModule(),
-          ]);
-          const list = await listDevicePairing();
+          const pairing = ctx.runtimeContext?.devicePairingV1;
+          if (!pairing) {
+            return { text: "Device pairing is unavailable for this command." };
+          }
+          const { formatPendingRequests } = await loadNotifyModule();
+          const list = await pairing.list();
           assertOwnerCurrent?.();
           return { text: formatPendingRequests(list.pending) };
         }
@@ -433,11 +438,13 @@ export default definePluginEntry({
         }
 
         if (action === "approve") {
-          const [
-            { listDevicePairing },
-            { approvePendingPairingRequest, selectPendingApprovalRequest },
-          ] = await Promise.all([loadDevicePairApiModule(), loadPairCommandApproveModule()]);
-          const list = await listDevicePairing();
+          const pairing = ctx.runtimeContext?.devicePairingV1;
+          if (!pairing) {
+            return { text: "Device pairing is unavailable for this command." };
+          }
+          const { approvePendingPairingRequest, selectPendingApprovalRequest } =
+            await loadPairCommandApproveModule();
+          const list = await pairing.list();
           const selected = selectPendingApprovalRequest({
             pending: list.pending,
             requested: normalizeOptionalString(tokens[1]),
@@ -451,8 +458,7 @@ export default definePluginEntry({
           }
           return await approvePendingPairingRequest({
             requestId: pending.requestId,
-            callerScopes: authState.approvalCallerScopes,
-            assertCurrent: assertOwnerCurrent,
+            pairing,
           });
         }
 
@@ -469,7 +475,7 @@ export default definePluginEntry({
 
         if (authState.isMissingSetupHandoffPrivilege) {
           return {
-            text: "⚠️ Setup code handoff includes Talk secrets and requires operator.talk.secrets.",
+            text: "⚠️ Creating a device setup code requires operator.admin. Ask an administrator to create one.",
           };
         }
 
@@ -598,9 +604,11 @@ export default definePluginEntry({
           }
 
           return {
-            text:
-              "QR image delivery is not available on this channel, so I generated a pasteable setup code instead.\n\n" +
-              formatSetupReply(payload, authLabel),
+            text: formatSetupReply(
+              payload,
+              authLabel,
+              "Use the setup code below instead of a QR image.",
+            ),
           };
         }
         const channel = ctx.channel;

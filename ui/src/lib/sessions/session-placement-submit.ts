@@ -15,7 +15,7 @@ import {
   startSessionPlacementInitialTurn,
 } from "./session-placement-startup.ts";
 
-export type SessionPlacementDraftAdvanceResult =
+type SessionPlacementDraftAdvanceResult =
   | { status: "started"; messageId: string }
   | { status: "pending"; recovery: SessionPlacementPendingRecovery; retryAfterMs: number }
   | { status: "paused"; recovery: SessionPlacementPausedRecovery }
@@ -49,8 +49,6 @@ export async function advanceSessionPlacementDraft(params: {
     status: "paused",
     recovery: pauseSessionPlacementRecovery(recovery, error, persistRecovery, reason).recovery,
   });
-  // Dispatch and send require both fences. After accepted delivery, inspect
-  // them separately so lifecycle interruption is not reported as takeover.
   const isCurrentOwner = () => params.isLifecycleCurrent() && params.ownsRecovery();
   const deleteDraft = async (recovered = recovering) => {
     const error = await deleteSessionPlacementDraft(
@@ -152,8 +150,7 @@ export async function advanceSessionPlacementDraft(params: {
     const cleanupError = await deleteDraft(false);
     return { status: "cancelled", cleanupError };
   }
-  if (placementStart.status === "session-missing") {
-    params.clearRecovery("resolved");
+  if (placementStart.status === "session-missing" && !persistRecovery) {
     return { status: "cancelled" };
   }
   if (placementStart.status === "send-rejected") {
@@ -174,14 +171,10 @@ export async function advanceSessionPlacementDraft(params: {
     );
   }
   if (!params.isLifecycleCurrent()) {
-    // The page recorded why its lifecycle changed before this accepted send returned.
-    // Retire the delivered recovery without relabeling that interruption as a takeover.
     params.clearRecovery("interrupted");
     return { status: "interrupted" };
   }
   if (!params.ownsRecovery()) {
-    // Delivery completed, so retire only this submission's recovery record.
-    // The callback's expected-key guard preserves any newer owner.
     params.clearRecovery("resolved");
     return { status: "ownership-lost" };
   }

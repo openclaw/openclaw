@@ -395,6 +395,7 @@ check_gateway_probes() { [ -f "$FIXTURE_READY" ]; printf 'baseline-probes\\n'; }
 stop_gateway() { openclaw_e2e_stop_process "$gateway_pid"; gateway_pid=""; printf 'baseline-stopped\\n'; }
 baseline_version=2026.9.2
 SCENARIO=base
+serving_candidate_identity=""
 UPDATE_RESTART_MODE=manual
 run_missing_load_path_fixture baseline
 test "$NPM_CONFIG_REGISTRY" = https://candidate.example.invalid

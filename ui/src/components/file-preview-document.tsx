@@ -3,13 +3,14 @@ import { createMemo, For, Show } from "solid-js";
 import { extractMarkdownBody } from "../../../packages/markdown-core/src/frontmatter.js";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 import { SanitizedHtml } from "./solid/sanitized-html.tsx";
+import "../styles/sidebar-markdown.css";
 
-/** Shared read-only rendering; callers retain file-read and overlay ownership. */
 export function FilePreviewDocument(props: {
   path: string;
   content: string;
   message?: string;
   markdown?: boolean;
+  relativeLinks?: boolean;
   onClick?: JSX.EventHandler<HTMLElement, MouseEvent>;
 }) {
   const chunks = createMemo(() => chunkFileContents(props.content));
@@ -19,6 +20,7 @@ export function FilePreviewDocument(props: {
       remoteImages: false,
       codeBlockChrome: "none",
       fileLinks: false,
+      relativeLinks: props.relativeLinks,
     }),
   );
   return (
@@ -43,7 +45,6 @@ export function FilePreviewDocument(props: {
   );
 }
 
-/** Keep package-relative links inside the caller’s included file inventory. */
 export function filePreviewDocumentLink(event: MouseEvent, path: string): string | null {
   const anchor =
     event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;

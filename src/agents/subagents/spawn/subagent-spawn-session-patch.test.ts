@@ -10,6 +10,7 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionStorePaths from "../../../config/sessions/session-store-path.js";
+import * as transcriptMatch from "../../../config/sessions/session-transcript-match.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import {
   bindInProcessSessionRun,
@@ -23,7 +24,7 @@ import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { resolveAgentWorkspaceDir } from "../../agent-scope-config.js";
 import * as cliBackends from "../../cli-backends.js";
-import { readLiveCliForkRequesterRunId } from "../../cli-fork-requester.js";
+import { readLiveCliForkRequester } from "../../cli-fork-requester.js";
 import { createOperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { createParticipationTestAuthority } from "../../participation-ceiling.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
@@ -62,6 +63,35 @@ async function spawn(patch: Partial<SpawnInput> = {}) {
   return createInitialSubagentSession({ ...input, parentTarget });
 }
 
+it.each([
+  { agentHarnessId: undefined, searches: 1 },
+  { agentHarnessId: "openclaw", searches: 1 },
+  { agentHarnessId: "codex", searches: 0 },
+])(
+  "searches a $agentHarnessId parent for its tool order $searches times",
+  async ({ agentHarnessId, searches }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+      const toolUsageRankingSeed = {
+        version: 1 as const,
+        at: 1_700_000_000_000,
+        orderedToolIds: ["openclaw:core:read"],
+        newcomers: {},
+      };
+      await upsertSessionEntryCore(
+        { agentId: "main", storePath, sessionKey },
+        { sessionId: "ranking-parent", agentHarnessId, toolUsageRankingSeed },
+      );
+      using search = vi.spyOn(transcriptMatch, "findTranscriptEvent");
+      await spawn({
+        cfg: { agents: { defaults: { experimental: { usageRankedToolIndex: true } } } },
+      });
+      expect(search).toHaveBeenCalledTimes(searches);
+      expect(readEntry(storePath, childSessionKey)).toMatchObject({ toolUsageRankingSeed });
+    });
+  },
+);
+
 const INHERIT_REFUSAL = "The parent session's project is not available to this requester.";
 
 it.each([
@@ -83,7 +113,6 @@ it.each([
       { sessionId: "project-parent", projectId: project.id, sessionRoot: repo, spawnedCwd: repo },
     );
     const workspaceWorktree = source.includes("agent-workspace");
-    // The parent's checkout read itself is covered by the visible-spawn suite.
     using _ = vi.spyOn(sessionProjectSource, "resolveSpawnParentWorktreeSource").mockResolvedValue({
       kind: "worktree",
       workspace: workspaceWorktree ? resolveAgentWorkspaceDir({}, "main") : repo,
@@ -93,20 +122,29 @@ it.each([
         throw new Error("inherited source preparation reached");
       },
     });
-    const fetchImpl = vi.fn<typeof fetch>(
-      async () =>
-        new Response(JSON.stringify({ visibility: "private" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
-    );
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const pathname = new URL(url).pathname;
+      const body = pathname.endsWith("/user/101")
+        ? { id: 101, login: "guest" }
+        : pathname.endsWith("/collaborators/guest/permission")
+          ? { permission: "read", user: { id: 101 } }
+          : { visibility: "private" };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
     vi.stubGlobal("fetch", fetchImpl);
+    vi.stubEnv("GH_TOKEN", "service-token");
     try {
       const result = await spawn({
         projectRequester: {
           kind: "operator",
           scopes: ["operator.sessions.write"],
-          ...(source.includes("role-granted") ? { projects: [project.id] } : {}),
+          ...(source.includes("role-granted")
+            ? { projects: [project.id], githubAccountIds: [101] }
+            : {}),
         },
         worktree: {
           task: "Read README.md",
@@ -121,12 +159,12 @@ it.each([
         });
         expect(fetchImpl).toHaveBeenCalledOnce();
       } else {
-        // Allowed: preparation proceeds to the inherited source instead of refusing it.
         expect(JSON.stringify(result)).not.toContain(INHERIT_REFUSAL);
-        expect(fetchImpl).not.toHaveBeenCalled();
+        expect(fetchImpl.mock.calls.length > 0).toBe(source.includes("role-granted"));
       }
     } finally {
       vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
     }
   });
 });
@@ -300,14 +338,11 @@ it.each(["creation", "fork"] as const)(
             sessionKey: childSessionKey,
           };
           expect(
-            readLiveCliForkRequesterRunId(
-              { ...child, storePath: original.path },
-              "claude-cli",
-              "opener",
-            ),
+            readLiveCliForkRequester({ ...child, storePath: original.path }, "claude-cli", "opener")
+              ?.runId,
           ).toBe("original-run");
           expect(
-            readLiveCliForkRequesterRunId(
+            readLiveCliForkRequester(
               { ...child, storePath: successor.path },
               "claude-cli",
               "opener",
@@ -448,7 +483,6 @@ it.each(["sqlite", "json"] as const)(
         agentId: "main",
         projection: "full",
       });
-      // A legacy JSON selector must keep the registered suffix owner's routing.
       if (extension === "json") {
         openOpenClawAgentDatabase({
           agentId: "other",

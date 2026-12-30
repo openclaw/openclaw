@@ -12,27 +12,51 @@ enum ChatReplyAttribution {
     /// Keyed by the row that shows the line. Never guesses a name: a reply whose original is gone
     /// and whose record names nobody shows nothing.
     static func lines(in rows: [ChatTranscriptRow]) -> [UUID: ChatReplyLine] {
-        let messages = rows.compactMap { row -> OpenClawChatMessage? in
-            if case let .message(message) = row { return message }
-            return nil
-        }
-        let people = Set(messages.compactMap(\.chatSender?.key))
         // Naming whom the agent answers only helps once more than one person writes here.
-        let shared = people.count >= 2
-        var originals: [String: OpenClawChatMessage] = [:]
-        for message in messages {
-            if let id = message.transcriptMessageID, originals[id] == nil { originals[id] = message }
+        var firstSender: String?
+        var shared = false
+        var hasExplicitReply = false
+        for case let .message(message) in rows {
+            if !shared, let sender = message.chatSender?.key {
+                if let firstSender {
+                    shared = sender != firstSender
+                } else {
+                    firstSender = sender
+                }
+            }
+            if message.sourceMetadata?.replyToId != nil { hasExplicitReply = true }
+            if shared, hasExplicitReply { break }
+        }
+        guard shared || hasExplicitReply else { return [:] }
+
+        var originals: [String: Int] = [:]
+        if hasExplicitReply {
+            for index in rows.indices {
+                if let id = rows[index].workMessage?.transcriptMessageID, originals[id] == nil { originals[id] = index }
+            }
         }
         var lines: [UUID: ChatReplyLine] = [:]
+        // A message split around its tool calls shows the line over its first visible text or media.
+        func attach(_ line: ChatReplyLine, to message: OpenClawChatMessage) {
+            lines[message.presentationID] = line
+            if let part = message.workPresentationParts.first(where: \.hasWorkReplyContent) {
+                lines[part.presentationID] = line
+            }
+        }
         var prompt: OpenClawChatMessage?
         var answered = true
-        for message in messages {
-            let role = message.role.lowercased()
-            if let line = self.explicitLine(for: message, originals: originals) {
-                lines[message.presentationID] = line
-                if role == "assistant", ChatMessageVisibleText.hasVisibleText(in: message) { answered = true }
-                continue
+        for case let .message(message) in rows {
+            if let id = message.sourceMetadata?.replyToId,
+               let line = self.explicitLine(for: message, original: originals[id].flatMap { rows[$0].workMessage })
+            {
+                attach(line, to: message)
+                if shared, message.role.lowercased() == "assistant" {
+                    if ChatMessageVisibleText.hasVisibleText(in: message) { answered = true }
+                    continue
+                }
             }
+            guard shared else { continue }
+            let role = message.role.lowercased()
             if role == "user" {
                 prompt = message
                 answered = false
@@ -40,18 +64,21 @@ enum ChatReplyAttribution {
             }
             guard role == "assistant", !answered, ChatMessageVisibleText.hasVisibleText(in: message) else { continue }
             answered = true
-            guard shared, !message.isForwardedTurnBoundary, let prompt, let sender = prompt.chatSender else { continue }
-            lines[message.presentationID] = ChatReplyLine(name: sender.name, targetID: prompt.presentationID)
+            guard !message.isForwardedTurnBoundary, let prompt, let sender = prompt.chatSender else { continue }
+            attach(ChatReplyLine(name: sender.name, targetID: prompt.presentationID), to: message)
         }
         return lines
     }
 
+    /// The first row that now shows a message; one split around its tool calls has several.
+    static func displayedRow(for messageID: UUID, in rows: [ChatTranscriptRow]) -> UUID {
+        rows.lazy.compactMap(\.workMessage).first { $0.id == messageID }?.presentationID ?? messageID
+    }
+
     private static func explicitLine(
         for message: OpenClawChatMessage,
-        originals: [String: OpenClawChatMessage]) -> ChatReplyLine?
+        original: OpenClawChatMessage?) -> ChatReplyLine?
     {
-        guard let id = message.sourceMetadata?.replyToId else { return nil }
-        let original = originals[id]
         let recorded = ChatPayloadDecoding.trimmedNonEmptyString(message.sourceMetadata?.replyToPreview?.senderLabel)
         guard let name = recorded ?? original?.chatSender?.name else { return nil }
         return ChatReplyLine(name: name, targetID: original?.presentationID)
@@ -60,6 +87,8 @@ enum ChatReplyAttribution {
 
 /// The reply line itself, when the row has one. With its original loaded, tapping it shows that message.
 struct ChatReplyAttributionLine: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openClawChatUserAccent) private var userAccent
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     let line: ChatReplyLine?
     let showsAssistantAvatar: Bool
@@ -70,7 +99,7 @@ struct ChatReplyAttributionLine: View {
         if let line {
             Group {
                 if let target = line.targetID, let open {
-                    Button { open(target) } label: { self.label(line) }
+                    Button { open(target) } label: { self.label(line, isLink: true) }
                         .buttonStyle(.plain)
                         .accessibilityHint(Text("Shows the original message"))
                 } else {
@@ -85,19 +114,24 @@ struct ChatReplyAttributionLine: View {
         }
     }
 
-    private func label(_ line: ChatReplyLine) -> some View {
-        HStack(spacing: 5) {
+    private func label(_ line: ChatReplyLine, isLink: Bool = false) -> some View {
+        #if os(iOS)
+        let accent = isLink ? OpenClawChatTheme.messageLink(in: self.colorScheme, accent: self.userAccent) : nil
+        #else
+        let accent: Color? = nil
+        #endif
+        return HStack(spacing: 5) {
             Image(systemName: "arrow.turn.up.left")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(OpenClawChatTheme.muted)
+                .font(.system(size: 11, weight: accent == nil ? .semibold : .regular))
+                .foregroundStyle(accent ?? OpenClawChatTheme.muted)
             Text(verbatim: String(line.name.prefix(1)).uppercased())
                 .font(OpenClawChatTypography.avatar(size: 9))
                 .foregroundStyle(.white)
                 .frame(width: 16, height: 16)
                 .background(Circle().fill(OpenClawChatTheme.muted))
             Text(verbatim: line.name)
-                .font(OpenClawChatTypography.footnoteSemiBold)
-                .foregroundStyle(.primary)
+                .font(accent == nil ? OpenClawChatTypography.footnoteSemiBold : OpenClawChatTypography.footnote)
+                .foregroundStyle(accent ?? .primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
@@ -108,11 +142,13 @@ struct ChatReplyAttributionLine: View {
 
 extension ChatScrollFollowState {
     /// Stops following the end. True when the reading position already brought the original into view.
-    func revealReplyOriginal(_ messageID: UUID) -> Bool {
+    func revealReplyOriginal(_ messageID: UUID, in session: OpenClawChatSessionTarget) -> Bool {
         self.followTarget = nil
         self.hasNewerContentBelow = true
         #if os(iOS)
-        return self.readingPosition.reveal(messageID)
+        guard !self.readingPosition.reveal(messageID) else { return true }
+        self.fullyListedSession = session
+        return false
         #else
         return false
         #endif

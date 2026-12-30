@@ -1,4 +1,3 @@
-// Scalar edit sessions keep their initial primitive branch while focused rerenders apply patches.
 type ScalarControl = HTMLInputElement | HTMLTextAreaElement;
 type ScalarValueBranch = "string" | "number" | "boolean";
 

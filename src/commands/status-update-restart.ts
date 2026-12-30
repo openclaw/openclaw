@@ -38,8 +38,6 @@ function renderStatusReport(run: UpdateRunRecord, opts: StatusReportOptions = {}
     run.verification.recovery?.packageRollbackVerified === true ||
     run.verification.rollbackOutcome?.status === "succeeded" ||
     run.verification.rollbackOutcome?.status === "failed";
-  // Rollback can rewrite `after` and verify the previous package. Those facts
-  // cannot establish the candidate build, even when both versions are equal.
   const recordedServingVersion = normalizeOptionalString(run.verification.runningVersion);
   const recordedServingBuild = normalizeOptionalString(run.verification.runningBuildId);
   const verifiedVersion =
@@ -63,7 +61,6 @@ function renderStatusReport(run: UpdateRunRecord, opts: StatusReportOptions = {}
     !(recordedServingBuild && run.after.buildId && recordedServingBuild !== run.after.buildId);
   const afterIdentityAvailable =
     (!rollbackAttempted || afterIsDistinctTarget) && !identityUnavailable;
-  // Recovery can verify the starting package without selecting an update target.
   const targetVersion =
     explicitTargetVersion ?? (afterIdentityAvailable ? afterVersion : undefined);
   const targetBuild =
@@ -155,7 +152,6 @@ function formatUpdateRestartReport(
   return format ? format(headline) : headline;
 }
 
-/** Keep recorded progress and history separate from the current installation's update check. */
 export async function buildStatusUpdateRows(
   payload: RestartSentinelPayload | null | undefined,
   opts: Parameters<typeof formatUpdateRestartStatusValue>[1] = {},
@@ -177,7 +173,6 @@ export async function buildStatusUpdateRows(
   for (const advisory of history.advisories ?? []) {
     rows.push({ Item: "Update advisory", Value: advisory.message });
   }
-  // Legacy sentinels lack run IDs; matching prose cannot establish the same occurrence.
   if (payload?.kind === "update" && (!run || payload.stats?.runId !== run.runId)) {
     const restartRun = payload.stats?.runId
       ? await getUpdateRunAsync(payload.stats.runId)

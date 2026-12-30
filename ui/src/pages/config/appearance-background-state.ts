@@ -48,7 +48,6 @@ export function createAppearanceBackground(
   previewCanvas: () => SessionBackground,
   fileInput: () => HTMLInputElement | undefined,
 ) {
-  // Owner publications can arrive during another component's tracked computation.
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const publish = () => setRevision((value) => value + 1);
   const [message, setMessage] = createSignal<{
@@ -125,8 +124,11 @@ export function createAppearanceBackground(
   } | null = null;
   let metadataRevision = 0;
   let mutationScope: (BackgroundScope & { retire: () => void }) | null = null;
-  let mutation: { kind: "uploading" | "removing"; completion: Promise<string | null> } | null =
-    null;
+  let mutation: {
+    kind: "uploading" | "removing";
+    completion: Promise<string | null>;
+    presentation: AbortController;
+  } | null = null;
   let imagePreview: {
     identity: string;
     controller: AbortController;
@@ -246,17 +248,21 @@ export function createAppearanceBackground(
   }
 
   function dismissReadStatus() {
-    // Retire only presentation; admitted reads may still refresh the current cache.
     metadataRead?.retire();
     thumbnailRead?.retire();
     metadataRead = undefined;
     thumbnailRead = undefined;
   }
 
+  function dismissMutation() {
+    mutation?.presentation.abort();
+    mutation = null;
+  }
+
   function retireMutation() {
     mutationScope?.retire();
     mutationScope = null;
-    mutation = null;
+    dismissMutation();
     dismissReadStatus();
     publish();
     setMessage(null);
@@ -298,7 +304,6 @@ export function createAppearanceBackground(
     for (const edge of ["top", "left", "width", "height"]) {
       host().style.removeProperty(`--settings-background-preview-${edge}`);
     }
-    // Retire the image owner immediately, including during a deferred route render.
     previewCanvas().presented = false;
   };
 
@@ -327,8 +332,6 @@ export function createAppearanceBackground(
       );
       host().style.setProperty("--settings-background-preview-width", `${width}px`);
       host().style.setProperty("--settings-background-preview-height", `${height}px`);
-      // Docks and responsive chrome can change the canvas without window resize.
-      // Cancel rather than leaving a layer over newly exposed navigation.
       previewResize = new ResizeObserver(() => {
         if (canvas.clientWidth !== width || canvas.clientHeight !== height) {
           dismissCanvasPreview();
@@ -344,7 +347,6 @@ export function createAppearanceBackground(
       profileId: context.gateway.snapshot.selfUser?.id,
       gatewayUrl: context.gateway.connection.gatewayUrl,
     };
-    // Escape retires the bridge immediately, even when another key reopens it before render.
     previewCanvas().presented = true;
     publish();
     canvas.setAttribute("data-background-preview", "");
@@ -409,7 +411,7 @@ export function createAppearanceBackground(
     }
     dismissReadStatus();
     patchSettings({ background: { ...readPreference(), ...patch } });
-    mutation = null;
+    dismissMutation();
     setMessage(null);
   }
 
@@ -438,7 +440,7 @@ export function createAppearanceBackground(
     if (!scope || !canUpload() || busy() || readWriteStatus().status !== "saved") {
       return undefined;
     }
-    mutation = null;
+    dismissMutation();
     if (
       file &&
       (!file.size ||
@@ -458,11 +460,14 @@ export function createAppearanceBackground(
     mutationScope = admitted;
     setMessage(null);
     const completion = Promise.race([completeMutation(admitted, file), retired]);
-    mutation = { kind: file ? "uploading" : "removing", completion };
-    // The renderer observes the same rejection through its native error boundary.
+    mutation = {
+      kind: file ? "uploading" : "removing",
+      completion,
+      presentation: new AbortController(),
+    };
     void completion.catch(() => undefined);
     publish();
-    return completion;
+    return mutation;
   }
 
   async function completeMutation(scope: NonNullable<typeof mutationScope>, file?: File) {
@@ -472,8 +477,6 @@ export function createAppearanceBackground(
       if (!isCurrent()) {
         return null;
       }
-      // Read the authoritative image/preference pair before the guarded mutation;
-      // another browser's later edit conflicts instead of being overwritten.
       const current = await scope.client.request<UsersBackgroundResult>("users.background.get", {});
       if (!isCurrent()) {
         return null;
@@ -511,7 +514,6 @@ export function createAppearanceBackground(
       });
       metadata = { ...scope, revision: metadataRevision, snapshot: result };
       application.theme.refresh();
-      // The selected image is already visible; no duplicate success notice.
       return null;
     } catch (error) {
       if (isCurrent()) {
@@ -580,13 +582,11 @@ export function createAppearanceBackground(
     const ownerWindow = host().ownerDocument.defaultView ?? window;
     const document = host().ownerDocument;
     const subscriptions = [
-      // Revoke an active preview immediately when its selected background changes.
       application.theme.subscribe(() => {
         retireChangedCanvasPreview();
         refreshPreview();
         publish();
       }),
-      // Connection receipts retire upload and image-preview authority synchronously.
       application.gateway.subscribe(() => {
         if ((mutationScope && !owns(mutationScope)) || (metadata && !owns(metadata))) {
           metadata = null;
@@ -611,7 +611,7 @@ export function createAppearanceBackground(
         publish();
       }),
       subscribeServerUiPrefWrites(publish),
-      application.router.subscribe(dismissCanvasPreview), // Retire the canvas before route rendering.
+      application.router.subscribe(dismissCanvasPreview),
       listen(ownerWindow, "blur", dismissCanvasPreview),
       listen(ownerWindow, "resize", dismissCanvasPreview),
       listen(document, "keydown", { handleEvent: onPreviewEscape }, true),

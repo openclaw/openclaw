@@ -15,7 +15,6 @@ type RequestedApproval<TKind extends keyof ApprovalPayloadByKind> = ReturnType<
   typeof buildRequestedApprovalEvent<ApprovalPayloadByKind[TKind], TKind>
 >;
 
-/** Request producers share delivery and expiry handling while retaining their typed payloads. */
 export function handlePendingApprovalRequestWithDelivery<TKind extends keyof ApprovalPayloadByKind>(
   params: Pick<
     PendingApproval<TKind>,
@@ -56,6 +55,8 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
   const iosPushRequest = iosPushDelivery?.handleRequested?.bind(iosPushDelivery);
   const logContext = source === "node-policy" ? "node policy " : "";
   const logPrefix = `${approvalKind} approvals:`;
+  const expireErrorLabel =
+    afterDecisionErrorLabel ?? `${logPrefix} iOS push ${logContext}expire failed`;
   return handlePendingApprovalRequest({
     ...pending,
     approvalKind,
@@ -103,8 +104,6 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
       if (deliveryTasks.length === 0) {
         return false;
       }
-      // A delivered route must unblock approval while other started routes keep
-      // their error handlers and can finish without delaying the requester.
       return new Promise<boolean>((resolve) => {
         let remaining = deliveryTasks.length;
         for (const delivery of deliveryTasks) {
@@ -117,14 +116,19 @@ export function handlePendingApprovalRequestWithDelivery<TKind extends keyof App
         }
       });
     },
+    afterNoRoute: () => {
+      void trackAsyncWork(() =>
+        runWithRetainedGatewayRootWork(() => getIosPushDelivery()?.handleExpired?.(requestEvent)),
+      ).catch((err: unknown) => {
+        pending.context.logGateway?.error?.(`${expireErrorLabel}: ${String(err)}`);
+      });
+    },
     afterDecision: async (decision) => {
       if (decision === null) {
-        // Expiration uses the current delivery owner after the approval wait.
         await getIosPushDelivery()?.handleExpired?.(requestEvent);
       }
       await afterDecision?.(decision, requestEvent);
     },
-    afterDecisionErrorLabel:
-      afterDecisionErrorLabel ?? `${logPrefix} iOS push ${logContext}expire failed`,
+    afterDecisionErrorLabel: expireErrorLabel,
   });
 }

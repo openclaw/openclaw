@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -40,6 +41,20 @@ describe("plugin-sdk channel lifecycle helpers", () => {
     const settled = expect(task).rejects.toBe(failure);
     abort.abort();
     await settled;
+  });
+
+  it("runs abort cleanup in the waiting plugin call's async context", async () => {
+    const pluginCall = new AsyncLocalStorage<string>();
+    const abort = new AbortController();
+    let cleanupCall: string | undefined;
+    const task = pluginCall.run("monitor", () =>
+      waitUntilAbort(abort.signal, () => {
+        cleanupCall = pluginCall.getStore();
+      }),
+    );
+    abort.abort();
+    await task;
+    expect(cleanupCall).toBe("monitor");
   });
 
   it.each(["readiness", "assertion", "startup"] as const)(

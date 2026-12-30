@@ -3,10 +3,6 @@ import type { ClientToolDefinition } from "../command/shared-types.js";
 import type { AgentTool } from "../runtime/index.js";
 import { normalizeToolPolicyName } from "../tool-policy-shared.js";
 
-/**
- * OpenClaw built-in tools that remain present in the embedded runtime even when
- * OpenClaw routes execution through custom tool definitions.
- */
 export const AGENT_RESERVED_TOOL_NAMES = ["bash", "edit", "find", "grep", "ls", "read", "write"];
 
 export const CLIENT_TOOL_NAME_CONFLICT_PREFIX = "client tool name conflict:";
@@ -45,7 +41,6 @@ export function findClientToolNameConflicts(params: {
   return Array.from(conflicts);
 }
 
-/** Detect client tool conflict errors without depending on object identity. */
 export function isClientToolNameConflictError(err: unknown): err is Error {
   return err instanceof Error && err.message.startsWith(CLIENT_TOOL_NAME_CONFLICT_PREFIX);
 }

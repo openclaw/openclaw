@@ -53,7 +53,6 @@ function createRegistry(
     formats,
   );
   if (!modern) {
-    // Ajv's default draft-07 engine also registers this historical metaschema alias.
     source.set("http://json-schema.org/schema", meta);
     prepared.set("http://json-schema.org/schema", preparedMeta);
   }
@@ -104,8 +103,6 @@ function acquireValidator(
     registry.bySchema.set(schema, existing);
     return existing;
   }
-  // The former default engine was draft-07 even for undeclared/unknown dialects.
-  // Do not start asserting newer keywords that it treated as annotations.
   const source = modern
     ? schema
     : mapJsonSchema(schema, (node, ancestors) => {
@@ -120,7 +117,6 @@ function acquireValidator(
             }
           }
           const ref = resolveJsonSchemaResourceId(node.$ref, base);
-          // The old Ajv engine applied a same-node ID before resolving its reference.
           if (URL.canParse(ref)) {
             legacy.$ref = ref;
           }
@@ -169,13 +165,10 @@ export type JsonSchemaValidatorProvider = {
   getValidator(schema: JsonSchemaValue): PreparedValidator;
 };
 
-/** Owns dialect preparation, reference registration, and cached codegen-free checks. */
 export function createJsonSchemaValidatorProvider(options: {
   dialect: "draft7" | "2020-12";
   formats: ReadonlyMap<string, JsonSchemaRefinement>;
-  /** Validate schema documents against their registered metaschema at admission. */
   validateSchema?: boolean;
-  /** Preserve each caller's policy for repeated root schema identifiers. */
   duplicateIds?: "reuse" | "reject";
 }): JsonSchemaValidatorProvider {
   const modern = options.dialect === "2020-12";

@@ -66,12 +66,7 @@ final class BootstrapSetupFailureUITests: XCTestCase {
             home.tap()
             self.continueOnboarding(in: app)
             originalManualEndpoint = try self.manualEndpoint(in: app)
-            let back = app.buttons["BackButton"]
-            XCTAssertTrue(back.isHittable)
-            back.tap()
-            for _ in 0..<12 where !setup.isHittable {
-                app.swipeDown()
-            }
+            self.returnToSetupCode(in: app, field: setup)
         }
         XCTAssertTrue(setup.exists)
         XCTAssertTrue(setup.isHittable)
@@ -79,7 +74,8 @@ final class BootstrapSetupFailureUITests: XCTestCase {
         if inSettings {
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
         }
-        let code = #"{"url":"wss://bootstrap-refusal.invalid:443","bootstrapToken":"test-bootstrap-refusal"}"#
+        let host = "bootstrap-refusal.invalid"
+        let code = #"{"url":"wss://\#(host):443","bootstrapToken":"test-bootstrap-refusal"}"#
         setup.typeText(code)
         let entered = try XCTUnwrap(setup.value as? String)
         if inSettings {
@@ -91,28 +87,47 @@ final class BootstrapSetupFailureUITests: XCTestCase {
         if !inSettings {
             app.buttons["Dismiss Keyboard"].tap()
         }
-        let connect = app.buttons[inSettings ? "Connect" : "Apply"].firstMatch
-        XCTAssertTrue(connect.isEnabled)
-        connect.tap()
+        let submit = app.buttons[inSettings ? "Connect" : "Apply"].firstMatch
+        let connect = app.buttons["Onboarding.SetupLink.Connect"].firstMatch
+        let endpoint = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value == %@", host, host)).firstMatch
 
         let failure = inSettings
             ? "Could not remove offline data for this gateway"
             : "Could not safely replace the gateway's offline data. Try again."
-        let failureVisible = app.staticTexts[failure].firstMatch.waitForExistence(timeout: 8)
+        let refusal = app.staticTexts[failure].firstMatch
+
+        // Onboarding clears the pasted code and stages the endpoint. Only Connect
+        // attempts replacement. Settings still applies the masked input directly.
+        func confirmStagedLink() {
+            guard !inSettings else { return }
+            XCTAssertTrue(connect.wait(for: \.isHittable, toEqual: true, timeout: 8))
+            XCTAssertTrue(endpoint.exists)
+            XCTAssertFalse(refusal.exists)
+            connect.tap()
+        }
+        XCTAssertTrue(submit.isEnabled)
+        submit.tap()
+        confirmStagedLink()
+        let failureVisible = refusal.waitForExistence(timeout: 8)
         let capture = XCTAttachment(screenshot: app.screenshot())
         capture.name = inSettings ? "bootstrap-refusal-settings" : "bootstrap-refusal-onboarding"
         capture.lifetime = .keepAlways
         self.add(capture)
         XCTAssertTrue(failureVisible, "BOOTSTRAP_REFUSAL_NOT_PRESERVED")
-        // A refused setup must remain editable; the old flow cleared this field
-        // and continued into trust/connection after the preparation returned false.
-        let retained = try XCTUnwrap(setup.value as? String)
+        XCTAssertFalse(app.alerts["Trust this gateway?"].exists)
         if inSettings {
+            let retained = try XCTUnwrap(setup.value as? String)
             XCTAssertEqual(retained.count, entered.count, "BOOTSTRAP_SETUP_CODE_LOST")
+            XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         } else {
-            XCTAssertEqual(retained, code, "BOOTSTRAP_SETUP_CODE_LOST")
+            XCTAssertTrue(endpoint.exists)
+            XCTAssertTrue(connect.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            self.returnToSetupCode(in: app, field: setup)
+            setup.tap()
+            setup.typeText(code)
+            XCTAssertEqual(setup.value as? String, code)
         }
-        XCTAssertTrue(connect.wait(for: \.isEnabled, toEqual: true, timeout: 5))
         let invalidMessage = inSettings
             ? "This setup code isn’t valid, or it uses an insecure ws:// address."
             : "Setup code not recognized or uses an insecure ws:// gateway URL."
@@ -128,24 +143,42 @@ final class BootstrapSetupFailureUITests: XCTestCase {
                 XCTAssertEqual(edited, String(code.dropLast()) + character)
                 app.buttons["Dismiss Keyboard"].tap()
             }
-            connect.tap()
+            submit.tap()
         }
         try replaceLastCharacter(with: "!")
         XCTAssertTrue(invalid.waitForExistence(timeout: 8))
         try replaceLastCharacter(with: "}")
         XCTAssertTrue(invalid.waitForNonExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts[failure].firstMatch.waitForExistence(timeout: 8))
+        confirmStagedLink()
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8))
         XCTAssertFalse(app.alerts["Trust this gateway?"].exists)
         let refused: (host: String, port: String)
         if inSettings {
             app.navigationBars["Pair Gateway"].buttons["Close"].tap()
             refused = try self.settingsManualEndpoint(in: app)
         } else {
-            self.continueOnboarding(in: app)
+            XCTAssertTrue(endpoint.exists)
+            let manual = app.buttons["Use Manual Setup"]
+            for _ in 0..<12 where !manual.isHittable {
+                app.swipeUp()
+            }
+            XCTAssertTrue(manual.isHittable)
+            manual.tap()
             refused = try self.manualEndpoint(in: app)
         }
         XCTAssertEqual(refused.host, originalManualEndpoint.host, "BOOTSTRAP_MANUAL_HOST_CHANGED")
         XCTAssertEqual(refused.port, originalManualEndpoint.port, "BOOTSTRAP_MANUAL_PORT_CHANGED")
+    }
+
+    private func returnToSetupCode(in app: XCUIApplication, field: XCUIElement) {
+        let back = app.buttons["BackButton"]
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        for _ in 0..<12 where !field.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(field.isHittable)
     }
 
     private func settingsManualEndpoint(in app: XCUIApplication) throws -> (host: String, port: String) {
@@ -161,20 +194,6 @@ final class BootstrapSetupFailureUITests: XCTestCase {
         let pair = app.buttons["SettingsHub.PairGateway"]
         XCTAssertTrue(pair.waitForExistence(timeout: 8))
         pair.tap()
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let camera = springboard.alerts.containing(NSPredicate(format: "label CONTAINS[c] %@", "camera")).firstMatch
-        if camera.waitForExistence(timeout: 4) {
-            camera.buttons.matching(NSPredicate(format: "label IN %@", ["Don’t Allow", "Don't Allow"])).firstMatch.tap()
-        }
-        // The scanner can hand off to the code form while the sheet is appearing.
-        // Tapping either the paste button or the secure field gets us to code entry.
-        let entry = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == %@ OR (elementType == %d AND label == %@)",
-            "SettingsHub.SetupCode",
-            XCUIElement.ElementType.button.rawValue,
-            "Paste setup code")).firstMatch
-        XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        entry.tap()
         let field = app.secureTextFields["SettingsHub.SetupCode"]
         XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 8))
         return field

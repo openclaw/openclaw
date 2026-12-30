@@ -1,5 +1,6 @@
-// Validation helpers for cron delivery targets before jobs enter runtime dispatch.
-/** Returns whether a delivery plan names a concrete channel, recipient, thread, or account. */
+import { resolveCronDeliverySessionKey } from "./session-target.js";
+import type { CronDelivery, CronDeliveryPlan, CronStoredJob } from "./types.js";
+
 export function hasExplicitCronDeliveryTarget(plan: {
   target?: "owner";
   channel?: string;
@@ -15,6 +16,30 @@ export function hasExplicitCronDeliveryTarget(plan: {
     plan.accountId,
   );
 }
+
+export function shouldResolveCronChatTarget(delivery: CronDelivery): boolean {
+  return (
+    delivery.mode !== "webhook" &&
+    (delivery.mode !== "none" || hasExplicitCronDeliveryTarget(delivery))
+  );
+}
+
+export function cronChatTarget(
+  job: Pick<CronStoredJob, "sessionTarget" | "sessionKey" | "sourceConversation" | "payload">,
+  plan: CronDeliveryPlan,
+) {
+  return {
+    ...plan,
+    sessionTarget: job.payload.kind === "agentTurn" ? job.sessionTarget : undefined,
+    sourceConversation: plan.mode === "announce" ? job.sourceConversation : undefined,
+    sessionKey: resolveCronDeliverySessionKey(job),
+  };
+}
+
+export type CronDeliveryChannelRead = {
+  target: { agentId: string; route: ReturnType<typeof cronChatTarget> };
+  resolution?: { ok: boolean; channel?: string };
+};
 
 function assertNonBlankStringField(field: string, value: unknown) {
   if (value === undefined || value === null) {

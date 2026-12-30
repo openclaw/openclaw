@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { withWorkerPreload } from "../../../../test/helpers/runtime-preload.js";
 import "./subagent-registry.mocks.shared.js";
 import "./subagent-registry.persistence.mocks.test-support.js";
-// Preserve fixture setup before importing the registry's owners.
+
 // oxfmt-ignore
 import { useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -30,7 +30,6 @@ it("keeps ordinary subagent registration responsive while a SQLite writer is hel
   expect(context.admission.databasePath.startsWith(fixture.stateDir)).toBe(true);
   const runId = "contended-registration";
   const childSessionKey = "agent:main:subagent:contended-registration";
-  // Observe native entry/return without changing SQLite's lock wait or worker protocol.
   const nativeBegin = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 3));
   const preload = `
     import { DatabaseSync } from "node:sqlite";
@@ -66,7 +65,6 @@ it("keeps ordinary subagent registration responsive while a SQLite writer is hel
   let settled: PromiseSettledResult<unknown>[];
   const registrationSettled = vi.fn();
   try {
-    // Warm the real workers before the independent holder starts its existing release deadline.
     await mutateSubagentRuns(
       ["registration-worker-warmup"],
       () => ({ value: undefined, postimages: new Map([["registration-worker-warmup", null]]) }),
@@ -107,7 +105,6 @@ it("keeps ordinary subagent registration responsive while a SQLite writer is hel
     settled = await Promise.allSettled([registration, holder?.joined]);
     hostSql?.restore();
     observeWorker.mockRestore();
-    // Include the ACK and any later host-side fallback, not just the lock wait.
     if (hostSql) {
       expect(
         hostSql.queries.filter((sql) => /^\s*(?:BEGIN|INSERT|UPDATE|DELETE|REPLACE)\b/iu.test(sql)),

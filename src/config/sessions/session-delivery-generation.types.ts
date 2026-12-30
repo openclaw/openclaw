@@ -10,24 +10,15 @@ export type SessionGenerationEntry = Pick<
   "sessionId" | "lifecycleRevision" | "permissionMode" | "toolOverrides"
 >;
 
-/** The transcript a live writer holds. Only `TranscriptLease` takes one. */
 export type TranscriptPin = { sessionId: string | null; lifecycleRevision?: string | null };
 
-/** Lease input inside this module. Other modules pass a `ChatRef` and, for a writer, a pin. */
 export type LeaseFacts = Pick<ChatRef, "agentId" | "storePath" | "sessionKey"> & {
   env?: NodeJS.ProcessEnv;
-  /** Null: the chat must not exist yet. Omitted: any transcript of the key. */
   sessionId?: string | null;
   lifecycleRevision?: string | null;
-  /** A writer holds its exact transcript; a scheduled occurrence holds its incarnation. */
   exact?: "transcript" | "lifecycle";
 };
 
-/**
- * A chat lease follows the key to the current transcript. A transcript lease holds the
- * writer's transcript, or a scheduled occurrence's incarnation. A null session id leases
- * the row's absence.
- */
 export function matchesSessionGeneration(
   input: Pick<LeaseFacts, "sessionId" | "lifecycleRevision" | "exact">,
   entry: Pick<SessionGenerationEntry, "sessionId" | "lifecycleRevision"> | null | undefined,

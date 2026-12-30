@@ -7,7 +7,6 @@ import {
   gatewayPluginTestFiles,
   gatewayServerIsolatedTestFiles,
 } from "./vitest.gateway-server-paths.mjs";
-// Vitest gateway config wires the gateway test shard.
 import { createProjectShardVitestConfig } from "./vitest.project-shard-config.ts";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 import { createUnitFastIsolatedVitestConfig } from "./vitest.unit-fast-isolated.config.ts";
@@ -69,7 +68,6 @@ export function createGatewayProjectShardVitestConfig(
         {
           ...ordinary,
           extends: false,
-          // Unsharded Gateway tests still need the process-main-thread SQLite broker.
           test: { ...ordinary.test, pool: "forks" },
         },
         { ...createGatewayDatabaseWorkersVitestConfig(env), extends: false },

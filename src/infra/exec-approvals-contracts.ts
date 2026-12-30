@@ -11,7 +11,9 @@ export type ExecApprovalsDefaultOverrides = {
 };
 
 export type AllowAlwaysPersistenceReason =
+  | "companion-upgrade-required"
   | "no-reusable-pattern"
+  | "node-upgrade-required"
   | "prompt-only"
   | "runtime-payload"
   | "unplanned";
@@ -40,7 +42,6 @@ export type ExecAuthorizationCommitInput = {
   resolvedPath?: string;
   authorization: ExecApprovalUsageAuthorization;
   allowAlwaysDecision?: AllowAlwaysPersistenceDecision;
-  /** Native spawn consumes this final admission even when no usage row changes. */
   requireCommit?: true;
 };
 

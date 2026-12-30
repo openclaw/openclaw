@@ -38,6 +38,6 @@ it("resolves sidebar rows before agent selection is available", async () => {
   ]);
   const navigation = sidebar.getSessionNavigationState();
   expect(navigation.selectedAgentId).toBe("main");
-  expect(navigation.activeRowKey).toBe(key);
+  expect(sidebar.sidebarRouteSelection().activeKey).toBe(key);
   expect(navigation.visibleSessionRows.map((row) => row.key)).toEqual([key]);
 });

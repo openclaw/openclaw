@@ -21,7 +21,6 @@ export function buildGuardedModelFetch(
   return host.buildModelFetch(model) ?? globalThis.fetch;
 }
 
-/** SDKs keep their default transport unless their embedding owner requires an explicit one. */
 export function buildManagedModelFetch(
   model: Model,
   host: AiTransportHost = getAiTransportHost(),

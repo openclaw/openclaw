@@ -1,4 +1,3 @@
-/** Sanitized support reports for migration failure recovery. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -158,7 +157,6 @@ export type SessionSqliteMigrationGithubIssueClaim = {
   status: "claimed" | "existing";
 };
 
-/** Claims one exact support payload before any request or browser handoff can publish it. */
 export function claimSessionSqliteMigrationGithubIssue(
   manifestPath: string,
   issue: { marker: string; title: string },
@@ -172,8 +170,6 @@ export function claimSessionSqliteMigrationGithubIssue(
   if (manifest.failureReports.githubIssue) {
     return { issue: manifest.failureReports.githubIssue, status: "existing" };
   }
-  // Consent releases maintenance ownership. Recheck the saved report under the claim lock
-  // so a peer recovery cannot leave a durable receipt for a different approved payload.
   const currentIssue = createSessionSqliteMigrationFailureIssue(manifestPath);
   if (!currentIssue || prepareGithubIssue(currentIssue).marker !== issue.marker) {
     return undefined;
@@ -189,7 +185,6 @@ export function claimSessionSqliteMigrationGithubIssue(
   return { issue: claimed, status: "claimed" };
 }
 
-/** Releases a claim only after the caller proves no public request or browser handoff occurred. */
 export function clearSessionSqliteMigrationGithubIssueClaim(
   manifestPath: string,
   marker: string,
@@ -331,13 +326,6 @@ function shortenFailureReportPath(filePath: string, home: string | undefined): s
   return filePath;
 }
 
-/**
- * Resolves a target's path rewrites once. A target can carry one move per legacy file
- * (tens of thousands), so rewriting every path inside every issue message was
- * quadratic and could hold doctor recovery for hours. A plain home-prefix
- * rewrite equals what redactAbsoluteHomePaths applies to every message anyway, so only
- * rewrites that also normalize the path need a per-message pass.
- */
 function failureReportPathReplacements(
   target: SessionSqliteMigrationTargetManifest,
   home: string | undefined,

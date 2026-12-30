@@ -6,8 +6,6 @@ import { applyUnsetPathsForWrite } from "../config/config-path-mutation.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 
-/** Old Ollama setup saved the context window as an uncurated cloud model's output cap. A
- * matching authored value can also be intentional: only an operator may remove it. */
 export async function offerOllamaCloudOutputCapRepair(params: {
   config: OpenClawConfig;
   authored: OpenClawConfig;
@@ -44,7 +42,6 @@ export async function offerOllamaCloudOutputCapRepair(params: {
       ? URL.parse(provider.baseUrl)?.origin === cloudOrigin
       : providerId === "ollama-cloud";
     for (const [index, model] of (provider.models ?? []).entries()) {
-      // A defaulted or moved row is not the saved field this confirmation names.
       const authored = params.authored.models?.providers?.[providerId]?.models?.[index];
       const cap = model.maxTokens;
       if (
@@ -63,8 +60,6 @@ export async function offerOllamaCloudOutputCapRepair(params: {
         .toLowerCase()
         .replace(/(?::cloud|-cloud)$/, "");
       const api = model.api ?? provider.api ?? cloudCatalog.api;
-      // Setup did not author alternate transports or per-model endpoints. Bare aliases on
-      // a local server have no saved routing evidence, even if they once ran remotely.
       if (
         api !== "ollama" ||
         model.baseUrl !== undefined ||

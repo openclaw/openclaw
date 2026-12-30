@@ -4,6 +4,27 @@ import Testing
 @testable import OpenClaw
 
 struct SessionListGroupingTests {
+    @Test func `sorts families by latest descendant activity`() throws {
+        var grandchild = Self.session("grandchild", at: 100, parent: "child")
+        grandchild.lastActivityAt = 10
+        let sessions = [
+            Self.session("z-tie", at: 10),
+            Self.session("newer", at: 11),
+            Self.session("a-parent", at: 1),
+            Self.session("child", at: 2, parent: "a-parent"),
+            grandchild,
+            OpenClawChatSessionEntry(key: "no-date"),
+            Self.session("negative", at: -1),
+        ]
+        let sections = SessionListGrouping.sections(sessions, knownCategories: [], needsApproval: { _ in false })
+        let recent = try #require(sections.first)
+        #expect(recent.id == .group(.recent))
+        #expect(SessionFamilyRows.rows(recent.nodes, collapsed: ["a-parent"]).map(\.id) == [
+            "newer", "a-parent", "z-tie", "no-date", "negative",
+        ])
+        #expect(Self.layout(sections) == ["recent: newer,a-parent,>child,>>grandchild,z-tie,no-date,negative"])
+    }
+
     private static func session(
         _ key: String,
         at time: Double,
@@ -107,7 +128,7 @@ struct SessionListGroupingTests {
         #expect(SessionListGrouping.failureReason(nil, status: "failed") == nil)
     }
 
-    @Test func `the header dot stays only for approvals the Needs you section does not list`() {
+    @MainActor @Test func `the header dot stays only for approvals the Needs you section does not list`() {
         let listed = Self.session("listed", at: 2)
         let sections = SessionListGrouping.sections(
             [listed, Self.session("other", at: 1)],
@@ -124,7 +145,10 @@ struct SessionListGroupingTests {
                 preview: "")
         }
         func dot(_ requests: [OpenClawChatAttentionRequest], _ sections: [SessionListSection]) -> Bool {
-            SessionListGrouping.hasApprovalOutsideNeedsYou(requests, sections: sections) { $0.sessionKey == $1.key }
+            SessionListApprovalIndex().resolve(
+                requests, sessions: sections.flatMap(\.sessions), mainSessionKey: "agent:main:main",
+                defaultAgentID: "main", routingContract: nil)
+                .hasApprovalOutsideNeedsYou(in: sections.first { $0.id == .group(.needsYou) })
         }
         #expect(!dot([request("listed")], sections))
         #expect(dot([request("listed"), request("agent:main:subagent:hidden")], sections))
@@ -176,7 +200,7 @@ struct SessionListGroupingTests {
         ])
     }
 
-    @Test func `a child that needs you or is working brings its family along`() {
+    @MainActor @Test func `a child that needs you or is working brings its family along`() {
         let sessions = [
             Self.session("waiting-parent", at: 1),
             Self.session("approval-child", at: 2, parent: "waiting-parent"),
@@ -200,9 +224,10 @@ struct SessionListGroupingTests {
             createdAtMs: 0,
             expiresAtMs: 1,
             preview: "")
-        #expect(!SessionListGrouping.hasApprovalOutsideNeedsYou([request], sections: sections) {
-            $0.sessionKey == $1.key
-        })
+        let approvals = SessionListApprovalIndex().resolve(
+            [request], sessions: sessions, mainSessionKey: "agent:main:main",
+            defaultAgentID: "main", routingContract: nil)
+        #expect(!approvals.hasApprovalOutsideNeedsYou(in: sections.first { $0.id == .group(.needsYou) }))
     }
 
     @Test func `children of Home stay top level on the Sessions page`() {

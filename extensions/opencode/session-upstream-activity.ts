@@ -92,7 +92,6 @@ async function readIndicators(threadIds: string[]): Promise<Map<string, OpenCode
           output = await runOpenCodeApi("session.log", [
             `sessionID=${threadId}`,
             "follow=false",
-            // log.synced carries the current head even when no events follow this cursor.
             `after=${Number.MAX_SAFE_INTEGER}`,
           ]);
         } catch (error) {
@@ -119,7 +118,6 @@ async function readIndicators(threadIds: string[]): Promise<Map<string, OpenCode
           }
           const event: unknown = JSON.parse(line.slice(6));
           if (isRecord(event) && event.type === "log.synced" && event.aggregateID === threadId) {
-            // Released v2 omits seq when the captured log watermark is empty.
             const seq = event.seq === undefined ? 0 : event.seq;
             if (Number.isSafeInteger(seq) && Number(seq) >= 0) {
               return { threadId, seq: Number(seq) };
@@ -230,14 +228,6 @@ function messageSourceRanges(
     .toSorted((left, right) => right.start - left.start);
 }
 
-function visibleTextParts(message: OpenCodeExportMessage): string[] {
-  const sourceRanges = messageSourceRanges(message);
-  return message.parts.flatMap((part) => {
-    const text = visibleTextPart(part, sourceRanges);
-    return text === undefined ? [] : [text];
-  });
-}
-
 function readExportMessages(value: unknown): OpenCodeExportMessage[] {
   if (!isRecord(value) || !Array.isArray(value.messages)) {
     throw new Error("OpenCode returned an invalid session export");
@@ -277,42 +267,42 @@ function readExportMessages(value: unknown): OpenCodeExportMessage[] {
     );
 }
 
-function normalizedMessageText(message: OpenCodeExportMessage): string | undefined {
+function userMessageText(
+  message: OpenCodeExportMessage,
+  mode: "baseline" | "activity",
+): { direct: string | undefined; replay: string | undefined } | undefined {
   if (message.role !== "user") {
     return undefined;
   }
+  const compaction = message.parts.some(
+    (part) => part.type === "compaction" || part.metadata?.compaction_continue === true,
+  );
+  if (compaction && mode === "baseline") {
+    return undefined;
+  }
   const sourceRanges = messageSourceRanges(message);
-  const texts = message.parts.flatMap((part) => {
+  const texts: string[] = [];
+  let replayParts: string[] | undefined;
+  for (const part of message.parts) {
     const visibleText = visibleTextPart(part, sourceRanges);
     if (visibleText !== undefined) {
-      return [visibleText];
-    }
-    if (
+      texts.push(visibleText);
+      replayParts?.push(visibleText);
+    } else if (
+      mode === "activity" &&
       part.type === "file" &&
       part.mime !== undefined &&
       (part.mime.startsWith("image/") || part.mime === "application/pdf")
     ) {
-      return [`[Attached ${part.mime}: ${part.filename ?? "file"}]`];
+      replayParts ??= texts.slice();
+      replayParts.push(`[Attached ${part.mime}: ${part.filename ?? "file"}]`);
     }
-    return [];
-  });
-  return texts.length > 0 ? normalizeUserText(texts.join("\n")) : undefined;
-}
-
-function directHumanText(message: OpenCodeExportMessage): string | undefined {
-  if (
-    message.role !== "user" ||
-    message.parts.some((part) => part.type === "compaction") ||
-    message.parts.some((part) => part.metadata?.compaction_continue === true)
-  ) {
-    return undefined;
   }
-  const texts = visibleTextParts(message);
-  if (texts.length === 0) {
-    return undefined;
-  }
-  const text = normalizeUserText(texts.join("\n"));
-  return !text || text === OPENCODE_SHELL_SENTINEL ? undefined : text;
+  const text = texts.length > 0 ? normalizeUserText(texts.join("\n")) : undefined;
+  return {
+    direct: compaction || !text || text === OPENCODE_SHELL_SENTINEL ? undefined : text,
+    replay: replayParts ? normalizeUserText(replayParts.join("\n")) : text,
+  };
 }
 
 function latestMessageId(current: string | null, candidate: string): string {
@@ -322,8 +312,7 @@ function latestMessageId(current: string | null, candidate: string): string {
 function latestBaselineHumanMessageId(messages: OpenCodeExportMessage[]): string | null {
   let latest: string | null = null;
   for (const message of messages) {
-    const text = directHumanText(message);
-    if (text !== undefined) {
+    if (userMessageText(message, "baseline")?.direct !== undefined) {
       latest = latestMessageId(latest, message.id);
     }
   }
@@ -352,7 +341,6 @@ export async function linkContinuedOpenCodeSession(
       },
     };
   } catch {
-    // Liveness metadata is optional; continuation success must survive baseline failure.
     return { sessionKey };
   }
 }
@@ -366,7 +354,6 @@ async function classifyChangedProbe(
     return undefined;
   }
   if (indicator.seq < marker.seq) {
-    // OpenCode migrations may reset event_sequence while preserving the session.
     return {
       kind: "activity",
       sessionKey: probe.sessionKey,
@@ -382,33 +369,23 @@ async function classifyChangedProbe(
   let latestExternalMessageId: string | undefined;
   const earlierUserTexts: Array<string | undefined> = [];
   for (const message of messages) {
-    const text = directHumanText(message);
-    const replay =
-      text !== undefined &&
-      earlierUserTexts.slice(-OPENCODE_REPLAY_LOOKBACK_USER_MESSAGES).includes(text);
+    const text = userMessageText(message, "activity");
+    if (!text) {
+      continue;
+    }
     const newerThanMarker =
       marker.lastHumanMessageId === null || message.id > marker.lastHumanMessageId;
-    if (text !== undefined && message.createdAt !== undefined && newerThanMarker) {
-      // Consume complete user-shaped rows even when replay/self-echo filtering suppresses
-      // them, so a later own-text window cannot turn an old row into new activity.
+    if (text.direct !== undefined && message.createdAt !== undefined && newerThanMarker) {
       lastHumanMessageId = latestMessageId(lastHumanMessageId, message.id);
-    }
-    if (
-      text !== undefined &&
-      !replay &&
-      message.createdAt !== undefined &&
-      newerThanMarker &&
-      isExternalUserText(probe, text)
-    ) {
-      humanTurns += 1;
-      occurredAt = Math.max(occurredAt ?? 0, message.createdAt);
-      latestExternalMessageId = message.id;
-    }
-    if (message.role === "user") {
-      earlierUserTexts.push(normalizedMessageText(message));
-      if (earlierUserTexts.length > OPENCODE_REPLAY_LOOKBACK_USER_MESSAGES) {
-        earlierUserTexts.shift();
+      if (!earlierUserTexts.includes(text.direct) && isExternalUserText(probe, text.direct)) {
+        humanTurns += 1;
+        occurredAt = Math.max(occurredAt ?? 0, message.createdAt);
+        latestExternalMessageId = message.id;
       }
+    }
+    earlierUserTexts.push(text.replay);
+    if (earlierUserTexts.length > OPENCODE_REPLAY_LOOKBACK_USER_MESSAGES) {
+      earlierUserTexts.shift();
     }
   }
   const nextMarker = { seq, lastHumanMessageId };
@@ -434,7 +411,6 @@ export async function checkOpenCodeUpstreamActivity(
   try {
     indicators = await readIndicators([...new Set(eligible.map((probe) => probe.threadId))]);
   } catch {
-    // A failed batch read confirms nothing about whether any thread still exists.
     return [];
   }
   const { results: outcomes } = await runTasksWithConcurrency({
@@ -446,7 +422,6 @@ export async function checkOpenCodeUpstreamActivity(
       try {
         return await classifyChangedProbe(probe, indicator);
       } catch {
-        // Export failures are transient reads, not evidence that a thread was deleted.
         return undefined;
       }
     }),

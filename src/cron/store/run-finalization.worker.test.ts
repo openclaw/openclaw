@@ -1,16 +1,27 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import * as bundledChannels from "../../channels/plugins/bundled.js";
 import { runWithSqliteWorkerStateContext as withWorkerState } from "../../infra/sqlite-worker-state-context.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
+import {
+  createOutboundTestPlugin,
+  createDirectOutboundTestAdapter,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
+import { decideFailureAlertTargets } from "../service/failure-alerts.js";
 import { claimCronRecoveryReceipt } from "../service/run-recovery.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
+import { mutateCronExternalStateInWorker } from "./external-state.worker.js";
 import { mutateCronJobsInWorker } from "./guarded-mutation.worker.js";
 import { cronStoreKey } from "./key.js";
 import { loadCronStoreFromDatabase } from "./load.kernel.js";
@@ -42,6 +53,16 @@ const finalize = (
       ],
     },
   });
+
+function finalizeWithoutQueueRead(...args: Parameters<typeof finalize>) {
+  const sql = observeHostDataSql();
+  try {
+    finalize(...args);
+    expect(sql.queries.filter((query) => query.includes("delivery_queue_entries"))).toEqual([]);
+  } finally {
+    sql.restore();
+  }
+}
 
 it("commits execution, delivery, and history once despite an owner edit and a duplicate terminal result", async () => {
   await withOpenClawTestState({ label: "cron-terminal-result" }, async (fixture) => {
@@ -116,6 +137,92 @@ it("commits execution, delivery, and history once despite an owner edit and a du
   });
 });
 
+it.each([
+  { gateway: "bundled plugin", origin: "bundled", workerLooksUp: false },
+  { gateway: "installed plugin", origin: "global", workerLooksUp: true },
+  { gateway: "no decision", origin: undefined, workerLooksUp: true },
+] as const)(
+  "resolves the failure alert in the worker after the Gateway prepared it with $gateway",
+  async ({ origin, workerLooksUp }) => {
+    await withOpenClawTestState({ label: "cron-gateway-alert-match" }, async (fixture) => {
+      const startedAt = Date.now();
+      const storePath = fixture.statePath("cron", "jobs.json");
+      const job = createDueIsolatedJob({
+        id: "alert-match",
+        nowMs: startedAt,
+        nextRunAtMs: startedAt,
+      });
+      job.schedule = { kind: "every", everyMs: 60_000, anchorMs: startedAt };
+      job.delivery = { mode: "announce", channel: "whatsapp", to: "team" };
+      job.failureAlert = { after: 1, channel: "whatsapp", to: "owner" };
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const receipt = claimCronRecoveryReceipt(storePath, job, startedAt, "main");
+      setActivePluginRegistry(
+        createTestRegistry([
+          {
+            pluginId: "whatsapp",
+            source: "test",
+            ...(origin ? { origin } : {}),
+            plugin: createOutboundTestPlugin({
+              id: "whatsapp",
+              outbound: createDirectOutboundTestAdapter({ channel: "whatsapp" }),
+              messaging: { normalizeTarget: (raw) => raw.trim() },
+            }),
+          },
+        ]),
+      );
+      const failureAlertTargetMatches = origin
+        ? decideFailureAlertTargets({ defaultAgentId: "main" }, [job])
+        : undefined;
+      resetPluginRuntimeStateForTest();
+      const lookup = vi
+        .spyOn(bundledChannels, "getBundledChannelPlugin")
+        .mockReturnValue(undefined);
+      try {
+        const { outcome } = withWorkerState(
+          { environment: { OPENCLAW_STATE_DIR: fixture.stateDir } },
+          () =>
+            finalizeCronRunsInWorker(openOpenClawStateDatabase(), {
+              storeKey: cronStoreKey(storePath),
+              snapshot: {
+                nowMs: startedAt + 10,
+                defaultAgentId: "main",
+                failureAlertTargetMatches,
+                outcomes: [
+                  {
+                    job,
+                    jobId: job.id,
+                    runReceipt: receipt,
+                    startedAt,
+                    endedAt: startedAt + 10,
+                    status: "error",
+                    error: "synthetic failure",
+                    errorReason: undefined,
+                    completionStatus: "failed",
+                    deliveryState: {
+                      status: "not-delivered",
+                      failureNotification: { status: "not-requested" },
+                    },
+                  },
+                ],
+              },
+            }),
+        );
+        expect(outcome.notifications).toMatchObject([
+          { kind: "failure-alert", route: { channel: "whatsapp", to: "owner" } },
+        ]);
+        if (workerLooksUp) {
+          expect(lookup).toHaveBeenCalledWith("whatsapp");
+        } else {
+          expect(lookup).not.toHaveBeenCalled();
+        }
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+  },
+);
+
 it.each([undefined, "timeout"] as const)(
   "persists the prepared failure reason %s without provider inference",
   async (errorReason) => {
@@ -166,6 +273,12 @@ it.each(["cancel", "disable", "quiet check"] as const)(
         schedule: { kind: "every", everyMs: 60_000, anchorMs: now },
         state: { nextRunAtMs: now, lastRunStatus: "ok", lastRunAtMs: now - 60_000 },
       });
+      if (terminalAction === "quiet check") {
+        original.trigger = { script: "return { fire: false }" };
+        original.delivery = { mode: "announce", channel: "matrix", to: "!quiet:example" };
+        original.state.lastDelivered = false;
+        original.state.lastDeliveryStatus = "unknown";
+      }
       await saveCronStore(storeKey, { version: 1, jobs: [original] });
       await closeOpenClawStateDatabaseAsync();
       const database = openOpenClawStateDatabase();
@@ -175,7 +288,6 @@ it.each(["cancel", "disable", "quiet check"] as const)(
         const claim = () =>
           requestCronRunsInWorker(database, { storeKey, nowMs: attemptAt, requests: [request] });
         const current = () => loadCronStoreFromDatabase(database.db, storeKey).store.jobs[0]!;
-        // Each retry replaces its unstarted receipt while preserving the pending slot.
         for (let index = 0; index < 2; index += 1) {
           expect(claim().accepted).toHaveLength(1);
           const run = drainCronQueueInWorker(database, {
@@ -220,14 +332,13 @@ it.each(["cancel", "disable", "quiet check"] as const)(
         const retried = claim().accepted[0]!;
         expect(retried.runReceipt.receiptId).not.toBe(request.receiptId);
         if (terminalAction === "quiet check") {
-          // A check that runs and finds nothing ends the waiting episode it recovered from.
           const [run] = drainCronQueueInWorker(database, {
             storeKey,
             nowMs: attemptAt,
             requests: [],
             maxConcurrentRuns: 1,
           }).launches;
-          finalize(database, storeKey, attemptAt, {
+          finalizeWithoutQueueRead(database, storeKey, attemptAt, {
             ...run!,
             status: "ok",
             errorReason: undefined,
@@ -239,7 +350,6 @@ it.each(["cancel", "disable", "quiet check"] as const)(
           expect(current().state.admissionDeferred).toBeUndefined();
           return;
         }
-        // The final decision is authoritative even after a backward clock adjustment.
         if (terminalAction === "cancel") {
           cancelCronRequestsInWorker(database, {
             storeKey,
@@ -334,7 +444,6 @@ it("preserves a durable claim when its runtime queue marker is absent", async ()
     expect(first.accepted).toHaveLength(1);
     await closeOpenClawStateDatabaseAsync();
     const db = openOpenClawStateDatabase().db;
-    // An offline fixture repair loses the marker but must not release the durable claim.
     db.prepare("UPDATE cron_jobs SET state_json = ? WHERE store_key = ? AND job_id = ?").run(
       JSON.stringify(job.state),
       storeKey,
@@ -371,7 +480,6 @@ it("keeps requested occurrences and siblings intact when activation rolls back",
     expect((await queue.request(requests)).accepted).toHaveLength(2);
     await closeOpenClawStateDatabaseAsync();
     const database = openOpenClawStateDatabase();
-    // Install the fault after admission on the connection this storage operation owns.
     database.db.exec(`CREATE TRIGGER fail_queue_activation
       BEFORE UPDATE OF state_json ON cron_jobs
       WHEN NEW.job_id = 'failing' AND json_extract(NEW.state_json, '$.runningAtMs') IS NOT NULL
@@ -488,7 +596,6 @@ it("keeps checks beyond three queued in due order, off the run slots", async () 
     await queue.request(jobs.map((job) => scheduled(storeKey, job, job.state.nextRunAtMs!)));
     const launch = async () => (await queue.drain([], 3)).launches.map(({ job }) => job.id);
     const first = await queue.drain([], 3);
-    // The long runs take every run slot; three checks start anyway, and early and late wait.
     expect(first.launches.map(({ job }) => job.id)).toEqual([
       "w1",
       "w2",
@@ -504,8 +611,6 @@ it("keeps checks beyond three queued in due order, off the run slots", async () 
         type: "cron.reconcileRunSlot",
         input: { storeKey, jobId: fired.jobId, receiptId: fired.receiptId },
       });
-    // A fired condition waits for a run slot, and frees its check for the earliest waiter; it
-    // takes the next slot that opens.
     expect(await fire()).toMatchObject({
       runSlot: false,
       job: { state: { runSlotWaitReceiptId: fired.receiptId } },
@@ -513,7 +618,6 @@ it("keeps checks beyond three queued in due order, off the run slots", async () 
     expect(await launch()).toEqual(["early"]);
     await queue.drain([], 4);
     expect(await fire()).toMatchObject({ runSlot: true });
-    // The check still waiting was never started, so a restart keeps its occurrence.
     await queue.recover();
     const late = (await queue.read()).jobs.find((job) => job.id === "late")!;
     expect(late.state).toMatchObject({ nextRunAtMs: now, queuedAtMs: now });
@@ -544,12 +648,113 @@ it("gives freed run slots to fired conditions and queued runs in due order", asy
         input: { storeKey, jobId: watch.id, receiptId: watch.state.runningReceiptId! },
       });
     expect(await fire()).toMatchObject({ runSlot: false });
-    // The first free slot goes to the run due before the condition fired, not to the condition.
     expect(await launch(3)).toEqual(["older"]);
     expect(await fire()).toMatchObject({ runSlot: false });
-    // The next goes to the fired condition, ahead of the run due after it.
     expect(await launch(4)).toEqual([]);
     expect(await fire()).toMatchObject({ runSlot: true });
     expect(await launch(5)).toEqual(["newer"]);
+  });
+});
+
+it("keeps a review offer across runs and drops only the offer when the definition changes", async () => {
+  await withOpenClawTestState({ label: "cron-review" }, async (fixture) => {
+    const start = Date.now();
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const job = createDueIsolatedJob({ id: "disk", nowMs: start, nextRunAtMs: start });
+    job.schedule = { kind: "every", everyMs: 60_000, anchorMs: start };
+    job.payload = { kind: "agentTurn", message: "Check disk usage and say so above 85%." };
+    job.agentId = "main";
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const database = openOpenClawStateDatabase();
+    const inWorker = <T>(work: () => T) =>
+      withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, work);
+    const offer = { kind: "prompt" as const, message: "Check disk usage.", reason: "Shorter." };
+    inWorker(() =>
+      mutateCronExternalStateInWorker(database, {
+        storeKey: cronStoreKey(storePath),
+        jobId: job.id,
+        change: {
+          kind: "review",
+          review: { reviewedAtMs: start, configRevision: resolveCronJobConfigRevision(job), offer },
+        },
+        snapshot: { nowMs: start },
+      }),
+    );
+    const review = async () => (await loadCronStore(storePath)).jobs[0]?.state.review;
+    expect(await review()).toMatchObject({ reviewedAtMs: start, offer });
+    inWorker(() =>
+      finalizeCronRunsInWorker(database, {
+        storeKey: cronStoreKey(storePath),
+        snapshot: {
+          nowMs: start + 60_010,
+          defaultAgentId: "main",
+          outcomes: [
+            {
+              job,
+              jobId: job.id,
+              startedAt: start + 60_000,
+              endedAt: start + 60_010,
+              status: "ok",
+              errorReason: undefined,
+              completionStatus: "succeeded",
+              deliveryState: { status: "not-requested", failureNotification: notRequested },
+            },
+          ],
+        },
+      }),
+    );
+    expect(await review()).toMatchObject({ offer });
+    inWorker(() =>
+      mutateCronJobsInWorker(database, {
+        storeKey: cronStoreKey(storePath),
+        jobMutation: {
+          kind: "update",
+          id: job.id,
+          patch: { payload: { kind: "agentTurn", message: "Check disk usage hourly." } },
+          options: { captured: false },
+        },
+        snapshot: { nowMs: start + 120_000 },
+      }),
+    );
+    expect(await review()).toEqual({
+      reviewedAtMs: start,
+      configRevision: resolveCronJobConfigRevision(job),
+    });
+  });
+});
+
+it("does not read announcement receipts for an admitted none run after a delivery edit", async () => {
+  await withOpenClawTestState({ label: "cron-admitted-no-announcement" }, async (fixture) => {
+    const startedAt = Date.now();
+    const storePath = fixture.statePath("cron", "jobs.json");
+    const job = createDueIsolatedJob({
+      id: "no-announcement",
+      nowMs: startedAt,
+      nextRunAtMs: startedAt,
+    });
+    job.delivery = { mode: "none" };
+    job.state.runningAtMs = startedAt;
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const receipt = claimCronRecoveryReceipt(storePath, job, startedAt, "main");
+    job.state.runningReceiptId = receipt.receiptId;
+    await saveCronStore(storePath, {
+      version: 1,
+      jobs: [{ ...job, delivery: { mode: "announce", channel: "matrix", to: "!new:example" } }],
+    });
+    const database = openOpenClawStateDatabase();
+    withWorkerState({ environment: { OPENCLAW_STATE_DIR: fixture.stateDir } }, () => {
+      finalizeWithoutQueueRead(database, cronStoreKey(storePath), startedAt + 10, {
+        job,
+        runReceipt: receipt,
+        status: "ok",
+        errorReason: undefined,
+        completionStatus: "succeeded",
+        deliveryState: {
+          status: "not-requested",
+          failureNotification: notRequested,
+        },
+      });
+    });
+    expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("ok");
   });
 });

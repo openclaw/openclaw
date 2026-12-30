@@ -18,7 +18,6 @@ import {
   resolveLegacyHeartbeatIntervalMs,
 } from "./doctor-heartbeat-legacy.js";
 
-/** Warn without rewriting an operator's legacy session or delivery target. */
 export async function describeHeartbeatSessionTargetIssues(cfg: OpenClawConfig): Promise<string[]> {
   const warnings: string[] = [];
   const sessionScope = cfg.session?.scope ?? "per-sender";
@@ -31,9 +30,6 @@ export async function describeHeartbeatSessionTargetIssues(cfg: OpenClawConfig):
       continue;
     }
     const normalizedSession = configuredSession.toLowerCase();
-    // `main` / `global` resolve to the agent main session via
-    // `resolveLegacyHeartbeatSession`; missing entries fall back to the same key
-    // and are repaired elsewhere — don't double-warn here.
     if (
       normalizedSession === "main" ||
       normalizedSession === "global" ||

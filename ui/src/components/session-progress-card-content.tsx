@@ -164,20 +164,20 @@ export function ProgressRuntime(props: {
       ? (["running", "queued", "waiting", "failed", "stopped"] as const).flatMap((state) =>
           runtime.children?.[state]
             ? [
-                t(`sessionProgressCard.runtime.${state}`, {
-                  count: String(runtime.children[state]),
-                }),
+                state === "waiting" && runtime.waitingOn
+                  ? t("sessionProgressCard.runtime.waitingOn", { names: runtime.waitingOn })
+                  : t(`sessionProgressCard.runtime.${state}`, {
+                      count: String(runtime.children[state]),
+                    }),
               ]
             : [],
         )
       : [];
     if (parts.length) {
-      return [
-        props.terminalOutcome ? t(`sessionProgressCard.outcome.${props.terminalOutcome}`) : "",
-        t("sessionProgressCard.runtime.children", { activity: parts.join(" · ") }),
-      ]
-        .filter(Boolean)
-        .join(" · ");
+      if (props.terminalOutcome) {
+        parts.unshift(t(`sessionProgressCard.outcome.${props.terminalOutcome}`));
+      }
+      return parts.join(" · ");
     }
     if (runtime.hasActiveSubagentRun) {
       return t("sessionProgressCard.runtime.delegated");
@@ -189,7 +189,7 @@ export function ProgressRuntime(props: {
       return t("sessionProgressCard.runtime.queuedSelf");
     }
     return t(
-      props.hasActiveRun && props.sessionStatus !== "done"
+      props.hasActiveRun
         ? "sessionProgressCard.runtime.working"
         : "sessionProgressCard.runtime.idle",
     );

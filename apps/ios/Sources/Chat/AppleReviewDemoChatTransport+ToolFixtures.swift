@@ -316,6 +316,71 @@ enum ToolActivityFixtures {
         return (nested, activity)
     }
 
+    static func activityOutcomes() throws -> [AnyCodable] {
+        try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+        [
+          {"role":"user","content":[{"type":"text","text":"Prepare the release notes."}]},
+          {"role":"assistant","stopReason":"stop","__openclaw":{"id":"outcomes"},"content":[
+            {"type":"text","text":"I checked the release files."},
+            {"type":"toolCall","name":"edit","id":"change","arguments":{"path":"Theme.swift",
+             "oldText":"a\nb\nc\nd","newText":"e\nf\ng\nh\ni\nj\nk\nl\nm\nn\no\np"}},
+            {"type":"tool_result","name":"edit","id":"change","text":"Updated"},
+            {"type":"toolCall","name":"read","id":"skipped","arguments":{"path":"Release.md"}},
+            {"type":"toolCall","name":"exec","id":"timed","arguments":{"command":"swift test --filter Chat"}},
+            {"type":"tool_result","name":"exec","id":"timed","isError":true,
+             "details":{"status":"timeout"},"text":"The checks exceeded the time limit."},
+            {"type":"toolCall","name":"exec","id":"failed","arguments":{"command":"swiftlint --strict"}},
+            {"type":"tool_result","name":"exec","id":"failed","isError":true,"text":"The linter failed."}]}
+        ]
+        """#.utf8))
+    }
+
+    static func outcomeStatuses() throws -> [OpenClawChatHistoryActivity] {
+        try JSONDecoder().decode([OpenClawChatHistoryActivity].self, from: Data(#"""
+        [{"messageId":"outcomes","items":[
+            {"itemId":"change","toolCallId":"change","kind":"tool","title":"Check",
+             "name":"edit","phase":"end","status":"completed"},
+            {"itemId":"skipped","toolCallId":"skipped","kind":"tool","title":"Check",
+             "name":"read","phase":"end","status":"skipped"},
+            {"itemId":"timed","toolCallId":"timed","kind":"tool","title":"Check",
+             "name":"exec","phase":"end","status":"failed"},
+            {"itemId":"failed","toolCallId":"failed","kind":"tool","title":"Check",
+             "name":"exec","phase":"end","status":"failed"}]}
+        ]
+        """#.utf8))
+    }
+
+    static func commandGroup() throws -> [AnyCodable] {
+        try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+        [
+          {"role":"user","timestamp":1795640000000,"__openclaw":{"id":"prompt","runId":"checks"},
+           "content":[{"type":"text","text":"Check local readiness before the release."}]},
+          {"role":"assistant","provider":"openai","model":"gpt-5.4","phase":"commentary",
+           "__openclaw":{"id":"start","runId":"checks"},"content":[
+             {"type":"text","text":"I’ll probe the three local services first."}]},
+          {"role":"assistant","provider":"openai","model":"gpt-5.4","stopReason":"toolUse",
+           "__openclaw":{"id":"probes","runId":"checks"},"content":[
+             {"type":"toolCall","name":"exec","id":"first","arguments":{"command":"curl -I localhost:3000"}},
+             {"type":"tool_result","name":"exec","id":"first","text":"OK"},
+             {"type":"toolCall","name":"exec","id":"second","arguments":{"command":"curl -I localhost:3001"}},
+             {"type":"tool_result","name":"exec","id":"second","isError":true,
+              "exitCode":1,"text":"Service unavailable"},
+             {"type":"toolCall","name":"exec","id":"third","arguments":{"command":"curl -I localhost:3002"}}]},
+          {"role":"assistant","provider":"openai","model":"gpt-5.4","phase":"commentary",
+           "__openclaw":{"id":"retry-note","runId":"checks"},"content":[
+             {"type":"text","text":"I’ll retry the check with a longer timeout."}]},
+          {"role":"assistant","provider":"openai","model":"gpt-5.4","stopReason":"toolUse",
+           "__openclaw":{"id":"retry-call","runId":"checks"},"content":[
+             {"type":"toolCall","name":"exec","id":"retry",
+              "arguments":{"command":"curl --head --silent --connect-timeout 10 localhost:3001/health"}},
+             {"type":"tool_result","name":"exec","id":"retry","isError":true,"exitCode":1,"text":"Still unavailable"}]},
+          {"role":"assistant","provider":"openai","model":"gpt-5.4","phase":"final_answer","stopReason":"stop",
+           "__openclaw":{"id":"answer","runId":"checks","recordTimestampMs":1795640014000},
+           "content":[{"type":"text","text":"One service is ready. Two still need attention."}]}
+        ]
+        """#.utf8))
+    }
+
     /// Retained Claude CLI calls contain their own result. Empty thinking envelopes between them
     /// carry a signature, but no text for the reader.
     static func imageReview() throws -> [AnyCodable] {
@@ -363,7 +428,7 @@ enum ToolActivityFixtures {
                 + #""__openclaw":{"id":"\#(run)-\#(clock)","runId":"\#(run)"},"#
                 + #""content":[{"type":"text","text":"\#(text)"}]}"#)
         }
-        func tool(_ run: String, _ model: String, _ name: String, _ args: String, _ result: String) {
+        func tool(_ run: String, _ model: String, _ name: String, _ args: String, _ result: String, exit: Int? = nil) {
             let author = model.hasPrefix("gpt")
                 ? #""provider":"openai","model":"\#(model)""#
                 : #""provider":"anthropic","model":"\#(model)""#
@@ -371,11 +436,31 @@ enum ToolActivityFixtures {
             row(#"{"role":"assistant",\#(author),"stopReason":"toolUse","timestamp":@T,"#
                 + #""__openclaw":{"id":"\#(id)","runId":"\#(run)"},"content":[{"type":"toolCall","#
                 + #""id":"\#(id)","name":"\#(name)","arguments":\#(args)}]}"#)
+            let outcome = exit.map { #""isError":true,"details":{"exitCode":\#($0)}"# } ?? #""isError":false"#
             row(#"{"role":"toolResult","timestamp":@T,"__openclaw":{"id":"\#(id)-result","runId":"\#(run)"},"#
-                + #""toolCallId":"\#(id)","toolName":"\#(name)","isError":false,"#
+                + #""toolCallId":"\#(id)","toolName":"\#(name)",\#(outcome),"#
                 + #""content":[{"type":"text","text":"\#(result)"}]}"#)
         }
         let claude = "claude-opus-5-5"
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-counted-activity-fixture") {
+            let run = "release"
+            user("prompt", run, "Resize the previews and fix the lint error.")
+            say(run, claude, "I’ll check the preview sizes first.", phase: nil, stop: "toolUse")
+            for index in 1...4 {
+                tool(run, claude, "read", #"{"path":"Preview\#(index).swift"}"#, "Read")
+            }
+            for index in 1...3 {
+                tool(run, claude, "exec", #"{"command":"ls preview-\#(index)"}"#, "Done")
+            }
+            say(run, claude, "I’ll split the thumbnails into parallel tasks.", phase: nil, stop: "toolUse")
+            for index in 1...3 {
+                let receipt = #"{\"status\":\"accepted\",\"childSessionKey\":\"agent:main:subagent:thumb-\#(index)\"}"#
+                tool(run, claude, "sessions_spawn", #"{"label":"Thumbnail \#(index)"}"#, receipt)
+            }
+            tool(run, claude, "exec", #"{"command":"swiftlint --strict"}"#, "Identifier Name Violation", exit: 1)
+            say(run, claude, "One lint check needs attention.", phase: nil, stop: "stop")
+            return try JSONDecoder().decode([AnyCodable].self, from: Data("[\(rows.joined(separator: ","))]".utf8))
+        }
         user("tp-user-1", "tp-claude", "Why is the build red?")
         say("tp-claude", claude, "I’ll check the latest build log first.", phase: nil, stop: "toolUse")
         tool("tp-claude", claude, "read", #"{"path":"build/latest.log"}"#, "error: missing import")
@@ -399,6 +484,39 @@ enum ToolActivityFixtures {
         if ProcessInfo.processInfo.arguments
             .contains("--openclaw-cli-live-turn-fixture") { return try self.cliLiveTurn() }
         return nil
+    }
+
+    static func commandHistory(sessionKey: String) throws -> [AnyCodable]? {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--openclaw-tool-sheet-fixture") {
+            return try self.toolSheetHistory(sessionKey: sessionKey)
+        }
+        return arguments.contains("--openclaw-single-command-fixture") ? try self.singleCommand() : nil
+    }
+
+    private static func toolSheetHistory(sessionKey: String) throws -> [AnyCodable] {
+        if sessionKey == "agent:main:subagent:fixture-prices" {
+            return [AnyCodable(["role": "assistant", "content": "The nonstop fare is $340."])]
+        }
+        return try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+        [{"role":"user","content":[{"type":"text","text":"Check the project and compare flight prices."}]},
+         {"role":"assistant","stopReason":"toolUse","provider":"claude-cli","content":[
+           {"type":"toolcall","id":"install","name":"exec","arguments":{"command":"pnpm install"}},
+           {"type":"tool_result","id":"install","name":"exec","text":"Installed","details":{"durationMs":21000}}]},
+         {"role":"assistant","stopReason":"toolUse","provider":"claude-cli","content":[
+           {"type":"toolcall","id":"lint","name":"exec","arguments":{"command":"swiftlint --strict"}},
+           {"type":"tool_result","id":"lint","name":"exec","isError":true,"details":{"exitCode":1,"durationMs":4000},
+            "text":"ChatTheme.swift:41:9: error:\nIdentifier Name Violation\nDone linting! Found 1 violation."}]},
+         {"role":"assistant","stopReason":"toolUse","provider":"claude-cli","content":[
+           {"type":"toolcall","id":"prices","name":"sessions_spawn","arguments":{"label":"Compare flight prices"}},
+           {"type":"tool_result","id":"prices","name":"sessions_spawn","text":"Accepted",
+            "details":{"status":"accepted","childSessionKey":"agent:main:subagent:fixture-prices"}}]},
+         {"role":"assistant","stopReason":"toolUse","provider":"claude-cli","content":[
+           {"type":"toolcall","id":"tests","name":"exec","arguments":{"command":"pnpm test --filter chat"}},
+           {"type":"tool_result","id":"tests","name":"exec","text":"All chat tests passed."}]},
+         {"role":"assistant","stopReason":"stop","provider":"claude-cli","content":[
+           {"type":"text","text":"The chat tests passed. One lint issue remains."}]}]
+        """#.utf8))
     }
 
     private static func sentMessages() throws -> [AnyCodable] {

@@ -7,7 +7,6 @@ import {
   type KitchenSinkResourcePhase,
 } from "./kitchen-sink-resources.mts";
 
-// Fixed inputs belong to the Kitchen Sink calibration contract, not production policy.
 export const KITCHEN_RESOURCE_CONTROLS = {
   iterations: 10_000_000,
   checksum: 633_235_013,
@@ -66,7 +65,6 @@ export type KitchenSinkCalibration = {
   error?: string;
 };
 
-/** Exercise the fixture through real RPCs; preserve partial evidence on failure. */
 export async function calibrateKitchenSinkResources(options: {
   pluginId: string;
   rpc: (method: string, params: Record<string, unknown>) => Promise<unknown>;
@@ -144,8 +142,6 @@ export async function calibrateKitchenSinkResources(options: {
       assert(receipt.active && receipt.timerActive);
       assert.equal(receipt.timerIntervalMs, KITCHEN_RESOURCE_CONTROLS.intervalMs);
       const deadline = performance.now() + 5_000;
-      // Poll state, never retry allocation. RPC overhead and probes are part of
-      // this one completed control step, not a claimed RPC throughput count.
       while (performance.now() < deadline) {
         const progress = await state("timerProgress", {});
         assert(progress.active && progress.timerActive);
@@ -166,7 +162,6 @@ export async function calibrateKitchenSinkResources(options: {
     await phase("control-reset", async () =>
       assertReset(await state("reset", { action: "reset" })),
     );
-    // Stop must release held resources. Reset-only stop proof would be vacuous.
     await phase("control-reacquire", async () => {
       const bufferState = await state("stopBuffer", {
         action: "buffer",
@@ -213,7 +208,6 @@ export async function calibrateKitchenSinkResources(options: {
       result.runtime = runtime as NonNullable<KitchenSinkCalibration["runtime"]>;
       options.assertDisabled(await options.rpc("plugins.list", {}));
     });
-    // summarizeResourcePhase rejects a different PID and missing observations.
     const stoppedTimers = stopped.activeResourceChanges!.Timeout ?? 0;
     signal(
       "timerRetirement",

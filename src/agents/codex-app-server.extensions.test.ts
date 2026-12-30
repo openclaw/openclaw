@@ -58,8 +58,6 @@ function writeMiddleware(
 }
 
 function createBundledTempDir(): string {
-  // Bundled-only extension points are tested from the dist-runtime shape because
-  // production rejects equivalent registrations from arbitrary plugin paths.
   delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
   const dir = createTempPluginDir(tempDirs, "openclaw-codex-ext-", {
     parentDir: path.join(process.cwd(), "dist-runtime", "extensions"),

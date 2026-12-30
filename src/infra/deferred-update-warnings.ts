@@ -10,13 +10,6 @@ type DeferredUpdateWarningOptions = {
   readUpdateRun?: () => Pick<UpdateRunRecord, "steps"> | undefined;
 };
 
-/**
- * Retire model warnings only after the selected run records completion. Plugin
- * warnings retire when their obligation leaves the pending ledger, a later warning
- * supersedes them, or the caller reports that plugin's final state itself.
- * Matches both shipped warning forms without reading retired migration reports.
- * Messages are ordered oldest first.
- */
 export async function readRetiredDeferredUpdateWarnings(
   messages: readonly (string | undefined)[],
   options: DeferredUpdateWarningOptions = {},
@@ -60,11 +53,6 @@ export async function readRetiredDeferredUpdateWarnings(
   return retired;
 }
 
-/**
- * Drops warnings a later repair in the same pass settled or superseded, such as
- * post-session plugin migrations finishing after config preflight reported them
- * pending. The ledger is authoritative; an unreadable ledger keeps every warning.
- */
 export async function retainCurrentDeferredUpdateWarnings(
   warnings: readonly string[],
   options: DeferredUpdateWarningOptions = {},
@@ -75,7 +63,6 @@ export async function retainCurrentDeferredUpdateWarnings(
   return warnings.filter((warning) => !retired.has(warning));
 }
 
-/** Keep the original process outcome while replacing its settled warning projection. */
 export function retireDeferredUpdateStepWarnings(
   step: UpdateStepResult,
   retired: ReadonlySet<string>,

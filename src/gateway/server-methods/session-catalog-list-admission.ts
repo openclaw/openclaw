@@ -43,7 +43,6 @@ export class SessionCatalogListAdmission {
       }
       release = await this.permits.acquire({ signal });
       if (!release) {
-        // No deadline is supplied, so null means caller cancellation.
         throw signal?.reason;
       }
     }
@@ -69,7 +68,6 @@ export class SessionCatalogListAdmission {
     signal?: AbortSignal,
     timing?: SessionCatalogListTiming,
   ): Promise<T> {
-    // A list holds its slot until complete; sparse scans may delay the same provider.
     return this.run(
       async () => {
         for (;;) {

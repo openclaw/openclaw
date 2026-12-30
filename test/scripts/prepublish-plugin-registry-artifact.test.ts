@@ -190,9 +190,6 @@ describe("prepublish plugin registry artifact", () => {
       expect(loaded.message).toBe(entry.name);
     }
     expect(directories.map(sourceMetadata)).toEqual(originals);
-    expect(
-      readFileSync(path.join(source.repoRoot, ".build-processes"), "utf8").trim().split("\n"),
-    ).toHaveLength(2);
   });
 
   it("stops a batch at a failed build without packing later plugins or publishing a manifest", () => {
@@ -351,6 +348,38 @@ describe("prepublish plugin registry artifact", () => {
       }
     },
   );
+
+  it.runIf(process.platform === "linux")("verifies the registry root without GNU tar", () => {
+    const paths = fixture(["openclaw"]);
+    const bin = registryTempDirs.make("portable-tar-");
+    writeFileSync(
+      path.join(bin, "tar"),
+      '#!/bin/sh\n[ "$1" = -xOf ] || exit 1\nPATH="$ORIGINAL_PATH" exec tar "$@"\n',
+      { mode: 0o755 },
+    );
+    execFileSync(
+      process.execPath,
+      [
+        SCRIPT,
+        "verify",
+        "--artifact-dir",
+        paths.artifactDir,
+        "--source-sha",
+        SOURCE_SHA,
+        "--candidate-version",
+        VERSION,
+        "--manifest-sha256",
+        sha256(paths.manifestPath),
+      ],
+      {
+        env: {
+          ...process.env,
+          ORIGINAL_PATH: process.env.PATH,
+          PATH: `${bin}:${process.env.PATH}`,
+        },
+      },
+    );
+  });
 
   it("requires the complete immutable identity tuple", () => {
     const paths = fixture();

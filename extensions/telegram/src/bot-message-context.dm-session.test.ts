@@ -21,6 +21,7 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { getReplyFromConfig } from "openclaw/plugin-sdk/reply-runtime";
 import {
   deleteSessionEntry,
@@ -29,7 +30,7 @@ import {
   upsertSessionEntry,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   apiCalls,
   chat,
@@ -220,8 +221,6 @@ describe("Telegram recorded session destinations", () => {
         ],
       ]);
       const selected = entry(selectedSessionKey, "main");
-      // Inbound metadata can create a row before the resolver; only real reply
-      // initialization records the session start and interaction timestamps.
       expect(selected?.sessionStartedAt).toBeGreaterThanOrEqual(startedAt);
       expect(selected?.lastInteractionAt).toBeGreaterThanOrEqual(startedAt);
       for (const sessionKey of wrongSessionKeys) {
@@ -408,6 +407,75 @@ describe("Telegram recorded session destinations", () => {
     expect(entry(sessionKey)).toBeUndefined();
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
+
+  it.each(["implicit", "missing", "renamed", "explicit", "media", "first task"] as const)(
+    "respects Telegram DM topic naming through native ingress: %s",
+    async (scenario) => {
+      cfg.channels = { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } };
+      const label = vi
+        .spyOn(replyRuntime, "generateConversationLabel")
+        .mockResolvedValue("Invoice review");
+      onTestFinished(() => label.mockRestore());
+      const bot = await createBot(false, true, cfg, true);
+      const topic = { message_thread_id: 77, is_topic_message: true };
+      const text = (body: string) => receive(bot, { ...commandMessage(body), ...topic });
+      if (scenario !== "missing") {
+        await receive(
+          bot,
+          serviceMessage({
+            ...topic,
+            forum_topic_created: {
+              name: scenario === "first task" ? "Review an i..." : "hey",
+              icon_color: 7322096,
+              is_name_implicit: scenario === "explicit" ? undefined : true,
+            },
+          }),
+        );
+      }
+      if (scenario === "implicit" || scenario === "missing" || scenario === "renamed") {
+        await text("hey");
+        expect(label).not.toHaveBeenCalled();
+        const session = entry(privateTopicKey);
+        if (!session) {
+          throw new Error("Missing greeting session");
+        }
+        await upsertSessionEntry({
+          storePath,
+          sessionKey: privateTopicKey,
+          entry: { ...session, systemSent: true },
+        });
+        await text("/model acp-antigravity/test-model");
+        expect(label).not.toHaveBeenCalled();
+        if (scenario === "renamed") {
+          await receive(bot, serviceMessage({ ...topic, forum_topic_edited: { name: "Manual" } }));
+        }
+      }
+      if (scenario === "media") {
+        await receive(bot, serviceMessage({ ...topic, photo, caption: "hey" }));
+      } else {
+        await text("Review an invoice");
+      }
+      const edits = () => apiCalls.mock.calls.filter(([method]) => method === "editForumTopic");
+      if (scenario === "renamed" || scenario === "explicit") {
+        expect(label).not.toHaveBeenCalled();
+        expect(edits()).toHaveLength(0);
+        expect(entry(privateTopicKey)?.topicName).toBe(scenario === "renamed" ? "Manual" : "hey");
+        return;
+      }
+      await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe("Invoice review"));
+      expect(label).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          userMessage: scenario === "media" ? "hey" : "Review an invoice",
+        }),
+      );
+      expect(edits()).toEqual([
+        [
+          "editForumTopic",
+          expect.objectContaining({ message_thread_id: 77, name: "Invoice review" }),
+        ],
+      ]);
+    },
+  );
 
   it("learns reply topic names and restores them after plugin-state reopen", async () => {
     const bot = await createBot(false, true, cfg);

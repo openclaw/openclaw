@@ -10,7 +10,6 @@ import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 import { sharedProfileDirectoryProjection } from "../../lib/reactive/shared-application-projections.ts";
 
-// The Gateway context is document-wide; the last observed avatar releases its listener.
 const avatarGatewayContext = projectSource(null, {
   read: readAvatarGatewayContext,
   subscribe: (_source, notify) => registerAvatarGatewayReset(notify),
@@ -37,7 +36,6 @@ export function useIdentityAvatarView(
   });
 }
 
-/** Reset notification invalidates the projection; reads follow the owner's synchronous publication. */
 export function useAvatarGatewayContext() {
   return avatarGatewayContext.read;
 }

@@ -1,4 +1,3 @@
-// Fast help renderer for setup/onboard/configure without loading full CLI startup.
 import { Command, CommanderError } from "commander";
 import { VERSION } from "../version.js";
 import { getCommandPathWithRootOptions, isSimpleCommandHelpInvocation } from "./argv.js";
@@ -7,7 +6,6 @@ import { configureProgramHelp } from "./program/help.js";
 const SETUP_ONBOARD_CONFIGURE_HELP_COMMANDS = new Set(["setup", "onboard", "configure"]);
 
 export async function tryOutputSetupOnboardConfigureHelp(argv: string[]): Promise<boolean> {
-  // Register only the requested command so help stays quick and avoids config/plugin startup.
   if (!isSimpleCommandHelpInvocation(argv, SETUP_ONBOARD_CONFIGURE_HELP_COMMANDS)) {
     return false;
   }

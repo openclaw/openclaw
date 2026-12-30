@@ -108,6 +108,21 @@ it.each(["success", "empty", "failure"])(
   },
 );
 
+it("keeps native resource capabilities out of the ordinary MCP tool catalog", async () => {
+  const { request, load } = fixture();
+  request.mockResolvedValueOnce(
+    page([
+      {
+        ...server("docs", { search: { inputSchema: { type: "object" } } }),
+        serverCapabilities: { resources: { listChanged: true } },
+      },
+    ]),
+  );
+  const catalog = await load({ mcpServerNames: ["docs"] });
+  expect(catalog?.tools.map((tool) => tool.toolName)).toEqual(["search"]);
+  expect(catalog?.servers.docs).not.toHaveProperty("resources");
+});
+
 it("does not start a new Codex process when the binding has no live client", async () => {
   const { load } = fixture(false);
   await expect(load()).resolves.toBeUndefined();

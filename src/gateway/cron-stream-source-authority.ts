@@ -8,7 +8,6 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 export const CRON_STREAM_SOURCE_CHANGED =
   "The operator authority that authorized this stream is no longer current; re-enable it from an authenticated turn.";
 
-/** Restores the native process's original full grant, never the mutable payload's source. */
 export async function prepareCronStreamSourceAuthority(params: {
   job: CronStoredJob;
   scheduleKey: string;
@@ -18,12 +17,8 @@ export async function prepareCronStreamSourceAuthority(params: {
   revoked: () => void;
 }): Promise<{ isCurrent: () => boolean; release: () => void } | undefined> {
   const { job } = params;
-  // Sandbox execution already retains its original operator through the sandbox target owner.
-  const snapshot = job.streamSandbox ? undefined : job.streamOperatorSource;
-  if (
-    !snapshot &&
-    (job.streamSandbox || !job.operatorSource?.source.snapshot.openclawIdPrincipal)
-  ) {
+  const snapshot = job.streamOperatorSource;
+  if (job.streamSandbox) {
     return { isCurrent: () => true, release: () => {} };
   }
   let active = true;
@@ -32,7 +27,6 @@ export async function prepareCronStreamSourceAuthority(params: {
     try {
       params.assertCurrent();
     } catch {
-      // A normal stop/replacement already owns teardown; it is not a grant failure.
       return;
     }
     params.revoked();
@@ -62,9 +56,9 @@ export async function prepareCronStreamSourceAuthority(params: {
     };
     const { restoreScheduledAutomationOperator } = await import("./operator-run-recovery.js");
     restored = await restoreScheduledAutomationOperator({
-      hostCommand: true,
+      executionHost: "gateway",
       agentId: tryResolveCronJobEffectiveAgentId(job, context.cron.getDefaultAgentId()),
-      source: { kind: "gateway", snapshot },
+      source: "kind" in snapshot ? snapshot : { kind: "gateway", snapshot },
       context,
       assertCurrent,
     });

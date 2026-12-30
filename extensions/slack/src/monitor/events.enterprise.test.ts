@@ -1,4 +1,3 @@
-// Slack tests cover Enterprise Grid event registration boundaries.
 import { describe, expect, it, vi } from "vitest";
 import { registerSlackCommonEvents, registerSlackWorkspaceEvents } from "./events.js";
 import { createSlackSystemEventTestHarness } from "./events/system-event-test-harness.js";

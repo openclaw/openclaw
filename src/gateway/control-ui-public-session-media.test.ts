@@ -122,7 +122,6 @@ describe("public session media", () => {
       const policy = response.setHeader.mock.calls.find(
         ([name]) => name === "Content-Security-Policy",
       )?.[1];
-      // The opaque sandbox, closed network, and same-origin embedding are the public contract.
       for (const directive of [
         "default-src 'none'",
         "connect-src 'none'",

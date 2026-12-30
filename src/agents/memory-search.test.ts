@@ -28,14 +28,10 @@ const multimodalSearch = (overrides: Search = {}): Search => ({
 });
 const asConfig = (cfg: OpenClawConfig): OpenClawConfig => ({
   ...cfg,
-  // Provider registries are supplied explicitly below; plugin loading belongs
-  // to its integration tests and would turn these pure config cases into cold scans.
   plugins: cfg.plugins ?? { enabled: false },
 });
 
 function registerBaseMemoryEmbeddingProviders(options?: { includeGemini?: boolean }): void {
-  // Register provider contracts locally so config tests do not depend on the
-  // plugin loader or live embedding backends.
   for (const [id, defaultModel] of [
     ["openai", "text-embedding-3-small"],
     ["ollama", "nomic-embed-text"],
@@ -286,6 +282,90 @@ describe("memory search config", () => {
     expect(resolveMemorySearchSyncConfig(cfg, "main")).toStrictEqual(expected.sync);
   });
 
+  it.each<[string, Search, Search, string, number | undefined]>([
+    [
+      "a different provider uses its own model and dimensions",
+      { provider: "openai", model: "text-embedding-3-small", outputDimensionality: 1536 },
+      { provider: "ollama" },
+      "nomic-embed-text",
+      undefined,
+    ],
+    [
+      "explicit model and dimensions override a different provider",
+      { provider: "openai", model: "text-embedding-3-small", outputDimensionality: 1536 },
+      { provider: "ollama", model: "mxbai-embed-large", outputDimensionality: 512 },
+      "mxbai-embed-large",
+      512,
+    ],
+    [
+      "an empty override inherits the configured model and dimensions",
+      { provider: "openai", model: "text-embedding-3-large", outputDimensionality: 1024 },
+      {},
+      "text-embedding-3-large",
+      1024,
+    ],
+    [
+      "the same explicit provider inherits the configured model and dimensions",
+      { provider: "openai", model: "text-embedding-3-large", outputDimensionality: 1024 },
+      { provider: "openai" },
+      "text-embedding-3-large",
+      1024,
+    ],
+  ])("resolves provider-specific defaults: %s", (_name, defaults, overrides, model, dimensions) => {
+    expect(resolve(defaults, overrides)).toMatchObject({ model, outputDimensionality: dimensions });
+  });
+
+  it("does not inherit another provider's input labels or model prefixes", () => {
+    expect(
+      resolve(
+        {
+          provider: "openai-compatible",
+          inputType: "retrieval",
+          queryInputType: "query",
+          documentInputType: "passage",
+          queryInstruction: "search_query: ",
+          inputFormat: { query: "query: ", document: "passage: " },
+        },
+        { provider: "ollama" },
+      ),
+    ).toMatchObject({
+      inputType: undefined,
+      queryInputType: undefined,
+      documentInputType: undefined,
+      queryInstruction: undefined,
+      inputFormat: undefined,
+    });
+  });
+
+  it("keeps explicit input labels and model prefixes when switching providers", () => {
+    expect(
+      resolve(
+        {
+          provider: "ollama",
+          inputType: "old-task",
+          queryInputType: "old-query",
+          documentInputType: "old-document",
+          queryInstruction: "old: ",
+          inputFormat: { query: "old: ", document: "old: " },
+        },
+        {
+          provider: "openai-compatible",
+          inputType: "retrieval",
+          queryInputType: "query",
+          documentInputType: "passage",
+          queryInstruction: "search_query: ",
+          inputFormat: { query: "query: ", document: "passage: " },
+        },
+      ),
+    ).toMatchObject({
+      inputType: "retrieval",
+      queryInputType: "query",
+      documentInputType: "passage",
+      queryInstruction: "search_query: ",
+      inputFormat: { query: "query: ", document: "passage: " },
+    });
+  });
+
   it("merges defaults and overrides", () => {
     const resolved = resolve(
       {
@@ -313,6 +393,7 @@ describe("memory search config", () => {
           " docs ",
           { path: "../team-notes", pattern: "runbooks/**/*.md" },
         ],
+        excludePaths: [" ./memory/dreaming/ ", "  ", "/archive/**"],
       },
       {
         extraPaths: [
@@ -320,6 +401,7 @@ describe("memory search config", () => {
           { path: "../team-notes", pattern: "runbooks/**/*.md" },
           { path: "../team-notes", pattern: "decisions/**/*.md" },
         ],
+        excludePaths: ["memory/dreaming/**", "notes\\old\\"],
       },
     );
     expect(resolved?.extraPaths).toEqual([
@@ -328,6 +410,7 @@ describe("memory search config", () => {
       { path: "../team-notes", pattern: "runbooks/**/*.md" },
       { path: "../team-notes", pattern: "decisions/**/*.md" },
     ]);
+    expect(resolved?.excludePaths).toEqual(["memory/dreaming/**", "archive/**", "notes/old/**"]);
   });
 
   it("normalizes multimodal settings", () => {

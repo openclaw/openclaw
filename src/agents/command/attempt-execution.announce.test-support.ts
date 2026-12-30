@@ -100,7 +100,9 @@ function deliveryCase(
     sourceReplyDeliveryMode: "message_tool_only",
     disableMessageTool: false,
     expectedDisableTools: !messageAllowed,
-    ...(messageAllowed ? { expectedToolsAllow: ["message"] } : {}),
+    ...(messageAllowed
+      ? { expectedToolsAllow: overrides.runtimeToolsAllow ?? REQUESTER_TOOLS }
+      : {}),
     ...overrides,
   };
 }
@@ -153,9 +155,7 @@ export const SUBAGENT_ANNOUNCE_CLAUDE_CLI_DELIVERY_CASES = [
   deliveryCase("an untrusted completion handoff", { trustedInternalHandoff: false }),
 ];
 
-export const SUBAGENT_ANNOUNCE_EMBEDDED_DELIVERY_CASES = [
-  { ...messageOnly, expectedToolsAllow: REQUESTER_TOOLS },
-];
+export const SUBAGENT_ANNOUNCE_EMBEDDED_DELIVERY_CASES = [messageOnly];
 
 export function createSubagentAnnounceSessionStore(
   requesterSessionKey: string,
@@ -234,7 +234,6 @@ export const INTER_SESSION_REPLY_POLICY_CASES = [
     undefined,
     { spawnDepth: 1 },
   ],
-  // A sessions_create session keeps spawn lineage but receives sends as a peer.
   [
     "required",
     "agent:main:dashboard:independent-peer",
@@ -244,7 +243,6 @@ export const INTER_SESSION_REPLY_POLICY_CASES = [
     undefined,
     INDEPENDENT_SESSION_ENTRY,
   ],
-  // Its opening task still owes a result, whichever opening source the gateway records.
   [
     "result-required",
     "agent:main:dashboard:independent-spawn-opening",

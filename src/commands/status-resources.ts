@@ -1,6 +1,5 @@
 import type { StatusSummary } from "../status/summary.js";
 
-/** Render server-reported facts only, including incomplete heap/policy coverage. */
 export function buildStatusResourceRows(resources: StatusSummary["resources"]) {
   if (!resources) {
     return [];

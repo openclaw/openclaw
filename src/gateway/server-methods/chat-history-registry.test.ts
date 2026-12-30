@@ -142,10 +142,7 @@ it.each(["chat.history", "chat.startup"] as const)(
           expect(initial.resolution).toMatchObject({ ok: true, key: scope.sessionKey });
         }
         clearSubagentRunsReadCacheForTest();
-        using prepareProcesses = vi.spyOn(
-          backgroundProcesses,
-          "prepareRunningBackgroundProcessCount",
-        );
+        using prepareProcesses = vi.spyOn(backgroundProcesses, "prepareBackgroundProcessActivity");
         const parse = vi.spyOn(JSON, "parse");
         try {
           const delta = await request(initial.deltaCursor);

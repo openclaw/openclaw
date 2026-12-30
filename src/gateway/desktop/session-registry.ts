@@ -27,7 +27,6 @@ export class DesktopSessionStoppedError extends Error {
 type DesktopSessionObserver = {
   control: boolean;
   operatorName?: string;
-  /** Epoch the observer token was minted against; a stale token must not reach a newer entry. */
   ownerEpoch: number;
   close(code: number, reason: string): void;
 };
@@ -37,20 +36,17 @@ type DesktopSessionAcquireResult = {
   auth?: "vnc-password" | "ard-account";
   vncPassword?: string;
   resolveAudio?: () => DesktopAudioSource | undefined;
-  /** Internal setup detail; project only a fixed availability code to viewers. */
   readonly audioUnavailableReason?: string;
 };
 
 type DesktopSessionAcquireRequest = {
   sourceKey: string;
   ownerEpoch: number;
-  /** Lifecycle events stop this exact owner; the stop promise joins initialization. */
   start: (
     isCurrent: () => boolean,
     stop: () => Promise<void>,
   ) => Promise<DesktopSessionAcquireResult>;
   teardown?: () => Promise<void>;
-  /** Release source resources only after initialization and transport teardown have joined. */
   dispose?: () => Promise<void>;
 };
 
@@ -75,7 +71,6 @@ type DesktopSessionEntry = {
   pendingStreams: Map<string, { stream: Duplex; reservation: { release(): void } }>;
 };
 
-/** Owns per-source desktop sessions and their connected observer lifetimes. */
 export function createDesktopSessionRegistry() {
   const entries = new Map<string, DesktopSessionEntry>();
   const owners = new Set<DesktopSessionEntry>();
@@ -116,20 +111,16 @@ export function createDesktopSessionRegistry() {
   const closeObserver = (observer: DesktopSessionObserver, code: number, reason: string) => {
     try {
       observer.close(code, reason);
-    } catch {
-      // Observer cleanup remains authoritative when the transport close callback fails.
-    }
+    } catch {}
   };
 
   const stopEntry = (entry: DesktopSessionEntry, retryFailed = true): Promise<void> => {
     if (entry.stopPromise && (!entry.stopFailed || !retryFailed)) {
       return entry.stopPromise;
     }
-    // Publish cleanup ownership before observer callbacks can reenter Stop.
     const stopped = createDeferredCore();
     entry.stopPromise = stopped.promise;
     entry.stopFailed = false;
-    // Idle expiry and transport exit have no caller to report cleanup failure to.
     void stopped.promise.catch((error: unknown) => {
       log.warn(`Desktop session cleanup failed: ${String(error)}`, { sourceKey: entry.sourceKey });
     });
@@ -154,8 +145,6 @@ export function createDesktopSessionRegistry() {
         entry.readySettled = true;
         entry.ready.reject(new DesktopSessionStoppedError());
       }
-      // Teardown brackets initialization so a source can stop the currently published
-      // transport, then dispose anything initialization publishes before it settles.
       await entry.teardown?.();
       await entry.initialization?.catch(() => undefined);
       await entry.teardown?.();
@@ -168,7 +157,6 @@ export function createDesktopSessionRegistry() {
         }
       })
       .then(stopped.resolve, (error: unknown) => {
-        // Only a lifecycle stop retries cleanup; acquisition reuses the recorded failure.
         entry.stopFailed = true;
         stopped.reject(error);
       });
@@ -184,7 +172,6 @@ export function createDesktopSessionRegistry() {
         }
       },
     );
-    // Each owner reports its failure; background callers may leave the joined result unawaited.
     void stopped.catch(() => undefined);
     return stopped;
   };
@@ -204,7 +191,6 @@ export function createDesktopSessionRegistry() {
 
   const waitForReady = async (entry: DesktopSessionEntry): Promise<DesktopSessionStartResult> => {
     const result = await entry.ready.promise;
-    // Every observation gets an idle attachment window, including same-epoch reuse.
     scheduleLinger(entry);
     return result;
   };
@@ -244,7 +230,6 @@ export function createDesktopSessionRegistry() {
       if (!isCurrent(entry)) {
         return;
       }
-      // A replacement owns source resources only after its predecessor has drained.
       entry.teardown = request.teardown;
       entry.dispose = request.dispose;
       const result = await request.start(
@@ -282,7 +267,6 @@ export function createDesktopSessionRegistry() {
   }
 
   function attachObserver(sourceKey: string, observer: DesktopSessionObserver) {
-    // A stale control token must never evict the controller of a newer owner.
     const entry = entryForOwner(sourceKey, observer.ownerEpoch);
     if (
       !entry?.readySettled ||
@@ -296,7 +280,6 @@ export function createDesktopSessionRegistry() {
       const previous = entry.controller;
       entry.observers.delete(previous);
       entry.controller = undefined;
-      // WebSocket close reasons allow 123 UTF-8 bytes, including the takeover marker.
       const reason = observer.operatorName
         ? `control-taken:${observer.operatorName}`
         : "control-taken";
@@ -337,7 +320,6 @@ export function createDesktopSessionRegistry() {
     const previous = entry.controller;
     entry.observers.delete(previous);
     entry.controller = undefined;
-    // The observer bridge retires input synchronously; the UI reconnects view-only.
     closeObserver(previous, 4000, "control-taken:Agent");
     notifyControl(entry);
     scheduleLinger(entry);
@@ -394,7 +376,6 @@ export function createDesktopSessionRegistry() {
         ticket = pending;
         const operation = invoke();
         invocation = operation;
-        // A stream invocation settles only after its splice closes; it cannot signal readiness.
         const finished = operation.then((result) => {
           throw new Error(
             result.error?.message?.trim() || "node desktop stream closed before attachment",
@@ -449,7 +430,6 @@ export function createDesktopSessionRegistry() {
     };
   }
 
-  /** Keep an active desktop consumer alive independently of browser observers. */
   function retainActivity(sourceKey: string, ownerEpoch: number) {
     const entry = entryForOwner(sourceKey, ownerEpoch);
     return entry?.readySettled ? retain(entry, entry.activities) : undefined;
@@ -514,10 +494,6 @@ export function createDesktopSessionRegistry() {
     );
   }
 
-  /**
-   * Retires only owners strictly older than the claimant. An equal epoch shares the
-   * session, so fencing must not tear down a peer that claimed the same generation.
-   */
   function stopSuperseded(sourceKey: string, ownerEpoch: number): Promise<void> {
     return stopEntries(
       [...owners].filter((entry) => entry.sourceKey === sourceKey && entry.ownerEpoch < ownerEpoch),
@@ -536,6 +512,8 @@ export function createDesktopSessionRegistry() {
     claimStream,
     createStream,
     retainActivity,
+    hasSession: (sourceKey: string, ownerEpoch: number) =>
+      Boolean(entryForOwner(sourceKey, ownerEpoch)),
     hasActivity: (sourceKey: string, ownerEpoch: number) => {
       const entry = entryForOwner(sourceKey, ownerEpoch);
       return Boolean(

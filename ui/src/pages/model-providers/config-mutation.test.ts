@@ -211,7 +211,6 @@ describe("model provider config patches", () => {
         config,
         await submitDefaults({ ...defaults, ...readModelBehaviorConfig({}) }),
       );
-    // Promoting a saved fallback and switching back must not drop it from the chain.
     actions.onSubagentChange("fixture/backup");
     expect(await saved()).toEqual({
       agents: {

@@ -3,7 +3,6 @@ import { Show } from "solid-js";
 import type { PaneLayout as NativePaneLayout } from "./chat-pane-layout-view.tsx";
 type RealPaneProps = Parameters<typeof NativePaneLayout>[0];
 
-// Browser files share a module graph, so their pane mock must accept either fixture's data.
 export function createPaneLayoutFixture(RealPaneLayout: typeof NativePaneLayout) {
   function PaneLayout<Props extends object>(props: {
     layout: { component: (props: Props) => JSX.Element; props: Props } | RealPaneProps["layout"];

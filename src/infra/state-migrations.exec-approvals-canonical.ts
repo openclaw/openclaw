@@ -49,7 +49,6 @@ export function hasLegacySqliteExecApprovals(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-/** The existing exec-policy Doctor owner holds exclusive maintenance for the entire repair. */
 export async function repairLegacySqliteExecApprovals(
   env: NodeJS.ProcessEnv,
 ): Promise<MigrationMessages> {

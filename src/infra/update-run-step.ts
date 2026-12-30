@@ -18,7 +18,6 @@ function diagnosticStepKey(kind: string, name: string, index: number): string {
   );
 }
 
-/** Preserve the failed outcome without attaching command or working-directory metadata. */
 export function createUpdateStepFailureError(step: ResultStep): Error {
   return new Error(summarizeUpdateStepFailure(step), {
     cause: {
@@ -34,7 +33,6 @@ export function createUpdateStepFailureError(step: ResultStep): Error {
   });
 }
 
-/** Physical process success does not erase a failed inspection or incomplete termination. */
 export function isFailedUpdateStep(
   step: Pick<
     UpdateStepResult,
@@ -67,7 +65,6 @@ export function isUpdatePostInstallVerificationDeferred(step: ResultStep): boole
   );
 }
 
-/** Preserve producer-classified diagnostics without turning successful inventory into warnings. */
 export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] {
   const text = (value: string) => truncateUtf16Safe(value, UPDATE_RUN_TEXT_LIMIT);
   const failed = isFailedUpdateStep(step);
@@ -99,8 +96,6 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
           : null,
       }
     : undefined;
-  // An explicit empty list records settled warnings without regrading the
-  // original advisory exit as a failure or recreating its warning from display text.
   const warnings = step.warnings ?? (step.advisory ? [step.advisory.message] : []);
   return [
     {
@@ -115,7 +110,6 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
         step.stderrTail
           ? truncateUtf16Safe(step.stderrTail, 8192)
           : undefined,
-      // A completed retry replaces diagnostics from the previous attempt with the same ID.
       failureFacts:
         step.failureFacts?.length && !step.advisory ? step.failureFacts.slice(0, 5) : undefined,
       configWriteRefusal,
@@ -159,7 +153,6 @@ export function updateRunStepsFromResultStep(step: ResultStep): UpdateRunStep[] 
   ];
 }
 
-/** Project current warnings and late diagnostics without reopening or regrading history. */
 export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "steps">>(
   record: T,
   additionalSteps: readonly UpdateStepResult[],
@@ -170,8 +163,6 @@ export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "ste
   const steps = new Map(record.steps.map((step) => [step.step, step]));
   for (const step of additionalSteps) {
     if (step.warnings !== undefined) {
-      // Explicit warnings replace the owner's previous list, including settlement.
-      // Match generated keys exactly; a prefix can include another step's warnings.
       for (let index = 0; index < UPDATE_RUN_DIAGNOSTIC_LIMIT; index++) {
         steps.delete(diagnosticStepKey("warning", step.name, index));
       }
@@ -187,8 +178,6 @@ export function projectUpdateRunResultSteps<T extends Pick<UpdateRunRecord, "ste
 }
 
 export function updateRunWarningMessages(steps: readonly UpdateRunStep[]): string[] {
-  // Earlier updates stored a completed retirement as a warning as well as a
-  // normal completion receipt. Treat the durable receipt as settled on read.
   const modelRetirementCompleted = steps.some(
     (step) => step.step === "finalize:doctor:model-retirement" && step.status === "completed",
   );
@@ -206,7 +195,6 @@ export function updateRunWarningMessages(steps: readonly UpdateRunStep[]): strin
   ];
 }
 
-/** Shared bounded receipt for history and rollback-readable diagnostics. */
 export function formatUpdateDoctorLintReceipt(
   step: Pick<
     UpdateStepResult,

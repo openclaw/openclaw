@@ -5,15 +5,13 @@ description: Regenerate OpenClaw release changelog sections from git history bef
 
 # OpenClaw Changelog Update
 
-Use this for changelog rewrites and GitHub release-note source text. For regular
-beta/stable, prepare complete notes before final-source qualification when
-possible; Code SHA may then also be Release SHA. Editorial work may overlap
-Code validation. Do not rerun it per validation-recovery backport; when backports
-replace the Code SHA, rerun it once after the final Code SHA is green, as a
-genuine CHANGELOG-only descendant under the existing product-evidence reuse
-policy ([timing](../release-openclaw-maintainer/references/preparation.md#changelog-and-release-notes)). For
-extended-stable, run it before final exact-head validation and tagging. Do not
-rerun it for tooling retries, resumed publication, or promotion.
+Use this for changelog rewrites and GitHub release-note source text. For beta,
+stable, and extended-stable, prepare notes that cover the candidate before
+publish-purpose qualification. If a recovery backport replaces the Code SHA,
+review the new range and refresh any stale audit before dispatching replacement
+qualification ([timing](../release-openclaw-maintainer/references/preparation.md#changelog-and-release-notes)).
+Do not rerun it for tooling-only retries with unchanged candidate source,
+resumed publication, or promotion.
 Use it with `release-openclaw-maintainer`; this skill owns changelog content,
 ordering, grouping, and attribution discipline.
 
@@ -77,9 +75,10 @@ present, and index together. Initial generation retains the section format in
   selected release with its merge base or the nearest reachable older release.
 - Target ref: the exact product-complete history being documented. Its
   contribution-record target must be an ancestor of the final release target;
-  it need not name a not-yet-created changelog commit. Include any later fixes
-  before finalizing notes. Final notes may be committed before qualification,
-  or afterward as a CHANGELOG-only descendant of a green Code SHA.
+  it need not name a not-yet-created changelog commit. Account for later product
+  fixes before qualifying the updated Code SHA. Editorial-only changes may
+  follow as a CHANGELOG-only descendant of a green Code SHA under the existing
+  product-evidence reuse policy.
 - Canonical main ref: current `origin/main`, fetched before verification. Release
   notes cite the original merged main PR when the same work is carried by a
   backport. A release-branch PR is used only while no forward-port exists on

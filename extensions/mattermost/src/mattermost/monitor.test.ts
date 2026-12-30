@@ -179,7 +179,7 @@ describe("mattermost monitor authz", () => {
           },
         },
       },
-      result: { ok: true, commandAuthorized: true, kind: "group", chatType: "group" },
+      result: { ok: true, commandAuthorized: true },
     },
   ])("$name", async ({ params, result }) => {
     expect(await authorizeMattermostCommandInvocation({ ...command, ...params })).toMatchObject(

@@ -4,7 +4,6 @@ import * as authStore from "../agents/auth-profiles/store-runtime.js";
 import * as cliAuthEpoch from "../agents/cli-auth-epoch.js";
 import { resolveCliBackendConfig } from "../agents/cli-backends.js";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
-// OpenClaw test helpers build runtime environments for rescue tests.
 import {
   fingerprintAuthProfileOwnerShape,
   fingerprintOpaqueRuntimeOwner,
@@ -72,7 +71,6 @@ export async function createSystemAgentSelectedProfileTestBinding(
 }
 
 export type SystemAgentPluginMetadataTestSnapshot = {
-  /** Rebind one prepared inventory to the exact authored config under test. */
   bind: (
     params: Parameters<typeof resolvePluginMetadataSnapshot>[0],
   ) => ReturnType<typeof resolvePluginMetadataSnapshot>;
@@ -83,7 +81,6 @@ export type SystemAgentPluginMetadataTestSnapshot = {
   run: <T>(run: () => T, config?: OpenClawConfig) => T;
 };
 
-/** Install the contract-level selectable CLI backend used by core system-agent tests. */
 export function installSystemAgentClaudeCliBackendTestFixture(): () => void {
   cliBackendsTesting.setDepsForTest({
     resolveRuntimeCliBackends: () => [
@@ -112,7 +109,6 @@ export function installSystemAgentClaudeCliBackendTestFixture(): () => void {
   return () => cliBackendsTesting.resetDepsForTest();
 }
 
-/** Prepare one inventory; each test operation owns its scoped config and environment. */
 export function createSystemAgentPluginMetadataTestSnapshot(
   config: OpenClawConfig = {},
 ): SystemAgentPluginMetadataTestSnapshot {
@@ -186,7 +182,6 @@ export function expectSystemAgentAuditRecord(
   expectTestRecordFields(requireTestRecord(auditRecord.details, "audit details"), detailFields);
 }
 
-/** Build exact, revalidatable proof for a test config without reading host credentials. */
 export async function createSystemAgentVerifiedInferenceTestFixture(
   config: OpenClawConfig,
   snapshot?: SystemAgentConfigSnapshot,

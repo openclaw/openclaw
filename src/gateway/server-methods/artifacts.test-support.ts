@@ -10,7 +10,6 @@ import { expectRecordFields } from "../test-helpers.assertions.js";
 type ResponderCalls = Array<{ ok: boolean; payload?: unknown; error?: unknown }>;
 type ArtifactListPayload = { artifacts?: Array<Record<string, unknown>> };
 
-/** Transcript-format fixtures; access and lifetime suites retain the real facts owner. */
 export function artifactFixtureSessionFacts(
   params: Parameters<typeof prepareSessionMutationFacts>[0],
 ) {

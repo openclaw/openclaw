@@ -38,7 +38,6 @@ function guestScenario(
   overrides: ControlUiMockGatewayScenario = {},
 ): ControlUiMockGatewayScenario {
   return {
-    // The restricted role shape Visitor Access requires for invited guests.
     operatorScopes: ["operator.sessions.write"],
     operatorSessionCap: "view",
     presenceUsers: [{ self: true, id: sam.id, name: sam.label }],
@@ -83,11 +82,7 @@ async function expectQuietLanding(
 suite.define(() => {
   it("lands a guest from Home on the welcome session once, then leaves Home reachable", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
-      const gateway = await installMockGateway(
-        page,
-        // Any call after creation reports the existing session.
-        guestScenario(ready(false)),
-      );
+      const gateway = await installMockGateway(page, guestScenario(ready(false)));
       await page.goto(suite.server.baseUrl);
       await expectBrowser(page).toHaveURL(onSession(welcome.sessionId));
       await expectBrowser(page.getByText("Welcome to OpenClaw Team, Sam.")).toBeVisible();
@@ -95,9 +90,7 @@ suite.define(() => {
       expect((await gateway.waitForRequest(GUEST_WELCOME_ENSURE_METHOD)).params).toEqual({});
       expect(await visitedKeys(page)).toHaveLength(1);
 
-      // Home stays Home on the next load: the welcome redirect happens once per browser.
       await page.goto(`${suite.server.baseUrl}chat/main`);
-      // The reloaded page has a fresh mock Gateway; it is asked again and stays put.
       await gateway.waitForRequest(GUEST_WELCOME_ENSURE_METHOD);
       await page.waitForTimeout(500);
       await expectBrowser(page).toHaveURL((url) => url.pathname.endsWith("/chat/main"));
@@ -164,7 +157,6 @@ suite.define(() => {
         .filter({ hasText: "Couldn’t set up your welcome session. Try again." });
       await expectBrowser(failure).toContainText("Roboclaw is busy right now.");
       expect(await label.evaluate((el) => el.getBoundingClientRect().left)).toBe(pendingEdge);
-      // The rest of the UI stays usable while the failure is shown.
       await page.locator(`openclaw-app-sidebar [data-session-key="${shared.key}"]`).first().click();
       await expectBrowser(page.getByText("Onboarding notes.")).toBeVisible();
       await expectBrowser(failure).toBeVisible();
@@ -175,7 +167,6 @@ suite.define(() => {
       await failure.getByRole("button", { name: "Try again" }).click();
       await expectBrowser(page.locator(".chat-guest-welcome-status")).toHaveCount(0);
       expect(await gateway.getRequests(GUEST_WELCOME_ENSURE_METHOD)).toHaveLength(4);
-      // Retried from a deep link: setup finishes quietly without moving the guest.
       await expectBrowser(page).toHaveURL(onSession(shared.sessionId));
     });
   });

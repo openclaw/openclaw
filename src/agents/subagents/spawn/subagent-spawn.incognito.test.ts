@@ -19,18 +19,14 @@ import {
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
 import { createSubagentSessionStore } from "./subagent-session-store.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory subagent capability lookup opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory subagent capability lookup allocated a database worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory subagent capability lookup opened SQLite"));
+vi.mock(
+  "node:worker_threads",
+  memoryIO.worker("Memory subagent capability lookup allocated a database worker"),
+);
 
 const authority = { assertCurrent() {}, authorize() {} };
 const lifetime = { assertCurrent() {}, assertReadable() {} };
@@ -111,7 +107,6 @@ it.each([
   async ({ bound, crossAgent }) => {
     const parentKey = await create(parent, "capability-parent", { spawnDepth: 2 });
     const childOwner = crossAgent ? sibling : parent;
-    // Creation/lineage and inherited policy are owned by memory, session-patch and workspace tests.
     const childKey = await create(childOwner, "child", {
       spawnDepth: 3,
       spawnedBy: parentKey,

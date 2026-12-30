@@ -11,11 +11,13 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { runNodeWorkerWorkspaceTransfer } from "../../node-host/node-worker-transfer-client.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import type { NodeWorkerWorkspaceRetainEntry } from "../../worker/node-workspace-retain-protocol.js";
+import { coordinate } from "./placement-dispatch-coordinator.test-support.js";
 import { advancePlacementFixtureToActive } from "./placement-test-fixtures.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 import {
@@ -26,6 +28,7 @@ import {
   attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
   database,
+  pairedDeviceEnvironment,
   placements,
   readWorkerTurnTranscriptStorageRows,
   reconcileUnchangedLocalWorkspace,
@@ -47,7 +50,7 @@ import { workerWorkspaceResultStaging } from "./workspace-result-staging.js";
 import { REMOTE_WORKSPACE_MANIFEST_JS } from "./workspace-sync-scripts.js";
 
 function workspaceTunnel(
-  overrides: Partial<WorkerWorkspaceTunnelHandle> = {},
+  overrides: Partial<WorkerWorkspaceTunnelHandle>,
 ): WorkerWorkspaceTunnelHandle {
   return {
     environmentId: ENVIRONMENT_ID,
@@ -71,7 +74,7 @@ function claimLocalTurn(runId: string) {
 }
 
 function reconcileWorkspaceAfterTurn(
-  params: Parameters<typeof reconcileWorkspaceAfterTurnCore>[0],
+  params: Omit<Parameters<typeof reconcileWorkspaceAfterTurnCore>[0], "environments">,
 ) {
   return withWorkerTurnTranscriptDatabase(
     { ...params.transcriptTarget, sessionTarget: params.transcriptTarget },
@@ -79,7 +82,12 @@ function reconcileWorkspaceAfterTurn(
       assertCurrent() {},
       prepareAuthority: () => params.placements.prepareTurnClaimAuthority(params.turnClaim),
     },
-    (transcriptTarget) => reconcileWorkspaceAfterTurnCore({ ...params, transcriptTarget }),
+    (transcriptTarget) =>
+      reconcileWorkspaceAfterTurnCore({
+        ...params,
+        environments: { get: pairedDeviceEnvironment },
+        transcriptTarget,
+      }),
   );
 }
 
@@ -152,16 +160,23 @@ it.each(["reconcile", "cancel", "resume"] as const)(
     expect(notices).toMatchObject(
       stage === "cancel"
         ? []
-        : [{ display: true, details: { error: expect.stringContaining(expected.message) } }],
+        : [
+            {
+              display: true,
+              content: expect.stringContaining(
+                stage === "resume"
+                  ? expected.message
+                  : "Fix the cause, then send a message to save them.",
+              ),
+              details: { error: expect.stringContaining(expected.message) },
+            },
+          ],
     );
   },
 );
 
-it.each(
-  (["prior", "report"] as const).flatMap((phase) =>
-    (["current", "draining", "claim", "session"] as const).map((change) => ({ phase, change })),
-  ),
-)("revalidates $change settlement after $phase transcript hydration", async ({ phase, change }) => {
+const hydrationChanges = ["current", "draining", "claim", "session"] as const;
+it.each(hydrationChanges)("revalidates %s settlement after hydration", async (change) => {
   const placement = await activePlacement();
   const source = SessionManager.open(sessionTarget);
   source.appendMessage(
@@ -169,18 +184,15 @@ it.each(
   );
   const before = source.getPersistedEntries();
   const beforeRows = readWorkerTurnTranscriptStorageRows();
-  const claim = await claimLocalTurn(`hydrate-${phase}-${change}`);
+  const claim = await claimLocalTurn(`hydrate-${change}`);
   await placements.markWorkspaceResultPending(claim);
   const entered = createDeferred();
   const release = createDeferred();
   const open = SessionManager.openAsync.bind(SessionManager);
-  let reads = 0;
   const hydration = vi.spyOn(SessionManager, "openAsync").mockImplementation(async (...args) => {
     const manager = await open(...args);
-    if (++reads === (phase === "prior" ? 1 : 2)) {
-      entered.resolve();
-      await release.promise;
-    }
+    entered.resolve();
+    await release.promise;
     return manager;
   });
   const publish = vi.fn();
@@ -248,9 +260,7 @@ it.each(
     } else {
       expect(outcome).toMatchObject({ error: expect.any(Error) });
       expect(publish).not.toHaveBeenCalled();
-      if (phase === "prior") {
-        expect(quiesce).not.toHaveBeenCalled();
-      }
+      expect(quiesce).not.toHaveBeenCalled();
       if (change !== "session") {
         expect(SessionManager.open(sessionTarget).getPersistedEntries()).toEqual(before);
         expect(readWorkerTurnTranscriptStorageRows()).toEqual(beforeRows);
@@ -334,7 +344,93 @@ it("reports cleanup failure and reclaims the inputs before the next turn without
   expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
 });
 
-// Two worktrees cover concurrent publication; the upload barrier orders stale retention.
+it("dispatches a sessions_spawn child onto the parent's exact profile during a remote-exec turn", async () => {
+  const remote = path.join(await fs.realpath(root), "remote");
+  await fs.mkdir(remote);
+  const placement = await activePlacement(remote);
+  const tunnel = workspaceTunnel({
+    runWorkspaceCommand: async (command) =>
+      await runCommandWithTimeout([...command.argv], {
+        cwd: remote,
+        input: command.input,
+        timeoutMs: 5_000,
+      }),
+  });
+  const controller = new AbortController();
+  const entered = createDeferred<AbortSignal | undefined>();
+  const release = createDeferred();
+  const dispatch = vi.fn(
+    async (_request: unknown, _report: unknown, _authorize: unknown, signal?: AbortSignal) => {
+      entered.resolve(signal);
+      await release.promise;
+      signal?.throwIfAborted();
+      throw new Error("dispatch was not cancelled");
+    },
+  );
+  const coordinator = coordinate({ dispatch }, (_request, run, _authorize, signal) => run(signal));
+  const waitForInitialPlacement = vi.fn(coordinator.waitForInitialPlacement);
+  const input = turn("child-spawn");
+  const turnClaim = await claimLocalTurn(input.runId);
+  const child = {
+    sessionId: "child-session",
+    sessionKey: "agent:main:dashboard:cloud-child",
+    agentId: "main",
+  };
+  let placed: Promise<unknown> | undefined;
+  await withWorkerTurnTranscriptDatabase(
+    input,
+    {
+      assertCurrent() {},
+      prepareAuthority: () => placements.prepareTurnClaimAuthority(turnClaim),
+    },
+    () =>
+      executeRemoteExecTurnCore({
+        environments: { get: attachedEnvironment, startTunnel: async () => tunnel },
+        onHandoff: () => {},
+        placement,
+        placements,
+        workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
+        turn: input,
+        turnClaim,
+        workspace: { kind: "local", path: root },
+        childPlacement: { dispatchChild: coordinator.dispatch, waitForInitialPlacement },
+        runLocal: async () => {
+          const inherited = getPluginRuntimeGatewayRequestScope()?.inheritedChildPlacement;
+          expect(inherited?.parentSessionKey).toBe(placement.sessionKey);
+          placed = inherited!
+            .place(child, () => {}, controller.signal)
+            .catch((error: unknown) => error);
+          try {
+            const signal = await awaitGateBeforeSettlement(
+              entered.promise,
+              placed,
+              "dispatch did not start",
+            );
+            controller.abort();
+            expect(signal?.aborted).toBe(true);
+            expect(coordinator.isPlacementOperationInFlight(child.sessionId)).toBe(true);
+          } finally {
+            release.resolve();
+            await placed;
+          }
+          expect(coordinator.isPlacementOperationInFlight(child.sessionId)).toBe(false);
+          return { meta: { durationMs: 1 } };
+        },
+      }),
+  );
+
+  const parent = attachedEnvironment();
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(dispatch.mock.calls[0]?.[0]).toEqual({
+    ...child,
+    profileId: parent.profileId,
+    executionMode: "remote-exec",
+    inheritedProfile: { providerId: parent.providerId, profileSnapshot: parent.profileSnapshot },
+  });
+  expect(waitForInitialPlacement).not.toHaveBeenCalled();
+  expect(await placed).toBeInstanceOf(Error);
+});
+
 it.each([1, 2])(
   "reconciles %i completed turns when an older retention snapshot arrives after upload",
   async (count) => {
@@ -364,8 +460,6 @@ it.each([1, 2])(
     await fs.writeFile(path.join(payload, "result.bin"), bytes);
     const current = await captureWorkspaceManifest({ root: payload, baseCommit });
     const node = new NodeWorkerWorkspaceRuntime({ root: path.join(root, "node") });
-    // Model HTTP delivery only; command serialization, manifest verification, retention,
-    // claims, journals, and managed-worktree application all use their real owners.
     vi.mocked(runNodeWorkerWorkspaceTransfer).mockImplementation(async (input) => {
       await fs.mkdir(input.workspaceDir, { recursive: true });
       await git(input.workspaceDir, "init", "--quiet");
@@ -396,13 +490,18 @@ it.each([1, 2])(
       const identity = { sessionId, sessionKey: `agent:main:${sessionId}`, agentId: "main" };
       const transcriptTarget = { ...sessionTarget, ...identity };
       await upsertSessionEntryCore(transcriptTarget, { sessionId, updatedAt: Date.now() });
-      const placement = await advancePlacementFixtureToActive(placements, database, identity, {
-        environmentId,
-        ownerEpoch: 1,
-        remoteWorkspaceDir: `/worker/${sessionId}`,
-        workspaceBaseManifestRef: base.manifestRef,
-        seedEnvironment: "before-dispatch",
-      });
+      const placement = await advancePlacementFixtureToActive(
+        placements,
+        database,
+        { ...identity, executionMode: "worker-turn" },
+        {
+          environmentId,
+          ownerEpoch: 1,
+          remoteWorkspaceDir: `/worker/${sessionId}`,
+          workspaceBaseManifestRef: base.manifestRef,
+          seedEnvironment: "before-dispatch",
+        },
+      );
       const turnClaim = await placements.claimTurn({
         ...identity,
         owner: { kind: "worker", environmentId, ownerEpoch: 1 },

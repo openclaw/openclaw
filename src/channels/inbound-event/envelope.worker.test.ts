@@ -50,7 +50,6 @@ it("prepares fresh envelope timestamps without caller-thread SQL or creating mis
       sql.restore();
     }
 
-    // The canonical host connection commits independently of the worker's retained reader.
     writeSessionEntry(database, sessionKey, { sessionId: "timestamp-session", updatedAt: 120_000 });
     const refreshedSql = observeHostDataSql();
     try {

@@ -6,13 +6,11 @@ read_when:
 title: "Daytona"
 ---
 
-Run a persistent OpenClaw Gateway in a [Daytona](https://www.daytona.io) cloud
-sandbox: an isolated Linux environment with SSH access and built-in preview
-URLs, no VPS management required. OpenClaw comes pre-installed in the
-`daytona-medium` snapshot, so setup starts immediately after SSH.
+Run an OpenClaw Gateway in a [Daytona](https://www.daytona.io) cloud sandbox. OpenClaw
+comes pre-installed in the `daytona-medium` snapshot.
 
-Keep the Gateway on loopback and reach the dashboard through Daytona's signed
-preview URLs. Do not expose the Gateway port directly to the public internet.
+Keep the Gateway on loopback and open the dashboard through Daytona's signed preview URLs.
+Do not expose the Gateway port to the public internet.
 
 ## What you need
 
@@ -41,8 +39,8 @@ Verify the installation:
 daytona --version
 ```
 
-Older CLI versions miss newer sandbox commands; keep it current (for example
-`brew upgrade daytonaio/cli/daytona`).
+If a sandbox command is missing, update the CLI, for example with
+`brew upgrade daytonaio/cli/daytona`.
 
 ## Authenticate
 
@@ -77,34 +75,18 @@ openclaw onboard --non-interactive --accept-risk \
   --skip-daemon --skip-channels --skip-skills --skip-hooks --skip-health
 ```
 
-`--skip-daemon` matters: Daytona sandboxes do not run a service manager, so
-you start the Gateway manually below. Swap the key flag for your provider
-(`--openai-api-key`, `--openrouter-api-key`, and so on); `openclaw onboard
---help` lists them all. Channels, skills, and hooks are skipped here and
-configured later.
+Use the key flag for your provider, such as `--openai-api-key` or `--openrouter-api-key`;
+`openclaw onboard --help` lists them. Keep `--skip-daemon`: Daytona sandboxes have no
+service manager, so you start the Gateway yourself. For interactive setup, run
+`openclaw onboard` without flags.
 
-Running `openclaw onboard` without flags starts a conversational setup
-assistant instead and requires an interactive terminal;
-`openclaw onboard --classic` runs the older step-by-step wizard.
-
-Onboarding configures a gateway auth token. Print it any time from an
-interactive terminal on the sandbox:
+Onboarding creates a Gateway token. Print it from an interactive terminal on the sandbox:
 
 ```bash
 openclaw gateway auth-token --show
 ```
 
-The command refuses to print the token when stdout is not an interactive
-terminal, so it cannot be captured through a pipe or command substitution.
-
-`openclaw config get gateway.auth.token` returns `__OPENCLAW_REDACTED__`
-rather than the value, because the CLI masks secrets in its output.
-
 ## Allow the preview URL origin
-
-The Gateway accepts browser connections only from allowed origins, and
-Daytona's preview proxy sits in front of it. Configure both before starting
-the Gateway.
 
 From your **local terminal** (not the sandbox SSH session), generate a signed
 preview URL for the Gateway port:
@@ -121,11 +103,8 @@ openclaw config set gateway.controlUi.allowedOrigins '["PASTE_YOUR_PREVIEW_URL"]
 openclaw config set gateway.trustedProxies '["127.0.0.1"]'
 ```
 
-Paste the URL exactly as printed: scheme and host only, with no trailing slash
-and no path. The Gateway compares the browser origin literally, and browsers
-send `https://host` without a trailing slash, so `https://host/` fails to
-match and the connection is rejected. Browser address bars often display that
-trailing slash, so copy from the terminal instead.
+Copy the URL from the terminal, not the browser. A trailing slash or a path makes the
+Gateway reject the connection.
 
 ## Start the Gateway
 
@@ -133,15 +112,11 @@ trailing slash, so copy from the terminal instead.
 nohup openclaw gateway run > /tmp/gateway.log 2>&1 &
 ```
 
-The Gateway runs in the background and survives SSH disconnects. Verify it is
-up:
+The Gateway keeps running after you disconnect. Check it:
 
 ```bash
 openclaw gateway health
 ```
-
-The command reports the Gateway status, so `OK` means you are good to
-continue.
 
 To restart the Gateway later (after config changes or updates):
 
@@ -171,16 +146,13 @@ openclaw devices approve REQUEST_ID
 
 ## Security
 
-Access to the Gateway is protected in three layers:
-
 | Layer           | Description                                            |
 | --------------- | ------------------------------------------------------ |
 | Preview URL     | Time-limited signed URL (expires after 1 hour)         |
 | Gateway token   | Required to connect via the Control UI                 |
 | Device approval | Each new browser or client must be explicitly approved |
 
-Keep your gateway token and preview URLs private. The Gateway stays bound to
-loopback; Daytona's preview proxy handles external access.
+Keep your Gateway token and preview URLs private.
 
 ## Channel setup
 
@@ -198,8 +170,7 @@ openclaw channels add --channel telegram --use-env
 ```
 
 Also store `TELEGRAM_BOT_TOKEN=<bot-token>` in `~/.openclaw/.env` so the
-background Gateway receives it after a restart. `--use-env` validates the token
-without copying it into `openclaw.json`.
+Gateway has it after a restart. `--use-env` does not copy it into `openclaw.json`.
 
 Restart the Gateway (see above), send your bot a DM, then approve the pairing
 code it reports:
@@ -220,10 +191,7 @@ openclaw plugins install @openclaw/whatsapp
 openclaw plugins enable whatsapp
 ```
 
-Installing does not enable a plugin, so the `enable` step is required;
-otherwise the Gateway reports the channel as configured but untrusted. Running
-the login command below without installing first prompts you to download the
-plugin from ClawHub or npm instead.
+Without `enable`, the Gateway reports the channel as configured but untrusted.
 
 Then link the account by scanning a QR code from the sandbox SSH session:
 
@@ -235,26 +203,22 @@ On your phone: **Settings → Linked Devices → Link a Device**, then scan the 
 code shown in the terminal. Restart the Gateway after linking, then message
 yourself on WhatsApp and OpenClaw replies in that chat.
 
-No pairing approval is needed: with no allowlist configured, the linked
-account's own number is allowed by default. Pairing applies to unknown
-senders, which is why Telegram needs it and self-chat does not. Allowlists,
-personal-number mode, and self-chat details: [WhatsApp](/channels/whatsapp).
+Your own number needs no pairing approval. For allowlists and personal-number mode, see
+[WhatsApp](/channels/whatsapp).
 
 ## Updating
 
-The snapshot's global npm tree is owned by root, so plain `openclaw update`
-cannot write to it. Update from the sandbox SSH session with:
-
-The command below is for npm 12 or npm 11.16+. On npm 11.15 and earlier,
-omit `--allow-scripts=openclaw`.
+`openclaw update` cannot write to the snapshot's npm directory. Update from the sandbox SSH
+session instead. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 
 ```bash
 sudo env "PATH=$PATH" npm install --global openclaw@latest --allow-scripts=openclaw
 openclaw doctor
 ```
 
-`openclaw doctor` migrates any older config after the update. Restart the
-Gateway afterwards (see above).
+Then [restart the Gateway](#start-the-gateway).
+
+<a id="gateway-not-running-after-sandbox-restart" />
 
 ## Stop and resume the sandbox
 
@@ -266,8 +230,7 @@ daytona sandbox stop openclaw
 daytona sandbox start openclaw
 ```
 
-Sandbox state persists across stop/start cycles, but the Gateway process does
-not auto-start. After a resume, reconnect and start it again:
+Your data is kept, but the Gateway does not start by itself. After a resume, start it again:
 
 ```bash
 daytona ssh openclaw
@@ -275,11 +238,6 @@ nohup openclaw gateway run > /tmp/gateway.log 2>&1 &
 ```
 
 ## Troubleshooting
-
-### Gateway not running after sandbox restart
-
-The Gateway process does not survive a sandbox restart. Reconnect with
-`daytona ssh openclaw` and start it again with the `nohup` command above.
 
 ### Preview URL expired
 
@@ -290,9 +248,8 @@ local terminal, optionally with a longer expiry:
 daytona preview-url openclaw --port 18789 --expires 86400
 ```
 
-Each generated URL has a different host, so it is a new origin. After
-regenerating, update `gateway.controlUi.allowedOrigins` with the new URL and
-restart the Gateway, or the Control UI is rejected with `origin not allowed`.
+Each URL has a different host. Set `gateway.controlUi.allowedOrigins` to the new URL and
+restart the Gateway, or the Control UI fails with `origin not allowed`.
 
 ### Sandbox auto-stopped
 

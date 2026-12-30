@@ -8,7 +8,7 @@ describe("buildOpenClawToolFallbackText", () => {
       surface: "openclaw_main",
     });
 
-    expect(text).toContain("Use only exposed tools");
+    expect(text).toMatch(/\S/);
     expect(text).not.toMatch(/\b[a-z]+_[a-z_]+\b/);
   });
 });

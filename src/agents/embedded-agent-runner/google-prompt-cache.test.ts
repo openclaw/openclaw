@@ -1,4 +1,3 @@
-// Coverage for Google prompt-cache creation, reuse, and request rewriting.
 import crypto from "node:crypto";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -42,7 +41,7 @@ function invoke(
 }
 
 describe("google prompt cache", () => {
-  it("keeps one stable resource across suffix changes, tool loops, and reload", async () => {
+  it("caches the full pinned prompt without rewriting carriers and reuses it after reload", async () => {
     const entries: SessionCustomEntry[] = [];
     const fetchMock = vi.fn(
       async () =>
@@ -73,24 +72,12 @@ describe("google prompt cache", () => {
       },
     ];
     const tools = [{ name: "lookup", description: "Lookup", parameters: Type.Object({}) }];
-    for (const suffix of ["Date A", "Date B", "Date B"]) {
-      await wrapped(
-        makeGoogleModel(),
-        {
-          systemPrompt: `Stable policy${SYSTEM_PROMPT_CACHE_BOUNDARY}${suffix}`,
-          messages,
-          tools,
-        },
-        {},
-      );
+    const systemPrompt =
+      "Stable policy\n\nStatic suffix\n<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->\nRuntime: session=alpha\n<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->";
+    for (let turn = 0; turn < 3; turn++) {
+      await wrapped(makeGoogleModel(), { systemPrompt, messages, tools }, {});
       expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/stable-1");
-      expect(streamFn.mock.lastCall?.[1].messages).toEqual([
-        messages[0],
-        {
-          ...messages[1],
-          content: `OpenClaw runtime context:\n${suffix}\n\nCurrent facts`,
-        },
-      ]);
+      expect(streamFn.mock.lastCall?.[1].messages).toBe(messages);
     }
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const body = fetchInit(fetchMock).body;
@@ -98,12 +85,12 @@ describe("google prompt cache", () => {
       throw new Error("Expected a JSON cache request body");
     }
     expect(JSON.parse(body).systemInstruction).toEqual({
-      parts: [{ text: "Stable policy" }],
+      parts: [{ text: "Stable policy\n\nStatic suffix\nRuntime: session=alpha" }],
     });
     expect(messages[1]?.content).toBe(`OpenClaw runtime context:\n${carrier.content}`);
     const restarted = expectDefined(await prepare(structuredClone(entries)), "reloaded wrapper");
     const nextContext = {
-      systemPrompt: `Stable policy${SYSTEM_PROMPT_CACHE_BOUNDARY}Date C`,
+      systemPrompt,
       messages,
       tools,
     };
@@ -119,7 +106,7 @@ describe("google prompt cache", () => {
     expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/stable-2");
   });
 
-  it("keeps the full inline prompt during stable-prefix failure backoff", async () => {
+  it("keeps the full inline prompt during cache failure backoff", async () => {
     const fetchMock = vi.fn(async () => new Response("unavailable", { status: 503 }));
     const { streamFn, getCapturedPayload } = createCapturingStreamFn();
     const wrapped = expectDefined(
@@ -131,9 +118,9 @@ describe("google prompt cache", () => {
       }),
       "cache wrapper",
     );
-    for (const suffix of ["Date A", "Date B"]) {
+    for (let request = 0; request < 2; request++) {
       const context = {
-        systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}${suffix}`,
+        systemPrompt: `Stable${SYSTEM_PROMPT_CACHE_BOUNDARY}Static suffix`,
         messages: [],
       };
       await wrapped(makeGoogleModel(), context, {});
@@ -183,24 +170,6 @@ describe("google prompt cache", () => {
       });
     },
   );
-
-  it("keeps boundary-free prompts inline", async () => {
-    const fetchMock = vi.fn();
-    const { streamFn } = createCapturingStreamFn();
-    const wrapped = expectDefined(
-      await preparePromptCacheStream({
-        fetchMock,
-        now: 1_000_000,
-        sessionManager: makeSessionManager(),
-        streamFn,
-      }),
-      "cache wrapper",
-    );
-    const context = { systemPrompt: "Complete inline policy", messages: [] };
-    await wrapped(makeGoogleModel(), context, {});
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(streamFn.mock.lastCall?.[1]).toBe(context);
-  });
 
   it("rebuilds the cache when the final prompt changes and reuses it after restart", async () => {
     const entries: SessionCustomEntry[] = [];
@@ -321,11 +290,9 @@ describe("google prompt cache", () => {
   });
 
   it("creates cached content from the system prompt and strips that prompt from live requests", async () => {
-    // Cached system prompts should move out of live request context and into the
-    // cachedContent option to avoid paying prompt tokens repeatedly.
     const now = 1_000_000;
     const expireTime = new Date(now + 3_600_000).toISOString();
-    const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.").digest("hex");
+    const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.\n").digest("hex");
     const entries: SessionCustomEntry[] = [];
     const sessionManager = makeSessionManager(entries);
     const fetchMock = createCacheFetchMock({
@@ -398,7 +365,7 @@ describe("google prompt cache", () => {
       model: "models/gemini-3.1-pro-preview",
       ttl: "3600s",
       systemInstruction: {
-        parts: [{ text: "Follow policy." }],
+        parts: [{ text: "Follow policy.\n" }],
       },
       tools: [
         {
@@ -631,28 +598,8 @@ describe("google prompt cache", () => {
     expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/system-cache-4");
   });
 
-  it("does not bypass failed-cache backoff when the process clock is invalid", async () => {
-    const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.").digest("hex");
-    const sessionManager = makeSessionManager([
-      {
-        id: "entry-1",
-        parentId: null,
-        timestamp: new Date(1_000).toISOString(),
-        type: "custom",
-        customType: "openclaw.google-prompt-cache",
-        data: {
-          status: "failed",
-          timestamp: 1_000,
-          provider: "google",
-          modelId: "gemini-3.1-pro-preview",
-          modelApi: "google-generative-ai",
-          baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-          systemPromptDigest,
-          cacheRetention: "long",
-          retryAfter: Date.parse("2030-01-01T00:00:00.000Z"),
-        },
-      },
-    ]);
+  it("skips cache requests when the process clock is invalid", async () => {
+    const sessionManager = makeSessionManager();
     const fetchMock = createCacheFetchMock({
       name: "cachedContents/system-cache-invalid-clock",
       expireTime: "2030-01-01T00:00:00.000Z",
@@ -671,6 +618,51 @@ describe("google prompt cache", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(innerStreamFn).toHaveBeenCalledTimes(1);
   });
+
+  it.each([{ cacheRetention: "short" }, { cacheControlTtl: "5m" }])(
+    "does not inherit a prior short cache when retention is omitted or disabled (%j)",
+    async (extraParams) => {
+      const model = makeGoogleModel();
+      const now = 1_000_000;
+      vi.spyOn(Date, "now").mockReturnValue(now);
+      const fetchMock = createCacheFetchMock({
+        name: "cachedContents/short",
+        expireTime: new Date(now + 300_000).toISOString(),
+      });
+      vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
+      const sessionManager = makeSessionManager();
+      const { streamFn, getCapturedPayload } = createCapturingStreamFn();
+      const params = {
+        apiKey: "gemini-api-key",
+        model,
+        modelId: model.id,
+        provider: "google",
+        sessionManager,
+        streamFn,
+      };
+      const wrapped = await prepareGooglePromptCacheStreamFn({ ...params, extraParams });
+      await invoke(expectDefined(wrapped, "short cache wrapper"));
+      const body = fetchInit(fetchMock).body;
+      if (typeof body !== "string") {
+        throw new Error("Expected a JSON cache request body");
+      }
+      expect(JSON.parse(body)).toMatchObject({ ttl: "300s" });
+      expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/short");
+      expect(sessionManager.getEntries()).toMatchObject([
+        { data: { status: "ready", cacheRetention: "short" } },
+      ]);
+
+      expect(await prepareGooglePromptCacheStreamFn(params)).toBeUndefined();
+      expect(
+        await prepareGooglePromptCacheStreamFn({
+          ...params,
+          extraParams: { cacheRetention: "none", cacheControlTtl: "5m" },
+        }),
+      ).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(sessionManager.getEntries()).toHaveLength(1);
+    },
+  );
 
   it("bypasses automatic validation for explicit cachedContent", async () => {
     const fetchMock = vi.fn();
@@ -715,9 +707,6 @@ describe("google prompt cache", () => {
       streamFn: innerStreamFn,
     });
 
-    // The TTL-refresh read swallows errors (.catch(() => null)) and falls back
-    // to the still-valid cached content, so the oversized body must be cancelled
-    // by the byte cap rather than fully buffered.
     await invoke(wrapped);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);

@@ -139,6 +139,63 @@ suite.define(() => {
     );
   });
 
+  it("keeps the selected repository's Rebuild focused through a passive inventory refresh", async () => {
+    const initial = snapshot();
+    const sibling = "github.com/acme/app-tools";
+    initial.images.push({
+      ...initial.images[0]!,
+      projectLabel: sibling,
+      projectRoot: "/projects/app-tools",
+      profileKey: "app-tools-key",
+      checkpointId: "image-app-tools",
+      baseCommit: "abcdef0123456789",
+    });
+    await withSnapshots(
+      { "config.get": savedConfig({}), "crabbox.images.list": initial },
+      async (page, gateway) => {
+        const repo = page.locator(".cloud-environments__row").filter({
+          has: page.getByText(sibling, { exact: true }),
+        });
+        await repo.click();
+        const rebuild = button(sheet(page), "Rebuild");
+        const focused = () => rebuild.evaluate((element) => element === document.activeElement);
+        await expect.poll(() => rebuild.isEnabled()).toBe(true);
+        await page.keyboard.press("Tab");
+        expect(await focused()).toBe(true);
+        const before = await gateway.deferNext("crabbox.images.list");
+        await gateway.setMethodResponse("config.get", {
+          ...savedConfig({}),
+          hash: "snapshot-refresh",
+          appliedConfigHash: "snapshot-refresh",
+        });
+        await gateway.emitGatewayEvent("config.changed", { hash: "snapshot-refresh" });
+        await gateway.waitForRequest("crabbox.images.list", { after: before });
+        await expect.poll(() => rebuild.isDisabled()).toBe(true);
+        expect(await focused()).toBe(true);
+        expect(await rebuild.getAttribute("aria-disabled")).toBe("true");
+        expect(await sheet(page).getByText("abcdef01", { exact: true }).isVisible()).toBe(true);
+        await gateway.rejectDeferred("crabbox.images.list", {
+          code: "UNAVAILABLE",
+          message: "Snapshot inventory temporarily unavailable",
+        });
+        await page
+          .getByText("Snapshot inventory temporarily unavailable", { exact: true })
+          .waitFor();
+        await expect.poll(() => rebuild.isEnabled()).toBe(true);
+        expect(await focused()).toBe(true);
+        await page.keyboard.press("Tab");
+        expect(
+          await button(sheet(page), "Environment actions").evaluate(
+            (element) => element === document.activeElement,
+          ),
+        ).toBe(true);
+        expect(await repo.getAttribute("aria-pressed")).toBe("true");
+        expect(await gateway.getRequests("environments.prepare")).toHaveLength(0);
+      },
+      [...coreMethods, ...methods],
+    );
+  });
+
   it("restores pool controls when config capability returns during a held save", async () => {
     const config = { cloudWorkers: { preparedPool: { maxTotal: 4 } } };
     await withSnapshots(

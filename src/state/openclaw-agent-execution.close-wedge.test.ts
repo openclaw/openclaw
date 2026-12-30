@@ -32,15 +32,13 @@ import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execu
 import { readAgentDatabaseExecutionAuthority } from "./openclaw-agent-execution-authority.js";
 import type { AgentDatabaseExecutionScope } from "./openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "./openclaw-agent-execution.js";
-import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db.js";
+import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import {
   createOpenClawStateWorkerLease,
   executeOpenClawStateWorker,
 } from "./openclaw-state-worker-store.js";
 
-// Kill the real worker mid-operation, then refuse its lease release. Recovery must
-// retain cleanup custody without permanently refusing later requests.
 const fault = vi.hoisted(() => ({
   marker: "close-wedge-kill-marker",
   enabled: new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT),
@@ -54,32 +52,14 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
     import { MessagePort, workerData } from "node:worker_threads";
     // Fault 2: transient lease insertion/cleanup failures.
     const originalPrepare = DatabaseSync.prototype.prepare;
-    function prepare(sql) {
-      const statement = originalPrepare.call(this, sql);
-      if (/delete from "?agent_database_leases"?/i.test(sql)) {
-        // DELETE RETURNING uses iterate() on Bun and all() on current Node.
-        for (const method of ["all", "iterate"]) {
-          const execute = statement[method].bind(statement);
-          statement[method] = (...args) => {
-            const fault = new Int32Array(workerData.closeWedgeEnabled);
-            Atomics.add(fault, 1, 1);
-            if (Atomics.load(fault, 0) === 1) {
-              throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR", errcode: 10, errstr: "disk I/O error" });
-            }
-            return execute(...args);
-          };
-        }
-      }
-      return statement;
-    }
     DatabaseSync.prototype.prepare = function (sql) {
       if ([5, 6].includes(Atomics.load(new Int32Array(workerData.closeWedgeEnabled), 0)) &&
           (Atomics.load(new Int32Array(workerData.closeWedgeEnabled), 0) === 6 ||
           this.location()?.endsWith("openclaw-agent.sqlite")) && /insert into/i.test(sql)) {
-        const pages = prepare.call(this, "PRAGMA page_count").get().page_count;
+        const pages = originalPrepare.call(this, "PRAGMA page_count").get().page_count;
         this.exec("PRAGMA max_page_count=" + pages);
       }
-      const statement = prepare.call(this, sql);
+      const statement = originalPrepare.call(this, sql);
       if (/insert into|delete from "?agent_database_leases"?/i.test(sql)) {
         // DELETE RETURNING uses all() on Node or iterate() on Bun; exit-time
         // close must hit the same fault as reclamation through run().
@@ -94,7 +74,14 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
             }
             if (/delete from "?agent_database_leases"?/i.test(sql)) {
               Atomics.add(fault, 1, 1);
-              if (Atomics.load(fault, 0) === 1) {
+              const mode = Atomics.load(fault, 0);
+              // Fail only the first agent's lease. A schema trigger would prevent its peers
+              // from reopening the shared database after a worker exits.
+              if (mode === 7 && originalPrepare.call(this,
+                  "SELECT 1 FROM agent_database_leases WHERE agent_id = 'first' AND lease_id = ?").get(args[0])) {
+                throw new Error("controlled lease release failure");
+              }
+              if (mode === 1) {
                 throw Object.assign(new Error("disk I/O error"), { code: "ERR_SQLITE_ERROR", errcode: 10, errstr: "disk I/O error" });
               }
             }
@@ -386,7 +373,6 @@ it("recovers retained borrowers after native loss without replaying the failed o
     Atomics.store(faultState, 0, 0);
     expect(() => claim.assertCurrent()).toThrow();
 
-    // Another live chat retains this borrower while the failed command settles.
     expect(await readEntries(sibling, "recovered")).toMatchObject({ entries: [] });
     const replacement = sibling.capturePreparedGenerationClaim();
     expect(replacement?.identity).toBe(claim.identity);
@@ -434,6 +420,58 @@ it("reopens a native generation lost between operations before dispatch", async 
   expect(isSqliteWorkerError(claimFailure(), "unavailable")).toBe(true);
   expect(await readEntries(execution, "still-healthy")).toMatchObject({ entries: [] });
   await execution.release();
+});
+
+it("keeps a fifth worker warm when the oldest idle agent cannot release its lease", async () => {
+  const env = makeEnv();
+  const first = capture(env);
+  const peer = capture(env, "second");
+  const fifth = capture(env, "fifth");
+  const initial = [first, peer, capture(env, "third"), capture(env, "fourth")];
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.use(releaseOnExit(...initial, fifth));
+  // The first two opens use separate workers. With shared SQLite workers,
+  // the third open shares the failed worker and must recover independently.
+  for (const execution of [first, fifth, ...initial.slice(1)]) {
+    await execution.prepare(source);
+  }
+  const incarnation = fifth.captureGenerationClaim().incarnation;
+  const peerClaim = peer.captureGenerationClaim();
+  for (const execution of initial) {
+    await execution.release();
+  }
+
+  const { db } = openOpenClawStateDatabase({ env });
+  const lease = db.prepare("SELECT lease_id FROM agent_database_leases WHERE agent_id = 'first'");
+  const retained = lease.all();
+  expect(retained).toHaveLength(1);
+  Atomics.store(faultState, 0, 7);
+  try {
+    await fifth.release();
+    const healthy = capture(env, "fifth");
+    const retry = capture(env);
+    const sibling = capture(env, "second");
+    await using _ = releaseOnExit(healthy, retry, sibling);
+    expect(healthy.capturePreparedGenerationClaim()?.incarnation).toBe(incarnation);
+    await expect(readEntries(healthy, "probe")).resolves.toMatchObject({ entries: [] });
+    const peerSurvived = readAgentDatabaseExecutionAuthority(peerClaim.authority);
+    await expect(readEntries(sibling, "peer")).resolves.toMatchObject({ entries: [] });
+    const current = sibling.captureGenerationClaim();
+    expect(current.identity).toBe(peerClaim.identity);
+    expect(current.incarnation === peerClaim.incarnation).toBe(peerSurvived);
+    await expect(retry.prepare(source)).rejects.toThrow("controlled lease release failure");
+    expect(lease.all()).toEqual(retained);
+  } finally {
+    Atomics.store(faultState, 0, 0);
+  }
+
+  const recovered = capture(env);
+  cleanup.use(releaseOnExit(recovered));
+  await recovered.prepare(source);
+  await expect(readEntries(recovered, "recovered")).resolves.toMatchObject({ entries: [] });
+  const replacement = lease.all();
+  expect(replacement).toHaveLength(1);
+  expect(replacement).not.toEqual(retained);
 });
 
 it("surfaces the native cleanup cause while the close still fails, then recovers once it clears", async () => {

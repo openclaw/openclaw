@@ -6,7 +6,6 @@ export const OPENCLAW_AGENT_SCHEMA_V26_SQL = readFileSync(
   "utf8",
 );
 
-// Pin the pre-promotion v25 bytes so the input cannot follow its v26 migration target.
 export const OPENCLAW_AGENT_SCHEMA_V25_SQL = checkedFrozenText(
   OPENCLAW_AGENT_SCHEMA_V26_SQL.replace("  session_started_at INTEGER,\n", "")
     .replace("  has_optional_references INTEGER NOT NULL DEFAULT 0,\n", "")
@@ -20,7 +19,6 @@ export const OPENCLAW_AGENT_SCHEMA_V25_SQL = checkedFrozenText(
   "287a109afc7b49a9f6cb9d9789674d143d7ce78bbef8d3ef0dce8c8723ec8470",
 );
 
-// The released v27 outbox adds an enqueue-order primary key.
 export const OPENCLAW_AGENT_SCHEMA_V27_SQL = checkedFrozenText(
   OPENCLAW_AGENT_SCHEMA_V26_SQL.replace(
     "  advancement_key TEXT NOT NULL PRIMARY KEY,\n",

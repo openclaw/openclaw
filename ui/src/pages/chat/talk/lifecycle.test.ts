@@ -5,44 +5,39 @@ import { useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
 import { createGatewayRelaySession } from "./session.test-support.ts";
 import type { RealtimeTalkTransportContext } from "./shared.ts";
 
-const transportMock = vi.hoisted(() => ({
-  relayContexts: [] as RealtimeTalkTransportContext[],
-  relayStops: [] as Array<ReturnType<typeof vi.fn>>,
-  webRtcContexts: [] as RealtimeTalkTransportContext[],
-  webRtcStops: [] as Array<ReturnType<typeof vi.fn>>,
-  relayActivate: vi.fn(),
-  start: vi.fn(async (): Promise<"ready" | "cancelled"> => "ready"),
-  stop: vi.fn(),
-}));
+const { WebRtc, Relay, start, relayActivate } = vi.hoisted(() => {
+  const startTransport = vi.fn(async (): Promise<"ready" | "cancelled"> => "ready");
+  const activateRelay = vi.fn();
+  class Transport {
+    readonly start = startTransport;
+    readonly stop = vi.fn();
+    constructor(
+      _session: unknown,
+      readonly context: RealtimeTalkTransportContext,
+    ) {}
+  }
+  class RelayTransport extends Transport {
+    readonly activate = activateRelay;
+  }
+  return {
+    WebRtc: vi.fn(Transport),
+    Relay: vi.fn(RelayTransport),
+    start: startTransport,
+    relayActivate: activateRelay,
+  };
+});
 
-vi.mock("./gateway-relay.ts", () => ({
-  GatewayRelayRealtimeTalkTransport: vi.fn(function (
-    _session: unknown,
-    context: RealtimeTalkTransportContext,
-  ) {
-    transportMock.relayContexts.push(context);
-    const stop = vi.fn((options?: { emitClosed?: boolean }) => transportMock.stop(options));
-    transportMock.relayStops.push(stop);
-    return {
-      start: transportMock.start,
-      activate: transportMock.relayActivate,
-      stop,
-    };
-  }),
+vi.mock("./gateway-relay.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-relay.ts")>()),
+  GatewayRelayRealtimeTalkTransport: Relay,
 }));
-vi.mock("./google-live.ts", () => ({
+vi.mock("./google-live.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./google-live.ts")>()),
   GoogleLiveRealtimeTalkTransport: vi.fn(),
 }));
-vi.mock("./webrtc.ts", () => ({
-  WebRtcSdpRealtimeTalkTransport: vi.fn(function (
-    _session: unknown,
-    context: RealtimeTalkTransportContext,
-  ) {
-    transportMock.webRtcContexts.push(context);
-    const stop = vi.fn((options?: { emitClosed?: boolean }) => transportMock.stop(options));
-    transportMock.webRtcStops.push(stop);
-    return { start: transportMock.start, stop };
-  }),
+vi.mock("./webrtc.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./webrtc.ts")>()),
+  WebRtcSdpRealtimeTalkTransport: WebRtc,
 }));
 
 import { RealtimeTalkSession } from "./session.ts";
@@ -51,26 +46,14 @@ function createVoiceSession(voiceSessionId: string, clientSecret = "secret") {
   return { provider: "openai", transport: "webrtc" as const, voiceSessionId, clientSecret };
 }
 
-function transcriptContext(contexts: RealtimeTalkTransportContext[], index = 0) {
-  const context = contexts[index];
-  if (!context) {
-    throw new Error("expected realtime transport context");
-  }
-  return context;
-}
-
 type RequestParams = { voiceSessionId?: string; entryId?: string };
 function voiceRequest(
   create: string | ((params?: RequestParams) => unknown),
-  transcriptEntryIds?: string[],
   handle: (method: string, params?: RequestParams) => unknown = () => ({ ok: true }),
 ) {
   return vi.fn(async (method: string, params?: RequestParams) => {
     if (method === "talk.client.create") {
       return typeof create === "string" ? createVoiceSession(create) : create(params);
-    }
-    if (method === "talk.client.transcript") {
-      transcriptEntryIds?.push(String(params?.entryId));
     }
     return handle(method, params);
   });
@@ -86,6 +69,9 @@ function calls<T extends [string, ...unknown[]]>(
   method: string,
 ) {
   return request.mock.calls.filter(([name]) => name === method);
+}
+function transcriptEntryIds(request: ReturnType<typeof voiceRequest>) {
+  return calls(request, "talk.client.transcript").map(([, params]) => params?.entryId);
 }
 function publish(
   context: RealtimeTalkTransportContext,
@@ -105,15 +91,7 @@ useRealtimeTalkMicrophoneFixture();
 
 describe("RealtimeTalkSession lifecycle", () => {
   afterEach(() => vi.useRealTimers());
-  beforeEach(() => {
-    transportMock.relayContexts.length = 0;
-    transportMock.relayStops.length = 0;
-    transportMock.webRtcContexts.length = 0;
-    transportMock.webRtcStops.length = 0;
-    transportMock.relayActivate.mockClear();
-    transportMock.start.mockClear();
-    transportMock.stop.mockClear();
-  });
+  beforeEach(() => vi.clearAllMocks());
 
   it("retires a restarted call before allocation and drains its accepted transcript after startup fails", async () => {
     const saved = createDeferred();
@@ -123,14 +101,13 @@ describe("RealtimeTalkSession lifecycle", () => {
       (params) => {
         creates += 1;
         if (creates === 2) {
-          oldStopsAtAllocation = transportMock.webRtcStops[0]!.mock.calls.length;
+          oldStopsAtAllocation = WebRtc.mock.instances[0]!.stop.mock.calls.length;
         }
         return createVoiceSession(
           params?.voiceSessionId ?? `voice-restart-${creates}`,
           "fixture-secret",
         );
       },
-      undefined,
       async (method) => {
         if (method === "talk.client.transcript") {
           await saved.promise;
@@ -141,15 +118,15 @@ describe("RealtimeTalkSession lifecycle", () => {
     const session = sessionFor(request);
     try {
       await session.start();
-      const previous = transcriptContext(transportMock.webRtcContexts);
+      const previous = WebRtc.mock.instances[0]!.context;
       publish(previous, "accepted before restart");
-      transportMock.start.mockRejectedValueOnce(new Error("replacement startup failed"));
+      start.mockRejectedValueOnce(new Error("replacement startup failed"));
 
       await expect(session.start()).rejects.toThrow("replacement startup failed");
 
       expect(oldStopsAtAllocation).toBe(1);
-      expect(transportMock.webRtcStops[0]).toHaveBeenCalledOnce();
-      expect(transportMock.webRtcStops[1]).toHaveBeenCalledOnce();
+      expect(WebRtc.mock.instances[0]!.stop).toHaveBeenCalledOnce();
+      expect(WebRtc.mock.instances[1]!.stop).toHaveBeenCalledOnce();
       await expectCloses(request, ["voice-restart-2"]);
       publish(previous, "stale after restart");
       saved.resolve();
@@ -163,9 +140,8 @@ describe("RealtimeTalkSession lifecycle", () => {
 
   it("retries finalized transcript writes in order", async () => {
     vi.useFakeTimers();
-    const transcriptEntryIds: string[] = [];
     let firstAttempt = true;
-    const request = voiceRequest("voice-queue", transcriptEntryIds, async (method, params) => {
+    const request = voiceRequest("voice-queue", async (method, params) => {
       if (method === "talk.client.transcript") {
         if (params?.entryId === "1" && firstAttempt) {
           firstAttempt = false;
@@ -177,47 +153,39 @@ describe("RealtimeTalkSession lifecycle", () => {
     });
     const session = sessionFor(request);
     await session.start();
-    const context = transcriptContext(transportMock.webRtcContexts);
+    const context = WebRtc.mock.instances[0]!.context;
     publish(context, "first");
     publish(context, "second", "assistant");
 
     await vi.advanceTimersByTimeAsync(500);
-    await vi.waitFor(() => expect(transcriptEntryIds).toEqual(["1", "1", "2"]));
+    await vi.waitFor(() => expect(transcriptEntryIds(request)).toEqual(["1", "1", "2"]));
     void session.stop();
     await vi.runAllTimersAsync();
   });
 
   it("starts fresh transcript ownership when restarting the same browser session", async () => {
     let creates = 0;
-    const entries: Array<{ voiceSessionId?: string; entryId?: string }> = [];
-    const request = voiceRequest(
-      () => createVoiceSession(`voice-restart-${++creates}`, "fixture-secret"),
-      undefined,
-      async (method, params) => {
-        if (method === "talk.client.transcript") {
-          entries.push({ voiceSessionId: params?.voiceSessionId, entryId: params?.entryId });
-        }
-        return { ok: true };
-      },
+    const request = voiceRequest(() =>
+      createVoiceSession(`voice-restart-${++creates}`, "fixture-secret"),
     );
     const session = sessionFor(request);
     await session.start();
-    const first = transcriptContext(transportMock.webRtcContexts);
+    const first = WebRtc.mock.instances[0]!.context;
     publish(first, "first call");
     await first.flushTranscriptWrites?.();
     await session.start();
-    const second = transcriptContext(transportMock.webRtcContexts, 1);
+    const second = WebRtc.mock.instances[1]!.context;
     publish(second, "second call", "assistant");
     await second.flushTranscriptWrites?.();
-    expect(entries).toEqual([
+    expect(calls(request, "talk.client.transcript").map(([, params]) => params)).toMatchObject([
       { voiceSessionId: "voice-restart-1", entryId: "1" },
       { voiceSessionId: "voice-restart-2", entryId: "1" },
     ]);
     for (const [, params] of calls(request, "talk.client.create")) {
       expect(params).not.toHaveProperty("voiceSessionId");
     }
-    expect(transportMock.webRtcStops[0]).toHaveBeenCalledOnce();
-    expect(transportMock.webRtcStops[1]).not.toHaveBeenCalled();
+    expect(WebRtc.mock.instances[0]!.stop).toHaveBeenCalledOnce();
+    expect(WebRtc.mock.instances[1]!.stop).not.toHaveBeenCalled();
     void session.stop();
     await vi.waitFor(() => expect(calls(request, "talk.client.close")).toHaveLength(2));
   });
@@ -229,11 +197,11 @@ describe("RealtimeTalkSession lifecycle", () => {
     );
     const session = sessionFor(request);
     await session.start();
-    const previous = transcriptContext(transportMock.webRtcContexts);
-    transportMock.start.mockResolvedValueOnce("cancelled");
+    const previous = WebRtc.mock.instances[0]!.context;
+    start.mockResolvedValueOnce("cancelled");
     await session.start();
-    expect(transportMock.webRtcStops[0]).toHaveBeenCalledOnce();
-    expect(transportMock.webRtcStops[1]).toHaveBeenCalledWith({ emitClosed: false });
+    expect(WebRtc.mock.instances[0]!.stop).toHaveBeenCalledOnce();
+    expect(WebRtc.mock.instances[1]!.stop).toHaveBeenCalledWith({ emitClosed: false });
     publish(previous, "stale call");
     await vi.waitFor(() => expect(calls(request, "talk.client.close")).toHaveLength(2));
     expect(calls(request, "talk.client.transcript")).toHaveLength(0);
@@ -246,7 +214,7 @@ describe("RealtimeTalkSession lifecycle", () => {
       const request = voiceRequest(() => createGatewayRelaySession("openai", "relay-activation"));
       const session = sessionFor(request);
       await session.start();
-      transportMock.relayActivate.mockImplementationOnce(() => {
+      relayActivate.mockImplementationOnce(() => {
         if (stopped) {
           void session.stop();
         }
@@ -255,42 +223,38 @@ describe("RealtimeTalkSession lifecycle", () => {
 
       await expect(session.start()).rejects.toThrow("activation failed");
 
-      expect(transportMock.relayStops[0]).toHaveBeenCalledOnce();
+      expect(Relay.mock.instances[0]!.stop).toHaveBeenCalledOnce();
       if (stopped) {
-        expect(transportMock.relayStops[0]).toHaveBeenCalledWith({ disposition: "detach" });
+        expect(Relay.mock.instances[0]!.stop).toHaveBeenCalledWith({ disposition: "detach" });
       }
-      expect(transportMock.relayStops[1]).toHaveBeenCalledOnce();
+      expect(Relay.mock.instances[1]!.stop).toHaveBeenCalledOnce();
       void session.stop();
-      expect(transportMock.relayStops[0]).toHaveBeenCalledOnce();
+      expect(Relay.mock.instances[0]!.stop).toHaveBeenCalledOnce();
       if (stopped) {
-        expect(transportMock.relayStops[1]).toHaveBeenCalledOnce();
+        expect(Relay.mock.instances[1]!.stop).toHaveBeenCalledOnce();
       }
     },
   );
 
   it("ignores transcripts from a superseded pending replacement", async () => {
     const firstReplacementStart = createDeferred<"ready">();
-    const transcriptEntryIds: string[] = [];
     let creates = 0;
-    const request = voiceRequest(
-      () => createVoiceSession(`voice-overlapping-${++creates}`),
-      transcriptEntryIds,
-    );
+    const request = voiceRequest(() => createVoiceSession(`voice-overlapping-${++creates}`));
     const session = sessionFor(request);
     await session.start();
-    transportMock.start.mockImplementationOnce(async () => await firstReplacementStart.promise);
+    start.mockImplementationOnce(async () => await firstReplacementStart.promise);
 
     const firstReplacement = session.start();
-    await vi.waitFor(() => expect(transportMock.webRtcContexts).toHaveLength(2));
+    await vi.waitFor(() => expect(WebRtc.mock.instances).toHaveLength(2));
     await session.start();
 
-    const supersededContext = transcriptContext(transportMock.webRtcContexts, 1);
-    const activeContext = transcriptContext(transportMock.webRtcContexts, 2);
+    const supersededContext = WebRtc.mock.instances[1]!.context;
+    const activeContext = WebRtc.mock.instances[2]!.context;
     publish(supersededContext, "stale");
     publish(activeContext, "active");
     await activeContext.flushTranscriptWrites?.();
-    expect(transcriptEntryIds).toEqual(["1"]);
-    expect(transportMock.webRtcStops[1]).toHaveBeenCalledWith({
+    expect(transcriptEntryIds(request)).toEqual(["1"]);
+    expect(WebRtc.mock.instances[1]!.stop).toHaveBeenCalledWith({
       disposition: "detach",
       emitClosed: false,
     });
@@ -304,7 +268,6 @@ describe("RealtimeTalkSession lifecycle", () => {
     const replacementCreate = createDeferred<ReturnType<typeof createVoiceSession>>();
     const predecessorClose = createDeferred();
     let creates = 0;
-    const transcriptEntryIds: string[] = [];
     const request = voiceRequest(
       async () => {
         if (++creates === 2) {
@@ -312,7 +275,6 @@ describe("RealtimeTalkSession lifecycle", () => {
         }
         return createVoiceSession("voice-admission-1", "fixture-secret");
       },
-      transcriptEntryIds,
       async (method, params) => {
         if (method === "talk.client.close" && params?.voiceSessionId === "voice-admission-1") {
           await predecessorClose.promise;
@@ -332,12 +294,12 @@ describe("RealtimeTalkSession lifecycle", () => {
       expect(creates).toBe(2);
       replacementCreate.resolve(createVoiceSession("voice-admission-2", "fixture-secret"));
       await replacement;
-      expect(transportMock.webRtcContexts).toHaveLength(2);
-      expect(transportMock.webRtcStops[1]).not.toHaveBeenCalled();
-      const active = transcriptContext(transportMock.webRtcContexts, 1);
+      expect(WebRtc.mock.instances).toHaveLength(2);
+      expect(WebRtc.mock.instances[1]!.stop).not.toHaveBeenCalled();
+      const active = WebRtc.mock.instances[1]!.context;
       publish(active, "still active");
       await active.flushTranscriptWrites?.();
-      expect(transcriptEntryIds).toEqual(["1"]);
+      expect(transcriptEntryIds(request)).toEqual(["1"]);
     } finally {
       predecessorClose.resolve();
       replacementCreate.resolve(createVoiceSession("voice-admission-2", "fixture-secret"));
@@ -353,7 +315,7 @@ describe("RealtimeTalkSession lifecycle", () => {
       return createVoiceSession(`voice-start-${createCount}`);
     });
     const client = { request } as never;
-    transportMock.start
+    start
       .mockRejectedValueOnce(new Error("first startup failed"))
       .mockRejectedValueOnce(new Error("second startup failed"));
 
@@ -372,24 +334,20 @@ describe("RealtimeTalkSession lifecycle", () => {
 
   it("does not restore a failed replacement after concurrent stop", async () => {
     const replacementStart = createDeferred<"ready">();
-    const transcriptEntryIds: string[] = [];
     let creates = 0;
-    const request = voiceRequest(
-      () => createVoiceSession(`voice-concurrent-stop-${++creates}`),
-      transcriptEntryIds,
-    );
+    const request = voiceRequest(() => createVoiceSession(`voice-concurrent-stop-${++creates}`));
     const client = { request } as never;
     const session = new RealtimeTalkSession(client, "agent:main:main");
     await session.start();
-    const existingContext = transcriptContext(transportMock.webRtcContexts);
-    transportMock.start.mockImplementationOnce(async () => await replacementStart.promise);
+    const existingContext = WebRtc.mock.instances[0]!.context;
+    start.mockImplementationOnce(async () => await replacementStart.promise);
 
     publish(existingContext, "before restart");
     await existingContext.flushTranscriptWrites?.();
     const replacing = session.start();
-    await vi.waitFor(() => expect(transportMock.webRtcContexts).toHaveLength(2));
+    await vi.waitFor(() => expect(WebRtc.mock.instances).toHaveLength(2));
     publish(existingContext, "during restart");
-    expect(transcriptEntryIds).toEqual(["1"]);
+    expect(transcriptEntryIds(request)).toEqual(["1"]);
 
     void session.stop();
     replacementStart.reject(new Error("replacement failed after stop"));
@@ -397,10 +355,10 @@ describe("RealtimeTalkSession lifecycle", () => {
 
     publish(existingContext, "too late");
     await Promise.resolve();
-    expect(transcriptEntryIds).toEqual(["1"]);
-    expect(transportMock.webRtcStops[0]).toHaveBeenCalledOnce();
-    expect(transportMock.webRtcStops[0]).toHaveBeenCalledWith({ disposition: "detach" });
-    expect(transportMock.webRtcStops[1]).toHaveBeenCalledWith({ emitClosed: false });
+    expect(transcriptEntryIds(request)).toEqual(["1"]);
+    expect(WebRtc.mock.instances[0]!.stop).toHaveBeenCalledOnce();
+    expect(WebRtc.mock.instances[0]!.stop).toHaveBeenCalledWith({ disposition: "detach" });
+    expect(WebRtc.mock.instances[1]!.stop).toHaveBeenCalledWith({ emitClosed: false });
     await vi.waitFor(() => expect(calls(request, "talk.client.close")).toHaveLength(2));
 
     const recovered = new RealtimeTalkSession(client, "agent:main:main");
@@ -412,7 +370,7 @@ describe("RealtimeTalkSession lifecycle", () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     onTestFinished(() => warn.mockRestore());
-    const request = voiceRequest("voice-failure", undefined, async (method) => {
+    const request = voiceRequest("voice-failure", async (method) => {
       if (method === "talk.client.transcript") {
         throw new Error("still unavailable");
       }
@@ -421,7 +379,7 @@ describe("RealtimeTalkSession lifecycle", () => {
     const onStatus = vi.fn();
     const session = sessionFor(request, { onStatus });
     await session.start();
-    const context = transcriptContext(transportMock.webRtcContexts);
+    const context = WebRtc.mock.instances[0]!.context;
     publish(context, "save me");
 
     await vi.advanceTimersByTimeAsync(2_500);
@@ -440,7 +398,7 @@ describe("RealtimeTalkSession lifecycle", () => {
   it("retries logical voice-session close after transient failures", async () => {
     vi.useFakeTimers();
     let closeAttempts = 0;
-    const request = voiceRequest("voice-close-retry", undefined, async (method) => {
+    const request = voiceRequest("voice-close-retry", async (method) => {
       if (method === "talk.client.close" && ++closeAttempts < 3) {
         throw new Error("temporary close failure");
       }
@@ -463,7 +421,6 @@ describe("RealtimeTalkSession lifecycle", () => {
         createCount += 1;
         return createVoiceSession(`voice-${createCount}`);
       },
-      undefined,
       async (method) => {
         if (method === "talk.client.close") {
           const close = createDeferred();
@@ -483,8 +440,8 @@ describe("RealtimeTalkSession lifecycle", () => {
     await expect(first.start()).rejects.toThrow(
       "Too many active or closing realtime Talk voice sessions",
     );
-    expect(transportMock.webRtcStops[0]).not.toHaveBeenCalled();
-    expect(transportMock.webRtcStops[1]).not.toHaveBeenCalled();
+    expect(WebRtc.mock.instances[0]!.stop).not.toHaveBeenCalled();
+    expect(WebRtc.mock.instances[1]!.stop).not.toHaveBeenCalled();
     expect(createCount).toBe(2);
     void first.stop();
     await vi.waitFor(() => expect(closes).toHaveLength(1));
@@ -615,7 +572,7 @@ describe("RealtimeTalkSession lifecycle", () => {
     const onTalkEvent = vi.fn();
     const session = sessionFor(request, { onTranscript, onTalkEvent });
     await session.start();
-    const previousContext = transcriptContext(transportMock.webRtcContexts);
+    const previousContext = WebRtc.mock.instances[0]!.context;
 
     void session.stop();
     await session.start();
@@ -635,8 +592,8 @@ describe("RealtimeTalkSession lifecycle", () => {
     const request = voiceRequest(() => createGatewayRelaySession("openai", "relay-voice"));
     const session = sessionFor(request);
     await session.start();
-    const context = transcriptContext(transportMock.relayContexts);
-    expect(transportMock.relayActivate).toHaveBeenCalledOnce();
+    const context = Relay.mock.instances[0]!.context;
+    expect(relayActivate).toHaveBeenCalledOnce();
     publish(context, "server owns this");
     await Promise.resolve();
 

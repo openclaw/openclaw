@@ -1,4 +1,3 @@
-// Signal doctor resolves ambiguous shipped auto-mode endpoints once and persists a concrete kind.
 import type {
   ChannelDoctorAdapter,
   ChannelDoctorSequenceResult,
@@ -22,7 +21,6 @@ function usesManagedSignalDaemon(cfg: OpenClawConfig): boolean {
       const account = resolveSignalAccount({ cfg, accountId });
       return account.enabled && account.configured && account.transport.kind === "managed-native";
     } catch {
-      // Invalid transport config is reported by the compatibility and config checks.
       return false;
     }
   });

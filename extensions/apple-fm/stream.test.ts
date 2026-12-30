@@ -16,6 +16,32 @@ function respond(result: Partial<AppleFmResult>) {
 }
 beforeEach(() => vi.clearAllMocks());
 
+it("bounds saved tool arguments before native replay without changing history", async () => {
+  respond({ toolCalls: [{ ...call, arguments: { text: "x".repeat(1_178_636) } }] });
+  const saved = await (await run(model, context)).result();
+  const messages: Context["messages"] = [
+    saved,
+    {
+      role: "toolResult",
+      toolCallId: call.id,
+      toolName: call.name,
+      content: [{ type: "text", text: "already completed" }],
+      isError: false,
+      timestamp: 2,
+    },
+  ];
+  const stored = JSON.stringify(messages);
+  respond({ text: "Continued." });
+  expect((await (await run(model, { messages })).result()).stopReason).toBe("stop");
+  const request = native.run.mock.calls.at(-1)?.[0];
+  expect(JSON.stringify(request).length).toBeLessThan(2_048);
+  expect(JSON.stringify(request)).toContain("[Saved tool arguments omitted");
+  expect(request).toMatchObject({
+    messages: [{ content: [{ type: "toolCall", id: call.id, name: call.name }] }, messages[1]],
+  });
+  expect(JSON.stringify(messages) === stored).toBe(true);
+});
+
 it("returns a typed tool call with measured usage", async () => {
   respond({ toolCalls: [call], inputTokens: 3995, outputTokens: 18 });
   const stream = await run(model, context);

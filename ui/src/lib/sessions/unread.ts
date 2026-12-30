@@ -2,11 +2,6 @@ import { ErrorCodes } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGatewayReadRetryDelayMs } from "../gateway-availability.ts";
 
-/**
- * Acknowledges unread state at most once per unread episode: the pending flag
- * clears when the server-confirmed read (unread=false) is observed, so fresh
- * activity while the session stays open re-acknowledges without patch loops.
- */
 export class SessionUnreadPatchGuard {
   private activeSessionKey = "";
   private activationObserved = false;
@@ -28,6 +23,10 @@ export class SessionUnreadPatchGuard {
     this.failures = 0;
   }
 
+  hasPendingPatch(sessionKey: string): boolean {
+    return this.pending !== null && this.activeSessionKey === sessionKey.trim();
+  }
+
   shouldPatch(
     activeSessionKey: string,
     unread: boolean | undefined,
@@ -45,15 +44,11 @@ export class SessionUnreadPatchGuard {
       this.activationObserved = true;
       this.activationMarkedUnreadAt = marker;
     }
-    // Preserve the read observation when newer activity arrives before settlement.
-    // Optimistic reads and rollback publish synchronously before the request settles.
     if (this.pending) {
       this.observedRead ||= unread === false && marker === undefined;
       return false;
     }
     if (unread === false) {
-      // An optimistic read keeps the observed marker until the Gateway confirms it.
-      // Clearing the latch here would let rollback synchronously dispatch a duplicate.
       if (marker !== undefined) {
         return false;
       }
@@ -75,7 +70,6 @@ export class SessionUnreadPatchGuard {
     return true;
   }
 
-  /** Bind settlement to this activation, including a return to the same session. */
   settlePatch() {
     const pending = this.pending;
     return (succeeded: boolean, error?: unknown) => {
@@ -96,7 +90,6 @@ export class SessionUnreadPatchGuard {
   }
 }
 
-/** Invalid state and missing access persist; transport failures may succeed on retry. */
 function isPermanentUnreadAckFailure(error: unknown): boolean {
   const code = asNullableRecord(error)?.gatewayCode;
   return (

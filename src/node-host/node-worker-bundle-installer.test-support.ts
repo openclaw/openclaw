@@ -80,7 +80,6 @@ export function interruptAfterStagingWrite() {
       const write = file.writeFile.bind(file);
       vi.spyOn(file, "writeFile").mockImplementation(async (...writeArgs) => {
         await write(...writeArgs);
-        // Wait for persisted bytes, not a timer or a server-side socket flush.
         response?.destroy();
         response = undefined;
       });

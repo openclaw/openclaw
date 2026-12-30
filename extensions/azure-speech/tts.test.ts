@@ -142,7 +142,6 @@ it("closes the upstream socket for a never-ending malformed response over a real
     (request, response) => {
       request.socket.once("close", () => notifySocketClosed(true));
       response.writeHead(200, { "content-type": "application/json" });
-      // Headers land, then the body never ends: only an explicit cancel closes this.
       response.write('{"error":"still streaming');
     },
     async (baseUrl) => {

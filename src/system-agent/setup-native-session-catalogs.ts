@@ -28,8 +28,6 @@ export function requiresSetupNativeSessionCatalogConsent(params: {
   if (params.catalogs.length === 0) {
     return false;
   }
-  // A fresh writer records false before any plugin runs. Legacy missing or mixed
-  // preferences remain untouched. Doctor and baseline setup metadata do not establish consent.
   return params.catalogs.every(({ pluginId }) => {
     const enabled = readNativeSessionCatalogPreference(params.config, pluginId);
     return (

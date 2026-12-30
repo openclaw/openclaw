@@ -32,7 +32,6 @@ import { isSameCodexAppServerThreadOwner } from "./app-server/thread-ownership.j
 import { assertCodexSupervisionThreadLineage } from "./app-server/thread-policy.js";
 import {
   assertCodexHostOwnerCurrent,
-  canMutateCodexHost,
   CODEX_FULL_PERMISSIONS_AUTH_ERROR,
   hasCodexAdminScope,
 } from "./command-authorization.js";
@@ -230,9 +229,6 @@ export async function handleComputerUseCommand(
   if (Object.keys(parsed.persistentIdentity).length > 0) {
     return formatComputerUsePersistentIdentityMigration(parsed);
   }
-  if (parsed.action === "install" && !canMutateCodexHost(ctx)) {
-    return "Only an owner or operator.admin gateway client can configure Codex Computer Use.";
-  }
   const { agentDir } = resolveCodexConversationControlScope(ctx);
   const params: CodexComputerUseSetupParams = {
     pluginConfig,
@@ -337,8 +333,6 @@ export async function handleNativeGoal(
       {
         threadId: binding.threadId,
         ...(objective ? { objective } : {}),
-        // Upstream thread/goal/set creates or partially updates the native goal;
-        // omitted status and budget preserve Codex's canonical state.
         ...(requestedStatus ? { status: requestedStatus } : {}),
       },
       {
@@ -429,8 +423,6 @@ export async function setConversationModel(
         ? (currentSession.modelOverride ?? currentSession.model)
         : undefined;
     authority.assertCurrent();
-    // Direct sessions report their desired selection; bound conversations
-    // must never mistake an ambient outer-session model for native ownership.
     const activeModel =
       target.identity.kind === "conversation" ? binding?.model : (selectedModel ?? binding?.model);
     return activeModel
@@ -498,9 +490,8 @@ export async function setConversationPreference(
   if (value && !parsed && value.trim().toLowerCase() !== "status") {
     return usage;
   }
-  // Match sessions.create/sessions.patch: full access requires operator.admin,
-  // even when the command sender is an owner.
-  if (parsed === "yolo" && !hasCodexAdminScope(ctx)) {
+  const grantDecides = !ctx.gatewayClientScopes && ctx.runtimeContext?.setPermissionModeV1;
+  if (parsed === "yolo" && !hasCodexAdminScope(ctx) && !grantDecides) {
     return CODEX_FULL_PERMISSIONS_AUTH_ERROR;
   }
   return await setCodexConversationPermissions({

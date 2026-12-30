@@ -55,7 +55,6 @@ suite.define(() => {
         const follow = page.getByRole("switch", { name: "Auto-follow", exact: true });
         await follow.focus();
         const bounds = (await stream.boundingBox())!;
-        // Sample outside each edge, away from controls, text and rounded corners.
         const x = Math.round(bounds.x),
           y = Math.round(bounds.y);
         const right = Math.round(bounds.x + bounds.width),
@@ -213,8 +212,6 @@ suite.define(() => {
         expect(layout.subsystem).toBeGreaterThan(0);
         expect(layout.pageWidth).toBeLessThanOrEqual(390);
 
-        // The heading stays for assistive tech at phone width, and stays on screen above the
-        // width where the shell header takes over the title.
         const heading = page.getByRole("heading", { name: "Logs", level: 1 });
         await expect.poll(() => heading.count()).toBe(1);
         await page.setViewportSize({ height: 844, width: 641 });

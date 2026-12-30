@@ -52,11 +52,6 @@ export async function makeConnectRuntime(
   return runtime;
 }
 
-/**
- * A runtime whose live catalog already has an authenticated server ("user-mail")
- * plus a requester-connect surface covering that same server and a second,
- * unauthenticated one ("calendar").
- */
 export async function makeMixedAuthConnectRuntime(params: {
   sessionId: string;
   requesterSenderId: string;

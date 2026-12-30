@@ -44,22 +44,20 @@ it("reuses the saved catalog across unrelated frames and refreshes changed model
 });
 
 it.each([
-  { inherited: true, supported: false, tiers: ["default"], speed: "Standard", active: false },
+  { inherited: true, supportsFastMode: false, tiers: ["default"] },
   {
     inherited: false,
-    supported: true,
+    supportsFastMode: true,
     tiers: ["default", "priority"],
-    speed: "Fast",
-    active: true,
   },
 ])(
-  "retains selection and effective speed before history ($speed)",
-  async ({ inherited, supported, tiers, speed: expectedSpeed, active }) => {
+  "keeps the restored model and reports unavailable Ultrafast (inherited=$inherited)",
+  async ({ inherited, supportsFastMode, tiers }) => {
     const catalog = {
       models: [
         {
           ...saved,
-          supportsFastMode: supported,
+          supportsFastMode,
           supportsServiceTierRecovery: true,
           serviceTiers: tiers,
         },
@@ -97,7 +95,6 @@ it.each([
         awaitHistory: true,
         scheduleScroll: false,
       });
-      await vi.waitFor(() => expect(state.chatModelCatalog).toEqual(catalog.models));
       expect(composer()).toEqual(saved);
       history.resolve({
         sessionId: "session",
@@ -115,6 +112,7 @@ it.each([
         metadata: { commands: [] },
       });
       await pending;
+      await vi.waitFor(() => expect(state.chatModelCatalog).toEqual(catalog.models));
       await vi.waitFor(() => expect(composer()?.name).toBe("Saved model"));
       const remembered = composer();
       const liveModel = {
@@ -138,12 +136,8 @@ it.each([
         expect(view.container.querySelector("[data-chat-model-select]")?.textContent).toContain(
           "Saved model",
         );
-        if (!supported) {
-          expect(speed()).toBeNull();
-          return;
-        }
-        expect(speed()?.getAttribute("aria-label")).toContain(expectedSpeed);
-        expect(speed()?.getAttribute("data-chat-fast-mode")).toBe(String(active));
+        expect(speed()?.getAttribute("aria-label")).toContain("Ultrafast isn’t available");
+        expect(speed()?.getAttribute("data-chat-fast-mode")).toBe("false");
       };
       await waitForSolid(expectSpeedControl);
       setModel(liveModel);

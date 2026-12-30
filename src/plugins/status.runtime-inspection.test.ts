@@ -104,7 +104,6 @@ async function withInstallLease(
   await withInstallState((stateDir, configPath) =>
     withPluginLifecycleLease({}, async () => {
       const prepared = await readConfigFileSnapshotForWrite();
-      // Warm the empty operation inventory before installer publication.
       loadPluginMetadataSnapshot({ allowCurrent: false, config: prepared.snapshot.config });
       await run(prepared, stateDir, configPath);
     }),
@@ -120,7 +119,6 @@ describe("plugin runtime inspection", () => {
   });
 
   afterAll(async () => {
-    // Retire async admission records before deleted fixture inodes can be reused.
     await closeOpenClawStateDatabaseAsync();
     cleanupPluginLoaderFixturesForTest();
   });
@@ -148,7 +146,6 @@ describe("plugin runtime inspection", () => {
             },
             plugins: fixture.config.plugins,
           };
-          // Preserve omitted catalog preferences on this existing config.
           fs.writeFileSync(path.join(stateDir, "openclaw.json"), "{}");
           await writeConfigFile(config);
           const active = await loadAndActivateRootPluginRegistry({
@@ -493,7 +490,6 @@ describe("plugin runtime inspection", () => {
         });
         expect(prepared.snapshot.sourceConfig.plugins?.slots?.contextEngine).toBe(pluginId);
 
-        // The installer replaces this path after the operation has inspected v1.
         writeVersion("2.0.0");
         await persistVersion("2.0.0", prepared);
         return retainedSnapshot;

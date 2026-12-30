@@ -40,7 +40,6 @@ export function registerOpenAIFailoverTests() {
         );
       }
     }
-    // API_ERROR is an Anthropic-native code, not OpenAI's: fall through to generic.
     expect(
       provider.classifyFailoverReason?.({
         provider: "openai",

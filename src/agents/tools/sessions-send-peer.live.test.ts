@@ -3,7 +3,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it } from "vitest";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
-import { getActiveGatewayRootWorkHolders } from "../../process/gateway-work-admission.js";
 import { isLiveTestEnabled } from "../live-test-helpers.js";
 import {
   finalReplies,
@@ -22,7 +21,7 @@ function isForwardedPeerMessage(message: Record<string, unknown>): boolean {
 
 describeLive("OpenAI independent peer coordination", () => {
   it(
-    "delivers a delayed peer reply to the requester exactly once without automatic peer turns",
+    "keeps a delayed peer reply in the peer's transcript without copying it to the requester",
     async (context) => {
       await runWithLiveSubagentGateway(
         context,
@@ -33,7 +32,6 @@ describeLive("OpenAI independent peer coordination", () => {
           const peerKey = `agent:main:dashboard:live-peer-target-${id}`;
           const waiting = `WAITING_${id}`;
           const peerReply = `PEER_RESULT_${id}`;
-          const received = `RECEIVED_${id}`;
           const gate = gates.create();
           const peerTask = gateTask(gate.url);
           await gateway.request("sessions.create", { key: peerKey, agentId: "main" });
@@ -47,7 +45,6 @@ describeLive("OpenAI independent peer coordination", () => {
               [
                 `Call sessions_send exactly once with ${JSON.stringify({ sessionKey: peerKey, message: peerTask, timeoutSeconds: 0 })}.`,
                 `After acceptance finish this turn with exactly ${waiting}. Do not wait, yield, spawn, inspect files, or call any other tools.`,
-                `When the peer result ${peerReply} arrives later, finish with exactly ${received}. Do not call tools or send another message.`,
               ].join("\n"),
             );
             await until("independent peer request reaches the closed gate", () =>
@@ -73,24 +70,19 @@ describeLive("OpenAI independent peer coordination", () => {
             expect(sends[0]?.details).toMatchObject({
               status: "accepted",
               targetDisposition: "queued",
-              delivery: { status: "pending" },
+              delivery: { status: "skipped" },
             });
             expect(gate.snapshot()).toEqual({ requests: 1, waiting: 1, released: false });
             record("peer-held", { parentKey, peerKey, gate: gate.snapshot() });
 
             gate.release(peerReply);
             await until(
-              "the requester receives the delayed peer reply",
-              async () => finalReplies(await history(parentKey), received)[0],
+              "the peer finishes its reply",
+              async () => finalReplies(await history(peerKey), peerReply)[0],
             );
-            await until("the accepted peer delivery settles", () =>
-              getActiveGatewayRootWorkHolders().some((origin) => origin === "session:a2a-send")
-                ? undefined
-                : true,
-            );
-            for (const [sessionKey, sourceKey, expectedReplies] of [
-              [parentKey, peerKey, [waiting, received]],
-              [peerKey, parentKey, [peerReply]],
+            for (const [sessionKey, expectedReplies, expectedInputs] of [
+              [parentKey, [waiting], 0],
+              [peerKey, [peerReply], 1],
             ] as const) {
               const messages = await history(sessionKey);
               const projected = await gateway.request<{ messages: unknown[] }>("chat.history", {
@@ -101,52 +93,31 @@ describeLive("OpenAI independent peer coordination", () => {
                 const message = asOptionalRecord(value);
                 return message ? [message] : [];
               });
-              const visiblePeerInputs = visible.filter(isForwardedPeerMessage);
-              const visibleOwnReplies = finalReplies(
-                visible.filter((message) => !isForwardedPeerMessage(message)),
-                "",
-              );
               record("peer-delivery-observed", {
                 sessionKey,
                 replies: finalReplies(messages, ""),
-                visibleOwnReplies,
                 projectedMessages: visible,
               });
-              expect(
-                finalReplies(messages, ""),
-                "only the requested turn and the single requester result turn run",
-              ).toEqual(expectedReplies);
-              expect(visibleOwnReplies, "both sessions' answers remain visible").toEqual(
+              expect(finalReplies(messages, ""), "no reply turn starts in the requester").toEqual(
                 expectedReplies,
               );
               const peerInputs = messages.filter(
                 (message) => message.role === "user" && isForwardedPeerMessage(message),
               );
-              expect(peerInputs, "each session receives one inter-session input").toHaveLength(1);
-              expect(visiblePeerInputs, "the inter-session input remains visible").toHaveLength(1);
-              for (const input of [...peerInputs, ...visiblePeerInputs]) {
+              expect(peerInputs, "only the peer receives an inter-session input").toHaveLength(
+                expectedInputs,
+              );
+              for (const input of peerInputs) {
                 expect(input.provenance).toMatchObject({
                   kind: "inter_session",
-                  sourceSessionKey: sourceKey,
+                  sourceSessionKey: parentKey,
                   sourceTool: "sessions_send",
                 });
-                expect(asOptionalRecord(input.provenance)?.sourceRole).toBeUndefined();
               }
-              expect(visiblePeerInputs[0]).toMatchObject({
-                role: "assistant",
-                senderSession: { sessionKey: sourceKey },
-              });
               if (sessionKey === parentKey) {
-                expect(JSON.stringify(peerInputs[0]?.content)).toContain(peerReply);
-                expect(JSON.stringify(visiblePeerInputs[0]?.content)).toContain(peerReply);
+                expect(JSON.stringify(messages)).not.toContain(peerReply);
+                expect(JSON.stringify(visible)).not.toContain(peerReply);
               }
-              expect(
-                messages.filter(
-                  (message) =>
-                    message.role === "toolResult" && message.toolName === "sessions_send",
-                ),
-                "the single accepted send owns the delayed delivery",
-              ).toHaveLength(sessionKey === parentKey ? 1 : 0);
             }
             expect(gate.snapshot()).toEqual({ requests: 1, waiting: 0, released: true });
           } finally {

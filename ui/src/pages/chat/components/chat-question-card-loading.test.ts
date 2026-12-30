@@ -19,13 +19,8 @@ const { retryStale } = vi.hoisted(() => ({
 }));
 vi.mock("../../../app/stale-chunk-reload.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../app/stale-chunk-reload.ts")>();
-  return {
-    ...original,
-    // Vitest wraps rejected module factories; browsers reject with the import error itself.
-    isStaleChunkImportError: (error: unknown) =>
-      original.isStaleChunkImportError(error instanceof Error ? (error.cause ?? error) : error),
-    retryStaleChunkReloadWhenReachable: retryStale,
-  };
+  const { staleImportOverrides } = await import("../../../app/stale-chunk-reload.test-support.ts");
+  return { ...original, ...staleImportOverrides(original, retryStale) };
 });
 
 let stopPreloadListener: (() => void) | undefined;
@@ -105,7 +100,6 @@ it("defers controls, retries loading, and mounts only the current connected requ
   const expectError = (message: string) =>
     waitForSolid(() => expect(alert()?.textContent).toContain(message));
   await Promise.all([card.updateComplete, loadStarted.promise]);
-  // The deferred panel reserves no loading placeholder in the transcript.
   expect(status()).toBeNull();
   expect(card.querySelector("openclaw-chat-question-panel")).toBeNull();
   initialLoad.reject(new Error("Synthetic load failure"));

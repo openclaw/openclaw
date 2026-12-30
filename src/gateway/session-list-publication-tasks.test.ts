@@ -48,7 +48,6 @@ it("classifies deployed publication tasks across cold reads without hiding ordin
             index === 4 || index === 0
               ? { type: "human", source: "profile", id: "publication-reader" }
               : { type: "agent", id: "main" },
-          // A renamed backing task stays internal; a human's label never identifies custody.
           label: labels[index],
           displayName: "GitHub publication",
         },

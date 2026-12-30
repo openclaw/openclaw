@@ -15,26 +15,16 @@ import {
 type SecretStoreDatabase = Pick<DB, "secret_store_entries">;
 
 const TEAM_SCOPE = { scopeKind: "team", scopeId: "" } as const;
-/** 16 hex characters (64 random bits) after `_` still fit the 128-character name limit. */
 const CONFIG_REF_NAME_BASE_MAX = 111;
 const CONFIG_REF_NAME_MINT_ATTEMPTS = 4;
 
 export type SecretStoreConfigRefWrite = {
-  /** Preferred entry name derived from the config path. */
   baseName: string;
   value: string;
   writer: string;
   now: number;
 };
 
-/**
- * Saves a chat-provided secret for one config key under a freshly minted name,
- * `NAME_<16 random hex>`. A predictable name could match a stale SecretRef
- * whose entry was removed and purged, handing that consumer this key; a random
- * suffix never names an entry anything already points at. No existing row is
- * touched. `admit` fences the write with the requester's live authority at
- * transaction and commit.
- */
 export function writeSecretStoreEntryForConfigRefInDatabase(
   input: SecretStoreConfigRefWrite,
   databaseOptions?: OpenClawStateDatabaseOptions,

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { parseMd } from "../../parse.js";
 import { resolveMdOcPath as resolveOcPath } from "../../resolve.js";
@@ -5,8 +6,6 @@ import { resolveMdOcPath as resolveOcPath } from "../../resolve.js";
 const cpuBudgetMultiplier = process.env.CI ? 4 : 1;
 
 function expectWithinCpuBudget(run: () => void, localCpuBudgetMs: number) {
-  // Budget this worker's synchronous compute, excluding off-CPU waits and CPU
-  // consumed by other Vitest workers in the same process.
   const start = process.threadCpuUsage();
   run();
   const { user, system } = process.threadCpuUsage(start);
@@ -15,9 +14,8 @@ function expectWithinCpuBudget(run: () => void, localCpuBudgetMs: number) {
 
 describe("CPU budgets + determinism", () => {
   it("does not charge off-CPU waits to the synchronous work budget", () => {
-    const waitState = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     expectWithinCpuBudget(() => {
-      Atomics.wait(waitState, 0, 0, 250);
+      execFileSync(process.execPath, ["-e", "setTimeout(() => {}, 250)"], { stdio: "ignore" });
     }, 50);
   });
 

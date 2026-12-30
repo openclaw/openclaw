@@ -139,7 +139,6 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
       (mode !== "full" || props.picker.canSelectFull) &&
       mode !== (props.picker.mode ?? null)
     ) {
-      // The owner reports failures; keep its pending choice visible until settlement.
       const result = props.picker.onSelect(mode);
       if (result instanceof Promise) {
         void result.then(

@@ -51,6 +51,8 @@ it.each(["load", "error", "abort"] as const)(
         accessories: new Map(),
         widgets: new Map(),
         inlineViews: new Map(),
+        noticeViews: new Map(),
+        filePreviewRenderers: new Map(),
         replacements: new Map(),
       },
       selections: new Map(),

@@ -14,6 +14,7 @@ import { createWorkerExecApprovalTransport } from "./worker-exec-approval.js";
 function createGatewayToolConnectionFixture(
   connectParams: WorkerConnectParams,
   heartbeatIntervalMs = 60_000,
+  reportExecReviewEnvOrigin = false,
 ) {
   const sent: Array<{ id: string; method: string; params: unknown }> = [];
   const sockets: Array<EventEmitter> = [];
@@ -22,7 +23,6 @@ function createGatewayToolConnectionFixture(
     connectParams,
     reconnectBackoff: { initialMs: 1, maxMs: 1, factor: 1, jitter: 0 },
     createSocket: () => {
-      // ws exposes its unconnected server constructor at runtime, but its types expose clients only.
       const socket: unknown = Reflect.construct(WebSocket, [null, undefined, {}]);
       if (!(socket instanceof WebSocket)) {
         throw new Error("Expected a WebSocket fixture");
@@ -49,6 +49,7 @@ function createGatewayToolConnectionFixture(
                   ownerEpoch: 1,
                   rpcSetVersion: WORKER_RPC_SET_VERSION,
                   protocolFeatures: [...WORKER_PROTOCOL_FEATURES],
+                  ...(reportExecReviewEnvOrigin ? { reportExecReviewEnvOrigin: true } : {}),
                   credentialExpiresAtMs: Date.now() + 60_000,
                   policy: { heartbeatIntervalMs, maxPayload: 25 * 1024 * 1024 },
                 },
@@ -84,12 +85,20 @@ function createGatewayToolConnectionFixture(
 
 export function registerWorkerGatewayToolTransportTests(connectParams: WorkerConnectParams) {
   describe("WorkerConnection exec approval transport", () => {
-    it.each(["valid", "missing-decision", "invalid-risk"] as const)(
-      "uses its admitted socket and validates the review decision: %s",
-      async (decisionCase) => {
+    it.each([
+      ["valid", true],
+      ["valid", false],
+      ["missing-decision", true],
+      ["invalid-risk", true],
+    ] as const)(
+      "uses its admitted socket and validates the review decision: %s (env origin: %s)",
+      async (decisionCase, reportEnvOrigin) => {
         vi.useFakeTimers();
-        const { connection, sent, respond, sockets } =
-          createGatewayToolConnectionFixture(connectParams);
+        const { connection, sent, respond, sockets } = createGatewayToolConnectionFixture(
+          connectParams,
+          undefined,
+          reportEnvOrigin,
+        );
         try {
           const starting = connection.start();
           await vi.advanceTimersByTimeAsync(0);
@@ -99,13 +108,15 @@ export function registerWorkerGatewayToolTransportTests(connectParams: WorkerCon
             command: "/bin/echo worker",
             execCommand: "/bin/echo worker",
             cwd: "/workspace",
-            env: {},
+            env: { CALLER_KEY: "caller value", HOST_KEY: "host value" },
             pty: false,
           });
           const reviewing = transport.review({
             command: "/bin/echo worker",
             cwd: "/workspace",
             host: "gateway",
+            envKeys: ["CALLER_KEY", "HOST_KEY"],
+            hostAddedEnvKeys: ["HOST_KEY"],
             reason: "allowlist-miss",
             analysis: { parsed: true, allowlistMatched: false, inlineEval: false },
           });
@@ -116,7 +127,13 @@ export function registerWorkerGatewayToolTransportTests(connectParams: WorkerCon
             operation: "review",
             toolCallId: "exec-call",
             binding: { command: "/bin/echo worker", cwd: "/workspace" },
+            review: { envKeys: ["CALLER_KEY", "HOST_KEY"] },
           });
+          if (reportEnvOrigin) {
+            expect(wire?.params).toHaveProperty("review.hostAddedEnvKeys", ["HOST_KEY"]);
+          } else {
+            expect(wire?.params).not.toHaveProperty("review.hostAddedEnvKeys");
+          }
           if (!wire) {
             throw new Error("Missing exec approval request");
           }

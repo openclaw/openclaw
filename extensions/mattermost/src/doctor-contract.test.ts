@@ -1,4 +1,3 @@
-// Mattermost tests cover doctor contract plugin behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { legacyConfigRules, normalizeCompatibilityConfig } from "./doctor-contract.js";
@@ -53,8 +52,6 @@ describe("mattermost normalizeCompatibilityConfig streaming aliases", () => {
     const mattermost = result.config.channels?.mattermost as unknown as Record<string, unknown>;
     expect(mattermost.streaming).toEqual({ mode: "off" });
     const work = (mattermost.accounts as Record<string, Record<string, unknown>>).work;
-    // Mattermost's account merge replaces root streaming wholesale, so the
-    // migrated account object carries the inherited root mode.
     expect(work?.streaming).toEqual({ mode: "off", block: { enabled: true } });
     expect(work?.blockStreaming).toBeUndefined();
   });

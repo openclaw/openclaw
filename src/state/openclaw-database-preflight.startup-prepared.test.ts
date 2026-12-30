@@ -5,8 +5,12 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { observeSettlement as trackSettlement } from "../agents/promise-settlement.test-support.js";
 import { prepareGatewayStartupSessions } from "../gateway/server-startup-session-migration.js";
-import { requireNodeSqlite } from "../infra/node-sqlite.js";
-import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
+import { openNodeSqliteDatabase, requireNodeSqlite } from "../infra/node-sqlite.js";
+import {
+  publishSqliteDatabaseAdmission,
+  revokeSqliteDatabaseAdmissionsForPath,
+} from "../infra/sqlite-database-admission.js";
+import { captureSqliteSchemaFacts, schemaAdmission } from "../infra/sqlite-schema-admission.js";
 import * as snapshots from "../infra/sqlite-snapshot-source.js";
 import { recordLegacyMigrationReceipt } from "../infra/state-migrations.receipts.js";
 import { readAgentDatabaseAdmissionRefusal } from "./agent-database-admission.js";
@@ -90,7 +94,6 @@ it.each([
     const config = agentConfig(["main", "worker"], "main");
     const healthyPath = fleet.agent(agentId === "main" ? "worker" : "main").path;
     const heldPath = fleet.agent(agentId).path;
-    // The shipped receipt can name reserved IDs even though reconstruction no longer does.
     runOpenClawStateWriteTransaction(
       ({ db, path: statePath }) =>
         recordLegacyMigrationReceipt(db, {
@@ -291,7 +294,6 @@ it("carries fleet compatibility once into bootstrap while readiness always inspe
   await withImmediateAdmission(async () => {
     await fleet.ready();
     fleet.expectInspections(fleet.paths.length);
-    // Migration admission before and under its lease must remain independent.
     await fleet.ready();
     fleet.expectInspections(fleet.paths.length);
     expect(await fleet.inspect()).toEqual(compatible);
@@ -370,6 +372,34 @@ it("reads newly registered stores without copying admitted state after startup w
     expect(fleet.onRegisteredAgentDatabases).toHaveBeenLastCalledWith(
       expect.arrayContaining([{ agentId: "newcomer", path: changedPath }]),
     );
+  });
+});
+
+it("reuses the prepared state schema after another reader republishes it, but not after the Gateway changes it", async () => {
+  const fleet = createFleet();
+  const takeStateSchemaReader = vi.fn();
+  const inspectState = () => fleet.inspect({ scope: "state", takeStateSchemaReader }, "runtime");
+  const republish = () => {
+    using reader = openNodeSqliteDatabase(fleet.statePath, { readOnly: true });
+    publishSqliteDatabaseAdmission(reader, schemaAdmission, captureSqliteSchemaFacts(reader));
+  };
+  await withImmediateAdmission(async () => {
+    await fleet.ready();
+    republish();
+    expect(await inspectState()).toEqual(compatible);
+    expect(takeStateSchemaReader).not.toHaveBeenCalled();
+
+    for (const change of [
+      "CREATE TABLE changed_between_checks (id INTEGER);",
+      `PRAGMA user_version = ${supportedVersions.state + 1};`,
+    ]) {
+      takeStateSchemaReader.mockClear();
+      await fleet.ready();
+      fleet.state().db.exec(change);
+      republish();
+      await inspectState();
+      expect(takeStateSchemaReader, change).toHaveBeenCalledOnce();
+    }
   });
 });
 

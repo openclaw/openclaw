@@ -12,7 +12,6 @@ type PreparedNames = {
   names?: ReadonlyMap<string, string | undefined>;
 };
 
-// Live views retain their resolver; the mutation owner does not retain completed requests.
 const preparedNames = new Set<WeakRef<PreparedNames>>();
 const releasedNames = new FinalizationRegistry<WeakRef<PreparedNames>>((reference) => {
   preparedNames.delete(reference);
@@ -33,7 +32,6 @@ function* retainedNames(storeKey?: string) {
   }
 }
 
-/** All cron commit notifications invalidate names, including uncertain outcomes and repairs. */
 export function invalidateCronJobNames(storeKey?: string): void {
   for (const prepared of retainedNames(storeKey)) {
     prepared.revision++;
@@ -41,7 +39,6 @@ export function invalidateCronJobNames(storeKey?: string): void {
   }
 }
 
-/** Publish only acknowledged postimages belonging to a resolver's original physical generation. */
 export function publishCronJobNames(
   storeKey: string,
   context: OpenClawStateWorkerContext,
@@ -55,7 +52,6 @@ export function publishCronJobNames(
       context.admission.assertCurrent();
       prepared.context.admission.assertCurrent();
     } catch {
-      // Retired views remain unusable; a committed result never revives their admission.
       continue;
     }
     const source = context.admission.identity;
@@ -68,8 +64,13 @@ export function publishCronJobNames(
   }
 }
 
-export async function prepareCronJobNameResolver(jobIds: string[], storePath?: string) {
-  const ids = [...new Set(jobIds.map(toUSVString))];
+export async function prepareCronJobNameResolver(
+  jobIds: string[],
+  storePath?: string,
+  options?: { onInvalidation: "omit" | "throw" },
+) {
+  const requested = new Set(jobIds.map(toUSVString));
+  const ids = [...requested];
   if (ids.length === 0) {
     return () => {
       throw new Error("Cron job names were not prepared; await prepareCronJobNameResolver");
@@ -86,6 +87,9 @@ export async function prepareCronJobNameResolver(jobIds: string[], storePath?: s
   const resolveName = (jobId: string) => {
     prepared.context.admission.assertCurrent();
     const id = toUSVString(jobId);
+    if (!prepared.names && options?.onInvalidation === "omit" && requested.has(id)) {
+      return undefined;
+    }
     if (!prepared.names?.has(id)) {
       throw new Error("Cron job names need refresh; await prepareCronJobNameResolver");
     }
@@ -98,7 +102,6 @@ export async function prepareCronJobNameResolver(jobIds: string[], storePath?: s
       prepared.context,
     );
     if (selection.status === "unresolved") {
-      // Transcript presentation must remain available while cron awaits operator selection.
       prepared.names = new Map(ids.map((id) => [id, undefined]));
       return resolveName;
     }

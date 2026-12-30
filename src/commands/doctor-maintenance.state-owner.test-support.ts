@@ -12,7 +12,6 @@ export function mockDoctorServicePlatform(platform: NodeJS.Platform): void {
   const classifyFileNamespace = gatewayLockRecovery.classifyGatewayLockProcessNamespace;
   const actualAncestry = { ...processAncestry };
   const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue(platform);
-  // Service transports are synthetic; physical state and process probes keep the host rules.
   const onHost = <Args extends unknown[], Result>(operation: (...args: Args) => Result) => {
     return (...args: Args): Result => {
       const servicePlatform = process.platform;
@@ -69,7 +68,6 @@ export function mockDoctorServicePlatform(platform: NodeJS.Platform): void {
   vi.spyOn(gatewayStateOwner, "assertStateDatabaseAccessAllowed").mockImplementation(
     onHost(actual.assertStateDatabaseAccessAllowed),
   );
-  // Sibling fixtures may already own synthetic ancestry; only route real probes to the host.
   if (!vi.isMockFunction(actualAncestry.inspectSelfAndAncestorPidsSync)) {
     vi.spyOn(processAncestry, "inspectSelfAndAncestorPidsSync").mockImplementation(
       onHost(actualAncestry.inspectSelfAndAncestorPidsSync),

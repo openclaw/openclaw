@@ -8,7 +8,6 @@ import {
 } from "./undici-dispatcher-options.js";
 import { withUndiciErrorDiagnostics } from "./undici-error-diagnostics.js";
 
-/** Runtime-loaded undici constructors/functions used where static imports would affect globals. */
 export type UndiciRuntimeDeps = {
   Agent: typeof import("undici").Agent;
   EnvHttpProxyAgent: typeof import("undici").EnvHttpProxyAgent;
@@ -17,7 +16,6 @@ export type UndiciRuntimeDeps = {
   fetch: typeof import("undici").fetch;
 };
 
-/** Minimal undici surface needed by global-dispatcher installation code. */
 export type UndiciGlobalDispatcherDeps = Pick<
   typeof import("undici"),
   "getGlobalDispatcher" | "setGlobalDispatcher"
@@ -29,17 +27,14 @@ type UndiciEnvHttpProxyAgentOptions = ConstructorParameters<
 >[0];
 type UndiciProxyAgentOptions = ConstructorParameters<UndiciRuntimeDeps["ProxyAgent"]>[0];
 
-/** Loads undici lazily, allowing tests to inject constructors without global side effects. */
 export function loadUndiciRuntimeDeps(): UndiciRuntimeDeps {
   return loadUndiciModule(["Agent", "EnvHttpProxyAgent", "ProxyAgent", "fetch"]);
 }
 
-/** Loads only the undici global-dispatcher API used by startup proxy setup. */
 export function loadUndiciGlobalDispatcherDeps(): UndiciGlobalDispatcherDeps {
   return loadUndiciModule(["getGlobalDispatcher", "setGlobalDispatcher"]);
 }
 
-/** Creates a direct undici Agent with OpenClaw's HTTP/1-only dispatcher policy. */
 export function createHttp1Agent(
   options?: UndiciAgentOptions,
   timeoutMs?: number,
@@ -61,7 +56,6 @@ function createSocksProxyAgent(
     "Socks5ProxyAgent",
     "buildConnector",
   ]);
-  // Preserve the exported ProxyAgent constructor's refusals before substituting SOCKS transport.
   if (typeof options.clientFactory !== "function") {
     throw new errors.InvalidArgumentError("Proxy opts.clientFactory must be a function.");
   }
@@ -71,7 +65,6 @@ function createSocksProxyAgent(
     );
   }
   const connect = buildConnector(buildProxyConnectOptions(options, timeoutMs));
-  // Preserve explicit-proxy classification while native Agent owns origin admission/retirement.
   class SocksProxyAgent extends Agent {}
   const agent = withUndiciErrorDiagnostics(
     new SocksProxyAgent({
@@ -80,7 +73,6 @@ function createSocksProxyAgent(
         withUndiciErrorDiagnostics(new Socks5ProxyAgent(options.uri, { ...options, connect })),
     }),
   );
-  // Undici's SOCKS pools take these defaults from dispatch, not the constructor.
   const defaults = {
     connections: options.connections,
     pipelining: options.pipelining,
@@ -88,8 +80,6 @@ function createSocksProxyAgent(
     headersTimeout: options.headersTimeout,
   };
   return agent.compose((dispatch) => (request, handler) => {
-    // ProxyAgent rejects these headers before dispatch. Its SOCKS delegate does
-    // not, so preserve that boundary rather than leak proxy credentials to the origin.
     const headers = request.headers;
     const names = Array.isArray(headers) ? headers.filter((_, index) => index % 2 === 0) : [];
     if (!Array.isArray(headers)) {
@@ -128,7 +118,6 @@ function completeProxyLifecycle(
   }
 }
 
-/** Creates an env dispatcher with per-hop connectors and the existing dynamic bypass policy. */
 export function createHttp1EnvHttpProxyAgent(
   options?: UndiciEnvHttpProxyAgentOptions,
   timeoutMs?: number,
@@ -147,8 +136,6 @@ export function createHttp1EnvHttpProxyAgent(
   const dispatcher = withUndiciErrorDiagnostics(
     new EnvHttpProxyAgent({
       ...buildHttp1AgentOptions(options, timeoutMs),
-      // Global dispatcher replacement recognizes EnvHttpProxyAgent. Keep its direct
-      // transport, but disable native routing so one NO_PROXY decision owns dispatch.
       httpProxy: "",
       httpsProxy: "",
       noProxy: "*",
@@ -158,8 +145,6 @@ export function createHttp1EnvHttpProxyAgent(
     return dispatcher;
   }
   const owned = [dispatcher, ...proxies.values()];
-  // Empty native children can close before proxied responses drain. Join and report
-  // the whole owner set, while retaining the native close-after-destroy refusal.
   const isDestroyed = () => owned.every((agent) => Reflect.get(agent, "destroyed") === true);
   let closing: Promise<void[]> | undefined;
   return new Proxy(dispatcher, {
@@ -206,14 +191,11 @@ export function createHttp1EnvHttpProxyAgent(
             typeof error === "function" ? error : callback,
           );
       }
-      // Helper methods keep the wrapper as their receiver so request/stream/compose
-      // also use its dispatch; lifecycle above always addresses the actual owners.
       return Reflect.get(target, property, receiver);
     },
   });
 }
 
-/** Creates a fixed proxy dispatcher without using TLS options for plain TCP policy. */
 export function createHttp1ProxyAgent(
   options: UndiciProxyAgentOptions,
   timeoutMs?: number,

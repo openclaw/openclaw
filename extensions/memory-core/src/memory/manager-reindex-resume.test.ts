@@ -63,7 +63,6 @@ async function startRecoveryEmbeddingServer() {
   });
   const port = await listenOnLoopback(server);
   onTestFinished(() => server[Symbol.asyncDispose]());
-  // The imported manager fixture registers its provider mock before this lookup.
   const embeddings = await import("./embeddings.js");
   const actual = await vi.importActual<typeof embeddings>("./embeddings.js");
   vi.spyOn(embeddings, "createEmbeddingProvider").mockImplementation((options) =>
@@ -132,10 +131,15 @@ describe("background reindex resumption", () => {
           "Unchanged memory sibling.",
         );
       }
-      const sessions = Array.from({ length: 17 }, (_, index) => ({
-        sessionId: `resume-${String(index).padStart(2, "0")}`,
-        sessionKey: `agent:main:chat:resume-${String(index).padStart(2, "0")}`,
-      }));
+      const sessions = Array.from({ length: 17 }, (_, index) => {
+        const sessionId = `resume-${String(index).padStart(2, "0")}`;
+        return { sessionId, sessionKey: `agent:main:chat:${sessionId}` };
+      });
+      const seedSession = (session: (typeof sessions)[number], content: string) =>
+        fixture.seedSessionTranscript({
+          ...session,
+          messages: [{ role: "user", timestamp: Date.now(), content }],
+        });
       const suffix = resume === "targeted" ? ".jsonl.deleted.2026-10-01T00-00-00.000Z" : ".jsonl";
       const sessionPaths = sessions.map(({ sessionId }) => `sessions/main/${sessionId}${suffix}`);
       const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
@@ -154,19 +158,12 @@ describe("background reindex resumption", () => {
             "resumeproof alpha",
           );
         } else {
-          await fixture.seedSessionTranscript({
-            ...session,
-            messages: [
-              {
-                role: "user",
-                timestamp: Date.now(),
-                content:
-                  resume === "close" || recoveryClose
-                    ? `resumeproof alpha ${session.sessionId}`
-                    : "resumeproof alpha",
-              },
-            ],
-          });
+          await seedSession(
+            session,
+            resume === "close" || recoveryClose
+              ? `resumeproof alpha ${session.sessionId}`
+              : "resumeproof alpha",
+          );
         }
       }
       const config = fixture.createConfig({
@@ -197,21 +194,21 @@ describe("background reindex resumption", () => {
       const groups: string[][] = [];
       const memoryWrites: string[] = [];
       let memoryReads = 0;
-      // Count actual shadow planning reads without replacing their results.
-      // oxlint-disable-next-line typescript/unbound-method -- Called with the intercepted owner.
-      const readSourceState = MemoryIndexDatabase.prototype.readSourceState;
-      vi.spyOn(MemoryIndexDatabase.prototype, "readSourceState").mockImplementation(function (
-        this: MemoryIndexDatabase,
-        ...args
-      ) {
-        if (this.isShadow && args[0].source === "memory") {
-          memoryReads += 1;
-        }
-        return readSourceState.apply(this, args);
-      });
+      if (mixedSources) {
+        // oxlint-disable-next-line typescript/unbound-method -- Called with the intercepted owner.
+        const readSourceState = MemoryIndexDatabase.prototype.readSourceState;
+        vi.spyOn(MemoryIndexDatabase.prototype, "readSourceState").mockImplementation(function (
+          this: MemoryIndexDatabase,
+          ...args
+        ) {
+          if (this.isShadow && args[0].source === "memory") {
+            memoryReads += 1;
+          }
+          return readSourceState.apply(this, args);
+        });
+      }
       let joined: Promise<void> | undefined;
       let injectedFailures = 0;
-      // Delegate every write: interruption follows a durably completed source group.
       // oxlint-disable-next-line typescript/unbound-method -- Called with the intercepted owner.
       const replace = MemoryIndexDatabase.prototype.replaceSource;
       vi.spyOn(MemoryIndexDatabase.prototype, "replaceSource").mockImplementation(async function (
@@ -251,7 +248,6 @@ describe("background reindex resumption", () => {
         .mockImplementation(async function (this: MemoryIndexDatabase, ...args) {
           await Reflect.apply(publishShadow, this, args);
           if (resume === "changed" || resume === "targeted") {
-            // Observe the first publication before a later incremental pass could repair it.
             publishedChanges.push(
               database
                 .prepare(
@@ -264,7 +260,6 @@ describe("background reindex resumption", () => {
       const release = () => activity.listener?.(false);
       const releaseOnAbort = () => {
         release();
-        // A suspended stack may also be waiting for the quiet-period timer.
         vi.advanceTimersByTime(30_000);
       };
       signal.addEventListener("abort", releaseOnAbort, { once: true });
@@ -272,7 +267,6 @@ describe("background reindex resumption", () => {
         await idle();
         if (resume === "watch" || resume === "joined") {
           await (manager as unknown as { memoryWatcherReady: Promise<void> }).memoryWatcherReady;
-          // Start through the filesystem observation boundary before the session idle timer.
           observer.observations.at(-1)!.dirty();
           await vi.advanceTimersByTimeAsync(5_000);
         } else {
@@ -301,7 +295,6 @@ describe("background reindex resumption", () => {
 
         if (holdEmbedding) {
           const databasePath = database.location()!;
-          // Keep the shadow suspended until recovery is due before the next quiet-period pass.
           await vi.advanceTimersByTimeAsync(5 * 60_000 - 30_000 - 1);
           const held = holdEmbedding();
           release();
@@ -417,10 +410,7 @@ describe("background reindex resumption", () => {
           const changedPath = groups[0]![0]!;
           const changedSession = sessions[sessionPaths.indexOf(changedPath)]!;
           expect(changedSession).toBeDefined();
-          await fixture.seedSessionTranscript({
-            ...changedSession,
-            messages: [{ role: "user", timestamp: Date.now(), content: "changedwhilepaused" }],
-          });
+          await seedSession(changedSession, "changedwhilepaused");
           await publishSessionTranscriptUpdateByIdentity({ agentId: "main", ...changedSession });
           expectedPaths.push(changedPath);
           await fs.writeFile(
@@ -440,7 +430,6 @@ describe("background reindex resumption", () => {
           await writeArchive(sessionFile, "changedwhilepaused");
           await writeArchive(archiveFile, "archivechangedwhilepaused");
           expectedPaths.push(sessionPath, archivePath);
-          // Direct requests carry the change facts; no transcript notification repairs them.
           await manager.sync({
             reason: "targeted-resume",
             sessions: [{ sessionId: ` ${changedSession.sessionId} ` }],
@@ -450,8 +439,6 @@ describe("background reindex resumption", () => {
           const hits = await manager.search("resumeproof", { lexicalOnly: true, signal });
           expect(hits.length).toBeGreaterThan(0);
         } else {
-          // No new public sync request: the foreground-idle notification and
-          // session scheduler own resumption from here.
           release();
           await vi.advanceTimersByTimeAsync(30_000);
           await idle();

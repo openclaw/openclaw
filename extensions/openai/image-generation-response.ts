@@ -87,13 +87,13 @@ export async function readOpenAIImageGenerationResponse(
     }),
     {
       defaultMimeType: params.defaultMimeType,
+      sniffMimeType: true,
       malformedResponseError: `${params.operation} response malformed`,
     },
   );
   if (images.length === 0) {
     throw new Error(`${params.operation} response missing image data`);
   }
-  // The Images API echoes the applied quality once per response; image_generate reports it per image.
   const quality = asOptionalRecord(payload)?.quality;
   return {
     images:

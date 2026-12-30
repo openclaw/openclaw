@@ -6,9 +6,11 @@ type ModelTransportContext = {
   requestId: string;
   priority?: "interactive" | "background";
   onRateLimitWait?: (retryAt: number) => () => void;
+  maxRetryDelayMs?: number;
+  timeoutMs?: number;
+  headersTimeoutMs?: number;
 };
 
-// Retained process-wide transport hosts must read context entered by later SDK module copies.
 const modelTransportContext = new AsyncContext<ModelTransportContext>(
   Symbol.for("openclaw.modelTransportContext"),
 );

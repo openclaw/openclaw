@@ -12,7 +12,6 @@ export type ExpectedWorkerBuild = {
   protocolFeatures: readonly string[];
 };
 
-/** Fence persisted builds missing the launch descriptor's tool and approval contracts. */
 export function supportsCurrentWorkerLaunch(
   handshake: Pick<WorkerAdmissionHandshake, "protocolFeatures"> | null | undefined,
 ): boolean {
@@ -36,7 +35,6 @@ export function sameWorkerProtocolFeatures(
   );
 }
 
-/** Compares the exact worker build while treating protocol features as an unordered set. */
 export function sameWorkerBuild(left: ExpectedWorkerBuild, right: ExpectedWorkerBuild): boolean {
   return (
     left.bundleHash === right.bundleHash &&

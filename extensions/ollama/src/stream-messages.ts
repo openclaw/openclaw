@@ -135,7 +135,6 @@ export function convertToOllamaMessages(
     const split = splitSystemPromptRelocatableBoundary(system);
     const carrier = split?.relocatable ? result.find((msg) => msg.role === "user") : undefined;
     if (split && carrier) {
-      // The first user stays in place across tool rounds and follow-ups; a trailing carrier moves.
       carrier.content += `\n\n${stripSystemPromptCacheBoundary(split.relocatable)}`;
     }
     result.unshift({

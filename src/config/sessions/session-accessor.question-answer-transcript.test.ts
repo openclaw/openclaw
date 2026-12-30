@@ -221,8 +221,8 @@ it.each([
         expect(result.error).toMatchObject({
           message: expect.stringMatching(
             scenario === "closed-authority" || scenario === "cancelled"
-              ? /no longer active|SQLite transcript changed while preparing rewrite/
-              : /SQLite transcript changed while preparing rewrite/,
+              ? /no longer active|Transcript changed while preparing rewrite/
+              : /Transcript changed while preparing rewrite/,
           ),
         });
         expect(toolResults).toHaveLength(0);

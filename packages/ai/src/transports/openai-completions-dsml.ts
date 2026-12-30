@@ -23,7 +23,6 @@ const DEEPSEEK_DSML_RECOVERY_MAX_BOUNDARY_LEN = Math.max(
   ...DEEPSEEK_DSML_INVOKE_OPEN_PREFIXES.map((token) => token.length + 2),
 );
 
-// Match the shared Chat tool-argument and post-tool-call buffer limits.
 const MAX_DSML_RECOVERY_BUFFER_BYTES = 256_000;
 const DEEPSEEK_DSML_SCAN_BATCH_CHARS = 64 * 1_024;
 const DSML_NAME_ATTRIBUTE_RE = /\bname=("([^"]*)"|'([^']*)'|([^\s>]+))/;
@@ -286,7 +285,6 @@ function scanDeepSeekDsmlToolBlock(
         state.invoke = undefined;
         continue;
       }
-      // Carry the exact opener across chunks; a foreign close cannot authorize a call.
       state.invoke = { kind: "body", closeToken: `</${open[1]}invoke>` };
       state.offset = nextClose + 1;
       continue;

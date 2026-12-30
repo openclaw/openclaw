@@ -255,7 +255,6 @@ describe("canonical transcript archive batch transactions", () => {
     expect(result.rewrittenArchives).toBe(0);
     expect(result.warnings[0]).toContain("Missing 35 canonical transcript archive file(s)");
     expect(f.hashes()).toEqual(before);
-    // Each batch and completion writes once, checking authority on entry and before commit.
     expect(f).toMatchObject({ progress: '{"phase":"complete"}', transactions: 3, checks: 6 });
   });
 

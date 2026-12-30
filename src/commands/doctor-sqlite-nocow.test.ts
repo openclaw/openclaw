@@ -20,6 +20,7 @@ import { isSqlitePathOnBtrfs } from "../infra/sqlite-wal-filesystem.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { restoreAndClearMocks } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareDoctorDatabasePreflight } from "./doctor-database-preflight.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
@@ -69,10 +70,7 @@ beforeEach(() => {
   sqlitePath = path.join(directory, "openclaw.sqlite");
   fixture = createDoctorNoCowToolFixture(root);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-});
+afterEach(restoreAndClearMocks);
 
 function seedDatabase() {
   const seedPath = path.join(root, "seed.sqlite");
@@ -199,7 +197,6 @@ it.skipIf(process.platform !== "linux").each([false, true])(
               .paths;
           });
           expect(paths).toHaveLength(4);
-          // Stands in for a worker pool's cached reader, which only the shared reader close releases.
           using retained = new DatabaseSync(paths[1]!, { readOnly: true });
           unregister = registerAgentDatabaseReaderCloser((candidates) => {
             if (closeFails || !candidates.some((candidate) => candidate.path === paths[1])) {
@@ -585,7 +582,6 @@ describe("Doctor NOCOW recovery identities", () => {
       "PRAGMA user_version = 1; CREATE TABLE preserved (value TEXT NOT NULL); INSERT INTO preserved VALUES ('before migration');",
     );
     await useNativeTools((command) => command === process.execPath);
-    // Only the later-update gate is synthetic; backup, rewrite and retirement stay real.
     vi.spyOn(updateCaptureCleanup, "readCompletedUpdateHistory").mockReturnValue({
       runs: [],
       latestCompletedStartedAt: Date.now() + 86_400_000,
@@ -612,7 +608,6 @@ describe("Doctor NOCOW recovery identities", () => {
       );
       const [manifestPath] = listSessionSqliteMigrationManifestPaths(env);
       const recorded = fs.readFileSync(manifestPath!);
-      // Without schema maintenance the completion is never recorded.
       expect(checkDoctorMigrationBackupsPending(env, [sqlitePath])).toBe("none");
       await maintenance.run(async () => {
         expect(checkDoctorMigrationBackupsPending(env, [sqlitePath])).toBe("work");
@@ -725,12 +720,13 @@ describe("Doctor NOCOW recovery identities", () => {
       }
       const result = await retire();
       expect(result.artifacts.find((item) => item.path === backupPath)).toMatchObject({
-        outcome: change === "unchanged" ? "removed" : "blocked",
+        outcome:
+          change === "unchanged" ? "removed" : change === "destination" ? "protected" : "blocked",
         reason:
           change === "unchanged"
             ? "rollback-original-retired"
             : change === "destination"
-              ? "destination-verification-failed"
+              ? "destination-replaced"
               : "artifact-metadata-changed",
       });
       expect(fs.existsSync(backupPath)).toBe(change !== "unchanged");

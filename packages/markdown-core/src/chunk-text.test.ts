@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { chunkText, chunkTextRanges } from "./chunk-text.js";
+import { scanParenAwareBreakpoints } from "./text-breakpoints.js";
 
 it("keeps grapheme boundaries and progress for fractional and NaN limits in each mode", () => {
   const common = [
@@ -16,7 +17,11 @@ it("keeps grapheme boundaries and progress for fractional and NaN limits in each
         : [
             { text: "\u0600 \u0301abcd", limit: 4, expected: ["\u0600 \u0301a", "bcd"] },
             ...(mode === "preferred"
-              ? [{ text: "ab \u0301cd", limit: 4, expected: ["ab", " \u0301cd"] }]
+              ? [
+                  { text: "ab \u0301cd", limit: 4, expected: ["ab", " \u0301cd"] },
+                  { text: "日本語😀a bcd", limit: 4, expected: ["日本語", "😀a ", "bcd"] },
+                  { text: "a\n\nb\nc d", limit: 7, expected: ["a\n\n", "b\nc d"] },
+                ]
               : [
                   { text: "ab \u0301cd", limit: 2, expected: ["ab", " \u0301", "cd"] },
                   { text: "ab  \u0301cd", limit: 2, expected: ["ab", " \u0301", "cd"] },
@@ -46,4 +51,31 @@ it("keeps later whole flags and joins aligned to the source after a partial cut"
   ] as const) {
     expect(chunkTextRanges(text, { limit: 5 }).map(({ end }) => end)).toEqual(ends);
   }
+});
+
+it("bounds the whitespace search without losing later breaks or source offsets", () => {
+  const suffix = " " + "b".repeat(12) + "\tx";
+  const text = "zz" + "a".repeat(1024) + suffix;
+  const search = vi.spyOn(RegExp.prototype, Symbol.search);
+  try {
+    const multiline = text + "\nmore words";
+    expect(scanParenAwareBreakpoints(multiline, 2, multiline.length).lastNewline).toBe(text.length);
+    expect(search).not.toHaveBeenCalled();
+    expect(scanParenAwareBreakpoints(text + " ", 2, text.length).lastWhitespace).toBe(
+      text.length - 2,
+    );
+    expect(search.mock.calls).toEqual([[suffix]]);
+  } finally {
+    search.mockRestore();
+  }
+
+  const gap = "zz\t" + "x".repeat(32);
+  expect(scanParenAwareBreakpoints(gap, 2, gap.length)).toEqual({
+    lastNewline: -1,
+    lastWhitespace: 2,
+  });
+  expect(scanParenAwareBreakpoints("zz\none\ttwo", 2, 10)).toEqual({
+    lastNewline: 2,
+    lastWhitespace: 6,
+  });
 });

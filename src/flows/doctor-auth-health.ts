@@ -9,7 +9,6 @@ import type { HealthFinding } from "./health-checks.js";
 
 export async function runAuthProfileMigration(ctx: DoctorHealthFlowContext): Promise<void> {
   ctx.authProfileHealthReady = false;
-  // Auth repair depends on the shared-store owner; its receipt records the held-store guidance.
   const sharedAuth = ctx.configResult.stateMigrationStepReceipts?.find(
     (receipt) => receipt.id === "shared-auth-store",
   );
@@ -47,7 +46,6 @@ export async function runAuthProfileMigration(ctx: DoctorHealthFlowContext): Pro
     renderStructuredHealthFindings(ctx, authRepair.findings);
     ctx.cfg = authRepair.config;
     ctx.configResult.openAICodexAuthProfileIdMap = authRepair.profileIdMap;
-    ctx.configResult.cronBindingRenameProofs = authRepair.cronBindingRenameProofs;
     if (authRepair.changes.length > 0) {
       ctx.configResult.pendingChangePanels = [
         ...(ctx.configResult.pendingChangePanels ?? []),

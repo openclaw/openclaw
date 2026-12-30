@@ -93,7 +93,6 @@ beforeEach(() => {
   ]) {
     vi.stubEnv(name, undefined);
   }
-  // Model an ambient runtime fetch that accepts but ignores the dispatcher option.
   const ambientFetch: typeof fetch = async (input, init) => {
     const url = requestUrl(input);
     if (url.href === mediaUrl) {

@@ -4,10 +4,8 @@ import type { HumanMention } from "./chat-types.ts";
 
 export { MAX_HUMAN_MENTIONS } from "../../../../packages/gateway-protocol/src/human-mention-limits.js";
 
-/** Carries recipient spans beside plain text; "@Name" alone never binds a person. */
 export const HUMAN_MENTION_CLIPBOARD_TYPE = "application/x-openclaw-mentions";
 
-/** Existing members are mentions, not new invitation requests. */
 export function withoutMemberInvitations(
   mentions: readonly HumanMention[] | undefined,
   members: readonly { identityId: string }[] | undefined,
@@ -34,8 +32,6 @@ export type HumanMentionInput = {
   inputType: string;
 };
 
-// Edits only need validation; draft reads also normalize a copy. Keep the checks
-// shared without allocating an array and copied recipient for every edited span.
 function isHumanMention(text: string, entry: unknown, previousEnd: number): entry is HumanMention {
   if (
     !isRecord(entry) ||
@@ -67,7 +63,6 @@ function isHumanMention(text: string, entry: unknown, previousEnd: number): entr
   return true;
 }
 
-/** Stored browser drafts are untrusted; never recover a recipient without its visible token. */
 export function readHumanMentions(
   text: string,
   value: unknown,
@@ -96,8 +91,6 @@ let pendingRestoration:
   | { text: string; restored: readonly HumanMention[] | undefined; input: HumanMentionInput }
   | undefined;
 
-/** Supplies the editor's exact edit during one synchronous owner update. `restored`
- * replaces the mapped recipients (history, transfers); omit it for an ordinary edit. */
 export function withHumanMentionEdit<T>(
   text: string,
   restored: readonly HumanMention[] | undefined,
@@ -118,7 +111,6 @@ function restoreHumanMentions(next: string, mentions: readonly HumanMention[]) {
   return restored ? (readHumanMentions(next, restored) ?? []) : mentions;
 }
 
-/** A contiguous edit shifts later spans and invalidates every token it touches. */
 export function updateHumanMentions(
   previous: string,
   next: string,
@@ -135,8 +127,6 @@ export function updateHumanMentions(
   }
   let start: number | undefined;
   let previousEnd = 0;
-  // Use the supplied edit before scanning the draft. Native undo exposes only a
-  // caret, whereas the rich editor supplies its exact inverse range.
   if (input?.value === previous && (editorInput || !input.inputType.startsWith("history"))) {
     const removed = previous.length - next.length;
     let inputStart = input.start;
@@ -173,8 +163,6 @@ export function updateHumanMentions(
       suffix += 1;
     }
     previousEnd = previous.length - suffix;
-    // Repeated labels are ambiguous without an exact range. Invalidate the union
-    // of possible edits rather than guessing which person was changed.
     if (start + suffix > sharedLength) {
       previousEnd = start + Math.max(0, previous.length - next.length);
       start = sharedLength - suffix;
@@ -183,7 +171,6 @@ export function updateHumanMentions(
   const delta = next.length - previous.length;
   const shifted = mentions.flatMap((mention) => {
     if (mention.end <= start) {
-      // Typing into the end of a selected label edits that label, not its identity.
       return mention.end === start && /[\p{L}\p{N}\p{M}_-]/u.test(next[start] ?? "")
         ? []
         : [mention];
@@ -193,14 +180,12 @@ export function updateHumanMentions(
     }
     return [];
   });
-  // Invalidate only the tokens this edit broke; unrelated recipients survive.
   return restoreHumanMentions(
     next,
     shifted.filter((mention) => isHumanMention(next, mention, 0)),
   );
 }
 
-/** Text and UTF-16 spans must be normalized together at the submission boundary. */
 export function trimHumanMentions(text: string, mentions: readonly HumanMention[] = []) {
   const trimmed = text.trim();
   const offset = text.length - text.trimStart().length;

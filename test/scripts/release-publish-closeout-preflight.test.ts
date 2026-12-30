@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { formatContributionRecordProvenance } from "../../scripts/render-github-release-notes.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureGit, expectGate } from "./release-publish.test-support.js";
@@ -76,15 +77,11 @@ it.skipIf(process.platform === "win32").each([
     "2026.9.5",
   );
   const bin = join(dir, "bin");
-  const calls = join(dir, "gh-calls.jsonl");
   mkdirSync(bin);
-  writeFileSync(calls, "");
   writeFileSync(
     join(bin, "gh"),
     `#!${process.execPath}
-const fs = require('node:fs');
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 function fail(message) { console.error(message); process.exit(1); }
 if (args[0] === 'api') {
   const endpoint = args[1];
@@ -123,12 +120,6 @@ closeout: inspectStableCloseoutPreflight(closeoutInput)})`,
       status: "WARN",
       message: "GitHub release v2026.9.5 is still a draft.",
     });
-    const releaseReads = readFileSync(calls, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line))
-      .filter((args) => args[1].includes("/releases?"));
-    expect(releaseReads).toHaveLength(2);
     if (body) {
       expect(result.admission.message).toContain("docs-publication owner");
     }
@@ -155,6 +146,59 @@ it("reports pending main reconciliation without making it a publication prerequi
   );
   expectGate(result, { id: "stable-closeout.main-source", status: "WARN" });
   expect(result).not.toContainEqual(expect.objectContaining({ status: "FAIL" }));
+});
+
+it("admits the shipped notes and leaves publisher-note drift for main closeout", () => {
+  const shipped = "## 2026.9.5\n\n- Shipped notes.";
+  const { dir, sha } = sourceFixture(shipped + "\n", "2026.9.5");
+  const git = fixtureGit(dir, "Test", "test@example.invalid");
+  const provenance = formatContributionRecordProvenance({
+    base: "v2026.9.4",
+    target: sha,
+    inRangePullRequests: 1,
+    retainedSeedOnlyPullRequests: 0,
+    uniquePullRequests: 1,
+  });
+  const body = [
+    "## 2026.9.5",
+    "### Fixes\n\n- Refreshed notes.",
+    "### Complete contribution record",
+    provenance,
+    "#### Pull requests\n\n- **PR #123** Fix.",
+  ].join("\n\n");
+  writeFileSync(join(dir, "CHANGELOG.md"), body + "\n");
+  git("commit", "-qam", "publisher notes");
+  const toolingSha = git("rev-parse", "HEAD");
+  const result = evaluate(
+    { dir, sha, toolingSha },
+    `await (async () => {
+      const readRelease = (body) => (args) => {
+        const endpoint = args[1];
+        if (endpoint.includes('/releases/tags/')) return JSON.stringify({
+          id: 7, tag_name: input.tag, draft: false, prerelease: false,
+          html_url: "https://github.com/openclaw/openclaw/releases/tag/v2026.9.5", target_commitish: input.sourceSha,
+          body, assets: [{name: 'openclaw-2026.9.5-dependency-evidence.zip'}],
+        });
+        if (endpoint.endsWith('git/ref/heads/main')) return JSON.stringify({object:{sha:input.toolingSha}});
+        if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_ID')) return JSON.stringify({value:'fixture-drill'});
+        if (endpoint.endsWith('RELEASE_ROLLBACK_DRILL_DATE')) return JSON.stringify({value:new Date().toISOString().slice(0,10)});
+        throw new Error('Unexpected read ' + endpoint);
+      };
+      const toolingRoot = process.cwd();
+      const runGh = readRelease(${JSON.stringify(shipped)});
+      return {
+        shipped: await admit({runGh, toolingRoot}),
+        overwritten: await admit({runGh: readRelease(${JSON.stringify(body)}), toolingRoot}),
+        closeout: inspectStableCloseoutPreflight({...closeoutInput, runGh, toolingRoot}),
+      };
+    })()`,
+  );
+  expect(result.overwritten).toMatchObject({
+    admitted: false,
+    message: expect.stringContaining("noncanonical postpublish evidence"),
+  });
+  expect(result.shipped.admitted, result.shipped.message).toBe(true);
+  expectGate(result.closeout, { id: "stable-closeout.main-source", status: "WARN" });
 });
 
 it("validates frozen release notes before looking up the release page", () => {

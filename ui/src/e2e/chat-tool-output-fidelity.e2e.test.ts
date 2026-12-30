@@ -6,11 +6,12 @@ import { expect, it } from "vitest";
 import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixtures.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { exactButton, polledClipboard } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { recordedToolCall } from "./recorded-tool.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Tool output fidelity",
-  // Native clipboard contents are shared across contexts in the same browser.
   browserLaunchOptions: { headless: true },
   startServerBeforeBrowser: true,
 });
@@ -95,7 +96,6 @@ suite.define(() => {
         });
         const user = page.locator(".chat-group.user", { hasText: prompt });
         await user.waitFor();
-        // The same conversation continues under a new run ID before its history arrives.
         await gateway.emitGatewayEvent("session.tool", {
           sessionKey,
           runId: "resumed",
@@ -106,8 +106,6 @@ suite.define(() => {
         });
         const row = page.locator(".chat-tool-msg-summary", { hasText: "Ran a script" });
         await row.waitFor();
-        // History can replace a row between two Playwright reads. Compare the first frame
-        // with both rows painted; a reversed order must fail rather than be retried.
         const order = await page.waitForFunction((openingText) => {
           const rect = (selector: string, text: string) =>
             Array.from(document.querySelectorAll(selector))
@@ -300,6 +298,30 @@ suite.define(() => {
     );
   });
 
+  it("copies tool diff omissions without replacing blank context lines", async () => {
+    await suite.withPage(
+      { permissions: ["clipboard-read", "clipboard-write"] },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          historyMessages: [
+            recordedToolCall("notes", "write", { path: "notes.txt", content: "not in the diff" }),
+            {
+              role: "toolResult",
+              toolCallId: "notes",
+              toolName: "write",
+              content: "Updated notes.txt",
+              details: { diff: " 1 title\n 2 \n-3 old\n+3 new\n...\n 8 end\n...(truncated)..." },
+            },
+          ],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        await exactButton(page, "Wrote notes.txt").press("Enter");
+        await exactButton(page.locator(".chat-tool-card"), "Copy").click();
+        await polledClipboard(page).toBe(" title\n \n-old\n+new\n⋯\n end\n⋯");
+      },
+    );
+  });
+
   it("recovers full tool text after history reload and exports exact captured bytes", async () => {
     const artifacts = createControlUiE2eArtifactDir("tool-output-fidelity");
     await suite.withPage(
@@ -336,7 +358,7 @@ suite.define(() => {
               : [];
         });
         expect(historyParams.length).toBeGreaterThan(0);
-        expect(historyParams.every((params) => params?.toolResultMaxChars === 2_000)).toBe(true);
+        expect(historyParams.every((params) => params?.toolResultMaxChars === 512)).toBe(true);
         expect(await page.locator(".chat-tool-msg-body").textContent()).not.toContain("TAIL:");
         await page.getByRole("button", { name: "Show full output", exact: true }).click();
         const request = await gateway.waitForRequest("chat.message.get");

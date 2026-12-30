@@ -1,14 +1,14 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isCronRunSessionKey } from "../../../../src/sessions/session-key-utils.ts";
+import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { SessionArchivedFilter } from "./navigation.ts";
 import {
   projectSessionResultRows,
   mapSessionResultRows,
-  readSessionChangedEvent,
-  reconcileSessionChanged,
-  reconcileSessionChangedRow,
+  reconcileParsedSessionChanged,
   reconcileSessionHistory,
   reconcileSessionRow,
   type SessionChangedResult,
@@ -24,10 +24,16 @@ import {
   uiSessionEventMatches,
 } from "./session-key.ts";
 import type { createSessionMutations } from "./session-mutations.ts";
-import { optimisticSessionRowFields, type SessionPatchRowFact } from "./session-pending-rows.ts";
+import type { SessionPatchRowFact } from "./session-pending-rows.ts";
 import type { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import type { createSessionRosterRefresh } from "./session-roster-refresh.ts";
-import { sessionChangedSnapshots, type SessionChangedEventInfo } from "./session-row-reconcile.ts";
+import {
+  hasUnconfirmedChildLinks,
+  parseSessionChangedEvent,
+  reconcileParsedSessionChangedRow,
+  sessionChangedSnapshots,
+  type SessionChangedEventInfo,
+} from "./session-row-reconcile.ts";
 import type { createSessionThinkingClaims } from "./session-thinking-claims.ts";
 import type {
   SessionConnectionOwner,
@@ -74,30 +80,29 @@ type Host = {
 };
 
 export function createSessionReconciliation(host: Host) {
-  const pendingFields = optimisticSessionRowFields;
   const createReadRowProjection =
     (
       row: GatewaySessionRow,
       observation: ReturnType<Host["roster"]["captureReconciliation"]> | undefined,
       agentId: string | null,
+      onHistory?: (row: GatewaySessionRow) => void,
     ) =>
     (accepted: GatewaySessionRow) => {
       const alreadyObserved = host.roster.observations.hasLiveObservation(row);
       observation?.observe(row, agentId);
       const inherited = host.roster.observations.inheritRow(accepted, row);
+      const admitted = observation
+        ? host.permissions.reconcileRow(inherited, observation.revision, agentId)
+        : inherited;
+      onHistory?.(admitted);
       const projected = host.roster.observations.projectFields(
-        observation
-          ? host.permissions.reconcileRow(inherited, observation.revision, agentId)
-          : inherited,
+        admitted,
         agentId,
+        Boolean(onHistory),
       );
       if (observation && !alreadyObserved) {
         host.mutations.observeArchiveRead(row);
-        host.mutations.observePendingFields(
-          row,
-          row.rowMode ? pendingFields.filter((field) => Object.hasOwn(row, field)) : pendingFields,
-          agentId,
-        );
+        host.mutations.observePendingFields(row, agentId);
       }
       return projected;
     };
@@ -175,11 +180,7 @@ export function createSessionReconciliation(host: Host) {
           matchedArchiveRow = true;
           confirmArchive(projected);
         }
-        host.mutations.observePendingFields(
-          source,
-          fields.filter((field) => pendingFields.some((name) => name === field)),
-          owned.agentId,
-        );
+        host.mutations.observePendingFields(source, owned.agentId, fields);
         return projected;
       };
       const reconcileResult = (result: SessionsListResult | null, agentId?: string | null) =>
@@ -197,7 +198,6 @@ export function createSessionReconciliation(host: Host) {
         return;
       }
       if (!matchedArchiveRow && "archived" in fact.fields) {
-        // An archived row may have left every list before its batch Undo returns.
         confirmArchive(fact.fields);
       }
       if (result !== state.result || archiveChanged) {
@@ -228,7 +228,12 @@ export function createSessionReconciliation(host: Host) {
     ) {
       return false;
     }
-    const projectReadRow = row && createReadRowProjection(row, observation, historyAgentId);
+    let history: GatewaySessionRow | undefined;
+    const projectReadRow =
+      row &&
+      createReadRowProjection(row, observation, historyAgentId, (admitted) => {
+        history = admitted;
+      });
     let observedKey: string | undefined;
     const normalized = reconcileSessionHistory(
       state.result,
@@ -253,8 +258,6 @@ export function createSessionReconciliation(host: Host) {
     const accepted =
       observedKey &&
       result?.sessions.find((candidate) => areUiSessionKeysEquivalent(candidate.key, observedKey));
-    // A pane can hold another agent's global descriptor outside the primary roster.
-    // Its read still uses the observation captured before I/O and never grants list membership.
     const observed =
       accepted ||
       (row && observation
@@ -269,20 +272,18 @@ export function createSessionReconciliation(host: Host) {
             { project: projectReadRow },
           ).admittedRow
         : undefined);
-    const notify = observed ? observation?.stage(observed, historyAgentId) : undefined;
+    const notify = observed ? observation?.stage(history ?? observed, historyAgentId) : undefined;
     if (observed) {
       host.githubPublication.observeRows([observed], historyAgentId);
     }
     const agentId = options?.resultAgentId?.trim()
       ? normalizeAgentId(options.resultAgentId)
       : state.agentId;
-    // Ownership can change without changing any rows; subscribers need both.
     const rowsChanged = result?.sessions !== state.result?.sessions;
     if (result !== state.result || agentId !== state.agentId) {
       host.publish({ ...state, result, agentId });
     }
     notify?.();
-    // Cached lineage reuses held rows and must not invalidate their supplying lists.
     if (row && rowsChanged) {
       host.roster.invalidateManagedLists(
         parseAgentSessionKey(row.key)?.agentId ?? historyAgentId,
@@ -327,7 +328,7 @@ export function createSessionReconciliation(host: Host) {
       );
     });
     if (held) {
-      roster.observations.stageObservedRows([held], host.connection.capture(), owned.agentId)();
+      registration.seed(held);
     }
     return {
       get row() {
@@ -401,7 +402,7 @@ export function createSessionReconciliation(host: Host) {
     eventObservation: ReturnType<ReturnType<typeof createSessionRosterRefresh>["captureEvent"]>,
     primaryArchivedFilter?: SessionArchivedFilter,
   ): {
-    eventInfo: ReturnType<typeof readSessionChangedEvent>;
+    eventInfo: SessionChangedEventInfo | null;
     reconciled: SessionChangedResult;
     claimChanged?: boolean;
     notifyManaged?: () => void;
@@ -417,7 +418,8 @@ export function createSessionReconciliation(host: Host) {
       thinkingClaims,
     } = host;
     const state = host.readState();
-    const eventInfo = readSessionChangedEvent(payload);
+    const primary = parseSessionChangedEvent(payload);
+    const eventInfo = primary?.[0] ?? null;
     const eventIsCurrent = () =>
       (!eventObservation.scope || connection.isCurrent(eventObservation.scope)) &&
       (!eventInfo ||
@@ -439,8 +441,13 @@ export function createSessionReconciliation(host: Host) {
     if (!eventIsCurrent()) {
       return staleEvent();
     }
+    // Keep a malformed primary in slot zero so an ancestor cannot take its place.
+    const snapshots = sessionChangedSnapshots(payload).map((snapshot) =>
+      snapshot === payload ? primary : parseSessionChangedEvent(snapshot),
+    );
     const previous = state.result;
-    const invalidationReason = normalizeOptionalString(asNullableRecord(payload)?.reason);
+    const envelope = asNullableRecord(payload);
+    const invalidationReason = normalizeOptionalString(envelope?.reason);
     githubPublication.observeEvent(payload);
     const selectedSessionKey = host.snapshot().sessionKey?.trim();
     const archivesSelectedSession =
@@ -457,8 +464,6 @@ export function createSessionReconciliation(host: Host) {
           eventInfo.agentId,
         ),
       );
-    // The capability owns the shared roster, so every event consumer must
-    // preserve the routed archive regardless of subscriber delivery order.
     const effectiveFilter = (filter: SessionArchivedFilter = "active") =>
       archivesSelectedSession ? "all" : filter;
     let admittedDescriptorResult:
@@ -472,23 +477,27 @@ export function createSessionReconciliation(host: Host) {
       fields: readonly string[],
       ownerAgentId: string | null,
       rowInfo: SessionChangedEventInfo,
+      descriptor = false,
     ) => {
       const corrected = rowInfo.hasPermissionMode
         ? permissions.observeEventRow(admitted, previousRow, rowInfo, ownerAgentId)
         : admitted;
       roster.observations.inheritRow(corrected, previousRow);
+      const descriptorLinks = descriptor && fields.includes("childSessions");
       const source = roster.observations.inheritRow({ ...corrected }, corrected);
-      roster.observations.observeReadRow(source, eventObservation.revision, ownerAgentId);
-      roster.observations.observeClears(source, fields);
+      roster.observations.observeReadRow(
+        source,
+        eventObservation.revision,
+        ownerAgentId,
+        descriptorLinks ? "all" : undefined,
+        rowInfo.snapshotAt,
+      );
+      roster.observations.observeClears(source, fields, descriptorLinks ? undefined : previousRow);
       const projected = projection.projectFields(source, ownerAgentId);
       if (rowInfo.archived !== null || fields.includes("archived")) {
         mutations.observeArchiveState(projected.key, projected.archived === true, projected);
       }
-      mutations.observePendingFields(
-        source,
-        fields.filter((field) => pendingFields.some((name) => name === field)),
-        ownerAgentId,
-      );
+      mutations.observePendingFields(source, ownerAgentId, fields);
       return projected;
     };
     const reconcileResult = (
@@ -497,32 +506,75 @@ export function createSessionReconciliation(host: Host) {
       archivedFilter: SessionArchivedFilter,
     ) => {
       const current = projectSessionResultRows(held, projection.projectRows(held?.sessions ?? []));
-      const result = reconcileSessionChanged(
+      const result = reconcileParsedSessionChanged(
         current,
-        payload,
-        { resultAgentId: ownerAgentId, archivedFilter },
-        (row, previousRow, fields, rowInfo) =>
-          projectEventFields(row, previousRow, fields, rowInfo.agentId ?? ownerAgentId, rowInfo),
+        snapshots,
+        { resultAgentId: ownerAgentId, archivedFilter: effectiveFilter(archivedFilter) },
+        (row, previousRow, fields, rowInfo) => {
+          const uncertain = hasUnconfirmedChildLinks(
+            previousRow,
+            row.childSessions,
+            archivedFilter,
+            eventInfo,
+          );
+          const links = uncertain ? previousRow.childSessions : row.childSessions;
+          const removeChild =
+            archivedFilter !== "all" &&
+            eventInfo?.archived != null &&
+            eventInfo.archived !== (archivedFilter === "archived") &&
+            links !== undefined &&
+            links.includes(eventInfo.key);
+          const childSessions = removeChild ? links.filter((key) => key !== eventInfo.key) : links;
+          return projectEventFields(
+            childSessions === row.childSessions ? row : { ...row, childSessions },
+            previousRow,
+            uncertain && !removeChild
+              ? fields.filter((field) => field !== "childSessions")
+              : fields,
+            rowInfo.agentId ?? ownerAgentId,
+            rowInfo,
+          );
+        },
         (info) =>
           deletions.acceptsGeneration(info.key, info.sessionId, info.agentId ?? ownerAgentId),
       );
       roster.observations.inherit(result.result, current, ownerAgentId);
       if (!admittedRosterResult && result.admittedRow) {
-        // Roster admission owns claim policy before descriptor-only evidence.
         const { result: _result, ...facts } = result;
         admittedRosterResult = facts;
       }
       return result;
     };
-    const primaryFilter = effectiveFilter(primaryArchivedFilter);
+    const primaryFilter = primaryArchivedFilter ?? "active";
     const reconciled = reconcileResult(previous, state.agentId, primaryFilter);
     const staged = roster.observations.stageManagedResults(
       eventObservation.scope,
       (entry) => {
         const { result, agentId } = entry.snapshot;
-        const filter = effectiveFilter(entry.scope.archivedFilter);
-        // A warm return window can hold the exact primary result. Apply its frame once;
-        // independent membership, agent or archive views still reconcile on their own.
+        if (entry.scope.unreadAgentsOnly) {
+          const row = asNullableRecord(envelope?.session);
+          const id = eventInfo && parseAgentSessionKey(eventInfo.key)?.agentId;
+          if (
+            result?.unreadAgentIds &&
+            id &&
+            row?.unread === true &&
+            row.archived !== true &&
+            row.isDock !== true &&
+            row.incognito !== true &&
+            eventInfo &&
+            eventInfo.reason !== "delete" &&
+            eventInfo.sessionId &&
+            !isCronRunSessionKey(eventInfo.key) &&
+            !isIncognitoSessionKey(eventInfo.key) &&
+            (eventInfo.snapshotAt === undefined || eventInfo.snapshotAt >= result.ts) &&
+            Array.isArray(envelope?.ancestorSessions) &&
+            !result.unreadAgentIds.includes(id)
+          ) {
+            return { ...result, unreadAgentIds: [...result.unreadAgentIds, id].toSorted() };
+          }
+          return result;
+        }
+        const filter = entry.scope.archivedFilter ?? "active";
         return result === previous && agentId === state.agentId && filter === primaryFilter
           ? reconciled.result
           : reconcileResult(result, agentId, filter).result;
@@ -531,8 +583,8 @@ export function createSessionReconciliation(host: Host) {
         if (!eventInfo && invalidationReason === "runner-availability") {
           return { row: entry.row, invalidate: "now" };
         }
-        const snapshot = sessionChangedSnapshots(payload).find((candidate) => {
-          const info = readSessionChangedEvent(candidate);
+        const snapshot = snapshots.find((candidate) => {
+          const info = candidate?.[0];
           const agentId = info?.agentId ?? parseAgentSessionKey(info?.key)?.agentId;
           return (
             info &&
@@ -542,12 +594,11 @@ export function createSessionReconciliation(host: Host) {
             deletions.acceptsGeneration(info.key, info.sessionId, agentId)
           );
         });
-        const rowInfo = readSessionChangedEvent(snapshot);
-        if (!rowInfo) {
+        if (!snapshot) {
           return { row: entry.row };
         }
+        const [rowInfo, event] = snapshot;
         if (!entry.row) {
-          // A roster can admit this frame while the descriptor's first read is pending.
           return {
             row: null,
             eventResult: admittedRosterResult,
@@ -561,7 +612,7 @@ export function createSessionReconciliation(host: Host) {
           };
         }
         const current = projection.projectFields(entry.row, entry.target.agentId);
-        const reduced = reconcileSessionChangedRow(
+        const reduced = reconcileParsedSessionChangedRow(
           current,
           snapshot,
           {
@@ -570,19 +621,19 @@ export function createSessionReconciliation(host: Host) {
             archivedFilter: "all",
           },
           (row, previousRow, fields) =>
-            projectEventFields(row, previousRow, fields, entry.target.agentId, rowInfo),
+            projectEventFields(row, previousRow, fields, entry.target.agentId, rowInfo, true),
         );
-        if (snapshot === payload && (reduced.admittedRow || reduced.deletedKey)) {
+        if (event === payload && (reduced.admittedRow || reduced.deletedKey)) {
           admittedDescriptorResult ??= reduced;
         }
         return {
           row: reduced.row ?? null,
           eventResult: reduced,
           ...(!reduced.deletedKey &&
-          (!reduced.admittedRow || !Array.isArray(asNullableRecord(snapshot)?.ancestorSessions))
+          (!reduced.admittedRow || !Array.isArray(event.ancestorSessions))
             ? {
                 invalidate:
-                  reduced.admittedRow && asNullableRecord(asNullableRecord(snapshot)?.session)
+                  reduced.admittedRow && asNullableRecord(event.session)
                     ? ("later" as const)
                     : ("now" as const),
               }
@@ -621,7 +672,6 @@ export function createSessionReconciliation(host: Host) {
     reconcile,
     reconcileChangedEvent,
     observeRow,
-    /** Captures request ordering before a supplemental row read begins. */
     captureReconcile(this: void) {
       const observation = host.roster.captureReconciliation();
       return (

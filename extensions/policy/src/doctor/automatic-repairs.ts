@@ -1,4 +1,3 @@
-// Policy automatic repairs apply only deterministic narrowing config changes.
 import { isRecord } from "openclaw/plugin-sdk/channel-secret-basic-runtime";
 import { ensureRecord } from "openclaw/plugin-sdk/collection-input-runtime";
 import type {
@@ -314,9 +313,6 @@ function missingRequiredTool(finding: HealthFinding): string | undefined {
 
 function setValueAtOcPath(cfg: ConfigRecord, ocPath: string, value: unknown): boolean {
   const segments = configPathSegments(ocPath);
-  if (segments.length === 0) {
-    return false;
-  }
   const current = configPathParent(cfg, segments, false);
   if (current === undefined) {
     return false;

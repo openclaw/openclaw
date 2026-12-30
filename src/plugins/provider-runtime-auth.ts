@@ -52,16 +52,11 @@ export async function prepareProviderRuntimeAuth(
     return undefined;
   }
   const context = params.context;
-  // A legacy exchange may require costs or context limits. Never skip it or
-  // manufacture those fields when a capability provides only transport identity.
   if (!prepareRuntimeAuthV2 && "capability" in context) {
     throw new UnsupportedProviderRuntimeAuthCapabilityError();
   }
-  // The lazy runtime import may outlive the caller's authority to exchange credentials.
   params.assertCurrent?.();
   assertProviderAuthAuthority(params.context.model);
-  // Secret material crosses into provider code only when that provider owns an
-  // auth hook. Callers can safely pass sentinels without probing plugin state.
   const preparedInput = unwrapSecretSentinelsForProviderEgress(
     params.context.apiKey,
     "provider runtime auth exchange",
@@ -131,7 +126,6 @@ export async function resolveProviderOAuthCredentialWithPlugin(
   return { status: "available" as const, credential, apiKey };
 }
 
-/** Resolve whether the current provider plugin generation owns OAuth refresh. */
 export function resolveProviderOAuthRefreshCapabilityWithPlugin(
   params: ProviderAuthRuntimeLookup & { profile?: Pick<OAuthCredential, "tokenEndpoint"> },
 ) {

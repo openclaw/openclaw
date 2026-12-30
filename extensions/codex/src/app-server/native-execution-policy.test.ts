@@ -1,4 +1,3 @@
-// Codex tests cover native execution policy plugin behavior.
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   prepareCodexNativeExecutionPolicy,

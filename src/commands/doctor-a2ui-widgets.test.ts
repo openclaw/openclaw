@@ -43,7 +43,6 @@ it("backs up legacy widgets, retires A2UI, and preserves other retired renderers
       VALUES (${sessionKey}, 'session-migration', '{"sessionId":"session-migration","updatedAt":1}', 1)`.run();
         sql`INSERT INTO board_tabs (session_key, tab_id, title, position, created_by, revision)
       VALUES (${sessionKey}, 'main', 'Main', 0, 'user', 0)`.run();
-        // A prior Doctor run must not cause retirement to reuse an image without these widgets.
         await backupDoctorMigrationDatabases({
           env: state.env,
           pendingDatabasePaths: [databasePath],

@@ -22,8 +22,7 @@ const mocks = vi.hoisted(() => ({
       >
     > => [],
   ),
-  resolveTtsSettingsSnapshot: vi.fn(),
-  resolveTtsProviderOrder: vi.fn(() => ["openai"]),
+  resolveTtsSettingsSnapshotAsync: vi.fn(),
   resolveExplicitTtsOverridesAsync: vi.fn(() => ({})),
   resolveTtsConfig: vi.fn(() => ({ maxTextLength: 4096 })),
   synthesizeSpeech: vi.fn(async (): Promise<TtsSynthesisResult> => ({
@@ -46,7 +45,8 @@ vi.mock("../../config/config.js", () => ({
     mocks.getRuntimeConfig as typeof import("../../config/config.js").getRuntimeConfig,
 }));
 
-vi.mock("../../tts/provider-registry.js", () => ({
+vi.mock("../../tts/provider-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../tts/provider-registry.js")>()),
   canonicalizeSpeechProviderId: vi.fn(),
   getSpeechProvider: mocks.getSpeechProvider,
   listSpeechProviders: mocks.listSpeechProviders,
@@ -59,17 +59,18 @@ vi.mock("../../tts/tts-preferences.js", () => ({
 
 vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../tts/tts-settings.js")>()),
-  resolveTtsSettingsSnapshot: mocks.resolveTtsSettingsSnapshot,
+  resolveTtsSettingsSnapshotAsync: mocks.resolveTtsSettingsSnapshotAsync,
 }));
 
 // mock-isolation: TTS RPCs use fixture settings and synthesis without machine preference bindings.
-vi.mock("../../tts/tts.js", () => ({
+vi.mock("../../tts/tts.js", async () => ({
   isTtsProviderConfiguredAsync: mocks.isTtsProviderConfiguredAsync,
   listTtsPersonas: vi.fn(() => []),
   resolveExplicitTtsOverridesAsync: mocks.resolveExplicitTtsOverridesAsync,
   resolveTtsConfig: mocks.resolveTtsConfig,
   resolveTtsPrefsPathAsync: vi.fn(async () => "/tmp/tts.json"),
-  resolveTtsProviderOrder: mocks.resolveTtsProviderOrder,
+  resolveTtsProviderOrder: (await import("../../tts/tts-provider-resolution.js"))
+    .resolveTtsProviderOrder,
   synthesizeSpeech: mocks.synthesizeSpeech,
   textToSpeech: mocks.textToSpeech as typeof import("../../tts/tts.js").textToSpeech,
 }));
@@ -96,10 +97,9 @@ function settings(provider = "openai") {
       providerSource: provider ? "config" : "default",
       sourceConfig: {},
     },
+    prefs: {},
     prefsPath: "/tmp/tts.json",
-    ...(provider
-      ? { preferredProvider: provider, providerPreference: { provider, source: "config" } }
-      : {}),
+    ...(provider ? { preferredProvider: provider } : {}),
   };
 }
 
@@ -128,7 +128,7 @@ describe("ttsHandlers", () => {
     for (const mock of Object.values(mocks)) {
       mock.mockReset();
     }
-    mocks.resolveTtsSettingsSnapshot.mockReturnValue(settings());
+    mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue(settings());
   });
 
   it("lists provider capabilities and selects the configured automatic provider", async () => {
@@ -141,13 +141,32 @@ describe("ttsHandlers", () => {
       const providerId = typeof provider === "string" ? provider : provider.id;
       return providerId === "google";
     });
-    mocks.resolveTtsProviderOrder.mockReturnValue(["google", "openai"]);
-    mocks.resolveTtsSettingsSnapshot.mockReturnValue(settings(""));
+    mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue(settings(""));
 
     const respond = await callTts("tts.providers");
     expect(respond).toHaveBeenCalledWith(true, {
       active: "google",
       providers: [providerView("openai", "OpenAI", false), providerView("google", "Google", true)],
+    });
+  });
+
+  it("reports supported voice fallbacks before automatic providers", async () => {
+    const voiceModel = {
+      primary: "google/google-speech-model",
+      fallbacks: ["openai/gpt-4o-transcribe", "elevenlabs/eleven_multilingual_v2"],
+    };
+    mocks.getRuntimeConfig.mockReturnValue({ agents: { defaults: { voiceModel } } });
+    mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue(settings("google"));
+    mocks.listSpeechProviders.mockReturnValue([
+      makeProvider("google", "Google", true, 50),
+      { ...makeProvider("openai", "OpenAI", true, 10), models: ["gpt-4o-mini-tts"] },
+      { ...makeProvider("elevenlabs", "ElevenLabs", true, 20), models: ["eleven_multilingual_v2"] },
+    ]);
+
+    expectProviderResponse(await callTts("tts.status"), {
+      provider: "google",
+      fallbackProvider: "elevenlabs",
+      fallbackProviders: ["elevenlabs", "openai"],
     });
   });
 
@@ -157,7 +176,9 @@ describe("ttsHandlers", () => {
       makeProvider("google", "Google", false),
     ];
     mocks.listSpeechProviders.mockReturnValue(providers);
-    mocks.resolveTtsProviderOrder.mockReturnValue(["openai", "google", "voice-model-only"]);
+    mocks.getRuntimeConfig.mockReturnValue({
+      agents: { defaults: { voiceModel: { primary: "voice-model-only/speech" } } },
+    });
     mocks.isTtsProviderConfiguredAsync.mockImplementation((_config, provider) => {
       const providerId = typeof provider === "string" ? provider : provider.id;
       return providerId !== "google";

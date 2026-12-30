@@ -17,9 +17,7 @@ function probe(role?: DatabaseProcessRole) {
   try {
     assertEngineStoreExecutionAllowed();
     allowed = true;
-  } catch {
-    // Report refusal through the subprocess boundary.
-  }
+  } catch {}
   let changeRefused = false;
   if (role) {
     try {

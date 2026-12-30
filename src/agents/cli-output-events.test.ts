@@ -112,7 +112,6 @@ describe("createCliJsonlStreamingParser events", () => {
               "\n",
           );
         push(claudeBlockStart({ type: "tool_use", id: "call-1", name, input: {} }, 0).event);
-        // Subagent blocks share numeric indexes with their parent but own no parent progress.
         push(
           claudeBlockStart({ type: "tool_use", id: "child", name: "Write", input: {} }, 0).event,
           "parent",
@@ -164,7 +163,6 @@ describe("createCliJsonlStreamingParser events", () => {
       vi.setSystemTime(1_250);
       delta('four\\n"}');
       expect(progress.at(-1)?.diff).toEqual({ added: 4, removed: 0 });
-      // A repeated begin for the same call cannot move its visible counts backwards.
       start("fragmented");
       vi.setSystemTime(1_500);
       delta('{"content":"one\\n');
@@ -187,7 +185,6 @@ describe("createCliJsonlStreamingParser events", () => {
         diff: { added: 1, removed: 0 },
       });
       push(claudeBlockStop(0));
-      // Both completion shapes must release the shared 64-call progress budget.
       for (let index = 1; index <= 65; index++) {
         const id = `completed-${index}`;
         start(id, index);
@@ -268,9 +265,9 @@ describe("createCliJsonlStreamingParser events", () => {
     expect(results).toEqual([{ toolCallId: "tool-1", name, isError: false, result: "created" }]);
     expect(parser.getOutput()).toEqual({
       text: "Checking tools. Done.",
-      // Diagnostics record only the post-tool message as the final answer.
       rawFinalText: "Done.",
       sessionId: "gemini-session-stream",
+      diagnosticUsage: { input: 4, output: 5, total: 9, usageReport: { state: "available" } },
       usage: {
         input: 4,
         output: 5,
@@ -336,6 +333,7 @@ describe("createCliJsonlStreamingParser events", () => {
       text: "Hello world",
       sessionId: "custom-successor",
       usage: { input: 3, output: 2, total: 5 },
+      diagnosticUsage: { input: 3, output: 2, total: 5, usageReport: { state: "available" } },
     });
   });
 
@@ -485,6 +483,7 @@ describe("createCliJsonlStreamingParser events", () => {
         total: 1,
       },
       errorText: "Invalid stream payload",
+      diagnosticUsage: { total: 1, usageReport: { state: "available" } },
     });
   });
 

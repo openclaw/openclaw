@@ -3,7 +3,16 @@ import UIKit
 
 /// The agent's avatar for the Live Activity. ActivityKit carries no images, so the app writes a small
 /// copy into the app group container and the widget reads it by file name.
-enum OpenClawActivityAvatarStore {
+struct OpenClawActivityAvatarStore {
+    private let avatarDirectory: URL?
+    private let fileManager: FileManager
+    private var directoryIsWithinLimit = false
+
+    init(directory: URL? = Self.directory, fileManager: FileManager = .default) {
+        self.avatarDirectory = directory
+        self.fileManager = fileManager
+    }
+
     /// The largest avatar the activity draws is 28 pt; 3x covers every iPhone.
     static let pixelSize: CGFloat = 84
 
@@ -24,9 +33,10 @@ enum OpenClawActivityAvatarStore {
 
     /// Writes the avatar under a name derived from its pixels, so a new avatar gets a new name and
     /// the widget never shows a stale file. Returns the file name, or nil when there is no container.
+    @MainActor
     @discardableResult
-    static func store(_ image: UIImage, key: String) -> String? {
-        guard let directory else { return nil }
+    mutating func store(_ image: UIImage, key: String) -> String? {
+        guard let directory = self.avatarDirectory else { return nil }
         let size = CGSize(width: Self.pixelSize, height: Self.pixelSize)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -45,13 +55,17 @@ enum OpenClawActivityAvatarStore {
         let file = "\(Self.safeKey(key))-\(Self.digest(data)).png"
         let url = directory.appendingPathComponent(file)
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: url.path) {
+            try self.fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            if !self.fileManager.fileExists(atPath: url.path) {
+                self.directoryIsWithinLimit = false
                 try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            } else if self.directoryIsWithinLimit {
+                return file
             }
-            self.prune(keeping: file, in: directory)
+            self.directoryIsWithinLimit = self.prune(keeping: file, in: directory)
             return file
         } catch {
+            self.directoryIsWithinLimit = false
             return nil
         }
     }
@@ -77,11 +91,13 @@ enum OpenClawActivityAvatarStore {
     }
 
     /// Keeps the folder to the few avatars a live activity can still reference.
-    private static func prune(keeping file: String, in directory: URL) {
-        guard let files = try? FileManager.default.contentsOfDirectory(
+    private func prune(keeping file: String, in directory: URL) -> Bool {
+        guard let files = try? self.fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey])
-        else { return }
+        else { return false }
+        guard files.count > 6 else { return true }
+        var remainingCount = files.count
         let sorted = files.sorted {
             let lhs = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ??
                 .distantPast
@@ -90,7 +106,10 @@ enum OpenClawActivityAvatarStore {
             return lhs > rhs
         }
         for url in sorted.dropFirst(6) where url.lastPathComponent != file {
-            try? FileManager.default.removeItem(at: url)
+            if (try? self.fileManager.removeItem(at: url)) != nil {
+                remainingCount -= 1
+            }
         }
+        return remainingCount <= 6
     }
 }

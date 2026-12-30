@@ -1,15 +1,3 @@
-/**
- * Reply-authority owner probe (synthetic state; no Gateway or external provider).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/reply-tool-authority-measure.ts
- *   --iterations 3000 --mode timing|allocation|promotion --output <file.json>
- * Optional --owner <absolute module path> selects a baseline owner with the same imports.
- * A 205-property attempt matches the dispatch literal's breadth; 40 synthetic plugin
- * configs and 64 concurrent retained owners model a busy shared Gateway's input shape.
- * Each reply prepares, fingerprints, projects its caller, rechecks, and closes.
- * Compare timing without inspector; allocation includes minor- and major-collected
- * samples; promotion excludes minor-collected samples. Sampling is an estimate,
- * not V8's exact promoted-byte counter. No forced GC inside the measured workload.
- */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -18,11 +6,8 @@ import { performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { createAdmittedRunOperatorAuthority } from "../../src/agents/admitted-run-context.js";
-import type { ReplyToolAuthorityInput } from "../../src/auto-reply/reply/reply-tool-authority.types.js";
-import { captureRuntimeConfig } from "../../src/config/runtime-source-projection.js";
-import { decideTurnGrant } from "../../src/gateway/operator-admission.js";
 import type { ReplyToolAuthorityOverlay } from "../../src/sessions/session-controller.contracts.js";
+import { createToolAuthorityFixture } from "./tool-authority-fixture.js";
 
 const { values } = parseArgs({
   options: {
@@ -43,43 +28,7 @@ const {
     ? pathToFileURL(values.owner).href
     : "../../src/auto-reply/reply/reply-tool-authority.js"
 );
-const route = { provider: "synthetic", model: "synthetic-model" };
-const authority = createAdmittedRunOperatorAuthority({
-  canonicalIdentity: null,
-  profileId: "synthetic-operator",
-  scopes: ["operator.read", "operator.write", "operator.admin"],
-  grant: decideTurnGrant(["operator.read", "operator.write", "operator.admin"]),
-});
-const config = captureRuntimeConfig({
-  plugins: {
-    entries: Object.fromEntries(
-      Array.from({ length: 40 }, (_, index) => [
-        `synthetic-plugin-${index}`,
-        { enabled: true, config: { allow: ["synthetic"] } },
-      ]),
-    ),
-  },
-  tools: { profile: "full", deny: ["synthetic-denied-tool"] },
-});
-const input: ReplyToolAuthorityInput = {
-  operatorAuthority: authority,
-  originatingChannel: "telegram",
-  run: {
-    ...route,
-    config,
-    sessionId: "synthetic-session",
-    sessionFile: "/synthetic/session.jsonl",
-    workspaceDir: "/synthetic/workspace",
-    senderId: "synthetic-user",
-    senderIsOwner: true,
-    messageProvider: "telegram",
-    permissionMode: "full",
-    clientCaps: ["ui-commands"],
-    gatewayUiCommandTarget: { connId: "synthetic-client", profileId: authority.profileId },
-    toolBindings: { browser: { kind: "tab", targetId: "synthetic-tab" } },
-  },
-};
-// Runtime attempts include optional fields even when absent; model their property cost.
+const { route, authority, input } = createToolAuthorityFixture();
 for (let index = Object.keys(input.run).length; index < 205; index++) {
   Reflect.set(input.run, `unrelatedAttemptField${index}`, undefined);
 }

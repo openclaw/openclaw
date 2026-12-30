@@ -1,20 +1,33 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { buildCliMcpGrantContext } from "../agents/cli-runner/mcp-grant-context.js";
+import type { RunCliAgentParams } from "../agents/cli-runner/types.js";
+import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
+import { removeSpillFiles } from "../agents/sessions/tools/private-temp-file.js";
+import { resolveSpawnRequesterConversationTarget } from "../agents/spawn-requester-origin.js";
+import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
+import { createHostSandboxFsBridge } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
 import * as gatewayTools from "../agents/tools/gateway.js";
+import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
+import * as spawnTools from "../agents/tools/sessions-spawn-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   claimAgentRunApprovalAuthority,
@@ -38,16 +51,19 @@ import {
 } from "../test-utils/channel-plugins.js";
 import { computerCapabilities } from "./desktop/computer.test-support.js";
 import {
-  McpLoopbackToolCache,
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "./mcp-http.runtime.js";
 import { registerGatewayToolFinalEffectTests } from "./tool-resolution.effects.test-support.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
-async function resolveTools(
-  overrides: Partial<Parameters<typeof resolveGatewayScopedTools>[0]> = {},
-) {
+const { guardedFetch } = vi.hoisted(() => ({ guardedFetch: vi.fn() }));
+vi.mock("../agents/tools/web-guarded-fetch.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/tools/web-guarded-fetch.js")>()),
+  fetchWithWebToolsNetworkGuard: guardedFetch,
+}));
+
+async function resolveTools(overrides: Partial<Parameters<typeof resolveGatewayScopedTools>[0]>) {
   return await resolveGatewayScopedTools({
     cfg: {},
     sessionKey: "agent:main:main",
@@ -62,23 +78,71 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => setRuntimeConfigSnapshot({}));
 
 it.each([
-  ["webchat", false, true],
-  ["whatsapp", false, false],
-  ["webchat", true, false],
-] as const)(
-  "gates ask_user in %s (deny: %s, available: %s)",
-  async (messageProvider, deny, available) => {
-    const result = await resolveTools({
-      cfg: {
-        plugins: { enabled: false },
-        tools: { allow: ["ask_user"], deny: deny ? ["ask_user"] : [] },
-      },
-      messageProvider,
+  ["webchat", false, "callable"],
+  ["whatsapp", false, "refused"],
+  ["webchat", true, "absent"],
+] as const)("gates ask_user in %s (deny: %s): %s", async (messageProvider, deny, expected) => {
+  const result = await resolveTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { allow: ["ask_user"], deny: deny ? ["ask_user"] : [] },
+    },
+    messageProvider,
+    senderIsOwner: true,
+  });
+  const askUser = result.tools.find((tool) => tool.name === "ask_user");
+  if (expected === "absent") {
+    expect(askUser).toBeUndefined();
+    return;
+  }
+  assert(askUser);
+  expect(isAgentToolExecutionAvailable(askUser)).toBe(expected === "callable");
+  if (expected === "refused") {
+    const refused = await askUser.execute("whatsapp-question", { question: "Which one?" });
+    expect(JSON.stringify(refused.content)).toContain("Ask the question in your reply instead.");
+  }
+});
+
+it("forwards CLI MCP progressCardVisibleInChat=false into the loopback progress_card tool", async () => {
+  vi.spyOn(inProcessGateway, "callInProcessGatewayTool").mockResolvedValueOnce({
+    card: {
+      sessionKey: "agent:main:main",
+      markdown: "Building",
+      steps: [{ step: "Run tests", status: "in_progress" }],
+      revision: 1,
+      updatedAt: 1,
+    },
+  });
+  const grant = buildCliMcpGrantContext({
+    run: {
+      sessionKey: "agent:main:main",
+      workspaceDir: "/workspace",
+      messageProvider: "whatsapp",
+      progressCardVisibleInChat: false,
       senderIsOwner: true,
-    });
-    expect(toolNames(result).includes("ask_user")).toBe(available);
-  },
-);
+    } as RunCliAgentParams,
+    config: {},
+    requireExplicitMessageTarget: false,
+    agentId: "main",
+    modelProvider: "anthropic",
+    modelId: "claude-opus-4-6",
+  });
+  const result = await resolveMcpLoopbackScopedTools({
+    cfg: {
+      plugins: { enabled: false },
+      tools: { allow: ["progress_card"] },
+    },
+    context: grant,
+  });
+  const progressCard = result.tools.find((tool) => tool.name === "progress_card");
+  assert(progressCard);
+  const receipt = await progressCard.execute("cli-whatsapp-card", {
+    markdown: "Building",
+    plan: [{ step: "Run tests", status: "in_progress" }],
+  });
+  expect(receipt.details).toMatchObject({ visibleInChat: false });
+  expect(JSON.stringify(receipt.content)).toContain("not visible in this chat surface");
+});
 
 it("retains a computer execution across MCP catalog rebuilds and releases it with its run", async () => {
   const cfg = { plugins: { enabled: false }, tools: { allow: ["computer"] } };
@@ -166,10 +230,8 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
       } else {
         throw new Error(`Unexpected Gateway method: ${method}`);
       }
-      // The fixture implements the generic Gateway wire response boundary.
       return response as T;
     });
-  const cache = new McpLoopbackToolCache();
   const expectOrdinaryActions = (parameters: unknown) => {
     for (const action of restrictedActions) {
       expect(parameters).not.toMatchObject({
@@ -179,10 +241,9 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
   };
   const resolveComputer = async (index: number) => {
     const admittedRunContext = contexts[index]!;
-    const resolved = await cache.resolve({
+    const resolved = await resolveMcpLoopbackScopedTools({
       cfg,
       admittedRunContext,
-      grantToken: `computer-grant-${index}`,
       context: {
         sessionKey: "agent:main:computer",
         senderIsOwner: true,
@@ -211,7 +272,6 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
     releaseAgentRunDelegatedAuthority(approval);
     await first.execute("after-approval", { action: "screenshot" });
     expect(closes).toEqual([]);
-    cache.clear();
     const rebuilt = await resolveComputer(0);
     await rebuilt.execute("rebuilt-observation", { action: "screenshot", target: "node" });
     expectOrdinaryActions(rebuilt.parameters);
@@ -227,9 +287,22 @@ it("retains a computer execution across MCP catalog rebuilds and releases it wit
   } finally {
     admissions.forEach((admission) => admission.close());
     await commands.get("screen.snapshot")?.onDisconnect?.();
-    cache.clear();
     transport.mockRestore();
   }
+});
+
+it("keeps the parent room when spawning from a threaded CLI turn", async () => {
+  using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+  await resolveTools({
+    messageProvider: "matrix",
+    currentConversationOrigin: "run-bound-grant",
+    currentChannelId: "!room:example.org",
+    currentThreadTs: "t-123",
+  });
+  expect(resolveSpawnRequesterConversationTarget(spawn.mock.calls[0]?.[0] ?? {})).toEqual({
+    to: "!room:example.org",
+    threadId: "t-123",
+  });
 });
 
 it("adds the message tool for Telegram room delivery", async () => {
@@ -259,6 +332,160 @@ it("adds the message tool for Telegram room delivery", async () => {
   }
 });
 
+it.each<{
+  name: string;
+  tools?: OpenClawConfig["tools"];
+  child?: Partial<SessionEntry>;
+  verified?: boolean;
+  expected: string[];
+  inherited: string[];
+}>([
+  {
+    name: "a captured allowlist without message",
+    child: { inheritedToolAllow: ["read", "sessions_history", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_history", "sessions_spawn"],
+    inherited: ["read", "sessions_history", "sessions_spawn"],
+  },
+  {
+    name: "a captured allowlist with message",
+    child: { inheritedToolAllow: ["message", "read", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_spawn"],
+    inherited: ["message", "read", "sessions_spawn"],
+  },
+  {
+    name: "an operator allowlist without message",
+    tools: { allow: ["read", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+  {
+    name: "a profile without message",
+    tools: { profile: "coding", allow: ["message", "read", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+  {
+    name: "a profile with message added",
+    tools: { profile: "minimal", alsoAllow: ["message", "read", "sessions_spawn"] },
+    child: { inheritedToolAllow: ["message", "read", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_spawn"],
+    inherited: ["message", "read", "sessions_spawn"],
+  },
+  {
+    name: "a captured message deny",
+    child: { inheritedToolAllow: ["read", "sessions_spawn"], inheritedToolDeny: ["message"] },
+    expected: ["read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+  {
+    name: "an operator message deny",
+    tools: { allow: ["read", "sessions_spawn"], deny: ["message"] },
+    expected: ["read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+  {
+    name: "an unverified completion",
+    tools: { allow: ["read", "sessions_spawn"] },
+    verified: false,
+    expected: ["read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+])(
+  "limits a direct-chat completion with $name to its requester's tools and same-chat replies",
+  async ({ tools, child, verified = true, expected, inherited }) => {
+    const registry = captureActivePluginRegistrySnapshot();
+    onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
+    const sendText = vi.fn(async () => ({ channel: "telegram" as const, messageId: "sent-1" }));
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "telegram" }),
+            outbound: { deliveryMode: "direct", sendText },
+            messaging: { targetResolver: { looksLikeId: () => true } },
+          },
+        },
+      ]),
+    );
+    const storePath = path.join(tempDirs.make("openclaw-completion-reply-"), "sessions.json");
+    const cfg: OpenClawConfig = {
+      session: { store: storePath },
+      plugins: { enabled: false },
+      channels: { telegram: { enabled: true } },
+      tools,
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:telegram:direct:1001";
+    const childSessionKey = "agent:main:subagent:checked-child";
+    replaceSessionEntrySync({ storePath, sessionKey }, { sessionId: "requester", updatedAt: 1 });
+    replaceSessionEntrySync(
+      { storePath, sessionKey: childSessionKey },
+      {
+        sessionId: "checked-child",
+        updatedAt: 1,
+        spawnedBy: sessionKey,
+        spawnDepth: 1,
+        subagentRole: "leaf",
+        subagentControlScope: "none",
+        inheritedToolPolicyVersion: 1,
+        ...child,
+      },
+    );
+    using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+    const admission = prepareSystemAgentRunAdmission(cfg, randomUUID(), "main", "completion-reply");
+    onTestFinished(() => admission.close());
+    const result = await resolveTools({
+      cfg,
+      admittedRunContext: await admission.admit("embedded"),
+      sessionKey,
+      sessionId: "requester",
+      senderIsOwner: true,
+      messageProvider: "telegram",
+      agentTo: "1001",
+      currentChannelId: "1001",
+      modelProvider: "claude-cli",
+      modelId: "opus",
+      sourceReplyDeliveryMode: "message_tool_only",
+      mediatedToolNames: ["read"],
+      inputProvenance: {
+        kind: "inter_session",
+        sourceSessionKey: childSessionKey,
+        sourceTool: "subagent_announce",
+      },
+      trustedInternalHandoff: verified
+        ? {
+            kind: "subagent-completion",
+            sourceSessionKey: childSessionKey,
+            sourceSessionId: "checked-child",
+            targetSessionKey: sessionKey,
+            targetSessionId: "requester",
+            provider: "claude-cli",
+            model: "opus",
+          }
+        : undefined,
+    });
+    const callable = result.tools.filter(isAgentToolExecutionAvailable).map(({ name }) => name);
+    expect(callable.toSorted()).toEqual(expected);
+    expect(spawn.mock.lastCall?.[0]?.inheritedToolAllowlist?.toSorted()).toEqual(inherited);
+
+    if (!expected.includes("message")) {
+      return;
+    }
+    const message = result.tools.find((tool) => tool.name === "message");
+    assert(message);
+    await expect(
+      message.execute("other-chat", { action: "send", target: "2002", message: "Checked." }),
+    ).rejects.toThrow("Completion source replies cannot target another");
+    expect(sendText).not.toHaveBeenCalled();
+    await message.execute("same-chat", { action: "send", message: "Checked." });
+    expect(sendText).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ to: "1001", text: "Checked." }),
+    );
+  },
+);
+
 it("rejects collector mode after gateway policy removes its reader", async () => {
   const result = await resolveTools({
     cfg: {
@@ -284,11 +511,10 @@ it("keeps default-agent credentials out of unbound gateway calls", async () => {
   expect(toolNames(grantBound)).toContain("view_image");
 });
 
-it("keeps unknown and disabled model vision distinct in cached tools", async () => {
-  const cache = new McpLoopbackToolCache();
+it("keeps unknown and disabled model vision distinct in loopback tools", async () => {
   const cfg = { tools: { allow: ["computer"] } };
   for (const modelHasVision of [undefined, false]) {
-    const result = await cache.resolve({
+    const result = await resolveMcpLoopbackScopedTools({
       cfg,
       context: {
         sessionKey: "agent:main:vision-context",
@@ -398,7 +624,46 @@ it("applies sandbox tool denies to sandboxed loopback turns", async () => {
   expect(names).toContain("sessions_history");
 });
 
-// The Gateway runs a CLI chat's OpenClaw tools, so the session's mode bounds an owner's turn too.
+it("keeps mediated filesystem tools on the prepared sandbox bridge", async () => {
+  const host = tempDirs.make("openclaw-mediated-host-");
+  const root = tempDirs.make("openclaw-mediated-sandbox-");
+  const outside = path.join(host, "outside.txt");
+  await fs.writeFile(outside, "host-only-secret");
+  await fs.writeFile(path.join(root, "inside.txt"), "sandbox-content");
+  const cfg: OpenClawConfig = {
+    plugins: { enabled: false },
+    agents: { defaults: { sandbox: { mode: "all" } } },
+    tools: { profile: "coding" },
+  };
+  const scope = {
+    cfg,
+    context: { sessionKey: "agent:main:contained", workspaceDir: host, senderIsOwner: true },
+    defaultMediatedToolNames: ["read", "write", "ls"],
+  };
+  expect(toolNames(await resolveMcpLoopbackScopedTools(scope))).not.toContain("read");
+  const preparedSandbox = createAgentToolsSandboxContext({
+    workspaceDir: root,
+    fsBridge: createHostSandboxFsBridge(root),
+  });
+  const projected = await resolveMcpLoopbackScopedTools({ ...scope, preparedSandbox });
+  const granted = await resolveMcpLoopbackScopedTools({
+    ...scope,
+    preparedSandbox,
+    context: { ...scope.context, toolsAllow: toolNames(projected) },
+  });
+  const read = granted.tools.find((tool) => tool.name === "read");
+  const write = granted.tools.find((tool) => tool.name === "write");
+  assert(read);
+  assert(write);
+  expect(JSON.stringify(await read.execute("inside", { path: "inside.txt" }))).toContain(
+    "sandbox-content",
+  );
+  await expect(read.execute("outside", { path: outside })).rejects.toThrow();
+  await write.execute("allowed-write", { path: "created.txt", content: "allowed" });
+  expect(await fs.readFile(path.join(root, "created.txt"), "utf8")).toBe("allowed");
+  await expect(fs.stat(path.join(host, "created.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("bounds an owner's loopback file tools to the session root of a mode-set session", async () => {
   const root = tempDirs.make("openclaw-mode-root-");
   const outside = path.join(tempDirs.make("openclaw-mode-out-"), "x.txt");
@@ -425,3 +690,224 @@ it("bounds an owner's loopback file tools to the session root of a mode-set sess
 });
 
 registerGatewayToolFinalEffectTests();
+
+it.runIf(process.platform !== "win32").each(["loopback", "harness"])(
+  "recovers a native session's exec output through its rebuilt %s read tool",
+  async (surface) => {
+    const root = tempDirs.make("openclaw-loopback-output-");
+    const sessionId = randomUUID();
+    const context = {
+      sessionKey: "agent:main:" + sessionId,
+      sessionId,
+      workspaceDir: root,
+      senderIsOwner: true,
+    };
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      tools: {
+        fs: { workspaceOnly: true },
+        exec: { host: "gateway", security: "full", ask: "off" },
+      },
+    };
+    const resolve = async (session = context) => {
+      if (surface === "harness") {
+        const host = await createAdmittedHostCapabilityTestFixture({
+          ...session,
+          agentId: "main",
+          runId: randomUUID(),
+          config: cfg,
+        });
+        onTestFinished(() => {
+          host.closeHost();
+          host.closeAdmission();
+        });
+        return {
+          tools: await host.hostCapabilities.createToolSurfaceAsync!({
+            ...session,
+            agentId: "main",
+            config: cfg,
+          }),
+        };
+      }
+      return resolveMcpLoopbackScopedTools({
+        cfg,
+        context: session,
+        defaultMediatedToolNames: ["exec", "read", "write"],
+      });
+    };
+    onTestFinished(() => removeSpillFiles({ agentId: "main", sessionId }));
+    const exec = (await resolve()).tools.find((tool) => tool.name === "exec");
+    assert(exec);
+    const output = await exec.execute("large-output", {
+      command: "seq 1 50000",
+      yieldMs: 10000,
+    });
+    const text = output.content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n");
+    const file = /Full output: (\S+)/.exec(text)?.[1];
+    assert(file, "large exec output advertises its full output file");
+    onTestFinished(() => fs.rm(file, { force: true }));
+    const tools = (await resolve()).tools;
+    const read = tools.find((tool) => tool.name === "read");
+    const write = tools.find((tool) => tool.name === "write");
+    assert(read);
+    assert(write);
+    const page = await read.execute("recover-output", { path: file, offset: 25000, limit: 2 });
+    expect(JSON.stringify(page.content)).toContain("25000\\n25001");
+    const peer = (
+      await resolve({ ...context, sessionKey: "agent:main:other", sessionId: randomUUID() })
+    ).tools.find((tool) => tool.name === "read");
+    assert(peer);
+    await expect(peer.execute("other-session", { path: file })).rejects.toThrow(/escapes/);
+    await expect(
+      write.execute("mutate-output", { path: file, content: "changed" }),
+    ).rejects.toThrow(/escapes/);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "recovers a native session's web_fetch output through its loopback read tool",
+  async () => {
+    const root = tempDirs.make("openclaw-loopback-fetch-");
+    const sessionId = randomUUID();
+    onTestFinished(() => removeSpillFiles({ agentId: "main", sessionId }));
+    guardedFetch.mockImplementation(async () => ({
+      response: new Response(`${"fetched line\n".repeat(2_000)}FETCH_TAIL\n`, {
+        headers: { "content-type": "text/plain" },
+      }),
+      finalUrl: "https://example.com/large",
+      release: async () => {},
+    }));
+    const { tools } = await resolveMcpLoopbackScopedTools({
+      cfg: {
+        plugins: { enabled: false },
+        tools: { fs: { workspaceOnly: true }, web: { fetch: { maxChars: 1_000 } } },
+      },
+      context: { sessionKey: `agent:main:${sessionId}`, sessionId, workspaceDir: root },
+      defaultMediatedToolNames: ["read"],
+    });
+    const fetched = await tools
+      .find((tool) => tool.name === "web_fetch")!
+      .execute("fetch", { url: "https://example.com/large" });
+    const file = (fetched.details as { spill?: { path: string } }).spill?.path;
+    assert(file);
+    const page = await tools
+      .find((tool) => tool.name === "read")!
+      .execute("read", { path: file, offset: 1_990, limit: 50 });
+    expect(JSON.stringify(page.content)).toContain("FETCH_TAIL");
+  },
+);
+
+it.each([
+  { label: "owner", senderIsOwner: true, storedAllow: ["read", "exec"] },
+  { label: "non-owner", senderIsOwner: false, storedAllow: ["read", "exec"] },
+] as const)(
+  "keeps a $label sessions_create parent's stored allowlist on completion handoffs without widening execution",
+  async ({ senderIsOwner, storedAllow }) => {
+    const root = tempDirs.make("openclaw-loopback-completion-allow-");
+    const storePath = path.join(root, "sessions.json");
+    const parentSessionKey = "agent:main:dashboard:created-parent";
+    const parentSessionId = "created-parent-session";
+    const childSessionKey = "agent:main:subagent:created-child";
+    const childSessionId = "created-child-session";
+    const cfg: OpenClawConfig = {
+      session: { store: storePath },
+      plugins: { enabled: false },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    replaceSessionEntrySync(
+      { storePath, sessionKey: parentSessionKey },
+      {
+        sessionId: parentSessionId,
+        updatedAt: 1,
+        spawnedBy: "agent:main:main",
+        spawnDepth: 1,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolAllow: [...storedAllow],
+      },
+    );
+    replaceSessionEntrySync(
+      { storePath, sessionKey: childSessionKey },
+      {
+        sessionId: childSessionId,
+        updatedAt: 2,
+        spawnedBy: parentSessionKey,
+        spawnDepth: 2,
+        inheritedToolPolicyVersion: 1,
+        inheritedToolAllow: ["read"],
+      },
+    );
+
+    const ordinaryAdmission = prepareSystemAgentRunAdmission(
+      cfg,
+      randomUUID(),
+      "main",
+      "loopback-ordinary-allowlist",
+    );
+    const completionAdmission = prepareSystemAgentRunAdmission(
+      cfg,
+      randomUUID(),
+      "main",
+      "loopback-completion-allowlist",
+    );
+    const ordinaryAdmitted = await ordinaryAdmission.admit("embedded");
+    const completionAdmitted = await completionAdmission.admit("embedded");
+    onTestFinished(() => {
+      ordinaryAdmission.close();
+      completionAdmission.close();
+    });
+
+    const ordinary = await resolveMcpLoopbackScopedTools({
+      cfg,
+      admittedRunContext: ordinaryAdmitted,
+      context: {
+        sessionKey: parentSessionKey,
+        sessionId: parentSessionId,
+        workspaceDir: root,
+        senderIsOwner,
+      },
+      defaultMediatedToolNames: ["exec", "read", "write"],
+    });
+    const completion = await resolveMcpLoopbackScopedTools({
+      cfg,
+      admittedRunContext: completionAdmitted,
+      context: {
+        sessionKey: parentSessionKey,
+        sessionId: parentSessionId,
+        workspaceDir: root,
+        senderIsOwner,
+        modelProvider: "claude-cli",
+        modelId: "opus",
+        trustedInternalHandoff: {
+          kind: "subagent-completion",
+          sourceSessionKey: childSessionKey,
+          sourceSessionId: childSessionId,
+          targetSessionKey: parentSessionKey,
+          targetSessionId: parentSessionId,
+          provider: "claude-cli",
+          model: "opus",
+        },
+        inputProvenance: {
+          kind: "inter_session",
+          sourceTool: "subagent_announce",
+          sourceSessionKey: childSessionKey,
+        },
+      },
+      defaultMediatedToolNames: ["exec", "read", "write"],
+    });
+
+    const ordinaryNames = ordinary.tools.map((tool) => tool.name).toSorted();
+    const completionNames = completion.tools.map((tool) => tool.name).toSorted();
+    expect(ordinaryNames).toEqual(["exec", "read"]);
+    expect(completionNames).toEqual(ordinaryNames);
+    expect(completionNames).not.toContain("write");
+    expect(completionNames).not.toContain("web_fetch");
+
+    const completionRead = completion.tools.find((tool) => tool.name === "read");
+    const completionExec = completion.tools.find((tool) => tool.name === "exec");
+    assert(completionRead && completionExec);
+    expect(isAgentToolExecutionAvailable(completionRead)).toBe(true);
+    expect(isAgentToolExecutionAvailable(completionExec)).toBe(false);
+  },
+);

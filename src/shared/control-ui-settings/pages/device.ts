@@ -1,6 +1,5 @@
 import { defineSettingsPage } from "../define.js";
 
-// Settings of the native app this Control UI runs in; only the apps show these pages.
 export const DEVICE_SETTINGS = defineSettingsPage({
   path: "/settings/device",
   title: "This device",

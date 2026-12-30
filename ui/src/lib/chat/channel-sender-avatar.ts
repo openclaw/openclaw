@@ -8,7 +8,6 @@ export type ChannelSenderAvatarSource = Pick<
   "key" | "origin" | "channelAvatarUrl"
 >;
 
-/** A DM's native photo is presentation, never a profile or an ownership assertion. */
 export function resolveChannelSenderAvatarUrl(
   sender: SenderIdentity,
   session: ChannelSenderAvatarSource | undefined,

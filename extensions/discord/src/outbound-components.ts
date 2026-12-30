@@ -112,8 +112,6 @@ export async function buildDiscordPresentationPayload(params: {
   const includesMedia = Boolean(
     params.payload.mediaUrl || params.payload.mediaUrls?.some((mediaUrl) => mediaUrl),
   );
-  // Discord counts the container and every nested child toward the 40-component
-  // envelope. Let core use normal text chunking rather than submit an invalid V2 tree.
   if (
     !isDiscordComponentSpecWithinMessageLimit({
       spec: componentSpec,

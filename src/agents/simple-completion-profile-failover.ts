@@ -21,11 +21,6 @@ export type SimpleCompletionAuthProfiles = {
   prepare(profileId: string, assertCurrent: () => void): Promise<PreparedSimpleCompletionModel>;
 };
 
-/**
- * A connection that failed before any provider event says nothing about the
- * credential, so its timeout stays out of shared profile health. A WebSocket
- * failure that fell back to another transport describes only that first leg.
- */
 function didProviderStart(result: AssistantMessage): boolean {
   const transportFailure = result.diagnostics?.findLast(
     (entry) => entry.type === "provider_transport_failure",
@@ -38,7 +33,6 @@ function didProviderStart(result: AssistantMessage): boolean {
   );
 }
 
-/** Adapts one-shot completions to the shared auth planner, health store and candidate cursor. */
 export async function completeWithAuthProfileFailover(params: {
   prepared: PreparedModel & { authProfiles?: SimpleCompletionAuthProfiles };
   cfg: OpenClawConfig;
@@ -62,7 +56,6 @@ export async function completeWithAuthProfileFailover(params: {
       provider: current.model.provider,
       providerOwner: getModelProviderRuntimePluginHandle(current.model)?.plugin ?? null,
     });
-    // Rotation keeps its existing trigger; only the shared health write is narrowed.
     const rotateReason = resolveAuthProfileFailureReason({ failoverReason, providerStarted: true });
     const reason = resolveAuthProfileFailureReason({
       failoverReason,
@@ -82,10 +75,10 @@ export async function completeWithAuthProfileFailover(params: {
     try {
       if (reason) {
         await markAuthProfileFailure({
+          ...buildAssistantFailoverSignal(result),
           ...health,
           reason,
           cfg: params.cfg,
-          retryAfterMs: buildAssistantFailoverSignal(result).retryAfterMs,
         });
       } else if (["stop", "length", "toolUse"].includes(result.stopReason)) {
         await markAuthProfileSuccess(health);

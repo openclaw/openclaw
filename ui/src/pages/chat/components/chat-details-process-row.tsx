@@ -2,42 +2,71 @@ import { Show, createMemo } from "solid-js";
 import type { SessionProcessSummary } from "../../../../../packages/gateway-protocol/src/schema/session-processes.js";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { RestoreProcessDetailsFocus } from "./chat-details-process-return.tsx";
 import "./chat-details-processes.css";
 import type { createProcessesPresentation } from "./chat-processes-presentation.ts";
 
-/** Shared compact row; callers retain navigation and presentation policy. */
-export function ChatDetailsProcessRow(props: {
-  row: SessionProcessSummary;
+type Props = {
   elementRef?: (instanceId: string) => (element: HTMLDivElement) => void;
   onOpen?: (instanceId?: string) => void;
   presentation: ReturnType<typeof createProcessesPresentation>;
   hoverDescription?: boolean;
   disabled?: boolean;
-}) {
+} & (
+  | {
+      desktop: true;
+      row: Pick<SessionProcessSummary, "processId" | "instanceId" | "name" | "canStop">;
+    }
+  | { desktop?: false; row: SessionProcessSummary }
+);
+
+export function ChatDetailsProcessRow(props: Props) {
+  let button: HTMLButtonElement | undefined;
   const stop = createMemo(() => props.presentation.createStop(() => props.row));
-  const status = () => t(`chat.processesPanel.status.${props.row.status}`);
-  const description = () => [props.row.name, status()].filter(Boolean).join(". ");
+  const status = () => (props.desktop ? "running" : props.row.status);
+  const description = () => {
+    const label = t(
+      props.desktop && stop().stopping()
+        ? "chat.processesPanel.stopping"
+        : `chat.processesPanel.status.${status()}`,
+    );
+    return props.desktop
+      ? `${props.row.name}. ${label}`
+      : [props.row.name, label].filter(Boolean).join(". ");
+  };
   const title = () => (props.hoverDescription ? description() : undefined);
   const content = () => (
     <>
       <span class="chat-details-processes__icon" aria-hidden="true">
         <Icon name="squareTerminal" />
-        <span class="chat-details-processes__badge" data-status={props.row.status}>
-          <span class="chat-details-processes__spinner" />
+        <span class="chat-details-processes__badge" data-status={status()}>
+          <span class="spinner-art chat-details-processes__spinner" />
         </span>
       </span>
-      <span
-        ref={createTextOverflow(() => props.row.name)}
-        class="chat-details__process-name"
-        title={props.row.name}
-      >
-        {props.row.name}
-      </span>
-      <span class="chat-details__process-elapsed" aria-hidden="true">
-        <ElapsedTime startMs={props.row.startedAt} endMs={props.row.endedAt ?? null} />
-      </span>
+      {props.desktop ? (
+        <span
+          class="chat-details-processes__name"
+          ref={useScrollState(true, false, { revision: () => props.row.name })}
+        >
+          {props.row.name}
+        </span>
+      ) : (
+        <>
+          <span
+            ref={createTextOverflow(() => props.row.name)}
+            class="chat-details__process-name"
+            title={props.row.name}
+          >
+            {props.row.name}
+          </span>
+          <span class="chat-details__process-elapsed" aria-hidden="true">
+            <ElapsedTime startMs={props.row.startedAt} endMs={props.row.endedAt ?? null} />
+          </span>
+        </>
+      )}
     </>
   );
   return (
@@ -46,7 +75,7 @@ export function ChatDetailsProcessRow(props: {
       class="chat-details-processes__row"
       role="listitem"
       data-process-id={props.row.processId}
-      data-status={props.row.status}
+      data-status={status()}
       data-stopping={stop().stopping() ? "" : undefined}
       data-actionable={props.row.canStop ? "" : undefined}
     >
@@ -58,9 +87,17 @@ export function ChatDetailsProcessRow(props: {
           </div>
         }
       >
+        <RestoreProcessDetailsFocus
+          presented={!props.disabled}
+          instanceId={props.row.instanceId}
+          button={() => button}
+        />
         <button
           type="button"
-          class="chat-details__process"
+          class={props.desktop ? "chat-details-processes__open" : "chat-details__process"}
+          ref={(element) => {
+            button = element;
+          }}
           title={title()}
           aria-label={description()}
           disabled={props.disabled}
@@ -82,7 +119,7 @@ export function ChatDetailsProcessRow(props: {
           }}
         >
           <Show when={stop().stopping()} fallback={<Icon name="stop" />}>
-            <span class="chat-details-processes__spinner" />
+            <span class="spinner-art chat-details-processes__spinner" />
           </Show>
         </button>
       </Show>

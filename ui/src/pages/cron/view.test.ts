@@ -187,7 +187,10 @@ describe("cron view editor", () => {
     const alerts = Array.from(container.querySelectorAll('[role="alert"]'), (alert) =>
       alert.textContent?.trim(),
     );
-    expect(alerts).toEqual(["Agent message is required.", "Interval must be greater than 0."]);
+    expect(alerts).toEqual([
+      "Enter a prompt telling the agent what to do.",
+      "Enter a number greater than 0 for the time between runs, such as 30.",
+    ]);
     const prompt = getElement(container, "#cron-payload-text", HTMLTextAreaElement);
     expect(prompt.getAttribute("aria-invalid")).toBe("true");
     expect(prompt.getAttribute("aria-describedby")).toContain("cron-error-payloadText");
@@ -234,7 +237,9 @@ describe("cron view editor", () => {
     });
     expect(findToggleByLabel(container, "Check a condition first")).toBeNull();
     expect(container.querySelector("#cron-trigger-script")).toBeNull();
-    expect(container.textContent).toContain("Clear the saved condition check");
+    expect(container.textContent).toContain(
+      "Script automations can’t use a separate condition check. Select “Clear check” before saving.",
+    );
     const payload = getElement(container, "#cron-payload-text", HTMLPreElement);
     expect(payload.textContent).toBe(script);
     await waitForSolid(() => expect(text(payload, ".hljs-keyword")).toBe("const"));

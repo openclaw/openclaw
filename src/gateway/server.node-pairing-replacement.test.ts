@@ -69,14 +69,12 @@ describeWithGatewayServer("replaced node connection recovery", (getStarted) => {
       const closed = once(obsolete, "close", { signal: AbortSignal.timeout(2_000) }).then(
         ([code]) => code,
       );
-      // A rejection can arrive before its close frame; both are valid protocol outcomes.
       const rejection = await rpcReq(obsolete, "node.event", event(1024));
       expect(rejection).toMatchObject({
         ok: false,
         error: { code: "UNAVAILABLE", details: { code: "PAIRING_CHANGED" } },
       });
       await expect(closed).resolves.toBe(4001);
-      // The old request must not change the replacement's operational state.
       expect(await readNode()).toMatchObject({
         connected: true,
         hostStats: { memoryFreeBytes: 4096 },

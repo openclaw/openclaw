@@ -1,16 +1,16 @@
 import {
   formatCommandOwnerFromChannelSender,
+  formatCommandOwnerHint,
   hasConfiguredCommandOwners,
 } from "../commands/doctor-command-owner.js";
 import { readConfigFileSnapshotForWrite, replaceConfigFile } from "../config/config.js";
 import type { PairingChannel } from "./pairing-store.types.js";
 
-type PairingCommandOwnerBootstrapResult = {
-  ownerEntry: string | null;
-  status: "configured" | "already-configured" | "unavailable";
-};
+type PairingCommandOwnerBootstrapResult =
+  | { status: "configured"; ownerEntry: string }
+  | { status: "already-configured"; hint: string }
+  | { status: "unavailable" };
 
-/** Adds the approved sender as command owner only when no owner exists yet. */
 export async function bootstrapCommandOwnerFromPairing(params: {
   channel: PairingChannel;
   accountId?: string;
@@ -18,12 +18,15 @@ export async function bootstrapCommandOwnerFromPairing(params: {
 }): Promise<PairingCommandOwnerBootstrapResult> {
   const ownerEntry = formatCommandOwnerFromChannelSender(params);
   if (!ownerEntry) {
-    return { ownerEntry: null, status: "unavailable" };
+    return { status: "unavailable" };
   }
 
   const { snapshot, writeOptions } = await readConfigFileSnapshotForWrite();
   if (hasConfiguredCommandOwners(snapshot.sourceConfig)) {
-    return { ownerEntry, status: "already-configured" };
+    return {
+      status: "already-configured",
+      hint: formatCommandOwnerHint({ ...params, cfg: snapshot.sourceConfig }),
+    };
   }
 
   const nextConfig = {

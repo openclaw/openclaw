@@ -48,7 +48,6 @@ async function startClawHubFixture(
 }
 
 async function readRecords(stateDir: string) {
-  // The CLI writes in another process; observe its committed ledger, not this process's prior read.
   clearLoadInstalledPluginIndexInstallRecordsCache();
   const records = await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir });
   await closeOpenClawStateDatabaseAsync();
@@ -100,8 +99,6 @@ async function verifyInstalls(cases: Scenario[]) {
   const root = tempDirs.make("openclaw-recovery-install-e2e-");
   const catalogRequestsPath = path.join(root, "catalog-requests.jsonl");
   const offlineCatalogBootstrap = path.join(root, "offline-catalog.mjs");
-  // Exercise the shipped official fallback catalog without an external feed dependency.
-  // Only transport is replaced: catalog identity and install selection remain production code.
   await fs.writeFile(
     offlineCatalogBootstrap,
     `

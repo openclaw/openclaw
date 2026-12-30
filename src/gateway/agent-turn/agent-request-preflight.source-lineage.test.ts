@@ -157,6 +157,15 @@ it("keeps parent assignment context only for an attested visible child's own spa
         relation: false,
       },
       {
+        name: "forged-creator",
+        source: peer,
+        tool: "sessions_create",
+        spawned: true,
+        trusted: true,
+        assignment: false,
+        relation: false,
+      },
+      {
         name: "hidden",
         source: parent,
         tool: "sessions_send",
@@ -195,7 +204,6 @@ it("keeps parent assignment context only for an attested visible child's own spa
         },
         context,
         client: {
-          // Admin scope admits the explicit origin, not the claimed parent relation.
           connect: {
             client: { mode: "backend" },
             scopes: [spec.trusted ? "operator.write" : "operator.admin"],

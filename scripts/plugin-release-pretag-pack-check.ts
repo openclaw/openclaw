@@ -8,9 +8,7 @@ import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.
 import { collectClawHubPublishablePluginPackages } from "./lib/plugin-clawhub-release.ts";
 import { collectPublishablePluginPackages } from "./lib/plugin-npm-release.ts";
 
-const DEFAULT_CLAWHUB_CLI_PACKAGE = "clawhub@0.23.3";
-// Match the existing npm release-check and shrinkwrap command 10-minute ceilings: complete
-// plugin builds and packs retain their normal budget while lifecycle or registry stalls stop.
+const DEFAULT_CLAWHUB_CLI_PACKAGE = "clawhub@0.27.0";
 const PLUGIN_RELEASE_PRETAG_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
 type PluginReleasePretagPackTarget = {
@@ -20,7 +18,6 @@ type PluginReleasePretagPackTarget = {
   packNpm: boolean;
 };
 
-/** Preserve conventional managed-command exit statuses at the executable boundary. */
 export function pluginReleasePretagExitCode(error: unknown): number {
   if (
     error instanceof Error &&

@@ -1,5 +1,3 @@
-// Shared memory results for Memory Wiki queries: a native provider answers through its
-// provider runtime, and a legacy memory runtime keeps its manager calls and result shapes.
 import path from "node:path";
 import { filterMemorySearchHitsBySessionVisibility } from "@openclaw/memory-core/session-search-visibility-api.js";
 import {
@@ -19,7 +17,6 @@ import {
 
 type ConversationRecallContext = NonNullable<OpenClawPluginToolContext["conversationRecall"]>;
 
-// Legacy memory reads by path; native provider records use opaque lookups.
 type SharedMemoryResultSource =
   | { corpus: "memory"; path: string; reference?: never; lookup?: never }
   | { corpus: "memory"; path?: never; reference: MemoryReference; lookup: string };
@@ -84,9 +81,6 @@ async function resolveActiveMemoryManager(params: {
   }
 }
 
-// Registered managers come from the active memory plugin; nothing enforces
-// the MemorySearchManager contract at runtime, so a partial manager would
-// otherwise surface as "... is not a function" from inside the bundle.
 function buildMemoryManagerContractError(method: "search" | "readFile"): Error {
   return new Error(
     `The active memory plugin's search manager does not implement ${method}() from the MemorySearchManager contract. ` +
@@ -108,6 +102,7 @@ export type SharedMemorySearchParams = {
   memoryContext?: MemoryCallerContext;
   signal?: AbortSignal;
   query: string;
+  onUnavailable?: (message: string) => void;
 };
 
 export type SharedMemorySearchOptions<M extends string> = {
@@ -121,8 +116,12 @@ export async function searchSharedMemory<M extends string>(
   options: SharedMemorySearchOptions<M>,
 ): Promise<SharedMemorySearchResult<M>[]> {
   if (await usesNativeMemoryProvider(params)) {
-    return await withActiveMemoryProvider(params, async ({ provider }) => {
+    return await withActiveMemoryProvider(params, async ({ provider, error }) => {
       if (!provider) {
+        params.onUnavailable?.(
+          error?.trim() ||
+            "Shared memory could not be searched. Use --corpus wiki for local results only.",
+        );
         return [];
       }
       const page = await provider.search({
@@ -130,6 +129,9 @@ export async function searchSharedMemory<M extends string>(
         maxResults: options.maxResults,
         ...(options.protectedSessionRecall ? { sources: ["sessions" as const] } : {}),
       });
+      if (!page.coverage && !page.hits.length && page.warning) {
+        params.onUnavailable?.(page.warning);
+      }
       return page.hits.map((result) => {
         const citation = result.citations?.[0];
         const hit: SharedMemorySearchResult<M> = {
@@ -209,10 +211,6 @@ export type SharedMemoryReadParams = Omit<SharedMemorySearchParams, "query"> & {
   lineCount: number;
 };
 
-/**
- * Reads one memory page for a Wiki lookup: a native provider resolves only the reference
- * it issued, and a legacy runtime resolves the lookup as a Markdown path.
- */
 export async function readSharedMemoryPage(
   params: SharedMemoryReadParams,
   reference: MemoryReference | null,

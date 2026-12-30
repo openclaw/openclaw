@@ -21,7 +21,6 @@ async function readJobState(storePath: string, id: string) {
   return (await loadCronStore(storePath)).jobs.find((job) => job.id === id)?.state;
 }
 
-// Overflow waits for the immediate command run; agent turns never hold it.
 function selectedCommand(id: string, nowMs: number) {
   return { ...dueJob(id, nowMs, 60_000), payload: { kind: "command" as const, argv: ["true"] } };
 }
@@ -74,8 +73,6 @@ describe("cron startup catch-up concurrency", () => {
           schedule: change === "schedule" ? { kind: "every", everyMs: 120_000 } : deferred.schedule,
         });
         if (change === "reactivated") {
-          // The same future slot can belong to a newly enabled schedule; the
-          // missed occurrence retired by this edit must not regain catch-up.
           now += 1;
           await update(state, deferred.id, { enabled: false });
           now += 1;
@@ -98,7 +95,6 @@ describe("cron startup catch-up concurrency", () => {
         const persisted = await readJobState(storePath, deferred.id);
         expect(persisted?.nextRunAtMs).toBe(expected);
         expect(persisted?.startupCatchupAtMs).toBe(replacedSchedule ? undefined : expected);
-        // A fresh scheduler must see the durable pacing fact, not replay the old due slot.
         const restarted = createCronServiceState(state.deps);
         await runMissedJobs(restarted);
         expect(state.deps.runCommandJob).toHaveBeenCalledTimes(1);

@@ -1,5 +1,3 @@
-// A member's first arrival, asked in the new-session page where the composer will be: their
-// name, then a photo. Nothing here is a message; both answers are saved to this Gateway's profile.
 import "./member-welcome-step.css";
 import { createSignal, onSettled, Show } from "solid-js";
 import type {
@@ -22,7 +20,6 @@ registerEnglishCatalog(registerOpenClawIdDialogsEnglish);
 export function MemberWelcomeStep(props: {
   context: Pick<ApplicationContext, "gateway" | "config" | "resourceBasePath">;
   due: Extract<MemberWelcomeState, { kind: "due" }>;
-  /** Called once the member has named themselves or skipped. */
   onAnswered: () => void;
 }) {
   const [name, setName] = createSignal("");

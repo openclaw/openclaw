@@ -77,7 +77,6 @@ export async function normalize(
       const scrubbed = scrubMessage({ ...params, matcher, resolveProtectedRanges });
       return scrubbed ? { kind: "scrubbed", ...scrubbed } : undefined;
     },
-    // Custom resolvers must explicitly opt into the carried fence scan.
     protectedRangesFenceCompatible:
       options.protectedRangesFenceCompatible ?? options.protectFences === true,
     resolveProtectedRanges,

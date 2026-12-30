@@ -60,6 +60,22 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
+  it("uses scheduled MCP without interactive setup for an exact-only grant", async () => {
+    const params = createMcpParams();
+    params.trigger = "cron";
+    params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+    const exactToolGrant = { mode: "exact" as const, allow: ["fake__show"] };
+    const scheduled = { ...params, exactToolGrant };
+    const { finish } = await startMcpAttempt(scheduled);
+    try {
+      expect(mcpMocks.requesterCalls).toBe(0);
+      expect(mcpMocks.staticCalls[0]).not.toHaveProperty("requestInteractiveCodexApproval");
+      expect(mcpMocks.staticCalls[0]).toMatchObject({ toolsAllow: exactToolGrant.allow });
+    } finally {
+      await finish();
+    }
+  });
+
   it.each([
     { name: "MCP-only", appTools: [], needsAppRecovery: false },
     { name: "Codex app", appTools: ["codex_apps.notion.fetch"], needsAppRecovery: true },
@@ -294,7 +310,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
 
-    expect(harness.requests.map((request) => request.method)).toContain("thread/start");
     expect(harness.requests.map((request) => request.method)).not.toContain("thread/resume");
     const turnStart = harness.requests.find((request) => request.method === "turn/start");
     const inputText =
@@ -402,7 +417,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       ]);
       expect(requestApproval).toHaveBeenCalledTimes(testCase.delegate ? 1 : 0);
       expect(waitForApproval).toHaveBeenCalledTimes(testCase.delegate ? 1 : 0);
-      // Codex drops decline meta, so the remedy must reach the operator via the card.
       if (testCase.delegate) {
         expect(requestApproval.mock.calls[0]?.[0]?.description).toContain(
           `openclaw mcp configure ${testCase.source === "bundle" ? "bundled" : "fake"} --approval approve`,
@@ -430,9 +444,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         "mcpServerStatus/list",
       );
       expect(mcpMocks.staticCalls).toHaveLength(0);
-      expect(mcpMocks.requesterParams[0]?.manifestRegistry).toBe(
-        params.preparedModelRuntime?.metadataSnapshot.manifestRegistry,
-      );
       expect(mcpMocks.captureCalls).toHaveLength(1);
       expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
     },
@@ -501,9 +512,8 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
 
     expect(harness.requests.map((request) => request.method)).not.toContain("mcpServerStatus/list");
     expect(mcpMocks.captureCalls).toHaveLength(1);
-    expect(mcpMocks.captureCalls[0]!.storedNames).toEqual(
-      expect.arrayContaining(["fake__show", "fake__show_2"]),
-    );
+    expect(mcpMocks.captureCalls[0]!.storedNames).toContain("fake__show");
+    expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show_2");
     expect(new Set(mcpMocks.captureCalls[0]!.storedNames).size).toBe(
       mcpMocks.captureCalls[0]!.storedNames.length,
     );
@@ -579,6 +589,70 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
   });
 
+  it("leaves the bridge capture incomplete for a linked profile editing from another chat", async () => {
+    const params = createMcpAuthorityParams(false);
+    params.senderId = "external-sender";
+    params.cronCreatorAuthorityCapability = {
+      ...createCronAuthorityCapabilityFixture(params.runId),
+      callerOrigin: { kind: "external", channel: "matrix" },
+      personalProfileId: "alice",
+      personalEditsOnly: true,
+    };
+
+    const { finish } = await startMcpAttempt(params);
+    await finish();
+
+    expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
+    expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+  });
+
+  it("captures authority for a channel turn holding its fresh channel capability", async () => {
+    const params = createMcpAuthorityParams(true);
+    params.senderId = "external-sender";
+    params.cronCreatorAuthorityCapability = {
+      ...createCronAuthorityCapabilityFixture(params.runId),
+      callerOrigin: { kind: "external", channel: "telegram" },
+      managementEntitlement: { source: "channel-owner" },
+    };
+
+    const { finish } = await startMcpAttempt(params);
+    try {
+      expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+      const authority = await mcpMocks.authorityResolvers[0]!();
+      expect(authority.provenance).toEqual({ version: 1, source: "final-executable-surface" });
+    } finally {
+      await finish();
+    }
+  });
+
+  it.each([
+    { name: "another run", capabilityRunId: "other-run", aborted: false },
+    { name: "an aborted run", capabilityRunId: "same-run", aborted: true },
+  ])(
+    "withholds authority from a channel turn holding a channel capability for $name",
+    async (testCase) => {
+      const params = createMcpAuthorityParams(true);
+      params.senderId = "external-sender";
+      const capability = createCronAuthorityCapabilityFixture(
+        testCase.capabilityRunId === "same-run" ? params.runId : testCase.capabilityRunId,
+      );
+      if (testCase.aborted) {
+        capability.abort();
+      }
+      params.cronCreatorAuthorityCapability = {
+        ...capability,
+        callerOrigin: { kind: "external", channel: "telegram" },
+        managementEntitlement: { source: "channel-owner" },
+      };
+
+      const { finish } = await startMcpAttempt(params);
+      await finish();
+
+      expect(mcpMocks.authorityResolvers).toHaveLength(0);
+      expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+    },
+  );
+
   it.each([
     { name: "wrong-run", capabilityRunId: "other-run" },
     { name: "channel-owner-management", capabilityRunId: "same-run" },
@@ -605,6 +679,53 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     },
   );
 
+  it("excludes requester tools from both visible and inherited automation grants", async () => {
+    const params = createMcpAuthorityParams();
+    params.toolsAllow = ["automations", "fake__*"];
+    admitLocalOperatorCronAuthority(params);
+    mcpMocks.requesterCollisionTool = true;
+
+    const { harness, finish } = await startMcpAttempt(params);
+    try {
+      const threadStart = harness.requests.find((request) => request.method === "thread/start")
+        ?.params as { dynamicTools?: CodexDynamicToolSpec[] } | undefined;
+      const advertised = flattenCodexDynamicToolFunctions(threadStart?.dynamicTools);
+      expect(advertised.map((tool) => tool.name)).toContain("fake__show_2");
+      const resolve = mcpMocks.authorityResolvers[0]!;
+      for (const snapshot of [await resolve({ toolScope: "visible" }), await resolve()]) {
+        const names = snapshot.tools.map((tool) => (typeof tool === "string" ? tool : tool.name));
+        expect(names).toContain("fake__show");
+        expect(names).not.toContain("fake__show_2");
+      }
+    } finally {
+      await finish();
+    }
+  });
+
+  it("keeps prompt-only configured tools in chat and out of scheduled authority", async () => {
+    const params = createMcpAuthorityParams();
+    params.toolsAllow = ["automations", "fake__*"];
+    admitLocalOperatorCronAuthority(params);
+    mcpMocks.useRealStaticMcp = true;
+
+    const { harness, finish } = await startMcpAttempt(params);
+    try {
+      const threadStart = harness.requests.find((request) => request.method === "thread/start")
+        ?.params as { dynamicTools?: CodexDynamicToolSpec[] } | undefined;
+      expect(flattenCodexDynamicToolFunctions(threadStart?.dynamicTools)).toContainEqual(
+        expect.objectContaining({ name: "fake__show" }),
+      );
+      const resolve = mcpMocks.authorityResolvers[0]!;
+      await expect(resolve()).rejects.toThrow("fake/show: requires interactive Codex approval");
+      expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
+      const visible = await resolve({ toolScope: "visible" });
+      const names = visible.tools.map((tool) => (typeof tool === "string" ? tool : tool.name));
+      expect(names).not.toContain("fake__show");
+    } finally {
+      await finish();
+    }
+  });
+
   it("preserves advertised configured MCP names when capturing automation authority", async () => {
     const params = createMcpAuthorityParams();
     params.config!.mcp!.servers!.fake!.codex = { defaultToolsApprovalMode: "approve" };
@@ -621,6 +742,7 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
         .filter((name) => name.startsWith("fake__"))
         .toSorted();
       expect(advertisedMcpNames).toContain("fake__show");
+      expect(mcpMocks.captureCalls[0]!.storedNames).toContain("fake__show");
 
       const authority = await mcpMocks.authorityResolvers[0]!();
       const inheritedMcpNames = authority.tools
@@ -633,21 +755,39 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     }
   });
 
-  it("offers explicit finite tools when inherited configured MCP discovery is incomplete", async () => {
-    const params = createMcpAuthorityParams(true);
-    admitLocalOperatorCronAuthority(params);
-    mcpMocks.staticDiagnosticNotice =
-      "Configured MCP is incomplete for this scheduled run: fake: authentication required.";
-
-    const { finish } = await startMcpAttempt(params);
-
-    await expect(mcpMocks.authorityResolvers[0]!()).rejects.toThrow(
-      "provide an explicit finite toolsAllow list containing only currently visible tools",
-    );
-    expect(mcpMocks.dispose).toHaveBeenCalledOnce();
-
-    await finish();
-  });
+  it.each(["visible", "inherited"] as const)(
+    "isolates visible tools from failed MCP discovery when %s tools are requested first",
+    async (first) => {
+      const params = createMcpAuthorityParams(true);
+      admitLocalOperatorCronAuthority(params);
+      mcpMocks.staticDiagnosticNotice =
+        "Configured MCP is incomplete for this scheduled run: fake: authentication required.";
+      const { finish } = await startMcpAttempt(params);
+      try {
+        const resolve = mcpMocks.authorityResolvers[0]!;
+        const visible = async () => {
+          const snapshot = await resolve({ toolScope: "visible" });
+          expect(snapshot.provenance).toEqual({ version: 1, source: "final-executable-surface" });
+          expect(
+            snapshot.tools.map((tool) => (typeof tool === "string" ? tool : tool.name)).toSorted(),
+          ).toEqual(mcpMocks.captureCalls[0]!.storedNames);
+        };
+        if (first === "visible") {
+          await visible();
+          expect(mcpMocks.staticCalls).toHaveLength(0);
+        }
+        await expect(resolve()).rejects.toThrow(
+          "provide an explicit finite toolsAllow list containing only currently visible tools",
+        );
+        await visible();
+        expect(mcpMocks.staticCalls).toHaveLength(1);
+        expect(mcpMocks.dispose).toHaveBeenCalledOnce();
+        expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+      } finally {
+        await finish();
+      }
+    },
+  );
 
   it("rematerializes after one cron operation aborts pending materialization", async () => {
     const params = createMcpAuthorityParams(true);

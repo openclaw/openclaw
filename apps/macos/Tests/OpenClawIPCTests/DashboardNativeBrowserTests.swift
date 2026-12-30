@@ -427,7 +427,9 @@ struct DashboardNativeBrowserHostTests {
         let second = DashboardBrowserCutout(rect: .init(x: 170, y: 75, width: 120, height: 48), radius: 14)
         let overlap = CGPoint(x: 205, y: 535) // Dashboard viewport (185, 95).
         let clear = CGPoint(x: 400, y: 400)
-        func hit(_ point: CGPoint) -> NSView? { fixture.container.hitTest(point) }
+        func hit(_ point: CGPoint) -> NSView? {
+            fixture.container.hitTest(point)
+        }
         func belongs(_ hit: NSView?, to webView: WKWebView) -> Bool {
             hit === webView || hit?.isDescendant(of: webView) == true
         }
@@ -523,6 +525,23 @@ struct DashboardNativeBrowserHostTests {
         #expect(try fixture.host.open(tabId: "mac-blank-one", url: blank, sessionKey: "") == "mac-blank-one")
         #expect(try fixture.host.open(tabId: "mac-blank-two", url: blank, sessionKey: "") == "mac-blank-two")
         #expect(fixture.host.state.tabs.map(\.id) == ["mac-original", "mac-retry", "mac-blank-one", "mac-blank-two"])
+    }
+
+    @Test func `media handoff leaves the reading tab and its original link available`() throws {
+        let fixture = self.fixture()
+        defer { fixture.host.dispose() }
+        let link = try #require(URL(string: "http://127.0.0.1:1/attachment"))
+        let media = try #require(URL(string: "http://127.0.0.1:1/video.mp4"))
+        try fixture.host.open(tabId: "mac-video", url: link, sessionKey: "")
+        let webView = try #require(fixture.host.webView(for: "mac-video"))
+        let browser = try #require(fixture.host.browserTab(for: webView))
+        fixture.host.navigationWillStart(media, in: webView)
+        fixture.host.navigationDidFail(nil, for: webView, error: NSError(domain: "WebKitErrorDomain", code: 204))
+        #expect(browser.failureView == nil)
+        #expect(try fixture.host.open(tabId: "mac-reopen", url: link, sessionKey: "") == "mac-video")
+
+        fixture.host.navigationDidFail(nil, for: webView, error: NSError(domain: "WebKitErrorDomain", code: 201))
+        #expect(browser.failureView != nil)
     }
 
     @Test func `reading links and their redirect aliases are reused only within their session`() throws {
@@ -643,7 +662,16 @@ struct DashboardNativeBrowserHostTests {
 }
 
 @MainActor
-private enum DashboardArticleFixture {
+enum DashboardArticleFixture {
+    static func controller(_ server: DashboardHTTPFixture) -> DashboardWindowController {
+        DashboardWindowController(
+            url: server.url("/control/"),
+            auth: DashboardWindowAuth.unauthenticated,
+            websiteDataStore: .nonPersistent(),
+            windowAutosaveName: "",
+            requestBrowserProfileImportOffer: { _ in false })
+    }
+
     static let favicon = "data:image/png;base64," +
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
 
@@ -655,7 +683,7 @@ private enum DashboardArticleFixture {
             <body><a id="jump" href="#section">Section</a><h2 id="section">Section</h2></body></html>
             """,
             contentSecurityPolicy: "default-src 'none'; img-src data:; connect-src data:",
-            rawResponseHandler: { request in
+            transportResponseHandler: { request in
                 let responses = [
                     "/archive.bin": ("application/octet-stream", "PK\u{3}\u{4}"),
                     "/plain": ("text/html", "<!doctype html><title>Plain</title>"),
@@ -691,7 +719,7 @@ struct DashboardNativeBrowserFaviconTests {
         </script>
         """, contentSecurityPolicy: "default-src 'none'; script-src 'unsafe-inline'; img-src data:; connect-src data:")
         defer { server.stop() }
-        let controller = Self.controller(server)
+        let controller = DashboardArticleFixture.controller(server)
         defer { controller.closeDashboard() }
         controller.show(url: controller.currentURL, auth: controller.auth)
         let window = try #require(controller.window)
@@ -767,7 +795,7 @@ struct DashboardNativeBrowserFaviconTests {
         unreachable.stop()
         let server = try await DashboardArticleFixture.server()
         defer { server.stop() }
-        let controller = Self.controller(server)
+        let controller = DashboardArticleFixture.controller(server)
         defer { controller.closeDashboard() }
         try controller.nativeBrowser.open(tabId: "mac-article", url: server.url("/article"), sessionKey: "")
         let article = try #require(controller.nativeBrowser.webView(for: "mac-article"))
@@ -796,7 +824,7 @@ struct DashboardNativeBrowserFaviconTests {
     @Test func `replacement documents drop the previous page's favicon, including history restores`() async throws {
         let server = try await DashboardArticleFixture.server()
         defer { server.stop() }
-        let controller = Self.controller(server)
+        let controller = DashboardArticleFixture.controller(server)
         defer { controller.closeDashboard() }
         try controller.nativeBrowser.open(tabId: "mac-article", url: server.url("/article"), sessionKey: "")
         let article = try #require(controller.nativeBrowser.webView(for: "mac-article"))
@@ -816,15 +844,6 @@ struct DashboardNativeBrowserFaviconTests {
         try await TestWait.state("plain page after forward") { !article.isLoading && article.url?.path == "/plain" }
         #expect(controller.nativeBrowser.state.tabs.first?.favicon == nil)
     }
-
-    private static func controller(_ server: DashboardHTTPFixture) -> DashboardWindowController {
-        DashboardWindowController(
-            url: server.url("/control/"),
-            auth: DashboardWindowAuth.unauthenticated,
-            websiteDataStore: .nonPersistent(),
-            windowAutosaveName: "",
-            requestBrowserProfileImportOffer: { _ in false })
-    }
 }
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
@@ -834,7 +853,7 @@ struct DashboardNativeBrowserFailureTests {
         let (port, attempted) = try await Self.releasedEndpoint("/article")
         let dashboard = try await DashboardHTTPFixture.start()
         defer { dashboard.stop() }
-        let controller = Self.controller(dashboard)
+        let controller = DashboardArticleFixture.controller(dashboard)
         defer { controller.closeDashboard() }
         try controller.nativeBrowser.open(tabId: "mac-offline", url: attempted, sessionKey: "")
         let webView = try #require(controller.nativeBrowser.webView(for: "mac-offline"))
@@ -864,7 +883,7 @@ struct DashboardNativeBrowserFailureTests {
         let (port, attempted) = try await Self.releasedEndpoint("/article")
         let server = try await DashboardArticleFixture.server()
         defer { server.stop() }
-        let controller = Self.controller(server)
+        let controller = DashboardArticleFixture.controller(server)
         defer { controller.closeDashboard() }
         try controller.nativeBrowser.open(tabId: "mac-article", url: server.url("/article"), sessionKey: "")
         let webView = try #require(controller.nativeBrowser.webView(for: "mac-article"))
@@ -900,7 +919,7 @@ struct DashboardNativeBrowserFailureTests {
             await AsyncTestGate().wait()
         })
         defer { stalled.stop() }
-        let controller = Self.controller(server)
+        let controller = DashboardArticleFixture.controller(server)
         defer { controller.closeDashboard() }
         try controller.nativeBrowser.open(tabId: "mac-article", url: server.url("/article"), sessionKey: "")
         let webView = try #require(controller.nativeBrowser.webView(for: "mac-article"))
@@ -943,7 +962,7 @@ struct DashboardNativeBrowserFailureTests {
                 return nil
             })
         defer { server.stop() }
-        let controller = Self.controller(server)
+        let controller = DashboardArticleFixture.controller(server)
         defer { controller.closeDashboard() }
         let crashingURL = server.url("/crashing")
         // A different host keeps the second tab out of the first tab's content process.
@@ -1047,15 +1066,6 @@ struct DashboardNativeBrowserFailureTests {
             return revived != nil
         }
         return try #require(revived)
-    }
-
-    private static func controller(_ server: DashboardHTTPFixture) -> DashboardWindowController {
-        DashboardWindowController(
-            url: server.url("/control/"),
-            auth: DashboardWindowAuth.unauthenticated,
-            websiteDataStore: .nonPersistent(),
-            windowAutosaveName: "",
-            requestBrowserProfileImportOffer: { _ in false })
     }
 }
 

@@ -20,16 +20,7 @@ Delete unnecessary work before batching or caching; follow the [performance work
 
 ### Lists and identity
 
-Choose the row lifetime deliberately; see [keying](idioms.md#key-lists-by-the-lifetime-you-intend). Never key entities by index or streaming text.
-
-| Form                                        | Lifetime                                                    | Child arguments               |
-| ------------------------------------------- | ----------------------------------------------------------- | ----------------------------- |
-| `<For each={rows()}>`                       | Item identity; fresh objects remount rows                   | Raw item, index accessor      |
-| `<For each={rows()} keyed={row => row.id}>` | Stable entity key across refreshed objects                  | Item accessor, index accessor |
-| `<For each={rows()} keyed={false}>`         | Position; use when the slot is the identity                 | Item accessor, numeric index  |
-| `<Repeat count={n}>`                        | Count/range without list diffing; skeletons or window slots | Numeric index                 |
-
-Call accessors inside JSX or a memo, not at the top of the child callback. A keyed row is `{row => <Row item={row()} />}`. Polls, reconnects, history reloads, and `.map()` can produce fresh objects: use stable keys or reconcile them into the existing presentation store instead of relying on object identity.
+Use the [keying table](idioms.md#key-lists-by-the-lifetime-you-intend) to choose row lifetime and callback arguments. Polls, reconnects, history reloads, and `.map()` can replace objects. Key entities by stable identity or reconcile them into the presentation store, never by index or streaming text. Read accessors in JSX or memos, not the callback body: `{row => <Row item={row()} />}`.
 
 ### Derivations and memos
 
@@ -63,7 +54,7 @@ Plugin views ship their own Solid runtime (the X plugin bundle went from 36 KB t
 These are results for the cited workloads, not universal speedups.
 
 - **Streaming cadence:** bounded 50 ms formatting plus removing per-delta viewport/end-anchor geometry reads reduced standard streaming script CPU by 21%, with next-frame text visibility.
-- **Streaming:** narrowing subscriptions reduced whole-pane renders from 353 to 1 and script CPU by 51%. Reuse settled Markdown blocks. The incremental Markdown pipeline was reverted: bookkeeping offset sanitizer savings, and only 120 of 1,283 sanitizer calls used text-only patches. See [lessons](lessons.md#streaming-markdown-performance) before trying it again.
+- **Streaming:** narrowing subscriptions cut whole-pane renders from 353 to 1 and script CPU by 51%. Reuse settled Markdown blocks. Before retrying the reverted incremental pipeline, read the [measurements and threshold](lessons.md#streaming-markdown-performance).
 - **Markdown live tails:** Construct supported Markdown tokens directly as allowlisted DOM only in the mutable streaming tail. Settled messages, history/reload, completed prefixes, and completion retain the HTML + DOMPurify path and string cache; raw HTML and unsupported renderers also retain DOMPurify. In 20 serial base/base/head triplets over 400 messages and 645 deltas, streaming script CPU median fell 1,838.36 → 1,712.02 ms (−6.87%), p95 fell 12.08%, and HTML assignments fell 2,114 → 236.5 (−88.81%), for +2,204 B gzip on chat boot. The sanitizer round trip is avoidable in the live-tail hot path, not a universal Markdown cost floor.
 
   Reload script median changed +0.34%; its raw p95 increased 6.42% while the unchanged A/A control increased 9.85%. Reload task median/p95 changed +3.22%/−4.95%. The shared host load was 35.14–77.36; the independent assessment found no attributable reload regression under the noisy-host rule. Reload style median +6.26% (p95 −2.08%) remains a disclosed subphase limitation, not an all-metrics win. The broader direct-rendering variant was rejected for its reload tail; a short profile did not establish per-node construction as the cause. Preserve the bulk path rather than generalizing the streaming win. Security proof covered 1,612 corpus/fuzz documents plus 2,487 split-stream updates and 71 completions, with zero differences after removing only empty reconciler comments and an independent XSS/mXSS review. The original 40% CPU targets were not reached.
@@ -75,25 +66,9 @@ These are results for the cited workloads, not universal speedups.
 
 ### WebKit
 
-- For aged-tab comparisons, put each fresh control in its own browser process
-  and match retained session keys, not just pane counts. Use the aged-tab
-  harness's separate `--in-page` run to distinguish application settlement from
-  compound native-input gaps. Zero-delay typing includes key acknowledgments
-  between edits; cancelling `keydown` does not isolate the driver because the
-  engine can invalidate focus styling before dispatch. Corroborate with paced
-  trusted input and browser-local frame measurements. Synthetic input does not
-  cover native editing defaults or IME, and two animation frames are not CPU or
-  presentation timestamps. Do not attribute a gap from resource counts alone.
-- Keep fixture validation outside CPU and input windows. Returning all recorded
-  requests grows with a soak even when the assertion only needs a count; use a
-  scalar count outside measurement. Chromium `Performance.enable` defaults to
-  elapsed task time: request `timeDomain: "threadTicks"` for thread CPU claims.
-- Match once-loaded route styles when isolating progressive aging. In the aged-tab
-  census, Chromium's remaining typing/sidebar gap disappeared after matching
-  external stylesheet residency (77 sheets versus 20 before matching). Report
-  that bounded first-visit cost separately; do not call it an ever-growing
-  subscription or automation backlog. Keep an unmatched run to show the actual
-  cost a used document pays.
+- Compare aged tabs with fresh controls in separate browser processes. Match retained session keys, not just pane counts. Use a separate `--in-page` run, paced trusted input, and browser-local frame measurements. Zero-delay typing includes key acknowledgments; canceling `keydown` misses pre-dispatch focus invalidation. Synthetic input skips native defaults and IME. Two frames measure neither CPU nor presentation. Resource counts alone cannot explain a gap.
+- Validate fixtures outside CPU/input windows. Request scalar counts rather than returning a growing soak history. Chromium `Performance.enable` measures elapsed task time unless given `timeDomain: "threadTicks"` for thread CPU.
+- Match once-loaded route styles. Matching external sheets (previously 77 vs 20) eliminated Chromium’s remaining typing/sidebar gap. Report this bounded first-visit cost separately from progressive aging, not as a subscription or automation backlog. Keep an unmatched run for actual used-document cost.
 - Zero `document.getAnimations()` does not rule out native animation growth.
   WebKit filters disconnected targets out of that API and subtree enumeration.
   Session churn retained nine running `::after` shimmers per removed loading
@@ -106,15 +81,7 @@ These are results for the cited workloads, not universal speedups.
   Static placeholders need `animation: none`: hiding pseudo-element content alone
   leaves inherited shimmers running.
 - Under a universal reduced-motion duration override, implicit `transition-property: all` makes static elements expensive to restyle. Default to `transition-property: none` without `!important`, preserving authored property lists and intentional fades.
-- Split disclosure expansion and collapse before diagnosing a slow toggle cycle.
-  The chat `*-toggle` benchmarks await ARIA/content assertions between two native
-  activations, so their input-to-last-commit span includes the intervening driver
-  round trips. Use `chat-actions-{reasoning,tool}-{expand,collapse}-{short,long}`
-  for one activation with 15/400 messages. These completed-work and tool controls
-  are buttons with conditional Solid content, not native `details`; inspect the
-  actual control before applying a `details` workaround. Keep first lazy expansion
-  separate from an already-loaded collapse or `tool-reopen` case, and use Timeline/source maps to
-  distinguish the click handler from later visibility-check style/layout work.
+- Split disclosure expansion from collapse. Chat `*-toggle` spans include driver trips for intermediate ARIA/content assertions. Use `chat-actions-{reasoning,tool}-{expand,collapse}-{short,long}` for one activation with 15/400 messages. These controls are buttons with conditional Solid content, not native `details`. Separate first lazy expansion from loaded collapse or `tool-reopen`. Use Timeline/source maps to distinguish handler work from later visibility-check style/layout.
 - Separate automation delivery from application elapsed time before ranking short actions. The engines harness reports the initial native-event delivery prefix, first input to last observed DOM commit (including native input value edits), and the assertion/settle tail; its headline uses the commit span and keeps wall time visible. This is not CPU or paint timing: focus work can precede input, compound typing/navigation retains driver gaps between inputs, and missing commit boundaries stay unranked. Use Timeline and source maps before treating a high ratio as owner work. The earlier ~260 ms cluster did not establish a shared timer.
 - Keep the visibility-hidden mobile host an absolutely positioned flex box through its transform exit. Adding `display: none` to `.sidebar-region--mobile-host > .chat-mobile-host[hidden]` was sufficient to hang WebKit while closing the composer's native `<details>` picker; native samples spun in `Style::TreeResolver::resetStyleForNonRenderedDescendants` and details slot assignment. A discrete display transition was not required. The flex/visibility structure avoids this reproduced combination. Close-cycle proof must reuse the document: navigating after each open skips the failing boundary.
 - Nested grid intrinsic sizing (`auto`, `min-content`, or `max-content` tracks inside grid items) can hang WebKit on large content; use explicit track sizes such as `minmax(0, 1fr)`.

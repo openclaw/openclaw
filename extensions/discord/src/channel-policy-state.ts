@@ -17,7 +17,6 @@ export function setDiscordPolicyBindings(
   bindings: readonly DiscordChannelPolicyBinding[],
   guilds: ReadonlyMap<string, string> = new Map(),
 ): void {
-  // Each allowlist resolution replaces the account's complete snapshot, including misses.
   policyBindings.set(normalizeAccountId(accountId), { channels: bindings, guilds });
 }
 

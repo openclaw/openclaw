@@ -1,4 +1,3 @@
-// One build must preserve payload metadata identity across all fixture imports.
 const currentModuleUrl = import.meta.url;
 
 export const tuiPtyRuntimeEntrypoints = {
@@ -6,6 +5,11 @@ export const tuiPtyRuntimeEntrypoints = {
     currentModuleUrl,
     sourceWorkerName: "../cli/tui-cli",
     distWorkerPath: "cli/tui-cli.js",
+  },
+  subsystemLogger: {
+    currentModuleUrl,
+    sourceWorkerName: "../logging/subsystem",
+    distWorkerPath: "logging/subsystem.js",
   },
   processLineage: {
     currentModuleUrl,

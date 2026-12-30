@@ -1,5 +1,3 @@
-// Verifies message-action target requirements and alias detection, including
-// plugin aliases only when non-standard params are present.
 import { describe, expect, it, vi } from "vitest";
 import {
   actionHasResourceReference,
