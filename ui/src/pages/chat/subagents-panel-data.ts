@@ -106,6 +106,7 @@ type RecoveryCheck = {
   request: Recovery["request"];
   operation: SubagentRecoveryAction;
   target: NonNullable<SubagentRecoveryResult["target"]>;
+  pending?: Recovery;
 };
 
 type Metrics = SubagentActivitySnapshot & {
@@ -155,7 +156,6 @@ export class SubagentsPanelData {
   loadingMore = false;
   readonly selection: SubagentsPanelSelection;
   recovery?: Recovery;
-  private readonly recovering = new Map<string, Recovery>();
   private readonly unresolved = new Set<RecoveryCheck>();
   private readonly transferring = new Map<string, { row: GatewaySessionRow; parentKey: string }>();
   private hiddenPages?: { scope: SessionConnectionScope; depths: SubagentsPanelDepths };
@@ -514,16 +514,6 @@ export class SubagentsPanelData {
     if (this.recovery?.version === version && (!force || this.recovery.pending)) {
       return;
     }
-    const pending = this.recovering.get(row.sessionId);
-    if (
-      pending &&
-      pending.request.key === selected.key &&
-      pending.request.agentId === selected.agentId &&
-      pending.request.parentKey === parentKey
-    ) {
-      this.recovery = pending.version === version ? pending : undefined;
-      return;
-    }
     const original = [...this.unresolved].findLast(
       (check) =>
         check.request.sessionId === request.sessionId &&
@@ -532,6 +522,10 @@ export class SubagentsPanelData {
         check.request.parentKey === parentKey &&
         (!request.lastRunId || check.target.runId === request.lastRunId),
     );
+    if (original?.pending) {
+      this.recovery = original.pending.version === version ? original.pending : undefined;
+      return;
+    }
     this.recovery = { request: original?.request ?? request, version };
     void this.readRecovery(this.recovery, original);
   }
@@ -605,7 +599,6 @@ export class SubagentsPanelData {
       !this.current(generation) ||
       !recovery ||
       this.selection.selectedSession?.sessionId !== recovery.request.sessionId ||
-      this.recovering.has(recovery.request.sessionId) ||
       recovery.pending ||
       recovery.result !== offer ||
       offer.status !== "available" ||
@@ -614,10 +607,14 @@ export class SubagentsPanelData {
     ) {
       return;
     }
-    const check = { request: recovery.request, target: offer.target, operation: action };
+    const check: RecoveryCheck = {
+      request: recovery.request,
+      target: offer.target,
+      operation: action,
+      pending: recovery,
+    };
     this.unresolved.add(check);
     recovery.pending = true;
-    this.recovering.set(recovery.request.sessionId, recovery);
     this.changed();
     let response: SubagentRecoveryResult | undefined;
     try {
@@ -634,15 +631,14 @@ export class SubagentsPanelData {
         response = { status: "rejected", actions: [], reason: formatUiError(error) };
       }
     } finally {
-      if (this.recovering.get(recovery.request.sessionId) === recovery) {
-        this.recovering.delete(recovery.request.sessionId);
-      }
+      check.pending = undefined;
     }
     if (this.current(generation) && response && response.status !== "unconfirmed") {
       this.unresolved.delete(check);
     }
     if (this.recovery !== recovery || !this.current(generation)) {
       if (
+        !this.recovery &&
         this.current(generation) &&
         this.selection.selectedSession?.sessionId === recovery.request.sessionId
       ) {
@@ -1085,7 +1081,9 @@ export class SubagentsPanelData {
   private retire(hidden = false): void {
     this.recovery = undefined;
     if (!hidden) {
-      this.recovering.clear();
+      for (const check of this.unresolved) {
+        check.pending = undefined;
+      }
     }
     if (
       hidden &&

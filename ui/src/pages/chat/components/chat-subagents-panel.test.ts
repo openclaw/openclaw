@@ -340,6 +340,9 @@ it("reconciles a disconnected recovery without submitting it on the new connecti
       if (action === "retry") {
         return held.promise;
       }
+      if (action === "resume") {
+        return { status: "accepted", actions: [], target: later, operation: action };
+      }
       if (requests.length === 1) {
         return { status: "available", actions: ["retry"], target: recoveryTarget };
       }
@@ -355,13 +358,27 @@ it("reconciles a disconnected recovery without submitting it on the new connecti
   await f.waitForCount(recoveryButtons, 1);
   f.find(recoveryButtons)!.click();
   await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(true));
+  const refresh = (lastRunId: string) => {
+    selected = { ...selected, lastRunId, updatedAt: requests.length };
+    return f.sessions.refreshList({
+      ...childSessionListQuery(parentKey, 10),
+      subagentView: "finished",
+      force: true,
+    });
+  };
+  await refresh(later.runId);
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Resume"));
+  f.find(recoveryButtons)!.click();
+  await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+  await refresh(recoveryTarget.runId);
+  await waitForSolid(() => expect(f.find(recoveryButtons)?.disabled).toBe(true));
   const reconnect = (lastRunId: string) => {
     selected = { ...selected, lastRunId, updatedAt: requests.length };
     f.connection.publish({ phase: "reconnecting" });
     f.connection.publish({ phase: "connected" });
   };
   reconnect(recoveryTarget.runId);
-  await waitForSolid(() => expect(requests).toHaveLength(3));
+  await waitForSolid(() => expect(requests).toHaveLength(5));
   held.resolve({ status: "accepted", actions: [] });
   await waitForSolid(() => expect(f.panel.textContent).toContain("wasn’t repeated"));
   expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
@@ -374,6 +391,8 @@ it("reconciles a disconnected recovery without submitting it on the new connecti
   expect(requests).toEqual([
     inspect,
     { ...inspect, action: "retry", target: recoveryTarget },
+    { ...inspect, lastRunId: later.runId },
+    { ...inspect, lastRunId: later.runId, action: "resume", target: later },
     check,
     { ...inspect, lastRunId: later.runId },
     check,

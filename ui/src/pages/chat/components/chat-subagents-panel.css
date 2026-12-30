@@ -34,7 +34,7 @@
 
 .chat-subagents__stop {
   display: flex;
-  flex: 0 0 24px;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 24px;
@@ -44,8 +44,7 @@
 }
 
 .chat-subagents__stop svg {
-  display: block;
-  flex: 0 0 8px;
+  flex: none;
   width: 8px;
   height: 8px;
 }
@@ -163,7 +162,6 @@ div.chat-subagents__error {
   }
 
   .chat-subagents__stop {
-    flex-basis: 44px;
     width: 44px;
     height: 44px;
   }
