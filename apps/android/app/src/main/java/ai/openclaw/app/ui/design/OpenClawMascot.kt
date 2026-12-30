@@ -1,6 +1,8 @@
 package ai.openclaw.app.ui.design
 
 import ai.openclaw.app.ui.rememberSystemAnimationsEnabled
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
@@ -77,16 +79,39 @@ fun OpenClawMascot(
   var pose by remember { mutableStateOf(staticPose(mood)) }
 
   LaunchedEffect(animationsEnabled, mood, tint) {
+    val effectiveMood = effectiveMascotMood(mood = mood, tinted = tint != null)
     if (!animationsEnabled) {
-      pose = staticPose(effectiveMascotMood(mood = mood, tinted = tint != null))
+      pose = staticPose(effectiveMood)
       return@LaunchedEffect
     }
-    while (true) {
+    var startedAt: Long? = null
+    var elapsedSeconds = 0.0
+    do {
       withInfiniteAnimationFrameNanos { frameTimeNanos ->
+        val start = startedAt ?: frameTimeNanos.also { startedAt = it }
+        elapsedSeconds = (frameTimeNanos - start) / 1_000_000_000.0
         val timeSeconds = frameTimeNanos / 1_000_000_000.0
-        animator.setMood(effectiveMascotMood(mood = mood, tinted = tint != null), timeSeconds)
+        animator.setMood(effectiveMood, timeSeconds)
         pose = animator.poseAt(timeSeconds)
       }
+    } while (effectiveMood != MascotMood.Idle || elapsedSeconds < 8.0)
+
+    val greetingPose = pose
+    animate(initialValue = 1f, targetValue = 0f, animationSpec = tween(300)) { value, _ ->
+      val remaining = value.toDouble()
+      pose =
+        greetingPose.copy(
+          floatOffset = greetingPose.floatOffset * remaining,
+          antennaDegrees = greetingPose.antennaDegrees * remaining,
+          leftClawDegrees = greetingPose.leftClawDegrees * remaining,
+          rightClawDegrees = greetingPose.rightClawDegrees * remaining,
+          eyeGlowAlpha = 1.0 + (greetingPose.eyeGlowAlpha - 1.0) * remaining,
+          leftEyeOpenness = 1.0 + (greetingPose.leftEyeOpenness - 1.0) * remaining,
+          rightEyeOpenness = 1.0 + (greetingPose.rightEyeOpenness - 1.0) * remaining,
+          gaze = MascotGaze(greetingPose.gaze.x * remaining, greetingPose.gaze.y * remaining),
+          bodyTilt = greetingPose.bodyTilt * remaining,
+          mouthCurve = greetingPose.mouthCurve * remaining,
+        )
     }
   }
 
