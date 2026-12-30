@@ -112,12 +112,10 @@ export function stackedPanelHeightLimit(paneHeight: number): number {
 export function stackSidebarLayout(
   layout: SidebarLayout,
   paneWidth: number,
-  preferredWidth?: number,
   paneHeight = Number.POSITIVE_INFINITY,
 ): SidebarLayout {
   const column = layout.columns[0];
   const dock = sidebarDock(layout);
-  const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
   if (
     !column ||
     layout.open === false ||
@@ -126,52 +124,26 @@ export function stackSidebarLayout(
     stackedPanelHeightLimit(paneHeight) < SIDEBAR_MIN_HEIGHT_PX ||
     !Number.isFinite(paneWidth) ||
     paneWidth <= 0 ||
-    (!conversationInMain && sidebarActivePanel(layout)?.slot !== "conversation")
+    (sidebarMainPanel(layout)?.slot ?? "conversation") !== "conversation"
   ) {
     return layout;
   }
-  const savedWidth = preferredWidth ?? column.width;
   const width = (fitSidebarLayout(layout, paneWidth) ?? layout).columns[0]!.width;
-  const besideWidth = paneWidth - SIDEBAR_DIVIDER_WIDTH_PX;
-  const squeezed = conversationInMain
-    ? besideWidth - width < SIDEBAR_MAIN_MIN_WIDTH_PX
-    : savedWidth >= SIDEBAR_MAIN_MIN_WIDTH_PX &&
-      Math.min(width, besideWidth) < SIDEBAR_MAIN_MIN_WIDTH_PX;
-  if (!squeezed) {
+  if (paneWidth - SIDEBAR_DIVIDER_WIDTH_PX - width >= SIDEBAR_MAIN_MIN_WIDTH_PX) {
     return layout;
   }
   const height = Math.min(clampHeight(column.height), stackedPanelHeightLimit(paneHeight));
-  const stacked: SidebarLayout = {
+  return {
     ...layout,
     columns: [{ ...column, height }],
     dock: "bottom",
     stackedFrom: dock,
   };
-  const conversation = column.panels.find((panel) => panel.slot === "conversation");
-  return conversationInMain || !conversation
-    ? stacked
-    : {
-        ...stacked,
-        stackedMainPanelId: layout.mainPanelId,
-        mainPanelId: conversation.id,
-        columns: [{ ...column, height, activePanelId: layout.mainPanelId! }],
-      };
 }
 
 export function unstackSidebarLayout(presented: SidebarLayout): SidebarLayout {
-  const { stackedFrom, stackedMainPanelId, ...layout } = presented;
-  if (!stackedFrom) {
-    return presented;
-  }
-  if (!stackedMainPanelId) {
-    return { ...layout, dock: stackedFrom };
-  }
-  return {
-    ...layout,
-    dock: stackedFrom,
-    mainPanelId: stackedMainPanelId,
-    columns: [{ ...layout.columns[0]!, activePanelId: layout.mainPanelId! }],
-  };
+  const { stackedFrom, ...layout } = presented;
+  return stackedFrom ? { ...layout, dock: stackedFrom } : presented;
 }
 
 export function initializeBrowserSidebarWidth(
@@ -223,7 +195,7 @@ export function sidebarConversationProjection(
     }
     if (
       presentation === "desktop" &&
-      stackSidebarLayout(layout, paneWidth, undefined, paneHeight).stackedFrom
+      stackSidebarLayout(layout, paneWidth, paneHeight).stackedFrom
     ) {
       return paneWidth;
     }

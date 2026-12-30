@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import type { SidebarLayout } from "../pages/chat/sidebar-layout-types.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
+import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -126,26 +127,14 @@ suite.define(() => {
     );
   });
 
-  it("acts on the swapped stack the user sees", async () => {
-    const keys = [KEY, "agent:main:neighbor", "agent:main:third"];
+  it("keeps the saved dock width when a header opener adds a stacked panel", async () => {
+    const keys = [KEY, "agent:main:neighbor"];
     await suite.withPage(
-      { ...createControlUiE2eContextOptions(), viewport: { width: 960, height: 900 } },
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1120, height: 900 } },
       async ({ page }) => {
         await seedChatSettings(page, suite.server.baseUrl, {
-          navWidth: 316,
-          sidebarSessionLayouts: {
-            [KEY]: {
-              ...savedPanel,
-              columns: [
-                {
-                  ...savedPanel.columns[0]!,
-                  panels: [...savedPanel.columns[0]!.panels, { id: "context", slot: "context" }],
-                  activePanelId: "conversation",
-                },
-              ],
-              mainPanelId: "workspace",
-            },
-          },
+          navWidth: 400,
+          sidebarSessionLayouts: { [KEY]: savedPanel },
           chatSplitLayout: splitColumns(
             keys.map((key) => ({ key })),
             0,
@@ -154,24 +143,22 @@ suite.define(() => {
         await installMockGateway(page, {
           sessionKey: KEY,
           sessions: keys.map((key) => ({ key, label: key, kind: "direct", updatedAt: 1 })),
-          featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+          terminalEnabled: true,
+          featureMethods: [
+            "chat.metadata",
+            "chat.startup",
+            "chat.history",
+            "chat.send",
+            "terminal.open",
+          ],
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, KEY));
-        const region = page.locator(".sidebar-region").first();
-        const chat = region.locator('.sidebar-region__primary[data-region="main"]');
-        const lower = region.locator('.side-panel__panel[data-region="side"]:not([hidden])');
         await expect.poll(async () => (await geometry(page)).arrangement).toBe("stacked");
 
-        await region.getByRole("button", { name: "Expand Side panel" }).click();
-        await expect.poll(() => chat.isVisible()).toBe(false);
-        expect(await lower.getAttribute("id")).toMatch(/workspace$/);
-        await region.getByRole("button", { name: "Restore split", exact: true }).click();
-        await expect.poll(() => chat.isVisible()).toBe(true);
-
-        await region.getByRole("tab", { name: "Context" }).click();
-        await expect.poll(() => lower.getAttribute("id")).toMatch(/context$/);
-        expect(await chat.isVisible()).toBe(true);
-        expect(await savedColumn(page)).toMatchObject({ width: 430 });
+        await openChatSidePanelType(page.locator(".sidebar-region").first(), "Terminal");
+        await page.locator('[data-panel-slot="terminal"]:not([hidden])').waitFor();
+        expect((await geometry(page)).arrangement).toBe("stacked");
+        expect(await savedColumn(page)).toMatchObject({ dock: "right", width: 430 });
       },
     );
   });
