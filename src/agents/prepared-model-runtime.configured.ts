@@ -20,7 +20,7 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import { resolveProviderRefOwnership } from "../plugins/providers.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { readAgentDatabaseReadAdmissionRefusal } from "../state/agent-database-admission.js";
-import { getOrLoadAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
+import { getPreparedAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveAgentEntry, toAgentEntriesRecord } from "./agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope.js";
@@ -315,7 +315,7 @@ export function listConfiguredOwnerInputs(
   const statePath = resolveOpenClawStateSqlitePath();
   return listAgentIds(config)
     .filter((agentId) => {
-      const deletion = getOrLoadAgentDeletionJournalStatus(statePath, agentId, () => undefined);
+      const deletion = getPreparedAgentDeletionJournalStatus(statePath, agentId);
       return (
         deletion !== "pending" &&
         deletion !== "complete" &&
