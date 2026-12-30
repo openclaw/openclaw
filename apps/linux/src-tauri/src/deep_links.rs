@@ -239,6 +239,16 @@ fn can_repair_target(
             };
             saved_path = Some(path);
         }
+    } else if previous != target
+        && (!matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
+            || !entry
+                .value("Desktop Entry", "MimeType")
+                .is_ok_and(|v| v.as_str() == mime))
+    {
+        // generated_target checked the quoted command. Tauri also wrote
+        // these two fields. A missing drive must not turn an edited
+        // launcher back into one we own, even for a familiar filename.
+        return false;
     }
     let previous = saved_path.as_deref().unwrap_or(previous);
     let Some(state) = classify(previous) else {
@@ -277,21 +287,8 @@ fn can_repair_target(
                 || can_replace_version(version, running, live)
         });
     }
-    if state == PreviousTarget::SameOrMissing {
-        return true;
-    }
-    // GIO skips a disabled image, but a custom launcher still belongs
-    // to its user. Check the same Tauri signature for both kinds of image.
-    if !product_image(previous, product) {
-        return false;
-    }
-    entry
-        .value("Desktop Entry", "Exec")
-        .is_ok_and(|v| v.starts_with('"'))
-        && entry
-            .value("Desktop Entry", "MimeType")
-            .is_ok_and(|v| v.as_str() == mime)
-        && matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
+    // An arbitrary filename can identify two different installations.
+    state == PreviousTarget::SameOrMissing || product_image(previous, product)
 }
 
 #[cfg(target_os = "linux")]
@@ -925,6 +922,8 @@ mod tests {
         let renamed = dir.join("OpenClaw.AppImage");
         let entry = KeyFile::new();
         let mime = "x-scheme-handler/openclaw";
+        entry.set_boolean("Desktop Entry", "Terminal", false);
+        entry.set_string("Desktop Entry", "MimeType", mime);
         let target = dir.join("New.AppImage");
         let repair = |file: &Path, version| {
             can_repair_target(&entry, file, &target, "OpenClaw", mime, version)
@@ -1142,6 +1141,8 @@ mod tests {
         let repair = |image: &Path, target: &Path, version| {
             can_repair_target(&entry, image, target, "OpenClaw", mime, Some(version))
         };
+        entry.set_string("Desktop Entry", "MimeType", mime);
+        entry.set_boolean("Desktop Entry", "Terminal", false);
         for arch in ["amd64", "aarch64", "i386", "armhf"] {
             let image = dir.join(format!("OpenClaw_{local}_{arch}.AppImage"));
             assert_eq!(release_filename(&image, "OpenClaw"), Some(local));
@@ -1153,8 +1154,6 @@ mod tests {
         let target = dir.join("other/portable.AppImage");
         let command = format!("\"{}\" %u", image.display());
         entry.set_string("Desktop Entry", "Exec", &command);
-        entry.set_string("Desktop Entry", "MimeType", mime);
-        entry.set_boolean("Desktop Entry", "Terminal", false);
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
         let disabled = repair(&image, &target, "2026.12.23");
@@ -1174,6 +1173,11 @@ mod tests {
         std::fs::remove_dir(dir).unwrap();
         assert!(!disabled && !competing && moved);
         assert!(runnable && recover && !edited);
+        assert!(!repair(&product, &target, "2026.12.23"));
+        entry.set_boolean("Desktop Entry", "Terminal", false);
+        assert!(repair(&product, &target, "2026.12.23"));
+        entry.set_string("Desktop Entry", "MimeType", "text/plain");
+        assert!(!repair(&product, &target, "2026.12.23"));
     }
 
     #[cfg(target_os = "linux")]
