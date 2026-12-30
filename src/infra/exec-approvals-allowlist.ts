@@ -153,6 +153,7 @@ export function execApprovalRenewalHint(
 
 export type ExecAllowlistEvaluation = {
   allowlistSatisfied: boolean;
+  powerShellRenewal?: boolean;
   allowlistMatches: ExecAllowlistEntry[];
   segmentAllowlistEntries: Array<ExecAllowlistEntry | null>;
   segmentSatisfiedBy: ExecSegmentSatisfiedBy[];
@@ -170,6 +171,7 @@ export type SkillBinTrustEntry = {
   resolvedPath: string;
 };
 type ExecAllowlistContext = {
+  directNode?: boolean;
   allowlist: ExecAllowlistEntry[];
   safeBins: Set<string>;
   safeBinProfiles?: Readonly<Record<string, SafeBinProfile>>;
@@ -247,6 +249,7 @@ async function isSkillAutoAllowedSegment(params: {
 const MAX_SHELL_WRAPPER_INLINE_EVAL_DEPTH = 3;
 
 type SegmentMatchEvaluation = {
+  powerShellRenewal?: boolean;
   effectiveArgv: string[];
   inlineCommand: string | null;
   match: ExecAllowlistEntry | null;
@@ -456,17 +459,25 @@ async function resolveSegmentAllowlistMatch(params: {
           invocationRules,
         )
       : undefined;
+  let scriptRules = invocationRules;
+  let powerShellRenewal = false;
+  if (script?.posix) {
+    scriptRules = invocationRules.filter(
+      (entry) => entry.source !== "allow-always" || entry.pattern === script.trustPath,
+    );
+  } else if (
+    script &&
+    powerShellFile &&
+    params.context.directNode &&
+    process.platform !== "win32"
+  ) {
+    powerShellRenewal = hasAmbiguousScriptGrant(script, invocationRules, params.context.cwd);
+    if (script.argv.length === 1) {
+      scriptRules = invocationRules.filter((entry) => entry.source !== "allow-always");
+    }
+  }
   let shellScriptMatch = script
-    ? await matchShellPath(
-        script.posix
-          ? invocationRules.filter(
-              (entry) => entry.source !== "allow-always" || entry.pattern === script.trustPath,
-            )
-          : invocationRules,
-        script.argv[0],
-        script.argv,
-        script.trustPath,
-      )
+    ? await matchShellPath(scriptRules, script.argv[0], script.argv, script.trustPath)
     : null;
   if (
     powerShellFile &&
@@ -490,6 +501,7 @@ async function resolveSegmentAllowlistMatch(params: {
   return {
     effectiveArgv,
     inlineCommand: opaquePosixShellWrapper ? null : inlineCommand,
+    powerShellRenewal,
     match: launchers ? match : null,
     matches: launchers && selected ? [...launchers, selected] : [],
   };
@@ -598,10 +610,14 @@ async function evaluateSegments(
       segmentSatisfiedBy.push(null);
       return result;
     }
-    const { effectiveArgv, inlineCommand, match, matches } = await resolveSegmentAllowlistMatch({
-      segment,
-      context: params,
-    });
+    const { effectiveArgv, inlineCommand, match, matches, powerShellRenewal } =
+      await resolveSegmentAllowlistMatch({
+        segment,
+        context: params,
+      });
+    if (powerShellRenewal && !match) {
+      result.powerShellRenewal = true;
+    }
     allowlistMatches.push(...matches);
     segmentAllowlistEntries.push(match ?? null);
     const by = await resolveSegmentSatisfaction({
@@ -967,6 +983,23 @@ async function isTrustedSystemExecutable(
     (await isTrustedSafeBinPath({ resolvedPath: execution.resolvedRealPath })) ||
     (isDispatchWrapperExecutable(token) &&
       isSystemLauncherTarget(execution.resolvedPath, execution.resolvedRealPath))
+  );
+}
+
+function hasAmbiguousScriptGrant(
+  script: { trustPath: string; argv: string[] },
+  rules: readonly ExecAllowlistEntry[],
+  cwd: string | undefined,
+): boolean {
+  if (!cwd) {
+    return false;
+  }
+  const empty = buildCwdBoundHashedArgPattern(script.argv.slice(0, 1), cwd);
+  return rules.some(
+    (entry) =>
+      entry.source === "allow-always" &&
+      entry.pattern === script.trustPath &&
+      entry.argPattern === empty,
   );
 }
 
@@ -1344,7 +1377,19 @@ async function collectAllowAlwaysPatterns(
   }
   if (!inlineCommand) {
     const script = await resolveShellScriptCandidate(segment, params, powerShellFile, inputSegment);
-    if (script && !script.oneShot && !(script.posix && /[*?]/u.test(script.trustPath))) {
+    const bindInvocation =
+      script &&
+      powerShellFile &&
+      params.directNodeAllowlist &&
+      process.platform !== "win32" &&
+      (script.argv.length === 1 ||
+        hasAmbiguousScriptGrant(script, params.directNodeAllowlist, params.cwd));
+    if (
+      script &&
+      !bindInvocation &&
+      !script.oneShot &&
+      !(script.posix && /[*?]/u.test(script.trustPath))
+    ) {
       const argPattern = buildCwdBoundHashedArgPattern(
         script.argv,
         params.cwd?.trim() ? params.cwd : process.cwd(),
@@ -1385,6 +1430,7 @@ async function collectAllowAlwaysPatterns(
 }
 
 export async function resolveAllowAlwaysPatternEntries(params: {
+  directNodeAllowlist?: readonly ExecAllowlistEntry[];
   segments: ExecCommandSegment[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;

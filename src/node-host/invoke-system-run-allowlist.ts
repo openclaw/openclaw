@@ -73,6 +73,7 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = {
       ...(await evaluateExecAllowlist({
         ...context,
+        directNode: true,
         env: params.env,
         analysis,
         enforcePlannedArgv: params.security === "allowlist",

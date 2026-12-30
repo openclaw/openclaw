@@ -23,7 +23,12 @@ import {
 import { deleteExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import * as approvalsStore from "../infra/exec-approvals-store.test-support.js";
 import * as execApprovals from "../infra/exec-approvals.js";
-import type { ExecAsk, ExecSecurity, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import type {
+  ExecAllowlistEntry,
+  ExecAsk,
+  ExecSecurity,
+  SystemRunApprovalPlan,
+} from "../infra/exec-approvals.js";
 import { createExecApprovalPolicySnapshot, loadExecApprovals } from "../infra/exec-approvals.js";
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import * as commandResolution from "../infra/exec-command-resolution.js";
@@ -1519,6 +1524,57 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const restored = await runLocal(approved);
       expectOk(restored.sendInvokeResult);
       expect(restored.runCommand).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "renews ambiguous PowerShell script approvals only for the reviewed invocation",
+    async () => {
+      const cwd = fixtureDir("pwsh-renew-");
+      const receiver = executable(cwd, "pwsh");
+      using installed = vi.spyOn(commandResolution, "isInstalledPowerShell");
+      installed.mockResolvedValue(true);
+      const script = path.join(cwd, "report.ps1");
+      fs.writeFileSync(script, "original");
+      const empty = [receiver, "-NoProfile", "-File", script];
+      const saved = [...empty, "report"];
+      const rule = (argv: string[], pattern = script) => ({
+        pattern,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(argv, cwd),
+      });
+      const ambiguous = { ...rule([script]), source: "allow-always" as const };
+      const reset = (...allowlist: ExecAllowlistEntry[]) =>
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+      const run = (command: string[], approvalDecision?: "allow-always" | "allow-once") =>
+        runLocal({ command, cwd, security: "allowlist", ask: "off", approvalDecision });
+      const deny = async (command: string[]) => {
+        const denied = await run(command);
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "Check the job definition");
+      };
+      for (const [command, other] of [
+        [empty, saved],
+        [saved, empty],
+      ] as const) {
+        reset(ambiguous);
+        await deny(command);
+        expectOk((await run(command, "allow-once")).sendInvokeResult);
+        await deny(command);
+        expectOk((await run(command, "allow-always")).sendInvokeResult);
+        expect(loadExecApprovals().agents?.main?.allowlist).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining(ambiguous),
+            expect.objectContaining({ ...rule(command, receiver), source: "allow-always" }),
+          ]),
+        );
+        expectOk((await run(command)).sendInvokeResult);
+        await deny(other);
+      }
+      reset(ambiguous, rule([script]), { ...rule([script, "report"]), source: "allow-always" });
+      expectOk((await run(empty)).sendInvokeResult);
+      expectOk((await run(saved)).sendInvokeResult);
     },
   );
 

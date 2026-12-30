@@ -577,11 +577,12 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const message =
-      (autoReviewDeferredMessage ?? policy.errorMessage) +
-      (security === "allowlist" && !allowlistSatisfied && !durableApprovalSatisfied
-        ? execApprovalRenewalHint(approvals.allowlist)
-        : "");
+    let message = autoReviewDeferredMessage ?? policy.errorMessage;
+    if (security === "allowlist" && !allowlistSatisfied && !durableApprovalSatisfied) {
+      message += allowlistEvaluation.powerShellRenewal
+        ? '\nA saved PowerShell -File rule may omit arguments. Check the job definition. Do not test by dropping arguments. Review the exact command on the same node with the same agent and working directory. Choose "Always allow here" when offered to restore unattended runs.'
+        : execApprovalRenewalHint(approvals.allowlist);
+    }
     if (
       policy.eventReason === "allowlist-miss" &&
       segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
@@ -823,6 +824,7 @@ async function executeSystemRunPhase(
   const allowAlwaysDecision =
     phase.policy.approvalDecision === "allow-always"
       ? await resolveAllowAlwaysPersistenceDecision({
+          directNodeAllowlist: phase.shellPayload ? undefined : phase.approvals.allowlist,
           segments: phase.segments,
           cwd: phase.cwd,
           env: phase.env,

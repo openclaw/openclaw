@@ -183,11 +183,8 @@ export async function resolveAllowAlwaysPatternCoverage(
   let representedSegmentCount = 0;
   for (const segment of params.segments) {
     const segmentPatterns = await resolveAllowAlwaysPatternEntries({
+      ...params,
       segments: [segment],
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
     });
     if (segmentPatterns.length === 0) {
       continue;
@@ -311,13 +308,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
   }
 
   if (planPersistence.reusablePatternsAllowed) {
-    const coverage = await resolveAllowAlwaysPatternCoverage({
-      segments: params.segments,
-      cwd: params.cwd,
-      env: params.env,
-      platform: params.platform,
-      strictInlineEval: params.strictInlineEval,
-    });
+    const coverage = await resolveAllowAlwaysPatternCoverage(params);
     if (coverage.patterns.length > 0) {
       return {
         kind: "patterns",

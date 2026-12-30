@@ -299,7 +299,7 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 
 ### Restricting arguments with argPattern
 
-`argPattern` tests arguments joined with single spaces. Anchor exact JavaScript regex matches with `^` and `$`.
+`argPattern` matches space-joined arguments. Anchor exact JavaScript regexes with `^` and `$`.
 
 ```json
 {
@@ -312,7 +312,7 @@ Commands OpenClaw cannot analyze never match automatically. [Some always fail](/
 }
 ```
 
-Replace path-only `python3` rules (all arguments) to allow only `python3 safe.py`.
+Replace unrestricted `python3` rules to allow only `python3 safe.py`.
 
 Update Gateway, nodes and macOS companion together. On macOS/Linux, `openclaw approvals get`
 marks generated `cwd-argv:v1` rules `renew` (`renew on POSIX` for unknown targets). Pause jobs
@@ -341,29 +341,32 @@ After recovery, verify affected jobs before resuming.
 
 In allowlist mode:
 
-- Chains (`&&`, `||`, `;`) require every part to match.
+- All chained commands (`&&`, `||`, `;`) must match.
 - Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
 - Allowlisting alone cannot authorize `NAME=value cmd` or `NAME=value; cmd`, even with literal or single-quoted values.
-- Arithmetic loops (`for ((…))`) fail analysis. OpenClaw denies commands it cannot bind to approval before prompting.
-- The macOS app requires an allowlisted shell for shell syntax.
+- Arithmetic loops (`for ((…))`) fail analysis. Unbindable commands fail before prompting.
+- macOS shell syntax requires an allowlisted shell.
 - Shell wrappers like `bash -c` keep overrides only for `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR` and `FORCE_COLOR`.
 
 `allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
 BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
 After `-` or `--`, only the selected script counts. `sh - -x report` or blank arguments
-may limit choices to **Allow once** and **Deny**.
+may permit only one-time approval.
 
-Upgrades can stop unattended jobs without deleting rules. For unverified interpreters
-like private Bash builds, approve the exact executable, arguments and working directory separately.
+Upgrades can pause jobs without deleting rules. For unverified interpreters like private Bash,
+approve the executable, arguments and directory separately.
 
 PowerShell script rules require verified installations, `-NoProfile` and the approved
-directory. Double-quote spaced or empty `cmd.exe` arguments. Review profiles,
-directory changes and `-PSConsoleFile` in full. Nodes recheck script and console files.
+directory. On macOS/Linux, direct node `-File` approvals can omit arguments.
+Renew from the job definition, including no-argument jobs. Never test by dropping arguments.
+
+Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory changes
+and `-PSConsoleFile` in full. Nodes recheck script and console files.
 Retry without `-ConfigurationFile` or `-SettingsFile`.
 
 Linux login shells can change directories, affecting relative launchers, `PATH`,
-scripts after `-` or `--` and `./-x`. With `host=node`, `exec` sends shell text.
+scripts after `-` or `--` and `./-x`. Node `exec` sends shell text.
 Even absolute paths can fail preparation.
 
 To skip login startup, verify both paths and send `command: ["/bin/sh", "-", "/work/-x", "report"]`

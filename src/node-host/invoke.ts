@@ -192,6 +192,7 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     segments = analysis.segments;
   }
   const coverage = await resolveAllowAlwaysPatternCoverage({
+    directNodeAllowlist: shellWrapper?.isWrapper ? undefined : params.allowlist,
     segments,
     cwd,
     env: params.env,
