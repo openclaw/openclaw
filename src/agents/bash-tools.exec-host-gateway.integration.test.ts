@@ -327,6 +327,28 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     },
   );
 
+  it.each(["--help", "--version", "-h", "-v"])(
+    "keeps pwsh %s eligible for one-time review",
+    async (option) => {
+      const command = `pwsh ${option}`;
+      fs.writeFileSync(path.join(binDir, "pwsh"), "# fixture", { mode: 0o755 });
+      vi.mocked(callGatewayTool).mockImplementation(async (method) =>
+        method === "exec.approval.request"
+          ? { status: "accepted", id: "info" }
+          : { decision: "allow-once" },
+      );
+      const result = await makeTool("ask").execute("info", { command });
+      expect(callGatewayTool).toHaveBeenCalledWith(
+        "exec.approval.request",
+        expect.anything(),
+        expect.objectContaining({ command }),
+        expect.anything(),
+      );
+      expect(result.details.status).toBe("completed");
+      expect(spawn).toHaveBeenCalledOnce();
+    },
+  );
+
   it("routes unbindable dispatch to human approval without auto-review", async () => {
     const command = "env FOO=bar ls *.txt";
     vi.mocked(callGatewayTool).mockImplementation(async () => {

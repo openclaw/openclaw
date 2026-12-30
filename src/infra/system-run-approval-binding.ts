@@ -292,7 +292,21 @@ export async function resolveMutableFileOperandSnapshot(params: {
     return file;
   }
   const { segments } = await analyzeArgvCommand(params);
-  const receiver = segments[0]?.resolution?.execution.resolvedRealPath;
+  const launch = await prepareSystemRunExecutableIdentityBinding({
+    segments,
+    cwd: params.cwd,
+    env: params.env,
+    shellCommand: false,
+  });
+  if (!launch.ok) {
+    return launch;
+  }
+  const primary = segments[0]?.resolution?.execution;
+  const receiver =
+    primary?.rawExecutable === target.powerShellReceiver
+      ? primary?.resolvedRealPath
+      : launch.binding.operands.find((operand) => operand.argv[0] === target.powerShellReceiver)
+          ?.snapshot.path;
   if (!receiver) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
@@ -315,15 +329,6 @@ export async function resolveMutableFileOperandSnapshot(params: {
     if (params.separateExecutableBinding) {
       return file;
     }
-  }
-  const launch = await prepareSystemRunExecutableIdentityBinding({
-    segments,
-    cwd: params.cwd,
-    env: params.env,
-    shellCommand: false,
-  });
-  if (!launch.ok) {
-    return launch;
   }
   const identities = launch.binding.operands.map((operand) => operand.snapshot);
   return {
@@ -735,11 +740,12 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     if (invocation?.unboundLauncher) {
       return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
     }
-    if (invocation && isPosixScriptShell(invocation.argv[0] ?? "")) {
+    const powerShellFile = invocation?.powerShell?.kind === "file";
+    if (invocation && (powerShellFile || isPosixScriptShell(invocation.argv[0] ?? ""))) {
       const innerLaunchers = invocation.launchers.slice(1);
       if (
         segment.resolution?.blockedWrapper !== "env" ||
-        (params.shellCommand && innerLaunchers.length > 0)
+        (!powerShellFile && params.shellCommand && innerLaunchers.length > 0)
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
@@ -747,7 +753,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
         external.push(await resolveExternalLauncher([name], params));
       }
     }
-    const primary = segment.resolution?.execution;
+    const primary = powerShellFile ? undefined : segment.resolution?.execution;
     for (const execution of [...external, primary]) {
       if (!execution) {
         continue;

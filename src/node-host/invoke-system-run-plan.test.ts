@@ -359,21 +359,39 @@ it.skipIf(process.platform === "win32")(
     for (const file of [prefix, receiver, script]) {
       fs.writeFileSync(file, file, { mode: 0o755 });
     }
-    const command = [prefix, "-n", "7", receiver, "-nop", "-File", script, ""];
-    const prepared = await buildSystemRunApprovalPlan({ command, cwd });
-    requireSuccess(prepared);
-    const snapshot = prepared.plan.mutableFileOperand;
-    expect(snapshot).toMatchObject({ path: fs.realpathSync(script), argvIndex: 6 });
-    if (!snapshot) {
-      throw new Error("missing script");
+    const child = [receiver, "-nop", "-File", script, ""];
+    for (const key of ["LANG", "PATH"]) {
+      const result = await resolveMutableFileOperandSnapshot({
+        argv: ["/usr/bin/env", "-u", key, "pwsh", ...child.slice(1)],
+        cwd,
+        env: { PATH: cwd },
+        shellCommand: null,
+      });
+      expect(result.ok, key).toBe(key === "LANG");
     }
-    const current = () =>
-      revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
-    expect(await current()).toBe(true);
-    for (const file of [prefix, receiver, script]) {
-      fs.writeFileSync(file, "changed");
-      expect(await current(), file).toBe(false);
-      fs.writeFileSync(file, file);
+    const priority = [prefix, "-n", "7"];
+    const locale = ["/usr/bin/env", "LANG=C"];
+    for (const launchers of [priority, locale, [...locale, ...priority]]) {
+      const command = [...launchers, ...child];
+      const prepared = await buildSystemRunApprovalPlan({ command, cwd });
+      requireSuccess(prepared);
+      expect(prepared.plan.argv).toEqual(command);
+      const snapshot = prepared.plan.mutableFileOperand;
+      expect(snapshot).toMatchObject({
+        path: fs.realpathSync(script),
+        argvIndex: command.indexOf(script),
+      });
+      if (!snapshot) {
+        throw new Error("missing script");
+      }
+      const current = () =>
+        revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
+      expect(await current()).toBe(true);
+      for (const file of [receiver, script, ...(launchers.includes(prefix) ? [prefix] : [])]) {
+        fs.writeFileSync(file, "changed");
+        expect(await current(), file).toBe(false);
+        fs.writeFileSync(file, file);
+      }
     }
     for (const option of ["-token", "-pscf", "-conf", "-configurationf", "-ssh"]) {
       const result = await buildSystemRunApprovalPlan({

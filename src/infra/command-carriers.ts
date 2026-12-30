@@ -186,7 +186,7 @@ export function parseEnvInvocationPrelude(
 export function inspectEnvInvocation(
   argv: string[],
   depth = 0,
-): { prelude: ParsedEnvInvocationPrelude | null; uncertainCwd: boolean } {
+): { prelude: ParsedEnvInvocationPrelude | null; uncertainCwd: boolean; changesLookup?: boolean } {
   if (
     normalizeExecutableToken(argv[0] ?? "") !== "env" ||
     (argv.length === 2 && (argv[1] === "--help" || argv[1] === "--version"))
@@ -198,6 +198,7 @@ export function inspectEnvInvocation(
   }
   let usesModifiers = false;
   let uncertainCwd = false;
+  let changesLookup = false;
   let optionsAllowed = true;
   const assignmentKeys: string[] = [];
   for (let index = 1; index < argv.length; index += 1) {
@@ -214,6 +215,7 @@ export function inspectEnvInvocation(
       optionsAllowed = false;
       if (token === "-") {
         usesModifiers = true;
+        changesLookup = true;
       }
       continue;
     }
@@ -224,6 +226,14 @@ export function inspectEnvInvocation(
       }
       usesModifiers = true;
       uncertainCwd ||= option.some(({ name }) => name === "-C" || name === "--chdir");
+      changesLookup ||= option.some(
+        ({ name, inlineValue }) =>
+          name === "-i" ||
+          name === "--ignore-environment" ||
+          name === "-P" ||
+          ((name === "-u" || name === "--unset") &&
+            isExecutableSearchKey(inlineValue ?? argv[index + 1])),
+      );
       const splitStringOption = option.find((entry) => ENV_SPLIT_STRING_OPTIONS.has(entry.name));
       if (splitStringOption) {
         const payloadIndex = splitStringOption.inlineValue === undefined ? index + 1 : index;
@@ -238,6 +248,7 @@ export function inspectEnvInvocation(
         }
         return {
           uncertainCwd: uncertainCwd || split.uncertainCwd,
+          changesLookup: true,
           prelude: {
             assignmentKeys: [...assignmentKeys, ...split.assignmentKeys],
             commandIndex: trailingIndex,
@@ -251,9 +262,22 @@ export function inspectEnvInvocation(
       }
       continue;
     }
-    return { prelude: { assignmentKeys, commandIndex: index, usesModifiers }, uncertainCwd };
+    return {
+      prelude: { assignmentKeys, commandIndex: index, usesModifiers },
+      uncertainCwd,
+      changesLookup: changesLookup || assignmentKeys.some(isExecutableSearchKey),
+    };
   }
   return { prelude: null, uncertainCwd };
+}
+
+function isExecutableSearchKey(key: string | undefined): boolean {
+  return (
+    key === "PATH" ||
+    (typeof process !== "undefined" &&
+      process.platform === "win32" &&
+      /^(?:path|pathext)$/iu.test(key ?? ""))
+  );
 }
 
 export function envInvocationUsesModifiers(argv: string[]): boolean {
