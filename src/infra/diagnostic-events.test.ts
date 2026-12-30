@@ -1143,6 +1143,29 @@ describe("private diagnostic data", () => {
     expect(Object.isFrozen(otel.mock.calls[0]?.[2])).toBe(true);
   });
 
+  it("reports delivery scope origin only to the OTel listener", async () => {
+    const ordinary = collectPrivateEvents();
+    const otel = vi.fn<Listener>();
+    onTrusted(markTrustedOtelDiagnosticListener(otel));
+    for (const scope of [createTrace(), createTrace(diagnosticTraceInput)]) {
+      withTrace(scope, () =>
+        emitInternal({
+          type: "message.delivery.completed",
+          channel: "telegram",
+          deliveryKind: "text",
+          durationMs: 1,
+          resultCount: 1,
+        }),
+      );
+    }
+    await drain();
+    expect(otel.mock.calls.map((call) => call[2])).toEqual([
+      { localDeliveryScope: true },
+      { localDeliveryScope: false },
+    ]);
+    expect(ordinary.map((entry) => entry.privateData)).toEqual([{}, {}]);
+  });
+
   it("shares the frozen empty private payload with OTel listeners", () => {
     const received: PrivateData[] = [];
     onTrusted((_evt, _meta, data) => received.push(data));

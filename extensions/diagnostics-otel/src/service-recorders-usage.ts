@@ -7,7 +7,7 @@ import type {
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { cronJobSpanAttributes } from "./service-attributes.js";
 import { assignOtelContentAttr } from "./service-content-normalization.js";
-import type { DiagnosticHandlers } from "./service-events.js";
+import type { DiagnosticHandlers, OtelDiagnosticEventPrivateData } from "./service-events.js";
 import {
   assignGenAiSpanIdentityAttrs,
   assignPositiveNumberAttr,
@@ -27,6 +27,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       { type: "message.delivery.completed" | "message.delivery.error" }
     >,
     metadata: DiagnosticEventMetadata,
+    privateData: OtelDiagnosticEventPrivateData,
   ) {
     const attrs = {
       ...messageDeliveryAttrs(evt),
@@ -48,7 +49,14 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
           : {}),
       },
       evt.durationMs,
-      { parentContext: runtime.activeInternalOrTrustedContext(evt, metadata), endTimeMs: evt.ts },
+      {
+        parentContext: runtime.activeInternalOrTrustedContext(
+          evt,
+          metadata,
+          privateData.localDeliveryScope,
+        ),
+        endTimeMs: evt.ts,
+      },
     );
     if (evt.type === "message.delivery.error") {
       span.setStatus({
@@ -289,16 +297,17 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
           parentContext: runtime.resolvedParentContext(evt, metadata),
           endTimeMs: evt.ts,
         });
-      runtime.setSpanAttrs(span, spanAttrs);
       const turn = runtime.channelTurnSpans.get(span);
-      if (evt.outcome === "error" && evt.error) {
-        span.setStatus({ code: SpanStatusCode.ERROR, message: redactSensitiveText(evt.error) });
-        if (turn) {
-          turn.errorRecorded = true;
-        }
-      }
+      const error =
+        evt.outcome === "error" && evt.error ? redactSensitiveText(evt.error) : undefined;
       if (turn) {
+        turn.attributes = spanAttrs;
+        turn.error = error;
         return;
+      }
+      runtime.setSpanAttrs(span, spanAttrs);
+      if (error) {
+        span.setStatus({ code: SpanStatusCode.ERROR, message: error });
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
       runtime.completeTrackedLifecycleSpan(trackedSpan ? traceContext : undefined, span, evt.ts);

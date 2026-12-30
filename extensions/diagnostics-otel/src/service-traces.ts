@@ -12,7 +12,6 @@ import {
 } from "@opentelemetry/api";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
-  isLocalDiagnosticSpan,
   normalizeDiagnosticTraceContext,
   normalizeDiagnosticValue,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
@@ -25,6 +24,16 @@ import { redactOtelAttributes } from "./service-attributes.js";
 import { MAX_RETAINED_TRUSTED_SPAN_CONTEXTS } from "./service-constants.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
+
+type ChannelTurn = {
+  attributes?: Record<string, string | number>;
+  error?: string;
+};
+
+type TurnOutcome = Pick<
+  Extract<DiagnosticEventPayload, { type: "message.processed" }>,
+  "outcome" | "reason"
+>;
 
 const HTTP_METHODS = new Set([
   "CONNECT",
@@ -47,10 +56,7 @@ export function createDiagnosticsTraceRuntime(
   },
 ) {
   const activeTrustedSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
-  const channelTurnSpans = new WeakMap<
-    ReturnType<typeof tracer.startSpan>,
-    { errorRecorded: boolean }
-  >();
+  const channelTurnSpans = new WeakMap<ReturnType<typeof tracer.startSpan>, ChannelTurn>();
   const activeGatewayHttpSpans = new Map<string, ReturnType<typeof tracer.startSpan>>();
   const activeExportedSpan = (spanId: string, httpRequest = false) =>
     httpRequest
@@ -258,6 +264,7 @@ export function createDiagnosticsTraceRuntime(
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
     metadata: DiagnosticEventMetadata,
+    localDeliveryScope?: boolean,
   ) => {
     const parent = exportedInternalOrTrustedContext(evt, metadata);
     if (parent === null) {
@@ -267,7 +274,7 @@ export function createDiagnosticsTraceRuntime(
       return parent;
     }
     const scope = internalOrTrustedTraceContext(evt, metadata);
-    return isLocalDiagnosticSpan(scope) ? null : contextForTraceContext(scope);
+    return scope && localDeliveryScope ? null : contextForTraceContext(scope);
   };
   const trackInternalOrTrustedSpan = (
     evt: DiagnosticEventPayload,
@@ -355,16 +362,29 @@ export function createDiagnosticsTraceRuntime(
       undefined,
       { parentContext: resolvedTraceParent(scope) },
     );
-    const turn = { errorRecorded: false };
+    const turn: ChannelTurn = {};
     channelTurnSpans.set(span, turn);
     activeTrustedSpans.set(id, span);
-    return (failed: boolean) => {
+    return (failed: boolean, note?: TurnOutcome) => {
       if (activeTrustedSpans.get(id) !== span) {
         return;
       }
-      if (failed && !turn.errorRecorded) {
-        span.setAttribute("openclaw.outcome", "error");
-        span.setStatus({ code: SpanStatusCode.ERROR });
+      const attrs = turn.attributes ?? {};
+      const outcome = failed
+        ? "error"
+        : (note?.outcome ?? attrs["openclaw.outcome"] ?? "completed");
+      attrs["openclaw.outcome"] = outcome;
+      if (note?.reason) {
+        attrs["openclaw.reason"] = normalizeDiagnosticValue(note.reason);
+      } else if (note) {
+        delete attrs["openclaw.reason"];
+      }
+      setSpanAttrs(span, attrs);
+      if (outcome === "error") {
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          ...(turn.error ? { message: turn.error } : {}),
+        });
       }
       completeTrackedLifecycleSpan(scope, span, Date.now());
     };

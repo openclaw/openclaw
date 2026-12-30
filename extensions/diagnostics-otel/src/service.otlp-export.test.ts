@@ -853,6 +853,19 @@ test.each(["failed", "failed-after-processing", "reported-error"] as const)(
   },
 );
 
+test("settles a retried turn with the successful attempt's status", async () => {
+  await startOtelService({ traces: true });
+  await sendOtelChannelReply("telegram", "recovered");
+  const spans = sdk.exporter.getFinishedSpans();
+  const turns = spans.filter((span) => span.name === "openclaw.message.processed");
+  const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
+  expect(turns).toHaveLength(1);
+  expect(turns[0]?.attributes["openclaw.outcome"]).toBe("completed");
+  expect.soft(turns[0]?.status).toEqual({ code: SpanStatusCode.UNSET });
+  expect.soft(turns[0]?.attributes["openclaw.reason"]).toBeUndefined();
+  expect(delivery?.parentSpanContext?.spanId).toBe(turns[0]?.spanContext().spanId);
+});
+
 test("links a delivered refusal to the error reported by dispatch", async () => {
   await startOtelService({ traces: true });
   await sendOtelChannelReply("telegram", "refused");
@@ -860,6 +873,7 @@ test("links a delivered refusal to the error reported by dispatch", async () => 
   const turn = spans.find((span) => span.name === "openclaw.message.processed");
   const delivery = spans.find((span) => span.name === "openclaw.message.delivery");
   expect(turn?.status.code).toBe(SpanStatusCode.ERROR);
+  expect(turn?.attributes["openclaw.reason"]).toBe("operator-refused");
   expect(delivery?.parentSpanContext?.spanId).toBe(turn?.spanContext().spanId);
 });
 

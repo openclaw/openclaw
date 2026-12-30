@@ -64,5 +64,4 @@ export {
   normalizeDiagnosticTraceContext,
   parseDiagnosticTraceparent,
 } from "../infra/diagnostic-trace-context.js";
-export { isLocalDiagnosticSpan } from "../infra/diagnostic-trace-origin.js";
 export { getActivePropagatedDiagnosticTraceContext as getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-propagation.js";

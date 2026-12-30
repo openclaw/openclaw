@@ -1,3 +1,4 @@
+import type { DispatchProcessedNote } from "../auto-reply/reply/dispatch-processed-outcome.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -34,7 +35,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   startChannelTurn?: (
     trace: DiagnosticTraceContext,
     channel: string,
-  ) => ((failed: boolean) => void) | undefined;
+  ) => ((failed: boolean, note?: DispatchProcessedNote) => void) | undefined;
   startMcpRequest?: (
     trace: DiagnosticTraceContext,
     request: McpRequest,
@@ -83,35 +84,40 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
 );
 
 async function withDiagnosticSpan<T>(
-  start: () => ((failed: boolean) => void) | undefined,
+  start: () => ((failed: boolean, note?: DispatchProcessedNote) => void) | undefined,
   run: () => Promise<T>,
-  reportedFailure?: (result: T) => boolean,
+  readOutcome?: (result: T) => DispatchProcessedNote | undefined,
 ): Promise<T> {
-  let end: ((failed: boolean) => void) | undefined;
+  let end: ReturnType<typeof start>;
   try {
     end = start();
   } catch {}
   let failed = true;
+  let note: DispatchProcessedNote | undefined;
   try {
     const result = await run();
-    failed = reportedFailure?.(result) ?? false;
+    failed = false;
+    note = readOutcome?.(result);
     return result;
   } finally {
     try {
-      end?.(failed);
+      end?.(failed, note);
     } catch {}
   }
 }
 
-export function runWithChannelTurnTrace<T>(
+export function runWithChannelTurnTrace<T extends { processedOutcome?: DispatchProcessedNote }>(
   channel: string,
   run: () => Promise<T>,
-  reportedFailure: (result: T) => boolean,
 ): Promise<T> {
   const start = tracePropagationState.activeBridge?.startChannelTurn;
   const trace = getActiveDiagnosticTraceContext();
   return start && trace
-    ? withDiagnosticSpan(() => start(trace, channel), run, reportedFailure)
+    ? withDiagnosticSpan(
+        () => start(trace, channel),
+        run,
+        (dispatch) => dispatch.processedOutcome,
+      )
     : run();
 }
 

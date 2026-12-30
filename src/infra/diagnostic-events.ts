@@ -70,6 +70,7 @@ import {
   type DiagnosticToolExecutionLiveness,
 } from "./diagnostic-tool-execution-liveness.js";
 import { getActiveDiagnosticTraceContext } from "./diagnostic-trace-context.js";
+import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
 import {
   hasDiagnosticTracePropagationConsumer,
   prepareDiagnosticTracePropagation,
@@ -803,6 +804,7 @@ export type DiagnosticEventPrivateData = Readonly<{
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    localDeliveryScope?: boolean;
     cronJob?: DiagnosticCronJob;
     workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
@@ -1009,6 +1011,15 @@ function dispatchDiagnosticEvent(
         let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
         if (interest?.includePrivateData !== false) {
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
+          if (
+            otel &&
+            (event.type === "message.delivery.completed" || event.type === "message.delivery.error")
+          ) {
+            privateValue = Object.freeze({
+              ...privateValue,
+              localDeliveryScope: isLocalDiagnosticSpan(event.trace),
+            });
+          }
           if (otel && options.postgresReservation && privateValue.postgres) {
             privateValue = Object.freeze({
               ...privateValue,

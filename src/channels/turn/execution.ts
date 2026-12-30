@@ -256,7 +256,6 @@ export async function runPreparedChannelTurnCore<
           ({ result: dispatchResult, processedOutcome } = await runWithChannelTurnTrace(
             params.channel,
             () => withDispatchProcessedOutcomeSink(() => params.runDispatch()),
-            (dispatch) => dispatch.processedOutcome?.outcome === "error",
           ));
         }
         function maybeWarnZeroCountVisibleDispatch(): void {

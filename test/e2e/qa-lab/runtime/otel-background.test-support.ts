@@ -2,6 +2,10 @@ import { observeIsolatedCompletionUsage } from "../../../../src/agents/isolated-
 import { runUtilityCompletion } from "../../../../src/agents/utility-completion.js";
 import { noteDispatchProcessedOutcome } from "../../../../src/auto-reply/reply/dispatch-processed-outcome.js";
 import { finalizeInboundContext } from "../../../../src/auto-reply/reply/inbound-context.js";
+import {
+  ReplySessionInitConflictError,
+  runWithSessionInitConflictRetry,
+} from "../../../../src/auto-reply/reply/session-init-conflict-retry.js";
 import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
 import {
   emitInternalDiagnosticEvent,
@@ -130,6 +134,7 @@ export async function sendOtelChannelReply(
     | "failed"
     | "failed-after-processing"
     | "reported-error"
+    | "recovered"
     | "refused",
 ) {
   if (phase === "untracked") {
@@ -161,6 +166,26 @@ export async function sendOtelChannelReply(
         source: "dispatch",
         trackSessionState: Boolean(sessionKey),
       });
+      if (phase === "recovered") {
+        let attempts = 0;
+        return runWithSessionInitConflictRetry(
+          async () => {
+            lifecycle.markProcessing();
+            if (++attempts === 1) {
+              lifecycle.markProcessed("error", { error: "init conflict", reason: "conflict" });
+              lifecycle.markIdle();
+              noteDispatchProcessedOutcome({ outcome: "error", reason: "conflict" });
+              throw new ReplySessionInitConflictError(routeSessionKey);
+            }
+            await deliverTestPayload(channel);
+            lifecycle.markProcessed("completed");
+            lifecycle.markIdle();
+            noteDispatchProcessedOutcome({ outcome: "completed" });
+            return result;
+          },
+          { retryDelaysMs: [0], sleep: async () => {} },
+        );
+      }
       lifecycle.markProcessing();
       if (phase === "reported-error") {
         lifecycle.markProcessed("error", { error: "delivery unavailable" });
