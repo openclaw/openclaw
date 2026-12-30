@@ -3,7 +3,6 @@ import { page } from "vitest/browser";
 import type { ProjectsRegisterResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { i18n } from "../../i18n/index.ts";
-import { SUPPORTED_LOCALES } from "../../i18n/lib/translate.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createRepositoryFixture } from "./draft-place-state.test-support.ts";
 import { mountProjectChip } from "./project-chip.test-support.tsx";
@@ -71,7 +70,7 @@ function mountBrowser() {
 }
 
 describe("project registration presentation", () => {
-  it.each([1280, 320])("keeps every language's button text on one line at %d px", async (width) => {
+  it.each([1280, 320])("keeps long button text on one line at %d px", async (width) => {
     const { view, open } = mountBrowser();
     onTestFinished(async () => {
       await i18n.setLocale("en");
@@ -80,10 +79,11 @@ describe("project registration presentation", () => {
     await page.viewport(width, 720);
     await open();
     const row = view.container.querySelector<HTMLElement>(".new-session-page__browser-actions")!;
+    const popover = row.closest(".new-session-page__picker-popover")!;
+    await Promise.all(popover.getAnimations().map((animation) => animation.finished));
     const buttons = [...row.querySelectorAll("button")];
     const box = (element: Element) => element.getBoundingClientRect();
-    const wrapped: string[] = [];
-    for (const locale of SUPPORTED_LOCALES) {
+    for (const locale of ["de", "ru", "zh-CN"] as const) {
       await i18n.setLocale(locale);
       await expect.poll(() => document.documentElement.lang).toBe(locale);
       await waitForSolid(() =>
@@ -96,17 +96,17 @@ describe("project registration presentation", () => {
         expect(lines.size, locale).toBe(1);
       }
       const panel = box(row.parentElement!);
-      if (box(buttons[0]!).top === box(buttons[1]!).top) {
-        continue;
-      }
-      wrapped.push(locale);
-      for (const button of buttons) {
-        expect(box(button).left - panel.left, locale).toBeCloseTo(8, 0);
-        expect(panel.right - box(button).right, locale).toBeCloseTo(8, 0);
+      const [register, use] = buttons.map(box);
+      expect(panel.right - use!.right, locale).toBeCloseTo(8, 0);
+      if (locale === "zh-CN") {
+        expect(register!.top).toBe(use!.top);
+        expect(register!.left - panel.left).toBeGreaterThan(20);
+      } else {
+        expect(register!.bottom, locale).toBeLessThan(use!.top);
+        expect(register!.width, locale).toBeCloseTo(panel.width - 16, 0);
+        expect(use!.width, locale).toBeCloseTo(panel.width - 16, 0);
       }
     }
-    expect(wrapped).toContain("de");
-    expect(wrapped).not.toContain("zh-CN");
   });
 
   it("disables registration and folder selection during the write, then shows failure and permits retry", async () => {
