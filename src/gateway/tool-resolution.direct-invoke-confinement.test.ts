@@ -19,12 +19,7 @@ const cfg: OpenClawConfig = {
   tools: { message: { crossContext: { confineChatTypes: ["group"] } } },
 };
 const chat = "telegram:-1001234567890";
-const topicHints = {
-  messageProvider: "telegram",
-  agentTo: `${chat}:topic:42`,
-  agentThreadId: "42",
-};
-const splitHints = { messageProvider: "telegram", agentTo: chat, agentThreadId: "42" };
+const chatHints = { messageProvider: "telegram", agentTo: chat, agentThreadId: "42" };
 
 afterEach(() => {
   setActivePluginRegistry(createTestRegistry([]));
@@ -32,17 +27,19 @@ afterEach(() => {
 });
 
 it.each([
-  { name: "a sibling topic from a header-bound group call", hints: topicHints, topic: 99 },
-  { name: "the bound topic itself", hints: topicHints, topic: 42, allowed: true },
-  { name: "a topic from a call bound to no conversation", hints: {}, topic: 99, allowed: true },
-  { name: "the parent chat from a call bound by chat and thread", hints: splitHints },
   {
-    name: "the topic a call is bound to by chat and thread",
-    hints: splitHints,
-    topic: 42,
+    name: "another chat from a header-bound group call",
+    hints: chatHints,
+    target: "telegram:1001",
+  },
+  { name: "the bound chat", hints: chatHints, target: chat, allowed: true },
+  {
+    name: "another chat from a call bound to no conversation",
+    hints: {},
+    target: "telegram:1001",
     allowed: true,
   },
-])("judges a direct send to $name", async ({ hints, topic, allowed }) => {
+])("judges a direct send to $name", async ({ hints, target, allowed }) => {
   const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
     pluginId: "telegram",
     artifactBasename: "api.ts",
@@ -62,9 +59,7 @@ it.each([
   const send = message?.execute("direct-1", {
     action: "send",
     channel: "telegram",
-    ...(topic === undefined
-      ? { target: chat, topLevel: true }
-      : { target: `${chat}:topic:${topic}` }),
+    target,
     message: "probe",
     dryRun: true,
   });

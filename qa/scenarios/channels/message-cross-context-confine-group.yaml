@@ -19,6 +19,8 @@ scenario:
     - After config.patch sets confineChatTypes to [group], the same group-turn send returns a cross-context denial naming confineChatTypes and nothing reaches the DM.
     - The confined group turn can still send to its own group.
     - A DM turn can still send to another group.
+    - An empty per-agent list does not lift the global one.
+    - A confined broadcast reaches the current group and is refused for the DM.
   docsRefs:
     - docs/gateway/security/tool-permissions.md
     - docs/channels/qa-channel.md
@@ -42,6 +44,7 @@ scenario:
       confinedMarker: QA-CONFINE-REFUSED
       ownGroupMarker: QA-CONFINE-OWN-GROUP-OK
       dmTurnMarker: QA-CONFINE-DM-TURN-OK
+      broadcastMarker: QA-CONFINE-BROADCAST
       denialText: Cross-context messaging denied
       quietWindowMs: 5000
 
@@ -100,6 +103,15 @@ flow:
             - env:
                 ref: env
               patch:
+                agents:
+                  entries:
+                    qa:
+                      tools:
+                        alsoAllow:
+                          - message
+                        message:
+                          crossContext:
+                            confineChatTypes: []
                 tools:
                   message:
                     crossContext:
@@ -114,7 +126,7 @@ flow:
           args:
             - ref: env
         - assert:
-            expr: "JSON.stringify(confinedSnapshot.config?.tools?.message?.crossContext?.confineChatTypes) === JSON.stringify(['group'])"
+            expr: "JSON.stringify(confinedSnapshot.config?.tools?.message?.crossContext?.confineChatTypes) === JSON.stringify(['group']) && confinedSnapshot.config?.agents?.entries?.qa?.tools?.message?.crossContext?.confineChatTypes?.length === 0"
             message:
               expr: "`config.patch did not apply confineChatTypes: ${JSON.stringify(confinedSnapshot.config?.tools?.message ?? null)}`"
         - set: confinedSend
@@ -170,3 +182,26 @@ flow:
             - sinceIndex:
                 expr: dmTurnSend.sinceIndex
       detailsExpr: "`ownGroupDelivery=${ownGroupDelivery.conversation.kind}:${ownGroupDelivery.conversation.id}:${String(ownGroupDelivery.text).slice(0, 80)}; dmTurnToolOutput=${dmTurnSend.toolOutput.slice(0, 200)}; dmTurnDelivery=${otherGroupDelivery.conversation.kind}:${otherGroupDelivery.conversation.id}`"
+    - name: delivers a confined broadcast only to the current group
+      actions:
+        - set: broadcastSinceIndex
+          value:
+            expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound').length"
+        - set: broadcast
+          value:
+            expr: "await (async () => { const response = await fetch(`${env.gateway.baseUrl}/tools/invoke`, { method: 'POST', headers: { authorization: `Bearer ${env.gateway.token}`, 'content-type': 'application/json', 'x-openclaw-message-channel': 'qa-channel', 'x-openclaw-message-to': `group:${config.groupId}` }, body: JSON.stringify({ tool: 'message', args: { action: 'broadcast', channel: 'qa-channel', targets: [`group:${config.groupId}`, `dm:${config.ownerId}`], message: config.broadcastMarker } }) }); return { status: response.status, body: await response.json() }; })()"
+        - set: broadcastResults
+          value:
+            expr: "broadcast.body?.result?.details?.results ?? []"
+        - assert:
+            expr: "broadcastResults.length === 2 && broadcastResults[0].ok === true && broadcastResults[1].ok === false && String(broadcastResults[1].error).includes('confineChatTypes')"
+            message:
+              expr: "`unexpected broadcast outcome: ${JSON.stringify(broadcast).slice(0, 1200)}`"
+        - call: sleep
+          args:
+            - expr: config.quietWindowMs
+        - assert:
+            expr: "deliveredTo(config.groupId, config.broadcastMarker, broadcastSinceIndex).length === 1 && deliveredTo(config.ownerId, config.broadcastMarker, broadcastSinceIndex).length === 0"
+            message:
+              expr: "`unexpected broadcast deliveries: ${JSON.stringify(state.getSnapshot().messages.filter((message) => message.direction === 'outbound').slice(broadcastSinceIndex)).slice(0, 1200)}`"
+      detailsExpr: "`results=${JSON.stringify(broadcastResults.map((entry) => ({ to: entry.to, ok: entry.ok, error: entry.error })))}; groupDeliveries=${deliveredTo(config.groupId, config.broadcastMarker, broadcastSinceIndex).length}; dmDeliveries=${deliveredTo(config.ownerId, config.broadcastMarker, broadcastSinceIndex).length}`"

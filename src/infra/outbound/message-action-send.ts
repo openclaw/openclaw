@@ -74,7 +74,6 @@ import {
   resolveAndApplyOutboundReplyToId,
   resolveAndApplyOutboundThreadId,
 } from "./message-action-threading.js";
-import { settleCrossContextReply } from "./outbound-policy.js";
 import {
   executeSendAction,
   hasCorePresentationDelivery,
@@ -435,22 +434,6 @@ export async function executeMessageSend(
     applySendPayloadPartsToActionParams(params, sendPayload);
   }
 
-  const requestedArgs: Record<string, unknown> = { ...params };
-  const replyPolicy = {
-    channel,
-    action,
-    args: requestedArgs,
-    toolContext: input.toolContext,
-    cfg,
-    agentId,
-  };
-  const judgedMessage = sendPayload.message;
-  const settledReplyTo = settleCrossContextReply({ ...replyPolicy, text: judgedMessage });
-  if (settledReplyTo) {
-    params.replyTo = settledReplyTo;
-    requestedArgs.replyTo = settledReplyTo;
-  }
-
   const initialReply = resolveAndApplyOutboundReplyToId(params, {
     channel,
     toolContext: input.toolContext,
@@ -558,9 +541,6 @@ export async function executeMessageSend(
   if (ttsPayload !== sendPayload.payload) {
     sendPayload = updateSendPayloadPartsFromReplyPayload(sendPayload, ttsPayload);
     applySendPayloadPartsToActionParams(params, sendPayload);
-    if (sendPayload.message !== judgedMessage) {
-      settleCrossContextReply({ ...replyPolicy, text: sendPayload.message });
-    }
   }
   delete params.voiceText;
   delete params.voiceProvider;

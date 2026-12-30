@@ -2,24 +2,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ChannelMessageActionName,
   ChannelPlugin,
-  ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
-import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { runMessageAction } from "./message-action-runner.js";
-
-type Decision = "allowed" | "denied";
-type Request = {
-  name: string;
-  action?: ChannelMessageActionName;
-  params: Record<string, unknown>;
-  confined: Decision;
-};
 
 function registerPlugin(plugin: ChannelPlugin) {
   setActivePluginRegistry(
@@ -27,48 +16,65 @@ function registerPlugin(plugin: ChannelPlugin) {
   );
 }
 
-function registerReadablePlugin(plugin: ChannelPlugin) {
-  const owner = createTestPluginRegistry();
-  const record = createPluginRecord({ id: plugin.id, origin: "bundled" });
-  owner.registry.plugins.push(record);
-  owner
-    .createApi(record, { config: {}, registrationMode: "full" })
-    .registerChannel({ plugin: { ...plugin, status: undefined } });
-  setActivePluginRegistry(owner.registry);
-}
+const outcomeOf = (run: Promise<unknown>) =>
+  run.then(
+    () => "allowed",
+    (error: unknown) =>
+      error instanceof MessageActionDeniedError &&
+      error.reasonCode === "message_cross_context_denied"
+        ? "denied"
+        : String(error),
+  );
 
-async function decide(call: {
-  cfg: OpenClawConfig;
-  action: ChannelMessageActionName;
+const teams = "conversation:19:abc@thread.tacv2";
+const sources = {
+  telegram: {
+    artifact: "api.ts",
+    config: { botToken: "123:test" },
+    context: {
+      currentChannelId: "telegram:-1001:topic:42",
+      currentThreadTs: "42",
+      currentMessageId: "77",
+    },
+  },
+  slack: {
+    artifact: "channel-plugin-api.ts",
+    config: { botToken: "xoxb-test", appToken: "xapp-test" },
+    context: { currentChannelId: "channel:C123", currentThreadTs: "1712345678.123456" },
+  },
+  matrix: {
+    artifact: "channel-plugin-api.ts",
+    config: {
+      homeserver: "https://matrix.example.org",
+      accessToken: "test",
+      userId: "@bot:example.org",
+    },
+    context: { currentChannelId: "room:!abc:example.org", currentThreadTs: "$root" },
+  },
+  msteams: {
+    artifact: "channel-plugin-api.ts",
+    config: { enabled: true },
+    context: { currentChannelId: teams, currentThreadTs: "1700000000001" },
+  },
+  discord: {
+    artifact: "channel-plugin-api.ts",
+    config: { token: "test" },
+    context: { currentChannelId: "channel:111" },
+  },
+  feishu: {
+    artifact: "channel-plugin-api.ts",
+    config: { appId: "cli_test", appSecret: "test" },
+    context: { currentChannelId: "chat:oc_group", currentThreadTs: "om_root" },
+  },
+};
+
+type Row = {
+  channel: keyof typeof sources;
+  name: string;
+  action?: ChannelMessageActionName;
   params: Record<string, unknown>;
-  toolContext: ChannelThreadingToolContext;
-  chatType: "group" | "channel";
-}) {
-  const plan = (crossContext: { confineChatTypes?: ("group" | "channel")[] }) =>
-    runMessageAction({
-      cfg: { ...call.cfg, tools: { message: { crossContext } } },
-      action: call.action,
-      params: { ...call.params },
-      toolContext: {
-        ...call.toolContext,
-        currentChatType: call.chatType,
-        skipCrossContextDecoration: true,
-      },
-      requesterAccountId: "default",
-      dryRun: true,
-    }).then(
-      (): string => "allowed",
-      (error: unknown) =>
-        error instanceof MessageActionDeniedError &&
-        error.reasonCode === "message_cross_context_denied"
-          ? "denied"
-          : String(error),
-    );
-  return {
-    unset: await plan({}),
-    confined: await plan({ confineChatTypes: [call.chatType] }),
-  };
-}
+  confined: "allowed" | "denied";
+};
 
 describe("confineChatTypes", () => {
   afterEach(() => {
@@ -81,652 +87,188 @@ describe("confineChatTypes", () => {
     { name: "delivers to its own conversation when confined", target: "channel:C1", confine: true },
   ])("a group turn's media send $name", async ({ target, confine }) => {
     const sendMedia = vi.fn().mockResolvedValue({ channel: "testchat", messageId: "m1" });
-    const sendText = vi.fn();
     registerPlugin(
       createOutboundTestPlugin({
         id: "testchat",
-        outbound: { deliveryMode: "direct", sendText, sendMedia },
+        outbound: { deliveryMode: "direct", sendText: vi.fn(), sendMedia },
       }),
     );
-    const outcome = await runMessageAction({
-      cfg: {
-        channels: { testchat: { enabled: true } },
-        tools: { message: { crossContext: confine ? { confineChatTypes: ["group"] } : {} } },
-      } as OpenClawConfig,
-      action: "send",
-      params: { channel: "testchat", target, media: "https://example.com/cat.png" },
-      toolContext: {
-        currentChannelProvider: "testchat",
-        currentChannelId: "channel:C1",
-        currentChatType: "group",
-        skipCrossContextDecoration: true,
-      },
-      dryRun: false,
-    }).then(
-      () => "delivered",
-      (error: unknown) =>
-        error instanceof MessageActionDeniedError ? error.message : String(error),
-    );
-    const refused = confine && target === "channel:C2";
-    expect(outcome).toContain(refused ? "confineChatTypes keeps group turns" : "delivered");
-    expect(sendMedia).toHaveBeenCalledTimes(refused ? 0 : 1);
-    expect(sendText).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { name: "a reply tag", message: "[[reply_to:M9]] probe", reply: "M9", refused: true },
-    {
-      name: "a reply tag that citation cleanup completes",
-      message: "[[reply_\uE200cite\uE202x\uE201to:M9]] probe",
-      reply: "M9",
-      refused: true,
-    },
-    {
-      name: "a reply tag that repeated cleanup completes",
-      message: "[[[[[[[[reply_to_current]]reply_to_current]]reply_to_current]]reply_to:M9]] probe",
-      reply: "M9",
-      refused: true,
-    },
-    {
-      name: "a reply tag in the response prefix",
-      message: "probe",
-      responsePrefix: "[[reply_to:M9]]",
-      reply: "M9",
-      refused: true,
-    },
-    { name: "an implicit reply", message: "probe", reply: "M1", refused: false },
-  ])("a thread turn's send with $name", async ({ message, responsePrefix, reply, refused }) => {
-    const run = async (confine: boolean) => {
-      const sent: unknown[] = [];
-      registerPlugin(
-        createOutboundTestPlugin({
-          id: "testchat",
-          outbound: {
-            deliveryMode: "direct",
-            sendText: async ({ threadId, replyToId }) => {
-              sent.push({ threadId, replyToId: replyToId ?? undefined });
-              return { channel: "testchat", messageId: "m1" };
-            },
-          },
-        }),
-      );
-      const outcome = await runMessageAction({
+    const outcome = await outcomeOf(
+      runMessageAction({
         cfg: {
           channels: { testchat: { enabled: true } },
-          messages: { responsePrefix },
           tools: { message: { crossContext: confine ? { confineChatTypes: ["group"] } : {} } },
         } as OpenClawConfig,
         action: "send",
-        params: { channel: "testchat", target: "channel:C1", threadId: "T1", message },
+        params: { channel: "testchat", target, media: "https://example.com/cat.png" },
         toolContext: {
           currentChannelProvider: "testchat",
           currentChannelId: "channel:C1",
           currentChatType: "group",
-          currentThreadTs: "T1",
-          currentMessageId: "M1",
-          replyToMode: "all",
           skipCrossContextDecoration: true,
         },
         dryRun: false,
-      }).then(
-        () => "delivered",
-        (error: unknown) => (error instanceof MessageActionDeniedError ? "denied" : String(error)),
-      );
-      return { outcome, sent };
-    };
-    expect(await run(false)).toEqual({
-      outcome: "delivered",
-      sent: [{ threadId: "T1", replyToId: reply }],
-    });
-    expect(await run(true)).toEqual({
-      outcome: refused ? "denied" : "delivered",
-      sent: refused ? [] : [{ threadId: "T1", replyToId: reply }],
-    });
-  });
-
-  const chat = "-1001234567890";
-  const otherChat = "-1009999999999";
-  const topic = `${chat}:topic:42`;
-  const sibling = `${chat}:topic:99`;
-  it.each<Request>([
-    {
-      name: "a send to the chat id with the current topic id",
-      params: { target: chat, threadId: "42" },
-      confined: "allowed",
-    },
-    {
-      name: "a send to the chat id inheriting the current topic",
-      params: { target: chat },
-      confined: "allowed",
-    },
-    {
-      name: "a send to another topic",
-      params: { target: sibling },
-      confined: "denied",
-    },
-    {
-      name: "a send to the chat's top level",
-      params: { target: chat, topLevel: true },
-      confined: "denied",
-    },
-    {
-      name: "a send to the current topic with another topic id",
-      params: { target: topic, threadId: "99" },
-      confined: "denied",
-    },
-    {
-      name: "a send to another topic with the current topic id",
-      params: { target: sibling, threadId: "42" },
-      confined: "allowed",
-    },
-    {
-      name: "a send to the current topic with another messageThreadId",
-      params: { target: topic, messageThreadId: "99" },
-      confined: "denied",
-    },
-    {
-      name: "a send to the current topic with another numeric threadId",
-      params: { target: topic, threadId: 99 },
-      confined: "denied",
-    },
-    {
-      name: "a sticker to the current topic with another topic id",
-      action: "sticker",
-      params: { target: topic, threadId: "99", fileId: "sticker-file" },
-      confined: "denied",
-    },
-    {
-      name: "a new topic through the current topic",
-      action: "topic-create",
-      params: { target: topic, name: "New topic" },
-      confined: "denied",
-    },
-    {
-      name: "a rename of the current topic beside its bare chatId",
-      action: "topic-edit",
-      params: { target: topic, threadId: "42", chatId: chat, name: "Renamed" },
-      confined: "allowed",
-    },
-    {
-      name: "a rename of another topic through the current topic",
-      action: "topic-edit",
-      params: { target: topic, threadId: "99", name: "Renamed" },
-      confined: "denied",
-    },
-    {
-      name: "a rename beside another chat's chatId",
-      action: "topic-edit",
-      params: { target: topic, threadId: "42", chatId: otherChat, name: "Renamed" },
-      confined: "denied",
-    },
-    {
-      name: "an edit of an earlier message",
-      action: "edit",
-      params: { target: topic, messageId: 500, message: "edited" },
-      confined: "allowed",
-    },
-  ])("judges a Telegram topic turn: $name", async ({ action = "send", params, confined }) => {
-    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-      pluginId: "telegram",
-      artifactBasename: "api.ts",
-    });
-    registerPlugin(telegramPlugin);
-    const decisions = [];
-    for (const currentChannelId of [`telegram:${topic}`, `telegram:${chat}`]) {
-      decisions.push(
-        await decide({
-          cfg: { channels: { telegram: { botToken: "123:test", actions: { sticker: true } } } },
-          action,
-          params: {
-            channel: "telegram",
-            ...(action === "send" ? { message: "probe" } : {}),
-            ...params,
-          },
-          toolContext: {
-            currentChannelProvider: "telegram",
-            currentChannelId,
-            currentThreadTs: "42",
-            currentMessageId: "77",
-          },
-          chatType: "group",
-        }),
-      );
-    }
-    expect(decisions).toEqual(decisions.map(() => ({ unset: "allowed", confined })));
-  });
-
-  it.each<Request>([
-    {
-      name: "a new topic",
-      action: "topic-create",
-      params: { target: chat, name: "New topic" },
-      confined: "allowed",
-    },
-    {
-      name: "a rename of a topic",
-      action: "topic-edit",
-      params: { target: chat, threadId: "99", name: "Renamed" },
-      confined: "allowed",
-    },
-    {
-      name: "a rename in another chat",
-      action: "topic-edit",
-      params: { target: otherChat, threadId: "99", name: "Renamed" },
-      confined: "denied",
-    },
-    {
-      name: "a reply to an earlier message",
-      params: { target: chat, replyTo: "500" },
-      confined: "allowed",
-    },
-    {
-      name: "a send into a topic",
-      params: { target: chat, threadId: "99" },
-      confined: "denied",
-    },
-  ])("judges a Telegram chat turn: $name", async ({ action = "send", params, confined }) => {
-    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-      pluginId: "telegram",
-      artifactBasename: "api.ts",
-    });
-    registerPlugin(telegramPlugin);
-    expect(
-      await decide({
-        cfg: { channels: { telegram: { botToken: "123:test" } } },
-        action,
-        params: {
-          channel: "telegram",
-          ...(action === "send" ? { message: "probe" } : {}),
-          ...params,
-        },
-        toolContext: {
-          currentChannelProvider: "telegram",
-          currentChannelId: `telegram:${chat}`,
-          currentMessageId: "77",
-        },
-        chatType: "group",
       }),
-    ).toEqual({ unset: "allowed", confined });
+    );
+    const refused = confine && target === "channel:C2";
+    expect(outcome).toBe(refused ? "denied" : "allowed");
+    expect(sendMedia).toHaveBeenCalledTimes(refused ? 0 : 1);
   });
 
-  const root = "1712345678.123456";
-  const trigger = "1712345688.654321";
-  const elsewhere = "1712349999.000100";
-  it.each<Request & { turn?: "top-level" | "managed-root"; responsePrefix?: string }>([
-    { name: "a send inheriting the thread", params: {}, confined: "allowed" },
-    { name: "a send to another thread", params: { threadId: elsewhere }, confined: "denied" },
-    { name: "a send to the top level", params: { topLevel: true }, confined: "denied" },
-    { name: "a reply broadcast", params: { replyBroadcast: true }, confined: "denied" },
+  it.each<Row>([
     {
-      name: "a reply to the root beside another thread id",
-      params: { replyTo: root, threadId: elsewhere },
+      channel: "telegram",
+      name: "a send to another topic of the group",
+      params: { target: "-1001:topic:99" },
       confined: "allowed",
     },
     {
-      name: "a reply to another thread beside the current thread id",
-      params: { replyTo: elsewhere, threadId: root },
-      confined: "denied",
-    },
-    {
-      name: "an unusable reply id inheriting the thread",
-      params: { replyTo: "not-a-ts" },
+      channel: "telegram",
+      name: "a send to the parent group",
+      params: { target: "-1001", topLevel: true },
       confined: "allowed",
     },
     {
-      name: "a reply tag naming the root beside another thread id",
-      params: { threadId: elsewhere, message: `[[reply_to:${root}]] probe` },
+      channel: "telegram",
+      name: "a send to an encoded direct topic beside another thread id",
+      params: { target: "-1001:direct-topic:42", threadId: "99" },
       confined: "allowed",
     },
     {
-      name: "a response prefix naming another thread",
-      params: {},
-      responsePrefix: `[[reply_to:${elsewhere}]]`,
+      channel: "telegram",
+      name: "a send to another group",
+      params: { target: "-1002:topic:42" },
       confined: "denied",
     },
     {
-      name: "a reply tag naming another thread",
-      params: { message: `[[reply_to:${elsewhere}]] probe` },
+      channel: "telegram",
+      name: "a send to a DM",
+      params: { target: "1001" },
       confined: "denied",
     },
     {
-      name: "an upload to the thread beside a reply elsewhere",
-      action: "upload-file",
-      params: { filePath: "report.txt", replyTo: elsewhere, threadId: root },
-      confined: "allowed",
-    },
-    {
-      name: "an upload to another thread beside a reply to the root",
-      action: "upload-file",
-      params: { filePath: "report.txt", replyTo: root, threadId: elsewhere },
+      channel: "telegram",
+      name: "a topic rename beside another group's chatId",
+      action: "topic-edit",
+      params: { target: "-1001", threadId: "42", chatId: "-1002", name: "Renamed" },
       confined: "denied",
     },
     {
-      name: "a reaction to a message elsewhere",
+      channel: "telegram",
+      name: "a reaction beside another group's chatId",
       action: "react",
-      params: { messageId: elsewhere, emoji: "eyes" },
-      confined: "allowed",
-    },
-    {
-      name: "a send from a managed root",
-      params: {},
-      turn: "managed-root",
-      confined: "allowed",
-    },
-    {
-      name: "a send from a managed root to another thread",
-      params: { threadId: elsewhere },
-      turn: "managed-root",
+      params: { target: "-1001", chatId: -1002, messageId: 77, emoji: "eyes" },
       confined: "denied",
     },
     {
-      name: "a send from the top level to a thread",
-      params: { threadId: elsewhere },
-      turn: "top-level",
+      channel: "telegram",
+      name: "a reaction whose numeric channelId names another group",
+      action: "react",
+      params: { channelId: -1002, messageId: 77, emoji: "eyes" },
+      confined: "denied",
+    },
+    {
+      channel: "slack",
+      name: "a send to another thread",
+      params: { target: "channel:C123", threadId: "1712349999.000100" },
       confined: "allowed",
     },
-  ])("judges a Slack turn: $name", async ({ action = "send", params, turn, confined, ...row }) => {
-    const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
-      pluginId: "slack",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    registerPlugin(slackPlugin);
-    const cfg: OpenClawConfig = {
-      channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test" } },
-      messages: { responsePrefix: row.responsePrefix },
-    };
-    const thread =
-      turn === "top-level"
-        ? {}
-        : turn === "managed-root"
-          ? { MessageThreadId: trigger, ReplyToMode: "off" as const }
-          : { MessageThreadId: root };
-    expect(
-      await decide({
-        cfg,
-        action,
-        params: { channel: "slack", target: "channel:C123", message: "probe", ...params },
-        toolContext: {
-          ...slackPlugin.threading?.buildToolContext?.({
-            cfg,
-            context: {
-              To: "channel:C123",
-              ChatType: "channel",
-              CurrentMessageId: trigger,
-              ...thread,
-            },
-          }),
-          currentChannelProvider: "slack",
-          currentMessageId: trigger,
-        },
-        chatType: "channel",
-      }),
-    ).toEqual({ unset: "allowed", confined });
-  });
-
-  it("posts a Slack thread turn's send under the root its response prefix names", async () => {
-    const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
-      pluginId: "slack",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    registerPlugin(slackPlugin);
-    for (const confineChatTypes of [[], ["channel" as const]]) {
-      const slack = vi.fn().mockResolvedValue({ messageId: "m1", channelId: "C123" });
-      const outcome = await runMessageAction({
-        cfg: {
-          channels: { slack: { botToken: "xoxb-test", appToken: "xapp-test" } },
-          messages: { responsePrefix: `[[reply_to:${root}]]` },
-          tools: { message: { crossContext: { confineChatTypes } } },
-        },
-        action: "send",
-        params: {
-          channel: "slack",
-          target: "channel:C123",
-          threadId: elsewhere,
-          message: "probe",
-        },
-        toolContext: {
-          currentChannelProvider: "slack",
-          currentChannelId: "channel:C123",
-          currentChatType: "channel",
-          currentThreadTs: root,
-          currentMessageId: trigger,
-          replyToMode: "all",
-          skipCrossContextDecoration: true,
-        },
-        deps: { slack },
-        dryRun: false,
-      }).then(
-        () => "delivered",
-        (error: unknown) => String(error),
-      );
-      expect([
-        outcome,
-        slack.mock.calls.map(([, text, options]) => [text, options.threadTs]),
-      ]).toEqual(["delivered", [["probe", root]]]);
-    }
-  });
-
-  it.each<Request>([
-    { name: "a send inheriting the thread", params: {}, confined: "allowed" },
-    { name: "a send to another thread", params: { threadId: "$other" }, confined: "denied" },
-    { name: "a send to the timeline", params: { threadId: null }, confined: "denied" },
-    { name: "a reply to an unknown event", params: { replyTo: "$other" }, confined: "denied" },
     {
-      name: "a vote in another room beside the current target",
+      channel: "slack",
+      name: "a send to a DM",
+      params: { target: "user:U123" },
+      confined: "denied",
+    },
+    {
+      channel: "matrix",
+      name: "a send to another thread",
+      params: { target: "room:!abc:example.org", threadId: "$other" },
+      confined: "allowed",
+    },
+    {
+      channel: "matrix",
+      name: "a vote beside another room's roomId",
       action: "poll-vote",
-      params: { roomId: "!other:example.org", pollId: "$current", pollOptionId: "a1" },
-      confined: "denied",
-    },
-  ])("judges a Matrix turn: $name", async ({ action = "send", params, confined }) => {
-    const { matrixPlugin } = await loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
-      pluginId: "matrix",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    registerReadablePlugin(matrixPlugin);
-    const cfg: OpenClawConfig = {
-      channels: {
-        matrix: {
-          homeserver: "https://matrix.example.org",
-          accessToken: "test",
-          userId: "@bot:example.org",
-        },
+      params: {
+        target: "room:!abc:example.org",
+        roomId: "!other:example.org",
+        pollId: "$poll",
+        pollOptionId: "a1",
       },
-    };
-    expect(
-      await decide({
-        cfg,
-        action,
-        params: { channel: "matrix", target: "room:!abc:example.org", message: "probe", ...params },
-        toolContext: {
-          ...matrixPlugin.threading?.buildToolContext?.({
-            cfg,
-            context: {
-              To: "room:!abc:example.org",
-              MessageThreadId: "$root",
-            },
-          }),
-          currentChannelProvider: "matrix",
-          currentMessageId: "$current",
-        },
-        chatType: "group",
-      }),
-    ).toEqual({ unset: "allowed", confined });
-  });
-
-  const teamsChannel = "conversation:19:abc@thread.tacv2";
-  const otherTeamsChannel = "conversation:19:other@thread.tacv2";
-  it.each<Request>([
-    { name: "a send inheriting the thread", params: {}, confined: "allowed" },
-    {
-      name: "a send to another thread id",
-      params: { threadId: "1700000000009" },
       confined: "denied",
     },
     {
-      name: "an upload to the current channel",
+      channel: "msteams",
+      name: "an upload to another thread",
       action: "upload-file",
-      params: { filePath: "report.txt" },
+      params: { target: `${teams};messageid=1700000000009`, filePath: "report.txt" },
       confined: "allowed",
     },
     {
-      name: "a send to another channel",
-      params: { target: otherTeamsChannel },
-      confined: "denied",
-    },
-    {
-      name: "a send to the current thread id in another channel",
-      params: { target: `${otherTeamsChannel};messageid=1700000000001`, threadId: "1700000000001" },
-      confined: "denied",
-    },
-    {
-      name: "a poll to another channel",
-      action: "poll",
-      params: { target: otherTeamsChannel, pollQuestion: "Lunch?", pollOption: ["yes", "no"] },
-      confined: "denied",
-    },
-    {
+      channel: "msteams",
       name: "an upload to another channel",
       action: "upload-file",
-      params: { target: otherTeamsChannel, filePath: "report.txt" },
+      params: { target: "conversation:19:other@thread.tacv2", filePath: "report.txt" },
       confined: "denied",
     },
     {
+      channel: "msteams",
       name: "a send to a DM",
       params: { target: "user:00000000-0000-4000-8000-000000000001" },
       confined: "denied",
     },
-  ])("judges a Teams thread turn: $name", async ({ action = "send", params, confined }) => {
-    const { msteamsPlugin } = await loadBundledPluginFacade<{ msteamsPlugin: ChannelPlugin }>({
-      pluginId: "msteams",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    registerPlugin(msteamsPlugin);
-    const cfg: OpenClawConfig = { channels: { msteams: { enabled: true } } };
-    expect(
-      await decide({
-        cfg,
-        action,
-        params: { channel: "msteams", target: teamsChannel, message: "probe", ...params },
-        toolContext: {
-          ...msteamsPlugin.threading?.buildToolContext?.({
-            cfg,
-            context: {
-              To: teamsChannel,
-              ChatType: "channel",
-              MessageThreadId: "1700000000001",
-            },
-          }),
-          currentChannelProvider: "msteams",
-          currentMessageId: "1700000000002",
-        },
-        chatType: "channel",
-      }),
-    ).toEqual({ unset: "allowed", confined });
-  });
-
-  it.each<Request & { topLevelTurn?: true }>([
-    { name: "a send without a thread id", params: {}, confined: "allowed" },
-    { name: "a reply to the topic's root", params: { replyTo: "om_root" }, confined: "allowed" },
-    { name: "a reply to a sibling", params: { replyTo: "om_other" }, confined: "denied" },
     {
-      name: "a sticker in the topic",
+      channel: "discord",
+      name: "a sticker to its own channel",
       action: "sticker",
-      params: { threadId: "om_root" },
+      params: { target: "channel:111", stickerId: ["123"] },
       confined: "allowed",
     },
     {
-      name: "a sticker under a sibling's message",
-      action: "sticker",
-      params: { threadId: "om_other" },
+      channel: "discord",
+      name: "a send whose threadId names another channel",
+      params: { target: "channel:111", threadId: "222" },
       confined: "denied",
     },
     {
-      name: "a top-level turn's reply to its own message",
-      params: { replyTo: "om_trigger" },
-      topLevelTurn: true,
+      channel: "feishu",
+      name: "a send outside its topic",
+      params: { target: "chat:oc_group" },
       confined: "allowed",
     },
     {
-      name: "a top-level turn's reply to another message",
-      params: { replyTo: "om_other" },
-      topLevelTurn: true,
+      channel: "feishu",
+      name: "a send to another chat",
+      params: { target: "chat:oc_other" },
       confined: "denied",
     },
-    {
-      name: "a top-level turn's send into another thread",
-      params: { threadId: "om_other" },
-      topLevelTurn: true,
-      confined: "denied",
-    },
-    {
-      name: "a top-level turn's thread-reply to another message",
-      action: "thread-reply",
-      params: { messageId: "om_other" },
-      topLevelTurn: true,
-      confined: "denied",
-    },
-  ])("judges a Feishu turn: $name", async ({ action = "send", params, confined, ...turn }) => {
-    const { feishuPlugin } = await loadBundledPluginFacade<{ feishuPlugin: ChannelPlugin }>({
-      pluginId: "feishu",
-      artifactBasename: "channel-plugin-api.ts",
+  ])("judges a $channel turn: $name", async ({ channel, action = "send", params, confined }) => {
+    const { artifact, config, context } = sources[channel];
+    const module = await loadBundledPluginFacade<Record<string, ChannelPlugin>>({
+      pluginId: channel,
+      artifactBasename: artifact,
     });
-    registerPlugin(feishuPlugin);
-    const cfg: OpenClawConfig = {
-      channels: { feishu: { appId: "cli_test", appSecret: "test" } },
-    };
-    expect(
-      await decide({
-        cfg,
-        action,
-        params: {
-          channel: "feishu",
-          target: "chat:oc_group",
-          ...(action === "sticker" ? { fileId: "sticker-file" } : { message: "probe" }),
-          ...params,
-        },
-        toolContext: {
-          ...feishuPlugin.threading?.buildToolContext?.({
-            cfg,
-            context: {
-              To: "chat:oc_group",
-              ChatType: "group",
-              CurrentMessageId: "om_trigger",
-              ...(turn.topLevelTurn ? {} : { MessageThreadId: "om_root" }),
-            },
-          }),
-          currentChannelProvider: "feishu",
-        },
-        chatType: "group",
-      }),
-    ).toEqual({ unset: "allowed", confined });
-  });
-
-  it.each<Request>([
-    { name: "its own channel", params: {}, confined: "allowed" },
-    {
-      name: "a thread of its own channel",
-      params: { threadId: "222" },
-      confined: "denied",
-    },
-    {
-      name: "another channel",
-      params: { target: "channel:999" },
-      confined: "denied",
-    },
-  ])("judges a Discord channel turn's sticker to $name", async ({ params, confined }) => {
-    const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
-      pluginId: "discord",
-      artifactBasename: "channel-plugin-api.ts",
-    });
-    registerPlugin(discordPlugin);
-    expect(
-      await decide({
-        cfg: { channels: { discord: { token: "test" } } },
-        action: "sticker",
-        params: { channel: "discord", target: "channel:111", stickerId: ["123"], ...params },
-        toolContext: { currentChannelProvider: "discord", currentChannelId: "channel:111" },
-        chatType: "channel",
-      }),
-    ).toEqual({ unset: "allowed", confined });
+    registerPlugin(module[`${channel}Plugin`] ?? expect.fail(`missing ${channel} plugin`));
+    const plan = (confineChatTypes: "group"[]) =>
+      outcomeOf(
+        runMessageAction({
+          cfg: {
+            channels: { [channel]: config },
+            tools: { message: { crossContext: { confineChatTypes } } },
+          },
+          action,
+          params: { channel, message: "probe", ...params },
+          toolContext: {
+            currentChannelProvider: channel,
+            currentChatType: "group",
+            skipCrossContextDecoration: true,
+            ...context,
+          },
+          requesterAccountId: "default",
+          dryRun: true,
+        }),
+      );
+    expect(await plan([])).toBe("allowed");
+    expect(await plan(["group"])).toBe(confined);
   });
 });

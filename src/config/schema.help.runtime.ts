@@ -650,7 +650,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.message.crossContext.allowAcrossProviders":
     "Allow sends across different providers (default: true). Set false to block cross-provider messaging.",
   "tools.message.crossContext.confineChatTypes":
-    'Conversation types ("direct", "group", "channel") whose turns may only send to their own conversation, on the same provider or any other, regardless of allowWithinProvider and allowAcrossProviders. Use ["group", "channel"] to stop group turns from messaging DMs or other chats while DM turns keep cross-chat sends. A thread is kept only where its placement is known before sending: Microsoft Teams can use the thread it last saved for the same channel, for uploads, for header-bound sends and polls that name only the channel, and where a team or channel replyStyle differs from the global one. Applies to every agent; a per-agent list can add kinds but not remove these. Default: none.',
+    'Conversation types ("direct", "group", "channel") whose turns may only send to their own conversation, on the same provider or any other, regardless of allowWithinProvider and allowAcrossProviders. Use ["group", "channel"] to stop group turns from messaging DMs or other chats while DM turns keep cross-chat sends. Threads and forum topics are not separate conversations. Applies to every agent; a per-agent list can add kinds but not remove these. Default: none.',
   "tools.message.crossContext.marker.enabled":
     "Add a visible origin marker when sending cross-context (default: true).",
   "tools.message.crossContext.marker.prefix":

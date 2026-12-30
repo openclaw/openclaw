@@ -88,19 +88,10 @@ To keep group turns in their own conversation while DM turns can still post else
 
 A turn from a listed type can act only in the chat, group, or channel it came from, whatever the two `allow*` settings say. Turns from other types keep those settings. A global list applies to every agent: an agent's own list can add types but not remove them.
 
-Inside that conversation, a turn in a thread or topic also stays there where OpenClaw knows the final placement before it sends. For a confined turn:
-
-- **Threads and topics:** naming another thread, or asking for the top level from inside a thread, is refused. A turn at the top level of a Slack channel can still use the threads in that channel.
-- **Replies:** a reply can land wherever the answered message is. A turn inside a thread, and any turn on a channel other than Telegram, Discord, or Slack, may answer only the message that started it or its thread's root. On Slack, a thread turn names the root. Leave the reply id out to answer normally. On iMessage, a reply that names the short message id is refused.
-- **Edits, deletes, pins, reactions, unsends, and poll votes:** these stay in the conversation, but may name a message in any of its threads.
-- **`/tools/invoke`:** a call bound to a conversation by its headers is confined too. If the headers do not show whether that conversation is a DM, any listed type confines it. Mattermost does not check which channel holds the post that such a call reacts to.
-
-Some channels choose the thread themselves after this check, so a post can land in another thread, or at the top level, of the same conversation:
-
-- **Microsoft Teams:** a post without a thread can go to the thread Teams last saved for that channel. This affects `upload-file`, sends and polls from a `/tools/invoke` call whose headers name only the channel, and channels where a team or channel `replyStyle` differs from the global one. A target that carries its own `;messageid=` also decides the thread. The post always stays in the same Teams channel.
-- **Feishu:** a send from inside a topic without the topic's `threadId`, or a reply to a withdrawn message, can go to the group instead of the topic.
-
-Confinement needs a known source: a turn with no conversation type or no current conversation, such as some automations, is not confined.
+- **Threads and topics:** the setting makes no promise about them. A group and its forum topics are one conversation, so a turn in one topic can post in another. A Discord thread is a channel of its own.
+- **Replies on Feishu:** a reply goes to the chat that holds the answered message. The setting checks the target, not the reply or thread id.
+- **`/tools/invoke`:** a call bound to a conversation by its headers is confined too. If the headers do not show whether that conversation is a DM, any listed type confines it. Mattermost reactions from these calls are not covered, because they name a post by id alone.
+- **Unknown source:** a turn with no conversation type or no current conversation, such as some automations, is not confined.
 
 These settings cover sends, replies, edits, deletes, and new threads. `confineChatTypes` also covers reactions and unsends. None of them cover reads, admin actions, CLI commands, shell access, or other tools that can post elsewhere, such as `sessions_send` and scheduled jobs. See [Tool policy](/gateway/config-tools/tool-policy).
 

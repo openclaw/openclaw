@@ -232,13 +232,11 @@ describe("outbound policy helpers", () => {
   });
 
   it.each([
-    { action: "react", args: { messageId: "M3" }, expected: "allow" },
-    { action: "react", args: { threadId: "C9" }, expected: /thread="C9"/ },
+    { action: "react", args: { threadId: "C9" }, expected: /target="C9"/ },
     { action: "unsend", args: { chatId: "C9" }, expected: /target="C9"/ },
     { action: "react", args: { chatId: "C1", roomId: "C9" }, expected: /target="C9"/ },
-    { action: "react", args: { roomId: "C1" }, expected: "allow" },
-    { action: "thread-reply", args: { messageId: "M3" }, expected: /reply to message="M3"/ },
-  ] as const)("judges a thread turn's $action with $args", ({ action, args, expected }) => {
+    { action: "react", args: { roomId: "C1", messageId: "M3" }, expected: "allow" },
+  ] as const)("judges a confined $action with $args", ({ action, args, expected }) => {
     const call = (crossContext: CrossContextConfig) => ({
       cfg: { tools: { message: { crossContext } } },
       channel: "workspace",
@@ -248,8 +246,6 @@ describe("outbound policy helpers", () => {
         currentChannelId: "C1",
         currentChannelProvider: "workspace",
         currentChatType: "channel" as const,
-        currentThreadTs: "M1",
-        currentMessageId: "M2",
       },
     });
     expectCrossContextPolicyResult(expected, call({ confineChatTypes: ["channel"] }));
