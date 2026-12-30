@@ -168,9 +168,10 @@ async function startMonitorServer(
       target = options.welcomeNick ?? "bot",
       colonlessBody = false,
       senderNick = "alice",
+      text = "hello",
     ) => {
       sockets[0]!.write(
-        `:${senderNick}!ident@example.org PRIVMSG ${target}${colonlessBody ? " " : " :"}hello\r\n`,
+        `:${senderNick}!ident@example.org PRIVMSG ${target}${colonlessBody ? " " : " :"}${text}\r\n`,
       );
     },
     sendNotice: (target: string, text: string) =>
@@ -270,7 +271,9 @@ describe("IRC automatic reply outcomes", () => {
       const server = await resources.server(startMonitorServer());
       const config: CoreConfig = {
         ...monitorConfig(server.port, "bot", {
-          ...openInboundConfig,
+          dmPolicy: "open",
+          allowFrom: ["*"],
+          channels: ["#openclaw"],
           nickserv: { enabled: false, service: "ReceivingServ" },
           accounts: { Default: {} },
         }),
@@ -279,9 +282,10 @@ describe("IRC automatic reply outcomes", () => {
       };
       setRuntimeConfigSnapshot(config, config);
       await resources.monitor({ config, accountId: "default" });
-      const send = async (sender: string) => {
+      await withinTest(server.joined, signal);
+      const send = async (sender: string, target = "bot", text = "hello") => {
         const completed = observeIngressCompletion(queue);
-        server.sendInbound("bot", false, sender);
+        server.sendInbound(target, false, sender, text);
         await withinTest(completed, signal);
       };
       await send("alice");
@@ -366,7 +370,10 @@ describe("IRC automatic reply outcomes", () => {
         },
       });
       const beforeEnv = dispatch.mock.calls.length;
-      const envOnly: CoreConfig = { ...replacement, channels: undefined };
+      const envOnly: CoreConfig = {
+        ...replacement,
+        channels: { defaults: { groupPolicy: "open" } },
+      };
       vi.stubEnv("IRC_HOST", "environment.example.test");
       vi.stubEnv("IRC_NICK", "environment-bot");
       setRuntimeConfigSnapshot(envOnly, envOnly);
@@ -377,6 +384,21 @@ describe("IRC automatic reply outcomes", () => {
         accountId: "default",
       });
       expect(buildIrcConnectOptions(envAccount)).toEqual(buildIrcConnectOptions(receiving));
+      await send("bob", "#openclaw", "bot: hello");
+      expect(dispatch).toHaveBeenCalledTimes(beforeEnv + 1);
+      const configuredOpen: CoreConfig = {
+        ...envOnly,
+        channels: { ...envOnly.channels, irc: { groupPolicy: "open" } },
+      };
+      setRuntimeConfigSnapshot(configuredOpen, configuredOpen);
+      await send("bob", "#openclaw", "bot: hello");
+      expect(dispatch).toHaveBeenCalledTimes(beforeEnv + 2);
+      expect(dispatch.mock.calls.at(-1)![0].ctx).toMatchObject({
+        ChatType: "group",
+        To: "channel:#openclaw",
+        OriginatingTo: "channel:#openclaw",
+        RawBody: "bot: hello",
+      });
       const dispatchCount = dispatch.mock.calls.length;
       const disabledEnv: CoreConfig = { ...envOnly, channels: { irc: { enabled: false } } };
       setRuntimeConfigSnapshot(disabledEnv, disabledEnv);

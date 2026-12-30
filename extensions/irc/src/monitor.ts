@@ -130,7 +130,8 @@ export async function monitorIrcProvider(
       turnAdoptionLifecycle: IrcIngressLifecycle,
       context: { connectedNick: string; connectionEpoch: string },
     ) => {
-      const cfg = resolveIrcEventConfig(readConfig(), account);
+      const currentCfg = readConfig();
+      const cfg = resolveIrcEventConfig(currentCfg, account);
       if (!cfg) {
         return { kind: "completed" };
       }
@@ -203,7 +204,7 @@ export async function monitorIrcProvider(
       const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
       const { groupPolicy, providerMissingFallbackApplied } =
         resolveAllowlistProviderRuntimeGroupPolicy({
-          providerConfigPresent: cfg.channels?.irc !== undefined,
+          providerConfigPresent: currentCfg.channels?.irc !== undefined,
           groupPolicy: account.config.groupPolicy,
           defaultGroupPolicy,
         });
