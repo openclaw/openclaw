@@ -354,12 +354,12 @@ BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
 After `-` or `--`, only the selected script counts. `sh - -x report` or blank arguments
 may permit only one-time approval.
 
-Upgrades can pause jobs without deleting rules. For unverified interpreters like private Bash,
-approve the executable, arguments and directory separately.
+Upgrades can pause jobs without deleting rules. For unverified interpreters,
+approve the executable, arguments, and directory separately.
 
 PowerShell script rules require verified installations, `-NoProfile` and the approved
-directory. On macOS/Linux, direct node `-File` approvals can omit arguments.
-Renew from the job definition, including no-argument jobs. Never test by dropping arguments.
+directory. Older direct node `-File` approvals on macOS/Linux may omit arguments.
+Renew from job definitions, including no-argument jobs. Never test by dropping arguments.
 
 Double-quote spaced or empty `cmd.exe` arguments. Review profiles, directory changes
 and `-PSConsoleFile` in full. Nodes recheck script and console files.
