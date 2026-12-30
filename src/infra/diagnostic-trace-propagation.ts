@@ -8,7 +8,7 @@ import {
   getActiveDiagnosticTraceContext,
   isValidDiagnosticTraceFlags,
   runWithDiagnosticTraceContext,
-  runWithUnsampledDiagnosticParent,
+  runWithDiagnosticSpanParent,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
@@ -168,8 +168,8 @@ export function runWithBackgroundCompletionTrace<T>(
     }
   };
   const flags = end && bridge && resolveExportedTraceContext(bridge, trace)?.traceFlags;
-  return isValidDiagnosticTraceFlags(flags) && (Number.parseInt(flags, 16) & 1) === 0
-    ? runWithUnsampledDiagnosticParent(trace, flags, execute)
+  return isValidDiagnosticTraceFlags(flags)
+    ? runWithDiagnosticSpanParent(trace, flags, execute)
     : runWithDiagnosticTraceContext(trace, execute);
 }
 

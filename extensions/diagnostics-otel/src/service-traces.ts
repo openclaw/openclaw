@@ -214,7 +214,7 @@ export function createDiagnosticsTraceRuntime(
     context: DiagnosticTraceContext | undefined,
     span: ReturnType<typeof tracer.startSpan>,
   ) => {
-    if (!context?.spanId || !span.isRecording()) {
+    if (!context?.spanId) {
       return;
     }
     const exported = span.spanContext();
@@ -253,7 +253,13 @@ export function createDiagnosticsTraceRuntime(
         (evt.type === "tool.execution.started" || evt.type === "model.call.started");
       return traceContext && !preloadedStart ? ROOT_CONTEXT : undefined;
     }
-    if (evt.type === "model.usage" && evt.purpose === "conversation-label") {
+    if (
+      (evt.type === "model.usage" ||
+        evt.type === "model.call.started" ||
+        evt.type === "model.call.completed" ||
+        evt.type === "model.call.error") &&
+      evt.purpose === "conversation-label"
+    ) {
       const owner = ownerFor(traceContext, parentSpanId);
       if (owner?.kind === "turn") {
         const { span } = owner;
@@ -340,10 +346,9 @@ export function createDiagnosticsTraceRuntime(
     if (context?.spanId) {
       activeTrustedSpans.set(context.spanId, span);
       if (
-        (evt.type === "run.started" ||
-          evt.type === "harness.run.started" ||
-          evt.type === "message.dispatch.started") &&
-        span.isRecording()
+        evt.type === "run.started" ||
+        evt.type === "harness.run.started" ||
+        evt.type === "message.dispatch.started"
       ) {
         owners.set(span, { kind: "turn", trace: context });
       }

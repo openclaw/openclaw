@@ -729,7 +729,7 @@ test.each(["completed", "error"] as const)(
   30_000,
 );
 
-test("keeps request IDs on warnings when the sampler drops background spans", async () => {
+test.each([0, 1])("keeps caller IDs on warnings at sampleRate %s", async (sampleRate) => {
   const receiver = startLocalOtlpReceiver();
   const port = await receiver.listen();
   onTestFinished(() => receiver.close());
@@ -739,7 +739,7 @@ test("keeps request IDs on warnings when the sampler drops background spans", as
     traces: true,
     logs: true,
     configure(fixture) {
-      fixture.config.diagnostics!.otel!.sampleRate = 0;
+      fixture.config.diagnostics!.otel!.sampleRate = sampleRate;
     },
   });
   const request = createDiagnosticTraceContext();
@@ -753,11 +753,24 @@ test("keeps request IDs on warnings when the sampler drops background spans", as
   });
   await waitForDiagnosticEventsDrained();
   await service.stop?.(ctx);
-  expect(receiver.capturedSpans).toEqual([]);
   expect(receiver.capturedLogRecords).toHaveLength(3);
   for (const record of receiver.capturedLogRecords) {
     expect(record).toMatchObject({ traceId: request.traceId, spanId: request.spanId });
   }
+  expect(
+    receiver.capturedSpans
+      .filter((span) => !span.parentSpanId)
+      .map((span) => span.name)
+      .toSorted(),
+  ).toEqual(
+    sampleRate === 0
+      ? []
+      : [
+          "openclaw.conversation_label.run",
+          "openclaw.skill_diet.run",
+          "openclaw.skill_workshop_review.run",
+        ],
+  );
 });
 
 test("does not resample attempts after a fractional sampler drops their operation", async () => {
@@ -795,6 +808,32 @@ test("does not resample attempts after a fractional sampler drops their operatio
   );
   emit({ type: "run.completed", ...runBase, ...completed, trace: caller });
   await waitForDiagnosticEventsDrained();
+  for (const kind of ["run", "harness.run", "message"] as const) {
+    const owner = createDiagnosticTraceContext();
+    const event = { ...runBase, trace: owner, harnessId: "openclaw", channel: "web" };
+    roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
+    if (kind === "message") {
+      emit({ type: "message.processed", ...event, ...completed });
+    } else {
+      emit({ type: kind === "run" ? "run.started" : "harness.run.started", ...event });
+    }
+    await waitForDiagnosticEventsDrained();
+    const label = () =>
+      runWithDiagnosticTraceContext(owner, () =>
+        runOtelBackgroundCompletion("conversation-label", undefined, true),
+      );
+    await label();
+    if (kind !== "message") {
+      emit({
+        type: kind === "run" ? "run.completed" : "harness.run.completed",
+        ...event,
+        ...completed,
+      });
+      await waitForDiagnosticEventsDrained();
+      await label();
+    }
+    await waitForDiagnosticEventsDrained();
+  }
   roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
   await runWithWorkshopTrace({}, "skill-workshop-review", async () => {
     const harness = {
@@ -809,7 +848,7 @@ test("does not resample attempts after a fractional sampler drops their operatio
   await runOtelBackgroundCompletion("skill-diet", undefined, true);
   await waitForDiagnosticEventsDrained();
   await service.stop?.(ctx);
-  expect.soft(roots).toHaveBeenCalledTimes(8);
+  expect.soft(roots).toHaveBeenCalledTimes(11);
   const spans = receiver.capturedSpans;
   expect(spans.map((span) => span.name).toSorted()).toEqual([
     "openclaw.model.call",
@@ -1132,7 +1171,9 @@ test("keeps label attempts on the requesting turn even after it ends", async () 
   const turn = { ...runBase, trace: createDiagnosticTraceContext() };
   emit({ type: "run.started", ...turn });
   const label = (owner = turn.trace) =>
-    runWithDiagnosticTraceContext(owner, () => runOtelBackgroundCompletion("conversation-label"));
+    runWithDiagnosticTraceContext(owner, () =>
+      runOtelBackgroundCompletion("conversation-label", undefined, true),
+    );
   await waitForDiagnosticEventsDrained();
   await label();
   await label(createChildDiagnosticTraceContext(turn.trace));
@@ -1167,13 +1208,16 @@ test("keeps label attempts on the requesting turn even after it ends", async () 
     (span) => span.name === "openclaw.run" || span.name === "openclaw.message.processed",
   )) {
     const calls = spans.filter((span) => span.parentSpanId === root.spanId);
-    expect(calls).toHaveLength(root.name === "openclaw.run" ? 6 : root.parentSpanId ? 4 : 2);
+    const attempts = root.name === "openclaw.run" ? 6 : root.parentSpanId ? 4 : 2;
+    expect(calls.map((call) => call.name).toSorted()).toEqual([
+      ...Array<string>(attempts).fill("openclaw.model.call"),
+      ...Array<string>(attempts).fill("openclaw.model.usage"),
+    ]);
     for (const call of calls) {
-      expect(call).toMatchObject({
-        name: "openclaw.model.usage",
-        traceId: root.traceId,
-        attributes: { "openclaw.purpose": "conversation-label" },
-      });
+      expect(call.traceId).toBe(root.traceId);
+      if (call.name === "openclaw.model.usage") {
+        expect(call.attributes["openclaw.purpose"]).toBe("conversation-label");
+      }
       expect(call.attributes["openclaw.parent_missing"]).toBeUndefined();
     }
   }
