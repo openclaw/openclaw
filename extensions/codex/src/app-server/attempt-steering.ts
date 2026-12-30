@@ -108,6 +108,7 @@ export type CodexSteeringQueueOptions = Pick<
 > & {
   currentInboundContext?: AgentHarnessQueueMessageOptions["currentInboundContext"] & {
     refreshQueuedMessage?: (prompt: string) => Promise<{ prompt: string } | undefined>;
+    omitWithdrawnQuotedMedia?: () => boolean;
   };
 };
 
@@ -309,6 +310,9 @@ export function createCodexSteeringQueue(params: {
             if (edit) {
               item.text = edit.prompt;
             }
+          }
+          if (item.currentInboundContext?.omitWithdrawnQuotedMedia?.()) {
+            Object.assign(item, { images: [], imageOrder: [], media: [] });
           }
           prepared.push(
             Object.assign(item, {

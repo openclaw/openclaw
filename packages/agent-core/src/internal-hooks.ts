@@ -116,6 +116,12 @@ export function setInternalSteeringPreparation(
   steeringPreparations.set(message, prepare);
 }
 
+export function getInternalSteeringPreparation(
+  message: AgentMessage,
+): SteeringPreparation | undefined {
+  return steeringPreparations.get(message);
+}
+
 export function hasInternalSteeringPreparation(message: AgentMessage): boolean {
   return steeringPreparations.has(message);
 }

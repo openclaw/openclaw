@@ -55,6 +55,7 @@ import {
 import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
 import { isFollowupRunAborted, type QueuedSteeringContext } from "./queue/types.js";
+import { hasWithdrawnQuotedMedia } from "./queued-message-refresh.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
@@ -412,6 +413,7 @@ export async function runActiveReplySteer(
             ...context,
             refreshQueuedMessage: followupRun.refreshQueuedMessage,
             consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
+            omitWithdrawnQuotedMedia: () => hasWithdrawnQuotedMedia(followupRun),
           }
         : context;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {

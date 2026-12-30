@@ -49,6 +49,7 @@ import {
   resolveFollowupAbortSignal,
   type InternalFollowupRun,
 } from "./queue/types.js";
+import { hasWithdrawnQuotedMedia } from "./queued-message-refresh.js";
 import {
   prepareReplySourceAdmission,
   prepareReplySystemPrincipalAuthority,
@@ -482,6 +483,14 @@ export async function prepareReplyAgentTurn<TConfigured>(
           turn.queued.prompt = edit.prompt;
           turn.queued.transcriptPrompt = edit.transcriptPrompt;
         }
+      }
+      if (queuedSource && hasWithdrawnQuotedMedia(queuedSource)) {
+        Object.assign(turn.queued, {
+          images: [],
+          imageOrder: [],
+          media: [],
+          mediaImageLayout: undefined,
+        });
       }
       const releaseInput = await prepareReplySourceAdmission({
         operation,

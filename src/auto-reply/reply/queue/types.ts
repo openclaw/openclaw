@@ -97,6 +97,7 @@ export type QueuedSteeringContext = SteeringInboundContext & {
   ) => Promise<
     { prompt: string; transcriptPrompt: string; message: PersistedUserTurnMessage } | undefined
   >;
+  omitWithdrawnQuotedMedia?: () => boolean;
 };
 
 export type QueuedThreadStarter = {

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import {
+  getInternalSteeringPreparation,
   separateRequestInputs,
   setInternalSteeringPreparation,
 } from "../../../packages/agent-core/src/internal-hooks.js";
@@ -35,7 +36,6 @@ import {
   isOpenClawSystemUpdateMessage,
   orderSystemUpdateMessages,
   resolvePendingRuntimeContextReplay,
-  type CurrentInboundPromptContext,
 } from "../internal-runtime-context.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { stripFrontmatter } from "../utils/frontmatter.js";
@@ -450,7 +450,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     imageOrder?: PromptImageOrderEntry[],
     queueIdentity?: string,
     canInject?: () => boolean,
-    currentInboundContext?: CurrentInboundPromptContext,
+    currentInboundContext?: QueuedSteeringContext,
     prepareInjection?: () => Promise<void>,
     onAccepted?: () => void,
     timing?: "after-tool" | "after-step",
@@ -509,6 +509,18 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
                 refresh.finish(false);
                 throw error;
               }
+            });
+          }
+          const omitQuotedMedia = currentInboundContext?.omitWithdrawnQuotedMedia;
+          if (omitQuotedMedia) {
+            const prepare = getInternalSteeringPreparation(message);
+            setInternalSteeringPreparation(message, async (signal, batchStartedAt) => {
+              const finish = await prepare?.(signal, batchStartedAt);
+              if (omitQuotedMedia() && Array.isArray(message.content)) {
+                message.content = message.content.filter((block) => block.type !== "image");
+                attachRuntimePromptMediaFacts(message, []);
+              }
+              return finish;
             });
           }
           if (promptInputMedia({ media, userTurnTranscriptRecorder }).audio) {

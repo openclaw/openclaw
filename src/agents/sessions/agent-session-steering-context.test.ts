@@ -369,6 +369,57 @@ it.each(["live", "checkpoint"])(
   },
 );
 
+it.each(["live", "checkpoint"])(
+  "drops a quoted photo withdrawn before the %s steering boundary",
+  async (route) => {
+    const { session } = await createTestSession();
+    installTranscriptBoundary(session, { sessionVersion: 4 });
+    const workspaceDir = tempDirs.make("withdrawn-quote-");
+    const path = join(workspaceDir, "quoted.png");
+    writeFileSync(
+      path,
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAALElEQVR4nAXBgQAAAAzDsJKMZCQnOdghivUEwWBxQGpq6xRZs3adRc6cPece44sU8XXHMB4AAAAASUVORK5CYII=",
+        "base64",
+      ),
+    );
+    const held = holdInitialRequest("Done");
+    const steered = createDeferredCore<Context["messages"]>();
+    let withdrawn = false;
+    await withHeldPrompt(session, held, async (queue) => {
+      await queue("Describe this", {
+        images: [{ type: "image", data: "cXVvdGVk", mimeType: "image/png" }],
+        media: [{ path, contentType: "image/png", source: "quote" }],
+        currentInboundContext: { text: "", omitWithdrawnQuotedMedia: () => withdrawn },
+      });
+      withdrawn = true;
+      if (route === "live") {
+        streamMocks.streamSimple.mock.calls[0]?.[2]?.onActiveResponse?.({
+          steer: async (messages) => {
+            steered.resolve([...messages]);
+            return true;
+          },
+          needsContinuation: () => true,
+        });
+        await steered.promise;
+      }
+    });
+    const contexts = held.requests.slice(1);
+    if (route === "live") {
+      contexts.push({ messages: await steered.promise });
+    }
+    expect(JSON.stringify(contexts)).toContain("Describe this");
+    for (const context of contexts) {
+      const provider = await materializeProviderContext({
+        context,
+        workspaceDir,
+        localRoots: [workspaceDir],
+      });
+      expect(JSON.stringify(provider.messages)).not.toContain('"type":"image"');
+    }
+  },
+);
+
 it("keeps every context when all steering messages drain together", async () => {
   const held = holdInitialRequest("Steering received");
   const { session } = await createTestSession();

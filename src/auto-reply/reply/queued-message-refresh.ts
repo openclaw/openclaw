@@ -7,7 +7,17 @@ import {
   isFollowupRunAborted,
   resolveFollowupAbortSignal,
   type FollowupRun,
+  type InternalFollowupRun,
 } from "./queue/types.js";
+
+export function hasWithdrawnQuotedMedia(source: InternalFollowupRun): boolean {
+  const media = source.media ?? [];
+  return (
+    source.pendingGroupHistory?.replyTarget?.snapshot?.()?.body === null &&
+    media.length > 0 &&
+    media.every((fact) => fact.source === "quote")
+  );
+}
 
 export function bindQueuedMessageRefresh(
   source: FollowupRun,

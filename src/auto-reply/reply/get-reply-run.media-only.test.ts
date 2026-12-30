@@ -107,7 +107,12 @@ import { prepareReplyConversation } from "./prompt-session-context.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "./queue.js";
 import { resolveFollowupAuthorizationKey } from "./queue/delivery-context.js";
 import { getExistingFollowupQueue, clearFollowupQueue } from "./queue/state.js";
-import { resolveFollowupAbortSignal, type FollowupRun } from "./queue/types.js";
+import {
+  resolveFollowupAbortSignal,
+  type FollowupRun,
+  type InternalFollowupRun,
+  type QueuedGroupHistory,
+} from "./queue/types.js";
 import { bindReplySourceInput } from "./reply-source-binding.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 import {
@@ -1531,6 +1536,65 @@ describe("runPreparedReply media-only handling", () => {
       content: "timestamped followup",
       timestamp: 1_710_000_000_000,
     });
+  });
+
+  it("drops a quoted photo withdrawn while its question waits in the queue", async () => {
+    const key = "withdrawn-quoted-photo";
+    let withdrawn = false;
+    const pendingGroupHistory: QueuedGroupHistory = {
+      owner: Symbol("quoted-photo"),
+      key,
+      own: [],
+      carried: [],
+      spare: 0,
+      includesSender: () => true,
+      replyTarget: {
+        entry: { messageId: "alice-photo", sender: "Alice", body: "" },
+        original: "Quoted photo",
+        snapshot: () =>
+          withdrawn ? { messageId: "alice-photo", senderIds: ["alice"], body: null } : undefined,
+        renderEdit: () => undefined,
+      },
+    };
+    vi.mocked(buildInboundUserContext).mockReturnValue({
+      text: "Quoted photo",
+      hasHistory: false,
+      pendingGroupHistory,
+    });
+    vi.mocked(resolveAgentTurnAttachments).mockResolvedValueOnce({
+      attachments: [{ data: "cXVvdGVk", mediaType: "image/png" }],
+      attachmentIndexes: [0],
+      recentHistoryImages: [],
+    });
+    const media = [{ path: "/tmp/quoted.png", contentType: "image/png", source: "quote" as const }];
+    await runPrepared({
+      ...turn(
+        "Describe this",
+        { OriginatingChannel: "whatsapp", OriginatingTo: "group@g.us", ChatType: "group" },
+        { Provider: "whatsapp", media },
+        { media },
+      ),
+      sessionKey: key,
+    });
+    const { followupRun } = requireRunReplyAgentCall();
+    expect(followupRun.images).toHaveLength(1);
+    await replaceSessionEntry(
+      { agentId: "default", sessionKey: key, storePath: resolveSessionStorePathCore() },
+      { sessionId: followupRun.run.sessionId, updatedAt: 1 },
+    );
+    expect(enqueueFollowupRun(key, followupRun, { mode: "followup", debounceMs: 0 })).toBe(true);
+    withdrawn = true;
+    let submitted: InternalFollowupRun | undefined;
+    getFollowupTurnTestState().execute.mockImplementationOnce(async (params) => {
+      submitted = params.followupRun;
+      return { runId: key, outcome: { kind: "rejected", payload: { text: "done" } } };
+    });
+    scheduleFollowupDrain(key, async (queued) => {
+      await executeQueuedFollowupTurnForTest(queued, { runId: key, admit: true });
+    });
+    await expectDefined(followupRun.controllerInput, "queued photo").settlement.promise;
+    expect(submitted?.images).toEqual([]);
+    expect(submitted?.media).toEqual([]);
   });
 
   it("projects partially hydrated current images into the runner and transcript layout", async () => {

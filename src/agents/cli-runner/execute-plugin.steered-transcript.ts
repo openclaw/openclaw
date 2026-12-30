@@ -65,7 +65,8 @@ export function createSteeredCliMessageInjection(params: {
         : undefined;
       const text = edit?.prompt ?? originalText;
       const message = edit?.message ?? (await recorder?.resolveMessage());
-      const images = hasPromptImageInput(options)
+      const imageOptions = inboundContext?.omitWithdrawnQuotedMedia?.() ? undefined : options;
+      const images = hasPromptImageInput(imageOptions)
         ? await loadCliPromptImages({
             prompt: text,
             workspaceDir: params.context.params.workspaceDir,

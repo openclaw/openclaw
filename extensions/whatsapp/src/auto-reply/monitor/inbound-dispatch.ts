@@ -244,6 +244,11 @@ export async function prepareWhatsAppInboundContext(params: {
       ? { authorized: params.command.authorized }
       : undefined;
   const quotedContact = params.visibleReplyTo?.contact;
+  const quotedPhoto =
+    params.visibleReplyTo &&
+    params.msg.quote?.media &&
+    params.msg.payload.media?.kind === "image" &&
+    !params.msg.payload.channelStructuredContext?.some((entry) => entry.type === "media");
   const isSelf = params.msg.platform.fromMe === true;
   const senderName = normalizeOptionalString(params.sender.name);
   const conversationLabel =
@@ -257,6 +262,7 @@ export async function prepareWhatsAppInboundContext(params: {
             id: params.visibleReplyTo.id,
             body: params.visibleReplyTo.body,
             sender: params.visibleReplyTo.sender?.label ?? undefined,
+            media: quotedPhoto ? media : undefined,
             structuredContext: quotedContact
               ? [
                   {
@@ -273,7 +279,7 @@ export async function prepareWhatsAppInboundContext(params: {
       groupSystemPrompt: params.groupSystemPrompt,
       channelStructuredContext: params.msg.payload.channelStructuredContext,
     },
-    media,
+    media: quotedPhoto ? undefined : media,
     messageId: eventId,
     timestamp: params.msg.event.timestamp,
     from: conversationId,
