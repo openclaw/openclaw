@@ -290,7 +290,9 @@ and settings. OpenClaw never continues automatically.
 
 Requests, tokens, spend, and the remaining monthly budget appear in `/status`, the
 usage UI, and `openclaw status --usage`. Other clients on the same policy share the
-budget. A failed quota lookup does not block model calls.
+budget. A failed quota lookup does not block model calls. If OpenAI or Anthropic
+reports exhausted credits or a spending cap in a `429`, OpenClaw can try another
+configured provider on the same key unless you pinned the model.
 
 ## Pool dashboard
 
