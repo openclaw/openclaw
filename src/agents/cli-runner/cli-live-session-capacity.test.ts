@@ -149,23 +149,27 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     }
   });
 
-  it("checks the memory floor for a retired process but not for a settings change", async () => {
-    expect(registerBusyLiveSession("replaced")).toBeUndefined();
-    const capability = createCliLiveSessionCapability({
-      context: buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "replaced" }),
-      argv: ["claude", "-p"],
-      env: {},
-      beginCapture: () => {},
-      abortSignal: new AbortController().signal,
-    });
-    expect(capability.current()).toBeDefined();
-    await expect(capability.restart()).resolves.toBeUndefined();
-    expect(capability.current()).toBeUndefined();
+  it("rechecks the memory floor only when the admitted process was retired", async () => {
+    const createCapability = () =>
+      createCliLiveSessionCapability({
+        context: buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "replaced" }),
+        argv: ["claude", "-p"],
+        env: {},
+        beginCapture: () => {},
+        abortSignal: new AbortController().signal,
+      });
+    await expect(createCapability().restart()).resolves.toBeUndefined();
 
     expect(registerBusyLiveSession("replaced")).toBeUndefined();
-    capability.current()?.close("restart");
-    expect(capability.current()).toBeUndefined();
-    await expect(capability.restart()).rejects.toMatchObject({
+    const settingsChange = createCapability();
+    await expect(settingsChange.restart()).resolves.toBeUndefined();
+    expect(settingsChange.current()).toBeUndefined();
+
+    expect(registerBusyLiveSession("replaced")).toBeUndefined();
+    const recovery = createCapability();
+    recovery.current()?.close("restart");
+    expect(recovery.current()).toBeUndefined();
+    await expect(recovery.restart()).rejects.toMatchObject({
       code: "cli_live_session_host_memory",
     });
   });
