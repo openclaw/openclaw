@@ -165,12 +165,11 @@ function readMobileUiAction(input: Record<string, unknown>): MobileUiAction {
   }
 }
 
-function isEligibleMobileUiNode(node: NodeListNode): boolean {
+export function hasMobileUiNodeCapabilities(node: NodeListNode): boolean {
   const platform = normalizeOptionalLowercaseString(node.platform) ?? "";
   const caps = Array.isArray(node.caps) ? node.caps : [];
   const commands = Array.isArray(node.commands) ? node.commands : [];
   return (
-    node.connected === true &&
     platform.startsWith("android") &&
     caps.some(
       (capability) =>
@@ -418,7 +417,7 @@ export function createMobileUiTool(options?: { idempotencyScope?: string }): Any
         const node = resolveEligibleNodeFromList(
           await listNodes(gatewayOpts, signal),
           explicitNode,
-          isEligibleMobileUiNode,
+          (candidate) => candidate.connected === true && hasMobileUiNodeCapabilities(candidate),
           MOBILE_UI_NODE_MESSAGES,
         );
 
