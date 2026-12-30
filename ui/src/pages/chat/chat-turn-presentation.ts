@@ -225,7 +225,6 @@ function failedAttemptGroups(turn: TurnRenderItem[]): ReadonlySet<MessageGroup> 
     if (ownOutcome !== undefined || group.runId !== undefined) {
       followingRunId = group.runId;
     }
-    // An earlier outcome of a known run outranks a later untagged reply.
     const settledEarlier =
       group.runId !== undefined && (firstBoundary.get(group.runId) ?? index) < index;
     const outcome =

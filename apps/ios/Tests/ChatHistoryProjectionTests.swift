@@ -666,7 +666,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
         model.replaceMessages(history)
         let transcript = self.checked(self.inputs(model))
         XCTAssertEqual(transcript.rows.count, 4)
-        let media = try XCTUnwrap(transcript.rows.dropFirst().first?.workMessage)
+        let media = try XCTUnwrap(transcript.rows.dropFirst(2).first?.workMessage)
         XCTAssertEqual(media.content.map(\.type), ["image"])
         XCTAssertEqual(transcript.replyLines[media.presentationID]?.name, "Alex")
         let question = try XCTUnwrap(transcript.rows.last?.workMessage)

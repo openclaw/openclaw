@@ -429,6 +429,18 @@
       ],
       "worked": ["call-a"],
       "inline": ["answer-a", "partial-a"]
+    },
+    {
+      "name": "explicit final answer directly followed by a stopped one in the same run",
+      "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "Check the notes."}], "timestamp": 1000, "__openclaw": {"id": "m1", "seq": 1, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "toolCall", "id": "call-a", "name": "read", "arguments": {}}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "toolUse", "timestamp": 2000, "__openclaw": {"id": "m2", "seq": 2, "runId": "r"}},
+        {"role": "toolResult", "toolCallId": "call-a", "toolName": "read", "content": [{"type": "text", "text": "output"}], "isError": false, "timestamp": 3000, "__openclaw": {"id": "m3", "seq": 3, "runId": "r"}},
+        {"role": "assistant", "content": [{"type": "text", "text": "answer-a"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "stopReason": "stop", "timestamp": 4000, "__openclaw": {"id": "m4", "seq": 4, "runId": "r"}, "phase": "final_answer"},
+        {"role": "assistant", "content": [{"type": "text", "text": "partial-a"}], "provider": "openrouter", "model": "qwen/qwen4-35b-a3b", "openclawAbort": {"aborted": true}, "stopReason": "stop", "timestamp": 7000, "__openclaw": {"id": "m7", "seq": 7, "runId": "r"}, "phase": "final_answer"}
+      ],
+      "worked": ["call-a"],
+      "inline": ["answer-a", "partial-a"]
     }
   ]
 }

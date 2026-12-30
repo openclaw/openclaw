@@ -499,7 +499,9 @@ function groupChatItemSegment(
     const splitsReplyOutcome =
       role === "assistant" &&
       currentGroup?.role === "assistant" &&
-      preparation.assistantMessageKind(item.message, visibleContent) === "reply" &&
+      ["reply", "final_answer"].includes(
+        preparation.assistantMessageKind(item.message, visibleContent),
+      ) &&
       endsInFailure(currentGroup.messages.at(-1)?.message) !== endsInFailure(item.message);
 
     const next = preparedItems[index + 1];

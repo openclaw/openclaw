@@ -366,7 +366,6 @@ extension ChatTranscriptRow {
                 later[runID] = ownOutcome
             }
             if ownOutcome != nil || runID != nil { followingRunID = runID }
-            // An earlier outcome of a known run outranks a later untagged reply.
             let settledEarlier = runID.flatMap { firstBoundary[$0] }.map { $0 < cursor } ?? false
             let untagged = settledEarlier ? nil : later[String?.none]
             switch ownOutcome ?? later[runID ?? followingRunID] ?? untagged {
@@ -625,7 +624,7 @@ extension ChatTranscriptRow {
             let runID = inputRunID ?? replies.last(where: \.isCompletedFoldReply)?.workRunID ??
                 (replyRuns.count == 1 ? replyRuns.first : nil)
             finalIndexes.append(continuations[index] == nil ? turn.lastIndex(where: { row in
-                guard let reply = row.workMessage, reply.isCompletedFoldReply else { return false }
+                guard let reply = row.workMessage, reply.isCompletedFoldReply, reply.isFinalReply else { return false }
                 return acceptsReply(reply) && reply.belongsToWorkRun(runID, allowUnknown: true)
             }) : nil)
             return runID
