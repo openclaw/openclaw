@@ -7,6 +7,7 @@ import {
   buildCodexSafeDenyThreadConfigPatch,
   deniesCodexNativeWebSearch,
 } from "../../native-tool-policy.js";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexAppServerClient } from "./client.js";
 import {
   buildCodexDefaultCollaborationPolicy,
@@ -40,6 +41,7 @@ import {
   type JsonValue,
 } from "./protocol.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
+import { resolveScheduledCodexAppGrant } from "./scheduled-app-grant.js";
 import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
 import { fingerprintJsonObject } from "./thread-fingerprints.js";
 import {
@@ -157,7 +159,8 @@ export type CodexThreadConfigurationContext = CodexThreadPromptContext &
     | "scheduledRuntimeAuthority"
     | "requireWorkspaceOnly"
     | "trigger"
-  >;
+  > &
+  Pick<CodexRunAttemptParams, "scheduledOwnerToolPolicyRestricted">;
 
 export function buildCodexThreadConfiguration(
   params: CodexThreadConfigurationContext,
@@ -504,7 +507,7 @@ export function buildCodexRuntimeThreadConfigForRun(
         params.requireWorkspaceOnly === true
         ? buildCodexRestrictedToolConfigPatch(
             restrictedToolSurfaceMcpServerNames,
-            Boolean(params.scheduledRuntimeAuthority) &&
+            Boolean(resolveScheduledCodexAppGrant(params)) &&
               !isCodexResponsesOAuthRun(params) &&
               params.requireWorkspaceOnly !== true,
           )

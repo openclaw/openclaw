@@ -280,7 +280,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
               mergedPost,
               last.payload,
               admissionLifecycle,
-              entries.length > 1 ? entries.map((entry) => entry.post.id) : undefined,
+              entries.map((entry) => entry.post),
             );
           }
           if (shutdown.signal.aborted || admissionLifecycle.abortSignal.aborted) {

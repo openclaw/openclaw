@@ -467,6 +467,30 @@ describe("release validation no-push transport", () => {
     ).toBeUndefined();
   });
 
+  it("reuses repo E2E objects only for the same trusted repository and commit", () => {
+    const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml");
+    for (const name of ["build", "test"]) {
+      const build = job(repo, name);
+      const local = step(build, "Materialize trusted artifact harness");
+      const remote = step(build, "Checkout trusted artifact harness");
+      expect(local.env?.HARNESS_PATHS).toBe(remote.with?.["sparse-checkout"]);
+      for (const [repository, ref, reuse] of [
+        ["openclaw/openclaw", "abc", true],
+        ["openclaw/openclaw", "def", false],
+        ["other/openclaw", "abc", false],
+      ] as const) {
+        const context = {
+          eventName: "workflow_dispatch" as const,
+          repository,
+          runAttempt: 1,
+          inputs: { ref, workflow_sha: "abc", workflow_repository: "openclaw/openclaw" },
+        };
+        expect(evaluateWorkflowCondition(local.if ?? "true", context)).toBe(reuse);
+        expect(evaluateWorkflowCondition(remote.if ?? "true", context)).toBe(!reuse);
+      }
+    }
+  });
+
   it("uploads only public repo E2E timeout diagnostics after failure", () => {
     const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml");
     const test = job(repo, "test");
@@ -574,8 +598,7 @@ describe("release validation no-push transport", () => {
             expected ? "ubuntu-24.04" : "blacksmith-8vcpu-ubuntu-2404",
           );
           for (const runtime of ["node", "bun"]) {
-            const smaller =
-              pipeline === "validate_repo_e2e_gateway" && phase === "build" && runtime === "node";
+            const smaller = pipeline === "validate_repo_e2e_gateway" && runtime === "node";
             const labels = expected ? "ubuntu-24.04" : smaller ? "boat-large" : "boat-xlarge";
             expect(select("boat", runtime)).toBe(labels);
             expect(select("boat", runtime, "release")).toEqual({ group: "release", labels });

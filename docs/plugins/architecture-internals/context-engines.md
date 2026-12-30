@@ -114,6 +114,25 @@ export default function (api) {
 }
 ```
 
+### Recovery request boundary
+
+During forced `compact()` calls with `reason: "budget"` or `reason: "overflow"`,
+`runtimeContext.requestFromEntryId?: string` identifies the original admitted user
+transcript entry for the active request. It does not identify the latest user-role
+message, which may be an inter-session notification.
+
+If you declare `info.acceptedHostParams`, include `"runtimeContext"` to receive this
+hint. The host supplies it only when the admission matches the active agent,
+session key, session ID, and transcript store, and the entry ID is nonblank. No
+admission receipt or additional storage paths are exposed by this hint.
+
+Before using the ID as a request boundary, check that it identifies a visible
+user message in the transcript snapshot your plugin is compacting. The hint is
+optional: it can be absent when there is no matching admission, including after a
+session rotation. When compaction switches transcript targets, the hint is removed
+before follow-up maintenance. Handle absence and a failed snapshot check
+explicitly; neither provides a verified request boundary.
+
 ### Compaction progress
 
 Plugin-owned `compact()` calls normally have one

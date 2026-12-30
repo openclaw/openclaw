@@ -143,6 +143,41 @@ it("keeps pending evidence when the protected publisher fails in a conditional c
     "GATES_MODE=remote_crabbox_aws_pending\n",
   );
 });
+
+it("skips Node for ordinary changes and rechecks release paths on each plan", () => {
+  const result = runGatesBash(
+    `
+PR_MAIN_SHA=main
+pr_git() {
+  case "$1" in
+    merge-base) echo base ;;
+    diff) printf '%s' "$files" ;;
+    *) return 1 ;;
+  esac
+}
+plan() {
+  files="$1"
+  derive_prepare_gate_change_plan || return 1
+  echo "$PREPARE_GATE_CHANGELOG_UPDATE $PREPARE_GATE_CHANGELOG_ONLY"
+}
+plan CHANGELOG.md
+plan docs/CHANGELOG.md
+plan $'src/app.ts\\nCHANGELOG/records/2026.9.1.md'
+node() { return 17; }
+plan docs/guide.md
+if plan CHANGELOG/Unreleased.md; then exit 99; fi
+`,
+    { gatesOnly: true },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout.trim().split("\n")).toEqual([
+    "true true",
+    "false false",
+    "true false",
+    "false false",
+  ]);
+});
+
 it("scans changed files without temporary input storage", () => {
   const { repoDir: workDir, headSha } = makeRetryRepo();
   writeFileSync(join(workDir, ".local", "pr-meta.env"), "PR_AUTHOR=steipete\n");
@@ -150,7 +185,13 @@ it("scans changed files without temporary input storage", () => {
     [
       "enter_worktree() { :; }",
       "checkout_prep_branch() { :; }",
-      changePlan(headSha, "$'CHANGELOG.md\\nchangelog/fragments/stale.md'", true, true),
+      "shopt -s failglob",
+      changePlan(
+        headSha,
+        "$'changelog/fragments/first note.md\\ndocs/changelog/fragments/skip.md\\nCHANGELOG.md\\nchangelog/fragments/*.md'",
+        true,
+        true,
+      ),
       "prepare_gates 4242",
     ].join("\n"),
     {
@@ -160,9 +201,27 @@ it("scans changed files without temporary input storage", () => {
   );
 
   expect(result.status).toBe(1);
-  expect(result.stdout, result.stderr).toContain("Unsupported changelog fragment files detected:");
-  expect(result.stdout).toContain("changelog/fragments/stale.md");
+  expect(result.stdout, result.stderr).toBe(
+    [
+      "Unsupported changelog fragment files detected:",
+      "changelog/fragments/first note.md",
+      "changelog/fragments/*.md",
+      "",
+      "Move release-note context into the PR body or commit message and remove changelog/fragments files.",
+      "",
+    ].join("\n"),
+  );
   expect(result.stderr).not.toContain("cannot create temp file");
+  expect(existsSync(join(workDir, ".local/gates.env"))).toBe(false);
+});
+
+it.each([
+  ["changelog/fragments/first.md", 1],
+  ["README.md\\nchangelog/fragments/last.md", 1],
+  ["README.md\\ndocs/changelog/fragments/guide.md", 0],
+] as const)("checks root changelog fragments at path boundaries in %s", (paths, status) => {
+  const result = runGatesBash(`validate_no_changelog_fragments $'${paths}'`);
+  expect(result.status, result.stderr).toBe(status);
 });
 
 function runBuildGate(

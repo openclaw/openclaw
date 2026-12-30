@@ -5,5 +5,7 @@ export async function prepareForwardedMessageCronJobNameResolver(
   messages: readonly unknown[],
   storePath?: string,
 ) {
-  return await prepareCronJobNameResolver(readForwardedCronJobIds(messages), storePath);
+  return await prepareCronJobNameResolver(readForwardedCronJobIds(messages), storePath, {
+    onInvalidation: "omit",
+  });
 }

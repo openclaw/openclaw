@@ -111,6 +111,7 @@ async function startMonitorServer(
   const joined = createDeferred<void>(),
     rejoined = createDeferred<void>();
   const replacementQuitReceived = createDeferred<void>();
+  const privmsgReceived = createDeferred<void>();
   const server = await startIrcTestServer((socket) => {
     const index = sockets.length;
     sockets.push(socket);
@@ -123,6 +124,9 @@ async function startMonitorServer(
       }
       if (index === 1 && line.startsWith("QUIT :")) {
         replacementQuitReceived.resolve();
+      }
+      if (line.startsWith("PRIVMSG ")) {
+        privmsgReceived.resolve();
       }
       if (!line.startsWith("USER ")) {
         return;
@@ -149,6 +153,7 @@ async function startMonitorServer(
     joined: joined.promise,
     rejoined: rejoined.promise,
     replacementQuitReceived: replacementQuitReceived.promise,
+    privmsgReceived: privmsgReceived.promise,
     get connectionCount() {
       return sockets.length;
     },
@@ -239,6 +244,32 @@ function installPairingMonitorRuntime(
 }
 
 describe("IRC automatic reply outcomes", () => {
+  it("keeps the caption and later link when replying with a local file", async ({ signal }) => {
+    await withIngressQueue(async (_queue, resources) => {
+      const core = createPluginRuntimeMock();
+      vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher).mockImplementation(
+        async ({ dispatcherOptions }) => {
+          await dispatcherOptions.deliver(
+            { text: "Bird", mediaUrls: ["/work/bird.png", "https://example.org/bird"] },
+            { kind: "final" },
+          );
+          return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+        },
+      );
+      setIrcRuntime(core);
+      const server = await resources.server(startMonitorServer());
+      await resources.monitor({
+        config: monitorConfig(server.port, "bot", { dmPolicy: "open", allowFrom: ["*"] }),
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      });
+      server.sendInbound("bot");
+      await withinTest(server.privmsgReceived, signal);
+      expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([
+        "PRIVMSG alice :Bird  Attachment: (file not sent because this chat only supports links) Attachment: https://example.org/bird",
+      ]);
+    });
+  });
+
   it("reports sanitized-empty replies without recording outbound delivery", async ({ signal }) => {
     await withIngressQueue(async (ingressQueue, resources) => {
       const completed = observeIngressCompletion(ingressQueue);

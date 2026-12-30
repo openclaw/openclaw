@@ -120,10 +120,12 @@ it("registers as the Home dock selection target only while active as Home and wr
     assistantDock: dock,
   };
   const [homeDock, setHomeDock] = createSignal(true);
+  const [active, setActive] = createSignal(true);
   const [sessionKey, setSessionKey] = createSignal("agent:main:main");
   const view = mountSolid(() => (
     <ApplicationProvider value={context}>
       <HomeSession
+        active={active()}
         sessionKey={sessionKey()}
         agentId="main"
         homeDock={homeDock()}
@@ -162,6 +164,25 @@ it("registers as the Home dock selection target only while active as Home and wr
   expect(stageSelectionComment).toHaveBeenCalledOnce();
   mockComposerDisabled = false;
   expect(dock.resolveHomeSelection()).toBeTypeOf("function");
+
+  const selectHome = dock.resolveHomeSelection()!;
+  const retainedPane = homeHost.querySelector("openclaw-chat-pane");
+  chatInputOwnerForContext(context).claim("page");
+  setActive(false);
+  await waitForSolid(() => {
+    expect(dock.resolveHomeSelection()).toBeUndefined();
+    expect(homeHost.querySelector("openclaw-chat-pane")).toBe(retainedPane);
+    expect(retainedPane).toMatchObject({
+      active: false,
+      presented: false,
+      visuallyPresented: false,
+    });
+  });
+  expect(selectHome(annotation)).toBe(false);
+  expect(stageSelectionComment).toHaveBeenCalledOnce();
+  expect(chatInputOwnerForContext(context).current).toBe("page");
+  setActive(true);
+  await waitForSolid(() => expect(dock.resolveHomeSelection()).toBeTypeOf("function"));
 
   setHomeDock(false);
   await waitForSolid(() => {

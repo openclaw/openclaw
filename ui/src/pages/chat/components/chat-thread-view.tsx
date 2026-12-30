@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import {
   merge,
-  For,
   Loading,
   Show,
   lazy,
@@ -628,17 +627,6 @@ function ChatThreadContent(
           <Show when={announcement()} keyed>
             {(entry) => <span>{entry.text}</span>}
           </Show>
-        </span>
-        <span
-          class="chat-delivery-announcement sr-only"
-          role="status"
-          aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
-          aria-atomic="false"
-          aria-relevant="additions"
-        >
-          <For each={current().projection.pendingDeliveryKeys}>
-            {() => <span>{t("chat.queue.states.waitingToSend")}</span>}
-          </For>
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}

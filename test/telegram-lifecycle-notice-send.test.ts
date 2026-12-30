@@ -158,7 +158,7 @@ it.each(["allowed", "gateway closed", "policy revoked"] as const)(
           to: "123",
           accountId: "default",
           text: noticeText,
-          idempotencyKey: "notice-" + mode,
+          idempotencyKey: `main-session-restart-recovery:notice-${mode}`,
           isCurrent: () => policyCurrent,
         });
         notice = operation.then(

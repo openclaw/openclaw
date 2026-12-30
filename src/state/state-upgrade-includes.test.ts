@@ -128,6 +128,7 @@ it("repairs an included legacy config without flattening and restores both autho
         OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
         XDG_CACHE_HOME: path.join(root, "cache"),
         JITI_FS_CACHE: "0",
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
       },
     },
   );

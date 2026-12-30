@@ -44,7 +44,7 @@ import {
   safeRealpathSync,
 } from "../../src/plugins/path-safety.js";
 import { createPluginCacheSdk, getPluginSdkHostFacts } from "../../src/plugins/plugin-cache-sdk.js";
-import { cleanupTempDirs } from "../helpers/temp-dir.js";
+import { cleanupTempDirs, makeTempDir } from "../helpers/temp-dir.js";
 
 const temporaryRoots: string[] = [];
 afterEach(() => {
@@ -105,8 +105,7 @@ function fixture({
   secretEntrypointOnDisk = false,
   typedMetadata = false,
 } = {}) {
-  const runtime = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-image-metadata-"));
-  temporaryRoots.push(runtime);
+  const runtime = makeTempDir(temporaryRoots, "openclaw-image-metadata-", os.tmpdir());
   const plugin = path.join(runtime, "dist/extensions/example");
   const sdk = path.join(runtime, "dist/plugin-sdk");
   fs.mkdirSync(plugin, { recursive: true });
@@ -152,6 +151,7 @@ function fixture({
     fs.writeFileSync(path.join(dir, "package.json"), "{}");
     fs.writeFileSync(path.join(dir, "openclaw.plugin.json"), "{}");
   }
+  const fixtureEntry = path.join(runtime, "node_modules/fixture/index.js");
   const imageEntries = [
     entry,
     doctor,
@@ -164,7 +164,7 @@ function fixture({
     vaultResolver,
     sqliteWorker,
     mainEntry,
-    path.join(runtime, "node_modules/fixture/index.js"),
+    fixtureEntry,
   ];
   const sourceFiles: string[] = [];
   if (withPublicSurface) {
@@ -192,8 +192,9 @@ function fixture({
     }
     imageEntries.push(path.join(plugin, "unlisted-api.js"));
   }
+  fs.mkdirSync(path.dirname(sqliteWorker));
+  fs.mkdirSync(path.dirname(fixtureEntry), { recursive: true });
   for (const file of imageEntries.slice(5)) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, "export default () => {};\n");
   }
   if (secretEntrypointOnDisk) {
@@ -539,8 +540,7 @@ describe("standalone image metadata", () => {
       }
       const unknown = path.join(runtime, "unknown-file");
       const asset = path.join(plugin, "assets/browser.js");
-      const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-external-source-"));
-      temporaryRoots.push(externalRoot);
+      const externalRoot = makeTempDir(temporaryRoots, "openclaw-external-source-", os.tmpdir());
       const external = path.join(externalRoot, "packages/ai/src/index.ts");
       for (const filename of [unknown, asset, external]) {
         fs.mkdirSync(path.dirname(filename), { recursive: true });
@@ -597,7 +597,6 @@ describe("standalone image metadata", () => {
       const { runtime, plugin, context, adapter } = fixture();
       const dependencyName = "@example/shared";
       const writeManifest = (directory: string, value: unknown) => {
-        fs.mkdirSync(directory, { recursive: true });
         fs.writeFileSync(path.join(directory, "package.json"), JSON.stringify(value));
       };
       const dependency = (version: string) => {
@@ -607,12 +606,14 @@ describe("standalone image metadata", () => {
           `@example+shared@${version}`,
           "node_modules/@example/shared",
         );
+        fs.mkdirSync(directory, { recursive: true });
         writeManifest(directory, { name: dependencyName, version });
         fs.writeFileSync(path.join(directory, "index.js"), "export {};\n");
         return directory;
       };
       const dependencies = [dependency("1.0.0"), dependency("2.0.0")] as const;
       const sibling = path.join(runtime, "dist/extensions/sibling");
+      fs.mkdirSync(sibling);
       for (const [directory, name, dependencyDirectory] of [
         [runtime, "openclaw", dependencies[0]],
         [plugin, "example", dependencies[1]],
@@ -713,14 +714,14 @@ describe("standalone image metadata", () => {
       fs.mkdirSync(manifest);
       expect(status(plugin).requiredInstalled).toBe(false);
       fs.rmdirSync(manifest);
-      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-external-dependency-"));
-      temporaryRoots.push(outside);
+      const outside = makeTempDir(temporaryRoots, "openclaw-external-dependency-", os.tmpdir());
       writeManifest(outside, { name: dependencyName, version: "external" });
       fs.symlinkSync(path.join(outside, "package.json"), manifest);
       expect(status(plugin).requiredInstalled).toBe(false);
 
       const externalPlugin = path.join(outside, "plugin");
       const externalDependency = path.join(externalPlugin, "node_modules", dependencyName);
+      fs.mkdirSync(externalDependency, { recursive: true });
       writeManifest(externalDependency, { name: dependencyName, version: "3.0.0" });
       const externalStatus = status(externalPlugin, outside);
       expect(externalStatus.requiredInstalled).toBe(true);

@@ -23,7 +23,12 @@ const mocks = vi.hoisted(() => ({
 // mock-isolation: CLI parsing must not connect to a real Gateway or execute an agent.
 vi.mock("../../commands/agent-via-gateway.js", () => ({ agentCliCommand: mocks.agent }));
 // mock-isolation: CLI parsing must not execute local agent turns.
-vi.mock("../../commands/agent-exec.js", () => ({ agentExecCommand: mocks.exec }));
+vi.mock("../../commands/agent-exec.js", () => ({
+  prepareAgentExecCommand:
+    (...args: unknown[]) =>
+    () =>
+      mocks.exec(...args),
+}));
 // mock-isolation: CLI parsing must not create persisted agents.
 vi.mock("../../commands/agents.commands.add.js", () => ({ agentsAddCommand: mocks.add }));
 vi.mock("../../commands/agents.commands.bind.js", async (importOriginal) => ({

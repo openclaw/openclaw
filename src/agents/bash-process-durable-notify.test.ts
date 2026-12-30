@@ -81,6 +81,10 @@ it("adopts wakes by chat key across transcript successors, only for eligible ses
         adopted ? (kind === "successor" ? "replacement" : "original") : undefined,
       );
       expect(process.notifyOnExit, kind).toBe(adopted);
+      const target = process.notifySessionTarget;
+      const refreshed = prepareAdoptedDurableProcessNotification(process);
+      expect(process.notifySessionTarget, `${kind} while refreshing`).toBe(target);
+      await refreshed;
     }
   });
 });

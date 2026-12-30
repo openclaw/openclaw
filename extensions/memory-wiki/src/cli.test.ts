@@ -835,6 +835,49 @@ describe("memory-wiki cli", () => {
       }
     });
 
+    it("refuses an --agent value that would be rewritten to another agent", async () => {
+      const { rootDir, config } = await createCliVault({ config: { vault: { scope: "agent" } } });
+      const rosterConfig = { agents: { entries: { ...appConfig.agents.entries, "_ops-": {} } } };
+      for (const [agent, vault] of [
+        [" MARKETING ", "marketing"],
+        ["_OPS-", "_ops"],
+      ] as const) {
+        const output = await runWiki(config, ["doctor", "--agent", agent], rosterConfig, true);
+        expect(output).toContain(path.join(rootDir, vault));
+      }
+      await expect(
+        runWiki(config, ["doctor", "--agent", "Marketing中文"], rosterConfig, true),
+      ).rejects.toThrow(
+        'Invalid --agent id "Marketing中文". Use `openclaw agents list` to see configured agents.',
+      );
+    });
+
+    it("refuses a rewritten --agent for shared-memory search and get", async () => {
+      const { config } = await createCliVault({ config: { vault: { scope: "global" } } });
+      const agent = ["--agent", "Marketing中文", "--backend", "shared"];
+      for (const args of [
+        ["search", "hello", ...agent, "--corpus", "memory"],
+        ["get", "notes", ...agent, "--corpus", "all"],
+      ]) {
+        await expect(runWiki(config, args, appConfig, true)).rejects.toThrow(
+          'Invalid --agent id "Marketing中文".',
+        );
+      }
+      const owner = await createCliVault({
+        config: { vault: { scope: "global" }, bridge: { ownership: "owner" } },
+      });
+      const args = ["search", "hello", ...agent.slice(0, 2), "--backend", "local"];
+      await expect(
+        runWiki(owner.config, [...args, "--corpus", "memory"], appConfig, true),
+      ).resolves.toContain("No wiki or memory results.");
+    });
+
+    it("keeps --agent inert for global vault initialization", async () => {
+      const { rootDir, config } = await createCliVault({ config: { vault: { scope: "global" } } });
+      await runWiki(config, ["init", "--agent", "Support Team"], appConfig, true);
+      await expect(fs.stat(path.join(rootDir, "index.md"))).resolves.toBeDefined();
+    });
+
     it("does not require an agent to probe Obsidian CLI availability", async () => {
       const { config } = await createCliVault({ config: { vault: { scope: "agent" } } });
       const program = createProgram(config, { agents: { entries: {} } }, true);

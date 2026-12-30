@@ -78,6 +78,26 @@ describe("pixverse video generation provider", () => {
     return { models: { providers: { pixverse } } };
   }
 
+  it("declares audio unsupported only for template requests", async () => {
+    const provider = buildPixVerseVideoGenerationProvider();
+    const resolve = (providerOptions?: Record<string, unknown>) =>
+      provider.resolveModelCapabilities?.({
+        provider: "pixverse",
+        model: "v6",
+        cfg: {},
+        providerOptions,
+      });
+    const templateCapabilities = {
+      generate: { supportsAudio: false },
+      imageToVideo: { enabled: true, supportsAudio: false },
+    };
+    expect(await resolve({ templateId: 302325299692608 })).toEqual(templateCapabilities);
+    expect(await resolve({ template_id: 302325299692608 })).toEqual(templateCapabilities);
+    expect(await resolve({ templateId: 0 })).toBeUndefined();
+    expect(await resolve({ seed: 7 })).toBeUndefined();
+    expect(await resolve()).toBeUndefined();
+  });
+
   it("redacts the configured tenant from a rejected submission", async () => {
     post.mockResolvedValueOnce(
       releasedResponse(new Response("bad tenant studio", { status: 400 })),

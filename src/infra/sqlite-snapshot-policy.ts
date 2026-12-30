@@ -63,9 +63,6 @@ export function assertSqliteSnapshotSpace(
 }
 
 export function waitForSnapshotRetrySync(attempt: number): void {
-  if (attempt + 1 >= MAX_SNAPSHOT_ATTEMPTS) {
-    return;
-  }
   const delayMs = Math.min(SNAPSHOT_RETRY_MAX_MS, SNAPSHOT_RETRY_BASE_MS * 2 ** attempt);
   if (delayMs > 0) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);

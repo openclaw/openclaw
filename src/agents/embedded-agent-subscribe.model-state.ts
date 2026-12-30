@@ -28,6 +28,7 @@ import {
   hasObservedModelUsage,
   makeZeroUsageSnapshot,
   normalizeUsage,
+  resolveUsageTotalTokens,
   type NormalizedUsage,
 } from "./usage.js";
 
@@ -127,7 +128,7 @@ export function createEmbeddedModelState(
   const recordPendingUsage = (raw: HistoryUsage) => {
     const usage = normalizeUsage(raw);
     if (!hasObservedModelUsage(usage)) {
-      return;
+      return false;
     }
     const { cost, costStatus } = usage;
     const next =
@@ -143,6 +144,7 @@ export function createEmbeddedModelState(
       delete next.costStatus;
     }
     pending = next;
+    return true;
   };
 
   const recordModelUsage = (usage: NormalizedUsage | undefined) => {
@@ -157,6 +159,7 @@ export function createEmbeddedModelState(
       runId: params.runId,
       lifecycleGeneration: params.lifecycleGeneration,
       outputTokens: usage.output ?? 0,
+      totalTokens: resolveUsageTotalTokens(usage),
       usageReport: usage.usageReport,
     });
     if (data && params.onAgentEvent) {
@@ -220,7 +223,13 @@ export function createEmbeddedModelState(
           }
           return undefined;
         case "message_end": {
-          recordPendingUsage(message.usage);
+          const hasFinalUsage = recordPendingUsage(message.usage);
+          if (!hasFinalUsage && pending && message.stopReason === "toolUse") {
+            const last = message.content.at(-1);
+            if (last?.type === "toolCall" && last.async) {
+              pending = undefined;
+            }
+          }
           preserveAssistantUsage(message, pending);
           if (pending?.usageReport || hasNonzeroUsage(pending)) {
             lastUsage = { ...pending };

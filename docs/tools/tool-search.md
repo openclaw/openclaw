@@ -41,6 +41,22 @@ Other runtimes:
 
 Client-provided tools can only be found by search.
 
+OpenClaw applies the `web_search` and native Ollama defaults above only while
+`tools.toolSearch` is unset. An explicit `tools.toolSearch` setting takes precedence:
+`true` restores normal deferral, an object applies its mode and selectors, and `false`
+presents admitted tools directly. To keep `web_search` direct with an explicit setting,
+exclude it:
+
+```json
+{
+  "tools": {
+    "toolSearch": {
+      "exclude": [{ "source": "openclaw", "name": "web_search" }]
+    }
+  }
+}
+```
+
 The optional [usage-ranked tool index](/concepts/experimental-features#usage-ranked-tool-index)
 can prioritize frequently and recently used tools in both directories. It is off by
 default and does not rank search results or change permissions.
@@ -123,7 +139,9 @@ This applies to the plugin's own servers, not an operator-configured replacement
 Marked tools from all plugins share a 13,000-byte budget. A tool that does not fit stays
 deferred, and the Gateway log names it.
 
-When `tools.toolSearch` sets `include` or `exclude`, plugin hints are ignored.
+When `tools.toolSearch` sets `include`, plugin hints are ignored. With only `exclude`,
+native plugin tools keep their hints and excluded tools stay loaded as well. Marked tools
+from a plugin's MCP servers stay deferred unless excluded.
 
 ## MCP tool directory
 

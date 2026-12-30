@@ -404,7 +404,7 @@ struct RootSidebar: View {
 
     private func visibleSessionSections(categories: [String]) -> [ChatSessionSidebarModel.Section] {
         self.model.sections(.init(
-            sessions: self.model.sessions,
+            sessions: self.model.listedSessions,
             query: "",
             currentSessionKey: self.appModel.chatSessionKey,
             mainSessionKey: self.appModel.mainSessionKey,

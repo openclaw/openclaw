@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionTranscriptContextVersion } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import {
   findSessionTranscriptHeader,
   isIndexedSessionEntry,
@@ -31,6 +32,19 @@ export function decodeMetadataAppendEvent(
   throw new Error("Invalid serialized session transcript entry");
 }
 
+export function transcriptAppendNeedsReload(
+  before: SessionTranscriptContextVersion,
+  loaded: SessionTranscriptContextVersion | undefined,
+  adoptedMessage = false,
+): boolean {
+  return (
+    loaded !== undefined &&
+    (before.generation !== loaded.generation ||
+      before.rawSeq !== loaded.rawSeq ||
+      (adoptedMessage && before.updatedAt !== loaded.updatedAt))
+  );
+}
+
 export function sessionMetadataAppendNeedsReload(
   input: SessionMetadataOperations["session.metadata.append"]["input"],
   value: SessionMetadataOperations["session.metadata.append"]["output"],
@@ -45,18 +59,12 @@ export function sessionMetadataAppendNeedsReload(
     return false;
   }
   const adoptedMessage = "messageId" in result && result.messageId !== event.id;
-  if (!result.appended && !adoptedMessage) {
-    return false;
+  if (!result.appended) {
+    return adoptedMessage;
   }
-  const version = input.view.loadedVersion;
   const parent = "effectiveParentId" in result ? result.effectiveParentId : undefined;
   return (
-    adoptedMessage ||
-    Boolean(
-      version &&
-      (committed.before.generation !== version.generation ||
-        committed.before.rawSeq !== version.rawSeq),
-    ) ||
+    transcriptAppendNeedsReload(committed.before, input.view.loadedVersion, adoptedMessage) ||
     (parent !== undefined && parent !== event.parentId) ||
     (value.initialModelParentId !== undefined &&
       value.initialModelParentId !== input.initialModel?.parentId)
