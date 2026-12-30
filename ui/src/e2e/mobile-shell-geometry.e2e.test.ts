@@ -2,6 +2,10 @@ import { expect, type Locator, type Page } from "playwright/test";
 import { it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
 import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
   waitForControlUiFrameLayout,
   waitForControlUiProofSurface,
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -266,6 +270,57 @@ suite.define(() => {
       );
     },
   );
+
+  it("keeps New Session above a panned keyboard beside the mobile sidebar", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 951, height: 585 },
+        hasTouch: true,
+        isMobile: true,
+        userAgent: "iPhone",
+      },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          sessions: Array.from({ length: 5 }, (_, i) =>
+            createControlUiSessionRow(`agent:main:recent-${i}`, `Project ${i}`, Date.now() - i),
+          ),
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:recent-0"));
+        await page.getByRole("link", { name: "New session" }).first().tap();
+        const editor = page.locator(".new-session-page__message");
+        await expect(editor).toBeVisible();
+        await expect(page.locator(".agent-chat__recents")).toBeVisible();
+        const initial = await geometry(page);
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        expect((await geometry(page)).composer).toEqual(initial.composer);
+        await gateway.setOnline(true);
+        await waitForControlUiGatewayReady(page);
+        await editor.tap();
+        await visualViewport(page, 210, 128);
+        const typing = await geometry(page);
+        expect(typing.composer.top).toBeGreaterThanOrEqual(128);
+        expect(typing.composer.bottom).toBeLessThanOrEqual(338);
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        await expect(editor).toBeFocused();
+        expect((await geometry(page)).composer).toEqual(typing.composer);
+        const draft = "First line\nSecond line\nKeep this draft";
+        await editor.fill(draft);
+        await gateway.setOnline(true);
+        await waitForControlUiGatewayReady(page);
+        await expect(editor).toBeFocused();
+        await expect(editor).toHaveValue(draft);
+        await expectReachableAction(page, "Start session", 338, true);
+        await visualViewport(page, 585);
+        const restored = await geometry(page);
+        expect(restored.composer.top).toBe(initial.composer.top);
+        expect(restored.composer.bottom).toBeLessThanOrEqual(585);
+        await editor.fill("");
+        await expect(page.locator(".agent-chat__recents")).toBeVisible();
+      },
+    );
+  });
 
   it.each(scenarios)("keeps $name routes and controls in one usable canvas", async (scenario) => {
     const { name, width, height, mobile, largeUnit, insets } = scenario;
