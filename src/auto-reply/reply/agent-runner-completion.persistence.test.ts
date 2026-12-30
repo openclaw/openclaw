@@ -80,7 +80,9 @@ function expectReconciliation(error: unknown) {
   expect(error).toHaveProperty("code", "outcome-unknown");
   const outcome = classifyGatewayStorageFailure(error);
   expect(outcome).toBe("session_actor_reconciliation");
-  expect(renderStorageFailureSummary(outcome)).toMatch(/check.*history.*before trying again/i);
+  expect(renderStorageFailureSummary(outcome, error)).toMatch(
+    /check.*history.*before trying again/i,
+  );
 }
 
 it.for(["ready", "late", "abandoned"] as const)(

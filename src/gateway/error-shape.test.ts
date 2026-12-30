@@ -6,7 +6,7 @@ import { formatPodmanNetworkBlockedMessage } from "../agents/sandbox/network-mod
 import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { attachErrorDiagnostic, formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
-import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
+import { SqliteWorkerError, wrapSqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
 import { errorShapeFromError } from "./error-shape.js";
 
@@ -155,6 +155,27 @@ it.each([
     message:
       "OpenClaw couldn't save your conversation because the disk is full. Free up space on the computer running OpenClaw before continuing.",
   });
+});
+
+it("names the full disk when a write on it could not be confirmed", () => {
+  const unconfirmed = wrapSqliteWorkerError("PRIVATE_WORKER", "outcome-unknown", diskError());
+  const severalCauses = wrapSqliteWorkerError(
+    "PRIVATE_WORKER",
+    "outcome-unknown",
+    new Error("PRIVATE_COMMIT"),
+    diskError(),
+  );
+  for (const error of [unconfirmed, envelope(unconfirmed), severalCauses]) {
+    const result = errorShapeFromError(ErrorCodes.INVALID_REQUEST, error);
+    expectStorageFailure(result, "session_actor_reconciliation", false, [
+      /disk is full/,
+      /Free up space/,
+      /check the conversation history or the automation list before trying again/,
+    ]);
+    expect(result.message).not.toContain("restart OpenClaw");
+  }
+  const unrelated = envelope(workerError("outcome-unknown"), diskError());
+  expect(errorShapeFromError(ErrorCodes.INVALID_REQUEST, unrelated).message).not.toMatch(/disk/);
 });
 
 it("serializes provider-authored recovery text instead of the raw provider diagnostic", () => {

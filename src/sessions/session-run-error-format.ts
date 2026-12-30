@@ -48,7 +48,7 @@ export function resolveSessionRunError(
     return STATE_CONTENTION_SUMMARY;
   }
   const error =
-    renderStorageFailureSummary(classifyGatewayStorageFailure(outcome.error)) ??
+    renderStorageFailureSummary(classifyGatewayStorageFailure(outcome.error), outcome.error) ??
     sanitizeErrorText(renderUserFacingText(outcome.error, { errorContext: true }));
   return truncateSessionRunError(error) || undefined;
 }

@@ -456,6 +456,7 @@ async function completeEmbeddedRun(
     promptError ?? terminalOutcome.error ?? input.incompleteTurnText ?? MISSING_REPLY_NOTICE_TEXT;
   const storageFailureText = renderStorageFailureSummary(
     classifyGatewayStorageFailure(terminalFailure),
+    terminalFailure,
   );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
   const notice = renderAgentHarnessPreflightUserMessage(promptError);

@@ -41,7 +41,7 @@ export function createChatSessionRoutingAssertion(
 }
 
 export function resolveChatSendStorageErrorMessage(error: unknown): string | undefined {
-  return renderStorageFailureSummary(classifyGatewayStorageFailure(error));
+  return renderStorageFailureSummary(classifyGatewayStorageFailure(error), error);
 }
 
 export function respondChatSessionRoutingChanged(respond: GatewayRequestHandlerOptions["respond"]) {

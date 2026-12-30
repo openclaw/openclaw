@@ -127,6 +127,25 @@ export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFai
   );
 }
 
+export function hasDiskFullCause(error: unknown): boolean {
+  const pending = [error];
+  const seen = new Set<unknown>();
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!(current instanceof Error) || seen.has(current)) {
+      continue;
+    }
+    if (classifyStorageFailure(current) === "SQLITE_FULL") {
+      return true;
+    }
+    seen.add(current);
+    const cause = readOwnErrorDataProperty(current, "cause");
+    const errors = readOwnErrorDataProperty(current, "errors");
+    pending.push(...(cause === undefined && Array.isArray(errors) ? errors : [cause]));
+  }
+  return false;
+}
+
 function errorCode(value: object): unknown {
   return readOwnErrorDataProperty(value, "errorCode") ?? readOwnErrorDataProperty(value, "code");
 }

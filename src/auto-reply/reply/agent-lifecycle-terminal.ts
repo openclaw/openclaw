@@ -194,7 +194,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
     } else if (terminalPhase === "error") {
       const oauthFailure = classifyOAuthRefreshFailureError(terminalValue);
       data.error =
-        renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
+        renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue), terminalValue) ??
         renderAgentHarnessPreflightUserMessage(terminalValue) ??
         renderFailoverCodeUserCopy(
           getFailoverErrorCode(terminalValue),

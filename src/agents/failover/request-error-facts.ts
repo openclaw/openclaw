@@ -77,6 +77,7 @@ export function resolveReplyFailoverFacts(
   const classification = reason ? ({ kind: "reason", reason } as const) : null;
   const storageCopy = renderAssistantRequestFailureCopy({
     storageFailure: classifyGatewayStorageFailure(error),
+    storageError: error,
   });
   const providerDeadline = reason === "rate_limit" || reason === "overloaded";
   const nowMs = Date.now();

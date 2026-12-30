@@ -6,7 +6,10 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { FAILOVER_REASONS } from "../../../packages/gateway-protocol/src/failover-reasons.js";
 import type { GatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
-import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  hasDiskFullCause,
+} from "../../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import {
@@ -75,6 +78,7 @@ type AssistantRequestFailureCopyFacts = {
   reason?: FailoverReason | null;
   status?: number;
   storageFailure?: GatewayStorageFailure;
+  storageError?: unknown;
   code?: string;
 };
 
@@ -100,6 +104,9 @@ const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
   "57014":
     "PostgreSQL canceled a database operation or its statement timed out. Check the conversation for completed work before trying again. If it happens again, ask the operator to check PostgreSQL timeouts and server activity.",
 };
+
+const UNCONFIRMED_DISK_FULL_COPY =
+  "OpenClaw couldn't confirm that this was saved because the disk is full. Free up space on the computer running OpenClaw, then check the conversation history or the automation list before trying again.";
 
 const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> = {
   PREPARED_MODEL_RUNTIME_PUBLICATION_SUPERSEDED:
@@ -251,15 +258,20 @@ export function renderSharedProviderFailureCopy(params: {
 
 export function renderStorageFailureSummary(
   storageFailure: GatewayStorageFailure | undefined,
+  error: unknown,
 ): string | undefined {
+  if (storageFailure === "session_actor_reconciliation" && hasDiskFullCause(error)) {
+    return UNCONFIRMED_DISK_FULL_COPY;
+  }
   return storageFailure ? STORAGE_FAILURE_COPY[storageFailure] : undefined;
 }
 
 export function renderAssistantRequestFailureCopy(
   facts: AssistantRequestFailureCopyFacts,
 ): string | undefined {
-  if (facts.storageFailure) {
-    return `⚠️ ${STORAGE_FAILURE_COPY[facts.storageFailure]} ${ERROR_DETAILS_HINT}`;
+  const storageSummary = renderStorageFailureSummary(facts.storageFailure, facts.storageError);
+  if (storageSummary) {
+    return `⚠️ ${storageSummary} ${ERROR_DETAILS_HINT}`;
   }
   const credentialCopy = formatGatewayCredentialError(undefined, facts.code);
   if (credentialCopy) {

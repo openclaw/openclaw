@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
+import { wrapSqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import { OVERRIDE_CODES } from "../../shared/provider-run-failure-shape.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
@@ -1661,4 +1662,15 @@ it("preserves provider details in shared formatting when direct delivery opts ou
       cfg: { messages: { providerErrorDetails: { direct: false } } },
     }),
   ).toBe(formatUserFacingAssistantErrorText(message));
+});
+
+it("names the full disk in a reply whose write could not be confirmed", () => {
+  const error = wrapSqliteWorkerError(
+    "Worker response lost",
+    "outcome-unknown",
+    Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }),
+  );
+  const copy = resolveReplyFailoverFacts(error, error.message).requestFailureText;
+  expect(copy).toMatch(/disk is full\. Free up space/);
+  expect(copy).not.toContain("restart OpenClaw");
 });

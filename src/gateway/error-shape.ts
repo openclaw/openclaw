@@ -62,7 +62,7 @@ export function errorShapeFromError(
     storageFailure === "SQLITE_FULL" ||
     storageFailure === "session_actor_reconciliation" ||
     storageFailure === "57014"
-      ? renderStorageFailureSummary(storageFailure)
+      ? renderStorageFailureSummary(storageFailure, error)
       : undefined;
   const shape = unavailableAuthority
     ? isPendingChatRecovery(error)

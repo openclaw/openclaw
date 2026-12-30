@@ -72,7 +72,7 @@ export function cronAbortErrorClassification(signal?: AbortSignal): CronRunError
 }
 
 export function normalizeCronRunErrorText(err: unknown): string {
-  const storageMessage = renderStorageFailureSummary(classifyGatewayStorageFailure(err));
+  const storageMessage = renderStorageFailureSummary(classifyGatewayStorageFailure(err), err);
   if (storageMessage) {
     return storageMessage;
   }
