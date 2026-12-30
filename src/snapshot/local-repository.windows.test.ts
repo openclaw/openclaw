@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "../infra/sqlite-database-admission.js";
 import {
   createPrivateSqliteDirectory,
   resolvePrivateSqliteSnapshotStagingRoot,
@@ -86,5 +87,26 @@ describe.runIf(process.platform === "win32")("local SQLite snapshot repository o
       manifest: snapshot.manifest,
     });
     await expect(fs.readdir(validationRootPath)).resolves.toEqual([]);
+  });
+
+  it("releases SQLite admission descriptors for deleted verification copies", async () => {
+    const { provider, create } = await fixture(
+      "CREATE TABLE records (value TEXT NOT NULL); INSERT INTO records VALUES ('ok');",
+    );
+    const snapshot = await create("windows-verify-releases-admission");
+    const before = new Set(
+      [...captureSqliteDatabaseDescriptorCustodyLocations()].map((location) =>
+        path.resolve(location),
+      ),
+    );
+    await expect(provider.verify(snapshot.ref)).resolves.toEqual({
+      ok: true,
+      manifest: snapshot.manifest,
+    });
+    const leaked = [...captureSqliteDatabaseDescriptorCustodyLocations()].filter((location) => {
+      const resolved = path.resolve(location);
+      return !before.has(resolved) && resolved.replaceAll("\\", "/").includes(".tmp-verify-");
+    });
+    expect(leaked).toEqual([]);
   });
 });

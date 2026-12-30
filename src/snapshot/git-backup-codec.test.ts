@@ -3,6 +3,7 @@ import path from "node:path";
 import type { SQLInputValue } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "../infra/sqlite-database-admission.js";
 import {
   pruneSessionStateEventsInDatabase,
   recordSessionStateEventsInDatabase,
@@ -202,6 +203,33 @@ it("refuses schema entries that carry statements past the first", async () => {
   await expect(restore({ role: "global" })).rejects.toThrow(/not a single SQL statement/u);
   await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
   expectDatabaseRows(bystanderPath, { "SELECT value FROM marks": [] });
+});
+
+it("releases SQLite admission descriptors for deleted restore copies", async () => {
+  withDatabase(sourcePath, (source) => {
+    source.exec(`
+      PRAGMA user_version = 1;
+      CREATE TABLE conversations(id INTEGER PRIMARY KEY, subject TEXT NOT NULL);
+      INSERT INTO conversations VALUES (7, 'Renewal');
+    `);
+  });
+  const identity = { role: "generic", id: "crm" } as const;
+  await dump(identity);
+  const before = new Set(
+    [...captureSqliteDatabaseDescriptorCustodyLocations()].map((location) =>
+      path.resolve(location),
+    ),
+  );
+  await restore(identity);
+  const leaked = [...captureSqliteDatabaseDescriptorCustodyLocations()].filter((location) => {
+    const resolved = path.resolve(location);
+    const normalized = resolved.replaceAll("\\", "/");
+    return (
+      !before.has(resolved) &&
+      (normalized.includes(".git-backup-restore-") || normalized.includes(".sqlite-publish-"))
+    );
+  });
+  expect(leaked).toEqual([]);
 });
 
 it("restores a schema-41 global backup into the current state schema catalog", async () => {

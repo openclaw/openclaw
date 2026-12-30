@@ -29,6 +29,7 @@ import {
 import { findGitRoot } from "../infra/git-root.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import {
@@ -670,6 +671,7 @@ async function verifySnapshotDatabaseFile(
         }
       } finally {
         database.close();
+        retireSqliteDatabaseAdmissionForPath(validationPath);
       }
       const validatedArtifact = await hashSnapshotArtifact(validationDir);
       if (!sameFileIdentity(validationArtifact.identity, validatedArtifact.identity)) {

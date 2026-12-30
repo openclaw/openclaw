@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "./sqlite-database-admission.js";
 import {
   createScopedMigrationSnapshot,
   createScopedMigrationSnapshotSync,
@@ -302,3 +303,18 @@ it.each([
     f.db.check("PRAGMA integrity_check", { integrity_check: "ok" });
   },
 );
+
+it("releases SQLite admission descriptors for deleted scoped snapshot copies", async () => {
+  const f = fixture();
+  const before = new Set(
+    [...captureSqliteDatabaseDescriptorCustodyLocations()].map((location) =>
+      path.resolve(location),
+    ),
+  );
+  await f.capture();
+  const leaked = [...captureSqliteDatabaseDescriptorCustodyLocations()].filter((location) => {
+    const resolved = path.resolve(location);
+    return !before.has(resolved) && resolved.replaceAll("\\", "/").includes(".scoped-migration-");
+  });
+  expect(leaked).toEqual([]);
+});
