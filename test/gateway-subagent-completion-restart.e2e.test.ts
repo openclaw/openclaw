@@ -868,13 +868,24 @@ it
               : { status: "delivered" },
           });
         };
+        const expectOneRecoveryReply = (messages: unknown[]) => {
+          expect(
+            messages.filter(
+              (message) =>
+                isRecord(message) &&
+                message.role === "assistant" &&
+                JSON.stringify(message.content ?? "").includes("HUB_RECEIVED_RESTART_COMPLETION"),
+            ),
+          ).toHaveLength(1);
+        };
         await vi.waitFor(
           async () => {
             expectCapturedDelivery();
             expect(readCapturedInputs()).toHaveLength(1);
-            const history = await client!.request<{ messages: unknown[] }>("chat.history", {
-              sessionKey: rootKey,
-            });
+            const history = await client!.request<{
+              messages: unknown[];
+              sessionInfo: { hasActiveRun: boolean };
+            }>("chat.history", { sessionKey: rootKey });
             if (refusedRequesterRunId) {
               const notices = history.messages.filter(
                 (message) => isRecord(message) && message.customType === "run-failed-before-reply",
@@ -927,6 +938,19 @@ it
             expect(rootEntry).toBeDefined();
             expect(rootEntry?.lifecycleRunId).toBeUndefined();
             expect(rootEntry?.resumeAfterRestart).toBeUndefined();
+            if (verifyRecoveryCount && !revoked) {
+              expectOneRecoveryReply(history.messages);
+            }
+            if (checkSettleRecovery && !revoked) {
+              phase = "requester and both child deliveries settle before shutdown";
+              expect(history.sessionInfo.hasActiveRun).toBe(false);
+              expect(rootEntry).toMatchObject({ status: "done", lastRunId: expect.any(String) });
+              for (const id of [childRunId!, capturedRunId!]) {
+                const child = readRun(id);
+                expect(child.delivery).toMatchObject({ status: "delivered" });
+                expect(child.requesterSettleWake).toBeUndefined();
+              }
+            }
           },
           { timeout: 30_000 },
         );
@@ -953,15 +977,19 @@ it
         await client.stopAndWait();
         client = undefined;
         if (verifyRecoveryCount) {
+          if (!revoked) {
+            phase = "shutdown leaves the delivered requester unmarked";
+            const stopped = readRestartSession(instance.state.agentDir("main"), rootKey);
+            expect(stopped).toBeDefined();
+            expect(stopped?.resumeAfterRestart).toBeUndefined();
+          }
           instance.env.OPENCLAW_GATEWAY_STARTUP_TRACE = "1";
         }
         await instance.startGateway();
         client = await connect(revoked ? observer : requester);
         if (verifyRecoveryCount) {
-          phase = "second startup finishes restart recovery admission";
-          // Startup methods unlock before admission. Only the final boot has tracing
-          // enabled, so an earlier reply or sentinel cannot satisfy this wait.
-          const recovery = await vi.waitFor(
+          phase = "final boot admits recovery before checking for a duplicate resume";
+          const finalBoot = await vi.waitFor(
             () => {
               const logs = instance.logs();
               const start = logs.lastIndexOf("startup trace: post-attach.subagent-registry ");
@@ -972,9 +1000,9 @@ it
             },
             { timeout: 30_000 },
           );
-          expect(recovery).toContain("startup trace: post-attach.restart-discovery ");
+          expect(finalBoot).toContain("startup trace: post-attach.restart-discovery ");
           const outcomes = [
-            ...recovery.matchAll(/startup restart resume outcome: (\{[^\n]*\})/gu),
+            ...finalBoot.matchAll(/startup restart resume outcome: (\{[^\n]*\})/gu),
           ].map((match) => JSON.parse(match[1]!));
           expect(outcomes).not.toContainEqual(
             expect.objectContaining({ sessionKey: rootKey, outcome: "resumed" }),
@@ -990,7 +1018,11 @@ it
           sessionKey: rootKey,
         });
         if (!retryingRequester && !queuedPrivateAnnounce && !revoked) {
-          expect(JSON.stringify(after.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
+          if (verifyRecoveryCount) {
+            expectOneRecoveryReply(after.messages);
+          } else {
+            expect(JSON.stringify(after.messages)).toContain("HUB_RECEIVED_RESTART_COMPLETION");
+          }
         }
         expectCapturedDelivery();
         if (refusedRequesterRunId) {
@@ -1030,14 +1062,12 @@ it
       reservation.claim.release,
     );
     if (verifyRecoveryCount) {
-      // The trace and warnings can use separate streams. Check for failed scans
-      // across all boots after cleanup has drained both streams.
-      const logs = instance.logs();
-      expect(logs).not.toContain("Restart resume discovery failed");
-      expect(logs).not.toContain(
+      const drainedLogs = instance.logs();
+      expect(drainedLogs).not.toContain("Restart resume discovery failed");
+      expect(drainedLogs).not.toContain(
         "Agent main restart recovery could not read its sessions after retries",
       );
-      expect(logs).not.toContain("Skipped queued input recovery for agent main");
+      expect(drainedLogs).not.toContain("Skipped queued input recovery for agent main");
     }
   },
 );
