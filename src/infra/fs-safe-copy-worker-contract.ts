@@ -98,7 +98,7 @@ export type FsSafeCanonicalPathsReply = { type: "canonical-path-pair"; paths: [s
 
 export type WorkspaceObservationRoot = ExactFileIdentity & { path: string };
 export type FsSafeWorkspaceObservationCommand = { nativeMode: FsSafeNativeMode } & (
-  | { type: "probe-workspace-file"; rootDir?: string; path: string }
+  | { type: "probe-workspace-file"; rootDir?: string; path: string; workspaceKey?: string }
   | {
       type: "inspect-workspace-directory";
       rootDir: string;
@@ -109,7 +109,11 @@ export type FsSafeWorkspaceObservationCommand = { nativeMode: FsSafeNativeMode }
     }
 );
 export type FsSafeWorkspaceObservationReply =
-  | { type: "probe-workspace-file"; stat?: { size: number; mtimeMs: number } }
+  | {
+      type: "probe-workspace-file";
+      stat?: { size: number; mtimeMs: number };
+      unknown?: true;
+    }
   | {
       type: "inspect-workspace-directory";
       listing?: {

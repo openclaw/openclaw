@@ -3,6 +3,7 @@ import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { detectMime } from "@openclaw/media-core/mime";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import type {
   SessionFileBrowserEntry,
   SessionFileBrowserResult,
@@ -19,7 +20,7 @@ import {
 } from "../../infra/fs-safe-filesystem-worker.js";
 import { FsSafeError, withTimeout } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
-import { probeWorkspaceFile } from "../../infra/workspace-file-observation.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { BROWSER_IMAGE_MIME_TYPES } from "../../shared/browser-image-mime-types.js";
 import { isWorkspaceScratchPath, SCRATCH_EXPIRED_MESSAGE } from "../../shared/scratch-expiry.js";
 import type { ReadFileConflict } from "../worker-environments/local-workspace-types.js";
@@ -65,6 +66,13 @@ const MAX_BROWSER_ENTRIES = 250;
 const MAX_FILE_NAME_SEARCH_DIRECTORIES = 32;
 const MAX_FILE_NAME_SEARCH_MS = 100;
 const FILE_NAME_SEARCH_TIMED_OUT = new Error("Workspace filename search timed out");
+const WORKSPACE_FILE_PROBE_TIMED_OUT = new WorkerTaskError(
+  "Workspace file probe timed out",
+  "timeout",
+);
+const WORKSPACE_FILE_PROBE_QUEUE_ABORT = new WorkerTaskQueueAbortError(
+  "Workspace file probe expired while queued",
+);
 const MIME_SNIFF_PREFIX_BYTES = 4_100;
 const DETECTED_TEXT_MIME_TYPES = new Set([
   "application/rtf",
@@ -187,6 +195,9 @@ async function toSessionFileEntry(
     assertCurrent?: () => void;
     authorizeHostRead?: () => Promise<boolean>;
     onOutsideBoundary?: () => void;
+    onProbeUnknown?: () => void;
+    onProbeRetry?: () => void;
+    probeDeadline?: number;
     resolvedPath?: string;
   } = {},
 ): Promise<SessionFileEntry | undefined> {
@@ -207,21 +218,68 @@ async function toSessionFileEntry(
   }
   if (opts.admitRead && (candidate.outside || !getAgentWorkspaceAccess(candidate.root))) {
     opts.assertCurrent?.();
+    const originatingWorkspace = root ?? opts.readRoot ?? path.dirname(candidate.absolutePath);
     const probe = {
       ...(candidate.outside ? {} : { rootDir: candidate.root }),
       path: candidate.outside ? candidate.absolutePath : candidate.path,
+      workspaceKey: path.resolve(originatingWorkspace),
     };
-    let probeStat;
-    if (candidate.outside || process.platform === "win32") {
-      const reply = await runFsSafeFilesystemTask({
-        type: "probe-workspace-file",
-        nativeMode: getFsSafeNativeConfig().mode,
-        ...probe,
+    const now = performance.timeOrigin + performance.now();
+    if (opts.probeDeadline === undefined) {
+      opts.onProbeUnknown?.();
+      return undefined;
+    }
+    const remaining = opts.probeDeadline - now;
+    if (!Number.isFinite(remaining) || remaining <= 0) {
+      opts.onProbeRetry?.();
+      return undefined;
+    }
+    const controller = new AbortController();
+    const abortTimer = setTimeout(
+      () => controller.abort(WORKSPACE_FILE_PROBE_QUEUE_ABORT),
+      remaining,
+    );
+    abortTimer.unref?.();
+    let probeStat: { size: number; mtimeMs: number } | undefined;
+    let unknown = false;
+    try {
+      const task = runFsSafeFilesystemTask(
+        {
+          type: "probe-workspace-file",
+          nativeMode: getFsSafeNativeConfig().mode,
+          ...probe,
+        },
+        {
+          signal: controller.signal,
+          ...(opts.assertCurrent ? { beforeDispatch: opts.assertCurrent } : {}),
+        },
+      );
+      const reply = await withTimeout(task, remaining, {
+        createError: () => WORKSPACE_FILE_PROBE_TIMED_OUT,
       });
       assertFsSafeFilesystemSuccess(reply);
-      probeStat = reply.stat;
-    } else {
-      probeStat = await probeWorkspaceFile(probe);
+      if (reply.type === "probe-workspace-file" && reply.unknown) {
+        unknown = true;
+      } else if (reply.type === "probe-workspace-file") {
+        probeStat = reply.stat;
+      }
+    } catch (error) {
+      if (
+        error === WORKSPACE_FILE_PROBE_TIMED_OUT ||
+        error instanceof WorkerTaskQueueAbortError ||
+        (error instanceof WorkerTaskError &&
+          (error.code === "overloaded" || error.code === "unavailable" || error.code === "timeout"))
+      ) {
+        opts.onProbeRetry?.();
+        return undefined;
+      }
+      throw error;
+    } finally {
+      clearTimeout(abortTimer);
+    }
+    if (unknown) {
+      opts.onProbeUnknown?.();
+      return undefined;
     }
     opts.assertCurrent?.();
     return probeStat
@@ -374,15 +432,18 @@ export async function searchWorkspaceFileNames(params: {
     budget.directories--;
     assertCurrent();
     const reply = await withTimeout(
-      runFsSafeFilesystemTask({
-        type: "inspect-workspace-directory",
-        nativeMode: getFsSafeNativeConfig().mode,
-        rootDir,
-        rootIdentity,
-        path: literalHomeRelativePath(directory) || ".",
-        maxEntries: budget.entries,
-        deadline,
-      }),
+      runFsSafeFilesystemTask(
+        {
+          type: "inspect-workspace-directory",
+          nativeMode: getFsSafeNativeConfig().mode,
+          rootDir,
+          rootIdentity,
+          path: literalHomeRelativePath(directory) || ".",
+          maxEntries: budget.entries,
+          deadline,
+        },
+        { beforeDispatch: assertCurrent },
+      ),
       remaining,
       { createError: () => FILE_NAME_SEARCH_TIMED_OUT },
     ).catch((error: unknown) => {
@@ -528,6 +589,34 @@ export async function listSessionWorkspaceFiles(
   };
 }
 
+export function getSessionWorkspaceFile(
+  params: LoadedSessionFiles & {
+    path: string;
+    assertCurrent?: () => void;
+    includeContent?: boolean;
+    readFileConflict?: ReadFileConflict;
+    admitRead: true;
+    probeDeadline?: number;
+  },
+): Promise<{
+  root?: string;
+  file?: SessionFileEntry;
+  reason?: "outside_session_boundary" | "probe_unknown" | "probe_retry";
+}>;
+export function getSessionWorkspaceFile(
+  params: LoadedSessionFiles & {
+    path: string;
+    assertCurrent?: () => void;
+    includeContent?: boolean;
+    readFileConflict?: ReadFileConflict;
+    admitRead?: false;
+    probeDeadline?: number;
+  },
+): Promise<{
+  root?: string;
+  file?: SessionFileEntry;
+  reason?: "outside_session_boundary";
+}>;
 export async function getSessionWorkspaceFile(
   params: LoadedSessionFiles & {
     path: string;
@@ -535,18 +624,32 @@ export async function getSessionWorkspaceFile(
     includeContent?: boolean;
     readFileConflict?: ReadFileConflict;
     admitRead?: boolean;
+    probeDeadline?: number;
   },
-): Promise<{ root?: string; file?: SessionFileEntry; reason?: "outside_session_boundary" }> {
+): Promise<{
+  root?: string;
+  file?: SessionFileEntry;
+  reason?: "outside_session_boundary" | "probe_unknown" | "probe_retry";
+}> {
   let outsideBoundary = false;
+  let probeUnknown = false;
+  let probeRetry = false;
   const options = {
     readRoot: params.readRoot,
     readFileConflict: params.readFileConflict,
+    probeDeadline: params.probeDeadline,
     includeContent: params.includeContent !== false,
     admitRead: params.admitRead,
     assertCurrent: params.assertCurrent,
     authorizeHostRead: params.authorizeHostRead,
     onOutsideBoundary: () => {
       outsideBoundary = true;
+    },
+    onProbeUnknown: () => {
+      probeUnknown = true;
+    },
+    onProbeRetry: () => {
+      probeRetry = true;
     },
   };
   let touched = params.files.find((file) => file.path === params.path);
@@ -583,8 +686,18 @@ export async function getSessionWorkspaceFile(
         if (file && !file.missing) {
           return { root: params.root, file };
         }
+        if (probeUnknown) {
+          return { root: params.root, reason: "probe_unknown" };
+        }
       }
-      return { root: params.root };
+      return {
+        root: params.root,
+        ...(probeUnknown
+          ? { reason: "probe_unknown" as const }
+          : probeRetry
+            ? { reason: "probe_retry" as const }
+            : {}),
+      };
     }
     touched = { path: params.path, kind: "read" };
   }
@@ -592,7 +705,13 @@ export async function getSessionWorkspaceFile(
   return {
     ...(params.root ? { root: params.root } : {}),
     file,
-    ...(outsideBoundary ? { reason: "outside_session_boundary" as const } : {}),
+    ...(probeUnknown
+      ? { reason: "probe_unknown" as const }
+      : probeRetry
+        ? { reason: "probe_retry" as const }
+        : outsideBoundary
+          ? { reason: "outside_session_boundary" as const }
+          : {}),
   };
 }
 

@@ -33,6 +33,7 @@ const { sessionFilesMocks } = await import("./sessions-files.mocks.test-support.
 const hoisted = { ...sessionFilesMocks, execOpenPath: vi.fn() };
 
 const sessionKey = "agent:main:main";
+const availableStatus = process.platform === "win32" ? "file" : "unknown";
 const invoke = createSessionFilesHandlerInvoker(sessionsFilesHandlers);
 const outsideDirs = useAutoCleanupTempDirTracker(afterEach);
 function outsideFile(content?: string) {
@@ -257,15 +258,15 @@ it("stats only the references a preview would open", async () => {
   const expected = {
     sessionKey,
     files: [
-      { path: "readme.md", status: "file" },
+      { path: "readme.md", status: availableStatus },
       { path: "twin.ts", status: "missing" },
-      { path: "src/readme.md", status: "file" },
-      { path: "./src/readme.md", status: "file" },
-      { path: outsidePath, status: "file" },
+      { path: "src/readme.md", status: availableStatus },
+      { path: "./src/readme.md", status: availableStatus },
+      { path: outsidePath, status: availableStatus },
       { path: `${outsidePath}.missing`, status: "missing" },
       { path: "src/absent.md", status: "missing" },
       { path: "src", status: "missing" },
-      { path: "src/readme.md", status: "file" },
+      { path: "src/readme.md", status: availableStatus },
     ],
   };
   await expect
@@ -277,7 +278,7 @@ it("stats only the references a preview would open", async () => {
     .toEqual(expected);
   for (const file of expected.files.filter((entry) => entry.path.includes("/"))) {
     const preview = await fixture.files.request("get", file.path);
-    expect(preview[0]?.ok).toBe(file.status === "file");
+    expect(preview[0]?.ok).toBe(file.status !== "missing");
   }
 
   fixture.entry.permissionMode = "read-only";
@@ -286,7 +287,7 @@ it("stats only the references a preview would open", async () => {
   });
   expect(contained.files).toEqual([
     { path: outsidePath, status: "missing" },
-    { path: "src/readme.md", status: "file" },
+    { path: "src/readme.md", status: availableStatus },
   ]);
 });
 
@@ -314,7 +315,7 @@ it("stats a reference as openable only when the reader would open it", async () 
   });
   expect(stat.files).toEqual([
     { path: "docs/report.md", status: "missing" },
-    { path: "docs/other.md", status: "file" },
+    { path: "docs/other.md", status: availableStatus },
     { path: "docs/linked.md", status: "missing" },
     { path: "linked.md", status: "missing" },
   ]);
@@ -323,7 +324,7 @@ it("stats a reference as openable only when the reader would open it", async () 
   ).toBe(false);
   for (const file of stat.files) {
     const preview = await fixture.files.request("get", file.path);
-    expect(preview[0]?.ok).toBe(file.status === "file");
+    expect(preview[0]?.ok).toBe(file.status !== "missing");
   }
 });
 
@@ -334,7 +335,7 @@ it("stats touched references that name literal @ files like the reader", async (
   const stat = await fixture.files.ok("stat", { files: [{ path: "./@report.md" }] });
   const preview = await fixture.files.request("get", "./@report.md");
   expect(preview[0]?.ok).toBe(true);
-  expect(stat.files).toEqual([{ path: "./@report.md", status: "file" }]);
+  expect(stat.files).toEqual([{ path: "./@report.md", status: availableStatus }]);
 
   fs.mkdirSync(path.join(workspaceRoot, "@docs"), { recursive: true });
   fs.writeFileSync(path.join(workspaceRoot, "@docs/notes.md"), "# Notes\n");

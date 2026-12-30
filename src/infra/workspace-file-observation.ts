@@ -6,7 +6,7 @@ import type {
 } from "./fs-safe-copy-worker-contract.js";
 import { resolveAbsolutePathForRead, root } from "./fs-safe.js";
 
-export async function probeWorkspaceFile(params: { rootDir?: string; path: string }) {
+async function probeWorkspaceFile(params: { rootDir?: string; path: string }) {
   try {
     const outside = params.rootDir === undefined;
     const file = outside
@@ -17,10 +17,17 @@ export async function probeWorkspaceFile(params: { rootDir?: string; path: strin
       symlinks: "reject",
     });
     const relativePath = outside ? `.${path.sep}${path.basename(file)}` : file;
-    const { handle, stat } = await workspace.open(relativePath);
-    await using owned = handle;
-    await readFileWindowFully(owned, Buffer.allocUnsafe(Math.min(1, stat.size)), 0);
-    return { size: stat.size, mtimeMs: stat.mtimeMs };
+    if (process.platform === "win32") {
+      const { handle, stat } = await workspace.open(relativePath);
+      await using owned = handle;
+      await readFileWindowFully(owned, Buffer.allocUnsafe(Math.min(1, stat.size)), 0);
+      return { size: stat.size, mtimeMs: stat.mtimeMs };
+    }
+    const stat = await workspace.stat(relativePath);
+    if (!stat.isFile || (!outside && stat.nlink > 1)) {
+      return undefined;
+    }
+    return "unknown";
   } catch {
     return undefined;
   }
@@ -30,7 +37,10 @@ export async function observeWorkspacePath(
   command: FsSafeWorkspaceObservationCommand,
 ): Promise<FsSafeWorkspaceObservationReply> {
   if (command.type === "probe-workspace-file") {
-    return { type: command.type, stat: await probeWorkspaceFile(command) };
+    const stat = await probeWorkspaceFile(command);
+    return stat === "unknown"
+      ? { type: command.type, unknown: true }
+      : { type: command.type, stat };
   }
   const { deadline } = command;
   const remaining = Math.floor(deadline - (performance.timeOrigin + performance.now()));
