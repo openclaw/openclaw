@@ -1,0 +1,212 @@
+import Foundation
+import Testing
+@testable import OpenClawChatUI
+
+@MainActor
+struct ChatOpenRowRefreshTests {
+    private static let open = "agent:main:open"
+    private static let other = "agent:main:other"
+
+    private actor Gateway {
+        private(set) var requests: [String] = []
+        private var rows: [OpenClawChatSessionEntry]
+
+        init(rows: [OpenClawChatSessionEntry]) {
+            self.rows = rows
+        }
+
+        func replace(_ rows: [OpenClawChatSessionEntry]) {
+            self.rows = rows
+        }
+
+        func list(limit: Int?, search: String?) throws -> OpenClawChatSessionsListResponse {
+            self.requests.append("\(limit ?? 0) \(search ?? "all")")
+            let matches = self.rows.filter { search == nil || $0.key.contains(search ?? "") }
+            let defaults = try JSONDecoder().decode(
+                OpenClawChatSessionsDefaults.self,
+                from: Data(#"{"modelProvider":"fixture","model":"atlas"}"#.utf8))
+            return .init(
+                ts: 1,
+                path: nil,
+                count: nil,
+                defaults: defaults,
+                sessions: Array(matches.prefix(limit ?? matches.count)))
+        }
+    }
+
+    private actor OfflineRoster: OpenClawChatTranscriptCache {
+        private(set) var writes: [[String]] = []
+
+        func loadSessions() async -> [OpenClawChatSessionEntry] {
+            []
+        }
+
+        func loadTranscript(sessionKey _: String) async -> [OpenClawChatMessage] {
+            []
+        }
+
+        func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {
+            self.writes.append(sessions.map(\.key))
+        }
+
+        func storeSessions(_ sessions: [OpenClawChatSessionEntry], agentID _: String?) async {
+            await self.storeSessions(sessions)
+        }
+
+        func storeCanonicalTranscript(
+            sessionKey _: String,
+            agentID _: String?,
+            messages _: [OpenClawChatMessage],
+            canonicalMessageIdempotencyKeys _: Set<String>) async
+        {}
+    }
+
+    private struct Transport: OpenClawChatTransport {
+        let gateway: Gateway
+
+        func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
+            try JSONDecoder().decode(
+                OpenClawChatHistoryPayload.self,
+                from: Data(#"{"sessionKey":"\#(sessionKey)","messages":[]}"#.utf8))
+        }
+
+        func listSessions(
+            limit: Int?,
+            search: String?,
+            archived _: Bool,
+            agentID _: String?) async throws -> OpenClawChatSessionsListResponse
+        {
+            try await self.gateway.list(limit: limit, search: search)
+        }
+
+        func sendMessage(
+            sessionKey _: String,
+            message _: String,
+            thinking _: String,
+            idempotencyKey: String,
+            attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
+        {
+            .init(runId: idempotencyKey, status: "started")
+        }
+
+        func requestHealth(timeoutMs _: Int) async throws -> Bool {
+            true
+        }
+
+        func events() -> AsyncStream<OpenClawChatTransportEvent> {
+            AsyncStream { $0.finish() }
+        }
+    }
+
+    private static func row(_ key: String, model: String, updatedAt: Double = 1) throws -> OpenClawChatSessionEntry {
+        try JSONDecoder().decode(
+            OpenClawChatSessionEntry.self,
+            from: Data(#"{"key":"\#(key)","model":"\#(model)","updatedAt":\#(updatedAt)}"#.utf8))
+    }
+
+    private func model(
+        _ rows: [OpenClawChatSessionEntry],
+        cache: OfflineRoster? = nil) -> (OpenClawChatViewModel, Gateway)
+    {
+        let gateway = Gateway(rows: rows)
+        return (
+            OpenClawChatViewModel(
+                sessionKey: Self.open,
+                transport: Transport(gateway: gateway),
+                transcriptCache: cache),
+            gateway)
+    }
+
+    @Test func `after one whole list a refresh reads only the open chat`() async throws {
+        let (model, gateway) = try self.model([
+            Self.row(Self.open, model: "old"),
+            Self.row(Self.other, model: "kept"),
+        ])
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+        try await gateway.replace([Self.row(Self.other, model: "unread"), Self.row(Self.open, model: "new")])
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+
+        #expect(await gateway.requests == ["50 all", "5 \(Self.open)"])
+        #expect(model.sessions.first { $0.key == Self.open }?.model == "new")
+        #expect(model.sessions.first { $0.key == Self.other }?.model == "kept")
+
+        model.invalidateSessionMetadataReadiness()
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+        #expect(await gateway.requests.last == "5 \(Self.open)")
+        #expect(model.hasCurrentSessionMetadata)
+        #expect(model.sessionDefaults?.model == "atlas")
+    }
+
+    @Test func `reading one chat leaves the offline list alone`() async throws {
+        let cache = OfflineRoster()
+        let (model, gateway) = try self.model(
+            [Self.row(Self.open, model: "atlas"), Self.row(Self.other, model: "atlas")],
+            cache: cache)
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+        try await gateway.replace([Self.row(Self.open, model: "new")])
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+        await model.pendingCacheWriteTask?.value
+
+        #expect(await gateway.requests == ["50 all", "5 \(Self.open)"])
+        #expect(await cache.writes.map(\.count) == [2])
+    }
+
+    @Test func `a reply that ends in another chat reads only the open chat`() async throws {
+        let (model, gateway) = try self.model([
+            Self.row(Self.open, model: "atlas"),
+            Self.row(Self.other, model: "atlas"),
+        ])
+        await model.fetchSessions(limit: 50)
+        await model.handleTransportEvent(.sessionsChanged(.init(
+            sessionKey: Self.other, reason: "lifecycle", phase: "end", runId: "run")))?.value
+
+        #expect(await gateway.requests == ["50 all", "5 \(Self.open)"])
+    }
+
+    @Test func `a change to the open chat reads only that chat`() async throws {
+        let (model, gateway) = try self.model([
+            Self.row(Self.open, model: "atlas"),
+            Self.row(Self.other, model: "atlas"),
+        ])
+        await model.fetchSessions(limit: 50)
+        await model.handleTransportEvent(.sessionsChanged(.init(sessionKey: Self.open, reason: "patch")))?.value
+        for _ in 0..<10000 where await gateway.requests.count < 2 {
+            await Task.yield()
+        }
+
+        #expect(await gateway.requests == ["50 all", "5 \(Self.open)"])
+    }
+
+    @Test func `a new connection reads the whole list and drops chats that are gone`() async throws {
+        let (model, gateway) = try self.model([
+            Self.row(Self.open, model: "atlas"),
+            Self.row(Self.other, model: "atlas"),
+        ])
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+        try await gateway.replace([Self.row(Self.open, model: "atlas")])
+        model.applyTransportHealth(false)
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+
+        #expect(await gateway.requests == ["50 all", "50 all"])
+        #expect(model.sessions.map(\.key) == [Self.open])
+
+        try await gateway.replace([Self.row(Self.open, model: "atlas"), Self.row(Self.other, model: "atlas")])
+        await model.handleTransportEvent(.seqGap)?.value
+        for _ in 0..<10000 where model.sessions.count < 2 {
+            await Task.yield()
+        }
+        #expect(await gateway.requests.dropFirst(2).first == "50 all")
+        #expect(Set(model.sessions.map(\.key)) == [Self.open, Self.other])
+    }
+
+    @Test func `similar keys that crowd out the open chat fall back to the whole list`() async throws {
+        let (model, gateway) = try self.model([Self.row(Self.open, model: "old")])
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+        try await gateway.replace((0..<5).map { try Self.row("\(Self.open)-\($0)", model: "similar") }
+            + [Self.row(Self.open, model: "new")])
+        await model.fetchSessions(limit: 50, openChatOnly: true)
+
+        #expect(await gateway.requests == ["50 all", "5 \(Self.open)", "50 all"])
+        #expect(model.sessions.first { $0.key == Self.open }?.model == "new")
+    }
+}

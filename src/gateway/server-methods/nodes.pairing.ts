@@ -24,6 +24,8 @@ import {
 } from "../../infra/device-pairing.js";
 import { VERSION } from "../../version.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
+import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "../events.js";
+import { canUpdateNodePackage, startNodePackageUpdate } from "../node-package-update.js";
 import { canRequestNodeUpdate, invokeNodeUpdate } from "../node-registry-private.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
 import type { NodeSession } from "../node-session.types.js";
@@ -122,6 +124,9 @@ function emitNodeRoleRemovalSecurityEvent(params: {
     },
   });
 }
+
+const UPDATE_BY_HAND =
+  "On the device, stop the node, run openclaw update, then start the node again.";
 
 export const nodePairingHandlers: GatewayRequestHandlers = {
   "node.pair.list": async ({ params, respond, client }) => {
@@ -376,7 +381,7 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
           undefined,
           errorShape(
             ErrorCodes.INVALID_REQUEST,
-            "Only an admin can update another device from here. Run openclaw update on it.",
+            `Only an admin can update another device from here. ${UPDATE_BY_HAND}`,
           ),
         );
         return;
@@ -391,12 +396,45 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         return;
       }
       if (!canRequestNodeUpdate(context.nodeRegistry, session)) {
+        if (canUpdateNodePackage(context.nodeRegistry, session)) {
+          if (!authz.isAdminCaller && authz.callerDeviceId !== authz.normalizedTargetDeviceId) {
+            respond(
+              false,
+              undefined,
+              errorShape(
+                ErrorCodes.INVALID_REQUEST,
+                `Only an admin can update this device from here. ${UPDATE_BY_HAND}`,
+              ),
+            );
+            return;
+          }
+          const requestId = startNodePackageUpdate(context.nodeRegistry, session, () =>
+            context.broadcast(
+              GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
+              { nodeId },
+              { dropIfSlow: true },
+            ),
+          );
+          if (!requestId) {
+            respond(
+              false,
+              undefined,
+              errorShape(
+                ErrorCodes.UNAVAILABLE,
+                "This device is still working. Try again when its chats and commands have finished.",
+              ),
+            );
+            return;
+          }
+          respond(true, { nodeId, requestId }, undefined);
+          return;
+        }
         respond(
           false,
           undefined,
           errorShape(
             ErrorCodes.INVALID_REQUEST,
-            "This device cannot update itself from here. Run openclaw update on it.",
+            `This device cannot update itself from here. ${UPDATE_BY_HAND}`,
           ),
         );
         return;

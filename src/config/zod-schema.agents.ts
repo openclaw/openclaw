@@ -1,6 +1,7 @@
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { z } from "zod";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { AgentDefaultsSchema } from "./zod-schema.agent-defaults.js";
 import { AgentEntrySchema } from "./zod-schema.agent-runtime.js";
@@ -91,8 +92,7 @@ export const AgentsSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["ownership"],
-        message:
-          'multi-agent rosters require agents.ownership="explicit" or one legacy default=true marker; add agents.ownership="explicit" or run openclaw doctor',
+        message: `multi-agent rosters require agents.ownership="explicit" or one legacy default=true marker; add agents.ownership="explicit" or run ${formatRecoveryCommand("openclaw doctor")}`,
       });
     }
   })

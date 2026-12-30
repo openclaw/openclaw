@@ -119,6 +119,7 @@ describe("loadDotEnv", () => {
         " ",
       ),
     ],
+    ["Docker config", ["DOCKER_CONFIG", "docker_config"]],
     ["uv package links", ["UV_FIND_LINKS", "uv_find_links"]],
     ["lowercase npm_execpath", ["npm_execpath"]],
   ] as const)("blocks %s vars from workspace .env", async (_name, keys) => {

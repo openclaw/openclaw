@@ -16,6 +16,7 @@ import {
   emitTrustedDiagnosticEventWithPrivateData as emitPrivate,
   emitTrustedSkillUsedDiagnosticEvent as emitSkill,
   emitTrustedSecurityEvent as emitSecurity,
+  emitWorkerRequestDiagnosticEvent,
   hasPendingInternalDiagnosticEvent as hasPending,
   isInternalDiagnosticEventMetadata as isInternal,
   isDiagnosticsEnabled as isEnabled,
@@ -28,6 +29,7 @@ import {
   waitForDiagnosticEventsDrained as drain,
   type DiagnosticEventMetadata as Metadata,
   type DiagnosticEventPrivateData as PrivateData,
+  type DiagnosticExporterPrivateData,
   type DiagnosticEventPayload as Event,
   createQueuedDiagnosticPhaseEmitter as phaseEmitter,
 } from "./diagnostic-events.js";
@@ -850,6 +852,85 @@ describe("queued runtime diagnostic phases", () => {
     expect(otel).toHaveLength(2);
   });
 
+  it("bounds PostgreSQL snapshots across worker and phase events before copying statement data", async () => {
+    const batches: NonNullable<DiagnosticExporterPrivateData["postgres"]>[] = [];
+    const releases: Array<() => void> = [];
+    onTrusted(
+      markTrustedOtelDiagnosticListener((_event, _meta, data: DiagnosticExporterPrivateData) => {
+        if (data.postgres) {
+          batches.push(data.postgres);
+          if (data.retainPostgres) {
+            releases.push(data.retainPostgres());
+          }
+        }
+      }),
+    );
+    const worker = {
+      type: "worker.request",
+      kind: "sqlite_writer",
+      requestClass: "session.transcript.append",
+      phase: "completed",
+      queueDepth: 0,
+      durationMs: 1,
+    } as const;
+    const statement = {
+      operation: "SELECT",
+      store: "agent",
+      startedAt: 10,
+      durationMs: 1,
+      outcome: "ok",
+    } as const;
+    const full = {
+      traceparent: formatTraceparent(trace)!,
+      statements: Array.from({ length: 1024 }, () => statement),
+      dropped: 0,
+    };
+    const emitPhase = withTrace(trace, phaseEmitter)!;
+    const read = { ...phase, name: "session.history.read", details: { interval: true } };
+    for (let i = 0; i < 4; i++) {
+      emitWorkerRequestDiagnosticEvent(worker, full);
+      emitPhase(read, full);
+    }
+    const copy = vi.fn(() => "SELECT");
+    const overflow = {
+      ...full,
+      statements: Array.from({ length: 1024 }, () => ({
+        ...statement,
+        get operation() {
+          return copy();
+        },
+      })),
+      dropped: 3,
+      failed: true as const,
+    };
+    emitWorkerRequestDiagnosticEvent(worker, overflow);
+    emitPhase(read, overflow);
+    expect(copy).not.toHaveBeenCalled();
+    await drain();
+    expect(batches.map((batch) => batch.statements.length)).toEqual([
+      ...Array<number>(8).fill(1024),
+      0,
+      0,
+    ]);
+    for (const batch of batches.slice(8)) {
+      expect(batch).toMatchObject({
+        omitted: true,
+        dropped: 1027,
+        failed: true,
+        traceparent: full.traceparent,
+      });
+    }
+    expect(releases).toHaveLength(8);
+    emitPhase(read, overflow);
+    expect(copy).not.toHaveBeenCalled();
+    releases.splice(0).forEach((release) => release());
+    emitPhase(read, full);
+    await drain();
+    expect(batches.at(-2)?.omitted).toBe(true);
+    expect(batches.at(-1)?.statements).toHaveLength(1024);
+    releases.forEach((release) => release());
+  });
+
   it("uses the bounded diagnostic queue without displacing required lifecycle terminals", async () => {
     const publicEvents = collectEvents(onPublic);
     const events = collectEvents(onTrusted);
@@ -899,6 +980,28 @@ describe("diagnostic event plugin usage attribution", () => {
       trusted: metadata.trusted,
     };
   }
+
+  it("ignores producer-supplied cron labels on direct and queued diagnostics", async () => {
+    const otel = vi.fn<Listener>();
+    onTrusted(markTrustedOtelDiagnosticListener(otel));
+    const producer = { errorMessage: "synthetic error", cronJob: { id: "unrelated" } };
+    emitPrivate({ type: "message.processed", channel: "cron", outcome: "completed" }, producer);
+    emitPrivate(
+      {
+        type: "harness.run.completed",
+        harnessId: "openclaw",
+        runId: "other",
+        durationMs: 1,
+        outcome: "completed",
+      },
+      producer,
+    );
+    await drain();
+    expect(otel.mock.calls.map((call) => call[2])).toEqual([
+      { errorMessage: "synthetic error" },
+      { errorMessage: "synthetic error" },
+    ]);
+  });
 
   it("keeps host plugin attribution private and unforgeable", () => {
     const publicEvents = captureEvents(onInternal);

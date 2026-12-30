@@ -15,6 +15,29 @@ extension OpenClawSnapshotUITests {
         start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
     }
 
+    func testReplyMovesActivityAsideUntilCancelled() throws {
+        self.launchApp(for: Self.activityTarget, additionalArguments: [
+            "--openclaw-activity-fixture", "--openclaw-activity-fixture-status-marks",
+            "--openclaw-activity-fixture-working", "4", "-openclaw.chat.showTaskProgress", "NO",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let workers = self.activityPill("subagents", in: app)
+        XCTAssertTrue(workers.waitForExistence(timeout: 8))
+        let leading = workers.frame.minX
+        let message = app.staticTexts[
+            "Ready when you are. I can check a project, coordinate an agent, or prepare the next step.",
+        ]
+        message.press(forDuration: 0.8)
+        app.buttons["Reply"].tap()
+        let cancel = app.buttons["chat-reply-pill-cancel"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertEqual(cancel.frame.midY, workers.frame.midY, accuracy: 1)
+        XCTAssertLessThan(cancel.frame.maxX, workers.frame.minX)
+        cancel.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(workers.frame.minX, leading, accuracy: 1)
+    }
+
     func testSwarmWorkerOpensItsChatAndReturnsToParent() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone activity dock")
         self.continueAfterFailure = false

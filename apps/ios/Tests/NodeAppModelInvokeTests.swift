@@ -3694,6 +3694,37 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(talkMode.isUsingMainSessionKey(appModel.chatSessionKey))
     }
 
+    @Test @MainActor func `a connection attempt during launch keeps the saved chat route`() async throws {
+        let appModel = NodeAppModel()
+        let barrier = TalkPreparationBarrier()
+        let stableID = "launch-routing-restore-\(UUID().uuidString)"
+        let databases = try OpenClawClientDatabases(
+            directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
+        let identity = try #require(OpenClawChatSessionRoutingIdentity(
+            scope: "per-sender", mainSessionKey: "saved-main", defaultAgentID: "main"))
+        let store = databases.store(gatewayID: stableID)
+        await store.storeSessionRoutingIdentity(identity)
+        await store.retire()
+        appModel.connectedGatewayID = stableID
+        appModel.testChatSessionRoutingRestoreHandler = { await barrier.suspendFirstPreparation() }
+        defer {
+            barrier.release()
+            appModel.testChatSessionRoutingRestoreHandler = nil
+            try? databases.removeGatewayData(gatewayID: stableID)
+            appModel.voiceWake.stop()
+        }
+
+        let restore = Task { @MainActor in await appModel.restoreChatSessionRoutingIdentityIfNeeded() }
+        await barrier.waitUntilEntered()
+        _ = appModel.beginGatewayConnectAttempt()
+        barrier.release()
+        await restore.value
+
+        #expect(appModel.chatSessionRoutingContract == identity.contract)
+        #expect(appModel.hasVerifiedChatOfflineRoutingIdentity)
+        await appModel.purgeChatTranscriptCache(gatewayID: stableID)
+    }
+
     @Test @MainActor func `cancelled routing restore cannot apply after SQLite load`() async throws {
         let appModel = NodeAppModel()
         let barrier = TalkPreparationBarrier()
@@ -4702,18 +4733,21 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel._test_pttVoiceWakeLeaseCaptureIds().isEmpty)
     }
 
-    @Test @MainActor func `backgrounding cancels chat dictation and preserves audio admission`() async throws {
+    @Test(arguments: [nil, "Meet at noon"]) @MainActor
+    func `backgrounding keeps recognized chat dictation and releases audio`(partial: String?) async throws {
         let (talkMode, appModel) = makeTalkModel()
         defer { appModel.setScenePhase(.active) }
         let transcription = Task { @MainActor in
             try await appModel.transcribeChatDraft()
         }
-        await waitForTalkCondition { appModel.isChatDictationActive }
+        await waitForTalkCondition { appModel.chatDictationPhase == .listening }
+        let id = try #require(talkMode._test_activePushToTalkCaptureId())
+        await talkMode._test_handlePushToTalkTranscript(partial ?? "", isFinal: false, captureId: id)
 
         appModel.setScenePhase(.background)
 
         let transcript = try await transcription.value
-        #expect(transcript == nil)
+        #expect(transcript == partial)
         #expect(!appModel.isChatDictationActive)
         #expect(talkMode._test_activePushToTalkCaptureId() == nil)
         #expect(appModel._test_pttVoiceWakeLeaseCaptureIds().isEmpty)
@@ -7269,11 +7303,15 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(items[0].id != items[1].id)
     }
 
-    @Test func `watch chat preview disambiguates projected rows sharing server ID`() throws {
+    @Test func `watch chat preview skips tool results and keeps the assistant mirror`() throws {
         let rawMessages = try [
+            makeWatchChatRawMessage(role: "assistant", text: "Ready", timestamp: 100),
+            makeWatchChatRawMessage(role: "user", text: "Send the update", timestamp: 200),
+            makeWatchChatRawMessage(role: "tool", text: "Draft created", timestamp: 300),
+            makeWatchChatRawMessage(role: "tool_result", text: "Draft saved", timestamp: 400),
             makeProjectedWatchChatRawMessage(
                 role: "toolResult",
-                text: "Update sent",
+                text: #"{"sent":true}"#,
                 timestamp: 1000,
                 serverId: "shared-result"),
             makeProjectedWatchChatRawMessage(
@@ -7286,8 +7324,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 
         let items = OpenClawChatHistoryPresentation.makeWatchItems(from: rawMessages)
 
-        #expect(items.count == 2)
-        #expect(items[0].id != items[1].id)
+        #expect(items.map(\.text) == ["Ready", "Send the update", "Update sent"])
     }
 
     @Test func `watch chat preview keeps message I ds stable when window rolls`() throws {

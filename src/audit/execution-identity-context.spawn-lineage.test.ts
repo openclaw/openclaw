@@ -1,14 +1,12 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { describe, expect, it } from "vitest";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { executionIdentitySpawnAdmission } from "./execution-identity-spawn-admission.js";
 import {
   executionIdentityFacts,
   prepareExecutionIdentityContextAtAdmission,
 } from "./execution-identity.test-support.js";
 
-afterEach(closeOpenClawStateDatabaseForTest);
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 const parent = {
   parentContextId: "parent-context",
   parentExecutionId: "parent-execution",

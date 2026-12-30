@@ -70,7 +70,7 @@ node openclaw.mjs gateway --port 18789 --verbose
 4. Link surfaces (example: WhatsApp):
 
 ```bash
-openclaw channels login
+openclaw channels login --channel whatsapp
 ```
 
 5. Sanity check:
@@ -81,7 +81,7 @@ openclaw health
 
 If onboarding is not available in your build:
 
-- Run `openclaw setup`, then `openclaw channels login`, then start the Gateway manually (`openclaw gateway`).
+- Run `openclaw setup`, then `openclaw channels login --channel whatsapp` if you use WhatsApp, then start the Gateway manually (`openclaw gateway`).
 
 ## Bleeding edge workflow (Gateway in a terminal)
 

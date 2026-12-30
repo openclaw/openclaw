@@ -93,7 +93,7 @@ class AndroidScreenshotFixtureTest {
       assertEquals("true", metadata["swarmEnabled"]?.jsonPrimitive?.content)
       assertEquals(5, sessions.size)
       assertEquals(
-        "swarm:${AndroidScreenshotFixture.mainSessionKey}:research",
+        "research",
         sessions
           .first()
           .jsonObject["swarmGroupId"]

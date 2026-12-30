@@ -90,6 +90,8 @@ internal sealed class ChatTimelineItem {
   ) : ChatTimelineItem()
 
   object Thinking : ChatTimelineItem()
+
+  object SubagentWait : ChatTimelineItem()
 }
 
 internal enum class SystemDividerKind {
@@ -179,9 +181,11 @@ internal fun PreparedChatHistory.buildTimeline(
   questions: List<ChatQuestionPrompt> = emptyList(),
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
+  subagentRunning: Boolean = false,
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
+  val waitingForSubagents = subagentRunning && !latestTurnLive
   val sourceItems =
     buildList {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
@@ -191,6 +195,7 @@ internal fun PreparedChatHistory.buildTimeline(
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
       if (stream != null) add(ChatTimelineItem.StreamingAssistant(stream))
       if (pendingRunCount > 0) add(ChatTimelineItem.Thinking)
+      if (waitingForSubagents) add(ChatTimelineItem.SubagentWait)
       var rowIndex = rows.lastIndex
       var spanIndex = workSpans.lastIndex
       while (rowIndex >= 0) {
@@ -237,6 +242,7 @@ internal fun PreparedChatHistory.buildTimeline(
           stream,
           outboxItems + recoveryOutboxItems,
           questions,
+          waitingForSubagents,
         )
       },
   )
@@ -246,6 +252,11 @@ internal fun PreparedChatHistory.buildTimeline(
 internal fun ChatMessage.isForwardedBoundary(): Boolean =
   role.trim().equals("assistant", ignoreCase = true) &&
     provenance?.kind == "inter_session" && provenance.sourceTool == "sessions_send"
+
+internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
+  role == "user" &&
+    provenance?.kind == "internal_system" &&
+    provenance.sourceTool == "cli_harness_context"
 
 /** Build transcript rows in source order so hidden turn boundaries fence tool groups. */
 private fun buildTranscriptTimeline(
@@ -279,7 +290,7 @@ private fun buildTranscriptTimeline(
         flushToolActivity()
         toolScope = toolScopes[index]
       }
-      if (message.turnBoundary || message.isForwardedBoundary()) {
+      if (message.turnBoundary || message.isForwardedBoundary() || message.isHiddenHarnessContext()) {
         flushToolActivity()
         pendingTurnBoundary = true
       }
@@ -439,11 +450,14 @@ private fun latestContentVersion(
   stream: String?,
   outboxItems: List<ChatOutboxItem> = emptyList(),
   questions: List<ChatQuestionPrompt> = emptyList(),
+  waitingForSubagents: Boolean = false,
 ): String =
   buildString {
     append(rawHistoryVersionPrefix)
     append(":runs=")
     append(pendingRunCount)
+    append(":subagents=")
+    append(waitingForSubagents)
     append(":tools=")
     pendingToolCalls.forEach { call ->
       append(call.toolCallId)
@@ -499,6 +513,7 @@ internal fun chatTimelineItemKey(item: ChatTimelineItem): String =
     is ChatTimelineItem.SystemDivider -> item.key
     is ChatTimelineItem.StreamingAssistant -> "stream"
     ChatTimelineItem.Thinking -> "thinking"
+    ChatTimelineItem.SubagentWait -> "subagent-wait"
   }
 
 private fun classifyTranscriptMessage(
@@ -550,6 +565,7 @@ private fun classifyTranscriptMessage(
 
   val provenance = message.provenance
   if (message.role == "user" && provenance?.kind == "internal_system") {
+    if (message.isHiddenHarnessContext()) return null
     val rawBody = chatMessagePlainText(message.content).removePrefix("[System] ")
     val (label, body) =
       when (provenance.sourceTool) {
@@ -618,7 +634,7 @@ private fun projectTranscriptToolActivity(messages: List<ChatMessage>): List<Tra
       calls.clear()
       turnRunId = null
     }
-    if (message.transcriptMarker == null && message.role.equals("user", ignoreCase = true)) {
+    if (message.transcriptMarker == null && message.startsUserTurn()) {
       val continuesRun = turnRunId != null && message.steerTargetRunId == turnRunId
       if (!continuesRun) {
         // Known runs can finish after a newer prompt. Only unattributed calls are
@@ -709,7 +725,11 @@ private fun coalesceToolActivity(
   return merged.values.toList()
 }
 
-private fun ChatMessage.startsToolScope(): Boolean = role.equals("user", ignoreCase = true) || turnBoundary || isForwardedBoundary() || transcriptMarker != null
+private fun ChatMessage.startsUserTurn(): Boolean =
+  role.equals("user", ignoreCase = true) &&
+    (content.isEmpty() || content.any { it.toolActivity == null || !it.type.equals("toolResult", ignoreCase = true) })
+
+private fun ChatMessage.startsToolScope(): Boolean = startsUserTurn() || turnBoundary || isForwardedBoundary() || transcriptMarker != null
 
 internal fun ChatMessage.toolScopeKey(): String = idempotencyKey ?: entryId ?: id
 

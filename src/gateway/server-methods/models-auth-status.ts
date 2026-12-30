@@ -23,6 +23,7 @@ import {
   resolveExplicitAuthOrderSelection,
 } from "../../agents/auth-profiles.js";
 import { resolveAuthProfileDisplayNameTarget } from "../../agents/auth-profiles/display-name.js";
+import { readCredentialDisplayName } from "../../agents/auth-profiles/identity.js";
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { getPreparedSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
 import { personalSignInStatus } from "../../agents/auth-profiles/personal-store.js";
@@ -279,7 +280,7 @@ async function readPersonalAccountStatus(options: GatewayRequestHandlerOptions, 
       selected.reconnect = {
         provider: provider.id,
         displayName: provider.label,
-        account: credential.email || credential.displayName,
+        account: credential.email || readCredentialDisplayName(credential),
         lastUsedAt: profile.usageStats?.lastUsed,
         type: credential.type,
       };
@@ -344,25 +345,36 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
         respond(false, undefined, scope.error);
         return;
       }
-      const { saveModelProviderApiKey } = await import("../../commands/models/auth-api-key.js");
+      const { ProviderKeySetInConfigError, saveModelProviderApiKey } =
+        await import("../../commands/models/auth-api-key.js");
       const requestedProfileId =
         typeof params.profileId === "string" && params.profileId.trim()
           ? params.profileId.trim()
           : undefined;
-      const {
-        profileId,
-        warning: configWarning,
-        billingRouteWarnings,
-        modelAccess,
-      } = await saveModelProviderApiKey({
+      const saved = await saveModelProviderApiKey({
         config,
         provider,
         apiKey: params.apiKey,
         ...(requestedProfileId ? { profileId: requestedProfileId } : {}),
+        ...(params.agentId ? { agentSelector: params.agentId } : {}),
+        tokenPasteSurface: expectedOwnerId !== undefined ? "cli-via-gateway" : "gateway-rpc",
         agentId: scope.agentId,
         agentDir: scope.agentDir,
+        ...(expectedOwnerId !== undefined ? { keepSharedKey: true } : {}),
         assertCurrent,
+      }).catch((error: unknown) => {
+        if (!(error instanceof ProviderKeySetInConfigError)) {
+          throw error;
+        }
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
+          details: { mutationAccepted: false },
+        });
+        return undefined;
       });
+      if (!saved) {
+        return;
+      }
+      const { profileId, warning: configWarning, billingRouteWarnings, modelAccess } = saved;
       if (modelAccess) {
         log.info(modelAccess);
       }
@@ -746,6 +758,16 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 profile.configuredForProvider = true;
               }
               const credential = store.profiles[prof.profileId];
+              const storedProvider = resolveProviderIdForAuth(
+                credential?.provider ?? prof.provider,
+                { ...authAliasLookupParams, storedCredential: true },
+              );
+              if (storedProvider !== authProviderKey) {
+                profile.provider = storedProvider;
+              }
+              if (providerUsageRuntime.accountProviders.has(prof.profileId)) {
+                profile.accountUsage = true;
+              }
               profile.refreshExpiresAt =
                 credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
               const planLabel =
@@ -811,6 +833,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               ? {
                   providerId: usageKey,
                   windows: usage.windows,
+                  ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
                   ...(usage.summary ? { summary: usage.summary } : {}),
                   ...(usage.plan ? { plan: usage.plan } : {}),
                   ...(usage.billing?.length ? { billing: usage.billing } : {}),

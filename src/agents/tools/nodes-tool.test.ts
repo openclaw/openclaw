@@ -491,3 +491,29 @@ it("keeps invoke pairing guidance for scope upgrade rejections", async () => {
     "pairing required before node invoke. Approve pairing request req-123 and retry.",
   );
 });
+
+it("tells an agent without SSH access which setting to change without naming machines", async () => {
+  const machine = { nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"] };
+  const setup = (allowMachines?: string[]) => ({
+    agentId: "main",
+    config: {
+      gateway: { nodes: { ssh: { Lab: { host: "private.example", user: "dev", port: 22 } } } },
+      agents: { entries: { main: { tools: { exec: { allowMachines } } } } },
+    },
+  });
+  gatewayMocks.callGatewayTool.mockResolvedValue({ nodes: [machine] });
+  const denied = await createNodesTool(setup()).execute("status", { action: "status" });
+  expect(denied.details).toMatchObject({
+    nodes: [],
+    sshAccess: expect.stringContaining("agents.entries.main.tools.exec.allowMachines"),
+  });
+  expect(JSON.stringify(denied)).not.toMatch(/Lab|private\.example/);
+
+  const allowed = await createNodesTool(setup(["*"])).execute("status", { action: "status" });
+  expect(allowed.details).toEqual({ nodes: [machine] });
+
+  nodeUtilsMocks.resolveAgentNodeId.mockRejectedValueOnce(new Error("unknown node"));
+  await expect(
+    createNodesTool(setup()).execute("describe", { action: "describe", node: "anything" }),
+  ).rejects.toThrow("agents.entries.main.tools.exec.allowMachines");
+});
