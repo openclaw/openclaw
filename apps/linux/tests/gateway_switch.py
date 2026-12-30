@@ -1081,7 +1081,10 @@ class GatewaySwitchFixture(GatewayFixture):
         ordered = f"[Default Applications]\n{mime}={generated.name};{fallback_router.name};\n".encode()
         preferences.write_bytes(ordered)
         saved_order = cache.read_bytes()
+        unavailable = receiver.with_suffix(".offline")
+        receiver.rename(unavailable)
         app = restart_for_registration(executable)
+        unavailable.rename(receiver)
         if preferences.read_bytes() != ordered or cache.read_bytes() != saved_order:
             raise RuntimeError("Startup displaced a saved fallback for the quoted app")
         expect_current_handler(executable)

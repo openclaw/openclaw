@@ -419,11 +419,11 @@ fn cache_position(dir: &Path, mime: &str, handler: &str) -> Option<usize> {
 }
 
 #[cfg(target_os = "linux")]
-fn cached_before(dir: &Path, mime: &str, handler: &str, other: &str) -> Option<usize> {
-    let index = cache_position(dir, mime, handler)?;
-    cache_position(dir, mime, other)
-        .is_none_or(|next| index < next)
-        .then_some(index)
+fn cached_before(cache: &[String], handler: &str, other: &str) -> Option<usize> {
+    cache
+        .iter()
+        .take_while(|id| id.as_str() != other)
+        .position(|id| id == handler)
 }
 
 #[cfg(target_os = "linux")]
@@ -535,9 +535,9 @@ fn saved_registration(
     generated: &str,
     package: &str,
     launcher: PackageLauncher,
-    xdg: &str,
-    gio: &str,
+    (xdg, gio): (&str, &str),
     installed: bool,
+    user_cache: &[String],
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     let bare = matches!(launcher, PackageLauncher::DropsUrl).then_some(package);
     let installed_xdg = std::cell::LazyCell::new(|| installed_handler(xdg));
@@ -555,7 +555,6 @@ fn saved_registration(
         && !active(xdg);
     // GIO skips missing commands. When XDG has no usable answer, the
     // local index still orders implicit handlers after saved choices.
-    let user_apps = glib::user_data_dir().join("applications");
     let no_xdg = xdg.is_empty() || stale_index;
     let repair = if stale_index {
         others.retain(|id| *id != xdg);
@@ -652,20 +651,15 @@ fn saved_registration(
                 offline_choice = true;
                 continue;
             }
-            // Older xdg-utils check only the first saved ID. The cache
-            // may be their only way to reach a named fallback. Newer
-            // versions can return that fallback even with a different cache.
-            let named_fallback = || {
-                let first = application_directories()
-                    .find_map(|dir| cached_handlers(&dir, mime)?.into_iter().next());
-                let id = first.as_deref().unwrap_or(xdg);
-                rest.iter().any(|fallback| fallback.as_str() == id) && installed_handler(id)
-            };
+            // Older xdg-utils need the cache to reach a named fallback,
+            // even one returning after an outage. Without a user entry,
+            // XDG can resolve a legacy defaults.list before the system cache.
+            let leader = user_cache.first().map_or(xdg, String::as_str);
             selected = Some(Registration::Selected {
                 promote_quoted: !higher_default
                     && name == "mimeapps.list"
                     && first.as_str() == generated
-                    && (rest.is_empty() || !named_fallback()),
+                    && !rest.iter().any(|id| id.as_str() == leader),
             });
             others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
             // XDG and GIO can both skip a missing desktop-specific first
@@ -696,7 +690,7 @@ fn saved_registration(
             && gio.is_empty()
             && !matches!(launcher, PackageLauncher::Other)
             && (no_xdg || xdg == generated || xdg == package)
-            && cache_position(&user_apps, mime, generated).is_some()
+            && user_cache.iter().any(|id| id == generated)
         {
             return Ok(repair);
         }
@@ -711,7 +705,7 @@ fn saved_registration(
     }
     // Even the launcher file can be gone while generic XDG still tries
     // its earlier cache slot. A failed query alone cannot prove this.
-    let earlier = cached_before(&user_apps, mime, generated, gio).is_some();
+    let earlier = cached_before(user_cache, generated, gio).is_some();
     if gio == generated || (!installed && (xdg.is_empty() || !earlier)) {
         return Ok(Registration::Keep);
     }
@@ -826,16 +820,16 @@ pub(crate) fn register_linux(
     }
     let installed = file.try_exists()?;
     let drops_url = matches!(package, PackageLauncher::DropsUrl);
+    let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
     let action = saved_registration(
         &mime,
         &generated,
         &launcher,
         package,
-        &default,
-        current_id.as_deref().unwrap_or_default(),
+        (&default, current_id.as_deref().unwrap_or_default()),
         installed,
+        &prior_order,
     )?;
-    let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
     let mut cached = prior_order.contains(&generated);
     let set_position = |position| {
         update_cached_handler(
@@ -1034,8 +1028,8 @@ pub(crate) fn register_linux(
         if !drops_url {
             return None;
         }
-        cached_before(&applications, &mime, &launcher, &generated)
-            .filter(|index| *index == 0 || old_package_wins)
+        let cache = cached_handlers(&applications, &mime)?;
+        cached_before(&cache, &launcher, &generated).filter(|index| *index == 0 || old_package_wins)
     });
     if position.is_some() {
         update_cached_handler(
@@ -1192,8 +1186,11 @@ mod tests {
             format!("[MIME Cache]\ntext/plain=editor.desktop;\n{mime}=one.desktop;two.desktop;\n");
         std::fs::write(&file, &other).unwrap();
         update_cached_handler(&file, mime, id, Some(1), &[]).unwrap();
-        assert_eq!(cached_before(&dir, mime, id, "two.desktop"), Some(1));
-        assert_eq!(cached_before(&dir, mime, id, "one.desktop"), None);
+        let cache = cached_handlers(&dir, mime).unwrap();
+        assert_eq!(cached_before(&cache, id, "two.desktop"), Some(1));
+        assert_eq!(cached_before(&cache, id, "one.desktop"), None);
+        assert_eq!(cached_before(&cache, id, "unlisted.desktop"), Some(1));
+        assert_eq!(cached_before(&cache, id, id), None);
         update(true).unwrap();
         assert!(std::fs::read_to_string(&file)
             .unwrap()
