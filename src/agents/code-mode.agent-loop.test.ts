@@ -557,7 +557,9 @@ describe("Code Mode agent-loop error recovery", () => {
       if (waitForCommand) {
         expect(await accepted.promise).toBe(true);
         if (longerLimit) {
-          await new Promise((resolve) => setTimeout(resolve, 3_500));
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 3_500);
+          });
         }
         await writeFile(release, "finish");
       }
