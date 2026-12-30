@@ -564,7 +564,6 @@ export function buildGatewayCronService(params: {
       const clippedPreviewSuppressed =
         outputTruncated &&
         result.hasFinalOutput === true &&
-        (silent || !result.summary?.trim()) &&
         completion.deliveryAttempted === false &&
         (suppressionReason === "silent" || suppressionReason === "empty");
       const normalizedResultSummary = normalizeCronCompletionText(result.result?.summary);

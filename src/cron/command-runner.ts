@@ -1,6 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
+import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
@@ -36,9 +37,12 @@ const LINK_REF_TITLE_LINE_RE = /^ {0,3}(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))\s*$/u
 
 function hasMeaningfulStreamOutput(stream: string): boolean {
   const preparedStream = prepareAgentRunTerminalReply({ rawText: stream });
+  if (preparedStream.terminalReply.disposition === "silent") {
+    return false;
+  }
+  const parsed = parseReplyDirectives(preparedStream.text);
   return (
-    preparedStream.terminalReply.disposition !== "silent" &&
-    normalizeCronCompletionText(preparedStream.text) !== undefined
+    (parsed.mediaUrls?.length ?? 0) > 0 || normalizeCronCompletionText(parsed.text) !== undefined
   );
 }
 

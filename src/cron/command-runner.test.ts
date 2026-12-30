@@ -733,6 +733,47 @@ it.each([
     expectedTruncated: true,
   },
   {
+    label: "directive-only reply_to_current stdout stays silent",
+    script: 'process.stdout.write("[[reply_to_current]]\\n");',
+    expectedSummary: "[[reply_to_current]]",
+    expectedHasFinalOutput: false,
+  },
+  {
+    label: "directive-only audio_as_voice with HEARTBEAT_OK stays silent",
+    script: 'process.stdout.write("[[audio_as_voice]]\\nHEARTBEAT_OK\\n");',
+    expectedSummary: "[[audio_as_voice]]\nHEARTBEAT_OK",
+    expectedHasFinalOutput: false,
+  },
+  {
+    label: "fenced reply_to_current directive remains eligible as literal code",
+    script: 'process.stdout.write("```txt\\n[[reply_to_current]]\\n```\\n");',
+    expectedSummary: "```txt\n[[reply_to_current]]\n```",
+    expectedHasFinalOutput: true,
+  },
+  {
+    label: "MEDIA directive stdout remains eligible",
+    script: 'process.stdout.write("MEDIA:https://example.test/chart.png\\n");',
+    expectedSummary: "MEDIA:https://example.test/chart.png",
+    expectedHasFinalOutput: true,
+  },
+  {
+    label: "clipped whitespace followed by reply_to_current stays silent",
+    script: 'process.stdout.write(" ".repeat(128) + "\\n[[reply_to_current]]\\n");',
+    outputMaxBytes: 24,
+    expectedSummary: "[[reply_to_current]]",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "clipped report followed by padding and reply_to_current stays eligible",
+    script:
+      'process.stdout.write("Backup complete\\n" + " ".repeat(128) + "\\n[[reply_to_current]]\\n");',
+    outputMaxBytes: 24,
+    expectedSummary: "[[reply_to_current]]",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
     label: "clipped action-critical stdout line followed by whitespace stays eligible",
     script:
       'process.stdout.write("Visit https://example.com/device and enter code ABCD-EFGH\\n" + " ".repeat(128));',
