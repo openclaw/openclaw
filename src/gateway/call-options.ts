@@ -9,7 +9,7 @@ export type GatewayRequestFunction = <T = Record<string, unknown>>(
   opts?: GatewayClientRequestOptions,
 ) => Promise<T>;
 
-export type CallGatewayBaseOptions<T = unknown> = Pick<
+export type CallGatewayBaseOptions = Pick<
   GatewayClientOptions,
   "caps" | "onEvent" | "traceRequest"
 > &
@@ -35,12 +35,6 @@ export type CallGatewayBaseOptions<T = unknown> = Pick<
     onDispatch?: () => void;
     onAccepted?: GatewayClientRequestOptions["onAccepted"];
     onSignalAbort?: (request: GatewayRequestFunction) => Promise<void> | void;
-    onResponse?(
-      request: GatewayRequestFunction,
-      signal: AbortSignal,
-      result: T,
-      refreshTimeout?: () => void,
-    ): Promise<void>;
     clientDisplayName?: string;
     clientVersion?: string;
     platform?: string;
@@ -58,8 +52,17 @@ export type CallGatewayBaseOptions<T = unknown> = Pick<
     serviceTargetUrl?: string;
   };
 
-export type CallGatewayCliOptions = CallGatewayOptions;
+export type CallGatewayCliOptions<T = unknown> = CallGatewayOptions<T>;
 
-export type CallGatewayOptions<T = unknown> = CallGatewayBaseOptions<T> & {
+export type CallGatewayResponseOptions<T> = CallGatewayBaseOptions & {
+  onResponse?: (
+    request: GatewayRequestFunction,
+    signal: AbortSignal,
+    result: NoInfer<T>,
+    refreshTimeout?: () => void,
+  ) => Promise<void>;
+};
+
+export type CallGatewayOptions<T = unknown> = CallGatewayResponseOptions<T> & {
   scopes?: OperatorScope[];
 };

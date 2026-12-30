@@ -227,6 +227,37 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     );
   });
 
+  it("reconnects for the same update when a poll lands during the close handshake", async () => {
+    let closing: WebSocket | undefined;
+    await withWireGateway(
+      {
+        handleRequest: ({ method, ws, id }) => {
+          if (method !== "update.runs.get" || closing) {
+            return false;
+          }
+          closing = ws;
+          sendMinimalGatewayResponse(ws, id, { run: null });
+          ws.pause();
+          ws.close(1012, "restarting");
+          return true;
+        },
+      },
+      async (peer) => {
+        try {
+          await peer.update({ timeoutMs: 15_000 });
+          expect(peer.requests).toEqual(["update.run", "update.runs.get", "update.runs.get"]);
+          expect(peer.receipts.slice(1).map(({ params }) => params?.runId)).toEqual([
+            peer.runId,
+            peer.runId,
+          ]);
+          expect(peer.json).toEqual([peer.output]);
+        } finally {
+          closing?.resume();
+        }
+      },
+    );
+  });
+
   it("follows the Gateway run when its acknowledgement takes more than 30 seconds", async ({
     signal,
   }) => {

@@ -38,6 +38,8 @@ import type {
   CallGatewayBaseOptions,
   CallGatewayCliOptions,
   CallGatewayOptions,
+  CallGatewayResponseOptions,
+  GatewayRequestFunction,
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
 import {
@@ -86,6 +88,7 @@ import {
 import { assertGatewayCliMessageContext } from "./operator-cli-message-input.js";
 import { ADMIN_SCOPE, READ_SCOPE, type OperatorScope } from "./operator-scopes.js";
 import {
+  GatewayTransportError,
   type GatewayTransportErrorKind,
   createGatewayCloseTransportError,
   createGatewayTimeoutTransportError,
@@ -467,7 +470,7 @@ function isAllowlistedGatewayConnectRequestError(err: Error): boolean {
 }
 
 async function callGatewayWithScopes<T = Record<string, unknown>>(
-  input: CallGatewayBaseOptions,
+  input: CallGatewayResponseOptions<T>,
   scopes: OperatorScope[] | undefined,
   { localCliAbort = false, explicitScopes = false, preferRead = false } = {},
 ): Promise<T> {
@@ -769,8 +772,19 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
             });
             if (opts.onResponse) {
               const onResponse = opts.onResponse;
+              const request: GatewayRequestFunction = async (method, params, options) => {
+                if (!client.connected) {
+                  throw new GatewayTransportError({
+                    kind: "closed",
+                    connectionDetails,
+                    requestDispatched: primaryRequestStarted,
+                    message: "Gateway connection closed before the follow-up request",
+                  });
+                }
+                return await client.request(method, params, options);
+              };
               responseWork = Promise.resolve().then(() =>
-                onResponse(client.request.bind(client), startAbort.signal, result, refreshTimeout),
+                onResponse(request, startAbort.signal, result, refreshTimeout),
               );
               await responseWork;
             }
@@ -909,7 +923,7 @@ export async function buildGatewayProbeConnectionDetails(
 }
 
 async function callGatewayWithScopeEscalation<T>(
-  opts: CallGatewayBaseOptions,
+  opts: CallGatewayResponseOptions<T>,
   scopes: OperatorScope[],
 ): Promise<T> {
   try {
@@ -924,7 +938,7 @@ async function callGatewayWithScopeEscalation<T>(
 }
 
 export async function callGatewayCli<T = Record<string, unknown>>(
-  input: CallGatewayCliOptions,
+  input: CallGatewayCliOptions<T>,
 ): Promise<T> {
   assertGatewayCliMessageContext(input.method);
   const signal =
@@ -950,7 +964,7 @@ export async function callGatewayCli<T = Record<string, unknown>>(
 }
 
 export async function callGatewayLeastPrivilege<T = Record<string, unknown>>(
-  opts: CallGatewayBaseOptions,
+  opts: CallGatewayResponseOptions<T>,
 ): Promise<T> {
   const { resolveLeastPrivilegeOperatorScopesForMethod } = await import("./method-scopes.js");
   const scopes = resolveLeastPrivilegeOperatorScopesForMethod(opts.method, opts.params);
@@ -958,7 +972,7 @@ export async function callGatewayLeastPrivilege<T = Record<string, unknown>>(
 }
 
 export async function callGateway<T = Record<string, unknown>>(
-  opts: CallGatewayOptions,
+  opts: CallGatewayOptions<T>,
 ): Promise<T> {
   const callerMode = opts.mode ?? GATEWAY_CLIENT_MODES.BACKEND;
   const callerName = opts.clientName ?? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT;
