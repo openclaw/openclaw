@@ -9,13 +9,13 @@ export function resolveReplyDisposition(
   enforceFinalTag: boolean,
 ): "empty" | "silent" | "visible" {
   const options = { stripFunctionCallsXmlPayloads: true };
-  const withoutTools = source.includes("<") ? stripToolCallXmlTags(source, options) : source;
-  const text = withoutTools.includes("<")
-    ? stripReasoningTagsFromMarkdown(withoutTools, { mode: "strict", scope: "all" })
-    : withoutTools;
+  const answer = source.includes("<")
+    ? stripReasoningTagsFromMarkdown(source, { mode: "strict", scope: "all" })
+    : source;
+  const text = answer.includes("<") ? stripToolCallXmlTags(answer, options) : answer;
   const hasMarkup = text.includes("<");
   const selected = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;
-  const visible = selected === withoutTools ? selected : stripToolCallXmlTags(selected, options);
+  const visible = selected === text ? selected : stripToolCallXmlTags(selected, options);
   const start = visible.includes("[[") ? leadingDeliveryDirectiveEnd(visible, undefined, true) : 0;
   const body = visible.slice(start).trim();
   if (isSilentReplyText(body)) {

@@ -1,3 +1,4 @@
+import { isMarkdownFenceOpener } from "../../packages/markdown-core/src/fences.js";
 import { resolveReplyDisposition } from "../../packages/markdown-core/src/reply-disposition.js";
 import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import {
@@ -66,7 +67,11 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
   const parts: { separator: string; index?: number }[] = [];
   const renderText = prepareAssistantVisibleText(observedMessage, (part, final, phase, index) => {
     const separator =
-      protocol.sourceText && !state.pendingTagFragment && !state.pendingFenceFragment ? "\n" : "";
+      protocol.sourceText &&
+      !state.pendingTagFragment &&
+      (!state.pendingFenceFragment || isMarkdownFenceOpener(state.pendingFenceFragment))
+        ? "\n"
+        : "";
     const previousIndex = parts.at(-1)?.index;
     parts.push({ separator, index });
     rawText += part;
@@ -243,6 +248,7 @@ export function reconcileBlockReplySnapshot(
         const padding = boundary.slice(previous.blockText.length);
         if (
           boundary.startsWith(previous.blockText) &&
+          next.blockText.startsWith(boundary) &&
           padding &&
           !padding.trim() &&
           !crossesCode(next, boundary.length)

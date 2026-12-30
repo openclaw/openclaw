@@ -9,7 +9,7 @@ import {
 import { setInternalToolRepeatPolicy } from "../../../packages/agent-core/src/internal-hooks.js";
 
 export function captureBlockedReply(
-  text: string,
+  text: string | string[],
   enforceFinalTag: boolean,
   answer: string,
   followUp?: string,
@@ -17,7 +17,13 @@ export function captureBlockedReply(
   const reads: string[] = [];
   const { agent, requests } = captureAgent([makeTool("read", reads)], {}, [
     Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
-    [makeCall("read", "blocked"), { type: "text", text }],
+    [
+      makeCall("read", "blocked"),
+      ...(typeof text === "string" ? [text] : text).map((part) => ({
+        type: "text" as const,
+        text: part,
+      })),
+    ],
     [
       {
         type: "text",

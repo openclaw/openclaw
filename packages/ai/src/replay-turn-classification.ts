@@ -120,7 +120,7 @@ export function resolvePostToolAnswer(
     return undefined;
   }
   const lastCall = message.content.findLastIndex((block) => block.type === "toolCall");
-  let answer = "";
+  const answer: string[] = [];
   let marked = false;
   for (const block of message.content.slice(lastCall + 1)) {
     if (block.type !== "text" || readAnthropicProgressUpdateSignature(block.textSignature)) {
@@ -131,15 +131,15 @@ export function resolvePostToolAnswer(
       continue;
     }
     if (phase === "final_answer" && !marked) {
-      answer = "";
+      answer.length = 0;
       marked = true;
     }
-    answer += block.text;
+    answer.push(block.text);
   }
   if (message.openclawDelivery?.mediaUrls?.some((url) => url.trim())) {
     return "media";
   }
-  const disposition = resolveReplyDisposition(answer, enforceFinalTag);
+  const disposition = resolveReplyDisposition(answer.join("\n"), enforceFinalTag);
   if (disposition === "visible") {
     return marked ? "final_answer" : "unphased";
   }

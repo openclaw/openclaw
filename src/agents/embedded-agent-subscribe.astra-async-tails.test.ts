@@ -1348,6 +1348,16 @@ it.each([
     recover: true,
     delivered: [],
   },
+  {
+    text: "<think>I considered <tool_call>{}</think><final>Counter B.</final>",
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: ["~~~md\nExample\n~~~", "<final>Counter B.</final>"],
+    recover: false,
+    delivered: ["Counter B."],
+  },
   { text: "<|im_end|>", enforce: false, recover: true, delivered: [answer] },
   { text: "───", enforce: false, recover: true, delivered: [answer] },
   { text: "`<|im_end|>`", enforce: false, recover: false, delivered: ["`<|im_end|>`"] },
