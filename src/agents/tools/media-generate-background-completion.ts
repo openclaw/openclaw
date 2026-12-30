@@ -224,11 +224,6 @@ export async function retainBlockedMediaCompletion(params: {
   if (savedUrls.length === 0) {
     result = await appendAssistantMessageToSessionTranscript({ ...retained, mediaUrls });
   } else {
-    const displayText =
-      resolveMirroredTranscriptText({
-        text,
-        mediaUrls: mediaUrls.filter((url) => !savedPaths.has(url)),
-      }) ?? text;
     const [managedMedia, { hasManagedOutgoingAssistantContent }] = await Promise.all([
       loadManagedMedia(),
       loadAssistantContent(),
@@ -259,6 +254,17 @@ export async function retainBlockedMediaCompletion(params: {
               }),
             assertCurrent,
           });
+          const tooLarge = blocks.some(
+            (block) => asOptionalRecord(block.attachment)?.code === "file-too-large",
+          );
+          const notice = tooLarge
+            ? "Generated media is ready, but completion delivery was not confirmed. A saved file is too large to attach here. Ask for a smaller version."
+            : text;
+          const displayText =
+            resolveMirroredTranscriptText({
+              text: notice,
+              mediaUrls: mediaUrls.filter((url) => !savedPaths.has(url)),
+            }) ?? notice;
           return [{ type: "text", text: displayText }, ...blocks];
         },
         onMessageCommitted: (committed, acceptCompletion) => {

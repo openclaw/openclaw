@@ -292,6 +292,60 @@ it.each(["image", "audio", "video"] as const)(
   },
 );
 
+it("asks for a smaller version when a saved image is too large to attach", async () => {
+  await withOpenClawTestState({ prefix: "media-retention-large-" }, async (state) => {
+    const { scope, entry } = await requester(state);
+    vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockRejectedValue(
+      new Error("synthetic provider rate limit"),
+    );
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+      "base64",
+    );
+    const [small, large] = ["small.png", "large.png"].map((name) =>
+      state.statePath("media", name),
+    ) as [string, string];
+    await fs.mkdir(state.statePath("media"), { recursive: true });
+    await fs.writeFile(small, png);
+    await fs.writeFile(large, Buffer.concat([png, Buffer.alloc(13 * 1024 * 1024)]));
+    const handle = await imageGenerationTaskLifecycle.createTaskRun({
+      sessionKey,
+      requesterAgentId: "main",
+      prompt: "two synthetic lighthouses",
+      requesterOrigin: { channel: "webchat" },
+    });
+    assert(handle);
+    await scheduleCompletion({
+      lifecycle: imageGenerationTaskLifecycle,
+      handle,
+      run: async () => ({
+        ...generated,
+        count: 2,
+        attachments: [small, large].map((file) => ({
+          type: "image" as const,
+          path: file,
+          mimeType: "image/png",
+        })),
+        savedMediaPaths: [small, large],
+      }),
+    })();
+
+    const { history } = await readSessionHistorySnapshotAsync({
+      target: { ...scope, sessionId, sessionEntry: entry },
+    });
+    const message = history.messages.at(-1);
+    assert(isRecord(message));
+    expect(message.content).toEqual([
+      { type: "text", text: expect.stringContaining("smaller version") },
+      expect.objectContaining({ type: "image", alt: "small.png" }),
+      {
+        type: "attachment_error",
+        attachment: expect.objectContaining({ code: "file-too-large", label: "large.png" }),
+      },
+    ]);
+  });
+});
+
 it("keeps undelivered media from an incognito chat out of durable storage", async () => {
   await withOpenClawTestState({ prefix: "media-retention-incognito-" }, async (state) => {
     const { scope } = await requester(state);
