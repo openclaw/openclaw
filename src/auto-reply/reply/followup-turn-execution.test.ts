@@ -320,17 +320,24 @@ describe("executeFollowupTurn", () => {
     expect(state.execute).not.toHaveBeenCalled();
   });
 
-  it("gives queued media to its completion owner", async () => {
-    const turn = createTurn();
-    turn.queued.queuedFollowupReplyDisposition = {
-      kind: "deliver",
-      deliver: Object.assign(async () => {}, { ownsCompletion: () => true }),
-    };
-    await executeTestTurn({ turn });
-    expect(state.execute.mock.calls[0]?.[0]?.followupRun.run.mediaNormalizationOwner).toBe(
-      "gateway",
-    );
-  });
+  it.each([
+    ["an ordinary turn", undefined, "gateway", "reply-dispatch"],
+    ["an internal event turn", { onStarted: vi.fn(), onTerminal: vi.fn() }, undefined, undefined],
+  ] as const)(
+    "gives the completion of %s to its owner",
+    async (_label, internalEventExecution, mediaNormalizationOwner, completionSource) => {
+      const turn = createTurn();
+      turn.queued.run.internalEventExecution = internalEventExecution;
+      turn.queued.queuedFollowupReplyDisposition = {
+        kind: "deliver",
+        deliver: Object.assign(async () => {}, { ownsCompletion: () => true }),
+      };
+      await executeTestTurn({ turn });
+      const execution = state.execute.mock.calls[0]?.[0];
+      expect(execution?.followupRun.run.mediaNormalizationOwner).toBe(mediaNormalizationOwner);
+      expect(execution?.completionSource).toBe(completionSource);
+    },
+  );
 
   it("notifies the queued observer when execution starts", async () => {
     const turn = createTurn();

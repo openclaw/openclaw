@@ -14,6 +14,7 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
+import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   createAgentRunDirectAbortError,
@@ -41,11 +42,6 @@ import {
   registerAgentRunContext,
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
-import {
-  cancelExecRequestOwners,
-  createExecRequestOwner,
-  withExecRequestOwners,
-} from "../../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   registerSessionBindingAdapter,
@@ -96,6 +92,7 @@ import {
   readSessionEventTargetRequesterSteerEligible,
 } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
+import { holdSourceReplyForCommands } from "./yielded-source-replies.js";
 const dispatch = vi.hoisted(() =>
   vi.fn<typeof import("../dispatch.js").dispatchInboundMessageWithRoutedChannelDispatcher>(() => {
     throw new Error("Unexpected reply dispatch for a retired event target");
@@ -251,68 +248,41 @@ describe("session event target custody", () => {
     },
   );
 
-  it.for(["answers", "is stopped"] as const)(
-    "settles every waiting request when the next wait %s",
-    async (end, { receiptState: { env } }) => {
+  it.for([
+    ["resumes the yielded run", "source-run"],
+    ["is only a notice about its command", undefined],
+  ] as const)(
+    "answers a waiting request only when the exec event %s",
+    async ([_label, resumesRunId], { receiptState: { env } }) => {
       const target = await captureTarget("main", sessionKey, { env });
-      const request = createExecRequestOwner({
-        runId: "second-command",
-        agentId: "main",
-        sessionKey,
+      const command = createProcessSessionFixture({ id: "held", backgrounded: true });
+      command.startedByRunId = "source-run";
+      const request = vi.fn(async () => true);
+      const channel = new AbortController();
+      holdSourceReplyForCommands({
+        runId: "source-run",
+        commands: [command],
+        signal: channel.signal,
+        deliver: request,
       });
-      const settleTask = [vi.fn().mockRejectedValue(new Error("store is full")), vi.fn()];
-      const waiting = new Set(
-        settleTask.map((deliver) => ({
-          finals: [],
-          hasAnswer: () => false,
-          send: async () => [],
-          deliver: Object.assign(deliver, { ownsCompletion: () => true, onYielded: vi.fn() }),
-        })),
-      );
-      const answer = {
-        kind: "queued-followup" as const,
-        runId: "second-command",
-        originatingChannel: "a2a",
-        payloads: [{ text: "answer" }],
-        completion: { kind: "completed" as const },
-      };
-      dispatch.mockImplementationOnce(async ({ replyOptions }) => {
-        const deliver = replyOptions!.onQueuedFollowupReplyBatch!;
-        expect(deliver.ownsCompletion!("a2a")).toBe(true);
-        deliver.onYielded!("second-command");
-        expect(settleTask[1]).not.toHaveBeenCalled();
-        if (end === "answers") {
-          await deliver(answer);
-        } else {
-          cancelExecRequestOwners([request]);
-        }
+      dispatch.mockImplementationOnce(async ({ replyOptions, dispatcherOptions }) => {
+        const resumed = resumesRunId !== undefined;
+        expect(replyOptions?.disableBlockStreaming).toBe(resumed ? true : undefined);
+        expect(replyOptions?.sourceReplyDeliveryMode).toBe(resumed ? "automatic" : undefined);
+        expect(replyOptions!.onQueuedFollowupReplyBatch!.ownsCompletion!("a2a")).toBe(resumed);
+        await dispatcherOptions.deliver({ text: "answer" }, { kind: "final" });
         return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
       });
-      await enqueueCompletion(
-        target,
-        withExecRequestOwners({ readYieldedSourceReplies: () => waiting }, [request]),
-      ).settled;
-      for (const deliver of settleTask) {
-        expect(deliver.mock.calls[0]).toMatchObject([
-          end === "answers" ? answer : { payloads: [], completion: { kind: "aborted" } },
-        ]);
+      try {
+        await enqueueCompletion(target, { sourceRunId: "source-run", resumesRunId }).settled;
+        expect(request.mock.calls).toEqual(
+          resumesRunId ? [[[{ text: "answer" }], { kind: "completed" }]] : [],
+        );
+      } finally {
+        channel.abort();
       }
     },
   );
-
-  it("tells the dispatcher that a waiting request has not taken an early part", async ({
-    receiptState: { env },
-  }) => {
-    const target = await captureTarget("main", sessionKey, { env });
-    const waiting = { finals: [], hasAnswer: () => true, send: async () => [], deliver: vi.fn() };
-    let early: unknown;
-    dispatch.mockImplementationOnce(async ({ dispatcherOptions }) => {
-      early = await dispatcherOptions.deliver({ text: "answer" }, { kind: "block" });
-      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-    });
-    await enqueueCompletion(target, { readYieldedSourceReplies: () => new Set([waiting]) }).settled;
-    expect(early).toEqual({ visibleReplySent: false });
-  });
 
   it("refuses a pending stable occurrence without acknowledging committed input", async ({
     nativeState: { env },

@@ -37,8 +37,6 @@ import type { ReplyOperationObservation } from "../../sessions/reply-operation-s
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import type { QueuedFollowupReplyDelivery } from "../get-reply-options.types.js";
-import type { ReplyPayload } from "../reply-payload.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
 export type SessionEventOutcome = {
@@ -74,18 +72,6 @@ export type SessionEventOutcome = {
   deliverySuppressionReason?: NormalizeReplySkipReason;
   admissionDeferred?: boolean;
   admissionDeferredReason?: CronRunOutcome["admissionDeferredReason"];
-};
-export type YieldedSourceReply = {
-  deliver: QueuedFollowupReplyDelivery;
-  finals: ReplyPayload[];
-  /** True when `finals` hold text that the waiting task can show as its answer. */
-  hasAnswer: () => boolean;
-  /** Set by the command wait: true while a command besides the one that woke is awaited. */
-  awaitsOtherCommands?: () => boolean;
-  /** Set by the command wait: true when the request that owns an awaited command was stopped. */
-  wasStopped?: () => boolean;
-  /** Settles the waiting task; returns the `finals` it took, or undefined when it did not settle. */
-  send: () => Promise<ReplyPayload[] | undefined>;
 };
 export type SessionEventReceipt = {
   id: string;
@@ -157,9 +143,6 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   resumesRunId?: string;
   execResultStored?: boolean;
-  readYieldedSourceReplies?: () => ReadonlySet<YieldedSourceReply>;
-  /** The replies that still wait; unlike the read, it keeps none for the turn. */
-  peekYieldedSourceReplies?: () => ReadonlySet<YieldedSourceReply>;
   execDelivery?: ExecExitDelivery;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;

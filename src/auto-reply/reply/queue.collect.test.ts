@@ -142,96 +142,61 @@ describe("followup queue collect routing", () => {
   });
 
   it.each([
-    ["an earlier source", "first", undefined],
-    ["the answered source", "last", "last failed"],
-  ])("reports the resumed answer by its own source when %s rejects", async (_l, bad, error) => {
-    const q = createQueueCase();
-    const sources = ["first", "last"].map((prompt) =>
-      Object.assign(
-        vi.fn(async () => {
-          if (prompt === bad) {
-            throw new Error(`${prompt} failed`);
+    ["first", [], true],
+    ["first", [{ text: "answer" }], false],
+    ["last", [{ text: "answer" }], true],
+  ])(
+    "settles remaining collected sources before the %s source's failure (payloads %j)",
+    async (failing, payloads, rejects) => {
+      const q = createQueueCase();
+      const releaseDelivery = createDeferred();
+      const deliveryStarted = createDeferred();
+      const events: string[] = [];
+      const error = new Error(`${failing} source delivery failed`);
+      for (const prompt of ["first", "last"]) {
+        const deliver = async () => {
+          if (prompt === failing) {
+            throw error;
           }
-        }),
-        { ownsCompletion: () => true, onYielded: vi.fn() },
-      ),
-    );
-    sources.forEach((deliver, index) =>
-      q.add({
-        ...createRun({ prompt: ["first", "last"][index]!, originatingChannel: "webchat" }),
-        queuedFollowupReplyDisposition: { kind: "deliver", deliver },
-      }),
-    );
-    await q.drain();
-    const owner = q.calls[0]?.queuedFollowupReplyDisposition;
-    if (owner?.kind !== "deliver") {
-      throw new Error("Collected execution lost its source delivery owner");
-    }
-    owner.deliver.onYielded?.("yielded");
-    const settled = Promise.resolve(
-      owner.deliver({
-        kind: "queued-followup",
-        runId: "resumed",
-        originatingChannel: "webchat",
-        payloads: [{ text: "answer" }],
-        completion: { kind: "completed" },
-      }),
-    );
-    await (error
-      ? expect(settled).rejects.toThrow(error)
-      : expect(settled).resolves.toBeUndefined());
-    sources.forEach((source) => expect(source).toHaveBeenCalledOnce());
-  });
-
-  it("settles remaining collected sources before surfacing a terminal delivery failure", async () => {
-    const q = createQueueCase();
-    const releaseDelivery = createDeferred();
-    const deliveryStarted = createDeferred();
-    const events: string[] = [];
-    const error = new Error("first source delivery failed");
-    q.add({
-      ...createRun({ prompt: "first", originatingChannel: "webchat" }),
-      queuedFollowupReplyDisposition: {
-        kind: "deliver",
-        deliver: () => {
-          throw error;
-        },
-      },
-    });
-    q.add({
-      ...createRun({ prompt: "last", originatingChannel: "webchat" }),
-      queuedFollowupReplyDisposition: {
-        kind: "deliver",
-        deliver: async () => {
           deliveryStarted.resolve();
           await releaseDelivery.promise;
-          events.push("last source settled");
-        },
-      },
-    });
-    await q.drain();
-    const owner = q.calls[0]?.queuedFollowupReplyDisposition;
-    if (owner?.kind !== "deliver") {
-      throw new Error("Collected execution lost its source delivery owner");
-    }
-    const delivery = Promise.resolve(
-      owner.deliver({
-        kind: "queued-followup",
-        runId: "batch-execution",
-        originatingChannel: "webchat",
-        payloads: [],
-        completion: { kind: "completed" },
-      }),
-    ).catch((failure: unknown) => {
-      events.push("failure surfaced");
-      throw failure;
-    });
-    const rejected = expect(delivery).rejects.toBe(error);
-    await deliveryStarted.promise;
-    releaseDelivery.resolve();
-    await rejected;
-    expect(events).toEqual(["last source settled", "failure surfaced"]);
-  });
+          events.push("other source settled");
+        };
+        q.add({
+          ...createRun({ prompt, originatingChannel: "webchat" }),
+          queuedFollowupReplyDisposition: {
+            kind: "deliver",
+            deliver: Object.assign(deliver, { awaitsCommands: prompt === "last" }),
+          },
+        });
+      }
+      await q.drain();
+      const owner = q.calls[0]?.queuedFollowupReplyDisposition;
+      if (owner?.kind !== "deliver") {
+        throw new Error("Collected execution lost its source delivery owner");
+      }
+      expect(owner.deliver.awaitsCommands).toBe(true);
+      const delivery = Promise.resolve(
+        owner.deliver({
+          kind: "queued-followup",
+          runId: "batch-execution",
+          originatingChannel: "webchat",
+          payloads,
+          completion: { kind: "completed" },
+        }),
+      ).catch((failure: unknown) => {
+        events.push("failure surfaced");
+        throw failure;
+      });
+      const settled = rejects
+        ? expect(delivery).rejects.toBe(error)
+        : expect(delivery).resolves.toBeUndefined();
+      await deliveryStarted.promise;
+      releaseDelivery.resolve();
+      await settled;
+      expect(events).toEqual(["other source settled", ...(rejects ? ["failure surfaced"] : [])]);
+    },
+  );
 
   it("carries queued local cron-authority unavailability through a collect batch", async () => {
     const q = createQueueCase();

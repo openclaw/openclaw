@@ -8,7 +8,6 @@ import type {
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventTarget,
-  YieldedSourceReply,
 } from "../auto-reply/reply/session-event-contract.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
@@ -128,8 +127,6 @@ function owed(
     sourceRunId?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
-    replies?: ReadonlySet<YieldedSourceReply>;
-    read?: () => ReadonlySet<YieldedSourceReply>;
     onStartFailed?: () => void;
   } = {},
 ) {
@@ -147,13 +144,7 @@ function owed(
       },
     },
     requester: options.requester ?? "owner",
-    options: {
-      ...(options.request && withExecRequestOwners({}, [options.request])),
-      ...(options.replies && {
-        peekYieldedSourceReplies: () => options.replies!,
-        readYieldedSourceReplies: options.read ?? (() => options.replies!),
-      }),
-    },
+    options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
     onStartFailed: options.onStartFailed,
     sessionId: "long-task",
@@ -161,30 +152,6 @@ function owed(
 }
 
 const turns = () => mocks.enqueue.mock.calls.map(([text]) => text);
-
-test("results share a turn only when the same waiting requests await them", async () => {
-  const waitingReply = (): YieldedSourceReply => ({
-    deliver: () => {},
-    finals: [],
-    hasAnswer: () => false,
-    send: async () => [],
-  });
-  const [first, second] = [waitingReply(), waitingReply()];
-  const [readA, readB] = [vi.fn(() => new Set([first])), vi.fn(() => new Set([first]))];
-  owed("a", { replies: new Set([first]), read: readA });
-  owed("b", { replies: new Set([first]), read: readB });
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(turns()).toEqual(["a\nb"]);
-  expect(mocks.enqueue.mock.lastCall![1].readYieldedSourceReplies!()).toEqual(new Set([first]));
-  expect(readA).toHaveBeenCalledOnce();
-  expect(readB).toHaveBeenCalledOnce();
-
-  owed("c", { replies: new Set([first]) });
-  owed("d", { replies: new Set([second]) });
-  owed("e");
-  await vi.advanceTimersByTimeAsync(3_000);
-  expect(turns()).toEqual(["a\nb", "c", "d", "e"]);
-});
 
 test("results that finish close together share one turn", async () => {
   const results = ["a", "b", "c"].map((id) => owed(id));

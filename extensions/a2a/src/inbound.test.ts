@@ -164,9 +164,7 @@ describe("A2A channel inbound dispatch", () => {
       turn.replyOptions?.onQueuedFollowupReplyBatch?.onYielded?.("original");
       turn.replyOptions?.onAgentRunTerminalOutcome?.("failed");
       turn.delivery.onError?.(error, { kind: "final" });
-      await expect(
-        turn.delivery.deliver({ text: "Predecessor status" }, { kind: "final" }),
-      ).resolves.toMatchObject({ visibleReplySent: false });
+      await turn.delivery.deliver({ text: "Predecessor status" }, { kind: "final" });
       throw error;
     });
     await fixture.run();
@@ -184,35 +182,6 @@ describe("A2A channel inbound dispatch", () => {
     expect(complete).toHaveBeenCalledExactlyOnceWith(fixture.task.id, "Resumed answer");
     expect(fixture.task.status.state).toBe("TASK_STATE_COMPLETED");
   });
-
-  it.each([true, false])(
-    "rejects an answer that the store refused only after a yield (%s)",
-    async (yielded) => {
-      fixture.dispatch.mockImplementation(async (turn) => dispatched(turn, "followup"));
-      await fixture.run();
-      vi.spyOn(fixture.store, "complete").mockImplementation((id) =>
-        fixture.store.fail(id, "limit reached"),
-      );
-      const deliver = fixture.dispatch.mock.calls[0]![0].replyOptions!.onQueuedFollowupReplyBatch!;
-      if (yielded) {
-        deliver.onYielded!("original");
-      }
-      const settled = deliver({
-        kind: "queued-followup",
-        runId: "successor",
-        originatingChannel: "a2a",
-        payloads: [{ text: "answer" }],
-        completion: { kind: "completed" },
-      });
-      await (yielded
-        ? expect(settled).rejects.toThrow("did not store the answer")
-        : expect(settled).resolves.toBeUndefined());
-      expect(fixture.task.status).toMatchObject({
-        state: "TASK_STATE_FAILED",
-        message: { parts: [{ text: "limit reached" }] },
-      });
-    },
-  );
 
   it.each(["hermes", "crew"])(
     "correlates interleaved same-context replies from %s",
@@ -376,15 +345,12 @@ describe("A2A channel inbound dispatch", () => {
   });
 
   it.each([
-    ["the store refuses the first task", "first", "refuse", undefined],
-    ["the store refuses the joined task", "joined", "refuse", undefined],
-    ["saving the first task throws", "first", "throw", undefined],
-    ["saving the joined task throws", "joined", "throw", undefined],
-    ["the store refuses both tasks", "both", "refuse", "did not store the answer"],
-    ["saving both tasks throws", "both", "throw", "database is gone"],
+    ["the first task", "first", undefined],
+    ["the joined task", "joined", undefined],
+    ["both tasks", "both", "database is gone"],
   ] as const)(
-    "reports the answer by the tasks that hold it when %s",
-    async (_l, bad, how, error) => {
+    "rejects a resumed answer only when no task stores it (saving %s throws)",
+    async (_l, bad, error) => {
       const joined = fixture.store.create(fixture.task.contextId, "hermes", "joined");
       fixture.store.start(joined.id);
       fixture.dispatch
@@ -396,15 +362,13 @@ describe("A2A channel inbound dispatch", () => {
       await fixture.run({ taskId: joined.id, messageId: "joined" });
       const complete = fixture.store.complete.bind(fixture.store);
       vi.spyOn(fixture.store, "complete").mockImplementation(async (id, text) => {
-        if (bad !== "both" && (id === joined.id) !== (bad === "joined")) {
-          return complete(id, text);
-        }
-        if (how === "throw") {
+        if (bad === "both" || (id === joined.id) === (bad === "joined")) {
           throw new Error("database is gone");
         }
-        return fixture.store.fail(id, "limit reached");
+        return complete(id, text);
       });
       const deliver = options.onQueuedFollowupReplyBatch!;
+      expect(deliver.awaitsCommands).toBe(true);
       deliver.onYielded!("queued-run");
       const settled = deliver({
         kind: "queued-followup",
@@ -416,9 +380,8 @@ describe("A2A channel inbound dispatch", () => {
       await (error
         ? expect(settled).rejects.toThrow(error)
         : expect(settled).resolves.toBeUndefined());
-      const failed = how === "throw" ? "TASK_STATE_WORKING" : "TASK_STATE_FAILED";
       const state = (name: string) =>
-        bad === "both" || bad === name ? failed : "TASK_STATE_COMPLETED";
+        bad === "both" || bad === name ? "TASK_STATE_WORKING" : "TASK_STATE_COMPLETED";
       expect(fixture.task.status.state).toBe(state("first"));
       expect(joined.status.state).toBe(state("joined"));
     },

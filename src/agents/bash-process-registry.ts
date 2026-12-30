@@ -7,7 +7,6 @@ import type {
   ExecExitDelivery,
   SessionEventReceipt,
   SessionEventTarget,
-  YieldedSourceReply,
 } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
@@ -116,9 +115,6 @@ export interface ProcessSession {
   yieldWaiterRunId?: string;
   resumeOwnerRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
-  yieldedSourceReplies?: Set<YieldedSourceReply>;
-  /** True once a wake turn has this exit, so that turn answers for the command. */
-  exitInWake?: true;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -403,12 +399,7 @@ function queueProcessChange(session: ProcessSession, delayMs = 5_000) {
   );
 }
 
-export function waitForExecYieldWake(
-  runId: string,
-  sessionKey: string,
-  signal: AbortSignal,
-  sourceReply?: YieldedSourceReply,
-) {
+export function waitForExecYieldWake(runId: string, sessionKey: string, signal: AbortSignal) {
   const sessions = yieldWaiters.get(runId);
   if (
     signal.aborted ||
@@ -419,64 +410,25 @@ export function waitForExecYieldWake(
   }
   const listenerSets: Set<(adopted: boolean) => void>[] = [];
   const wake = createDeferredCore<boolean>();
-  const awaited = Array.from(sessions.keys());
-  const commands = sourceReply ? awaited.filter((session) => !session.independentService) : [];
-  const own = commands.filter((session) =>
-    matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
-  );
-  const waiting: ProcessSession[] = [];
-  const owners: ExecRequestOwner[] = [];
-  let pending = 0;
-  const earlierCommands = () =>
-    commands.filter(
-      (session) =>
-        session.yieldWaiterRunId &&
-        !waiting.includes(session) &&
-        !session.yieldedSourceReplies?.size,
-    );
-  if (sourceReply) {
-    sourceReply.awaitsOtherCommands = () =>
-      earlierCommands().length > 0 ||
-      waiting.some((session) => !session.exitInWake && session.yieldWakeListeners?.has(settled));
-    sourceReply.wasStopped = () =>
-      waiting.some((session) => session.requestCancelled) ||
-      owners.some((owner) => owner.signal.aborted);
-  }
+  let pending = sessions.size;
   const finish = (adopted: boolean) => {
     abortListener[Symbol.dispose]();
     for (const listeners of listenerSets) {
       listeners.delete(settled);
     }
-    for (const session of waiting) {
-      session.yieldedSourceReplies?.delete(sourceReply!);
-    }
     wake.resolve(adopted);
   };
   const settled = (adopted: boolean) => {
-    const answered = adopted && (sourceReply?.hasAnswer() ?? true);
-    pending -= 1;
-    if (!answered && pending === 0 && !sourceReply?.wasStopped?.()) {
-      awaitCommands(earlierCommands());
-    }
-    if (answered || pending === 0) {
+    if (adopted || --pending === 0) {
       finish(adopted);
     }
   };
   const abortListener = addAbortListener(signal, () => finish(false));
-  const awaitCommands = (added: ProcessSession[]) => {
-    pending += added.length;
-    for (const session of added) {
-      waiting.push(session);
-      const listeners = (session.yieldWakeListeners ??= new Set());
-      listeners.add(settled);
-      listenerSets.push(listeners);
-      if (sourceReply) {
-        owners.push(...(session.wakeOwners ?? readExecRequestOwners(session) ?? []));
-        (session.yieldedSourceReplies ??= new Set()).add(sourceReply);
-      }
-    }
-  };
-  awaitCommands([own, commands].find((found) => found.length > 0) ?? awaited);
+  for (const session of sessions.keys()) {
+    const listeners = (session.yieldWakeListeners ??= new Set());
+    listeners.add(settled);
+    listenerSets.push(listeners);
+  }
   return wake.promise;
 }
 
@@ -528,6 +480,13 @@ export function listOwnedYieldWaits(runId: string): ProcessSession[] {
       !session.independentService &&
       session.resumeOwnerRunId !== undefined &&
       yieldWaiters.get(session.resumeOwnerRunId)?.has(session),
+  );
+}
+
+/** The commands, not declared services, whose exit resumes this chat after the run's yield. */
+export function listYieldAwaitedCommands(runId: string, sessionKey: string): ProcessSession[] {
+  return [...(yieldWaiters.get(runId) ?? [])].flatMap(([session, target]) =>
+    target === sessionKey && !session.independentService ? [session] : [],
   );
 }
 

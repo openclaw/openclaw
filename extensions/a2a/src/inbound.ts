@@ -11,12 +11,10 @@ import type { ResolvedA2aChannelAccount } from "./types.js";
 
 type QueuedReplyBatch = Parameters<NonNullable<GetReplyOptions["onQueuedFollowupReplyBatch"]>>[0];
 type RunCompletion = Exclude<QueuedReplyBatch["completion"], { kind: "progress" }>;
-/** "answered": the task holds the answer text. "refused": the store did not take the result. */
-type TaskWrite = "answered" | "refused" | "ended";
 type ActiveA2aRun = {
   finals: ReplyPayload[];
   completion?: RunCompletion;
-  steered: Array<(completion: RunCompletion) => Promise<TaskWrite>>;
+  steered: Array<(completion: RunCompletion) => Promise<void>>;
 };
 const activeRuns = new Map<string, ActiveA2aRun>();
 
@@ -114,24 +112,17 @@ export async function dispatchA2aInbound(params: {
     extra: { CommandInterpretationSuppressed: true },
   });
 
-  const settle = async (
-    payloads: readonly ReplyPayload[],
-    completion: RunCompletion,
-  ): Promise<TaskWrite> => {
+  const settle = async (payloads: readonly ReplyPayload[], completion: RunCompletion) => {
     if (completion.kind !== "completed") {
       await params.store.fail(params.taskId, `Agent run ${completion.kind}`);
-      return "ended";
+      return;
     }
     const text = payloads
       .filter((payload) => filterA2aReplyPayload(payload) !== null)
       .map((payload) => payload.text)
       .filter(Boolean)
       .join("\n\n");
-    const task = await params.store.complete(params.taskId, text);
-    if (task?.status.state === "TASK_STATE_FAILED") {
-      return "refused";
-    }
-    return text.trim() ? "answered" : "ended";
+    await params.store.complete(params.taskId, text);
   };
   const run: ActiveA2aRun = { finals: [], steered: [] };
   let completionRetained = false;
@@ -152,20 +143,14 @@ export async function dispatchA2aInbound(params: {
         ...closeRun(batch.completion),
       ]);
       const errors = writes.flatMap((write) => (write.status === "rejected" ? [write.reason] : []));
-      const outcomes = new Set(writes.map((write) => write.status === "fulfilled" && write.value));
-      if (outcomes.has("answered")) {
-        errors.forEach(reportPersistenceError);
-        return;
-      }
-      if (errors.length > 0) {
+      if (errors.length === writes.length) {
         throw errors[0];
       }
-      if (completionRetained && outcomes.has("refused")) {
-        throw new Error("The A2A task did not store the answer.");
-      }
+      errors.forEach(reportPersistenceError);
     }
   };
   deliverQueuedReply.ownsCompletion = (channel) => channel === "a2a";
+  deliverQueuedReply.awaitsCommands = true;
   deliverQueuedReply.onYielded = () => {
     completionRetained = true;
     if (activeRuns.get(route.sessionKey) === run) {
@@ -190,14 +175,10 @@ export async function dispatchA2aInbound(params: {
       ctxPayload,
       delivery: {
         deliver: async (payload, info) => {
-          if (completionRetained) {
-            return { visibleReplySent: false, suppression: { reason: "channel_transform" } };
-          }
-          if (info.kind === "final") {
+          if (info.kind === "final" && !completionRetained) {
             run.finals.push(payload);
             await params.store.complete(params.taskId, payload.text);
           }
-          return undefined;
         },
         onError: (error) => {
           if (completionRetained) {

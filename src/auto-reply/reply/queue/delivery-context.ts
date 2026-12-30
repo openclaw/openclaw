@@ -344,7 +344,6 @@ function collectReplyDisposition(
     return primary;
   }
   const deliver = primary?.kind === "deliver" ? primary.deliver : undefined;
-  let retained = false;
   return {
     kind: "deliver",
     deliver: Object.assign(
@@ -357,26 +356,23 @@ function collectReplyDisposition(
           ...terminalRecipients.map(async (recipient) => recipient({ ...batch, payloads: [] })),
           Promise.resolve().then(() => deliver?.(batch)),
         ]);
-        const failures = results.filter((result) => result.status === "rejected");
-        const failure = retained ? results.at(-1) : failures[0];
-        if (failure?.status === "rejected") {
-          throw failure.reason;
-        }
-        for (const { reason } of failures) {
-          logWarn(
-            `followup queue: could not settle a collected source: ${formatErrorMessage(reason)}`,
-          );
+        const failure = results.find((result) => result.status === "rejected");
+        if (failure) {
+          const answered = batch.payloads.length > 0 && results.at(-1)?.status === "fulfilled";
+          if (!deliver || !answered) {
+            throw failure.reason;
+          }
+          logWarn(`collected request settlement: ${formatErrorMessage(failure.reason)}`);
         }
       },
       {
         ownsCompletion: deliver?.ownsCompletion,
+        awaitsCommands: deliver?.awaitsCommands,
         onYielded: deliver?.onYielded
-          ? (runId: string) => {
-              retained = true;
-              return Promise.all(
+          ? (runId: string) =>
+              Promise.all(
                 [...terminalRecipients, deliver].map(async (source) => source.onYielded?.(runId)),
-              );
-            }
+              )
           : undefined,
         createSourceRetry: deliver?.createSourceRetry,
       },

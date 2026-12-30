@@ -65,10 +65,7 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<
-    SessionEventOptions,
-    "deliveryContext" | "readYieldedSourceReplies" | "peekYieldedSourceReplies" | "resumesRunId"
-  >;
+  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
   onStartFailed?: () => void;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
@@ -97,7 +94,6 @@ type Waiting = Omit<OwedWake, "admit"> & {
    */
   standIn?: ExecRequestOwner;
   parts: Part[];
-  replyReaders: NonNullable<SessionEventOptions["readYieldedSourceReplies"]>[];
   releaseRequest: () => void;
   /** The loop is working on it, so only the loop may end it: its row may already hold others. */
   taken?: boolean;
@@ -168,9 +164,6 @@ export function wakeForOwed(wake: OwedWake): OwedWakeReceipt {
       admits: new Set([admit]),
       standIn,
       parts: [part],
-      replyReaders: wake.options?.readYieldedSourceReplies
-        ? [wake.options.readYieldedSourceReplies]
-        : [],
       // Stop saves its decision at once; the loop may be asleep and only tidies up afterwards.
       releaseRequest: holdExecRequestOwners(
         requestOwners,
@@ -392,7 +385,6 @@ async function gather(
     head.admits = admits;
     for (const item of others) {
       head.parts.push(...item.parts);
-      head.replyReaders.push(...item.replyReaders);
       item.releaseRequest();
       waiting.splice(waiting.indexOf(item), 1);
     }
@@ -411,19 +403,10 @@ const turnKey = ({ owed, options }: Waiting) =>
     channelRouteDedupeKey(options?.deliveryContext),
   ]);
 
-function awaitSameRequests(first: Waiting, next: Waiting): boolean {
-  const requests = first.options?.peekYieldedSourceReplies?.() ?? new Set();
-  const nextRequests = [...(next.options?.peekYieldedSourceReplies?.() ?? [])];
-  return (
-    requests.size === nextRequests.length && nextRequests.every((reply) => requests.has(reply))
-  );
-}
-
 function sharesTurn(first: Waiting, next: Waiting): boolean {
   const owners = new Set(readExecRequestOwners(first.options ?? {}));
   const nextOwners = new Set(readExecRequestOwners(next.options ?? {}));
   return (
-    awaitSameRequests(first, next) &&
     turnKey(first) === turnKey(next) &&
     owners.size === nextOwners.size &&
     [...nextOwners].every((owner) => owners.has(owner))
@@ -440,8 +423,6 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
         withExecRequestOwners(
           {
             ...item.options,
-            readYieldedSourceReplies: () =>
-              new Set(item.replyReaders.flatMap((read) => [...read()])),
             agentId: owed.to.agentId,
             sessionKey: owed.to.sessionKey,
             source: owed.kind,

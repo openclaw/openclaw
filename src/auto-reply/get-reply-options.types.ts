@@ -120,6 +120,8 @@ export type QueuedFollowupReplyDelivery = ((
 ) => Promise<void> | void) & {
   ownsCompletion?: (originatingChannel: string | undefined) => boolean;
   onYielded?: (runId: string) => void;
+  /** Also hold the terminal batch while a yielded run waits for its background commands. */
+  awaitsCommands?: boolean;
   createSourceRetry?: () => QueuedFollowupReplyDelivery;
 };
 

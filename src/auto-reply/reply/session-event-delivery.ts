@@ -1,5 +1,4 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { formatErrorMessage } from "../../infra/errors.js";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -10,10 +9,10 @@ import {
   isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
-import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
 import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
+import { settleYieldedReplies, type YieldedSourceReply } from "./yielded-source-replies.js";
 
 type RouteReplyParams = Parameters<typeof import("./route-reply.js").routeReply>[0];
 type SessionEventDeliveryParams = Pick<
@@ -27,18 +26,6 @@ type SessionEventDeliveryParams = Pick<
   | "beforeDeliver"
   | "assertCurrent"
 >;
-
-const UNCONFIRMED_ANSWER = {
-  visibleReplySent: false,
-  suppression: { reason: "adapter_returned_no_identity" },
-} as const;
-
-const WITHHELD_PROGRESS = { visibleReplySent: false } as const;
-
-const WITHHELD_STATUS = {
-  visibleReplySent: false,
-  suppression: { reason: "channel_transform" },
-} as const;
 
 async function prepareSessionEventDelivery(
   route: DeliveryContext,
@@ -81,6 +68,8 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
+  /** Set when this turn answers waiting requests instead of the route. */
+  yieldedReplies?: () => readonly YieldedSourceReply[] | undefined;
   onDelivered?: () => void;
 }) {
   const job = params.options.scheduledAutomation?.job;
@@ -107,13 +96,7 @@ export function createSessionEventReplyDelivery(params: {
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
-    deliver: (
-      payload: ReplyPayload,
-      kind: "tool" | "block" | "final",
-    ) => Promise<
-      typeof UNCONFIRMED_ANSWER | typeof WITHHELD_PROGRESS | typeof WITHHELD_STATUS | undefined
-    >;
-    confirmSources: () => Promise<void>;
+    deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<unknown>;
   } = {
     delivered: false,
     deliveryAttempted: false,
@@ -125,38 +108,6 @@ export function createSessionEventReplyDelivery(params: {
     get shownInSession() {
       const current = conversation();
       return current !== undefined && !current.route?.channel;
-    },
-    async confirmSources() {
-      const replies = [...(params.options.readYieldedSourceReplies?.() ?? [])];
-      const results = await Promise.allSettled(
-        replies.filter((reply) => reply.finals.length).map((reply) => reply.send()),
-      );
-      const failed = results.find((result) => result.status === "rejected");
-      const settled = results.map((result) =>
-        result.status === "fulfilled" ? result.value : undefined,
-      );
-      const taken = new Set(settled.flatMap((payloads) => payloads ?? []));
-      state.delivered ||= taken.size > 0;
-      if (failed) {
-        state.deliveryError = formatErrorMessage(failed.reason);
-      }
-      if (taken.size || (settled.length && settled.every(Boolean))) {
-        for (const payload of new Set(replies.flatMap((reply) => reply.finals))) {
-          try {
-            await settleReplyPendingFinalDelivery(
-              payload,
-              taken.has(payload) ? "delivered" : "suppressed",
-              ["unknown"],
-            );
-          } catch (error) {
-            state.deliveryError = formatErrorMessage(error);
-          }
-        }
-        if (taken.size && state.answerConfirmed === false) {
-          state.answerConfirmed = true;
-          params.onDelivered?.();
-        }
-      }
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
@@ -173,18 +124,24 @@ export function createSessionEventReplyDelivery(params: {
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
-      const saved = params.options.execDelivery;
-      const sourceReplies = params.options.readYieldedSourceReplies?.();
-      if (sourceReplies?.size) {
-        if (kind === "final" && !metadata?.continuationStatus) {
-          sourceReplies.forEach((reply) => reply.finals.push(payload));
-          if (terminalAnswer) {
-            state.answerConfirmed = false;
-          }
-          return UNCONFIRMED_ANSWER;
+      const yieldedReplies = params.yieldedReplies?.();
+      if (yieldedReplies) {
+        if (kind !== "final") {
+          return { visibleReplySent: false };
         }
-        return kind === "final" ? WITHHELD_STATUS : WITHHELD_PROGRESS;
+        const answers =
+          terminalAnswer && !isHostNoticePayload(payload) && payload.text?.trim()
+            ? await settleYieldedReplies(yieldedReplies, [payload], { kind: "completed" })
+            : false;
+        if (!answers) {
+          return { visibleReplySent: false, suppression: { reason: "channel_transform" } };
+        }
+        state.delivered = true;
+        state.answerConfirmed = true;
+        params.onDelivered?.();
+        return undefined;
       }
+      const saved = params.options.execDelivery;
       if (saved?.reportRoute !== undefined) {
         const target = params.target();
         if (
