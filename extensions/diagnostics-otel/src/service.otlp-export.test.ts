@@ -834,7 +834,7 @@ test("links channel deliveries to their exported turn or marks a missing parent"
   }
 });
 
-test.each(["failed", "failed-after-processing"] as const)(
+test.each(["failed", "failed-after-processing", "reported-error"] as const)(
   "ends a channel turn once when dispatch %s",
   async (phase) => {
     await startOtelService({ traces: true });
@@ -843,7 +843,10 @@ test.each(["failed", "failed-after-processing"] as const)(
     expect(sdk.exporter.getFinishedSpans()).toMatchObject([
       {
         name: "openclaw.message.processed",
-        status: { code: SpanStatusCode.ERROR },
+        status: {
+          code: SpanStatusCode.ERROR,
+          ...(phase === "reported-error" ? { message: "delivery unavailable" } : {}),
+        },
         attributes: { "openclaw.outcome": "error" },
       },
     ]);

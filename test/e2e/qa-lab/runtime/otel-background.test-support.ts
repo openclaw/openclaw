@@ -129,6 +129,7 @@ export async function sendOtelChannelReply(
     | "untracked"
     | "failed"
     | "failed-after-processing"
+    | "reported-error"
     | "refused",
 ) {
   if (phase === "untracked") {
@@ -161,6 +162,11 @@ export async function sendOtelChannelReply(
         trackSessionState: Boolean(sessionKey),
       });
       lifecycle.markProcessing();
+      if (phase === "reported-error") {
+        lifecycle.markProcessed("error", { error: "delivery unavailable" });
+        lifecycle.markIdle();
+        throw new Error("dispatch failed");
+      }
       if (phase === "failed") {
         lifecycle.markIdle("session_refresh");
         throw new Error("dispatch failed");
