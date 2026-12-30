@@ -1,6 +1,7 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import type { BashExecutionMessage, CustomMessage } from "../../agents/sessions/messages.js";
 import type {
+  CustomEntry,
   ModelChangeEntry,
   SessionEntry,
   SessionLeafControl,
@@ -169,7 +170,8 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
       input: {
         scope: MetadataTarget;
         event: Omit<SessionMessageEntry, "message"> | string;
-        initialModel?: ModelChangeEntry;
+        /** Rows that are stored in front of `event`, or not at all. */
+        leading?: readonly (CustomEntry | ModelChangeEntry)[];
         idleSummary?: SessionIdleSummary;
         message?: {
           messageJson: string;
@@ -196,7 +198,7 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
         >;
         projectionNeedsReconcile: boolean;
         pendingInputReceipt?: SessionPendingInputWorkerReceipt;
-        initialModelParentId?: string | null;
+        leadingParentId?: string | null;
         reload?: Result<
           PreparedSessionTranscriptReload,
           OpenClawStateWorkerErrorPayload | undefined

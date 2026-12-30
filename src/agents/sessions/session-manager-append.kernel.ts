@@ -70,30 +70,46 @@ export function applySessionMetadataAppendInTransaction(
       projectionNeedsReconcile = true;
     },
   } as const;
-  const { message } = input;
+  const { leading = [], message } = input;
+  const options = { ...input.options };
+  if (event.type === "message" && message?.validateTurn) {
+    if (
+      !canRebasePreparedAssistantInTransaction(
+        database,
+        input.scope.sessionId,
+        (leading[0] ?? event).parentId,
+        input.view?.admission?.entryId,
+        input.view?.questionAnswers,
+      )
+    ) {
+      throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
+    }
+    options.expectedMutationAt = undefined;
+  }
+  let first: ReturnType<typeof requireTranscriptEventAppendSnapshot> | undefined;
+  for (const row of leading) {
+    const stored = appendTranscriptEventSnapshotSync(
+      input.scope,
+      row,
+      options,
+      { ...projection, persistActorMutation: false },
+      undefined,
+      database,
+    );
+    if (!stored.ok && !first) {
+      return { snapshot: stored, projectionNeedsReconcile };
+    }
+    const appended = requireTranscriptEventAppendSnapshot(stored, "Leading row was not persisted");
+    first ??= appended;
+    options.expectedMutationAt = undefined;
+  }
+  let snapshot: SessionMetadataOperations["session.metadata.append"]["output"]["snapshot"];
   if (event.type === "message" && message) {
     const prepared = preparation?.message ?? {
       messageJson: message.messageJson,
       persistedMessage: event.message,
     };
-    const options = { ...input.options };
-    if (message.validateTurn) {
-      if (
-        !canRebasePreparedAssistantInTransaction(
-          database,
-          input.scope.sessionId,
-          event.parentId,
-          input.view?.admission?.entryId,
-          input.view?.questionAnswers,
-        )
-      ) {
-        throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
-      }
-      options.expectedMutationAt = undefined;
-    }
-    const snapshot = appendTranscriptMessageSnapshotSync<
-      SessionMessageEntry["message"] | undefined
-    >(
+    const stored = appendTranscriptMessageSnapshotSync<SessionMessageEntry["message"] | undefined>(
       input.scope,
       {
         ...options,
@@ -111,45 +127,30 @@ export function applySessionMetadataAppendInTransaction(
       undefined,
       database,
     );
-    if (snapshot.ok && snapshot.value.result?.message === prepared.persistedMessage) {
-      snapshot.value.result.message = undefined;
+    if (stored.ok && stored.value.result?.message === prepared.persistedMessage) {
+      stored.value.result.message = undefined;
     }
-    return { snapshot, projectionNeedsReconcile };
-  }
-  const initialModel = input.initialModel
-    ? requireTranscriptEventAppendSnapshot(
-        appendTranscriptEventSnapshotSync(
-          input.scope,
-          input.initialModel,
-          input.options,
-          { ...projection, persistActorMutation: false },
-          undefined,
-          database,
-        ),
-        "Initial model metadata was not persisted",
-      )
-    : undefined;
-  const snapshot = appendTranscriptEventSnapshotSync(
-    input.scope,
-    event,
-    initialModel ? { ...input.options, expectedMutationAt: undefined } : input.options,
-    {
-      ...projection,
-      eventJson: typeof input.event === "string" ? input.event : undefined,
-    },
-    undefined,
-    database,
-  );
-  if (initialModel) {
-    const thinking = requireTranscriptEventAppendSnapshot(
-      snapshot,
-      "Initial thinking metadata was not persisted",
+    snapshot = stored;
+  } else {
+    snapshot = appendTranscriptEventSnapshotSync(
+      input.scope,
+      event,
+      options,
+      {
+        ...projection,
+        eventJson: typeof input.event === "string" ? input.event : undefined,
+      },
+      undefined,
+      database,
     );
-    return {
-      snapshot: { ok: true, value: { ...thinking, before: initialModel.before } },
-      initialModelParentId: initialModel.result.effectiveParentId,
-      projectionNeedsReconcile,
-    };
+  }
+  if (first) {
+    if (!snapshot.ok || !snapshot.value.result?.appended) {
+      throw new Error("Transcript append behind its leading rows was not persisted", {
+        cause: snapshot.ok ? undefined : snapshot.error,
+      });
+    }
+    snapshot.value.before = first.before;
   }
   if (input.idleSummary && snapshot.ok) {
     const { sessionKey } = resolveSqliteTranscriptScope(input.scope);
@@ -163,7 +164,11 @@ export function applySessionMetadataAppendInTransaction(
       );
     }
   }
-  return { snapshot, projectionNeedsReconcile };
+  return {
+    snapshot,
+    leadingParentId: first?.result.effectiveParentId,
+    projectionNeedsReconcile,
+  };
 }
 
 export function applySessionDirectMessageInTransaction(

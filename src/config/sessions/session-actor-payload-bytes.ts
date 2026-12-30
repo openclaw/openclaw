@@ -23,7 +23,7 @@ export function transcriptPayloadBytes(
           : JSON.stringify(append.input.event),
       ) +
       Buffer.byteLength(append.input.message?.messageJson ?? "") +
-      (append.input.initialModel ? Buffer.byteLength(JSON.stringify(append.input.initialModel)) : 0)
+      (append.input.leading ? Buffer.byteLength(JSON.stringify(append.input.leading)) : 0)
     );
   }
   if ("eventJson" in input) {

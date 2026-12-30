@@ -51,6 +51,7 @@ import {
   retireQueuedUserMessage,
 } from "./queued-user-message-retirement.js";
 import type { ResourceLoader } from "./resource-loader.js";
+import type { AppendPersistenceOptions } from "./session-manager-types.js";
 import type { SessionManager } from "./session-manager.js";
 import { createSessionToolResultPreparer } from "./session-tool-result-preparation.js";
 import type { SettingsManager } from "./settings-manager.js";
@@ -63,6 +64,11 @@ export abstract class AgentSessionBase {
   readonly agent: Agent;
   readonly sessionManager: SessionManager;
   readonly settingsManager: SettingsManager;
+
+  /** Rows that one write stores with a message, in front of it. `commit` follows that write. */
+  prepareLeadingRows?: (
+    message: AgentMessage,
+  ) => Promise<(Pick<AppendPersistenceOptions, "leading"> & { commit: () => void }) | undefined>;
 
   protected unsubscribeAgent?: () => void;
   private eventListeners: AgentSessionEventListener[] = [];
@@ -384,9 +390,14 @@ export abstract class AgentSessionBase {
               retainedSteeringContext.timestamp,
             );
           }
+          const before = await this.prepareLeadingRows?.(event.message);
           const entryId = await persistAgentSessionMessage(this.sessionManager, event.message, {
             invalidateSerializedPrefixCache: messageChanged || toolResultChangedByExtension,
+            leading: before?.leading,
           });
+          if (entryId) {
+            before?.commit();
+          }
           if (event.message.role === "assistant") {
             this.lastAssistantEntryId = entryId;
           }

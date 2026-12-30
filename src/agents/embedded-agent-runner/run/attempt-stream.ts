@@ -72,6 +72,7 @@ import {
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import {
+  findMeasuredReply,
   resolvePersistedRequestAnchor,
   type RequestContextObservation,
 } from "./preemptive-compaction.js";
@@ -448,12 +449,42 @@ export function installEmbeddedAttemptStreamGuards(
     },
     suppressPluginHooks: attempt.operation === "settled-tool-finalization",
   });
-  const outdatedPrefixLength = ({ messages }: Parameters<StreamFn>[1]) => {
+  const replyKey = (reply: {
+    responseId?: string;
+    timestamp: number;
+    usage?: { totalTokens?: number };
+  }) => `${reply.responseId}:${reply.timestamp}:${reply.usage?.totalTokens}`;
+  const findStoredReply = (
+    { messages }: Parameters<StreamFn>[1],
+    model: Pick<Parameters<StreamFn>[0], "provider" | "id">,
+  ) => {
+    const measured = findMeasuredReply(messages, model);
+    const entries = sessionManager[sessionManagerReadTranscriptBranch]();
+    const isMeasured = (entry: (typeof entries)[number]) => {
+      const stored = entry.type === "message" && findMeasuredReply([entry.message], model);
+      return stored && measured && replyKey(stored) === replyKey(measured);
+    };
+    const index = entries.findIndex(isMeasured);
+    if (index < 0 || index !== entries.findLastIndex(isMeasured)) {
+      return undefined;
+    }
+    const ended = entries
+      .slice(index)
+      .some(({ type }) => type === "compaction" || type === "reset");
+    return ended ? -1 : index;
+  };
+  const outdatedPrefixLength = (
+    { messages }: Parameters<StreamFn>[1],
+    model: Parameters<StreamFn>[0],
+  ) => {
+    const { restoredTools } = input.prepared.sessionRuntime.state;
+    const reply = findStoredReply({ messages }, model);
+    if (reply !== undefined) {
+      return reply >= (restoredTools?.firstReply ?? 0) ? 0 : messages.length;
+    }
     const summary = session.messages.findLast(({ role }) => role === "compactionSummary");
     const changedAt = Math.max(
-      ...[summary?.timestamp, input.prepared.sessionRuntime.state.restoredTools?.savedAt].map(
-        (time) => new Date(time ?? 0).getTime(),
-      ),
+      ...[summary?.timestamp, restoredTools?.savedAt].map((time) => new Date(time ?? 0).getTime()),
     );
     return messages.findLastIndex(({ timestamp }) => timestamp <= changedAt) + 1;
   };
@@ -467,13 +498,7 @@ export function installEmbeddedAttemptStreamGuards(
       return undefined;
     }
     const entries = sessionManager[sessionManagerReadTranscriptBranch]();
-    const reply = entries.findLastIndex(
-      (entry) =>
-        entry.type === "message" &&
-        entry.message.role === "assistant" &&
-        entry.message.model === sibling.id &&
-        entry.message.usage?.contextUsage?.state === "available",
-    );
+    const reply = findStoredReply(context, sibling) ?? -1;
     const { pin } = readToolCheckpointSource(entries.slice(0, Math.max(reply, 0)));
     const sentTo = parseSystemPromptRouteKey(pin?.routeKey);
     if (
@@ -502,11 +527,6 @@ export function installEmbeddedAttemptStreamGuards(
     if (unmeasured.size === 0) {
       return messages;
     }
-    const replyKey = (reply: {
-      responseId?: string;
-      timestamp: number;
-      usage?: { totalTokens?: number };
-    }) => `${reply.responseId}:${reply.timestamp}:${reply.usage?.totalTokens}`;
     const recorded = new Map(
       sessionManager[sessionManagerReadTranscriptBranch]().flatMap((entry) =>
         entry.type === "message" && entry.message.role === "assistant"
@@ -580,11 +600,13 @@ export function installEmbeddedAttemptStreamGuards(
       const route = `${model.provider}/${model.id}`;
       const findStartAnchor = () => {
         const recorded = () => sessionManager.buildSessionContext().messages;
-        const kept = request.prefixUnchanged;
-        const sibling = kept ? undefined : readSiblingRequest(context, model, fixedTokenPressure);
+        const sibling = readSiblingRequest(context, model, fixedTokenPressure);
+        const kept = !sibling && request.prefixUnchanged;
         const rejected = kept
           ? undefined
-          : !sibling && request.requestGapMs !== undefined
+          : !sibling &&
+              request.requestGapMs !== undefined &&
+              !request.prefixRejections.includes("model")
             ? `changed:${request.prefixRejections.join("+")}`
             : !replaysWholeHistory
               ? "partial-history"
@@ -601,7 +623,11 @@ export function installEmbeddedAttemptStreamGuards(
         if (rejected || (!sibling && request.systemPromptSeries !== "pinned")) {
           return rejected ?? `system-prompt:${request.systemPromptSeries}`;
         }
-        const from = kept ? request.minimumAnchorIndex : outdatedPrefixLength(context);
+        const from = kept
+          ? request.minimumAnchorIndex
+          : sibling
+            ? 0
+            : outdatedPrefixLength(context, model);
         const messages = kept ? restoreRecordedUsage(context.messages, from) : context.messages;
         const usable = resolvePersistedRequestAnchor(messages, sibling?.model ?? model, from);
         return usable

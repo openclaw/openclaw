@@ -314,14 +314,16 @@ describe
               kind: "metadata",
               input: {
                 scope,
-                initialModel: {
-                  type: "model_change",
-                  id: modelId,
-                  parentId: null,
-                  timestamp: "1970-01-01T00:00:00.003Z",
-                  provider: "synthetic",
-                  modelId: "synthetic-model",
-                },
+                leading: [
+                  {
+                    type: "model_change",
+                    id: modelId,
+                    parentId: null,
+                    timestamp: "1970-01-01T00:00:00.003Z",
+                    provider: "synthetic",
+                    modelId: "synthetic-model",
+                  },
+                ],
                 event: JSON.stringify({
                   type: "thinking_level_change",
                   id: "initial-thinking",
@@ -332,6 +334,30 @@ describe
                 options: { appendIntent: "active-branch" },
               },
             }),
+          appendReply: (rowId: string) => {
+            const row = { id: rowId, parentId: null, timestamp: "1970-01-01T00:00:00.005Z" };
+            const expectedMutationAt = withEngineStoreAdmission(() =>
+              readTranscriptMutationAtSync(scope),
+            );
+            return append({
+              kind: "metadata",
+              input: {
+                scope,
+                leading: [{ ...row, type: "custom", customType: "leading-row" }],
+                event: { ...row, type: "message", id: "reply", parentId: rowId },
+                message: {
+                  messageJson: JSON.stringify({
+                    role: "assistant",
+                    content: "Reply",
+                    timestamp: 5,
+                  }),
+                  cwd: "/synthetic",
+                  validateTurn: false,
+                },
+                options: { appendIntent: "active-branch", expectedMutationAt },
+              },
+            });
+          },
         };
       };
       const first = await acquire();
@@ -387,7 +413,7 @@ describe
         expect(metadata.committed).toMatchObject({
           kind: "metadata",
           value: {
-            initialModelParentId: firstMessageId,
+            leadingParentId: firstMessageId,
             snapshot: {
               ok: true,
               value: {
@@ -426,7 +452,7 @@ describe
         );
         expect(first.readMutationAt()).toBe(beforePartialPair.transcript.version.updatedAt);
         await expect(first.appendInitialMetadata("refused-model")).rejects.toThrow(
-          "Initial thinking metadata was not persisted: transcript-event-not-appended",
+          "Transcript append behind its leading rows was not persisted",
         );
         expect(readRows()).toEqual(rowsBeforePartialPair);
         const afterPartialPair = await first.actor.read(authority);
@@ -515,6 +541,8 @@ describe
       try {
         expect((await reopened.actor.read(authority)).entry?.updatedAt).toBe(543);
         expect((await reopened.append("continued input")).failure).toBeUndefined();
+        expect((await reopened.appendReply("leading-row")).failure).toBeUndefined();
+        await expect(reopened.appendReply("refused-row")).rejects.toThrow();
         expect(readRows().map((row) => JSON.parse(row.eventJson))).toMatchObject([
           { type: "session", id: sessionId },
           {
@@ -535,6 +563,8 @@ describe
             parentId: "runtime-context",
             message: { role: "user", content: "continued input" },
           },
+          { type: "custom", id: "leading-row", parentId: expect.any(String) },
+          { type: "message", id: "reply", parentId: "leading-row" },
         ]);
       } finally {
         await reopened.actor.release();

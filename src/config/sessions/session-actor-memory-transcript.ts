@@ -97,49 +97,54 @@ export function createSessionActorMemoryTranscript(options: {
       | ReturnType<typeof appendRaw>
       | undefined;
     let receipt: SessionPendingInputWorkerReceipt | undefined;
-    let initialModelParentId: string | null | undefined;
-    if (event.type === "message" && input.message) {
-      if (input.message.validateTurn && !rebasePrepared(input, event.parentId)) {
+    let leadingParentId: string | null | undefined;
+    const { leading = [], message } = input;
+    const appendOptions = { ...input.options };
+    if (event.type === "message" && message?.validateTurn) {
+      if (!rebasePrepared(input, (leading[0] ?? event).parentId)) {
         throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
       }
+      appendOptions.expectedMutationAt = undefined;
+    }
+    for (const row of leading) {
+      const stored = appendRaw(row, appendOptions);
+      if (!stored.appended) {
+        throw new Error("Leading row was not persisted");
+      }
+      if (row === leading[0]) {
+        leadingParentId = stored.effectiveParentId;
+      }
+      appendOptions.expectedMutationAt = undefined;
+    }
+    if (event.type === "message" && message) {
       const appended = appendMessage({
-        ...input.options,
-        expectedMutationAt: input.message.validateTurn
-          ? undefined
-          : input.options.expectedMutationAt,
+        ...appendOptions,
         message: event.message,
-        messageJson: input.message.messageJson,
+        messageJson: message.messageJson,
         eventId: event.id,
         parentId: event.parentId,
         now: Date.parse(event.timestamp),
-        cwd: input.message.cwd,
-        idempotencyLookup: input.message.idempotencyLookup,
-        custody: input.message.pendingInput,
-        fresh: input.message.freshMessageCheck
+        cwd: message.cwd,
+        idempotencyLookup: message.idempotencyLookup,
+        custody: message.pendingInput,
+        fresh: message.freshMessageCheck
           ? () => admit("transaction", { kind: "session-message", check: "fresh" })
           : undefined,
       });
       result = readableResult(appended.result, appended.receipt);
       receipt = appended.receipt;
     } else {
-      if (input.initialModel) {
-        const initialModel = appendRaw(input.initialModel, input.options);
-        if (!initialModel.appended) {
-          throw new Error("Initial model metadata was not persisted");
-        }
-        initialModelParentId = initialModel.effectiveParentId;
-      }
       result = appendRaw(
         event,
-        input.initialModel ? { ...input.options, expectedMutationAt: undefined } : input.options,
+        appendOptions,
         typeof input.event === "string" ? input.event : undefined,
       );
-      if (input.initialModel && !result.appended) {
-        throw new Error("Initial thinking metadata was not persisted");
-      }
       if (input.idleSummary) {
         state.hot.entry = mergeSessionEntry(requireEntry(), { idleSummary: input.idleSummary });
       }
+    }
+    if (leading.length > 0 && !result?.appended) {
+      throw new Error("Transcript append behind its leading rows was not persisted");
     }
     const value: SessionMetadataOperations["session.metadata.append"]["output"] = {
       snapshot: {
@@ -151,7 +156,7 @@ export function createSessionActorMemoryTranscript(options: {
           lifecycleRevision: requireEntry().lifecycleRevision,
         },
       },
-      initialModelParentId,
+      leadingParentId,
       projectionNeedsReconcile: false,
       pendingInputReceipt: receipt,
     };

@@ -66,7 +66,6 @@ export function sessionMetadataAppendNeedsReload(
   return (
     transcriptAppendNeedsReload(committed.before, input.view.loadedVersion, adoptedMessage) ||
     (parent !== undefined && parent !== event.parentId) ||
-    (value.initialModelParentId !== undefined &&
-      value.initialModelParentId !== input.initialModel?.parentId)
+    (value.leadingParentId !== undefined && value.leadingParentId !== input.leading?.[0]?.parentId)
   );
 }

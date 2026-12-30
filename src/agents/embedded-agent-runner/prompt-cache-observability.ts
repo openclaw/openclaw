@@ -263,7 +263,11 @@ export function beginPromptCacheObservation(
   },
 ) {
   const key = buildTrackerKey(params);
-  const previous = trackers.get(key);
+  const keyOf = ({ provider, modelId }: { provider: string; modelId: string }) =>
+    JSON.stringify([key, provider, modelId]);
+  const last = trackers.get(key);
+  const own = last && keyOf(last.snapshot) === keyOf(params) ? last : trackers.get(keyOf(params));
+  const previous = own ?? last;
   const requestedAt = Date.now();
   const tools = sortPromptCacheToolsByName(params.tools);
   const descriptions = toolFactSources.get(params.tools);
@@ -403,8 +407,12 @@ export function beginPromptCacheObservation(
     pendingChanges: pendingChanges.length > 0 ? pendingChanges : null,
   };
   trackers.delete(key);
+  trackers.delete(keyOf(params));
+  if (last && last !== own) {
+    trackers.set(keyOf(last.snapshot), last);
+  }
   trackers.set(key, tracker);
-  retainedHistoryBytes += historyBytes - (previous?.historyBytes ?? 0);
+  retainedHistoryBytes += historyBytes - (own?.historyBytes ?? 0);
   for (const [oldestKey, oldest] of trackers) {
     if (trackers.size <= MAX_TRACKERS && retainedHistoryBytes <= MAX_HISTORY_BYTES) {
       break;

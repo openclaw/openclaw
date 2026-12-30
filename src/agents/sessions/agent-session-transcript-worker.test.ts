@@ -101,6 +101,33 @@ it("propagates transcript conflicts without synthesizing an assistant provider e
   expect(events.some((event) => event.type === "auto_retry_start")).toBe(false);
 });
 
+it.each([false, true])(
+  "stores rows in front of an answer with it, and commits neither when a hook blocks it: %s",
+  async (block) => {
+    const sessionManager = SessionManager.inMemory();
+    installSessionToolResultGuard(sessionManager, {
+      beforeMessageWriteHook: ({ message }) => ({ block: block && message.role === "assistant" }),
+    });
+    const { session } = await createTestSession({ sessionManager });
+    const commit = vi.fn();
+    const leading = [{ customType: "leading-row", data: "prompt" }];
+    session.prepareLeadingRows = async ({ role }) =>
+      role === "assistant" ? { leading, commit } : undefined;
+    streamMocks.streamSimple.mockImplementation((model: Model) =>
+      createAssistantResultStream(createAssistant(model, "Done.")),
+    );
+
+    await session.prompt("Do the work");
+
+    const user = { type: "message", message: { role: "user" } };
+    const answer = { type: "message", message: { role: "assistant" } };
+    expect(sessionManager.getEntries().slice(block ? -1 : -3)).toMatchObject(
+      block ? [user] : [user, leading[0], answer],
+    );
+    expect(commit).toHaveBeenCalledTimes(block ? 0 : 1);
+  },
+);
+
 it("commits streamed and custom messages off the host thread and adopts the committed branch", async () => {
   await withOpenClawTestState({ label: "session-stream-worker" }, async (state) => {
     const { target } = await createTranscriptTarget(state, "stream-worker");

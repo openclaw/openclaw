@@ -51,6 +51,7 @@ import {
   receiveSessionManagerCommit,
 } from "./session-manager-persistence-error.js";
 import type {
+  CustomEntry,
   ModelChangeEntry,
   SessionEntry,
   SessionHeader,
@@ -92,7 +93,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
     expectedMutationAt?: number | null,
     acceptsNewerRows = true,
     assertNavigation?: () => void,
-    initialModel?: ModelChangeEntry,
+    leading: readonly (CustomEntry | ModelChangeEntry)[] = [],
     modelPromptProjection?: SessionActorAppend["modelPromptProjection"],
     idleSummary?: SessionIdleSummary,
   ): Promise<PersistWorkerRecordResult> {
@@ -209,7 +210,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       failure: Error | undefined,
       loadedVersion: typeof this.transcriptVersion,
       requireReload = false,
-      initialModelParentId?: string | null,
+      leadingParentId?: string | null,
     ): PersistWorkerRecordResult => {
       const receipt = committed.result;
       const effectiveParentId =
@@ -220,7 +221,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       const reloadAfterAppend =
         receipt.appended &&
         (transcriptAppendNeedsReload(committed.before, loadedVersion, adoptedMessage) ||
-          (initialModelParentId !== undefined && initialModelParentId !== initialModel?.parentId));
+          (leadingParentId !== undefined && leadingParentId !== leading[0]?.parentId));
       if (
         requireReload &&
         !this.hasNewerPublishedTranscriptView(committed.after) &&
@@ -285,7 +286,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           input: {
             scope: captured,
             event: wireEvent,
-            ...(initialModel ? { initialModel } : {}),
+            ...(leading.length > 0 ? { leading } : {}),
             ...(idleSummary ? { idleSummary } : {}),
             ...(wireMessage ? { message: wireMessage } : {}),
             options: {
@@ -365,7 +366,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           outcome.failure,
           loadedVersion,
           view === "reload",
-          value.initialModelParentId,
+          value.leadingParentId,
         );
         if (value.projectionNeedsReconcile && !outcome.failure) {
           startSessionTranscriptIndexReconcile({
@@ -459,7 +460,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
               input: {
                 scope: captured,
                 event: bytes,
-                ...(initialModel && event.type !== "session" ? { initialModel } : {}),
+                ...(leading.length > 0 && event.type !== "session" ? { leading } : {}),
                 ...(idleSummary && event.type !== "session" ? { idleSummary } : {}),
                 ...(event.type === "message" ? { message: wireMessage } : {}),
                 options: {
@@ -523,7 +524,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           const snapshot = outcome.snapshot;
           return {
             committed: requireCommittedMetadataAppend(snapshot, entry),
-            initialModelParentId: outcome.initialModelParentId,
+            leadingParentId: outcome.leadingParentId,
             reload: outcome.reload,
             failure: outcome.failure,
           };
@@ -535,7 +536,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
           outcome.failure,
           loadedVersion,
           false,
-          outcome.initialModelParentId,
+          outcome.leadingParentId,
         );
       },
       { beforeFreshMessageCommit, initialWriter },

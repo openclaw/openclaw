@@ -32,14 +32,16 @@ function initialization(
         },
         input: {
           scope: f.scope,
-          initialModel: {
-            type: "model_change",
-            id: "model",
-            parentId: null,
-            timestamp,
-            provider: "synthetic",
-            modelId: "synthetic-model",
-          },
+          leading: [
+            {
+              type: "model_change",
+              id: "model",
+              parentId: null,
+              timestamp,
+              provider: "synthetic",
+              modelId: "synthetic-model",
+            },
+          ],
           event: JSON.stringify({
             type: "thinking_level_change",
             id: "thinking",
@@ -61,15 +63,13 @@ it("publishes initialization once and rolls back a later refused append without 
     const command = initialization(f);
     const initialAppend = command.input.append;
     assert(
-      initialAppend?.kind === "metadata" &&
-        initialAppend.header &&
-        initialAppend.input.initialModel,
+      initialAppend?.kind === "metadata" && initialAppend.header && initialAppend.input.leading,
     );
     assert(typeof initialAppend.header.event === "string");
     assert(typeof initialAppend.input.event === "string");
     const expectedEventJson = [
       initialAppend.header.event,
-      JSON.stringify(initialAppend.input.initialModel),
+      JSON.stringify(initialAppend.input.leading[0]),
       initialAppend.input.event,
     ];
     const expectedEvents = expectedEventJson.map((eventJson) => JSON.parse(eventJson));
@@ -212,10 +212,12 @@ it("publishes initialization once and rolls back a later refused append without 
       const rows = readTranscriptEventRows(f.database, f.scope.sessionId);
       expect(rows.map(({ eventJson }) => JSON.parse(eventJson))).toEqual(expectedEvents);
       const before = f.read();
-      assert(command.input.append?.kind === "metadata" && command.input.append.input.initialModel);
+      assert(command.input.append?.kind === "metadata");
+      const [initialModel] = command.input.append.input.leading ?? [];
+      assert(initialModel);
       command.input.commandId = "refused-initialization";
       delete command.input.append.header;
-      command.input.append.input.initialModel.id = "refused-model";
+      initialModel.id = "refused-model";
       const refused = f.mutate(command);
       expect(refused.kind).toBe("rolled-back");
       expect(readTranscriptEventRows(f.database, f.scope.sessionId)).toEqual(rows);

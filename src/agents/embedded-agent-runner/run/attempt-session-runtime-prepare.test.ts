@@ -55,6 +55,7 @@ import { buildModelToolsUnavailablePrompt, supportsModelTools } from "../../mode
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
+import type { AgentSession } from "../../sessions/agent-session.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ExtensionRunner, createExtensionRuntime } from "../../sessions/extensions/index.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
@@ -250,6 +251,7 @@ function createFixture() {
     activeSession: {
       messages: [{ role: "user" }, { role: "assistant" }],
       sessionId: "active-session",
+      prepareLeadingRows: undefined as AgentSession["prepareLeadingRows"],
     },
     promptState: { toolResults: { projected: true } },
     abortActiveSession: vi.fn(async () => undefined),
@@ -1278,6 +1280,92 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       expect(buildSessionContext(entries).messages).toEqual([]);
     },
   );
+
+  it("stores another model's prompt and tools with its first answer, as they were sent", async () => {
+    const fixture = createHistoryFixture([]);
+    const { attempt } = fixture.input;
+    const { modelId: fallback, provider } = attempt;
+    const [early, late] = [createStubTool("early"), createStubTool("late")];
+    const nodeToolOffer = { commands: ["fixture.late"] };
+    setPluginToolMeta(late, { pluginId: "fixture", optional: false, nodeToolOffer });
+    const prepareAgentSession = mocks.prepareAgentSession.getMockImplementation()!;
+    mocks.prepareAgentSession.mockImplementation(async (input) => {
+      input.clientToolPreparation.pinTools([early]);
+      return await prepareAgentSession(input);
+    });
+    const startTurn = async (modelId: string) => {
+      attempt.modelId = modelId;
+      fixture.promptStateLease.state = { toolResults: { projected: true } };
+      const turn = await fixture.prepare();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const ask = async (systemPrompt: string) => {
+        const prepared = await turn.prepareSystemPromptUpdate!(systemPrompt, true);
+        expectDefined(prepared.commit, "in-history prompt commit")();
+        await fixture.persist(turn);
+        return prepared;
+      };
+      return { ask, pinTools, restoredTools: turn.state.restoredTools };
+    };
+    const reply = async (stopReason: "error" | "toolUse") => {
+      const message = makeAssistantMessageFixture({
+        provider,
+        model: attempt.modelId,
+        stopReason,
+      });
+      const before = await fixture.activeSession.prepareLeadingRows!(message);
+      for (const { customType, data } of before?.leading ?? []) {
+        await fixture.appendCustomEntryAsync(customType, data);
+      }
+      const row = { id: `message-${fixture.entries.length}`, timestamp: "2026-10-01T00:00:00Z" };
+      fixture.entries.push({ ...row, parentId: null, type: "message", message });
+      before?.commit();
+    };
+    const rows = () =>
+      fixture.entries.map((entry) => (entry.type === "custom" ? entry.data : entry.type));
+
+    await (await startTurn(fallback)).ask("## Policy\nA");
+    await reply("toolUse");
+    await (await startTurn("primary")).ask("## Policy\nB");
+    await reply("error");
+    expect(await (await startTurn(fallback)).ask("## Policy\nA")).toMatchObject({
+      restart: false,
+    });
+    const { ask, pinTools } = await startTurn("primary");
+    await ask("## Policy\nB");
+    const waiting = await ask("## Policy\nC");
+    expect(waiting).toMatchObject({ restart: true, systemPrompt: "## Policy\nC" });
+    expect(waiting.update).toBeUndefined();
+    const before = rows();
+    expect(before).toMatchObject([
+      { restart: true },
+      { prefix: "## Policy\nA" },
+      "message",
+      "message",
+    ]);
+    pinTools([early, late]);
+    await reply("toolUse");
+    expect(rows().slice(before.length)).toMatchObject([
+      { restart: true },
+      { restart: false, prefix: "## Policy\nC", tools: [{ name: "early" }] },
+      "message",
+    ]);
+    await ask("## Policy\nC");
+    expect(rows().at(-1)).toMatchObject({ tools: [{ name: "early" }, { name: "late" }] });
+    const next = await startTurn("primary");
+    expect(next.restoredTools?.firstReply).toBe(rows().length - 1);
+    expect(await next.ask("## Policy\nD")).toMatchObject({
+      restart: false,
+      systemPrompt: "## Policy\nC",
+    });
+    const back = await startTurn(fallback);
+    await back.ask("## Policy\nA");
+    await reply("toolUse");
+    const saved = rows();
+    await back.ask("## Policy\nA");
+    expect(rows()).toEqual(saved);
+    await back.ask("## Policy\nE");
+    expect(rows().at(-1)).toMatchObject({ prefix: "## Policy\nA", tools: [{ name: "early" }] });
+  });
 
   it.each(["cachePrewarm", "cachedReply", "memoryFlush"] as const)(
     "preserves quoted update headings when a pinned %s reads earlier notes",

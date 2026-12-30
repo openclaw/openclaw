@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import type { ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { readWireRequest, writeReply } from "../../test/helpers/fake-model-transports.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
@@ -30,7 +30,8 @@ const CHECKPOINT = CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- carried-by
 const OTHER_MODEL = "other-model";
 const OFFICIAL_URL = "https://api.openai.com/v1";
 const LARGE_TOOL = "large_record_lookup";
-const requests: Array<"answer" | "summary" | "rejected" | "failed summary"> = [];
+const PRIMARY_MODEL = "primary-model";
+const requests: Array<"answer" | "refused" | "summary" | "rejected" | "failed summary"> = [];
 const answers: string[] = [];
 const hooks: {
   assemble?: (messages: AgentMessage[]) => AgentMessage[];
@@ -41,6 +42,11 @@ let agentDefaults: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]
 let pluginDir = "";
 let measured = 1_000;
 let withEngine = false;
+let api: "openai-responses" | "anthropic-messages" = "openai-responses";
+let withPrimary = false;
+let overloaded: string | undefined;
+let replies = 0;
+let workspaceDir = "";
 let route = { provider: "", model: "" };
 let fallbackWindow: number | undefined;
 let rateLimited = false;
@@ -51,13 +57,8 @@ let caseNumber = 0;
 let summaryFails = false;
 let inputLimit = Number.POSITIVE_INFINITY;
 
-const write = (response: Parameters<typeof writeOpenAiResponsesText>[0], text: string) =>
-  writeOpenAiResponsesText(response, {
-    text,
-    messageId: `msg_${randomUUID()}`,
-    responseId: `resp_${randomUUID()}`,
-    usage: { input_tokens: measured, output_tokens: 20, total_tokens: measured + 20 },
-  });
+const write = (response: ServerResponse, text: string) =>
+  writeReply(api, response, { text }, ++replies, { inputTokens: measured });
 
 const chat = createChatFixture("measured-chat-size", {
   configure: (config, mock) => {
@@ -78,12 +79,25 @@ const chat = createChatFixture("measured-chat-size", {
     }
     route = { provider: model.providerId, model: model.modelId };
     const params = { transport: "sse", openaiWsWarmup: false };
+    workspaceDir = config.agents?.defaults?.workspace ?? "";
     const otherRef = `${model.providerId}/${OTHER_MODEL}`;
     agentDefaults = {
       ...config.agents?.defaults,
       models: { [model.modelRef]: { params }, ...(fallbackWindow && { [otherRef]: { params } }) },
       ...(fallbackWindow && { model: { primary: model.modelRef, fallbacks: [otherRef] } }),
+      ...(withPrimary && {
+        model: { primary: `primary/${PRIMARY_MODEL}`, fallbacks: [model.modelRef] },
+      }),
     };
+    const provider = {
+      ...model.config,
+      api,
+      baseUrl: api === "anthropic-messages" ? local.replace(/\/v1$/u, "") : local,
+    };
+    const testModel = (id: string, contextWindow: number) => ({
+      ...buildOpenAiResponsesTestModel(id, contextWindow, 4_096),
+      api,
+    });
     return {
       ...config,
       agents: { ...config.agents, defaults: agentDefaults },
@@ -94,20 +108,27 @@ const chat = createChatFixture("measured-chat-size", {
         mode: "replace",
         providers: {
           [model.providerId]: {
-            ...model.config,
+            ...provider,
             ...(officialEndpoint && { baseUrl: OFFICIAL_URL }),
             models: [
-              buildOpenAiResponsesTestModel(model.modelId, primaryWindow, 4_096),
-              ...(fallbackWindow
-                ? [buildOpenAiResponsesTestModel(OTHER_MODEL, fallbackWindow, 4_096)]
-                : []),
+              testModel(model.modelId, primaryWindow),
+              ...(fallbackWindow ? [testModel(OTHER_MODEL, fallbackWindow)] : []),
             ],
           },
+          primary: { ...provider, models: [testModel(PRIMARY_MODEL, 5 * WINDOW)] },
         },
       },
     };
   },
   respond: async (body, _sessionId, response) => {
+    if (JSON.parse(body).model === overloaded) {
+      if (body.length > SIDE_REQUEST_CHARS) {
+        requests.push("refused");
+      }
+      response.writeHead(503, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Overloaded", type: "overloaded_error" } }));
+      return undefined;
+    }
     if (rateLimited && JSON.parse(body).model === route.model) {
       rateLimits += 1;
       response.writeHead(429, { "content-type": "application/json", "retry-after": "600" });
@@ -250,7 +271,10 @@ const writeAgentSettings = async () => {
   await fs.mkdir(agentDir, { recursive: true });
   await fs.writeFile(
     path.join(agentDir, "settings.json"),
-    JSON.stringify({ compaction: { keepRecentTokens: 1_000 } }),
+    JSON.stringify({
+      compaction: { keepRecentTokens: 1_000 },
+      retry: { provider: { maxRetries: 0 } },
+    }),
   );
 };
 
@@ -264,6 +288,9 @@ beforeEach(async () => {
   caseNumber += 1;
   summaryFails = false;
   inputLimit = Number.POSITIVE_INFINITY;
+  withPrimary = false;
+  overloaded = undefined;
+  api = "openai-responses";
   hooks.assemble = undefined;
   hooks.unavailable = false;
   requests.length = 0;
@@ -393,6 +420,44 @@ it("uses the measured size after several replies and a restart", async () => {
   expect(requests).toEqual(["answer"]);
   expect(answers.at(-1)!.length).toBeGreaterThan(olderLength * 20);
 }, 180_000);
+
+it.each([
+  { transport: "openai-responses", primaryOnce: "never answered" },
+  { transport: "anthropic-messages", primaryOnce: "answered" },
+] as const)(
+  "keeps a fallback's prompt and measured size when a primary that once $primaryOnce refuses again",
+  async ({ transport, primaryOnce }) => {
+    api = transport;
+    withPrimary = true;
+    await start();
+    const key = "agent:main:refused-primary";
+    measured = 5_000;
+    if (primaryOnce === "answered") {
+      await send(key, "Before");
+      requests.length = 0;
+    }
+    overloaded = PRIMARY_MODEL;
+    await send(key, "First");
+    await seedHistory(key, 10, { ...countedBy(route.model, 150_000), api });
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "# Rules\n\nAnswer in one line.\n");
+    await send(key, "Second");
+    await waitForSessionMaintenance(key);
+    if (primaryOnce === "never answered") {
+      await chat.restart();
+    }
+    await send(key, "Third");
+    expect(requests).toEqual(["refused", "answer", "refused", "answer", "refused", "answer"]);
+    const [first, second, third] = answers
+      .slice(-3)
+      .map((body) => readWireRequest(api, JSON.parse(body)));
+    for (const later of [second!, third!]) {
+      expect(later).toMatchObject({ system: first!.system, tools: first!.tools });
+      expect(later.messages.slice(0, first!.messages.length)).toEqual(first!.messages);
+      expect(later.text).toContain("Answer in one line.");
+    }
+  },
+  180_000,
+);
 
 it("measures the chat again when a restart brings older messages back", async () => {
   await start();
@@ -605,6 +670,41 @@ it.each([
     expect(answers.at(-1)).toContain("Second");
     expectWholeHistory(expected.length === 1, turns);
     expect(compactions(key)).toBe(expected.length - 1);
+  },
+  180_000,
+);
+
+it.each([
+  { next: "refuses again", expected: ["refused", "answer"] },
+  { next: "is asked again after a restart", restart: true, expected: ["answer"] },
+])(
+  "keeps the size counted by a primary that answered once after its fallback and $next",
+  async ({ restart, expected }) => {
+    officialEndpoint = true;
+    fallbackWindow = WINDOW;
+    await start();
+    const key = `agent:main:returned-primary-${caseNumber}`;
+    measured = 5_000;
+    await send(key, "First");
+    overloaded = route.model;
+    await send(key, "Second");
+    await seedHistory(key, 10, countedBy(OTHER_MODEL, 150_000));
+    overloaded = undefined;
+    measured = 150_000;
+    await send(key, "Third");
+    await waitForSessionMaintenance(key);
+    expect(requests).toEqual(["answer", "refused", "answer", "answer"]);
+    requests.length = 0;
+    if (restart) {
+      await chat.restart();
+    } else {
+      overloaded = route.model;
+    }
+    await send(key, "Fourth");
+    expect(requests).toEqual(expected);
+    expect(JSON.parse(answers.at(-1)!).model).toBe(restart ? route.model : OTHER_MODEL);
+    expect(answers.at(-1)).toContain("Fourth");
+    expectWholeHistory(true);
   },
   180_000,
 );

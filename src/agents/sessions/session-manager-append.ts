@@ -58,7 +58,7 @@ import { readCommittedSessionManagerReload } from "./session-manager-reload.js";
 import { SessionManagerSuffixPersistence } from "./session-manager-suffix-persistence.js";
 import type {
   AppendPersistenceOptions,
-  ModelChangeEntry,
+  CustomEntry,
   SessionEntry,
   SessionMessageEntry,
 } from "./session-manager-types.js";
@@ -123,6 +123,17 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             result: this.appendEntry(canonical, options, preserveParent),
           };
         }
+        const leading = (options?.leading ?? []).map((row) => {
+          const entryRow = canonicalizeSessionEntry<CustomEntry>({
+            type: "custom",
+            id: generateSessionEntryId(),
+            parentId: canonical.parentId,
+            timestamp: canonical.timestamp,
+            ...row,
+          });
+          canonical.parentId = entryRow.id;
+          return entryRow;
+        });
         const activeBranchAppend =
           !preserveParent &&
           !this.pendingDeliberateAppend &&
@@ -170,7 +181,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             canonical.message.role === "user" ||
             message?.validateTurn === true,
           assertNavigation,
-          undefined,
+          leading,
           modelPromptProjection?.intent,
           options?.idleSummary,
         );
@@ -221,6 +232,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
           ) {
             return {
               kind: "recover" as const,
+              leading,
               target,
               committed,
               admittedUserId,
@@ -235,6 +247,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             canonical,
             committed,
             admittedUserId,
+            leading,
           );
           if (committed.modelPromptProjection) {
             await modelPromptProjection?.onCommitted(committed.modelPromptProjection);
@@ -288,6 +301,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             canonical,
             outcome.committed,
             outcome.admittedUserId,
+            outcome.leading,
           );
           if (outcome.committed.modelPromptProjection) {
             await modelPromptProjection?.onCommitted(outcome.committed.modelPromptProjection);
@@ -440,7 +454,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     entry: T,
     committed: PersistWorkerRecordResult,
     admittedUserId?: string,
-    initialModel?: ModelChangeEntry,
+    leading: readonly SessionEntry[] = [],
   ): Promise<{
     entry: T;
     anchor?: TranscriptEntryAnchor;
@@ -493,8 +507,10 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       }
       this.adoptPreparedTranscriptReload(reload, append, this.persistenceTarget, priorVersion);
     };
-    if (initialModel && !needsReload) {
-      this.adoptPersistedEntry(initialModel, undefined, admittedUserId, adoptReload);
+    if (!needsReload) {
+      for (const row of leading) {
+        this.adoptPersistedEntry(row, undefined, admittedUserId, adoptReload);
+      }
     }
     const projection = committed.modelPromptProjection;
     if (projection && !needsReload) {
@@ -789,11 +805,21 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
         };
       }
     }
+    const timestamp = new Date().toISOString();
+    for (const row of options?.leading ?? []) {
+      this.appendEntry<CustomEntry>({
+        type: "custom",
+        id: generateSessionEntryId(),
+        parentId: this.appendParentId,
+        timestamp,
+        ...row,
+      });
+    }
     const entry: SessionMessageEntry = {
       type: "message",
       id: generateSessionEntryId(),
       parentId: this.appendParentId,
-      timestamp: new Date().toISOString(),
+      timestamp,
       message,
     };
     const {
