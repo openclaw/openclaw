@@ -19,11 +19,17 @@ import * as harnessRuntime from "../agents/harness/runtime-plugin.js";
 import { withPreparedToolConstruction } from "../agents/tool-construction-preparation.js";
 import { createTestReplyOperation } from "../auto-reply/reply/reply-run-registry.test-helpers.js";
 import { bindReplyAdmissionRelease } from "../auto-reply/reply/reply-turn-admission-lifecycle.js";
+import { createReplySessionEntryHandle } from "../auto-reply/reply/session-entry-handle.js";
 import { ensureSkillSnapshot } from "../auto-reply/reply/session-updates.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { prepareForeignLiveSessionPendingInputEntries } from "../config/sessions/session-accessor.pending-inputs.js";
 import { loadReplySessionInitializationSnapshot } from "../config/sessions/session-accessor.reset.js";
 import { loadSessionEntryForAdmission } from "../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
+import * as entryOperations from "../config/sessions/session-accessor.sqlite-entry.js";
 import { createSessionActorFactory } from "../config/sessions/session-actor-durable.js";
 import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
@@ -32,6 +38,8 @@ import {
   maintenanceConfig,
 } from "../config/sessions/session-cold-storage.test-support.js";
 import * as entryReadFacts from "../config/sessions/session-entry-read-facts.js";
+import { readSessionHistoryPageInWorker } from "../config/sessions/session-history-worker-runtime.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import * as historyReaders from "../config/sessions/session-transcript-worker-readers.js";
@@ -677,6 +685,65 @@ it("discards prepared tools if the selected sandbox worker retires before public
   expect(await prepare(false)).toEqual(original);
 });
 
+async function replaceRetainedWorker(execution: ReturnType<typeof capture>, sessionKey: string) {
+  const current = execution.captureGenerationClaim();
+  const worker = fault.ownerByGeneration.get(current.authority.native);
+  assert.isDefined(worker);
+  await worker.terminate();
+  await readEntries(execution, sessionKey);
+  expect(execution.captureGenerationClaim().incarnation).not.toBe(current.incarnation);
+}
+
+it("rejects skill persistence when the sandbox worker retires before the write", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, reader } = await retainSessionReader(cleanup);
+  vi.stubEnv("OPENCLAW_STATE_DIR", session.env.OPENCLAW_STATE_DIR);
+  cleanup.defer(() => {
+    vi.unstubAllEnvs();
+  });
+  const read = async () => (await reader.readEntry(() => {}, "full")).entry;
+  const sessionEntry = await read();
+  const sessionEntryHandle = createReplySessionEntryHandle({
+    sessionKey: session.sessionKey,
+    sessionEntry,
+  });
+  await replaceRetainedWorker(execution, session.sessionKey);
+  const snapshot = { prompt: "new skills", skills: [] };
+  vi.spyOn(skillSnapshots, "resolveReusableWorkspaceSkillSnapshot").mockResolvedValue({
+    snapshot,
+    shouldRefresh: true,
+  });
+  const prepare = () =>
+    ensureSkillSnapshot({
+      agentId: session.agentId,
+      sessionKey: session.sessionKey,
+      reader,
+      sessionEntry,
+      sessionEntryHandle,
+      storePath: reader.database.path,
+      workspaceDir: session.env.OPENCLAW_STATE_DIR,
+      cfg: {},
+      isFirstTurnInSession: true,
+      assertCurrent: composeSessionSourceAssertion([]),
+    });
+  const apply = entryOperations.applySessionEntryOperation;
+  vi.spyOn(entryOperations, "applySessionEntryOperation").mockImplementationOnce(
+    async (...args) => {
+      await replaceRetainedWorker(execution, session.sessionKey);
+      return apply(...args);
+    },
+  );
+  await expect(prepare()).rejects.toMatchObject({ code: "unavailable" });
+  expect(sessionEntryHandle.getCurrent()).toEqual(sessionEntry);
+  expect(await read()).toEqual(sessionEntry);
+  await expect(prepare()).resolves.toMatchObject({ skillsSnapshot: snapshot, systemSent: true });
+  expect(sessionEntryHandle.getCurrent()).toMatchObject({
+    skillsSnapshot: snapshot,
+    systemSent: true,
+  });
+  expect(await read()).toMatchObject({ skillsSnapshot: snapshot, systemSent: true });
+});
+
 it("rejects retired transcript metadata before restore and hydrates on a fresh read", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     await using cleanup = new AsyncDisposableStack();
@@ -694,22 +761,20 @@ it("rejects retired transcript metadata before restore and hydrates on a fresh r
     assert(reader);
     const execution = captureOpenClawAgentDatabaseExecution(fixture.options);
     cleanup.use(releaseOnExit(execution));
-    const claim = execution.captureGenerationClaim();
-    const worker = fault.ownerByGeneration.get(claim.authority.native);
-    assert.isDefined(worker);
     const create = historyReaders.createSessionHistoryWorkerReaders;
-    vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementationOnce((run) => {
-      const owner = create(run);
-      const read = owner.readColdMetadata.bind(owner);
-      vi.spyOn(owner, "readColdMetadata").mockImplementationOnce(async (...args) => {
-        const metadata = await read(...args);
-        expect(metadata.archive).toBeDefined();
-        await worker.terminate();
-        await readEntries(execution, scope.sessionKey);
-        return metadata;
+    const readers = vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders");
+    const retireDuringMetadata = () =>
+      readers.mockImplementationOnce((run) => {
+        const owner = create(run);
+        const read = owner.readColdMetadata.bind(owner);
+        vi.spyOn(owner, "readColdMetadata").mockImplementationOnce(async (...args) => {
+          const metadata = await read(...args);
+          expect(metadata.archive).toBeDefined();
+          await replaceRetainedWorker(execution, scope.sessionKey);
+          return metadata;
+        });
+        return owner;
       });
-      return owner;
-    });
     await withOwnedSessionTranscriptWrites(
       {
         sessionTarget: scope,
@@ -718,7 +783,7 @@ it("rejects retired transcript metadata before restore and hydrates on a fresh r
       },
       async () => {
         const pendingInputs = await prepareForeignLiveSessionPendingInputEntries(scope);
-        const { readCohort } = prepareSessionTranscriptHydration(scope, {
+        const { read, readCohort } = prepareSessionTranscriptHydration(scope, {
           maxBytes: 1024 * 1024,
           maxEvents: 100,
         });
@@ -726,13 +791,22 @@ it("rejects retired transcript metadata before restore and hydrates on a fresh r
         const consume = vi.fn();
         const hydrate = () =>
           readCohort({ sessionKey: scope.sessionKey, entryIds: ["history-user"] }, consume);
+        retireDuringMetadata();
         await expect(hydrate()).rejects.toMatchObject({ code: "unavailable" });
-        expect(execution.captureGenerationClaim().incarnation).not.toBe(claim.incarnation);
         expect(consume).not.toHaveBeenCalled();
         expect(archive()).toEqual(original);
         await expect(pendingInputs()).rejects.toMatchObject({ code: "unavailable" });
         const freshInputs = await prepareForeignLiveSessionPendingInputEntries(scope);
         expect(await freshInputs()).toEqual(new Map());
+        retireDuringMetadata();
+        await expect(read()).rejects.toMatchObject({ code: "unavailable" });
+        expect(archive()).toEqual(original);
+        await expect(read()).resolves.toMatchObject({
+          kind: "bounded",
+          snapshot: {
+            events: expect.arrayContaining([expect.objectContaining({ id: "history-user" })]),
+          },
+        });
         await hydrate();
         expect(consume).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -743,6 +817,32 @@ it("rejects retired transcript metadata before restore and hydrates on a fresh r
           }),
         );
         expect(archive()).toBeUndefined();
+
+        setRuntimeConfigSnapshot({});
+        cleanup.defer(clearRuntimeConfigSnapshot);
+        readers.mockImplementationOnce((run) => {
+          const owner = create(run);
+          const runPage = owner.run.bind(owner);
+          vi.spyOn(owner, "run").mockImplementationOnce(async (...args) => {
+            const page = await runPage(...args);
+            expect(page.kind).toBe("message-page");
+            await replaceRetainedWorker(execution, scope.sessionKey);
+            return page;
+          });
+          return owner;
+        });
+        const page = () =>
+          readSessionHistoryPageInWorker({
+            kind: "message-page",
+            params: {
+              target: { ...scope, sessionEntry: { sessionId: scope.sessionId } },
+              options: { offset: 0, maxMessages: 20, maxBytes: 1024 * 1024, readOnly: true },
+            },
+          });
+        await expect(page()).rejects.toMatchObject({ code: "unavailable" });
+        const fresh = await page();
+        expect(fresh.totalMessages).toBe(2);
+        expect(fresh.messages).toHaveLength(2);
       },
     );
   });

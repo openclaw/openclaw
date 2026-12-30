@@ -11,6 +11,7 @@ import { applySessionEntryOperation } from "../../config/sessions/session-access
 import type { projectCompactionAccountingPatch } from "../../config/sessions/session-entry-projection.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import {
+  composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
@@ -160,6 +161,9 @@ export async function ensureSkillSnapshot(params: {
   ) {
     nextEntry = await persistSkillSnapshot({
       ...params,
+      assertCurrent: assertGenerationCurrent
+        ? composeSessionSourceAssertion([params.assertCurrent, assertGenerationCurrent])
+        : params.assertCurrent,
       sessionKey,
       currentEntry: nextEntry ?? {
         sessionId: sessionId ?? crypto.randomUUID(),

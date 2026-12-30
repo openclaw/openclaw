@@ -185,7 +185,7 @@ export function resolveSqliteTranscriptReadScope(
 export async function prepareSqliteTranscriptReadScope(
   scope: SessionTranscriptReadScope,
   signal?: AbortSignal,
-): Promise<ResolvedTranscriptReadScope> {
+): Promise<ResolvedTranscriptReadScope & { assertGenerationCurrent?: () => void }> {
   const readScope = {
     ...scope,
     sessionKey: scope.sessionKey ? normalizeStoreSessionKey(scope.sessionKey) : undefined,
@@ -197,6 +197,7 @@ export async function prepareSqliteTranscriptReadScope(
   const reader = getOwnedSessionTranscriptReader(readScope);
   if (reader) {
     return {
+      assertGenerationCurrent: reader.captureGenerationAssertion(),
       agentId: reader.logicalAgentId,
       databaseAgentId: reader.database.agentId,
       path: reader.database.path,

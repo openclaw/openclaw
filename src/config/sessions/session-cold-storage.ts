@@ -453,15 +453,16 @@ export async function restoreSessionColdTranscript(
       env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
     };
     const context = captureOpenClawStateReadWorkerContext({ env: captured.env });
+    const { assertGenerationCurrent, ...target } = preparation
+      ? { ...preparation.target, assertGenerationCurrent: undefined }
+      : await prepareSqliteTranscriptReadScope(captured, signal);
     const assertPreparedCurrent = () => {
       signal?.throwIfAborted();
+      assertGenerationCurrent?.();
       context.maintenanceScope?.assertAdmission();
       context.admission.assertCurrent();
       assertCurrent?.();
     };
-    const target = preparation
-      ? { ...preparation.target }
-      : await prepareSqliteTranscriptReadScope(captured, signal);
     assertPreparedCurrent();
     const databasePath = resolveOpenClawAgentSqlitePath(toDatabaseOptions(target));
     target.path = databasePath;

@@ -232,30 +232,34 @@ export function prepareSessionTranscriptHydration(
     readInWorker: (
       owner: SessionHistoryWorkerDatabase,
       resolvedScope: ResolvedTranscriptReadScope,
+      assertCurrent: () => void,
     ) => Promise<T>,
   ): Promise<T> => {
     signal?.throwIfAborted();
-    const resolvedScope = await prepareSqliteTranscriptReadScope(target, signal);
-    signal?.throwIfAborted();
-    const options = toDatabaseOptions(resolvedScope);
-    const databasePath = resolveOpenClawAgentSqlitePath(options);
-    await revalidateAgentDatabaseTerminalOpenAsync(
-      databasePath,
-      () => signal?.throwIfAborted(),
+    const { assertGenerationCurrent, ...resolvedScope } = await prepareSqliteTranscriptReadScope(
+      target,
       signal,
     );
+    const assertSource = () => {
+      signal?.throwIfAborted();
+      assertGenerationCurrent?.();
+    };
+    assertSource();
+    const options = toDatabaseOptions(resolvedScope);
+    const databasePath = resolveOpenClawAgentSqlitePath(options);
+    await revalidateAgentDatabaseTerminalOpenAsync(databasePath, assertSource, signal);
     try {
       const result = await withSessionHistoryWorkerDatabase(
         options,
         async (owner) => {
           const assertReadCurrent = () => {
-            signal?.throwIfAborted();
+            assertSource();
             owner.assertCurrent();
           };
           try {
             return await readRestoredSessionTranscriptInWorker(
               { scope: target, resolved: resolvedScope, owner, assertCurrent: assertReadCurrent },
-              () => readInWorker(owner, resolvedScope),
+              () => readInWorker(owner, resolvedScope, assertReadCurrent),
             );
           } finally {
             owner.assertCurrent();
@@ -263,7 +267,7 @@ export function prepareSessionTranscriptHydration(
         },
         lane,
       );
-      signal?.throwIfAborted();
+      assertSource();
       return result;
     } finally {
       assertAgentDatabaseTerminalOpenAllowed(databasePath);
@@ -350,6 +354,7 @@ export function prepareSessionTranscriptHydration(
   const readPrepared = async (
     owner: SessionHistoryWorkerDatabase,
     input: Parameters<SessionHistoryWorkerDatabase["readTranscript"]>[0],
+    assertCurrent: () => void,
     readerLane = lane ?? historyLane,
     reuse?: SessionTranscriptHydrationReuse,
   ): Promise<PreparedSessionTranscriptHydration> => {
@@ -401,6 +406,7 @@ export function prepareSessionTranscriptHydration(
         held ? { ...input, held: held.entries } : input,
         signal,
       );
+      assertCurrent();
       const prepared =
         held && read.kind === "bounded" ? restoreHeldTranscriptEntries(read, held.rows) : read;
       retainRead(prepared, resolved);
@@ -414,10 +420,7 @@ export function prepareSessionTranscriptHydration(
         canonicalPath: admittedSource.canonicalPath,
       },
       expectedIdentity: input.expectedIdentity,
-      assertCurrent: () => {
-        signal?.throwIfAborted();
-        owner.assertCurrent();
-      },
+      assertCurrent,
     });
     if (!preparedSource?.key.startsWith("file:")) {
       return load();
@@ -455,7 +458,7 @@ export function prepareSessionTranscriptHydration(
     } catch (error) {
       signal?.throwIfAborted();
       if (shared.signal?.aborted && shared.signal !== signal) {
-        return readPrepared(owner, input, readerLane);
+        return readPrepared(owner, input, assertCurrent, readerLane);
       }
       throw error;
     }
@@ -466,15 +469,19 @@ export function prepareSessionTranscriptHydration(
     if (retained) {
       return retained;
     }
-    return readInOwner<PreparedSessionTranscriptHydration>((owner, resolvedScope) =>
-      readPrepared(owner, {
-        target,
-        resolvedScope,
-        limits: contextLimits,
-        admission,
-        caller,
-        ...options,
-      }),
+    return readInOwner<PreparedSessionTranscriptHydration>((owner, resolvedScope, assertCurrent) =>
+      readPrepared(
+        owner,
+        {
+          target,
+          resolvedScope,
+          limits: contextLimits,
+          admission,
+          caller,
+          ...options,
+        },
+        assertCurrent,
+      ),
     );
   };
   const readCohort: SessionTranscriptHydrationReader["readCohort"] = contextLimits
@@ -508,6 +515,7 @@ export function prepareSessionTranscriptHydration(
                         preparedEntry: readOwnedSessionTranscriptEntry(target),
                         caller,
                       },
+                      assertSource,
                       sessionStoreLane,
                       reuse,
                     ),

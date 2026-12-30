@@ -306,7 +306,11 @@ export async function readSessionHistoryPageInWorker(
   pendingHistoryReaders++;
   pendingHistoryBytes += inputBytes;
   try {
-    const resolved = await prepareSqliteTranscriptReadScope(capturedScope, signal);
+    const { assertGenerationCurrent, ...resolved } = await prepareSqliteTranscriptReadScope(
+      capturedScope,
+      signal,
+    );
+    assertGenerationCurrent?.();
     signal?.throwIfAborted();
     const entryValidationKey = bound.entryValidationScope
       ? resolveSqliteScope({
@@ -435,6 +439,7 @@ export async function readSessionHistoryPageInWorker(
         signal?.throwIfAborted();
         stateContext.maintenanceScope?.assertAdmission();
         stateContext.admission.assertCurrent();
+        assertGenerationCurrent?.();
         owner.assertCurrent();
       };
       let result: SessionHistoryWorkerResult;
@@ -459,7 +464,10 @@ export async function readSessionHistoryPageInWorker(
                 ? capturedRequest.params.options.readOnly
                 : false;
       let retriedProjection = false;
-      const readPage = () => readQueuedHistory(input, key, owner, signal);
+      const readPage = () => {
+        assertCurrent();
+        return readQueuedHistory(input, key, owner, signal);
+      };
       try {
         if (exactArchiveRead) {
           const page = await readPage();
@@ -475,6 +483,7 @@ export async function readSessionHistoryPageInWorker(
               try {
                 page = await readPage();
               } catch (error) {
+                assertCurrent();
                 if (
                   (capturedRequest.kind === "active-accounting" ||
                     capturedRequest.kind === "recent-text" ||
