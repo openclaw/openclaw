@@ -181,25 +181,23 @@ exit 1
     await expectStopped("during-registration");
     await fs.rm(hook);
 
-    const tools = path.join(root, "tools");
-    await fs.mkdir(tools);
+    const damagingGit = path.join(root, "damaging-git");
+    const nativeGit = path.join(git(repo, "--exec-path"), "git");
     await fs.writeFile(
-      path.join(tools, "git"),
+      damagingGit,
       `#!/bin/sh
 case "$*" in *diff-index*) rm -f ../repo/nested/.git ;; esac
-exec ${git(repo, "--exec-path")}/git "$@"
+exec "${nativeGit}" "$@"
 `,
       { mode: 0o755 },
     );
-    const nestedBin = path.join(root, "nested-bin");
-    await fs.mkdir(nestedBin);
-    await installAgentGitShim(nestedBin, `${tools}:${process.env.PATH}`);
+    const damagedShim = path.join(root, "damaged-shim");
+    const source = await fs.readFile(shim, "utf8");
+    await fs.writeFile(damagedShim, source.replace(/^git=.*$/mu, `git="${damagingGit}"`), {
+      mode: 0o755,
+    });
     await fs.writeFile(path.join(repo, "kept"), "unsaved\n");
-    const damaged = run(
-      path.join(nestedBin, "git"),
-      ["worktree", "add", "--detach", "nested", second],
-      repo,
-    );
+    const damaged = run(damagedShim, ["worktree", "add", "--detach", "nested", second], repo);
     expect(damaged.status, damaged.output).not.toBe(0);
     expect(await fs.readFile(path.join(repo, "kept"), "utf8")).toBe("unsaved\n");
     await expect(fs.stat(path.join(repo, "nested"))).rejects.toMatchObject({ code: "ENOENT" });
