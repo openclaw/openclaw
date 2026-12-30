@@ -659,8 +659,9 @@ export function readScenarioToolCompletion(
   input: ResponsesInputItem[],
   allInputText: string,
   findPlan?: FindMockToolPlan,
+  priorPromptDigest?: string,
 ) {
-  const { output, activeCall } = readToolTurn(input, findPlan);
+  const { output, activeCall } = readToolTurn(input, findPlan, priorPromptDigest);
   const rawToolOutput = stringifyFunctionCallOutput(output?.output);
   const toolOutputCallId = readToolOutputCallId(output);
   const callId = baseCallId(toolOutputCallId);
@@ -805,6 +806,10 @@ export function readScenarioToolCompletion(
     scenarioToolOutput,
     toolJson,
     writeState,
+    readState:
+      completedToolName === "read"
+        ? readToolOutputState(output, rawToolOutput, completedToolName)
+        : undefined,
     hasCompletedStructuredWrite:
       hasCompletedStructuredWrite &&
       (currentTaskReceipt || (!plan && currentCall === true && !conflictingEcho)),

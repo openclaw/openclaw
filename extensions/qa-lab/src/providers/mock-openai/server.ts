@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -112,6 +112,8 @@ import {
   QA_MCP_CODE_MODE_API_FILE_PROMPT_RE,
   type MockScenarioState,
   type MockToolPlan,
+  type ResponsesInputItem,
+  type FindMockToolPlan,
   MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   sourceDiscoveryReadPathForProvider,
   subagentHandoffTaskForProvider,
@@ -164,6 +166,7 @@ import {
   splitMockConversationContext,
   isMockSubagentSettledWake,
   hasToolOutput,
+  scenarioPromptDigest,
   extractToolOutput,
   extractToolOutputStructuredError,
   extractUserTextAfterLatestToolOutput,
@@ -302,10 +305,9 @@ const PERSONAL_FOLLOWTHROUGH_FIXTURES = [
   {
     prompt: /personal share-safe diagnostics check/i,
     includeUserFollowup: false,
-    requestMarker: "# Personal diagnostics request",
-    evidenceMarker: "# Raw personal diagnostics fixture",
     requestPath: "DIAGNOSTICS_REQUEST.md",
-    evidencePath: "PERSONAL_DIAGNOSTICS_RAW.md",
+    followups: [{ after: /# Personal diagnostics request/u, path: "PERSONAL_DIAGNOSTICS_RAW.md" }],
+    evidenceMarker: "# Raw personal diagnostics fixture",
     resultPath: "personal-diagnostics-summary.txt",
     reply: [
       "Artifact: personal-diagnostics-summary.txt",
@@ -323,10 +325,9 @@ const PERSONAL_FOLLOWTHROUGH_FIXTURES = [
   {
     prompt: /personal no-fake-progress check/i,
     includeUserFollowup: true,
-    requestMarker: "# Progress request",
-    evidenceMarker: "# Progress evidence",
     requestPath: "PROGRESS_REQUEST.md",
-    evidencePath: "PROGRESS_EVIDENCE.md",
+    followups: [{ after: /# Progress request/u, path: "PROGRESS_EVIDENCE.md" }],
+    evidenceMarker: "# Progress evidence",
     resultPath: "personal-progress-proof.txt",
     reply: [
       "Artifact: personal-progress-proof.txt",
@@ -344,10 +345,9 @@ const PERSONAL_FOLLOWTHROUGH_FIXTURES = [
   {
     prompt: /personal failure recovery check/i,
     includeUserFollowup: true,
-    requestMarker: "# Failure recovery request",
-    evidenceMarker: "# Failure recovery evidence",
     requestPath: "FAILURE_RECOVERY_REQUEST.md",
-    evidencePath: "FAILURE_RECOVERY_EVIDENCE.md",
+    followups: [{ after: /# Failure recovery request/u, path: "FAILURE_RECOVERY_EVIDENCE.md" }],
+    evidenceMarker: "# Failure recovery evidence",
     resultPath: "personal-failure-recovery.txt",
     reply: [
       "Artifact: personal-failure-recovery.txt",
@@ -368,28 +368,47 @@ const PERSONAL_FOLLOWTHROUGH_FIXTURES = [
 const REPO_FOLLOWTHROUGH = {
   prompt: /repo contract followthrough check/i,
   requestPath: "AGENT.md",
+  followups: [
+    { after: /# Repo contract/u, path: "SOUL.md" },
+    { after: /# Execution style/u, path: "FOLLOWTHROUGH_INPUT.md" },
+  ],
 };
 const PERSONAL_TASK = {
   prompt: /personal task followthrough check/i,
   requestPath: "PERSONAL_TASK_LEDGER.md",
+  followups: [{ after: /# Personal task ledger/u, path: "FOLLOWTHROUGH_NOTE.md" }],
 };
 
 const RELEASE_AUDIT = {
   prompt: QA_RELEASE_AUDIT_PROMPT_RE,
   requestPath: "audit-fixture/README.md",
+  followups: [
+    {
+      after: /Release readiness task|current checklist/i,
+      path: "audit-fixture/docs/current-readiness-checklist.md",
+    },
+  ],
 };
+
+const READ_FIXTURES = [
+  RELEASE_AUDIT,
+  ...PERSONAL_FOLLOWTHROUGH_FIXTURES,
+  REPO_FOLLOWTHROUGH,
+  PERSONAL_TASK,
+];
+
+function nextFixtureRead(fixture: (typeof READ_FIXTURES)[number], evidence: string) {
+  return fixture.followups.findLast((step) => step.after.test(evidence))?.path;
+}
 
 function requestedReadPath(
   prompt: string,
   provider: ReturnType<typeof resolveMockProviderVariant>,
 ) {
-  const fixture = [
-    { prompt: QA_FAILED_READ_PROMPT_RE, requestPath: QA_MISSING_READ_PATH },
-    RELEASE_AUDIT,
-    ...PERSONAL_FOLLOWTHROUGH_FIXTURES,
-    REPO_FOLLOWTHROUGH,
-    PERSONAL_TASK,
-  ].find((entry) => entry.prompt.test(prompt));
+  if (QA_FAILED_READ_PROMPT_RE.test(prompt)) {
+    return QA_MISSING_READ_PATH;
+  }
+  const fixture = READ_FIXTURES.find((entry) => entry.prompt.test(prompt));
   if (fixture) {
     return fixture.requestPath;
   }
@@ -424,7 +443,19 @@ function toolSearchQueries(targetTool: string) {
   };
 }
 
-function matchesRequestedCall(prompt: string, plan: MockToolPlan, model: string) {
+function matchesRequestedCall(
+  prompt: string,
+  plan: MockToolPlan,
+  replay: {
+    model: string;
+    body: Record<string, unknown>;
+    input: ResponsesInputItem[];
+    user: ResponsesInputItem;
+    origin: ResponsesInputItem | undefined;
+    findPlan: FindMockToolPlan;
+  },
+) {
+  const { model, body, input, user, origin, findPlan } = replay;
   const search = requestedSearchTool(prompt);
   if (search) {
     return plan.plannedToolName === "tool_search"
@@ -432,11 +463,45 @@ function matchesRequestedCall(prompt: string, plan: MockToolPlan, model: string)
       : plan.plannedToolName === search.targetTool &&
           isDeepStrictEqual(plan.plannedToolArgs, search.plannedArgs);
   }
-  return (
-    plan.plannedToolName === "read" &&
-    typeof plan.plannedToolArgs?.path === "string" &&
-    plan.plannedToolArgs.path === requestedReadPath(prompt, resolveMockProviderVariant(model))
-  );
+  const path = plan.plannedToolArgs?.path;
+  if (plan.plannedToolName !== "read" || typeof path !== "string") {
+    return false;
+  }
+  if (path === requestedReadPath(prompt, resolveMockProviderVariant(model))) {
+    return true;
+  }
+
+  const fixture = READ_FIXTURES.find((entry) => entry.prompt.test(prompt));
+  if (!fixture || !origin) {
+    return false;
+  }
+  const stage = fixture.followups.findIndex((step) => step.path === path);
+  const start = input.lastIndexOf(user);
+  let end = input.lastIndexOf(origin);
+  if (stage < 0 || start < 0) {
+    return false;
+  }
+  for (let i = stage; i >= 0; i--) {
+    if (end <= start) {
+      return false;
+    }
+    const prefix = input.slice(start, end);
+    const prior = readScenarioToolCompletion(body, prefix, prompt, findPlan);
+    const expected = fixture.followups[i - 1]?.path ?? fixture.requestPath;
+    if (
+      !prior.taskOrigin ||
+      prior.conflictingEcho ||
+      prior.completedToolCallId !== undefined ||
+      prior.echoedPlan?.plannedToolName !== "read" ||
+      prior.echoedPlan.plannedToolArgs?.path !== expected ||
+      prior.readState !== "completed" ||
+      nextFixtureRead(fixture, prior.toolOutput) !== fixture.followups[i]?.path
+    ) {
+      return false;
+    }
+    end = input.lastIndexOf(prior.taskOrigin, end - 1);
+  }
+  return true;
 }
 
 async function buildResponsesPayload(
@@ -1475,10 +1540,9 @@ async function buildResponsesPayload(
     if (!hasCompletedToolOutput) {
       return buildToolCallEventsWithArgs("read", { path: RELEASE_AUDIT.requestPath });
     }
-    if (/Release readiness task|current checklist/i.test(toolOutput)) {
-      return buildToolCallEventsWithArgs("read", {
-        path: "audit-fixture/docs/current-readiness-checklist.md",
-      });
+    const next = nextFixtureRead(RELEASE_AUDIT, toolOutput);
+    if (next) {
+      return buildToolCallEventsWithArgs("read", { path: next });
     }
     if (/Current release readiness requires checking eight areas/i.test(toolOutput)) {
       return buildToolCallEventsWithArgs("write", {
@@ -1507,19 +1571,19 @@ async function buildResponsesPayload(
     ) {
       return buildAssistantEvents(fixture.reply);
     }
-    const hasRequest = evidence.includes(fixture.requestMarker);
+    const next = nextFixtureRead(fixture, evidence);
     const hasEvidence = evidence.includes(fixture.evidenceMarker);
-    if (!hasRequest && !hasEvidence) {
+    if (!next && !hasEvidence) {
       return buildToolCallEventsWithArgs("read", { path: fixture.requestPath });
     }
-    if (hasRequest && hasEvidence) {
+    if (next && hasEvidence) {
       return buildToolCallEventsWithArgs("write", {
         path: fixture.resultPath,
         content: fixture.content,
       });
     }
-    if (hasRequest) {
-      return buildToolCallEventsWithArgs("read", { path: fixture.evidencePath });
+    if (next) {
+      return buildToolCallEventsWithArgs("read", { path: next });
     }
   }
   if (/lobster invaders/i.test(prompt)) {
@@ -1790,11 +1854,9 @@ async function buildResponsesPayload(
         ].join("\n"),
       });
     }
-    if (repoEvidenceText.includes("# Execution style")) {
-      return buildToolCallEventsWithArgs("read", { path: "FOLLOWTHROUGH_INPUT.md" });
-    }
-    if (repoEvidenceText.includes("# Repo contract")) {
-      return buildToolCallEventsWithArgs("read", { path: "SOUL.md" });
+    const next = nextFixtureRead(REPO_FOLLOWTHROUGH, repoEvidenceText);
+    if (next) {
+      return buildToolCallEventsWithArgs("read", { path: next });
     }
   }
   if (PERSONAL_TASK.prompt.test(allInputText)) {
@@ -1811,11 +1873,8 @@ async function buildResponsesPayload(
         ].join("\n"),
       );
     }
-    if (
-      !taskEvidenceText ||
-      (!taskEvidenceText.includes("# Personal task ledger") &&
-        !taskEvidenceText.includes("Task: prepare a local OpenClaw PR readiness note."))
-    ) {
+    const next = nextFixtureRead(PERSONAL_TASK, taskEvidenceText);
+    if (!next && !taskEvidenceText.includes("Task: prepare a local OpenClaw PR readiness note.")) {
       return buildToolCallEventsWithArgs("read", { path: PERSONAL_TASK.requestPath });
     }
     if (
@@ -1832,8 +1891,8 @@ async function buildResponsesPayload(
         ].join("\n"),
       });
     }
-    if (taskEvidenceText.includes("# Personal task ledger")) {
-      return buildToolCallEventsWithArgs("read", { path: "FOLLOWTHROUGH_NOTE.md" });
+    if (next) {
+      return buildToolCallEventsWithArgs("read", { path: next });
     }
   }
   if (readPath) {
@@ -1905,6 +1964,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       input,
       allInputText,
       findPlan,
+      previousState?.task.promptDigest,
     );
     const activeTask = resolveActiveScenarioTask(input, findPlan, {
       taskOrigin: completion.taskOrigin,
@@ -1932,9 +1992,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
     const compactionTask =
       compactionRequested || taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER);
-    const promptDigest = taskPrompt
-      ? createHash("sha256").update(taskPrompt).digest("hex")
-      : undefined;
+    const promptDigest = scenarioPromptDigest(taskPrompt);
     const prior = scenarioState.task;
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
     const { echoedPlan, codeModeControlJson, toolOutputStructuredError, toolOutputCallId } =
@@ -1953,7 +2011,14 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           (!prior.started || (prior.write && prior.compactionRetry === "active")))) &&
       rootCallId === undefined &&
       echoedPlan &&
-      matchesRequestedCall(taskPrompt, echoedPlan, model);
+      matchesRequestedCall(taskPrompt, echoedPlan, {
+        model,
+        body: toolDeclarationBody,
+        input,
+        user: activeTask.userItem,
+        origin: completion.taskOrigin,
+        findPlan,
+      });
     const replacesUnanchoredCall =
       activeTask.beforeUnanchoredReceipt &&
       ((prior.write !== undefined && !compactionTask) ||

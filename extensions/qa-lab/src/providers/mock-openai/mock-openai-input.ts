@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "openclaw/plugin-sdk/qa-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { countImageInputs } from "../shared/image-inputs.js";
@@ -50,6 +51,14 @@ export type ScenarioTaskBoundary = {
   canLinkAcrossResume: boolean;
 };
 
+function authoredPrompt(current: string) {
+  return current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, "");
+}
+
+export function scenarioPromptDigest(prompt: string) {
+  return prompt ? createHash("sha256").update(prompt).digest("hex") : undefined;
+}
+
 export function* scenarioHistory(input: ResponsesInputItem[], boundary?: ScenarioTaskBoundary) {
   const lastUser = input.findLastIndex(isUserTurn);
   const origin = boundary?.taskOrigin ?? input.findLast(isResponsesToolCallOutput);
@@ -79,7 +88,7 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
           canStart &&
           (index === lastUser || index > lastOtherReceipt),
         item,
-        text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, ""),
+        text: authoredPrompt(current),
       };
       for (const turn of projected.toReversed()) {
         yield turn;
@@ -528,7 +537,11 @@ function latestToolOutput(input: ResponsesInputItem[]): ResponsesInputItem | und
   return undefined;
 }
 
-export function readToolTurn(input: ResponsesInputItem[], findPlan?: FindMockToolPlan) {
+export function readToolTurn(
+  input: ResponsesInputItem[],
+  findPlan?: FindMockToolPlan,
+  priorPromptDigest?: string,
+) {
   const output = latestToolOutput(input);
   if (!output) {
     return { output };
@@ -538,7 +551,18 @@ export function readToolTurn(input: ResponsesInputItem[], findPlan?: FindMockToo
   const lastId = readToolOutputCallId(output);
   const call = start > 0 && findToolCallByCallId(input, lastId);
   const lastPlan = findPlan?.(lastId);
-  const unanchored = start > 0 && !call && lastPlan !== undefined && !lastPlan.retired;
+  const unanchored =
+    start > 0 &&
+    !call &&
+    lastPlan !== undefined &&
+    !lastPlan.retired &&
+    (!priorPromptDigest ||
+      priorPromptDigest !==
+        scenarioPromptDigest(
+          authoredPrompt(
+            splitMockConversationContext(extractInputText(input[start - 1]?.content)).current,
+          ),
+        ));
   if (!unanchored && (!call || input.lastIndexOf(call) >= start) && !lastPlan?.retired) {
     return { output };
   }

@@ -2163,6 +2163,117 @@ describe("qa mock openai server", () => {
     }
   });
 
+  it.each(["guest", "native"])(
+    "keeps the owned %s result after replayed ledger reads",
+    async (surface) => {
+      const server = await startMockServer();
+      const native = surface === "native";
+      const options = {
+        tools: native ? NATIVE_CODE_MODE_TOOLS : CODE_MODE_TOOLS,
+        client_metadata: { session_id: "task" },
+      };
+      const input = userInputs(
+        "Personal task followthrough check. Read the ledger and the note first.",
+        functionCall("read", { path: "PERSONAL_TASK_LEDGER.md" }, "ledger"),
+        toolResult("ledger", "# Personal task ledger"),
+      );
+      const result = (id: string, value: unknown) =>
+        native
+          ? {
+              type: "custom_tool_call_output",
+              call_id: id,
+              output: ["Script completed\nOutput:\n", JSON.stringify(value)],
+            }
+          : toolResult(id, JSON.stringify({ status: "completed", value }));
+      const note = outputItem(await respondOpenAi(server, input, options));
+      expect(JSON.stringify(note)).toContain("FOLLOWTHROUGH_NOTE.md");
+      const evidence = result(
+        callIdOf(note, "exec"),
+        "Task: prepare a local OpenClaw PR readiness note. Done: local evidence captured in personal-task-status.txt.",
+      );
+      const write = outputItem(await respondOpenAi(server, [...input, evidence], options));
+      expect(JSON.stringify(write)).toContain("personal-task-status.txt");
+      const done = result(callIdOf(write, "exec"), { changed: true, created: true });
+      const response = await respondOpenAi(server, [...input, evidence, done], options);
+      expectNoTool(response);
+      expect(outputText(response)).toContain(
+        "Done: local evidence captured in personal-task-status.txt",
+      );
+    },
+  );
+
+  it.each(["guest", "native"])(
+    "requires the ordered prerequisite reads for a pending %s followthrough step",
+    async (surface) => {
+      const server = await startMockServer();
+      const native = surface === "native";
+      const options = (session_id: string) => ({
+        tools: native ? NATIVE_CODE_MODE_TOOLS : CODE_MODE_TOOLS,
+        client_metadata: { session_id },
+      });
+      const prompt = "Personal task followthrough check. Read the ledger and the note first.";
+      const ledger = functionCall("read", { path: "PERSONAL_TASK_LEDGER.md" }, "ledger");
+      const evidence = toolResult("ledger", "# Personal task ledger");
+      const repo = "Repo contract followthrough check.";
+      const contract = functionCall("read", { path: "AGENT.md" }, "contract");
+      const mission = toolResult("contract", "# Repo contract");
+      const style = functionCall("read", { path: "SOUL.md" }, "style");
+      const soul = toolResult("style", "# Execution style");
+      for (const [task, steps, path, invalid] of [
+        [
+          prompt,
+          [ledger, evidence],
+          "FOLLOWTHROUGH_NOTE.md",
+          [
+            [evidence, ledger],
+            [ledger, { ...evidence, is_error: true }],
+            [functionCall("read", { path: "OTHER.md" }, "ledger"), evidence],
+          ],
+        ],
+        [repo, [contract, mission, style, soul], "FOLLOWTHROUGH_INPUT.md", [[style, soul]]],
+      ] as const) {
+        const exec = outputItem(
+          await respondOpenAi(server, userInputs(task, ...steps), options("origin-" + path)),
+        );
+        expect(JSON.stringify(exec)).toContain(path);
+        const id = callIdOf(exec, "exec");
+        const pending = native
+          ? {
+              type: "custom_tool_call_output",
+              call_id: id,
+              output: "Script running with cell ID stage-2\nOutput:\n",
+            }
+          : toolResult(id, JSON.stringify({ status: "waiting", runId: "stage-2" }));
+        for (const [i, prefix] of [steps, ...invalid].entries()) {
+          const target = options(path + i);
+          const direct = { client_metadata: target.client_metadata };
+          const write = findToolCall(
+            await respondOpenAi(server, compactionPrompt, direct),
+            "write",
+          );
+          const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+          const response = await respondOpenAi(
+            server,
+            userInputs(task, ...prefix, exec, pending),
+            target,
+          );
+          const marker = "Protocol note: replay unsafe after write.";
+          if (i > 0) {
+            expectNoTool(response);
+            expect(await openAiReply(server, [late], direct)).toBe(marker);
+            continue;
+          }
+          const wait = findToolCall(response, "wait");
+          expect(callArgs(wait)).toEqual(native ? { cell_id: "stage-2" } : { runId: "stage-2" });
+          expect(findToolCall(await respondOpenAi(server, [pending], target), "wait")).toEqual(
+            wait,
+          );
+          expect(await openAiReply(server, [late], direct)).not.toBe(marker);
+        }
+      }
+    },
+  );
+
   it("advances the replacement ledger read to its next file", async () => {
     const server = await startMockServer();
     findToolCall(await respondOpenAi(server, compactionPrompt), "write");
