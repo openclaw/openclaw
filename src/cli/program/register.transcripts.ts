@@ -3,6 +3,7 @@ import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-t
 import { TranscriptSessionAmbiguousError } from "../../transcripts/store-errors.js";
 import { formatRecoveryCommand } from "../command-format.js";
 import { ExpectedCliError, throwExpectedCliError } from "../expected-cli-error.js";
+import { applyParentDefaultHelpAction } from "./parent-default-help.js";
 
 type TranscriptsCliOptions = {
   json?: boolean;
@@ -47,6 +48,7 @@ function writeJson(value: unknown): void {
 
 export function registerTranscriptsCli(program: Command): void {
   const transcripts = program.command("transcripts").description("Inspect stored transcripts");
+  applyParentDefaultHelpAction(transcripts.helpCommand(true));
 
   transcripts
     .command("list")

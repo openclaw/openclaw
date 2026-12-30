@@ -147,9 +147,7 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  await resolveCycle();
-  if (!entry || entry.memoryFlush?.compactionCount === compactionCount) {
-    assertMemoryFlushCurrent();
+  if (!entry) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   const promptTokenEstimate = estimatePromptTokensForMemoryFlush(
@@ -218,6 +216,11 @@ export async function runMemoryFlushIfNeeded(
     shouldForceFlushByTranscriptSize;
 
   if (!shouldFlushMemory) {
+    return { sessionEntry: entry, outcome: "skipped" };
+  }
+  await resolveCycle();
+  assertMemoryFlushCurrent();
+  if (entry.memoryFlush?.compactionCount === compactionCount) {
     return { sessionEntry: entry, outcome: "skipped" };
   }
   await params.beforeFlush?.();

@@ -252,6 +252,21 @@ describe("bash-tools exec output trim (0 ms condensation + head/tail + spill)", 
       timedOut: false as const,
     };
 
+    const partial = buildExecForegroundResult({
+      outcome: baseOutcome,
+      warningText: "A warning",
+      session: {
+        command: "pnpm test",
+        totalOutputChars: raw.length + 1,
+        output: { length: raw.length },
+        aggregated: raw,
+        logPath: "record.log",
+      },
+    });
+    expect(partial.details).toMatchObject({
+      warningText: "A warning\n\n[earlier output omitted]",
+      aggregated: raw,
+    });
     const noSpill = buildExecForegroundResult({
       outcome: baseOutcome,
       session: {

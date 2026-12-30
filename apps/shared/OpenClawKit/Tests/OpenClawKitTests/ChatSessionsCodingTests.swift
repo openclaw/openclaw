@@ -1159,6 +1159,26 @@ extension ChatSessionsCodingTests {
         ]
     }
 
+    @Test(arguments: ["woken", nil] as [String?]) @MainActor
+    func `the line that says what woke a reply stays while its text is shown`(textRunID: String?) {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
+        defer { model.detachTransport() }
+        model.liveWake = ChatLiveWake(runID: "woken", source: "exec", at: 60000)
+        let messages = [("user", "Run the tests", 1000.0), ("assistant", "They are running.", 2000)].map {
+            OpenClawChatMessage(
+                role: $0.0, content: [.init(type: "text", text: $0.1)], timestamp: $0.2, transcriptRunID: "first")
+        }
+        let rows = ChatTranscriptPresentation.Inputs(
+            messages,
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: textRunID).project().rows
+        let lines = rows.filter { if case .delegatedActivity = $0 { true } else { false } }
+        #expect(lines.count == (textRunID == nil ? 0 : 1))
+    }
+
     @Test @MainActor func `streamed result keeps its own runs terminal activity`() throws {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: ToolResultIngestionTransport())
