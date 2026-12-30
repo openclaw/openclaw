@@ -7,7 +7,7 @@ import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
-import { isVideoMediaFact, type MediaFactInput } from "../media/media-facts.js";
+import { resolveMediaFactKind, type MediaFactInput } from "../media/media-facts.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
 import { readReplyRecipient } from "./reply-recipient.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
@@ -125,7 +125,12 @@ export function buildPersistedUserTurnMetadata(
       : {}),
     ...(input.transport ? { transport: structuredClone(input.transport) } : {}),
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
-    ...(normalizedMedia.some(isVideoMediaFact) ? { mediaSourceRecorded: true } : {}),
+    ...(normalizedMedia.some((fact) => {
+      const kind = resolveMediaFactKind(fact);
+      return kind === "audio" || kind === "video";
+    })
+      ? { mediaSourceRecorded: true }
+      : {}),
     ...(input.mediaImageLayout
       ? {
           mediaImageLayout: {

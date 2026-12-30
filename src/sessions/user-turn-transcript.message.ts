@@ -9,8 +9,8 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import {
   isMediaKind,
-  isVideoMediaFact,
   readPersistedMediaFacts,
+  resolveMediaFactKind,
   type MediaFact,
   type MediaFactInput,
 } from "../media/media-facts.js";
@@ -124,10 +124,12 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set("audioUpload", fact.audioUpload);
     set("audioCaption", fact.audioCaption);
     set("origin", fact.origin);
+    const kind = resolveMediaFactKind(fact);
     set(
       "source",
       fact.source ??
-        (isVideoMediaFact(fact) && fields?.["__openclaw"]?.mediaSourceRecorded !== true
+        ((kind === "audio" || kind === "video") &&
+        fields?.["__openclaw"]?.mediaSourceRecorded !== true
           ? "unknown"
           : undefined),
     );

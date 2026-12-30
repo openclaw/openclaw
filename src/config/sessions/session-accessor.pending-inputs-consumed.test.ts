@@ -973,3 +973,118 @@ it.each([false, true])(
     ).rejects.toThrow("conflicts with the committed input");
   },
 );
+
+it.each([0, 1])(
+  "mixed origin: do not grant old media direct status after a new attachment is added (%i)",
+  async (index) => {
+    const { buildPersistedUserTurnMessage } =
+      await import("../../sessions/user-turn-transcript.js");
+    const { buildPersistedUserTurnMediaInputsFromFields: read } =
+      await import("../../sessions/user-turn-transcript.message.js");
+    const pair = [
+      { kind: "audio" as const, contentType: "audio/ogg", url: "media://inbound/note.ogg" },
+      { kind: "video" as const, contentType: "video/mp4", url: "media://inbound/clip.mp4" },
+    ] as const;
+    const old = buildPersistedUserTurnMessage({ text: "old", media: [pair[index === 0 ? 0 : 1]] });
+    Reflect.deleteProperty(old["__openclaw"]!, "mediaSourceRecorded");
+    const restored = read(old);
+    expect(restored).toHaveLength(1);
+    const next = buildPersistedUserTurnMessage({
+      text: "new",
+      media: [...restored, pair[index === 0 ? 1 : 0]],
+    });
+    expect(read(next).map((m) => m.source)).toEqual(["unknown", undefined]);
+  },
+);
+
+it.each(["audio", "video"] as const)(
+  "replays a restored legacy %s after receipt retirement",
+  async (kind) => {
+    const { buildPersistedUserTurnMessage } =
+      await import("../../sessions/user-turn-transcript.js");
+    const { buildPersistedUserTurnMediaInputsFromFields: read } =
+      await import("../../sessions/user-turn-transcript.message.js");
+    const id = `legacy-${kind}`;
+    const fact =
+      kind === "audio"
+        ? { kind, contentType: "audio/ogg", url: "media://inbound/note.ogg" }
+        : { kind, contentType: "video/mp4", url: "media://inbound/clip.mp4" };
+    const make = (media: ReturnType<typeof read>) =>
+      buildPersistedUserTurnMessage({ text: "old", idempotencyKey: id + ":user", media });
+    const original = make([fact]);
+    Reflect.deleteProperty(original["__openclaw"]!, "mediaSourceRecorded");
+    const source = await stage(id, { message: original });
+    await promote(source);
+    await finish(source);
+    expect(pendingRows("input_id")).toEqual([]);
+    const restored = read(original);
+    expect(restored[0]?.source).toBe("unknown");
+    await expect(
+      request(id, {
+        trackCompletion: true,
+        message: make([{ ...restored[0], url: "media://inbound/changed.ogg" }]),
+      }),
+    ).rejects.toThrow("conflicts with the committed input");
+    const retry = await stage(id, { trackCompletion: true, message: make(restored) });
+    expect(retry.message).toEqual(original);
+    await finish(retry);
+  },
+);
+
+it.each(["quote", "unknown"] as const)(
+  "does not ignore a changed image source (%s) beside legacy audio",
+  async (source) => {
+    const { resolveCommittedPendingInputRequestHash: resolve } =
+      await import("./session-accessor.pending-input-request.js");
+    const audio = { kind: "audio", url: "media://inbound/note.ogg", contentType: "audio/ogg" };
+    const image = { kind: "image", url: "media://inbound/photo.jpg", contentType: "image/jpeg" };
+    const old = { ...message("legacy-pair"), __openclaw: { media: [audio, image] } };
+    const retry = (picture: typeof image & { source?: string }) =>
+      resolve(
+        {
+          runId: "legacy-pair",
+          message: {
+            ...old,
+            __openclaw: {
+              mediaSourceRecorded: true,
+              media: [{ ...audio, source: "unknown" }, picture],
+            },
+          },
+        },
+        old,
+      );
+    expect(retry(image)).toBeTruthy();
+    expect(() => retry({ ...image, source })).toThrow("conflicts with the committed input");
+  },
+);
+
+it.each(["audio", "video"] as const)(
+  "keeps fresh standalone %s direct across storage and rejects changed provenance",
+  async (kind) => {
+    const { buildPersistedUserTurnMessage } =
+      await import("../../sessions/user-turn-transcript.js");
+    const { buildPersistedUserTurnMediaInputsFromFields: read } =
+      await import("../../sessions/user-turn-transcript.message.js");
+    const id = `fresh-${kind}`;
+    const fact =
+      kind === "audio"
+        ? { kind, contentType: "audio/ogg", url: "media://inbound/note.ogg" }
+        : { kind, contentType: "video/mp4", url: "media://inbound/clip.mp4" };
+    const make = (quoted: boolean) =>
+      buildPersistedUserTurnMessage({
+        text: "fresh",
+        idempotencyKey: id + ":user",
+        media: [quoted ? { ...fact, source: "quote" } : fact],
+      });
+    const original = make(false);
+    expect(read(original)).toMatchObject([{ url: fact.url }]);
+    expect(read(original)[0]?.source).toBeUndefined();
+    const source = await stage(id, { message: original });
+    await promote(source);
+    await finish(source);
+    expect(pendingRows("input_id")).toEqual([]);
+    await expect(request(id, { trackCompletion: true, message: make(true) })).rejects.toThrow(
+      "conflicts with the committed input",
+    );
+  },
+);
