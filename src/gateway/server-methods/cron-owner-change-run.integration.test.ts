@@ -368,8 +368,12 @@ it.each([true, false])("a script taken over keeps its setting (on: %s)", async (
 
 it.each([
   { failure: operatorRefusalText("requester-access-ended", "run this automation"), kept: false },
-  { failure: "This automation is waiting for its new owner to accept it.", kept: false },
-  { failure: "The provider failed.", kept: true },
+  {
+    failure:
+      "This automation has no owner. An administrator can take it over on the Automations page, then turn it on.",
+    kept: false,
+  },
+  { failure: "This automation did not run. Its conversation is unavailable.", kept: true },
 ])("a takeover keeps the last failure only if it still applies: $failure", async (entry) => {
   await withOwners(async ({ add, update, rewrite, readJob, nextOwner }) => {
     const id = await add({ payload: script });

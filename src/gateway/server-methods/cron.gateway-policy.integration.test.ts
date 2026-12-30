@@ -80,6 +80,7 @@ import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { dispatchSharedRead } from "../shared-read-responses.js";
+import { captureHumanCronAccess, cronViewerAccess } from "./cron-human-owner.js";
 import { cronHandlers } from "./cron.js";
 import { createCronJob } from "./cron.validation.test-support.js";
 import type { GatewayClient, RespondFn } from "./types.js";
@@ -2189,6 +2190,30 @@ it("edits an isolated prompt without adopting another agent's reporting chat", a
     });
     expect(saved?.sourceConversation).toBeUndefined();
   });
+});
+
+it.each([
+  { name: "an ordinary automation", extra: {}, says: {} },
+  {
+    name: "one that uses its owner's app access",
+    extra: { runtimeAuthority: {} },
+    says: { canAcceptTransfer: false },
+  },
+  {
+    name: "one paused by a reset",
+    extra: { openClawIdSuspension: { wasEnabled: true } },
+    says: { transferBlockedBySuspension: true },
+  },
+])("tells an administrator before the click whether they can take over $name", (entry) => {
+  const job = { ...createCronJob({ ownerProfileId: "alex" }), ...entry.extra } as CronStoredJob;
+  const seenBy = (scopes: string[]) =>
+    cronViewerAccess(
+      captureHumanCronAccess(createOperatorClient({ profileName: "sam", scopes })),
+      { ...job },
+      job,
+    );
+  expect(seenBy(["operator.admin"])).toEqual({ canManage: true, ...entry.says });
+  expect(seenBy(["operator.write"])).toEqual({ canManage: false });
 });
 
 it.each(["ownerless", "someone else's"])(

@@ -122,9 +122,15 @@ export function cronViewerAccess(
   const pending = view.pendingOwnerProfileId;
   const shared = pending === GATEWAY_OWNER_PROFILE_ID;
   if (!pending || (!shared && !current?.openClawIdSuspension)) {
-    const sharedAdmin =
-      human.profileId === GATEWAY_OWNER_PROFILE_ID && human.directWriter && human.admin;
-    return { canManage, ...(current && sharedAdmin ? { canAcceptTransfer: true } : {}) };
+    if (!current || !human.admin) {
+      return { canManage };
+    }
+    if (current.openClawIdSuspension) {
+      return { canManage, transferBlockedBySuspension: true };
+    }
+    const canAcceptTransfer = canTakeCronJobOwnership(current);
+    const sharedOwner = human.profileId === GATEWAY_OWNER_PROFILE_ID && human.directWriter;
+    return { canManage, ...(!canAcceptTransfer || sharedOwner ? { canAcceptTransfer } : {}) };
   }
   const offer =
     current &&

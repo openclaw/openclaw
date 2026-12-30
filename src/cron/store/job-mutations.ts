@@ -533,7 +533,7 @@ export function planCronJobMutation(
       retireTransferredCronAuthority(nextJob);
       delete nextJob.systemEventAccount;
       const failure = nextJob.state.lastError;
-      if (readOperatorRefusalCause(failure) || failure?.startsWith("This automation ")) {
+      if (readOperatorRefusalCause(failure) || failure?.includes("take it over")) {
         delete nextJob.state.lastError;
       }
     }

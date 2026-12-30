@@ -716,9 +716,15 @@ it.each([
     name: "a sandboxed stream",
     job: {
       schedule: { kind: "stream" as const, command: ["watch"] },
-      streamExecutionHost: "sandbox" as const,
+      canAcceptTransfer: false,
     },
     says: "Create it again from your own chat.",
+    button: false,
+  },
+  {
+    name: "a reset-paused",
+    job: { enabled: false, transferBlockedBySuspension: true as const },
+    says: "Review paused automations",
     button: false,
   },
   {
@@ -761,6 +767,11 @@ it.each([
   { cause: refusal("role-denies"), job: {}, says: "Alex’s role no longer allows" },
   { cause: refusal("requester-access-ended"), job: { schedule: stream }, says: "Stopped: Alex" },
   { cause: refusal("automation-owner-removed"), job: {}, says: "profile no longer exists" },
+  {
+    cause: refusal("automation-owner-removed"),
+    job: { ownerProfileId: "deleted-profile" },
+    says: "profile no longer exists",
+  },
   { cause: refusal("invitation-ended"), job: { enabled: false }, says: "invitation has ended" },
   {
     cause:

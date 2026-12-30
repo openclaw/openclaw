@@ -31,7 +31,7 @@ export function OwnerDetails(props: CronProps & { job: CronJob }) {
   const owner = () => props.ownerOptions?.find(({ value }) => value === props.job.ownerProfileId);
   const name = () =>
     owner()?.label ??
-    (lost() !== "removed" && props.job.ownerProfileId
+    (cronLostAccess(props.job) !== "removed" && props.job.ownerProfileId
       ? props.job.ownerProfileId
       : t("cron.form.ownerUnassigned"));
   const pending = () => props.job.pendingOwnerProfileId;
@@ -41,7 +41,7 @@ export function OwnerDetails(props: CronProps & { job: CronJob }) {
       return t(`cron.owner.${reason}`, { name: name() });
     }
     const error = props.job.enabled ? undefined : props.job.state.lastError;
-    return error?.startsWith("This automation ") ? formatUiExternalText(error) : undefined;
+    return error?.includes("take it over") ? formatUiExternalText(error) : undefined;
   };
   const takeover = () => props.gateway && resolveCronTakeover(props.gateway, props.job);
   const disabled = () => props.busy || !props.connected;
@@ -93,6 +93,12 @@ export function OwnerDetails(props: CronProps & { job: CronJob }) {
               label={t("cron.owner.takeOver")}
               disabled={disabled()}
               onClick={() => void props.onTakeOver(props.job)}
+            />
+          ) : props.job.transferBlockedBySuspension && !pending() ? (
+            <OwnerAction
+              id="cron-review-paused"
+              label={t("cron.owner.reviewPaused")}
+              onClick={() => props.onReviewPaused()}
             />
           ) : takeover() ? (
             `· ${t(`cron.owner.${takeover()}`)}`

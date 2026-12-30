@@ -374,6 +374,33 @@ it("commits authoritative toggle state and advances an open editor revision", as
   });
 });
 
+it("keeps a typed interval whole and takes other people's unrelated changes", async () => {
+  const loadedJob = makeJob({
+    configRevision: "revision-loaded",
+    schedule: { kind: "every", everyMs: 3_600_000 },
+  });
+  const latest = {
+    ...loadedJob,
+    description: "Changed elsewhere",
+    schedule: { kind: "every" as const, everyMs: 1_800_000 },
+    configRevision: "revision-toggled",
+  };
+  const request = createMethodRequest({
+    "cron.update": latest,
+    "cron.list": jobsPage([latest]),
+    "cron.status": { enabled: true, jobs: 1 },
+  });
+  const { state } = editJob(loadedJob, request);
+  state.cronForm.everyAmount = "2";
+  state.cronFormEdited = true;
+  await toggleCronJob(state, loadedJob, false);
+  expect(state.cronForm).toMatchObject({
+    everyAmount: "2",
+    everyUnit: "hours",
+    description: "Changed elsewhere",
+  });
+});
+
 it("removes confirmed jobs locally before a failed reconciliation", async () => {
   const removedJob = makeJob();
   const remainingJob = createCronJob("job-remaining", "Keep locally");

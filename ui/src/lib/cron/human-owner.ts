@@ -70,7 +70,7 @@ export function resolveCronTakeover(
   ) {
     return undefined;
   }
-  if (job.streamExecutionHost === "sandbox") {
+  if (job.canAcceptTransfer === false && job.pendingOwnerProfileId !== GATEWAY_OWNER_PROFILE_ID) {
     return "recreate";
   }
   if (!id || (id === GATEWAY_OWNER_PROFILE_ID && !job.canAcceptTransfer)) {
