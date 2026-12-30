@@ -871,6 +871,7 @@ export function readScenarioToolCompletion(
   const completedCalls = new Map<string, ResponsesInputItem>();
   const conflictingEcho = Boolean(
     (activeCall && plan?.retired) ||
+    (!delivery && "retiredRead" in turn && turn.retiredRead) ||
     (wait !== undefined &&
       ((plan?.retired && !priorWriteId) || !wait.target || (!plan && !currentCall))) ||
     conflictsWithWaitTarget(wait, chain?.args) ||

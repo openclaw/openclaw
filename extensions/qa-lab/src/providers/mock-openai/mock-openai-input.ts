@@ -588,18 +588,17 @@ export function readToolTurn(
   const lastId = readToolOutputCallId(output);
   const call = start > 0 && findToolCallByCallId(input, lastId);
   const lastPlan = findPlan?.(lastId);
-  const unanchored =
+  const repeatsPrompt =
     start > 0 &&
-    !call &&
-    lastPlan !== undefined &&
-    !lastPlan.retired &&
-    (!priorPromptDigest ||
-      priorPromptDigest !==
-        scenarioPromptDigest(
-          authoredPrompt(
-            splitMockConversationContext(extractInputText(input[start - 1]?.content)).current,
-          ),
-        ));
+    priorPromptDigest !== undefined &&
+    priorPromptDigest ===
+      scenarioPromptDigest(
+        authoredPrompt(
+          splitMockConversationContext(extractInputText(input[start - 1]?.content)).current,
+        ),
+      );
+  const unanchored =
+    start > 0 && !call && lastPlan !== undefined && !lastPlan.retired && !repeatsPrompt;
   const selectRead = (receipt: ResponsesInputItem, last: ReturnType<FindMockToolPlan>) => {
     if (last?.plannedToolName !== "read" || last.cursor === undefined) {
       return { output: receipt };
@@ -657,7 +656,11 @@ export function readToolTurn(
   }
   return current
     ? selectRead(current, findPlan?.(readToolOutputCallId(current)))
-    : { output, activeCall: unanchored ? undefined : activeCall };
+    : {
+        output,
+        activeCall: unanchored ? undefined : activeCall,
+        retiredRead: repeatsPrompt && lastPlan?.retired && lastPlan.plannedToolName === "read",
+      };
 }
 
 export function findCurrentToolOutput(input: ResponsesInputItem[]) {

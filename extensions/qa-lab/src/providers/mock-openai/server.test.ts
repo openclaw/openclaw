@@ -4689,10 +4689,7 @@ describe("qa mock openai server", () => {
     await openAiReply(server, userInputs(primary, previous), options);
     const alt = { ...options, model: alternate };
     const pending = findToolCall(await respondOpenAi(server, followup, alt), "read");
-    for (const tail of [
-      [pending, previous],
-      [previous, pending],
-    ]) {
+    for (const tail of [[previous], [pending, previous], [previous, pending]]) {
       const response = await respondOpenAi(
         server,
         userInputs(first, old, primary, previous, followup, ...tail),
