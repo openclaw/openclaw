@@ -36,6 +36,27 @@ type DeepOptionalUndefined<T> = T extends readonly unknown[]
 
 export type GoogleMeetConfig = DeepOptionalUndefined<ReturnType<typeof resolveGoogleMeetConfig>>;
 
+export function resolveGoogleMeetBrowserCreateTimeouts(
+  config: GoogleMeetConfig,
+  cfg?: OpenClawConfig,
+) {
+  const totalMs = resolveTimeoutMs("plugin.google-meet.browser.create", 0, cfg);
+  const configuredStepMs = resolveTimeoutMs("plugin.google-meet.browser.create-step", 0, cfg);
+  const nodeCallMs =
+    configuredStepMs && (addTimerTimeoutGraceMs(configuredStepMs) ?? configuredStepMs);
+  const retryWindowMs = Math.max(60_000, config.chrome.joinTimeoutMs);
+  const prepareTabMs = 3 * nodeCallMs;
+  return {
+    totalMs,
+    stepMs: configuredStepMs || 10_000,
+    discoveryMs: configuredStepMs,
+    nodeCallMs,
+    retryWindowMs,
+    gatewayAllowanceMs:
+      totalMs || (configuredStepMs && configuredStepMs + prepareTabMs + retryWindowMs + nodeCallMs),
+  };
+}
+
 export function resolveGoogleMeetGatewayOperationTimeoutMs(
   config: GoogleMeetConfig,
   cfg?: OpenClawConfig,
@@ -47,7 +68,9 @@ export function resolveGoogleMeetGatewayOperationTimeoutMs(
     addTimerTimeoutGraceMs(config.voiceCall.requestTimeoutMs, 10_000) ?? 1,
   );
   const createMs =
-    action === "create" ? resolveTimeoutMs("plugin.google-meet.browser.create", 0, cfg) : 0;
+    action === "create"
+      ? resolveGoogleMeetBrowserCreateTimeouts(config, cfg).gatewayAllowanceMs
+      : 0;
   return resolveTimeoutMs(
     "plugin.google-meet.gateway.operation",
     addTimerTimeoutGraceMs(operationMs, createMs) ?? operationMs,

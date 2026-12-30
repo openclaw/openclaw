@@ -223,6 +223,7 @@ it.each([
 it.each([
   [undefined, "150000"],
   [45_000, "45000"],
+  [180_000, "180000"],
 ] as const)(
   "reserves room for browser creation and joining under gateway override %s",
   async (outer, expected) => {

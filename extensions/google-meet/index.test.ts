@@ -18,6 +18,7 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createRequireRecord, useMeetingTestState } from "openclaw/plugin-sdk/test-fixtures";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { registerGoogleMeetCli } from "./src/cli.js";
@@ -2639,6 +2640,169 @@ describe("google-meet plugin", () => {
       );
     });
 
+    describe.each(["tool", "CLI"] as const)("%s create request", (entry) => {
+      it.each([
+        { name: "step longer than the join window", step: 90_000, retry: 0, evaluate: 89_000 },
+        { name: "URL at 97s", step: 45_000, retry: 58_000, evaluate: 39_000 },
+        {
+          name: "exact window edge after slow setup",
+          step: 45_000,
+          setup: 44_000,
+          retry: 60_000,
+          evaluate: 44_000,
+        },
+        {
+          name: "strict create cutoff",
+          step: 45_000,
+          retry: 58_000,
+          evaluate: 39_000,
+          create: 60_000,
+          error: "before timeout",
+        },
+        {
+          name: "shorter Gateway wait",
+          step: 45_000,
+          retry: 58_000,
+          evaluate: 39_000,
+          gateway: 96_999,
+          error: "Gateway timed out at 96999",
+        },
+        {
+          name: "longer Gateway wait",
+          step: 45_000,
+          retry: 58_000,
+          evaluate: 39_000,
+          gateway: 97_001,
+        },
+      ])(
+        "$name",
+        async ({ step, setup: setupDelay = 0, retry, evaluate, create, gateway, error }) => {
+          vi.useFakeTimers();
+          const started = createDeferred<void>();
+          const open = vi.fn(() => "create-tab");
+          const evaluateCreate = vi.fn(async (body: BrowserProxyBody) => {
+            if (retry && performance.now() === setupDelay * 2) {
+              return { retryAfterMs: retry };
+            }
+            return raceWithTimeout(
+              async () => {
+                await sleep(evaluate);
+                return browserCreateResult(MEET_URL);
+              },
+              Number(body.timeoutMs),
+              () => {
+                throw new Error("browser evaluation timed out");
+              },
+            );
+          });
+          const proxy = createBrowserProxyHandler({
+            handleChromeStart: true,
+            openedTargetId: (url) =>
+              url === "https://meet.google.com/new?hl=en" ? open() : "join-tab",
+            act: (body) =>
+              body.fn?.includes("meetUrlPattern")
+                ? evaluateCreate(body)
+                : JSON.stringify({ inCall: true, micMuted: false, title: "Meet", url: MEET_URL }),
+          });
+          const fullConfig = {
+            timeouts: {
+              "plugin.google-meet.browser.create-step": step,
+              ...(create && { "plugin.google-meet.browser.create": create }),
+              ...(gateway && { "plugin.google-meet.gateway.operation": gateway }),
+            },
+          };
+          const harness = setupCreate(
+            { defaultMode: "transcribe", chrome: { joinTimeoutMs: 60_000 } },
+            {
+              fullConfig,
+              gatewayAvailable: true,
+              toolContext: { agentId: "support" },
+              nodesInvokeHandler: async (request) => {
+                if (request.command === "browser.proxy" && !open.mock.calls.length) {
+                  started.resolve();
+                  if (setupDelay) {
+                    await sleep(setupDelay);
+                  }
+                }
+                return proxy(request);
+              },
+            },
+          );
+          const rpc = vi.fn((method: string, params: unknown, timeoutMs: number) =>
+            raceWithTimeout(
+              async () =>
+                requireRecord(
+                  await invokeGoogleMeetGatewayMethodForTest(harness.methods, method, params),
+                  "create result",
+                ),
+              timeoutMs,
+              () => {
+                throw new Error(`Gateway timed out at ${timeoutMs}`);
+              },
+            ),
+          );
+          harness.gatewayRequest.mockImplementation((method, params, options) =>
+            rpc(method, params, Number(options?.timeoutMs)),
+          );
+          vi.mocked(gatewayRuntime.callGatewayFromCli).mockImplementation(
+            (method, options, params) => rpc(method, params, Number(options.timeout)),
+          );
+          const stdout = captureStdout();
+          try {
+            const [registerCli] = harness.cliRegistrations;
+            const [tool] = harness.tools;
+            if (!registerCli || !tool) {
+              throw new Error("Expected Google Meet CLI and tool registration");
+            }
+            const program = new Command();
+            await registerCli({
+              program,
+              config: fullConfig,
+              parentPath: [],
+              logger: noopLogger,
+            });
+            const call =
+              entry === "CLI"
+                ? program.parseAsync(["googlemeet", "create", "--json"], { from: "user" }).then(
+                    () => JSON.parse(stdout.output()),
+                    (err: unknown) => ({ error: err instanceof Error ? err.message : String(err) }),
+                  )
+                : tool
+                    .execute("id", { action: "create", join: false })
+                    .then((result) => result.details);
+            const result = vi.fn();
+            void call.then(result);
+            await started.promise;
+            const replyAt = setupDelay * 2 + retry + evaluate;
+            const settleAt = Math.min(replyAt, create ?? Infinity, gateway ?? Infinity);
+            await vi.advanceTimersByTimeAsync(settleAt - 1);
+            expect(result).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            await call;
+            expect(result).toHaveBeenCalledWith(
+              expect.objectContaining(
+                error
+                  ? { error: expect.stringContaining(error) }
+                  : { source: "browser", meetingUri: MEET_URL, joined: entry === "CLI" },
+              ),
+            );
+            await vi.advanceTimersByTimeAsync(replyAt - settleAt);
+            expect(evaluateCreate).toHaveBeenCalledTimes(retry ? 2 : 1);
+            expect(evaluateCreate).toHaveBeenLastCalledWith(
+              expect.objectContaining({
+                targetId: "create-tab",
+                timeoutMs: create === undefined ? step : create - retry,
+              }),
+            );
+            expect(open).toHaveBeenCalledOnce();
+            expect(rpc).toHaveBeenCalledOnce();
+          } finally {
+            stdout.restore();
+          }
+        },
+      );
+    });
+
     it("returns structured manual action from the create tool action", async () => {
       const { tools } = setupCreate(
         {},
@@ -2686,7 +2850,7 @@ describe("google-meet plugin", () => {
       [undefined, 1_500, 1_500, 1_500],
       [undefined, 24_000, 24_000, 24_000],
       [5_000, undefined, 3_000, 2_000],
-      [undefined, 120_000, 60_000, 60_000],
+      [undefined, 120_000, 120_000, 120_000],
       [60_000, 120_000, 58_000, 57_000],
       [90_000, 120_000, 88_000, 87_000],
     ] as const)(

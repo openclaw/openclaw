@@ -66,18 +66,27 @@ If you have an older config with `realtime.provider: "google"`, run `openclaw do
 
 ### Browser meeting creation timeouts
 
-After preparing the tab, OpenClaw can start checking for a meeting URL for
-60 seconds, or longer if you set `chrome.joinTimeoutMs` above 60,000. A check
-started within that window can still return the URL afterward. Each browser
-request has its own limit (`plugin.google-meet.browser.create-step`, default: 10,000 ms).
+After preparing the tab, OpenClaw can start a URL check for up to 60 seconds,
+or longer if `chrome.joinTimeoutMs` exceeds 60,000. This window limits when a
+check can **start**, not when it must finish.
 
-To set a strict deadline for the whole operation, set `plugin.google-meet.browser.create`
-in the top-level [timeouts map](/gateway/configuration-reference#operation-timeouts)
-in milliseconds. This includes finding a node and preparing the tab. OpenClaw
-stops waiting at that deadline even if a browser request is still in progress.
-For a Gateway create call, OpenClaw adds the configured creation time to the
-normal join allowance. An explicit `plugin.google-meet.gateway.operation` limit
-still applies to the entire call.
+Set these limits in milliseconds in the top-level
+[timeouts map](/gateway/configuration-reference#operation-timeouts):
+
+- `plugin.google-meet.browser.create-step` limits each browser request
+  (default: 10,000). A 45,000 ms check started at 58 seconds can return a URL at
+  97 seconds. A 90,000 ms step keeps its full allowance even with a 60-second
+  window. The browser node can still limit navigation and in-page evaluation
+  separately with `plugin.browser.navigation.max` and `plugin.browser.wait.max`.
+- `plugin.google-meet.browser.create` sets a strict deadline from node discovery
+  through tab setup and URL retrieval. An in-flight check cannot extend it.
+- `plugin.google-meet.gateway.operation` limits the entire Gateway call, including
+  joining the meeting. It takes precedence over the automatic wait.
+
+With only a step override, the CLI and tool allow time for discovery, tab
+setup, the retry window and the last check, in addition to the normal join
+allowance. With a strict create deadline, they add that deadline instead.
+With neither override, the normal Gateway wait stays unchanged.
 
 ### GPT-Live with Cove
 

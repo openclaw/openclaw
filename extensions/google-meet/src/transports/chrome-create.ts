@@ -15,9 +15,9 @@ import {
   filterStringEntries,
   asFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { GoogleMeetBrowserManualActionError } from "../browser-manual-action-error.js";
-import type { GoogleMeetConfig } from "../config.js";
+import { resolveGoogleMeetBrowserCreateTimeouts, type GoogleMeetConfig } from "../config.js";
 import { GOOGLE_MEET_BROWSER_NODE_ADAPTER } from "./google-meet-platform-constants.js";
 import { forceMeetEnglishUi } from "./google-meet-urls.js";
 import type { GoogleMeetChromeHealth } from "./types.js";
@@ -165,18 +165,8 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   config: GoogleMeetConfig;
   fullConfig?: OpenClawConfig;
 }): Promise<GoogleMeetBrowserCreateResult> {
-  const createTimeoutMs = resolveTimeoutMs(
-    "plugin.google-meet.browser.create",
-    0,
-    params.fullConfig,
-  );
-  const fallbackWindowMs = Math.max(60_000, params.config.chrome.joinTimeoutMs);
-  const createDeadline = createTimeoutMs ? performance.now() + createTimeoutMs : undefined;
-  const stepTimeoutMs = resolveTimeoutMs(
-    "plugin.google-meet.browser.create-step",
-    10_000,
-    params.fullConfig,
-  );
+  const timing = resolveGoogleMeetBrowserCreateTimeouts(params.config, params.fullConfig);
+  const createDeadline = timing.totalMs ? performance.now() + timing.totalMs : undefined;
   let lastError: unknown;
   const timedOut = (): never => {
     throw new Error(
@@ -191,16 +181,25 @@ export async function createMeetWithBrowserProxyOnNode(params: {
     const ms = Math.ceil(end - performance.now());
     return ms > 0 ? ms : timedOut();
   };
-  const withinDeadline = async <T>(run: (remaining: number) => Promise<T>) => {
-    if (createDeadline === undefined) {
-      return run(fallbackWindowMs);
+  const withinDeadline = async <T>(
+    standaloneMs: number,
+    run: (timeoutMs: number) => Promise<T>,
+  ) => {
+    const deadline =
+      createDeadline ?? (standaloneMs ? performance.now() + standaloneMs : undefined);
+    if (deadline === undefined) {
+      return run(timing.stepMs);
     }
-    const remaining = remainingMs(createDeadline);
-    const result = await raceWithTimeout(() => run(remaining), remaining, timedOut);
-    remainingMs(createDeadline);
+    const remaining = remainingMs(deadline);
+    const result = await raceWithTimeout(
+      () => run(Math.min(timing.stepMs, remaining)),
+      remaining,
+      timedOut,
+    );
+    remainingMs(deadline);
     return result;
   };
-  const nodeId = await withinDeadline(() =>
+  const nodeId = await withinDeadline(timing.discoveryMs, () =>
     resolveMeetingBrowserNode({
       runtime: params.runtime,
       requestedNode: params.config.chromeNode.node,
@@ -211,9 +210,8 @@ export async function createMeetWithBrowserProxyOnNode(params: {
     path: "/tabs" | "/tabs/focus" | "/navigate" | "/tabs/open" | "/act",
     body?: Record<string, unknown>,
   ) =>
-    withinDeadline((remaining) => {
-      const requestTimeoutMs = Math.min(stepTimeoutMs, remaining);
-      return callMeetingBrowserProxyOnNode({
+    withinDeadline(timing.nodeCallMs, (requestTimeoutMs) =>
+      callMeetingBrowserProxyOnNode({
         runtime: params.runtime,
         nodeId,
         method: path === "/tabs" ? "GET" : "POST",
@@ -224,8 +222,8 @@ export async function createMeetWithBrowserProxyOnNode(params: {
             : body,
         timeoutMs: requestTimeoutMs,
         adapter: GOOGLE_MEET_BROWSER_NODE_ADAPTER,
-      });
-    });
+      }),
+    );
   let openedByPlugin = false;
   let tab = asMeetingBrowserTabs(await callBrowser("/tabs")).find(isGoogleMeetCreateTab);
   if (tab?.targetId) {
@@ -251,7 +249,7 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   if (!targetId) {
     throw new Error("Browser fallback opened Google Meet but did not return a targetId.");
   }
-  const evaluateUntil = createDeadline ?? performance.now() + fallbackWindowMs;
+  const evaluateUntil = createDeadline ?? performance.now() + timing.retryWindowMs;
   const waitToRetry = (delayMs: number) =>
     sleep(createDeadline === undefined ? delayMs : Math.min(delayMs, remainingMs(createDeadline)));
   const notes = new Set<string>();

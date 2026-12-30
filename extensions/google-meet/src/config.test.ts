@@ -85,3 +85,53 @@ it.each([
 ])("adds bounded operation grace: %j", (config, expected) => {
   expect(resolveGoogleMeetGatewayOperationTimeoutMs(resolveConfig(config))).toBe(expected);
 });
+
+const step = "plugin.google-meet.browser.create-step";
+const create = "plugin.google-meet.browser.create";
+const operation = "plugin.google-meet.gateway.operation";
+
+it.each<{
+  scenario: string;
+  action?: string;
+  timeouts?: Record<string, number>;
+  env?: Record<string, number>;
+  expected: number;
+}>([
+  { scenario: "no override", expected: 90_000 },
+  { scenario: "explicit default step", timeouts: { [step]: 10_000 }, expected: 220_000 },
+  { scenario: "step below retry window", timeouts: { [step]: 45_000 }, expected: 395_000 },
+  { scenario: "step above retry window", timeouts: { [step]: 90_000 }, expected: 620_000 },
+  { scenario: "invalid step", timeouts: { [step]: -1 }, expected: 90_000 },
+  {
+    scenario: "valid environment step after invalid config",
+    timeouts: { [step]: 0 },
+    env: { [step]: 45_000 },
+    expected: 395_000,
+  },
+  {
+    scenario: "explicit create bounds all steps",
+    timeouts: { [create]: 25_000, [step]: 90_000 },
+    expected: 115_000,
+  },
+  {
+    scenario: "explicit operation bounds create",
+    timeouts: { [operation]: 35_000, [create]: 25_000, [step]: 90_000 },
+    expected: 35_000,
+  },
+  { scenario: "saturating sum", timeouts: { [step]: 500_000_000 }, expected: MAX_TIMER_TIMEOUT_MS },
+  {
+    scenario: "join ignores create settings",
+    action: "join",
+    timeouts: { [step]: 90_000 },
+    expected: 90_000,
+  },
+])("budgets the Gateway request for $scenario", ({ action, timeouts, env, expected }) => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", env ? JSON.stringify(env) : undefined);
+  expect(
+    resolveGoogleMeetGatewayOperationTimeoutMs(
+      resolveConfig({ chrome: { joinTimeoutMs: 60_000 } }),
+      { timeouts },
+      action ?? "create",
+    ),
+  ).toBe(expected);
+});
