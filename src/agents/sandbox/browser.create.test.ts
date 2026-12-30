@@ -461,6 +461,24 @@ describe("sandbox browser lifecycle", () => {
     },
   );
 
+  it.each([true, false])(
+    "reuses a stopped browser only when the container fixes the relay timeout (override=%s)",
+    async (override) => {
+      const key = "sandbox-browser.upstream-connect";
+      const cfg = buildConfig(false);
+      if (override) {
+        cfg.docker.env = { ...cfg.docker.env, OPENCLAW_TIMEOUTS: JSON.stringify({ [key]: 270 }) };
+      }
+      await ensureTestSandboxBrowser({ cfg, config: { timeouts: { [key]: 7_000 } } });
+      reuseCreatedBrowser();
+      dockerContainerState.mockResolvedValue({ exists: true, running: false });
+      await ensureTestSandboxBrowser({ cfg, config: { timeouts: { [key]: 8_000 } } });
+      expect(dockerCalls("rm")).toHaveLength(override ? 0 : 1);
+      expect(dockerCalls("create")).toHaveLength(override ? 1 : 2);
+      expect(JSON.parse(envValue("OPENCLAW_TIMEOUTS"))).toEqual({ [key]: override ? 270 : 8_000 });
+    },
+  );
+
   it("serializes concurrent provisioning for the same browser container", async () => {
     let created = false;
     let cdpAuthToken: string | undefined;

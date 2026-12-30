@@ -189,10 +189,7 @@ if [[ "${CDP_READY}" == "0" ]]; then
 fi
 
 echo "[sandbox] CDP ready. Starting relay..."
-if [[ ! "${OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS:-}" =~ ^0*([1-9][0-9]{0,9})$ ]] ||
-  (( BASH_REMATCH[1] > 2147000000 )); then
-  OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS="$(timeout_ms sandbox-browser.upstream-connect 5000)"
-fi
+OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS="$(timeout_ms sandbox-browser.upstream-connect 5000)"
 export OPENCLAW_BROWSER_UPSTREAM_CONNECT_MS
 
 if [[ -z "${CDP_AUTH_TOKEN}" ]]; then
