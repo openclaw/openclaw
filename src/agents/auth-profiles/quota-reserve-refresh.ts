@@ -5,7 +5,6 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderModelRouteAuthRequirement } from "../provider-model-route-auth.js";
 import { resolveProviderModelAuthRoutes } from "../provider-model-route-fence.js";
 import {
-  resolveAuthProfileEligibility,
   resolveAuthProfileOrder,
   resolveAuthProfileOrderWithMetadata,
 } from "./order.js";
@@ -80,7 +79,6 @@ export type QuotaProbeRoute = {
 
 type RouteParams = RefreshParams & {
   providers: readonly string[];
-  attachedProfileId?: string;
   route?: QuotaProbeRoute;
 };
 
@@ -116,15 +114,11 @@ function createCredentialAdmission(cfg: OpenClawConfig | undefined, route: Quota
 }
 
 function listAdmittedProfileIds(params: RouteParams) {
-  const { cfg, store, providers, attachedProfileId, route } = params;
+  const { cfg, store, providers, route } = params;
   const admits = createCredentialAdmission(cfg, route);
   return providers.flatMap((provider) => {
     const lookup = { cfg, store, provider, includePendingOAuthRefresh: true };
-    const candidates = !attachedProfileId
-      ? resolveAuthProfileOrder({ ...lookup, forModel: route?.modelId })
-      : resolveAuthProfileEligibility({ ...lookup, profileId: attachedProfileId }).eligible
-        ? [attachedProfileId]
-        : [];
+    const candidates = resolveAuthProfileOrder({ ...lookup, forModel: route?.modelId });
     return candidates.filter((profileId) => {
       const credential = store.profiles[profileId];
       return (
@@ -168,7 +162,6 @@ export async function resolveAutomaticAuthProfileId(params: {
   agentDir?: string;
   provider: string;
   preferredProfile?: string;
-  keepPreferredProfile?: boolean;
   /** Model the profile will serve, so only credentials its route accepts are checked. */
   modelId?: string;
 }): Promise<string | undefined> {
@@ -180,22 +173,13 @@ export async function resolveAutomaticAuthProfileId(params: {
       profileId: params.preferredProfile,
       externalCliProviderIds: [params.provider],
     }));
-  const attached = params.keepPreferredProfile ? params.preferredProfile : undefined;
   await refreshAuthProfileQuotaReserves({
     cfg: params.cfg,
     store,
     agentDir: params.agentDir,
     providers: [params.provider],
-    attachedProfileId: attached,
     route: { modelId: params.modelId },
   });
-  if (attached) {
-    const state = readQuotaReserveState({ cfg: params.cfg, store, profileId: attached });
-    if (state && state.status !== "available") {
-      throw createQuotaReserveError({ ...params, store, profileIds: [attached] });
-    }
-    return attached;
-  }
   const order = resolveAuthProfileOrderWithMetadata({
     ...params,
     store,

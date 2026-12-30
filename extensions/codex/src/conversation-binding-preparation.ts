@@ -51,13 +51,7 @@ import type {
   CodexThreadResumeResponse,
   CodexThreadStartParams,
   CodexThreadStartResponse,
-  JsonObject,
 } from "./app-server/protocol.js";
-import {
-  codexQuotaReserveThreadConfig,
-  isCodexAuthProfileUserChosen,
-  recordCodexThreadGoalsPolicy,
-} from "./app-server/quota-reserve-gate.js";
 import {
   assertNativeConversationApprovalPolicySupported,
   resolveCodexNativeExecutionBlock,
@@ -104,6 +98,34 @@ import {
 } from "./conversation-control.js";
 
 export type CodexConversationConfig = CodexAppServerAuthProfileLookup["config"];
+
+type CodexAttachedAccount = {
+  authProfileId?: string | null;
+  config?: CodexAppServerAuthProfileLookup["config"];
+  agentDir?: string;
+  session?: { agentId?: string; sessionId?: string; storePath?: string };
+};
+
+export async function isCodexAuthProfileUserChosen({
+  authProfileId,
+  config,
+  session,
+}: CodexAttachedAccount): Promise<boolean> {
+  if (!authProfileId || !session?.sessionId || !session.agentId) {
+    return false;
+  }
+  const found = await getSessionEntryByIdAsync({
+    agentId: session.agentId,
+    sessionId: session.sessionId,
+    storePath:
+      session.storePath ?? resolveStorePath(config?.session?.store, { agentId: session.agentId }),
+  });
+  return (
+    found?.entry.authProfileOverride === authProfileId &&
+    found.entry.authProfileOverrideSource !== "auto" &&
+    found.entry.authProfileOverrideCompactionCount === undefined
+  );
+}
 
 export async function resolveConversationAuthProfileId(
   params: CodexAppServerAuthProfileLookup & {
@@ -323,12 +345,6 @@ async function resolveThreadBindingRuntime(params: CodexThreadBindingParams) {
   let transferred = false;
   using _ = { [Symbol.dispose]: () => !transferred && release() };
   assertNativeConversationApprovalPolicySupported(runtime);
-  const quotaReserveConfig = await codexQuotaReserveThreadConfig({
-    authProfileId: runtime.start.homeScope === "user" ? null : params.authProfileId,
-    config: params.config,
-    agentDir: params.agentDir,
-    session: params.source,
-  });
   const clientOptions = {
     assertCurrentAsync: assertCurrent,
     startOptions: runtime.start,
@@ -349,7 +365,6 @@ async function resolveThreadBindingRuntime(params: CodexThreadBindingParams) {
     model: modelSelection?.model,
     modelProvider: modelSelection?.modelProvider ?? modelProvider,
     clientOptions,
-    quotaReserveConfig,
   };
 }
 
@@ -358,7 +373,6 @@ export async function buildConversationThreadRequestForClient(
   resolved: Pick<ConversationAppServerRuntime, "runtime" | "workspaceDir" | "assertCurrent"> & {
     model?: string;
     modelProvider?: string;
-    quotaReserveConfig?: JsonObject;
   },
   serviceTier: CodexServiceTier | null | undefined,
   requestOptions: () => CodexAppServerLeasedRequestOptions,
@@ -373,11 +387,7 @@ export async function buildConversationThreadRequestForClient(
   await resolved.assertCurrent();
   const { runtime } = resolved;
   const config = buildCodexProjectDocThreadConfig(
-    mergeCodexThreadConfigs(
-      runtime.networkProxy?.configPatch,
-      buildDisabledAppsConfigPatch(),
-      resolved.quotaReserveConfig,
-    ),
+    mergeCodexThreadConfigs(runtime.networkProxy?.configPatch, buildDisabledAppsConfigPatch()),
     effectiveConfig,
   );
   return {
@@ -537,14 +547,6 @@ async function bindThread(params: CodexThreadBindingParams, threadId?: string) {
               ...(resolved.incognito ? { ephemeral: true } : {}),
             },
             requestOptions(),
-          );
-        }
-        // Only a new thread certainly took the config; a resumed one may already have been loaded.
-        if (!threadId || resolved.runtime.networkProxy) {
-          recordCodexThreadGoalsPolicy(
-            client,
-            response.thread.id,
-            resolved.quotaReserveConfig !== undefined,
           );
         }
         return await writeThreadBindingFromResponse(

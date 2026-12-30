@@ -102,26 +102,6 @@ export function createCodexAuthProfileSelection({
       : selectOutsideQuotaReserve({ ...params, agentDir, store, preferredProfile });
   }
 
-  async function assertCodexAuthProfileOutsideQuotaReserve(
-    params: Omit<CodexAppServerAuthProfileLookup, "enforceQuotaReserve">,
-  ): Promise<void> {
-    const authProfileId = params.authProfileId?.trim();
-    if (!authProfileId) {
-      return;
-    }
-    const agentDir = params.agentDir?.trim() || resolveDefaultAgentDir(params.config ?? {});
-    const store = await resolveCodexAppServerAuthProfileStore({ ...params, agentDir });
-    const { resolveAutomaticAuthProfileId } = await loadProviderAuthRuntime();
-    await resolveAutomaticAuthProfileId({
-      cfg: params.config,
-      store,
-      agentDir,
-      provider: CODEX_APP_SERVER_AUTH_PROVIDER,
-      preferredProfile: authProfileId,
-      keepPreferredProfile: true,
-    });
-  }
-
   async function resolveCodexControlAuthProfile(
     params: Omit<CodexAppServerAuthProfileLookup, "enforceQuotaReserve">,
   ): Promise<{ authProfileId?: string; keepAuthProfile: boolean }> {
@@ -190,7 +170,6 @@ export function createCodexAuthProfileSelection({
     resolveCodexAppServerAuthProfileIdForAgent,
     resolveCodexBoundAuthProfileId,
     resolveCodexControlAuthProfile,
-    assertCodexAuthProfileOutsideQuotaReserve,
     withCodexAppServerAuthProfileIdAtEffect,
     resolveCodexAppServerAuthProfileStore,
   };

@@ -129,25 +129,6 @@ describe("auth profile quota reserve", () => {
     await expect(select(reservePrimary, twoAccounts(), primary)).resolves.toBe(uses);
   });
 
-  it("holds an attached account to its own reserve instead of offering another", async () => {
-    usage.set("primary", { short: 85 });
-    usage.set("secondary", { short: 1 });
-    const attached = () =>
-      resolveAutomaticAuthProfileId({
-        cfg: reservePrimary,
-        store: twoAccounts(),
-        provider: "openai",
-        preferredProfile: primary,
-        keepPreferredProfile: true,
-      });
-
-    await expect(attached()).rejects.toMatchObject({ code: "auth_profile_quota_reserve" });
-
-    usage.set("primary", { short: 10 });
-    vi.setSystemTime(start + 5 * minute);
-    await expect(attached()).resolves.toBe(primary);
-  });
-
   it("keeps the reserve when the account signs in again", () => {
     const signedIn = applyAuthProfileConfig(reservePrimary, {
       profileId: primary,

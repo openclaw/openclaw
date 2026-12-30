@@ -8,10 +8,8 @@ import {
   retireUnsafeCodexTurnClientBestEffort,
   unsubscribeCodexThreadBestEffort,
 } from "./app-server/attempt-client-cleanup.js";
-import { hasQuotaReserve } from "./app-server/auth-profile-selection.js";
 import {
   normalizeCodexAppServerBindingModelProvider,
-  resolveCodexAppServerAuthProfileIdForAgent,
   resolveModelBackedReviewerPolicyProvider,
 } from "./app-server/auth-profile.js";
 import {
@@ -31,11 +29,6 @@ import {
   CodexThreadDirectInputError,
 } from "./app-server/protocol-validators.js";
 import type { CodexTurnStartResponse } from "./app-server/protocol.js";
-import {
-  applyCodexThreadGoalsPolicy,
-  codexQuotaReserveThreadConfig,
-  recordCodexThreadGoalsPolicy,
-} from "./app-server/quota-reserve-gate.js";
 import { CodexAppServerRpcError, isCodexThreadReadMissingError } from "./app-server/rpc-error.js";
 import { assertNativeConversationApprovalPolicySupported } from "./app-server/sandbox-guard.js";
 import {
@@ -194,28 +187,13 @@ async function runBoundTurn(params: {
         ...modelSelection,
       };
 
-      // Resolve once, so the goal policy is derived from the account the client signs in with.
-      const clientAuthProfileId =
-        authProfileId ??
-        (hasQuotaReserve(agentLookup.config) && runtime.start.homeScope !== "user"
-          ? await resolveCodexAppServerAuthProfileIdForAgent({
-              ...agentLookup,
-              enforceQuotaReserve: true,
-            })
-          : undefined);
       const clientOptions = {
         assertCurrentAsync: assertCurrent,
         startOptions: runtime.start,
         timeoutMs: runtime.requestTimeoutMs,
-        authProfileId: clientAuthProfileId,
+        authProfileId,
         ...agentLookup,
       } satisfies CodexAppServerClientOptions;
-      const quotaReserveConfig = await codexQuotaReserveThreadConfig({
-        authProfileId: runtime.start.homeScope === "user" ? null : (clientAuthProfileId ?? null),
-        config: agentLookup.config,
-        agentDir: agentLookup.agentDir,
-        session: params.data.source,
-      });
       const client = await getLeasedSharedCodexAppServerClient(clientOptions);
       const clientLease: CodexAppServerClientLease = { client };
       let activeTurnId: string | undefined;
@@ -230,7 +208,6 @@ async function runBoundTurn(params: {
           }
         | undefined;
       let ownsNativeSubscription = false;
-      let threadGoalsOff = quotaReserveConfig !== undefined;
       let turnSucceeded = false;
       const withCurrent = async (write: () => void) => {
         await assertCurrent();
@@ -250,28 +227,10 @@ async function runBoundTurn(params: {
         }
         if (!incognito && isCodexAppServerClientRuntimeLive(client)) {
           const ownership = await consumeCodexAppServerLiveThread(client, threadId);
-          const policy = await applyCodexThreadGoalsPolicy({
-            client,
-            threadId,
-            goalsOff: threadGoalsOff,
-            ownership,
-            start: runtime.start,
-            timeoutMs: runtime.requestTimeoutMs,
-          });
-          threadGoalsOff = policy.goalsOff;
-          if (ownership && !policy.released) {
+          if (ownership) {
             liveThreadOwnership = { client, threadId, ownership };
             ownsNativeSubscription = true;
           }
-        } else if (quotaReserveConfig) {
-          // An in-memory thread cannot be unloaded, so it must already have goals off.
-          await applyCodexThreadGoalsPolicy({
-            client,
-            threadId,
-            goalsOff: true,
-            start: runtime.start,
-            timeoutMs: runtime.requestTimeoutMs,
-          });
         }
         if (
           params.resumeThreadId ||
@@ -298,10 +257,7 @@ async function runBoundTurn(params: {
               };
               const threadRequest = await buildConversationThreadRequestForClient(
                 requestClient,
-                {
-                  ...threadRequestRuntime,
-                  quotaReserveConfig,
-                },
+                threadRequestRuntime,
                 serviceTier,
                 requestOptions,
               );
@@ -337,7 +293,6 @@ async function runBoundTurn(params: {
             : result;
           threadId = response.thread.id;
           ownsNativeSubscription = true;
-          recordCodexThreadGoalsPolicy(client, threadId, threadGoalsOff);
           assertCodexThreadAcceptsDirectInput(response.thread);
           if (
             networkProxyBindingChanged &&
