@@ -499,13 +499,14 @@ export function createGatewayHttpRequestHandler(
         }
       };
       if (openAiCompatEnabled) {
-        const modelById = scopedRequestPath.startsWith("/v1/models/");
-        addApiRoute(
-          modelById ? "/v1/models/{id}" : "/v1/models",
-          async () =>
-            (await getModelsHttpModule()).handleOpenAiModelsHttpRequest(req, res, routeAuth),
-          modelById || scopedRequestPath === "/v1/models",
-        );
+        const handleModels = async () =>
+          (await getModelsHttpModule()).handleOpenAiModelsHttpRequest(req, res, routeAuth);
+        addApiRoute("/v1/models", handleModels);
+        if (scopedRequestPath === "/v1/models/") {
+          addAdmittedStage(true, handleModels);
+        } else {
+          addApiRoute("/v1/models/{id}", handleModels, scopedRequestPath.startsWith("/v1/models/"));
+        }
         addApiRoute("/v1/embeddings", async () =>
           (await getEmbeddingsHttpModule()).handleOpenAiEmbeddingsHttpRequest(req, res, routeAuth),
         );

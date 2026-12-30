@@ -137,6 +137,7 @@ it("reports only the matched HTTP route template at response finish", async () =
     ["/v1/responses", 405, "/v1/responses"],
     ["/v1/embeddings", 405, "/v1/embeddings"],
     ["/v1/models", 200, "/v1/models"],
+    ["/v1/models/", 400, undefined],
     ["/v1/models/openclaw%2Fprivate-id", 404, "/v1/models/{id}"],
     ["/tools/invoke", 405, "/tools/invoke"],
     ["/sessions/private-id/history", 405, "/sessions/{key}/history"],
