@@ -75,10 +75,17 @@ fn release_filename<'a>(path: &'a Path, product: &str) -> Option<&'a str> {
         .strip_suffix(".AppImage")?
         .strip_prefix(product)?
         .strip_prefix(['-', '_'])?;
-    let version = ["-amd64", "-arm64", "_amd64", "_arm64"]
-        .iter()
-        .find_map(|arch| version.strip_suffix(arch))
-        .unwrap_or(version);
+    // Tauri uses product_version_arch locally, including aarch64 on ARM.
+    // The unmodified package version identifies a bundle but has no date.
+    let version = [
+        "_amd64", "_aarch64", "_i386", "_armhf", "_arm64", "-amd64", "-arm64",
+    ]
+    .iter()
+    .find_map(|arch| version.strip_suffix(arch))
+    .unwrap_or(version);
+    if version == env!("CARGO_PKG_VERSION") {
+        return Some(version);
+    }
     crate::updater::calendar_release_key(version)?;
     Some(version)
 }
@@ -129,21 +136,24 @@ fn can_repair_target(
     // same release, but switching between live copies requires an upgrade.
     let named = release_filename(previous, product);
     if recorded.is_some() || named.is_some() {
-        let Some(current) = calendar_release_key(running) else {
-            // Local builds have no calendar version. An exact match can
-            // recover a move, but cannot rank competing installations.
-            return !other_copy && named.is_none() && recorded.as_deref() == Some(running);
-        };
+        let current = calendar_release_key(running);
         return named.into_iter().chain(recorded.as_deref()).all(|version| {
+            if !other_copy && version == running {
+                return true;
+            }
             calendar_release_key(version)
-                .is_some_and(|old| old < current || (!other_copy && old == current))
+                .zip(current)
+                .is_some_and(|(old, current)| old < current)
         });
     }
     if !other_copy {
         return true;
     }
-    // Tauri's original unversioned launcher predates this registrar. Its
-    // quoted Exec and single unterminated MIME type identify that first move.
+    // Two active images can have the same user-chosen filename. Only
+    // migrate a live unversioned Tauri launcher under the product name.
+    if previous.file_stem() != Some(OsStr::new(product)) {
+        return false;
+    }
     entry
         .value("Desktop Entry", "Exec")
         .is_ok_and(|v| v.starts_with('"'))
@@ -773,6 +783,38 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn legacy_bundle_names_identify_a_move_but_a_custom_name_can_belong_to_two_copies() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let entry = KeyFile::new();
+        let mime = "x-scheme-handler/openclaw";
+        let local = env!("CARGO_PKG_VERSION");
+        let repair = |image: &Path, target: &Path, version| {
+            can_repair_target(&entry, image, target, "OpenClaw", mime, Some(version))
+        };
+        for arch in ["amd64", "aarch64", "i386", "armhf"] {
+            let image = dir.join(format!("OpenClaw_{local}_{arch}.AppImage"));
+            assert_eq!(release_filename(&image, "OpenClaw"), Some(local));
+            let target = dir.join("OpenClaw.AppImage");
+            assert!(repair(&image, &target, local));
+            assert!(!repair(&image, &target, "2026.12.23"));
+        }
+        let image = dir.join("portable.AppImage");
+        let target = dir.join("other/portable.AppImage");
+        let command = format!("\"{}\" %u", image.display());
+        entry.set_string("Desktop Entry", "Exec", &command);
+        entry.set_string("Desktop Entry", "MimeType", mime);
+        entry.set_boolean("Desktop Entry", "Terminal", false);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&image, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
+        let competing = repair(&image, &target, "2026.12.23");
+        std::fs::remove_file(&image).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(!competing);
+        assert!(repair(&image, &target, "2026.12.23"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn generated_targets_exclude_custom_commands_under_the_same_desktop_id() {
         let binary = OsStr::new("openclaw-desktop");
         let current = Path::new("/apps/My custom name");
@@ -784,6 +826,7 @@ mod tests {
             "OpenClaw-2026.12.23-amd64.AppImage",
             "OpenClaw-2026.12.23-1-arm64.AppImage",
             "OpenClaw_2026.12.23-beta.1_amd64.AppImage",
+            "OpenClaw_2026.12.23_aarch64.AppImage",
             "Previous install/OpenClaw.AppImage",
             "My custom name",
         ] {
