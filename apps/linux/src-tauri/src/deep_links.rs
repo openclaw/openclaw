@@ -187,7 +187,7 @@ fn can_repair_target(
                 {
                     return Some(false);
                 }
-                if image_version.is_none() || !is_release_image(path) {
+                if !is_release_image(path) {
                     return None;
                 }
                 // GIO skips an image without execute permission. Only a
@@ -407,13 +407,15 @@ fn is_indexed(dir: &Path, mime: &str, handler: &str) -> bool {
 fn saved_registration(
     mime: &str,
     generated: &str,
-    bare: Option<&str>,
+    package: &str,
+    has_bare_launcher: bool,
     query: Result<&str, String>,
     gio: &str,
     installed: bool,
 ) -> Result<Registration, Box<dyn std::error::Error>> {
     use gtk::gio::{prelude::AppInfoExt, AppInfo};
 
+    let bare = has_bare_launcher.then_some(package);
     // Generic xdg-mime can return an offline ID straight from mimeinfo.cache.
     // Check that ID only when resolvers disagree. A working router need
     // not advertise the scheme, so a MIME-filtered lookup would miss it.
@@ -507,6 +509,18 @@ fn saved_registration(
                 // only if explicitly selected, without changing the order.
                 if ids.iter().any(|id| active(id)) {
                     return Ok(Registration::Keep);
+                }
+                // An uninstalled package leaves its ID in the user's file.
+                // Allow an indexed fallback, checking lower preferences first.
+                // Reinstalling the package must restore its priority.
+                if !offline_choice
+                    && rest.is_empty()
+                    && first.as_str() == package
+                    && others.iter().all(|id| *id == package)
+                {
+                    assign = false;
+                    others.clear();
+                    continue;
                 }
                 offline_choice = true;
                 continue;
@@ -614,8 +628,6 @@ pub(crate) fn register_linux(
     } else {
         false
     };
-    let bare = has_bare_launcher.then_some(launcher.as_str());
-
     // Inspect the entry Tauri would rewrite even if GIO skipped it because
     // its executable is missing. A temporarily unavailable wrapper is still
     // a user choice, including when both lookups fall back to no handler.
@@ -628,7 +640,8 @@ pub(crate) fn register_linux(
     let action = saved_registration(
         &mime,
         &generated,
-        bare,
+        &launcher,
+        has_bare_launcher,
         default,
         current_id.as_deref().unwrap_or_default(),
         installed,
@@ -882,7 +895,17 @@ mod tests {
         std::fs::write(&image, b"\x7fELF\x02\x01\x01\0AI\x02").unwrap();
         let disabled = upgrade(&image, "2026.12.23");
         let downgrade = upgrade(&image, "2026.12.22");
+        let native_target = dir.join("openclaw-desktop");
+        let rewritten = KeyFile::new();
+        let native_command = desktop_exec(&native_target).unwrap();
+        let image_command = format!("\"{}\" %u", image.display());
+        rewritten.set_string("Desktop Entry", REGISTERED_EXEC, &native_command);
+        rewritten.set_string("Desktop Entry", "Exec", &image_command);
+        let recover =
+            || can_repair_target(&rewritten, &image, &native_target, "OpenClaw", mime, None);
+        let disabled_overwrite = recover();
         make_executable(&image);
+        let live_overwrite = recover();
         let versions = ["2026.12.22", "2026.12.23", "2026.12.23-1", "2026.12.24"];
         let native = repair(&image, None);
         let named = versions.map(|v| upgrade(&image, v));
@@ -909,6 +932,7 @@ mod tests {
         assert!(!repair(&legacy, None));
         std::fs::remove_dir(dir).unwrap();
         assert!(disabled && !downgrade);
+        assert!(disabled_overwrite && !live_overwrite);
         assert!(!other_program && !unknown && !native && !native_offline);
         assert_eq!(detached, [false, false, true, true]);
         assert_eq!(missing, [false, true, true, true]);

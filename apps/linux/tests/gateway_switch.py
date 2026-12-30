@@ -735,6 +735,24 @@ class GatewaySwitchFixture(GatewayFixture):
         del os.environ["XDG_CURRENT_DESKTOP"]
         gnome.unlink()
 
+        # A full uninstall also removes the desktop file. Keep its saved ID
+        # ahead of an indexed fallback so a reinstall can handle links again.
+        launcher.unlink()
+        generated.unlink()
+        cache.unlink(missing_ok=True)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler(indexed=bool(shutil.which("update-desktop-database")))
+        (installed / binary.name).symlink_to(binary)
+        write_launcher(f"{binary.name} %u")
+        expect_handler(launcher.name)
+        if preferences.read_bytes() != packaged:
+            raise RuntimeError("The fallback replaced the saved package selection")
+        (installed / binary.name).unlink()
+        write_launcher(binary.name)
+        record("restart preserves package priority across uninstall and reinstall")
+
         # No desktop-specific preference protects this fallback. Even its
         # desktop file disappears when the router's drive is unmounted.
         fallback = alternate / "saved-router.desktop"
