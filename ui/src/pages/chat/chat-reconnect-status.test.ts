@@ -80,11 +80,14 @@ it("explains how to keep or discard an unconfirmed copy without resending", asyn
     return row;
   });
   expect(status?.textContent).toBe(
-    "Delivery unknown. Check without resending. Leave it here to keep your message or play your recording. Discard removes only the local copy and unblocks the queue.",
+    "We couldn’t confirm this was sent. Check delivery won’t send it again. Discard removes your copy so the next message can go.",
   );
-  expect(status?.textContent).toContain("Delivery unknown");
-  expect(status?.textContent).toContain("without resending");
-  expect(status?.textContent).toContain("local copy");
+  expect(status?.textContent).toContain("couldn’t confirm");
+  expect(status?.textContent).toContain("won’t send it again");
+  expect(status?.textContent).toContain("removes your copy");
+  expect(view.querySelector(".chat-send-status")?.textContent).toBe(
+    status?.textContent + "Check delivery·Discard",
+  );
   expect(
     Array.from(view.querySelectorAll(".chat-send-status button"), (button) => button.textContent),
   ).toEqual(["Check delivery", "Discard"]);

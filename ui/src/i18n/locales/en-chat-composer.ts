@@ -235,7 +235,7 @@ const catalog = {
       retry: "Retry",
       checkDelivery: "Check delivery",
       deliveryUnknown:
-        "Delivery unknown. Check without resending. Leave it here to keep your message or play your recording. Discard removes only the local copy and unblocks the queue.",
+        "We couldn’t confirm this was sent. Check delivery won’t send it again. Discard removes your copy so the next message can go.",
       retryQueuedMessage: "Retry queued message",
       discard: "Discard",
       discardPendingMessage:
@@ -256,8 +256,7 @@ const catalog = {
         followup: "Queued",
         waitingForAutomation: "Waiting for automation to finish",
         waitingForBackground: "Waiting for background work to finish",
-        blockedByReview:
-          "Queue paused. Review or discard the earlier held message in the conversation.",
+        blockedByReview: "Waiting on an earlier message. Check or discard it to continue.",
         pausedByStop: "Queue paused",
         somePausedByStop: "{count} paused",
         paused: "Paused",

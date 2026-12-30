@@ -158,7 +158,7 @@ describe("chat composer steering queue", () => {
     const rows = all(container, "item");
     expect(rows).toHaveLength(1);
     expect(text(container, "global-state")).toBe(
-      "Queue paused. Review or discard the earlier held message in the conversation.",
+      "Waiting on an earlier message. Check or discard it to continue.",
     );
     expect(rows[0]?.getAttribute("data-chat-queue-item")).toBe("reset");
     expect(text(rows[0], "badge")).toBe(t("common.failed"));
