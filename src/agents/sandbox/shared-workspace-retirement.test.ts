@@ -532,6 +532,109 @@ it("keeps Gateway retirement running when the first waiting request is canceled"
   }
 });
 
+it("keeps concurrent SDK admissions with the same prefixes and different engines", async () => {
+  listed = false;
+  const alternate = structuredClone(config);
+  alternate.agents!.defaults!.sandbox!.docker!.containerPrefix = "alternate-";
+  alternate.agents!.entries = {
+    main: {},
+    other: { sandbox: { backend: "podman" } },
+  };
+  const inventory = createEnteredGate();
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "podman") {
+      return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
+    }
+    if (args[0] === "ps") {
+      await inventory.hold();
+    }
+    return original(engine, args, options);
+  });
+  vi.spyOn(prune, "runSandboxPrune").mockResolvedValue(undefined);
+  const gateway = prepareSandboxRegistryClose();
+  const prepareAgent = (agent: string) =>
+    ensureSandboxWorkspaceForSession({
+      config: alternate,
+      sessionKey: `agent:${agent}:private`,
+      workspaceDir,
+    });
+  const first = prepareAgent("main");
+  try {
+    await inventory.waitForEntry(first, "Docker inventory did not start");
+    const second = prepareSandboxWorkspaceAdmission(
+      resolveSandboxWorkspaceAdmissionConfig(alternate, "podman"),
+      () => {},
+    );
+    const outcomes = Promise.allSettled([first, second]);
+    inventory.release();
+    expect(await outcomes).toMatchObject([{ status: "fulfilled" }, { status: "fulfilled" }]);
+    await prepareAgent("other");
+    await prepareAgent("main");
+    expect(
+      vi
+        .mocked(execContainer)
+        .mock.calls.filter(([, args]) => args[0] === "ps")
+        .map(([engine]) => engine.id),
+    ).toEqual(["docker", "podman"]);
+  } finally {
+    inventory.release();
+    await gateway.drain();
+  }
+});
+
+it("isolates a failure from prefixes outside a waiting SDK admission", async () => {
+  listed = false;
+  config.agents!.entries = { main: {}, other: { sandbox: { backend: "podman" } } };
+  setRuntimeConfigSnapshot(config);
+  const alternate = structuredClone(config);
+  const sandbox = alternate.agents!.defaults!.sandbox!;
+  sandbox.backend = "podman";
+  sandbox.scope = "shared";
+  sandbox.docker!.containerPrefix = "alternate-";
+  alternate.agents!.entries!.main!.sandbox = { backend: "docker", scope: "session" };
+  const inventory = createEnteredGate();
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "podman") {
+      if (args[0] === "ps") {
+        await inventory.hold();
+        return result(`${id}\told-podman-shared\tlegacy-config\n`);
+      }
+      return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
+    }
+    return original(engine, args, options);
+  });
+  vi.spyOn(prune, "runSandboxPrune").mockResolvedValue(undefined);
+  const gateway = prepareSandboxRegistryClose();
+  const first = ensureSandboxWorkspaceForSession({
+    config: alternate,
+    sessionKey: "agent:other:private",
+    workspaceDir,
+  });
+  try {
+    await inventory.waitForEntry(first, "Podman inventory did not start");
+    const second = prepareSandboxWorkspaceAdmission(
+      resolveSandboxWorkspaceAdmissionConfig(alternate, "docker"),
+      () => {},
+    );
+    const outcomes = Promise.allSettled([first, second]);
+    inventory.release();
+    expect(await outcomes).toMatchObject([{ status: "rejected" }, { status: "fulfilled" }]);
+    await expectSandboxWorkspaceRecovery(first, /old-podman-shared.*no matching registry owner/u);
+    await expect(
+      ensureSandboxWorkspaceForSession({
+        config: alternate,
+        sessionKey: "agent:main:private",
+        workspaceDir,
+      }),
+    ).resolves.toBeDefined();
+  } finally {
+    inventory.release();
+    await gateway.drain();
+  }
+});
+
 it.each(["docker", "podman"] as const)(
   "does not contact a former %s target with only private or current shared runtimes",
   async (backend) => {

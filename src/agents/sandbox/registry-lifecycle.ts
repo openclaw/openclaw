@@ -45,6 +45,7 @@ type RuntimeSlot = {
   idle?: Deferred;
 };
 type EngineId = SandboxContainerEngine["id"];
+type WorkspaceEngineCheck = EngineId | `published:${EngineId}`;
 export type SandboxWorkspaceFileRoot = { root: Root; identity: DirectoryIdentity };
 export type SandboxWorkspaceOwnership = {
   workspace: Pick<Stats, "uid" | "gid">;
@@ -61,12 +62,7 @@ function workspaceSelectionKey(config: SandboxWorkspaceAdmissionConfig): string 
   return JSON.stringify([
     config.containerPrefix,
     config.browserPrefix,
-    config.published && [
-      config.engines.toSorted(),
-      config.published.containerPrefix,
-      config.published.browserPrefix,
-      config.published.engines.toSorted(),
-    ],
+    config.published && [config.published.containerPrefix, config.published.browserPrefix],
     process.env.DOCKER_HOST,
     process.env.DOCKER_CONTEXT,
     process.env.DOCKER_CONFIG,
@@ -86,13 +82,13 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const work = new GatewayRetainedWorkScope();
   const slots = new Map<string, RuntimeSlot>();
   const pruneCursor: SandboxPruneCursor = {};
-  let workspaceChecks = new Set<EngineId>();
+  let workspaceChecks = new Set<WorkspaceEngineCheck>();
   let workspaceDirectories: LruCache<PreparedDirectory> | undefined;
   let workspaceInventoryComplete = false;
   let workspaceSelection: { key: string; pending: number } | undefined;
   let workspaceCheck:
     | {
-        engines: readonly EngineId[];
+        checks: readonly WorkspaceEngineCheck[];
         selectionSignal: AbortSignal;
         callerOwned: boolean;
         privatePrune: Promise<true | { error: unknown } | undefined>;
@@ -206,6 +202,14 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       const engines = config.published
         ? [...new Set([...config.engines, ...config.published.engines])]
         : config.engines;
+      const checks: readonly WorkspaceEngineCheck[] = config.published
+        ? [
+            ...config.engines,
+            ...config.published.engines.map(
+              (engine): WorkspaceEngineCheck => `published:${engine}`,
+            ),
+          ]
+        : config.engines;
       const selection = workspaceSelectionKey(config);
       if (workspaceSelection?.key !== selection) {
         if (
@@ -220,7 +224,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         workspaceSelection = { key: selection, pending: 0 };
       }
       const selectionSignal = workspaceController.signal;
-      if (workspaceInventoryComplete && engines.every((engine) => workspaceChecks.has(engine))) {
+      if (workspaceInventoryComplete && checks.every((check) => workspaceChecks.has(check))) {
         return true;
       }
       const selected = workspaceSelection;
@@ -233,7 +237,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       void pending;
       for (;;) {
         selectionSignal.throwIfAborted();
-        if (workspaceInventoryComplete && engines.every((engine) => workspaceChecks.has(engine))) {
+        if (workspaceInventoryComplete && checks.every((check) => workspaceChecks.has(check))) {
           return true;
         }
         if (workspaceCheck && workspaceCheck.selectionSignal !== selectionSignal) {
@@ -291,8 +295,8 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
               };
             }
             assertCheckCurrent();
-            for (const engine of engines) {
-              workspaceChecks.add(engine);
+            for (const verified of checks) {
+              workspaceChecks.add(verified);
             }
             workspaceInventoryComplete = true;
             return undefined;
@@ -306,7 +310,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             workspaceCheck = undefined;
           });
           workspaceCheck = {
-            engines: [...engines],
+            checks: [...checks],
             selectionSignal,
             callerOwned: !gatewayOwned,
             privatePrune: privatePrune.promise,
@@ -364,7 +368,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         }
         assertCurrent();
         if (failure) {
-          if (check.engines.some((engine) => !engines.includes(engine))) {
+          if (check.checks.some((required) => !checks.includes(required))) {
             continue;
           }
           if (maintenance) {
