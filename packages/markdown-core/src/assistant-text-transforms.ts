@@ -148,6 +148,7 @@ export function scanLegacyBracketToolCallBlocks(
   text: string,
   codeRegions: ReturnType<typeof findCodeRegions>,
   preserveUnclosed = false,
+  onClosedPayload?: (start: number, end: number) => void,
 ): LegacyBracketBlockScan {
   let result = "";
   let cursor = 0;
@@ -186,6 +187,9 @@ export function scanLegacyBracketToolCallBlocks(
     }
     result += text.slice(cursor, openStart);
     cursor = closeMatch ? closeMatch.index + closeMatch[0].length : text.length;
+    if (closeMatch) {
+      onClosedPayload?.(openStart, cursor);
+    }
     if (cursor === text.length) {
       break;
     }

@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { consumeLineBreak, skipHorizontalWhitespace } from "../../tool-call-repair/src/grammar.js";
+import { scanLegacyBracketToolCallBlocks } from "./assistant-text-transforms.js";
 import { isInsideMarkdownCodeRegion as isInsideCode } from "./markdown-code-regions.js";
 import {
   findMarkdownCodeRegions as findCodeRegions,
@@ -156,14 +157,16 @@ export function stripBlockToolResults(
 ): readonly string[] {
   const source = blocks.map((block, index) => (separators[index] ?? "") + block).join("");
   const regions = findCodeRegions(source);
+  const protect = (start: number, end: number) => regions.push({ start, end, block: false });
   stripToolCallXmlTagsInternal(
     source,
     { stripFunctionCallsXmlPayloads: true },
     false,
     () => regions,
     undefined,
-    (start, end) => regions.push({ start, end, block: false }),
+    protect,
   );
+  scanLegacyBracketToolCallBlocks(source, regions, true, protect);
   let depth = 0;
   let reasoningStart = 0;
   for (const tag of scanReasoningTags(source).tags) {
@@ -175,7 +178,7 @@ export function stripBlockToolResults(
         reasoningStart = tag.index;
       }
     } else if (depth > 0 && --depth === 0) {
-      regions.push({ start: reasoningStart, end: tag.index + tag.text.length, block: false });
+      protect(reasoningStart, tag.index + tag.text.length);
     }
   }
   let offset = 0;

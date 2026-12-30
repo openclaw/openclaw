@@ -1434,6 +1434,10 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     ["Tool result: <think>", "<final>Counter B.</final>"],
+    [
+      '[TOOL_RESULT] {"output":"[Tool Result for ID previous]"} [/TOOL_RESULT]',
+      "<final>Counter B.</final>",
+    ],
     "Tool result: <think>\n<final>Counter B.</final>",
     "<think>I saw [TOOL_RESULT] {}</think><final>Counter B.</final>",
     "<think>I saw [Tool Result for ID lookup] earlier.</think><final>Counter B.</final>",
@@ -1466,6 +1470,12 @@ it.each<{
   { text: "`<|im_end|>`", enforce: false, recover: false, delivered: ["`<|im_end|>`"] },
   { text: "<tool_call>", enforce: false, recover: true, delivered: [answer] },
   { text: "Tool result: <final>Done.</final>", recover: true, delivered: [answer] },
+  {
+    text: "Tool result: <think>\nCounter B.",
+    enforce: false,
+    recover: false,
+    delivered: ["Counter B."],
+  },
   {
     text: "<final>Done.\nTool result: OK</final>\nOutside the answer.",
     recover: false,

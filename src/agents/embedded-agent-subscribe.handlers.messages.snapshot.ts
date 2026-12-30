@@ -112,9 +112,7 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
       }
       return hidden ? "" : preparedFinal ? preparedPart : visible;
     },
-    nativeToolMarkerBlocks.size
-      ? undefined
-      : (blocks) => prepareDeliveryBlocks(blocks, Boolean(ctx.params.enforceFinalTag)),
+    nativeToolMarkerBlocks.size ? undefined : prepareDeliveryBlocks,
   );
   const visibleBlockSource = blockSources
     .map(({ text, separator, finalAnswer }) => ({

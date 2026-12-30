@@ -53,24 +53,21 @@ function filterDeliveryText(source: string, stages = delivery): string {
   return text;
 }
 
-function prepareDeliveryText(source: string, enforceFinalTag: boolean): string {
+function prepareDeliveryText(source: string): string {
   if (!source.includes("<")) {
     return source;
   }
   const text = filterDeliveryText(source, closed);
-  return enforceFinalTag ? stripAssistantInternalTraceLines(text, true) : text;
+  return stripAssistantInternalTraceLines(text, true);
 }
 
-export function prepareDeliveryBlocks(
-  blocks: readonly string[],
-  enforceFinalTag: boolean,
-): readonly string[] {
+export function prepareDeliveryBlocks(blocks: readonly string[]): readonly string[] {
   if (!blocks.some((block) => block.includes("<") || block.includes("["))) {
     return blocks;
   }
   const assembled = assembleReplyBlocks(blocks);
   const source = assembled.filter(Boolean).join("\n");
-  const text = prepareDeliveryText(source, enforceFinalTag);
+  const text = prepareDeliveryText(source);
   if (source === text) {
     return assembled;
   }
@@ -82,7 +79,7 @@ export function resolveReplyDisposition(
   enforceFinalTag: boolean,
 ): { disposition: "empty" | "silent" } | { disposition: "visible"; text: string } {
   const answer = source.includes("<")
-    ? stripReasoningTagsFromMarkdown(prepareDeliveryText(source, enforceFinalTag), {
+    ? stripReasoningTagsFromMarkdown(prepareDeliveryText(source), {
         mode: "strict",
         scope: "all",
       })
