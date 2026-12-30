@@ -2500,6 +2500,7 @@ describe("keep-warm eligibility", () => {
               ? {
                   sent: {
                     throughEntryId: anchorEntryId,
+                    firstKeptEntryId: anchorEntryId,
                     tokensBefore: 0,
                     ended: Promise.resolve(),
                     end: () => {},

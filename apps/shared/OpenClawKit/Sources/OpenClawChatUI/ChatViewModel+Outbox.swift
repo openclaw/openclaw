@@ -1325,6 +1325,7 @@ extension OpenClawChatViewModel {
         // Every poll lands here; an equal write would still notify the views that read health.
         if ok != wasHealthy { self.healthOK = ok }
         if !ok {
+            self.hasWholeRoster = false
             // A later page comes from another connection.
             if wasHealthy { self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID }
             self.heldOutboxScopes.removeAll()
@@ -1344,7 +1345,7 @@ extension OpenClawChatViewModel {
                 self.reconcilePendingOutboxBranchScopes()
             } else if refreshSessionsOnReconnect {
                 let session = self.currentSessionSnapshot()
-                Task { await self.fetchSessions(limit: 50, sessionSnapshot: session) }
+                Task { await self.fetchSessions(limit: 50, sessionSnapshot: session, openChatOnly: true) }
             }
         }
     }
