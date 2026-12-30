@@ -393,8 +393,6 @@ export function projectScrubbedPlainTextToolCallMessage(params: {
         (name) => params.matcher.hasExactName(name),
         params.resolveProtectedRanges,
       );
-  // A quoting call parses short, so the removed text may be only part of it, or a call quoted
-  // in its argument. It cannot be delimited; its opening lines carry its identity.
   const endingCall = endsReply
     ? candidate.text.slice(last.start, last.end)
     : quoting

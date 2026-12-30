@@ -275,11 +275,6 @@ const LINE_CLOSE_PAIR_RE =
 const TEMPLATE_CALL_OPEN_RE =
   /^[^\S\n]*<function=([^<>\s]+)>[^\S\n]*\n[^\S\n]*<parameter=[^<>\n]+>[^\S\n]*\n/gm;
 
-// vLLM returns a Qwen call whose argument quotes call tags as plain text, and no parser can
-// delimit it. Qwen's template puts `<function=NAME>`, `<parameter=NAME>` and the final
-// `</parameter>` and `</function>` on their own lines, so when the text ends in such closers,
-// the call opens at the first such opener of an offered tool that no line-start closer pair
-// closes earlier; later openers sit inside its argument. Code never counts.
 export function findQuotingTextToolCallOpener(
   text: string,
   isOffered: (name: string) => boolean,
