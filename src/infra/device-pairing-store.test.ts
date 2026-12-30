@@ -5,6 +5,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-d
 import * as stateDb from "../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { executeDevicePairingRead as read } from "./device-pairing-read.kernel.js";
+import * as rowMapping from "./device-pairing-row-mapping.js";
 import {
   loadDevicePairingStoreState as loadState,
   loadPairedDevicePairingStoreRecordFromDatabase as loadPaired,
@@ -15,6 +16,7 @@ import {
   withDevicePairingStoreDatabase as withDatabase,
   type DevicePairingStoreState,
 } from "./device-pairing-store.js";
+import { verifyDeviceTokenInWorker } from "./device-pairing-tokens.kernel.js";
 import { updatePairedDeviceMetadata as updateMetadata } from "./device-pairing.js";
 import { runSqliteReadOperationSync } from "./sqlite-schema-facts.js";
 import {
@@ -98,6 +100,39 @@ test("invalidates retained pairing rows after a worker commit without freshness 
   expect(reads.counts).toEqual({ freshness: 0, paired: 1 });
 });
 
+test("records token use once per role per minute without changing the pairing revision", () => {
+  const node = { role: "node", token: "synthetic-node", scopes: [], createdAtMs: 1 };
+  const operator = { ...node, role: "operator", token: "synthetic-operator" };
+  initial.pairedByDeviceId.node = { ...nodeRecord, scopes: [], tokens: { node, operator } };
+  persistState(initial, baseDir, "paired");
+  const writes = trackReads({
+    device: /^update "device_pairing_paired"/iu,
+    revision: /^insert into "config_machine_state"/iu,
+  });
+  const verify = (entry: typeof node, nowMs: number) =>
+    write(() =>
+      withDatabase(database, () =>
+        verifyDeviceTokenInWorker({ ...entry, deviceId: "node", nowMs }),
+      ),
+    );
+  for (const nowMs of [100_000, 100_001, 159_999, 160_000]) {
+    expect(verify(node, nowMs)).toEqual({ ok: true });
+  }
+  expect(writes.counts).toEqual({ device: 2, revision: 0 });
+  expect(verify(node, 159_999)).toEqual({ ok: true });
+  expect(verify(operator, 160_001)).toEqual({ ok: true });
+  expect(verify({ ...node, token: "wrong" }, 220_000)).toEqual({
+    ok: false,
+    reason: "token-mismatch",
+  });
+  expect(writes.counts).toEqual({ device: 3, revision: 0 });
+  expect(loadPaired(database.db, "node")).toMatchObject({
+    tokens: { node: { lastUsedAtMs: 160_000 }, operator: { lastUsedAtMs: 160_001 } },
+    lastSeenAtMs: 160_001,
+    lastSeenReason: "device-token-auth",
+  });
+});
+
 test("exact pairing reads materialize only their device and never satisfy a full list", () => {
   const sibling = { ...nodeRecord, deviceId: "sibling", approvedAtMs: 2 };
   const pending = {
@@ -179,6 +214,9 @@ test.each([false, true])("keeps transaction-local reads uncached (rollback=%s)",
 });
 
 test.each([false, true])("isolates reused snapshots (rollback=%s)", (rollback) => {
+  const before = readSnapshot(database.db);
+  const encode = vi.spyOn(rowMapping, "toPairedRow");
+  const execute = vi.spyOn(database.db, "exec");
   const reads = trackReads({ paired: /^\s*select\b.*\b(?:from|join) "device_pairing_paired"/iu });
   const tokens = {
     operator: { token: "tok", role: "operator", scopes: ["operator.read"], createdAtMs: 2 },
@@ -193,6 +231,10 @@ test.each([false, true])("isolates reused snapshots (rollback=%s)", (rollback) =
         withDatabase(
           database,
           () => {
+            expect(updatePaired("node", () => ({ value: false }))).toBe(false);
+            expect(readSnapshot(database.db)).toEqual(before);
+            expect(encode).not.toHaveBeenCalled();
+            expect(reads.counts.paired).toBe(2);
             updatePaired("node", () => ({
               value: undefined,
               patch: { displayName: "Temporary name", tokens },
@@ -201,7 +243,6 @@ test.each([false, true])("isolates reused snapshots (rollback=%s)", (rollback) =
             state.pairedByDeviceId.sibling = expected.sibling;
             persistState(state, undefined, "paired");
             updatePaired("node", (device) => {
-              // The callback owns a copy; unpersisted edits must not enter its receipt.
               if (device) {
                 device.publicKey = "not-persisted";
               }
@@ -214,7 +255,7 @@ test.each([false, true])("isolates reused snapshots (rollback=%s)", (rollback) =
             expect(readState(database.db).pairedByDeviceId).toEqual(expected);
             expect(loadPaired(database.db, "constructor")).toBeNull();
             expect(loadPaired(database.db, "__proto__")).toBeNull();
-            expect(reads.counts.paired).toBe(1);
+            expect(reads.counts.paired).toBe(2);
             if (rollback) {
               throw new Error("rollback pairing snapshot");
             }
@@ -224,6 +265,11 @@ test.each([false, true])("isolates reused snapshots (rollback=%s)", (rollback) =
       ),
     );
   expectTransaction(operate, rollback, "rollback pairing snapshot");
+  expect(
+    execute.mock.calls
+      .map(([sql]) => sql)
+      .filter((sql) => /^(SAVEPOINT|RELEASE|ROLLBACK TO)\b/iu.test(sql)),
+  ).toEqual([]);
   const committed = readState(database.db).pairedByDeviceId;
   expect(committed).toEqual(rollback ? initial.pairedByDeviceId : expected);
 });

@@ -6,9 +6,11 @@ const record = (method) =>
   fs.appendFileSync("/proof/requests.jsonl", `${JSON.stringify({ method })}\n`);
 const reply = (id, result) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+const markReady = (value) => {
+  fs.writeFileSync("/proof/ready.tmp", value);
+  fs.renameSync("/proof/ready.tmp", "/proof/ready");
+};
 
-// Background work survives stdin EOF, as it can in a real MCP server. Container
-// removal must come from the transport's Docker custody, not this fixture.
 setInterval(() => {}, 1000);
 process.on("SIGTERM", () => record("fixture/sigterm-ignored"));
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
@@ -19,7 +21,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   }
   if (request.method === "initialize") {
     if (mode === "timeout") {
-      fs.writeFileSync("/proof/ready", "initialize-withheld");
+      markReady("initialize-withheld");
       return;
     }
     reply(request.id, {
@@ -28,8 +30,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       serverInfo: { name: "docker-custody-fixture", version: "1.0.0" },
     });
   } else if (request.method === "tools/list") {
-    // Let the external test inspect the real ID and injected labels before the
-    // CLI finishes discovery and immediately closes its transport.
     let released = false;
     const release = () => {
       if (released || !fs.existsSync("/proof/release")) {
@@ -40,7 +40,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       reply(request.id, { tools: [] });
     };
     const watcher = fs.watch("/proof", release);
-    fs.writeFileSync("/proof/ready", "tools/list");
+    markReady("tools/list");
     release();
   } else if (request.method === "ping") {
     reply(request.id, {});

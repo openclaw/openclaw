@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../api/gateway.ts";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { TEST_LINK_READER } from "../test-helpers/link-reader.ts";
 import type { LinkReaderHovercardProvider } from "./link-reader-hovercard.ts";
@@ -10,10 +10,7 @@ import { installTitleTooltips } from "./tooltip-title.ts";
 import { settleTooltip } from "./tooltip.test-support.ts";
 
 const runtimeLoad = vi.hoisted(() => {
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: pending, resolve: release } = Promise.withResolvers<void>();
   return { pending, release };
 });
 
@@ -88,7 +85,6 @@ it("reserves supported GitHub titles through cold loading, failures, recovery an
     expect(anchor.hasAttribute("aria-controls")).toBe(false);
   };
   try {
-    // Install the real bootstrap after the title adapter: listener order must not matter.
     expect(customElements.get(tag)).toBeUndefined();
     await import("./link-reader-hovercard-registration.ts");
     anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
@@ -128,7 +124,6 @@ it("reserves supported GitHub titles through cold loading, failures, recovery an
     expect(anchor.getAttribute("aria-expanded")).toBe("true");
     expect(titleIsOpen()).toBe(false);
 
-    // An icon-only cached permalink still gets its name from title while native hints stay blank.
     const icon = document.createElement("a");
     icon.href = href + "#issuecomment-12";
     icon.title = "Issue details";
@@ -238,7 +233,6 @@ it("keeps rendered GitHub links free of native titles across preview closure and
   pointer(anchor, "pointerover");
   await customElements.whenDefined(tag);
   await vi.advanceTimersByTimeAsync(1_000);
-  // The real lazy bootstrap requires browser :hover; focus supplies intent in jsdom.
   anchor.focus();
   await vi.advanceTimersByTimeAsync(0);
   expect(document.querySelector(".link-reader-hovercard")?.textContent).toContain("Preview ready");

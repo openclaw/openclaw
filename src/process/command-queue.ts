@@ -1,11 +1,20 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
+import { TranscriptContinuationUnsupportedError } from "../agents/model-fallback-transcript-error.js";
+import {
+  isAgentRunDirectAbortReason,
+  resolveAgentRunErrorLifecycleFields,
+} from "../agents/run-termination.js";
+import { isSessionWorkStartInvalidatedError } from "../config/sessions/work-start-error.js";
 import { formatErrorMessage, readErrorName, toErrorObject } from "../infra/errors.js";
+import { readOperatorAuthorityFailure } from "../infra/operator-authority-error.js";
 import {
   diagnosticLogger as diag,
   logLaneDequeue,
   logLaneEnqueue,
 } from "../logging/diagnostic-runtime.js";
+import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
   applyCommandLaneCapacity,
@@ -28,11 +37,7 @@ import {
   type QueueEntry,
   type QueuePriority,
 } from "./command-queue.state.js";
-import type {
-  CommandLaneSnapshot,
-  CommandQueueEnqueueOptions,
-  CommandQueueTaskDeadline,
-} from "./command-queue.types.js";
+import type { CommandLaneSnapshot, CommandQueueAdmissionOptions } from "./command-queue.types.js";
 import { isExpectedRunCancellation } from "./expected-run-cancellation.js";
 import {
   GatewayDrainingError,
@@ -47,29 +52,18 @@ export {
   markGatewayRestartDraining as markGatewayDraining,
 } from "./gateway-work-admission.js";
 export type { CommandLaneSnapshot } from "./command-queue.types.js";
-/**
- * Dedicated error type thrown when an active command exceeds its caller-owned
- * lane timeout. The underlying task may still be unwinding, but the lane is
- * released so queued work is not blocked forever.
- */
 export class CommandLaneTaskTimeoutError extends Error {
   constructor(
     lane: string,
     details:
-      | { cause: "task-budget"; elapsedMs: number; taskBudgetMs: number }
       | { cause: "owner-deadline"; elapsedMs: number; taskBudgetMs: number }
-      | { cause: "progress-idle"; elapsedMs: number; idleMs: number; taskBudgetMs: number }
       | { cause: "abort-grace"; elapsedMs: number; graceMs: number; taskBudgetMs: number }
       | { cause: "release-signal"; elapsedMs: number; taskBudgetMs: number },
   ) {
     const message = (() => {
       switch (details.cause) {
-        case "task-budget":
-          return `elapsed ${details.elapsedMs}ms reached task budget ${details.taskBudgetMs}ms`;
         case "owner-deadline":
           return `owner deadline reached after ${details.elapsedMs}ms`;
-        case "progress-idle":
-          return `no progress for ${details.idleMs}ms (task budget ${details.taskBudgetMs}ms, elapsed ${details.elapsedMs}ms)`;
         case "abort-grace":
           return `abort grace ${details.graceMs}ms elapsed (task budget ${details.taskBudgetMs}ms, elapsed ${details.elapsedMs}ms)`;
         case "release-signal":
@@ -93,16 +87,52 @@ export function isCommandLaneTaskTimeoutError(err: unknown, lane?: string): bool
   return lane === undefined || err.message.includes(`Command lane "${lane}" task timed out`);
 }
 
-function isExpectedNonErrorLaneFailure(err: unknown): boolean {
+function isExpectedNonErrorLaneFailure(err: unknown, signal?: AbortSignal): boolean {
+  const reason = err instanceof Error && err.name === "AbortError" ? (err.cause ?? err) : err;
   return (
-    (err instanceof Error && err.name === "LiveSessionModelSwitchError") ||
+    (isAgentRunDirectAbortReason(reason) &&
+      resolveAgentRunErrorLifecycleFields(reason, undefined).stopReason === "stop") ||
+    (signal?.aborted === true &&
+      reason === signal.reason &&
+      reason instanceof DOMException &&
+      reason.name === "AbortError") ||
+    (err instanceof Error &&
+      (err.name === "LiveSessionModelSwitchError" ||
+        err.name === "MemoryFlushToolsUnavailableError")) ||
     isExpectedRunCancellation(err)
   );
 }
 
+const runningLaneTask = new AsyncLocalStorage<QueueEntry>();
+const laneTaskParents = new WeakMap<QueueEntry, QueueEntry>();
+const laneFailureReporters = new WeakMap<object, QueueEntry[]>();
+
+function isNestedLaneTask(entry: QueueEntry, ancestor: QueueEntry): boolean {
+  for (let parent = laneTaskParents.get(entry); parent; parent = laneTaskParents.get(parent)) {
+    if (parent === ancestor) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function claimLaneFailureReport(err: unknown, entry: QueueEntry): boolean {
+  if (typeof err !== "object" || err === null) {
+    return true;
+  }
+  const reporters = laneFailureReporters.get(err);
+  if (reporters?.some((reporter) => isNestedLaneTask(reporter, entry))) {
+    return false;
+  }
+  if (reporters) {
+    reporters.push(entry);
+  } else {
+    laneFailureReporters.set(err, [entry]);
+  }
+  return true;
+}
+
 function isQuietProbeLane(lane: string): boolean {
-  // setup-inference.ts retains its temp session key, so its derived session lane
-  // needs the same expected-failure treatment as the explicit probe lane.
   return (
     lane.startsWith("auth-probe:") ||
     lane.startsWith("session:probe-") ||
@@ -121,7 +151,6 @@ function retireIdleScopedCommandLane(state: LaneState): void {
     state.queue.length > 0 ||
     (!state.lane.startsWith(SUBAGENT_LANE_PREFIX) &&
       (state.maxConcurrent !== 1 ||
-        // Setup-probe lanes bound setup concurrency; they do not order session turns.
         (!state.lane.startsWith("session:probe-") &&
           !state.lane.startsWith("nested:") &&
           !state.lane.startsWith("cli:") &&
@@ -131,14 +160,12 @@ function retireIdleScopedCommandLane(state: LaneState): void {
   }
 
   const lanes = getQueueState().lanes;
-  // A completed generation may race a recreated lane. Only retire the exact
-  // idle scoped state after its pump has released the draining guard.
   if (lanes.get(state.lane) === state) {
     lanes.delete(state.lane);
   }
 }
 
-function resolveQueuePriority(priority: CommandQueueEnqueueOptions["priority"]): QueuePriority {
+function resolveQueuePriority(priority: CommandQueueAdmissionOptions["priority"]): QueuePriority {
   switch (priority) {
     case "foreground":
       return 1;
@@ -146,154 +173,6 @@ function resolveQueuePriority(priority: CommandQueueEnqueueOptions["priority"]):
       return -1;
     default:
       return 0;
-  }
-}
-
-async function runQueueEntryTask(entry: QueueEntry, lane: string): Promise<unknown> {
-  const taskPromise = Promise.resolve().then(() => entry.task());
-  const taskTimeoutMs = entry.taskTimeoutMs;
-  if (taskTimeoutMs === undefined) {
-    return await taskPromise;
-  }
-
-  const taskTimeoutAbortGraceMs = entry.taskTimeoutAbortGraceMs ?? taskTimeoutMs;
-  const startedAtMs = Date.now();
-  const readLastProgressAtMs = () => {
-    let value: number | undefined;
-    try {
-      value = entry.taskTimeoutProgressAtMs?.();
-    } catch (err) {
-      diag.warn(`lane task timeout progress callback failed: lane=${lane} error="${String(err)}"`);
-    }
-    return typeof value === "number" && Number.isFinite(value) && value > 0
-      ? Math.max(startedAtMs, Math.floor(value))
-      : startedAtMs;
-  };
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-  let removeAbortListener: (() => void) | undefined;
-  let removeReleaseListener: (() => void) | undefined;
-  let removeDeadlineListener: (() => void) | undefined;
-  let ownerDeadline: CommandQueueTaskDeadline | undefined;
-  let closed = false;
-  let timedOut = false;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    const elapsedSinceStartMs = () => Math.max(0, Date.now() - startedAtMs);
-    const rejectForTimeout = (
-      details:
-        | { cause: "task-budget" }
-        | { cause: "owner-deadline" }
-        | { cause: "progress-idle"; idleMs: number }
-        | { cause: "abort-grace"; graceMs: number }
-        | { cause: "release-signal" },
-    ) => {
-      timedOut = true;
-      reject(
-        new CommandLaneTaskTimeoutError(lane, {
-          ...details,
-          elapsedMs: elapsedSinceStartMs(),
-          taskBudgetMs: taskTimeoutMs,
-        }),
-      );
-    };
-    const armTimer = (delayMs: number, onTimeout: () => void) => {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
-      if (delayMs <= 0) {
-        onTimeout();
-        return;
-      }
-      timeoutHandle = setTimeout(onTimeout, clampPositiveTimerTimeoutMs(delayMs));
-      timeoutHandle.unref?.();
-    };
-    const armProgressTimeout = () => {
-      if (ownerDeadline?.kind === "unlimited") {
-        return;
-      }
-      const elapsedMs = Math.max(0, Date.now() - readLastProgressAtMs());
-      const remainingMs = ownerDeadline
-        ? ownerDeadline.deadlineAtMs - Date.now()
-        : taskTimeoutMs - elapsedMs;
-      if (remainingMs <= 0) {
-        rejectForTimeout(
-          ownerDeadline
-            ? { cause: "owner-deadline" }
-            : entry.taskTimeoutProgressAtMs
-              ? { cause: "progress-idle", idleMs: elapsedMs }
-              : { cause: "task-budget" },
-        );
-        return;
-      }
-      armTimer(remainingMs, armProgressTimeout);
-    };
-    const armAbortTimeout = () => {
-      const abortStartedAtMs = Date.now();
-      armTimer(taskTimeoutAbortGraceMs, () =>
-        rejectForTimeout({
-          cause: "abort-grace",
-          graceMs: Math.max(0, Date.now() - abortStartedAtMs),
-        }),
-      );
-    };
-    const abortSignal = entry.taskTimeoutAbortSignal;
-    const releaseSignal = entry.taskTimeoutReleaseSignal;
-    const onRelease = () => {
-      removeReleaseListener?.();
-      rejectForTimeout({ cause: "release-signal" });
-    };
-    if (releaseSignal?.aborted) {
-      onRelease();
-      return;
-    }
-    if (releaseSignal) {
-      releaseSignal.addEventListener("abort", onRelease, { once: true });
-      removeReleaseListener = () => releaseSignal.removeEventListener("abort", onRelease);
-    }
-    if (abortSignal?.aborted) {
-      armAbortTimeout();
-      return;
-    }
-    armProgressTimeout();
-    if (abortSignal) {
-      const onAbort = () => {
-        removeAbortListener?.();
-        armAbortTimeout();
-      };
-      abortSignal.addEventListener("abort", onAbort, { once: true });
-      removeAbortListener = () => abortSignal.removeEventListener("abort", onAbort);
-    }
-    removeDeadlineListener = entry.taskTimeoutSubscribe?.((deadline) => {
-      // The exact queue entry owns this handoff. Cancellation and cleanup always win.
-      if (closed || timedOut || abortSignal?.aborted || releaseSignal?.aborted) {
-        return;
-      }
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
-      ownerDeadline = deadline;
-      armProgressTimeout();
-    });
-  });
-
-  try {
-    return await Promise.race([taskPromise, timeoutPromise]);
-  } catch (err) {
-    if (timedOut) {
-      void taskPromise.catch((lateErr: unknown) => {
-        diag.warn(
-          `lane task rejected after timeout: lane=${lane} timeoutMs=${taskTimeoutMs} error="${String(lateErr)}"`,
-        );
-      });
-    }
-    throw err;
-  } finally {
-    closed = true;
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-    }
-    removeAbortListener?.();
-    removeReleaseListener?.();
-    removeDeadlineListener?.();
   }
 }
 
@@ -324,12 +203,10 @@ function drainLane(
       const activeBeforeStart = state.activeTasks.size;
       const taskId = getQueueState().nextTaskId++;
       const taskGeneration = state.generation;
-      // Commit the admission before invoking callbacks or logging. Both can
-      // synchronously re-enter the queue, and the shared budget must already
-      // account for this task when that nested admission is evaluated.
-      state.activeTasks.set(taskId, entry.sessionTarget);
-      started += 1;
       const startTime = Date.now();
+      entry.startedAt = startTime;
+      state.activeTasks.set(taskId, entry);
+      started += 1;
       void (async () => {
         try {
           if (waitedMs >= entry.warnAfterMs) {
@@ -345,10 +222,8 @@ function drainLane(
             );
           }
           logLaneDequeue(lane, waitedMs, state.queue.length);
-          return await runQueueEntryTask(entry, lane);
+          return await Promise.resolve().then(() => entry.task());
         } finally {
-          // Admission diagnostics and task cleanup can throw too. Release and
-          // pump exactly once, without letting an old generation free new work.
           if (taskGeneration === state.generation) {
             state.activeTasks.delete(taskId);
             drainReadyCommandLane(lane, state);
@@ -361,15 +236,35 @@ function drainLane(
           },
           (err: unknown) => {
             entry.reject(err);
-            const isProbeLane = isQuietProbeLane(lane);
-            if (!isProbeLane && !isExpectedNonErrorLaneFailure(err)) {
-              diag.error(
-                `lane task error: lane=${lane} durationMs=${Date.now() - startTime} error=${JSON.stringify(formatErrorMessage(err))}`,
-                { errorName: readErrorName(err) || undefined, ...entry.taskIdentity },
-              );
-            } else if (!isProbeLane) {
+            const taskIdentity =
+              entry.taskIdentity?.modelFallbackCandidate &&
+              collectNestedErrorCandidates(err).some(isSessionWorkStartInvalidatedError)
+                ? { ...entry.taskIdentity, modelFallbackCandidate: false }
+                : entry.taskIdentity;
+            const quietFailure =
+              isQuietProbeLane(lane) ||
+              (taskIdentity?.taskKind === "plugin-session-fork" &&
+                isAgentHarnessPreflightError(err) &&
+                err.code === "SIDE_QUESTION_UNAVAILABLE") ||
+              (taskIdentity?.modelFallbackCandidate &&
+                (readErrorName(err) === "FailoverError" ||
+                  err instanceof TranscriptContinuationUnsupportedError));
+            if (quietFailure) {
+              return;
+            }
+            if (isExpectedNonErrorLaneFailure(err, entry.abortSignal)) {
               diag.debug(
                 `lane task interrupted: lane=${lane} durationMs=${Date.now() - startTime} reason="${String(err)}"`,
+              );
+            } else if (claimLaneFailureReport(err, entry)) {
+              diag.error(
+                `lane task error: lane=${lane} durationMs=${Date.now() - startTime} error=${JSON.stringify(formatErrorMessage(err))}`,
+                {
+                  errorName: readErrorName(err) || undefined,
+                  ...taskIdentity,
+                  ...readOperatorAuthorityFailure(err),
+                  ...readSessionWatchdogFailure(err),
+                },
               );
             }
           },
@@ -380,9 +275,7 @@ function drainLane(
               `lane task diagnostics failed after settlement: lane=${lane} taskId=${taskId} generation=${taskGeneration}`,
               entry.taskIdentity,
             );
-          } catch {
-            // A broken diagnostic sink cannot undo settlement or stop the pump.
-          }
+          } catch {}
         });
     }
   } finally {
@@ -398,7 +291,6 @@ function drainReadyCommandLane(lane: string, completedState?: LaneState): void {
       drainCommandLaneGroup(lane, drainLane);
       return;
     }
-    // An older completion must not retire a recreated lane that it never owned.
     drainLane(lane, Number.POSITIVE_INFINITY, completedState);
   });
 }
@@ -409,8 +301,6 @@ function updateLaneConcurrency(lane: string, maxConcurrent: number): LaneState[]
   state.maxConcurrent = Math.max(minConcurrent, Math.floor(maxConcurrent));
   const updated = [state];
   if (lane === "subagent") {
-    // The named lane owns the setting; each spawning session gets its own
-    // capacity. Publish every existing queue's new width before admitting work.
     for (const scoped of getQueueState().lanes.values()) {
       if (
         scoped.lane.startsWith(SUBAGENT_LANE_PREFIX) &&
@@ -424,17 +314,11 @@ function updateLaneConcurrency(lane: string, maxConcurrent: number): LaneState[]
   return updated;
 }
 
-/**
- * Publish lane widths and groups before draining: per-lane setters could admit
- * work before its group budget exists. Grouped callers must use this transaction.
- */
 export function publishLaneConfiguration(config: {
   lanes?: Readonly<Record<string, number>>;
   groups?: Readonly<Record<string, CommandLaneGroupSpec>>;
-  /** Groups to remove as part of the same transaction. */
   clearGroups?: readonly string[];
 }): void {
-  // Validate before mutation so a rejected group cannot leave widened lanes behind.
   const validated = Object.entries(config.groups ?? {}).map(([group, spec]) =>
     validateCommandLaneGroupSpec(group, spec),
   );
@@ -494,7 +378,7 @@ export function setCommandLaneConcurrency(lane: string, maxConcurrent: number) {
 export function enqueueCommandInLane<T>(
   lane: string,
   task: () => Promise<T>,
-  opts?: CommandQueueEnqueueOptions,
+  opts?: CommandQueueAdmissionOptions,
 ): Promise<T> {
   if (opts?.abortSignal?.aborted) {
     return Promise.reject(toErrorObject(opts.abortSignal.reason, "Queued command aborted"));
@@ -504,7 +388,7 @@ export function enqueueCommandInLane<T>(
     return Promise.reject(new GatewayDrainingError());
   }
   const runInAsyncContext = AsyncLocalStorage.snapshot();
-  const { onWait, taskTimeoutProgressAtMs, taskTimeoutSubscribe } = opts ?? {};
+  const { onWait } = opts ?? {};
   const cleaned = normalizeLane(lane);
   const warnAfterMs = opts?.warnAfterMs ?? 2_000;
   const state = getLaneState(cleaned);
@@ -513,7 +397,11 @@ export function enqueueCommandInLane<T>(
   }
   return new Promise<T>((resolve, reject) => {
     const entry: QueueEntry = {
-      task: () => runInAsyncContext(runWithGatewayRootWorkReadmission, task),
+      lane: cleaned,
+      task: () =>
+        runInAsyncContext(() =>
+          runningLaneTask.run(entry, runWithGatewayRootWorkReadmission, task),
+        ),
       resolve: (value) => resolve(value as T),
       reject,
       enqueuedAt: Math.floor(performance.now()),
@@ -523,29 +411,19 @@ export function enqueueCommandInLane<T>(
       queuedAheadAtEnqueue: 0,
       activeAheadAtEnqueue: 0,
       taskIdentity: opts?.taskIdentity ? { ...opts.taskIdentity } : undefined,
+      abortSignal: opts?.abortSignal,
       sessionTarget: opts?.sessionTarget ? { ...opts.sessionTarget } : undefined,
-      taskTimeoutMs: clampPositiveTimerTimeoutMs(opts?.taskTimeoutMs),
-      taskTimeoutProgressAtMs: taskTimeoutProgressAtMs
-        ? () => runInAsyncContext(taskTimeoutProgressAtMs)
-        : undefined,
-      taskTimeoutSubscribe: taskTimeoutSubscribe
-        ? (onDeadline) => {
-            const unsubscribe = runInAsyncContext(taskTimeoutSubscribe, onDeadline);
-            return () => runInAsyncContext(unsubscribe);
-          }
-        : undefined,
-      taskTimeoutAbortSignal: opts?.taskTimeoutAbortSignal,
-      taskTimeoutAbortGraceMs: clampPositiveTimerTimeoutMs(opts?.taskTimeoutAbortGraceMs),
-      taskTimeoutReleaseSignal: opts?.taskTimeoutReleaseSignal,
       onWait: onWait ? (...args) => runInAsyncContext(onWait, ...args) : undefined,
     };
+    const parentTask = runningLaneTask.getStore();
+    if (parentTask) {
+      laneTaskParents.set(entry, parentTask);
+    }
     entry.queuedAheadAtEnqueue = enqueueLaneQueue(state.queue, entry);
     entry.activeAheadAtEnqueue = state.activeTasks.size;
     const signal = opts?.abortSignal;
     if (signal) {
       const onAbort = () => {
-        // The once-listener is already detached. Searching for it again scans
-        // the remaining listeners when many entries share one abort signal.
         entry.releaseQueuedAbort = undefined;
         if (removeLaneQueueEntry(state.queue, entry)) {
           entry.reject(toErrorObject(signal.reason, "Queued command aborted"));
@@ -559,7 +437,7 @@ export function enqueueCommandInLane<T>(
     drainReadyCommandLane(cleaned);
     if (entry.queued) {
       try {
-        opts?.onQueued?.();
+        opts?.onQueued?.(entry);
       } catch (err) {
         diag.error(`lane onQueued callback failed: lane=${cleaned} error="${String(err)}"`);
       }
@@ -567,31 +445,12 @@ export function enqueueCommandInLane<T>(
   });
 }
 
-export function getQueueSize(
-  lane: string = CommandLane.Main,
-  matches?: (target: CommandQueueEnqueueOptions["sessionTarget"]) => boolean,
-) {
+export function getQueueSize(lane: string = CommandLane.Main) {
   const state = getQueueState().lanes.get(normalizeLane(lane));
   if (!state) {
     return 0;
   }
-  if (!matches) {
-    return getLaneDepth(state);
-  }
-  let count = 0;
-  for (const queue of [state.queue.foreground, state.queue.normal, state.queue.background]) {
-    for (let entry = queue.head; entry; entry = entry.next) {
-      if (matches(entry.sessionTarget)) {
-        count += 1;
-      }
-    }
-  }
-  for (const target of state.activeTasks.values()) {
-    if (matches(target)) {
-      count += 1;
-    }
-  }
-  return count;
+  return getLaneDepth(state);
 }
 
 export function getCommandLaneSnapshot(lane: string = CommandLane.Main): CommandLaneSnapshot {
@@ -612,12 +471,10 @@ export function getCommandLaneSnapshot(lane: string = CommandLane.Main): Command
         }
       : {}),
   };
-  // Missing or retired lanes can still be group members; never recreate them to read capacity.
   applyCommandLaneCapacity(snapshot);
   return snapshot;
 }
 
-/** Per-lane work totals for every live lane; diagnostics composition lives in command-lane-diagnostics.ts. */
 export function listCommandLaneTotals() {
   return [...getQueueState().lanes.values()].map((state) => ({
     lane: state.lane,
@@ -634,10 +491,6 @@ export function getTotalQueueSize() {
   return total;
 }
 
-/**
- * SIGUSR2 may abandon finally blocks. Retire old active generations while
- * preserving and immediately draining queued user work under the reset state.
- */
 export function resetAllLanes(): void {
   const queueState = getQueueState();
   resetGatewayWorkAdmission();
@@ -650,7 +503,6 @@ export function resetAllLanes(): void {
       lanesToDrain.push(state.lane);
     }
   }
-  // Drain after the full reset pass so all lanes are in a clean state first.
   for (const lane of lanesToDrain) {
     drainReadyCommandLane(lane);
   }

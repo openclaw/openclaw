@@ -5,8 +5,10 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { normalizeSqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { readAgentDeletionJournalInDatabase } from "../../state/agent-deletion-journal.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateDatabase } from "../../state/openclaw-state-db.generated.js";
 import { hasCanonicalCronDeliveryMode } from "./delivery-codec.js";
 import { loadedCronStoreFromRows, loadCronRows } from "./row-codec.js";
@@ -17,6 +19,8 @@ import type {
   CronRunReceiptHandle,
   CronRunReceiptRecoveryCandidate,
   CronRunReceiptStatus,
+  CronRunWindows,
+  CronRunWindowsReadCommand,
 } from "./run-receipt.types.js";
 
 export type CronRunReceiptDatabase = Pick<OpenClawStateDatabase, "cron_run_receipts">;
@@ -50,6 +54,7 @@ export function receiptFromRow(row: CronRunReceiptRow): CronRunReceipt {
     startedAtMs: row.started_at_ms,
     finishedAtMs: row.finished_at_ms,
     ...(row.error_text ? { error: row.error_text } : {}),
+    ...(row.delivery_attempt_state === "not-started" ? { deliveryNotStarted: true as const } : {}),
   };
 }
 
@@ -78,7 +83,6 @@ function matchesCronRunReceiptOwner(
   );
 }
 
-/** Current receipt, definition and deletion facts share one native read snapshot. */
 export function readCronRunReceiptCurrentFactsInDatabase(
   database: EngineConnection,
   command: CronRunReceiptCurrentReadCommand,
@@ -115,7 +119,6 @@ export function readCronRunReceiptCurrentFactsInDatabase(
   });
 }
 
-/** Observe existing receipts without the writable owner's first-use initialization. */
 export function readActiveCronRunReceiptsInDatabase(
   database: EngineConnection,
   storeKey: string | undefined,
@@ -134,4 +137,37 @@ export function readActiveCronRunReceiptsInDatabase(
   return rows
     .filter((row) => selected.has(row.job_id))
     .map((row) => receiptHandle(receiptFromRow(row)));
+}
+
+export function readCronRunWindowsInDatabase(
+  database: EngineConnection,
+  command: Pick<CronRunWindowsReadCommand, "jobIds" | "sessionKeys">,
+): CronRunWindows {
+  if (
+    command.jobIds.length === 0 ||
+    !tableExists(database, "cron_run_receipts") ||
+    !tableExists(database, "task_runs")
+  ) {
+    return { open: [], finished: [] };
+  }
+  return runSqliteReadSnapshotSync(database, () => ({
+    open: readActiveCronRunReceiptsInDatabase(database, undefined, command.jobIds).map(
+      ({ jobId, startedAtMs }) => ({ jobId, startedAtMs }),
+    ),
+    finished: executeSqliteQuerySync(
+      database,
+      getNodeSqliteKysely<Pick<OpenClawStateDatabase, "task_runs">>(database)
+        .selectFrom("task_runs")
+        .select(["child_session_key", "started_at", "ended_at"])
+        .where("runtime", "=", "cron")
+        .where("source_id", "in", sqliteStringSet(command.jobIds))
+        .where("child_session_key", "in", sqliteStringSet(command.sessionKeys)),
+    ).rows.flatMap((row) => {
+      const startedAtMs = normalizeSqliteNumber(row.started_at);
+      const finishedAtMs = normalizeSqliteNumber(row.ended_at);
+      return row.child_session_key && startedAtMs !== undefined && finishedAtMs !== undefined
+        ? [{ sessionKey: row.child_session_key, startedAtMs, finishedAtMs }]
+        : [];
+    }),
+  }));
 }

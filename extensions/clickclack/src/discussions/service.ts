@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import type { OpenClawPluginGatewayEvents, PluginRuntime } from "openclaw/plugin-sdk/core";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
@@ -7,6 +6,7 @@ import type {
   SessionDiscussionInfo,
   SessionDiscussionProvider,
 } from "openclaw/plugin-sdk/session-discussion";
+import { resolveClickClackAccountAsync } from "../accounts.js";
 import { createClickClackClient, type ClickClackClient } from "../http-client.js";
 import { findClickClackWorkspace } from "../resolve.js";
 import type { CoreConfig, ResolvedClickClackAccount } from "../types.js";
@@ -14,13 +14,11 @@ import {
   clearDiscussionBindingGeneration,
   getPendingDiscussionOpen,
   listPendingDiscussionOpens,
-  type PendingDiscussionOpen,
 } from "./binding-generation.js";
 import { DetachedDiscussionBindingRetention } from "./binding-retention.js";
 import {
   attachBindingToCurrentActiveSession,
   getClickClackDiscussionBindingStore,
-  MAX_RETAINED_DETACHED_DISCUSSION_BINDINGS,
   readDiscussionSessionEntry,
   type ClickClackDiscussionBinding,
   type ClickClackDiscussionBindingStore,
@@ -29,7 +27,9 @@ import { controlSessionUrl } from "./control-session-url.js";
 import {
   discussionAccounts,
   discussionInfoForBinding,
-  resolveDiscussionBindingAccount,
+  prepareDiscussionBindingAccount,
+  resolvePreparedDiscussionBindingAccount,
+  isDiscussionAccountCurrent,
   type DiscussionBindingAccountResolution,
 } from "./eligibility.js";
 import { getClickClackDiscussionInstallationId } from "./installation.js";
@@ -38,9 +38,7 @@ import {
   resolveDiscussionLabel,
   truncateDiscussionDisplayTitle,
 } from "./naming.js";
-import { DiscussionReconcileScheduler } from "./reconcile-scheduler.js";
 import {
-  clearClickClackDiscussionChannelRevoked,
   isClickClackDiscussionChannelRevokedAsync,
   markClickClackDiscussionChannelRevoked,
   prepareClickClackDiscussionChannelRevocation,
@@ -48,6 +46,7 @@ import {
 import { readDiscussionHistory } from "./service-history.js";
 import {
   assertChannelPatch,
+  finalizePendingDiscussionBinding,
   reconcilePendingDiscussionOpen,
   openClickClackDiscussionBinding,
   renameDiscussionChannel,
@@ -55,12 +54,9 @@ import {
 import { prepareDiscussionSessionEntry } from "./session-authority.js";
 
 const RECONCILE_INTERVAL_MS = 60_000;
-type DiscussionServiceOptions = {
-  clientFactory?: (account: ResolvedClickClackAccount) => ClickClackClient;
-  installationId?: string;
-  bindingGenerationFactory?: () => string;
-  maxRetainedDetachedBindings?: number;
-};
+const RECONCILE_DEBOUNCE_MS = 250;
+const RECONCILE_RETRY_MS = 1_000;
+const RECONCILE_RETRY_MAX_MS = 60_000;
 
 type DiscussionBindingUseResolution = DiscussionBindingAccountResolution | { state: "retargeted" };
 
@@ -70,32 +66,25 @@ export class ClickClackDiscussionService {
   readonly #store: ClickClackDiscussionBindingStore;
   readonly #clientFactory: (account: ResolvedClickClackAccount) => ClickClackClient;
   #installationId: string | undefined;
-  readonly #bindingGenerationFactory: () => string;
   readonly #detachedBindings: DetachedDiscussionBindingRetention;
   readonly #sessionQueue = new KeyedAsyncQueue();
   #scheduler: PluginServiceSchedulerV1 | undefined;
-  #reconcileScheduler: DiscussionReconcileScheduler | undefined;
+  #scheduleReconcile: ((sessionKey: string, delayMs?: number) => void) | undefined;
   readonly #withChannelMutationLock = createAsyncLock();
   #timer: ReturnType<PluginServiceSchedulerV1["schedule"]> | undefined;
-  #reconcileAllPromise: Promise<void> | undefined;
   #unsubscribeSessionsChanged: (() => void) | undefined;
   #closed = false;
-  #activation = 0;
   #cleanupPromise: Promise<void> | undefined;
   readonly #operations = new Set<Promise<unknown>>();
 
-  constructor(runtime: PluginRuntime, options: DiscussionServiceOptions = {}) {
+  constructor(runtime: PluginRuntime) {
     this.#runtime = runtime;
     this.#store = getClickClackDiscussionBindingStore(runtime);
-    this.#clientFactory =
-      options.clientFactory ??
-      ((account) => createClickClackClient({ baseUrl: account.apiEndpoint, token: account.token }));
-    this.#installationId = options.installationId;
-    this.#bindingGenerationFactory = options.bindingGenerationFactory ?? randomUUID;
+    this.#clientFactory = (account) =>
+      createClickClackClient({ baseUrl: account.apiEndpoint, token: account.token });
     this.#detachedBindings = new DetachedDiscussionBindingRetention({
       runtime,
       store: this.#store,
-      maxRetained: options.maxRetainedDetachedBindings ?? MAX_RETAINED_DETACHED_DISCUSSION_BINDINGS,
     });
     this.provider = {
       id: "clickclack",
@@ -108,37 +97,74 @@ export class ClickClackDiscussionService {
     gatewayEvents: Pick<OpenClawPluginGatewayEvents, "onSessionsChanged"> | undefined,
     scheduler: PluginServiceSchedulerV1,
   ): Promise<void> {
-    const activation = ++this.#activation;
     if (this.#cleanupPromise) {
       await this.#cleanupPromise;
     }
-    if (activation !== this.#activation) {
-      return;
-    }
     if (this.#scheduler) {
       await this.#scheduler.stop();
-    }
-    if (activation !== this.#activation) {
-      return;
     }
     this.#cleanupPromise = undefined;
     this.#unsubscribeSessionsChanged?.();
     this.#closed = false;
     this.#scheduler = scheduler.scope();
     this.#timer = undefined;
-    this.#reconcileScheduler = new DiscussionReconcileScheduler(this.#scheduler, {
-      run: (sessionKey) => this.reconcile(sessionKey),
-      warn: (message) => this.#logger().warn(message),
-    });
+    const activationScheduler = this.#scheduler;
+    const retryState = new Map<string, { delayMs: number; notBefore: number }>();
+    const inFlight = new Set<string>();
+    const followUps = new Set<string>();
+    const scheduleReconcile = (sessionKey: string, delayMs = RECONCILE_DEBOUNCE_MS): void => {
+      if (activationScheduler.signal.aborted) {
+        return;
+      }
+      if (inFlight.has(sessionKey)) {
+        followUps.add(sessionKey);
+        return;
+      }
+      const retry = retryState.get(sessionKey);
+      const fireAt = Math.max(activationScheduler.now() + delayMs, retry?.notBefore ?? 0);
+      activationScheduler.schedule({
+        id: `session:${sessionKey}`,
+        atMs: fireAt,
+        mode: "earliest",
+        run: async () => {
+          inFlight.add(sessionKey);
+          try {
+            await this.reconcile(sessionKey);
+            retryState.delete(sessionKey);
+          } catch (error) {
+            if (activationScheduler.signal.aborted) {
+              return;
+            }
+            const previous = retryState.get(sessionKey);
+            const nextRetryMs = Math.min(
+              previous === undefined ? RECONCILE_RETRY_MS : previous.delayMs * 2,
+              RECONCILE_RETRY_MAX_MS,
+            );
+            retryState.set(sessionKey, {
+              delayMs: nextRetryMs,
+              notBefore: activationScheduler.now() + nextRetryMs,
+            });
+            this.#logger().warn(
+              `discussion event reconcile failed for ${sessionKey}; retrying in ${nextRetryMs}ms: ${String(error)}`,
+            );
+            followUps.add(sessionKey);
+          } finally {
+            inFlight.delete(sessionKey);
+            if (!activationScheduler.signal.aborted && followUps.delete(sessionKey)) {
+              scheduleReconcile(sessionKey);
+            }
+          }
+        },
+      });
+    };
+    this.#scheduleReconcile = scheduleReconcile;
     this.#unsubscribeSessionsChanged = gatewayEvents?.onSessionsChanged((event) => {
       void this.#withOperation(async () => {
         if (
           (await this.#store.getAsync(event.sessionKey)) ||
           (await getPendingDiscussionOpen(this.#runtime, event.sessionKey))
         ) {
-          if (activation === this.#activation) {
-            this.#reconcileScheduler?.schedule(event.sessionKey);
-          }
+          this.#scheduleReconcile?.(event.sessionKey);
         }
       }).catch((error: unknown) => {
         this.#logger().warn(`discussion event admission failed: ${String(error)}`);
@@ -146,10 +172,7 @@ export class ClickClackDiscussionService {
     });
     await this.#withOperation(async () => {
       for (const sessionKey of await this.#listReconcileSessionKeys()) {
-        if (activation !== this.#activation) {
-          return;
-        }
-        this.#reconcileScheduler?.schedule(sessionKey, 0);
+        this.#scheduleReconcile?.(sessionKey, 0);
       }
       await this.#ensureTimer();
     });
@@ -157,6 +180,15 @@ export class ClickClackDiscussionService {
 
   hasEnabledAccount(): boolean {
     return discussionAccounts(this.#currentConfig()).length === 1;
+  }
+
+  async prepareBindingAccount(
+    binding: ClickClackDiscussionBinding,
+  ): Promise<DiscussionBindingAccountResolution> {
+    const resolved = await prepareDiscussionBindingAccount(this.#currentConfig(), binding);
+    return resolved.state === "active"
+      ? resolvePreparedDiscussionBindingAccount(this.#currentConfig(), binding, resolved.account)
+      : resolved;
   }
 
   async info(sessionKey: string): Promise<SessionDiscussionInfo> {
@@ -208,13 +240,20 @@ export class ClickClackDiscussionService {
     if (accounts.length > 1) {
       throw new Error("ClickClack discussions require exactly one enabled discussion account");
     }
-    const account = accounts[0];
-    if (!account) {
+    const selected = accounts[0];
+    if (!selected) {
+      return { state: "none" };
+    }
+    const account = await resolveClickClackAccountAsync({
+      cfg: this.#currentConfig(),
+      accountId: selected.accountId,
+    });
+    if (!isDiscussionAccountCurrent(this.#currentConfig(), account)) {
       return { state: "none" };
     }
     const existing = await this.#store.getAsync(sessionKey);
     if (existing) {
-      const resolved = await this.#resolveBindingForUse(existing);
+      const resolved = await this.#resolveBindingForUse(existing, account);
       if (resolved.state === "retargeted") {
         if (!(await this.#revokeAndDeleteBinding(sessionKey, existing))) {
           return { state: "available" };
@@ -239,15 +278,10 @@ export class ClickClackDiscussionService {
         account,
         clientFactory: this.#clientFactory,
         installationId: this.#installationId,
-        bindingGenerationFactory: this.#bindingGenerationFactory,
         sessionKey,
         ensureTimer: () => this.#ensureTimer(),
-        reconcilePendingOpen: (pending) =>
-          this.#reconcilePendingOpen(pending, { allowRetry: false }),
         withChannelMutationLock: (run) => this.#withChannelMutationLock(run),
         ensureBindingCapacity: (key) => this.#detachedBindings.ensureCapacity(key),
-        finalizePendingBinding: (key, nextBinding) =>
-          this.#finalizePendingBinding(key, nextBinding),
         warn: (message) => this.#logger().warn(message),
       });
     } finally {
@@ -273,7 +307,15 @@ export class ClickClackDiscussionService {
         }
         const pending = await getPendingDiscussionOpen(this.#runtime, sessionKey);
         if (pending) {
-          await this.#reconcilePendingOpen(pending);
+          const shouldRetry = await reconcilePendingDiscussionOpen({
+            runtime: this.#runtime,
+            store: this.#store,
+            clientFactory: this.#clientFactory,
+            pending,
+          });
+          if (shouldRetry) {
+            await this.#open(sessionKey);
+          }
         }
       });
     } finally {
@@ -283,27 +325,17 @@ export class ClickClackDiscussionService {
 
   async reconcileAll(): Promise<void> {
     return await this.#withOperation(async () => {
-      if (this.#reconcileAllPromise) {
-        return await this.#reconcileAllPromise;
-      }
-      this.#reconcileAllPromise = (async () => {
-        try {
-          for (const sessionKey of await this.#listReconcileSessionKeys()) {
-            try {
-              await this.#reconcile(sessionKey);
-            } catch (error) {
-              this.#logger().warn(
-                `discussion reconcile failed for ${sessionKey}: ${String(error)}`,
-              );
-            }
+      try {
+        for (const sessionKey of await this.#listReconcileSessionKeys()) {
+          try {
+            await this.#reconcile(sessionKey);
+          } catch (error) {
+            this.#logger().warn(`discussion reconcile failed for ${sessionKey}: ${String(error)}`);
           }
-        } finally {
-          await this.#ensureTimer();
         }
-      })().finally(() => {
-        this.#reconcileAllPromise = undefined;
-      });
-      return await this.#reconcileAllPromise;
+      } finally {
+        await this.#ensureTimer();
+      }
     });
   }
 
@@ -331,6 +363,7 @@ export class ClickClackDiscussionService {
           store: this.#store,
           sessionKey,
           binding: attached,
+          account: resolved.account,
           client: this.#clientFactory(resolved.account),
           limit,
         });
@@ -340,10 +373,9 @@ export class ClickClackDiscussionService {
 
   cleanup(): Promise<void> {
     this.#closed = true;
-    this.#activation += 1;
     this.#unsubscribeSessionsChanged?.();
     this.#unsubscribeSessionsChanged = undefined;
-    this.#reconcileScheduler = undefined;
+    this.#scheduleReconcile = undefined;
     this.#timer = undefined;
     this.#cleanupPromise ??= Promise.allSettled([
       this.#scheduler?.stop(),
@@ -357,7 +389,7 @@ export class ClickClackDiscussionService {
     binding: ClickClackDiscussionBinding,
     resolvedAccount?: ResolvedClickClackAccount,
   ): Promise<void> {
-    await this.#finalizePendingBinding(sessionKey, binding);
+    await finalizePendingDiscussionBinding(this.#runtime, sessionKey, binding);
     if (
       await isClickClackDiscussionChannelRevokedAsync({
         runtime: this.#runtime,
@@ -379,7 +411,11 @@ export class ClickClackDiscussionService {
       return;
     }
     const resolved = resolvedAccount
-      ? resolveDiscussionBindingAccount(this.#currentConfig(), activeBinding)
+      ? resolvePreparedDiscussionBindingAccount(
+          this.#currentConfig(),
+          activeBinding,
+          resolvedAccount,
+        )
       : await this.#resolveBindingForUse(activeBinding);
     if (resolved.state === "retargeted") {
       await this.#revokeAndDeleteBinding(sessionKey, activeBinding);
@@ -441,7 +477,11 @@ export class ClickClackDiscussionService {
           candidate.accountId === freshBinding.accountId,
       );
     }
-    const current = resolveDiscussionBindingAccount(this.#currentConfig(), bindingForAttachment);
+    const current = resolvePreparedDiscussionBindingAccount(
+      this.#currentConfig(),
+      bindingForAttachment,
+      resolved.account,
+    );
     if (current.state !== "active") {
       return;
     }
@@ -513,11 +553,9 @@ export class ClickClackDiscussionService {
           bound.channelId !== currentBinding.channelId ||
           sessionAuthority.entry?.sessionId !== currentBinding.sessionId ||
           sessionAuthority.entry.archivedAt !== undefined ||
-          resolveDiscussionBindingAccount(this.#currentConfig(), currentBinding).state !==
-            "active" ||
           isRevoked(bound)
         ) {
-          throw new Error("ClickClack discussion authority changed before channel update");
+          throw new Error("The discussion binding or session moved. Retry the update.");
         }
       };
       let updated: Awaited<ReturnType<ClickClackClient["updateChannel"]>>;
@@ -549,7 +587,6 @@ export class ClickClackDiscussionService {
       if (updated.display_title === undefined) {
         delete nextBinding.displayTitle;
       }
-      // Record the delivered metadata even if policy changed while HTTP was in flight.
       await this.#store.setIfCurrent(sessionKey, currentBinding, nextBinding);
     } finally {
       session?.release();
@@ -577,27 +614,10 @@ export class ClickClackDiscussionService {
     }
   }
 
-  async #reconcilePendingOpen(
-    pending: PendingDiscussionOpen,
-    options: { allowRetry?: boolean } = {},
-  ): Promise<void> {
-    await reconcilePendingDiscussionOpen({
-      runtime: this.#runtime,
-      store: this.#store,
-      clientFactory: this.#clientFactory,
-      pending,
-      ...options,
-      finalizePendingBinding: (key, binding) => this.#finalizePendingBinding(key, binding),
-      open: (key) => this.#open(key),
-    });
-  }
-
   async #releaseStaleBinding(
     sessionKey: string,
     binding: ClickClackDiscussionBinding,
   ): Promise<boolean> {
-    // Release local routing authority only. The ClickClack room remains durable,
-    // and its lifecycle remains owned by ClickClack.
     const pending = await getPendingDiscussionOpen(this.#runtime, sessionKey);
     if (pending?.externalRef === binding.externalRef) {
       await clearDiscussionBindingGeneration({
@@ -613,46 +633,29 @@ export class ClickClackDiscussionService {
     sessionKey: string,
     binding: ClickClackDiscussionBinding,
   ): Promise<boolean> {
-    // Persist the reverse ownership evidence first. If that write fails, retain
-    // the binding so inbound routing still fails closed.
     if (!(await markClickClackDiscussionChannelRevoked(this.#runtime, sessionKey, binding))) {
       return false;
     }
     return await this.#store.deleteIfCurrent(sessionKey, binding);
   }
 
-  async #finalizePendingBinding(
-    sessionKey: string,
-    binding: ClickClackDiscussionBinding,
-  ): Promise<void> {
-    const pending = await getPendingDiscussionOpen(this.#runtime, sessionKey);
-    if (pending?.externalRef === binding.externalRef) {
-      // A matching binding is the durable commit record. Clear the fail-closed
-      // tombstone first, then the recovery reservation; every crash point can
-      // replay this sequence without orphaning the remote channel.
-      await clearClickClackDiscussionChannelRevoked({
-        runtime: this.#runtime,
-        serverBaseUrl: binding.serverBaseUrl,
-        channelId: binding.channelId,
-      });
-      await clearDiscussionBindingGeneration({
-        runtime: this.#runtime,
-        sessionKey,
-        expectedGeneration: pending.generation,
-      });
-    }
-  }
-
   async #resolveBindingForUse(
     binding: ClickClackDiscussionBinding,
+    account?: ResolvedClickClackAccount,
   ): Promise<DiscussionBindingUseResolution> {
-    const resolved = resolveDiscussionBindingAccount(this.#currentConfig(), binding);
+    const resolved = account
+      ? resolvePreparedDiscussionBindingAccount(this.#currentConfig(), binding, account)
+      : await this.prepareBindingAccount(binding);
     if (resolved.state !== "active") {
       return resolved;
     }
     const workspaces = await this.#clientFactory(resolved.account).workspaces();
     const workspace = findClickClackWorkspace(workspaces, resolved.account.discussions.workspace);
-    const current = resolveDiscussionBindingAccount(this.#currentConfig(), binding);
+    const current = resolvePreparedDiscussionBindingAccount(
+      this.#currentConfig(),
+      binding,
+      resolved.account,
+    );
     if (current.state !== "active") {
       return current;
     }
@@ -668,8 +671,6 @@ export class ClickClackDiscussionService {
       return;
     }
     const hasPendingOpens = (await listPendingDiscussionOpens(this.#runtime)).length > 0;
-    // Without a gateway-event subscription (no broadcaster in this process),
-    // bindings fall back to the interval poll or renames would never reconcile.
     const needsBindingPoll =
       this.#unsubscribeSessionsChanged === undefined && (await this.#store.countAsync()) > 0;
     if (this.#closed || (!hasPendingOpens && !needsBindingPoll)) {
@@ -682,9 +683,6 @@ export class ClickClackDiscussionService {
     if (!this.#scheduler || this.#scheduler.signal.aborted || this.#timer) {
       return;
     }
-    // Session changes drive normal binding reconciliation through gateway events.
-    // Only ambiguous creates still need time-based retries while their durable
-    // pending-open record exists.
     this.#timer = this.#scheduler.schedule({
       id: "reconcile-all",
       delayMs: RECONCILE_INTERVAL_MS,

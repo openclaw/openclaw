@@ -1,23 +1,16 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import type { Accessor } from "solid-js";
-import {
-  For,
-  Show,
-  createEffect,
-  createMemo,
-  createSignal,
-  flush,
-  onCleanup,
-  onSettled,
-  untrack,
-} from "solid-js";
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { elementRef } from "../lib/reactive/element-ref.ts";
+import { createLayoutMeasurement } from "../lib/reactive/layout-measurement.ts";
 import { createShadowStyles } from "../lib/reactive/shadow-styles.ts";
-import { createTabList } from "../lib/tabs.ts";
+import { activeElementFor, createTabFocus, createTabList, type TabFocus } from "../lib/tabs.ts";
 import type { PanelTabStripTab } from "./panel-tab-strip-types.ts";
 import { Icon } from "./solid/icon.tsx";
-import "./tooltip.ts";
 import "../styles/tabs.css";
+import "./panel-tab-strip.css";
 import tabsStyles from "../styles/tabs.css?inline";
+import panelStyles from "./panel-tab-strip.css?inline";
 
 declare module "@solidjs/web" {
   namespace JSX {
@@ -29,18 +22,19 @@ declare module "@solidjs/web" {
 
 export type SolidPanelTabStripTab = Omit<PanelTabStripTab, "icon"> & { icon?: SolidJSX.Element };
 export type PanelTabStripProps<T extends SolidPanelTabStripTab> = {
+  presentation?: "desktop" | "mobile";
   tabs: T[];
   renderIcon?: (tab: Accessor<T>) => SolidJSX.Element;
   activeId: string | null;
+  ariaLabel: string;
   ariaControls: string | ((tab: T) => string);
-  onSelect: (id: string) => void;
-  onFocusActiveReady?: (focus: ((options?: FocusOptions) => void) | null) => void;
+  onSelect: (id: string, event: MouseEvent | KeyboardEvent) => void;
+  focusOwner?: TabFocus;
   onClose: (id: string) => void | Promise<void>;
   onNew: () => void;
   newLabel: string;
   newDisabled?: boolean;
   newTabAction?: boolean;
-  /** null hides the control; undefined renders the default new-tab button. */
   newControl?: SolidJSX.Element;
   separateTabs?: boolean;
   onReorder?: (sourceId: string, targetId: string, placement: "before" | "after") => void;
@@ -49,31 +43,6 @@ export type PanelTabStripProps<T extends SolidPanelTabStripTab> = {
 const PANEL_TAB_DRAG_TYPE = "application/x-openclaw-panel-tab";
 const keyboardCloseActivations = new WeakSet<Element>();
 
-function activeElementFor(element: Element): Element | null {
-  const root = element.getRootNode();
-  return root instanceof ShadowRoot
-    ? (root.activeElement ?? document.activeElement)
-    : document.activeElement;
-}
-
-function deepestActiveElementId(): string | null {
-  let active = document.activeElement;
-  while (active instanceof HTMLElement && active.shadowRoot?.activeElement) {
-    active = active.shadowRoot.activeElement;
-  }
-  return active instanceof HTMLElement ? active.id : null;
-}
-
-function focusNeedsRecovery(element: Element, current: Element | null): boolean {
-  const root = element.getRootNode();
-  return (
-    current === document.body ||
-    current === document.documentElement ||
-    (root instanceof ShadowRoot && current === root.host)
-  );
-}
-
-/** Array order's leading edge is the physical right edge under RTL. */
 function dropPlacement(event: DragEvent, target: Element): "before" | "after" {
   const bounds = target.getBoundingClientRect();
   const pastMidpoint = event.clientX > bounds.left + bounds.width / 2;
@@ -93,11 +62,10 @@ function NewControl<T extends SolidPanelTabStripTab>(props: {
           <button
             id={id()}
             slot={props.slotted ? "nav" : undefined}
-            class="rail-header__action tabstrip-new"
+            class="oc-icon-button oc-icon-button--28 rail-header__action tabstrip-new"
             type="button"
             data-new-tab-action={props.strip.newTabAction ? "" : undefined}
             disabled={props.strip.newDisabled}
-            title={props.strip.newLabel}
             aria-label={props.strip.newLabel}
             onClick={() => props.strip.onNew()}
           >
@@ -113,7 +81,9 @@ function NewControl<T extends SolidPanelTabStripTab>(props: {
   );
 }
 
-function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps<T>) {
+function TabGroupView<T extends SolidPanelTabStripTab>(
+  props: PanelTabStripProps<T> & { focusOwner: TabFocus },
+) {
   let group!: HTMLDivElement;
   const labels = new Map<string, HTMLElement>();
   const [dropPreview, setDropPreview] = createSignal<[id: string, placement: "before" | "after"]>();
@@ -124,7 +94,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
   const tabs = createTabList(
     () => ({
       active: props.activeId,
-      onSelect: (value) => props.onSelect(value),
+      onSelect: (value, _tab, event) => props.onSelect(value, event),
       onActivate: (value) => {
         const tab = props.tabs.find((entry) => entry.id === value);
         if (tab?.onActivate) {
@@ -136,17 +106,36 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
     }),
     () => props.tabs.map((tab) => ({ value: tab.id })),
     () => group,
+    {
+      revealActive: (selected) => {
+        const tabRect = selected.getBoundingClientRect();
+        const close = selected.nextElementSibling;
+        const closeRect = close?.matches(".tabstrip-tab__close")
+          ? close.getBoundingClientRect()
+          : tabRect;
+        const viewport = group.getBoundingClientRect();
+        const left = Math.min(tabRect.left, closeRect.left);
+        const right = Math.max(tabRect.right, closeRect.right);
+        if (left < viewport.left || right > viewport.right) {
+          const offset =
+            getComputedStyle(group).direction === "rtl"
+              ? right - viewport.right
+              : left - viewport.left;
+          group.scrollBy({ left: offset, behavior: "instant" });
+        }
+      },
+    },
   );
-  let onFocusActiveReady: PanelTabStripProps<T>["onFocusActiveReady"];
-  onCleanup(() => onFocusActiveReady?.(null));
-  const groupRef = (notify: PanelTabStripProps<T>["onFocusActiveReady"]) => {
-    onFocusActiveReady = notify;
-    return (element: HTMLDivElement) => {
-      group = element;
-      notify?.((options) => tabs.element(props.activeId)?.focus(options));
-    };
+  let detachFocus = () => {};
+  onSettled(() => () => detachFocus());
+  const groupRef = (element: HTMLDivElement) => {
+    group = element;
+    detachFocus = props.focusOwner.attach({
+      root: group,
+      element: tabs.element,
+      active: tabs.active,
+    });
   };
-  let scheduleMeasurement = () => {};
   const controlsFor = (tab: T) =>
     typeof props.ariaControls === "string" ? props.ariaControls : props.ariaControls(tab);
   const layoutKey = createMemo(() =>
@@ -158,46 +147,21 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
 
   createShadowStyles(
     () => group,
-    () => [tabsStyles],
+    () => [tabsStyles, panelStyles],
   );
 
-  onSettled(() => {
-    let disposed = false;
-    let resizeObserver: ResizeObserver | undefined;
-    let observed = new Set<Element>();
-    let frame: number | undefined;
-    const schedule = () => {
-      if (frame !== undefined || disposed) {
-        return;
-      }
-      frame = requestAnimationFrame(() => {
-        frame = undefined;
-        if (disposed || !group.isConnected) {
-          return;
-        }
-        const children = [...group.children];
-        const nextObserved = new Set<Element>([group, ...children, ...labels.values()]);
-        for (const target of observed) {
-          if (!nextObserved.has(target)) {
-            resizeObserver?.unobserve(target);
-          }
-        }
-        for (const target of nextObserved) {
-          if (!observed.has(target)) {
-            resizeObserver?.observe(target);
-          }
-        }
-        observed = nextObserved;
-        // Read the row together before overflow classes can dirty layout.
-        const overflow = [...labels.values()].map((label) => ({
-          label,
-          overflowing: label.scrollWidth > label.clientWidth + 1,
-        }));
-        const rects = children.map((child) => child.getBoundingClientRect());
-        const viewport = group.getBoundingClientRect();
-        // Physical rects handle both directions without scrollLeft normalization.
-        const left = rects.some((rect) => viewport.left - rect.left > 8);
-        const right = rects.some((rect) => rect.right - viewport.right > 8);
+  const scheduleMeasurement = createLayoutMeasurement(
+    () => [measurementKey(), document.documentElement.dir],
+    () => {
+      const overflow = [...labels.values()].map((label) => ({
+        label,
+        overflowing: label.scrollWidth > label.clientWidth + 1,
+      }));
+      const rects = [...group.children].map((child) => child.getBoundingClientRect());
+      const viewport = group.getBoundingClientRect();
+      const left = rects.some((rect) => viewport.left - rect.left > 8);
+      const right = rects.some((rect) => rect.right - viewport.right > 8);
+      return () => {
         for (const { label, overflowing } of overflow) {
           label.classList.toggle("is-overflowing", overflowing);
           label.parentElement?.classList.toggle("has-label-overflow", overflowing);
@@ -205,57 +169,20 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
         }
         group.classList.toggle("has-scroll-left", left);
         group.classList.toggle("has-scroll-right", right);
-      });
-    };
-    scheduleMeasurement = schedule;
-    // Label text can overflow without changing its observed width.
-    const mutationObserver = new MutationObserver(schedule);
-    mutationObserver.observe(group, { childList: true, characterData: true, subtree: true });
-    if (typeof ResizeObserver === "function") {
-      resizeObserver = new ResizeObserver(schedule);
-    }
-    schedule();
-    return () => {
-      disposed = true;
-      mutationObserver.disconnect();
-      resizeObserver?.disconnect();
-      if (frame !== undefined) {
-        cancelAnimationFrame(frame);
-      }
-    };
-  });
-
-  createEffect(
-    () => [measurementKey(), document.documentElement.dir],
-    () => scheduleMeasurement(),
-  );
-  createEffect(
-    () => ({ key: layoutKey(), focusedId: deepestActiveElementId() }),
-    ({ focusedId }) => {
-      queueMicrotask(() => {
-        if (!group.isConnected) {
-          return;
-        }
-        const selected = tabs.element(props.activeId);
-        if (!selected) {
-          return;
-        }
-        // Recover only focus lost by keyed movement, never newer user focus.
-        selected.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-        if (focusedId === selected.id && focusNeedsRecovery(selected, activeElementFor(selected))) {
-          selected.focus({ preventScroll: true });
-        }
-      });
+      };
+    },
+    {
+      targets: () => [group, ...group.children, ...labels.values()],
+      mutations: () => group,
     },
   );
 
   async function closeTab(event: MouseEvent, tab: T) {
-    if (tab.closeDisabled) {
+    if (tab.closable === false || tab.closeDisabled) {
       return;
     }
     const button = event.currentTarget;
-    const root = button instanceof Node ? button.getRootNode() : null;
-    const renderRoot = root instanceof Document || root instanceof ShadowRoot ? root : null;
+    const focusOwner = props.focusOwner;
     const restoreFocus =
       button instanceof Element &&
       (keyboardCloseActivations.delete(button) || activeElementFor(button) === button);
@@ -263,40 +190,30 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
     if (!restoreFocus) {
       return;
     }
-    // Commit the owning callback's projection before locating the surviving tab.
-    flush();
-    const settledGroup = [...(renderRoot?.querySelectorAll<HTMLElement>(".tabstrip") ?? [])].find(
-      (candidate) =>
-        [...candidate.querySelectorAll<HTMLElement>('[role="tab"]')].some((renderedTab) =>
-          props.tabs.some(
-            (entry) => renderedTab.getAttribute("aria-controls") === controlsFor(entry),
-          ),
-        ),
-    );
-    const closingTab = [
-      ...(settledGroup?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []),
-    ].find((candidate) => candidate.dataset.tabValue === tab.id);
-    const fallback = settledGroup?.querySelector<HTMLElement>('[role="tab"][active]');
-    if (!closingTab && fallback && focusNeedsRecovery(fallback, activeElementFor(fallback))) {
-      fallback.focus({ preventScroll: true });
-    }
+    onSettled(() => focusOwner.restoreAfterClose(tab.id));
   }
 
   return (
     <>
       <div
-        ref={[groupRef(props.onFocusActiveReady)]}
-        class="oc-tabs tabstrip"
+        ref={groupRef}
+        class={["oc-tabs tabstrip", { "tabstrip--desktop": props.presentation === "desktop" }]}
         role="tablist"
+        aria-label={props.ariaLabel}
         aria-orientation="horizontal"
         onScroll={() => scheduleMeasurement()}
       >
         <For each={props.tabs} keyed={(tab) => tab.id}>
           {(tab, index) => {
-            // The keyed id is this node's lifetime identity.
-            const initialTabId = untrack(() => tab().id);
-            const ref = tabs.ref(initialTabId);
-            onCleanup(() => labels.delete(initialTabId));
+            const labelRef = (id: string) =>
+              elementRef<HTMLElement>((element) => {
+                labels.set(id, element);
+                return () => {
+                  if (labels.get(id) === element) {
+                    labels.delete(id);
+                  }
+                };
+              });
             const selected = () => tab().id === props.activeId;
             const reorderId = () => tab().reorderId ?? tab().id;
             const draggable = () => Boolean(props.onReorder) && tab().draggable !== false;
@@ -330,10 +247,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
                     {props.renderIcon ? props.renderIcon(tab) : tab().icon}
                   </span>
                 </Show>
-                <span
-                  class="tabstrip-tab__label"
-                  ref={(element) => labels.set(initialTabId, element)}
-                >
+                <span class="tabstrip-tab__label" ref={[labelRef(tab().id)]}>
                   {tab().label}
                 </span>
                 <Show when={tab().badge}>
@@ -346,15 +260,35 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
             );
             return (
               <>
+                <Show when={tab().audio}>
+                  {(audio) => (
+                    <button
+                      id={`${tab().domId}-audio`}
+                      type="button"
+                      class={[
+                        "tabstrip-tab__audio",
+                        { "is-visible": audio().muted || audio().audible },
+                      ]}
+                      title={audio().label}
+                      aria-label={`${audio().label}: ${tab().label}`}
+                      onClick={() => void audio().toggle()}
+                    >
+                      <Icon
+                        name={audio().muted ? "volumeX" : audio().audible ? "volume2" : "volume"}
+                      />
+                    </button>
+                  )}
+                </Show>
                 <button
                   type="button"
                   role="tab"
-                  ref={ref}
+                  ref={[tabs.ref(tab().id)]}
                   id={tab().domId}
                   class={[
                     "oc-tab tabstrip-tab",
                     tab().className,
                     {
+                      "is-fixed": tab().closable === false,
                       "is-drop-before": preview() === "before",
                       "is-drop-after": preview() === "after",
                     },
@@ -369,7 +303,7 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
                   onClick={tabs.onClick}
                   onKeyDown={tabs.onKeyDown}
                   onAuxClick={(event: MouseEvent) => {
-                    if (event.button === 1 && !tab().closeDisabled) {
+                    if (event.button === 1 && tab().closable !== false && !tab().closeDisabled) {
                       event.preventDefault();
                       void props.onClose(tab().id);
                     }
@@ -398,37 +332,34 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
                   onDrop={handleDrag}
                   onDragEnd={finishDrag}
                 >
-                  <Show when={tab().labelTooltip} fallback={content()}>
-                    <openclaw-tooltip
-                      class="tabstrip-tab__label-tooltip"
-                      prop:content={tab().labelTooltip ?? ""}
-                    >
-                      <span class="tabstrip-tab__tooltip-trigger">{content()}</span>
-                    </openclaw-tooltip>
+                  <Show when={props.presentation} fallback={content()}>
+                    <span class="tabstrip-tab__tooltip-trigger">{content()}</span>
                   </Show>
                 </button>
-                <button
-                  id={`${tab().domId}-close`}
-                  slot="nav"
-                  class="rail-header__action tabstrip-tab__close"
-                  type="button"
-                  tabindex={selected() ? 0 : -1}
-                  aria-label={tab().closeLabel}
-                  disabled={tab().closeDisabled}
-                  onKeyDown={(event: KeyboardEvent) => {
-                    if (
-                      (event.key === "Enter" || event.key === " ") &&
-                      event.currentTarget instanceof Element
-                    ) {
-                      keyboardCloseActivations.add(event.currentTarget);
-                    }
-                  }}
-                  onClick={(event: MouseEvent) => void closeTab(event, tab())}
-                >
-                  <span class="tabstrip-tab__close-box">
-                    <Icon name="x" />
-                  </span>
-                </button>
+                <Show when={tab().closable !== false}>
+                  <button
+                    id={`${tab().domId}-close`}
+                    slot="nav"
+                    class="rail-header__action tabstrip-tab__close"
+                    type="button"
+                    tabindex={selected() ? 0 : -1}
+                    aria-label={tab().closeLabel}
+                    disabled={tab().closeDisabled}
+                    onKeyDown={(event: KeyboardEvent) => {
+                      if (
+                        (event.key === "Enter" || event.key === " ") &&
+                        event.currentTarget instanceof Element
+                      ) {
+                        keyboardCloseActivations.add(event.currentTarget);
+                      }
+                    }}
+                    onClick={(event: MouseEvent) => void closeTab(event, tab())}
+                  >
+                    <span class="tabstrip-tab__close-box">
+                      <Icon name="x" />
+                    </span>
+                  </button>
+                </Show>
                 <Show
                   when={
                     props.separateTabs === true &&
@@ -444,12 +375,13 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
         </For>
         <NewControl strip={props} slotted />
       </div>
-      {/* Actions remain beside the tablist in the accessibility tree. */}
+      {}
       <span
         role="group"
         style={{ display: "contents" }}
         aria-owns={[
-          ...props.tabs.map((tab) => `${tab.domId}-close`),
+          ...props.tabs.filter((tab) => tab.audio).map((tab) => `${tab.domId}-audio`),
+          ...props.tabs.filter((tab) => tab.closable !== false).map((tab) => `${tab.domId}-close`),
           ...(props.newControl === null ? [] : [`${props.tabs[0]?.domId}-new`]),
         ].join(" ")}
       />
@@ -458,9 +390,10 @@ function TabGroupView<T extends SolidPanelTabStripTab>(props: PanelTabStripProps
 }
 
 export function PanelTabStrip<T extends SolidPanelTabStripTab>(props: PanelTabStripProps<T>) {
+  const focusOwner = createTabFocus();
   return (
     <Show when={props.tabs.length > 0} fallback={<NewControl strip={props} slotted={false} />}>
-      <TabGroupView {...props} />
+      <TabGroupView {...props} focusOwner={props.focusOwner ?? focusOwner} />
     </Show>
   );
 }

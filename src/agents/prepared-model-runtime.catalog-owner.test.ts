@@ -1,12 +1,17 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
+  getPreparedModelRuntimeMocks,
   getPreparedModelRuntimeTestApi,
   usePreparedModelRuntimeHarness,
 } from "./prepared-model-runtime.test-harness.js";
+
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveRemoteCatalogUrl } from "../model-catalog/remote-config.js";
+import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.types.js";
+import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import {
@@ -26,6 +31,7 @@ import {
   refreshPreparedModelRuntimeSnapshots,
   registerPreparedModelRuntimePublicationListener,
 } from "./prepared-model-runtime.js";
+import { PreparedModelRuntimeClosedError } from "./prepared-model-runtime.lifecycle.js";
 import {
   publishModelRuntimeSnapshot,
   resolvePreparedModelRuntimeOwnerBySnapshot,
@@ -33,11 +39,22 @@ import {
 import * as pluginLifetime from "./prepared-model-runtime.plugin-lifetime.js";
 import type { PreparedModelRuntimeOwner } from "./prepared-model-runtime.types.js";
 
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const { createMockSubsystemLogger } = await import("../../test/helpers/mock-subsystem-logger.js");
+  return {
+    ...(await importOriginal<typeof import("../logging/subsystem.js")>()),
+    createSubsystemLogger: (subsystem: string) =>
+      createMockSubsystemLogger(subsystem, {
+        warn: (...args) => getPreparedModelRuntimeMocks().warn(...args),
+      }),
+  };
+});
+
 const fixture = usePreparedModelRuntimeHarness(undefined, () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
-const { mocks } = fixture;
+const { mocks, holdCatalogWrite } = fixture;
 
 function makeCatalog(
   entries: ModelCatalogEntry[],
@@ -57,29 +74,6 @@ function setCatalogApiKey(
     authModes: { [provider]: "api_key" },
     credentials: { [provider]: { type: "api_key", key } },
   });
-}
-
-function holdCatalogWrite(agentDir: string) {
-  const started = createDeferred();
-  const result = createDeferred<{ agentDir: string; wrote: false }>();
-  const pending: Promise<unknown>[] = [];
-  const release = () => result.resolve({ agentDir, wrote: false });
-  mocks.ensureOpenClawModelsJson.mockImplementationOnce(async () => {
-    started.resolve();
-    return await result.promise;
-  });
-  return {
-    started: started.promise,
-    release,
-    track<T>(promise: Promise<T>) {
-      pending.push(promise);
-      return promise;
-    },
-    async [Symbol.asyncDispose]() {
-      release();
-      await Promise.allSettled(pending);
-    },
-  };
 }
 
 function publishStandaloneCatalog() {
@@ -142,8 +136,8 @@ describe("prepared catalog owner lifecycle", () => {
     const workspaceDir = "/tmp/fresh-workspace";
     mocks.configuredWorkspaces.set("alpha", workspaceDir);
     const config = { plugins: {} };
-    await using source = holdCatalogWrite(agentDir);
-    await using auth = holdCatalogWrite(agentDir);
+    await using source = holdCatalogWrite();
+    await using auth = holdCatalogWrite();
     const phases: string[] = [];
     const unregister = registerPreparedModelRuntimePublicationListener(({ phase }) =>
       phases.push(phase),
@@ -158,7 +152,6 @@ describe("prepared catalog owner lifecycle", () => {
       await source.started;
       const dispatch = source.track(loadPublishedGatewayReplyDispatchRuntime({ agentId: "alpha" }));
       void dispatch.then(dispatched, () => undefined);
-      // Any later inference is now wrong, including an auth build with no completed snapshot.
       mocks.configuredAgentDirs.set("alpha", "/tmp/later-agent");
       mocks.configuredWorkspaces.set("alpha", "/tmp/later-workspace");
       mocks.mutationListener!({ agentDir, affectsInheritedStores: false });
@@ -198,12 +191,11 @@ describe("prepared catalog owner lifecycle", () => {
     mocks.configuredAgentIds = ["beta"];
     mocks.configuredAgentDirs.set("beta", agentDir);
     const freshInput = { ...input, config: { plugins: {} } };
-    await using source = holdCatalogWrite(agentDir);
+    await using source = holdCatalogWrite();
     const fresh = source.track(publishPreparedModelRuntimeSnapshot(freshInput, { force: true }));
     void fresh.catch(() => undefined);
     await source.started;
     expect(resolvePublishedModelCatalogOwner(alpha)).toMatchObject({ agentId: "alpha" });
-    // The beta fact must already exist; neither the old snapshot nor ambient inference can supply it.
     mocks.configuredAgentIds = ["gamma"];
     mocks.configuredAgentDirs.set("gamma", agentDir);
     mocks.mutationListener!({ agentDir, affectsInheritedStores: false });
@@ -282,20 +274,15 @@ describe("prepared build candidate lifetime", () => {
       const input = { config: {}, agentDir: fixture.state.agentDir("timeout") };
       const started = createDeferred();
       const finish = createDeferred();
-      const wait = async () => {
+      const pausedBuild = async () => {
         started.resolve();
         await finish.promise;
+        return {};
       };
       if (admission) {
-        mocks.resolveAmbientCredentials.mockImplementationOnce(async () => {
-          await wait();
-          return {};
-        });
+        mocks.resolveAmbientCredentials.mockImplementationOnce(pausedBuild);
       } else {
-        mocks.ensureOpenClawModelsJson.mockImplementationOnce(async () => {
-          await wait();
-          return { agentDir: input.agentDir, wrote: false };
-        });
+        mocks.ensureOpenClawModelsJson.mockImplementationOnce(pausedBuild);
       }
       using builds = vi.spyOn(runtimeBuild, "startSerializedSnapshotBuildBatch");
       const first = admission
@@ -319,14 +306,12 @@ describe("prepared build candidate lifetime", () => {
           const lease = await retry;
           expect(await prepareModelRuntimeSnapshot(input)).toBe(lease.snapshot);
           expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(2);
-          // Late ambient work must stop before discovery or publication.
           expect(mocks.discoverModels).toHaveBeenCalledOnce();
         } else {
           await expect(prepareModelRuntimeSnapshot(input)).rejects.toThrow(message);
           await expect(publishPreparedModelRuntimeSnapshot(input)).rejects.toThrow(message);
           expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledOnce();
           finish.resolve();
-          // Admission settles before capture: join the build, not discovery.
           await builds.mock.results[0]!.value.completion;
           expect(mocks.discoverModels).toHaveBeenCalledOnce();
           await expect(publishPreparedModelRuntimeSnapshot(input)).resolves.toMatchObject({
@@ -346,7 +331,7 @@ describe("prepared build candidate lifetime", () => {
     "serializes conflicting %s publications for one catalog owner",
     async (kind) => {
       const agentDir = fixture.state.agentDir("serial-publication");
-      await using write = holdCatalogWrite(agentDir);
+      await using write = holdCatalogWrite();
       const workspace = kind === "workspace";
       const firstInput = {
         config: {},
@@ -373,11 +358,7 @@ describe("prepared build candidate lifetime", () => {
       expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledTimes(2);
       if (workspace) {
         expect(await reader).toBe(initial);
-        expect(mocks.ensureOpenClawModelsJson).toHaveBeenLastCalledWith(
-          firstInput.config,
-          agentDir,
-          expect.objectContaining({ workspaceDir: "/tmp/workspace-new" }),
-        );
+        expect(next?.workspaceDir).toBe("/tmp/workspace-new");
         expect(await prepareModelRuntimeSnapshot(nextInput)).toBe(next);
       } else {
         expect(initial?.config).toBe(firstInput.config);
@@ -493,70 +474,117 @@ describe("legacy provider catalog retention", () => {
     expect(result.entries.map(({ id }) => id).toSorted()).toEqual(expected);
   });
 
-  it("does not treat native-first configured rows as a completed provider acquisition", async () => {
-    const configured = {
-      id: "configured",
-      name: "Configured",
-      reasoning: false,
-      input: ["text" as const],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 32768,
-      maxTokens: 4096,
-    };
-    const native = { provider: "custom", id: "native", name: "Native", nativeRuntime: "fixture" };
-    mocks.modelRegistry.getAll.mockReturnValue([{ ...configured, provider: "custom" }]);
-    mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() => {
-      const registry = createEmptyPluginRegistry();
-      registry.agentHarnesses.push({
-        pluginId: "fixture",
-        source: "fixture",
-        harness: {
-          id: "fixture",
-          label: "Fixture",
-          supports: () => ({ supported: true }),
-          runAttempt: vi.fn(),
-          loadModelCatalog: async () => [native],
-        },
+  it.each([false, true])(
+    "keeps provider acquisition ownership across native-only publication (replaced=%s)",
+    async (replaced) => {
+      const configured = {
+        id: "configured",
+        name: "Configured",
+        reasoning: false,
+        input: ["text" as const],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 32768,
+        maxTokens: 4096,
+      };
+      const native = { provider: "custom", id: "native", name: "Native", nativeRuntime: "fixture" };
+      mocks.modelRegistry.getAll.mockReturnValue([{ ...configured, provider: "custom" }]);
+      mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() => {
+        const registry = createEmptyPluginRegistry();
+        registry.agentHarnesses.push({
+          pluginId: "fixture",
+          source: "fixture",
+          harness: {
+            id: "fixture",
+            label: "Fixture",
+            supports: () => ({ supported: true }),
+            runAttempt: vi.fn(),
+            loadModelCatalog: async () => [native],
+          },
+        });
+        return registry;
       });
-      return registry;
-    });
-    const config: OpenClawConfig = {
-      agents: { entries: { pro: { model: "custom/configured" } } },
-      models: {
-        providers: {
-          custom: {
-            baseUrl: "https://catalog.example.invalid/v1",
-            api: "openai-completions",
-            models: [configured],
+      const config: OpenClawConfig = {
+        agents: { entries: { pro: { model: "custom/configured" } } },
+        models: {
+          providers: {
+            custom: {
+              baseUrl: "https://catalog.example.invalid/v1",
+              api: "openai-completions",
+              models: [configured],
+            },
           },
         },
-      },
-    };
-    const owner = await publishPreparedModelRuntimeSnapshot(fixture.agentInput("pro", config), {
-      catalogMode: "static",
-      provenance: "standalone",
-    });
-    await owner.loadNativeModelCatalog!({
-      provider: "custom",
-      modelId: "native",
-      runtime: "fixture",
-    });
-    const stored = resolvePreparedModelRuntimeOwnerBySnapshot(owner)!;
-    expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
-    expect(stored.catalogInventory?.providers.size).toBe(0);
-    expect(stored.catalogInventory?.catalog.entries).toContainEqual(
-      expect.objectContaining({ provider: "custom", id: "configured" }),
-    );
-    mocks.runPreparedModelCatalogWorker.mockResolvedValue({
-      entries: [],
-      routeVariants: [],
-      staticEntries: [starter],
-      providerOutcomes: [{ provider: "custom", status: "unavailable" }],
-    });
-    const result = await owner.loadFullModelCatalog!({ refresh: true });
-    expect(result.entries).toContainEqual(expect.objectContaining(starter));
-    expect(result.authoritative).toBe(false);
-  });
+      };
+      const input = fixture.agentInput("pro", config);
+      let owner = await publishPreparedModelRuntimeSnapshot(input, {
+        catalogMode: "static",
+        provenance: "standalone",
+      });
+      if (replaced) {
+        const accountA = { provider: "custom", id: "account-a-only", name: "Account A" };
+        mocks.runPreparedModelCatalogWorker.mockResolvedValue(makeCatalog([accountA]));
+        expect((await owner.loadFullModelCatalog!()).entries).toContainEqual(
+          expect.objectContaining(accountA),
+        );
+        mocks.authStorage.getAll.mockReturnValue({
+          custom: { type: "api_key", key: "replacement-key" },
+        });
+        owner = await publishPreparedModelRuntimeSnapshot(input, {
+          catalogMode: "static",
+          provenance: "standalone",
+          force: true,
+        });
+        mocks.runPreparedModelCatalogWorker.mockClear();
+        await owner.loadNativeModelCatalog!({
+          provider: "custom",
+          modelId: "native",
+          runtime: "missing-fixture",
+        });
+        expect(
+          resolvePreparedModelRuntimeOwnerBySnapshot(owner)!.catalogInventory?.providers.has(
+            "custom",
+          ),
+        ).toBe(true);
+      }
+      await owner.loadNativeModelCatalog!({
+        provider: "custom",
+        modelId: "native",
+        runtime: "fixture",
+      });
+      const stored = resolvePreparedModelRuntimeOwnerBySnapshot(owner)!;
+      expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
+      expect(stored.catalogInventory?.providers.size).toBe(0);
+      expect([...(stored.catalogInventory?.acquiredProviderIds ?? [])]).toEqual(
+        replaced ? ["custom"] : [],
+      );
+      expect(
+        stored.catalogInventory?.catalog.entries.some(({ id }) => id === "account-a-only"),
+      ).not.toBe(true);
+      expect(stored.catalogInventory?.catalog.entries).toContainEqual(
+        expect.objectContaining({ provider: "custom", id: "configured" }),
+      );
+      if (replaced) {
+        owner = await publishPreparedModelRuntimeSnapshot(input, {
+          catalogMode: "static",
+          provenance: "standalone",
+          force: true,
+        });
+        expect(
+          owner.readFullModelCatalog!()?.entries.some(({ id }) => id === "account-a-only"),
+        ).not.toBe(true);
+        expect(stored.catalogInventory?.acquiredProviderIds?.has("custom")).toBe(true);
+      }
+      mocks.runPreparedModelCatalogWorker.mockResolvedValue({
+        entries: [],
+        routeVariants: [],
+        staticEntries: [starter],
+        providerOutcomes: [{ provider: "custom", status: "unavailable" }],
+      });
+      const result = await owner.loadFullModelCatalog!({ refresh: true });
+      expect(result.entries).toContainEqual(expect.objectContaining(starter));
+      expect(result.authoritative).toBe(false);
+    },
+  );
 
   describe("failed provider discovery retry", () => {
     const unavailable = makeCatalog([], {
@@ -588,7 +616,6 @@ describe("legacy provider catalog retention", () => {
       await vi.waitFor(() =>
         expect(owner.readFullModelCatalog!()?.entries.map(({ id }) => id)).toEqual(["learned"]),
       );
-      // A recovered provider returns to its ordinary renewal contract.
       await vi.advanceTimersByTimeAsync(30 * 60_000);
       expect(worker).toHaveBeenCalledTimes(calls + 2);
     });
@@ -629,26 +656,65 @@ describe("legacy provider catalog retention", () => {
     });
     mocks.configuredAgentIds = ["pro"];
     const config: OpenClawConfig = { agents: { entries: { pro: {} } } };
-    const owner = await publishPreparedModelRuntimeSnapshot(fixture.agentInput("pro", config), {
-      catalogMode: "static",
-    });
-    const catalog = await owner.loadFullModelCatalog!({
-      refresh: true,
-      providerIds: ["anthropic"],
-    });
-    expect(catalog.entries).toContainEqual(
-      expect.objectContaining({ ...native, provider: "anthropic" }),
+    const anthropic = { baseUrl: "https://api.anthropic.com", api: "anthropic-messages" } as const;
+    const plugins: PluginManifestRecord[] = mocks.pluginMetadataSnapshot.plugins;
+    plugins.push(
+      createPluginManifestRecordFixture({
+        id: "anthropic",
+        providers: ["anthropic"],
+        modelCatalog: {
+          providers: { anthropic: { ...anthropic, models: [] } },
+          discovery: { anthropic: "refreshable" },
+        },
+      }),
     );
-    expect(catalog.providerOutcomes).toContainEqual({
-      provider: "claude-cli",
-      status: "ready",
-      listedModelIds: [native.id],
-    });
+    try {
+      const owner = await publishPreparedModelRuntimeSnapshot(fixture.agentInput("pro", config), {
+        catalogMode: "static",
+      });
+      const load = () => owner.loadFullModelCatalog!({ refresh: true, providerIds: ["anthropic"] });
+      const beforeHosted = await load();
+      expect(beforeHosted.entries).toContainEqual(
+        expect.objectContaining({ ...native, provider: "anthropic" }),
+      );
+      expect(
+        beforeHosted.entries.find(({ id }) => id === native.id)?.contextWindow,
+      ).toBeUndefined();
+      const catalog = await withRemoteModelCatalogSnapshot(
+        {
+          sourceUrl: resolveRemoteCatalogUrl({}),
+          generatedAt: 1,
+          revision: "fixture",
+          recommendations: {},
+          providers: {
+            anthropic: {
+              ...anthropic,
+              models: [
+                { id: native.id, contextWindow: 1_000_000, maxTokens: 128_000 },
+                { id: "claude-unlisted", contextWindow: 200_000, maxTokens: 64_000 },
+              ],
+            },
+          },
+          pricing: {},
+          upstreamPricing: {},
+        },
+        load,
+      );
+      expect(catalog.entries).toContainEqual(
+        expect.objectContaining({ ...native, provider: "anthropic", contextWindow: 1_000_000 }),
+      );
+      expect(catalog.entries.map(({ id }) => id)).not.toContain("claude-unlisted");
+      expect(catalog.providerOutcomes).toContainEqual({
+        provider: "claude-cli",
+        status: "ready",
+        listedModelIds: [native.id],
+      });
+    } finally {
+      plugins.pop();
+    }
   });
 
   it("reacquires discovered providers that a config rebuild cannot retain", async () => {
-    // Claude CLI shape: only discovery observes the native sign-in, so a rebuild's agent facts
-    // cannot prove the same account and the retained inventory drops the provider.
     const plain = { provider: "plain", id: "plain-model", name: "Plain" };
     const nativeCli = { provider: "native-cli", id: "cli-model", name: "CLI" };
     const worker = mocks.runPreparedModelCatalogWorker;
@@ -690,7 +756,9 @@ describe("legacy provider catalog retention", () => {
 });
 
 it("preserves the primary publication error when terminal generation cleanup also fails", async () => {
-  const primary = new Error("plugin generation retired before publication");
+  const primary = new Error("plugin generation retired before publication", {
+    cause: { generation: "superseded" },
+  });
   const cleanup = new Error("registration cleanup failed");
   let failedOwner: PreparedModelRuntimeOwner | undefined;
   vi.spyOn(pluginLifetime, "publishPreparedPluginGeneration").mockImplementationOnce((owner) => {
@@ -719,41 +787,61 @@ it("preserves the primary publication error when terminal generation cleanup als
   ).catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(SuppressedError);
   expect(failure).toMatchObject({ error: cleanup, suppressed: primary });
-  expect(failedOwner?.refreshError).toBe(primary);
+  expect(failedOwner?.refreshError).not.toBe(primary);
+  expect(failedOwner?.refreshError).toMatchObject({
+    message: primary.message,
+    stack: primary.stack,
+  });
+  expect(failedOwner?.refreshError?.cause).toBeUndefined();
   expect(failedOwner?.pending).toBeUndefined();
 });
 
 describe("captured startup inventory refresh", () => {
-  it("reports redacted nested failures from the committed catalog refresh", async () => {
-    const warning = createDeferred<string>();
-    const token = "sk-abcdefghijklmnopqrstuv";
-    const failure = new AggregateError(
-      [
-        new Error("registry release failed", {
-          cause: new Error(`Authorization: Bearer ${token}`),
-        }),
-        new Error("donor close failed"),
-      ],
-      "Prepared plugin resources failed to close",
-    );
-    mocks.configuredAgentIds = ["pro"];
-    mocks.runPreparedModelCatalogWorker.mockRejectedValue(failure);
-    mocks.warn.mockImplementation((message: string) => warning.resolve(message));
+  it.each(["nested cleanup", "identical shutdown text", "wrapped shutdown"] as const)(
+    "reports %s failures from the committed catalog refresh",
+    async (kind) => {
+      const warning = createDeferred<string>();
+      const token = "sk-abcdefghijklmnopqrstuv";
+      const closedMessage = "prepared model runtime process lifetime closed";
+      const failure =
+        kind === "identical shutdown text"
+          ? new Error(closedMessage)
+          : new AggregateError(
+              [
+                new Error("registry release failed", {
+                  cause: new Error(`Authorization: Bearer ${token}`),
+                }),
+                new Error("donor close failed"),
+                ...(kind === "wrapped shutdown" ? [new PreparedModelRuntimeClosedError()] : []),
+              ],
+              "Prepared plugin resources failed to close",
+            );
+      mocks.configuredAgentIds = ["pro"];
+      mocks.runPreparedModelCatalogWorker.mockRejectedValue(failure);
+      mocks.warn.mockImplementation((message: string) => warning.resolve(message));
 
-    await refreshPreparedModelRuntimeSnapshots(
-      { agents: { entries: { pro: {} } } },
-      { gatewayLifecycle: true, catalogMode: "static" },
-    );
-    const message = await warning.promise;
+      await refreshPreparedModelRuntimeSnapshots(
+        { agents: { entries: { pro: {} } } },
+        { gatewayLifecycle: true, catalogMode: "static" },
+      );
+      const message = await warning.promise;
 
-    expect(message).toContain("provider catalog refresh failed:");
-    expect(message).toContain("Prepared plugin resources failed to close");
-    expect(message).toContain("registry release failed");
-    expect(message).toContain("donor close failed");
-    expect(message).toContain("Authorization: Bearer");
-    expect(message).not.toContain(token);
-    expect(mocks.warn).toHaveBeenCalledOnce();
-  });
+      expect(message).toContain("provider catalog refresh failed:");
+      if (kind === "identical shutdown text") {
+        expect(message).toContain(closedMessage);
+      } else {
+        expect(message).toContain("Prepared plugin resources failed to close");
+        expect(message).toContain("registry release failed");
+        expect(message).toContain("donor close failed");
+        expect(message).toContain("Authorization: Bearer");
+        if (kind === "wrapped shutdown") {
+          expect(message).toContain(closedMessage);
+        }
+      }
+      expect(message).not.toContain(token);
+      expect(mocks.warn).toHaveBeenCalledOnce();
+    },
+  );
 
   it("does not refill a successful empty refresh from the captured startup registry", async () => {
     const captured = {
@@ -787,4 +875,36 @@ describe("captured startup inventory refresh", () => {
     expect(refreshed.routeVariants).toEqual([]);
     expect(refreshed.providerOutcomes).toEqual([{ provider: "custom", status: "ready" }]);
   });
+});
+
+it("does not publish a static catalog generation superseded while its hook is running", async () => {
+  mocks.configuredAgentIds = ["default"];
+  const refreshStatic = (config: OpenClawConfig) =>
+    refreshPreparedModelRuntimeSnapshots(config, { gatewayLifecycle: true, catalogMode: "static" });
+  const staleConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
+  const latestConfig = { agents: { defaults: { model: "openai/gpt-5.6" } } };
+  const defaultPrepareStaticCatalog = mocks.prepareStaticCatalog.getMockImplementation();
+  const started = createDeferred();
+  const finish = createDeferred();
+  mocks.prepareStaticCatalog.mockImplementationOnce(async (...args) => {
+    started.resolve();
+    await finish.promise;
+    return await defaultPrepareStaticCatalog!(...args);
+  });
+
+  const stale = refreshStatic(staleConfig);
+  await Promise.race([
+    started.promise,
+    stale.then(() => {
+      throw new Error("static catalog refresh completed before its hook");
+    }),
+  ]);
+  const latest = refreshStatic(latestConfig);
+  finish.resolve();
+
+  await expect(stale).rejects.toThrow("superseded");
+  await latest;
+  expect(getPreparedModelRuntimeSnapshot(fixture.agentInput("default", latestConfig))?.config).toBe(
+    latestConfig,
+  );
 });

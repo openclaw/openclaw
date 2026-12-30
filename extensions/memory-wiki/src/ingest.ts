@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { pathExists } from "openclaw/plugin-sdk/security-runtime";
+import { pathExists, readRegularFile } from "openclaw/plugin-sdk/security-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
@@ -18,6 +18,21 @@ import { resolveMemoryWikiTimestamp } from "./time.js";
 import { readExistingWikiPage } from "./vault-page-write.js";
 import { initializeMemoryWikiVault } from "./vault.js";
 
+async function readIngestFile(filePath: string): Promise<Buffer> {
+  try {
+    const { buffer } = await readRegularFile({ filePath: await fs.realpath(filePath) });
+    return buffer;
+  } catch (cause) {
+    if (asNullableRecord(cause)?.code === "ENOENT") {
+      throw cause;
+    }
+    throw new Error(
+      `Cannot read wiki ingest file ${filePath}. Choose a readable regular UTF-8 file and retry.`,
+      { cause },
+    );
+  }
+}
+
 export async function ingestMemoryWikiSource(params: {
   config: ResolvedMemoryWikiConfig;
   inputPath: string;
@@ -25,7 +40,6 @@ export async function ingestMemoryWikiSource(params: {
   nowMs?: number;
   signal?: AbortSignal;
 }) {
-  // Keep the source read-modify-write and nested compile under one vault mutation lease.
   return await withMemoryWikiVaultMutation(params.config.vault.path, async () => {
     await initializeMemoryWikiVault(params.config, {
       ...(params.nowMs !== undefined ? { nowMs: params.nowMs } : {}),
@@ -33,7 +47,7 @@ export async function ingestMemoryWikiSource(params: {
     });
     params.signal?.throwIfAborted();
     const sourcePath = path.resolve(params.inputPath);
-    const buffer = await fs.readFile(sourcePath);
+    const buffer = await readIngestFile(sourcePath);
     params.signal?.throwIfAborted();
     if (buffer.subarray(0, 4096).includes(0)) {
       throw new Error(`Cannot ingest binary file as markdown source: ${sourcePath}`);
@@ -79,11 +93,8 @@ export async function ingestMemoryWikiSource(params: {
     const existing = created
       ? ""
       : await readExistingWikiPage(
-          async () => decodeWikiPageUtf8(await fs.readFile(pagePath), pagePath),
-          (error) => {
-            const code = asNullableRecord(error)?.code;
-            return code === "ENOENT" || code === "EISDIR";
-          },
+          async () => decodeWikiPageUtf8(await readIngestFile(pagePath), pagePath),
+          (error) => asNullableRecord(error)?.code === "ENOENT",
         );
     params.signal?.throwIfAborted();
     await fs.writeFile(

@@ -1,5 +1,7 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/schema/sessions.js";
-import { normalizeSessionPreambleText } from "../agents/session-preamble.js";
+import { sanitizeProgressStatusText } from "../channels/progress-draft-status-text.js";
+import { stripMarkdown } from "../shared/text/strip-markdown.js";
 import type { SessionObserverEvent } from "./session-observer-contract.js";
 import type { SessionObserverState } from "./session-observer-model.js";
 
@@ -7,6 +9,8 @@ const PREAMBLE_HEADLINE_MAX_CHARS = 120;
 const PREAMBLE_PUBLISH_INTERVAL_MS = 2_000;
 
 type PreambleEntry = {
+  itemId?: string;
+  complete: boolean;
   headline: string;
   lastPublishedAt: number;
   published: boolean;
@@ -15,20 +19,16 @@ type PreambleEntry = {
 };
 
 export function createSessionObserverPreamblePublisher(params: {
-  now: () => number;
-  setTimeoutFn: typeof setTimeout;
-  clearTimeoutFn: typeof clearTimeout;
   isCurrent: (state: SessionObserverState) => boolean;
   preparePublication?: (state: SessionObserverState, publish: () => void) => void | Promise<void>;
-  publish: (state: SessionObserverState, digest: SessionObserverDigest) => void;
+  broadcast: (state: SessionObserverState, digest: SessionObserverDigest) => void;
+  persist: (state: SessionObserverState, digest: SessionObserverDigest) => void;
 }) {
   const entries = new Map<SessionObserverState, PreambleEntry>();
 
   const clear = (state: SessionObserverState): void => {
     const entry = entries.get(state);
-    if (entry?.timer) {
-      params.clearTimeoutFn(entry.timer);
-    }
+    clearTimeout(entry?.timer);
     entries.delete(state);
   };
 
@@ -41,8 +41,16 @@ export function createSessionObserverPreamblePublisher(params: {
       clear(state);
       return;
     }
+    const saveCompleted = (digest: SessionObserverDigest) => {
+      if (entry.complete) {
+        entry.complete = false;
+        state.lastCompletedPreamble = { itemId: entry.itemId, headline: entry.headline };
+        params.persist(state, digest);
+      }
+    };
     const previous = state.previousDigest;
     if (previous?.runId === state.runId && previous.headline === entry.headline) {
+      saveCompleted(previous);
       clear(state);
       return;
     }
@@ -65,10 +73,10 @@ export function createSessionObserverPreamblePublisher(params: {
       ...(state.planProgress ? { planProgress: state.planProgress } : {}),
     };
     state.previousDigest = digest;
-    state.lastPublishedPreambleHeadline = entry.headline;
-    entry.lastPublishedAt = params.now();
+    entry.lastPublishedAt = Date.now();
     entry.published = true;
-    params.publish(state, digest);
+    params.broadcast(state, digest);
+    saveCompleted(digest);
   };
   const publish = (state: SessionObserverState, entry: PreambleEntry): void | Promise<void> => {
     if (params.preparePublication) {
@@ -82,56 +90,71 @@ export function createSessionObserverPreamblePublisher(params: {
       if (event.stream !== "item" || event.data.kind !== "preamble") {
         return false;
       }
-      const headline = normalizeSessionPreambleText(
-        event.data.progressText,
-        PREAMBLE_HEADLINE_MAX_CHARS,
-      );
+      const progressText = event.data.progressText;
+      if (typeof progressText !== "string") {
+        return true;
+      }
+      const sanitized = sanitizeProgressStatusText(progressText);
+      if (!sanitized) {
+        return true;
+      }
+      const normalized = stripMarkdown(sanitized, { linkStyle: "label" })
+        .replace(/\s+/gu, " ")
+        .trim();
+      const headline = truncateUtf16Safe(normalized, PREAMBLE_HEADLINE_MAX_CHARS);
       if (!headline) {
         return true;
       }
       const existing = entries.get(state);
-      const previousHeadline =
-        state.lastPreambleHeadline ??
-        (state.previousDigest?.runId === state.runId ? state.previousDigest.headline : "");
-      if (!existing && previousHeadline === headline) {
-        state.lastPreambleHeadline = headline;
-        state.lastPublishedPreambleHeadline = headline;
+      const ending = event.data.phase === "end";
+      const itemId = typeof event.data.itemId === "string" ? event.data.itemId : undefined;
+      const last = state.lastCompletedPreamble;
+      if (event.data.phase === "update" && !itemId && !last?.itemId) {
+        state.lastCompletedPreamble = undefined;
+      } else if (last?.headline === headline && last.itemId === itemId) {
+        return true;
+      }
+      if (
+        !existing &&
+        !last &&
+        event.data.phase === undefined &&
+        state.previousDigest?.runId === state.runId &&
+        state.previousDigest.headline === headline
+      ) {
+        state.lastCompletedPreamble = { itemId, headline };
         return true;
       }
       const entry = existing ?? {
+        complete: false,
         headline: "",
         lastPublishedAt: 0,
         published: false,
         updatedAt: event.ts,
       };
-      state.lastPreambleHeadline = headline;
+      entry.itemId = itemId;
+      entry.complete = ending || event.data.phase === undefined;
       entry.headline = headline;
       entry.updatedAt = event.ts;
       entries.set(state, entry);
 
-      const elapsed = params.now() - entry.lastPublishedAt;
-      if (!entry.published || elapsed >= PREAMBLE_PUBLISH_INTERVAL_MS) {
-        if (entry.timer) {
-          params.clearTimeoutFn(entry.timer);
-        }
+      const elapsed = Date.now() - entry.lastPublishedAt;
+      if (ending || !entry.published || elapsed >= PREAMBLE_PUBLISH_INTERVAL_MS) {
+        clearTimeout(entry.timer);
         const pending = publish(state, entry);
         if (pending) {
           return pending.then(() => true);
         }
       } else if (!entry.timer) {
-        entry.timer = params.setTimeoutFn(() => {
+        entry.timer = setTimeout(() => {
           void publish(state, entry);
-        }, PREAMBLE_PUBLISH_INTERVAL_MS - elapsed);
-        entry.timer.unref?.();
+        }, PREAMBLE_PUBLISH_INTERVAL_MS - elapsed).unref();
       }
       return true;
     },
     flush(state: SessionObserverState): void | Promise<void> {
       const entry = entries.get(state);
       if (entry) {
-        if (entry.timer) {
-          params.clearTimeoutFn(entry.timer);
-        }
+        clearTimeout(entry.timer);
         return publish(state, entry);
       }
     },

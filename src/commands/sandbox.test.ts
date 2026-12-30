@@ -1,5 +1,5 @@
-import { CANCEL_SYMBOL } from "@clack/prompts";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PassThrough } from "node:stream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SandboxBrowserInfo, SandboxContainerInfo } from "../agents/sandbox/manage.js";
 
 const mocks = vi.hoisted(() => ({
@@ -31,8 +31,8 @@ const runtimeFields = {
   sessionKey: "test-session",
   imageMatch: true,
   running: true,
-  createdAtMs: 1,
-  lastUsedAtMs: 2,
+  createdAtMs: 0,
+  lastUsedAtMs: 0,
 };
 
 function createContainer(overrides: Partial<SandboxContainerInfo> = {}): SandboxContainerInfo {
@@ -48,7 +48,7 @@ function createContainer(overrides: Partial<SandboxContainerInfo> = {}): Sandbox
   };
 }
 
-function createBrowser(overrides: Partial<SandboxBrowserInfo> = {}): SandboxBrowserInfo {
+function createBrowser(overrides: Partial<SandboxBrowserInfo>): SandboxBrowserInfo {
   return {
     containerName: "openclaw-browser-test",
     image: "openclaw/browser:latest",
@@ -59,12 +59,26 @@ function createBrowser(overrides: Partial<SandboxBrowserInfo> = {}): SandboxBrow
   };
 }
 
+let originalExitCode: typeof process.exitCode;
+const originalStdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+
+function setStdin(stream: PassThrough) {
+  Object.defineProperty(process, "stdin", { configurable: true, get: () => stream });
+}
+
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 beforeEach(() => {
   vi.clearAllMocks();
+  originalExitCode = process.exitCode;
+  process.exitCode = undefined;
+  setStdin(Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() }));
   mocks.listSandboxContainers.mockResolvedValue([]);
   mocks.listSandboxBrowsers.mockResolvedValue([]);
   clackConfirm.mockResolvedValue(true);
+});
+afterEach(() => {
+  process.exitCode = originalExitCode;
+  Object.defineProperty(process, "stdin", originalStdin);
 });
 
 function expectOutput(kind: "log" | "error", ...texts: string[]) {
@@ -84,47 +98,41 @@ function recreate(options: Partial<Parameters<typeof sandboxRecreateCommand>[0]>
 }
 
 describe("sandboxListCommand", () => {
-  it("should display containers", async () => {
-    const running = createContainer({ containerName: "container-1" });
-    const stopped = createContainer({
-      containerName: "stopped",
-      imageMatch: false,
-      running: false,
-    });
-    mocks.listSandboxContainers.mockResolvedValue([running, stopped]);
-
-    await list();
-
-    expectOutput("log", "📦 Sandbox Runtimes", running.containerName, stopped.containerName);
-    expect(runtime.log).toHaveBeenCalledWith("    Status:  🟢 running");
-    expect(runtime.log).toHaveBeenCalledWith("    Image:   openclaw/sandbox:latest ✓");
-    expect(runtime.log).toHaveBeenCalledWith("    Status:  ⚫ stopped");
-    expect(runtime.log).toHaveBeenCalledWith("    Image:   openclaw/sandbox:latest ⚠️  mismatch");
-    expect(runtime.log).toHaveBeenCalledWith("Total: 2 (1 running)");
-  });
-
-  it.each([true, false])("renders browser imageMatch=%s", async (imageMatch) => {
-    const browser = createBrowser({ containerName: "browser-1", imageMatch });
-    mocks.listSandboxContainers.mockResolvedValue([createContainer({ imageMatch: false })]);
-    mocks.listSandboxBrowsers.mockResolvedValue([browser]);
-
-    await list({ browser: true });
-
-    expectOutput(
-      "log",
-      "🌐 Sandbox Browser Containers",
-      browser.containerName,
-      String(browser.cdpPort),
-    );
-    if (!imageMatch) {
+  it.each([false, true])(
+    "renders runtime state and mismatch advice (browser=%s)",
+    async (browser) => {
+      const create = browser ? createBrowser : createContainer;
+      const selected = browser ? mocks.listSandboxBrowsers : mocks.listSandboxContainers;
+      const now = Date.now();
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(now);
+      selected.mockResolvedValue([
+        create({ containerName: "running", createdAtMs: now - 3_600_000, lastUsedAtMs: now }),
+        create({ containerName: "stopped", imageMatch: false, running: false }),
+      ]);
+      await list({ browser });
       expectOutput(
         "log",
+        browser ? "🌐 Sandbox Browser Containers" : "📦 Sandbox Runtimes",
+        "running",
+        "stopped",
+        "Status:  🟢 running",
+        "Status:  ⚫ stopped",
+        "Age:     1h",
+        "Idle:    0s",
+        "Age:     unknown",
+        "Idle:    unknown",
+        `${browser ? "openclaw/browser" : "openclaw/sandbox"}:latest ✓`,
+        `${browser ? "openclaw/browser" : "openclaw/sandbox"}:latest ⚠️  mismatch`,
+        "Total: 2 (1 running)",
         "1 runtime(s) with config mismatch detected.",
-        "sandbox recreate --all --browser' to update all runtimes.",
+        `sandbox recreate --all${browser ? " --browser" : ""}' to update all runtimes.`,
       );
-    }
-    expect(runtime.log).toHaveBeenCalledWith("Total: 1 (1 running)");
-  });
+      if (browser) {
+        expectOutput("log", "CDP:     9222");
+      }
+    },
+  );
 
   it("should display message when no containers found", async () => {
     await list();
@@ -146,22 +154,20 @@ describe("sandboxListCommand", () => {
 });
 
 describe("sandboxRecreateCommand", () => {
+  const missingScope = "Choose the sandbox scope: --all, --session <key>, or --agent <id>";
   const scopes = [
     { browser: false, command: "sandbox list" },
     { browser: true, command: "sandbox list --browser" },
   ];
   it.each([
-    ...scopes.map(({ browser, command }) => ({
-      options: { browser },
-      message: "Choose the sandbox scope: --all, --session <key>, or --agent <id>",
-      advice: `${command} to inspect active runtimes first.`,
-    })),
-    {
-      options: { all: true, session: "test" },
-      message: "Choose only one sandbox scope: --all, --session, or --agent.",
-      advice: undefined,
-    },
-  ])("rejects invalid scopes: $options", async ({ options, message, advice }) => {
+    [{}, missingScope, "sandbox list to inspect active runtimes first."],
+    [{ browser: true }, missingScope, "sandbox list --browser to inspect active runtimes first."],
+    [
+      { all: true, session: "test" },
+      "Choose only one sandbox scope: --all, --session, or --agent.",
+      undefined,
+    ],
+  ] as const)("rejects invalid scopes: %j", async (options, message, advice) => {
     await recreate(options);
     expectOutput("error", message);
     if (advice) {
@@ -171,54 +177,108 @@ describe("sandboxRecreateCommand", () => {
     expect(mocks.listSandboxContainers).not.toHaveBeenCalled();
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
   });
-  it.each([
-    {
-      filter: { session: "target-session" },
-      keys: ["target-session", "other-session"],
-      removed: ["target-session"],
-      force: false,
-    },
-    {
-      filter: { agent: "work" },
-      keys: ["agent:work", "agent:work:subtask", "test-session"],
-      removed: ["agent:work", "agent:work:subtask"],
-      force: true,
-    },
-  ])("filters $filter with force=$force", async ({ filter, keys, removed, force }) => {
-    const containers = keys.map((sessionKey) =>
+  it("selects agent descendants but excludes unrelated sessions", async () => {
+    const removed = ["agent:work", "agent:work:subtask"];
+    const containers = [...removed, "test-session"].map((sessionKey) =>
       createContainer({ sessionKey, containerName: sessionKey }),
     );
-    mocks.listSandboxContainers.mockImplementation(async (matches) => containers.filter(matches));
-    await recreate({ ...filter, force });
+    mocks.listSandboxContainers.mockImplementation(async ({ matches }) =>
+      containers.filter(matches),
+    );
+    await recreate({ agent: "work", force: false });
     expect(mocks.removeSandboxContainer.mock.calls).toEqual(removed.map((name) => [name]));
-    expect(clackConfirm).toHaveBeenCalledTimes(force ? 0 : 1);
+    expectOutput("log", `${removed.length} removed, 0 failed`);
+    expect(clackConfirm).toHaveBeenCalledOnce();
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
   });
 
-  it("should remove all when --all flag set", async () => {
-    const containers = [
-      createContainer({ containerName: "running-container" }),
-      createContainer({ containerName: "stopped-container", running: false }),
-    ];
-    mocks.listSandboxContainers.mockResolvedValue(containers);
+  it.each(scopes)(
+    "handles redirected confirmation and missing input (browser=$browser)",
+    async ({ browser, command }) => {
+      const { confirm } = await vi.importActual<typeof import("@clack/prompts")>("@clack/prompts");
+      clackConfirm.mockImplementation(confirm);
+      const container = createContainer();
+      const browserContainer = createBrowser({});
+      mocks.listSandboxContainers.mockResolvedValue([container]);
+      mocks.listSandboxBrowsers.mockResolvedValue([browserContainer]);
+      const remove = browser ? mocks.removeSandboxBrowserContainer : mocks.removeSandboxContainer;
+      const input = async (answer: string) => {
+        const stream = new PassThrough();
+        setStdin(stream);
+        stream.end(answer);
+        await recreate({ all: true, browser });
+      };
+      for (const answer of ["", "x", "maybe\n", "\r\n", "yes please\n"]) {
+        await input(answer);
+        expectOutput(
+          "error",
+          "needs a confirmation answer",
+          `${command} to inspect active runtimes`,
+          "--force",
+        );
+        expect(process.exitCode).toBe(1);
+        expect(remove).not.toHaveBeenCalled();
+        process.exitCode = undefined;
+        runtime.error.mockClear();
+      }
+      for (const answer of ["n\n", "NO\r\n", "\u0003"]) {
+        runtime.log.mockClear();
+        await input(answer);
+        expectOutput("log", "Cancelled.");
+        expect(runtime.error).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+      }
+      const pending = Object.assign(new PassThrough(), { unref: vi.fn() });
+      setStdin(pending);
+      runtime.log.mockClear();
+      const interrupted = recreate({ all: true, browser });
+      try {
+        pending.write("partial\u0003");
+        await vi.waitFor(() => expect(runtime.log).toHaveBeenCalledWith("Cancelled."));
+      } finally {
+        pending.end();
+        await interrupted;
+      }
+      expect(pending.unref).toHaveBeenCalledOnce();
+      expect(runtime.error).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      await input("y");
+      await input("YES\r\n");
+      const name = browser ? browserContainer.containerName : container.containerName;
+      expect(remove.mock.calls).toEqual([[name], [name]]);
+      expect(process.exitCode).toBeUndefined();
+      await recreate({ all: true, browser, force: true });
+      expect(clackConfirm).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalledTimes(3);
+    },
+  );
 
-    await recreate({ all: true, force: true });
-
-    expect(runtime.log).toHaveBeenCalledWith("  - running-container [docker] (running)");
-    expect(runtime.log).toHaveBeenCalledWith("  - stopped-container [docker] (stopped)");
-    expect(mocks.removeSandboxContainer).toHaveBeenCalledTimes(2);
-    expect(clackConfirm).not.toHaveBeenCalled();
-    expectOutput("log", "✓ Removed", "2 removed, 0 failed", "automatically recreated");
-  });
-
-  it("should cancel on clack cancel symbol", async () => {
+  it.each([
+    { label: "Ctrl-D", keys: "\u0004", missing: true },
+    { label: "Ctrl-D followed by y", keys: "\u0004y", missing: true },
+    { label: "Ctrl-C", keys: "\u0003", missing: false },
+  ])("handles terminal $label before removing a runtime", async ({ keys, missing }) => {
+    const { confirm } = await vi.importActual<typeof import("@clack/prompts")>("@clack/prompts");
+    clackConfirm.mockImplementation(confirm);
     mocks.listSandboxContainers.mockResolvedValue([createContainer()]);
-    clackConfirm.mockResolvedValue(CANCEL_SYMBOL);
-    await recreate({ all: true });
-
-    expect(runtime.log).toHaveBeenCalledWith("Cancelled.");
+    const terminal = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
+    setStdin(terminal);
+    using output = vi.spyOn(process.stdout, "write");
+    output.mockImplementation(() => true);
+    const attempt = recreate({ all: true });
+    await vi.waitFor(() => expect(terminal.listenerCount("keypress")).toBeGreaterThan(0));
+    terminal.write(keys);
+    await attempt;
+    if (missing) {
+      expectOutput("error", "needs a confirmation answer", "--force");
+      expect(process.exitCode).toBe(1);
+    } else {
+      expectOutput("log", "Cancelled.");
+      expect(process.exitCode).toBeUndefined();
+    }
     expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
   });
+
   it.each(scopes)("preserves browser=$browser in no-match advice", async ({ browser, command }) => {
     await recreate({ all: true, browser });
 
@@ -235,7 +295,7 @@ describe("sandboxRecreateCommand", () => {
   it.each(scopes)("reports $browser removal failures", async ({ browser, command }) => {
     mocks.listSandboxContainers.mockResolvedValue([
       createContainer({ containerName: "success" }),
-      createContainer({ containerName: "failure" }),
+      createContainer({ containerName: "failure", running: false }),
     ]);
     mocks.listSandboxBrowsers.mockResolvedValue([
       createBrowser({ containerName: "success" }),
@@ -246,13 +306,28 @@ describe("sandboxRecreateCommand", () => {
 
     await recreate({ all: true, browser, force: true });
 
+    expect(remove.mock.calls).toEqual([["success"], ["failure"]]);
+    expect(clackConfirm).not.toHaveBeenCalled();
+    if (!browser) {
+      expect(runtime.log.mock.calls.flat()).toEqual([
+        "\nSandbox runtimes to be recreated:\n",
+        "📦 Sandbox Runtimes:",
+        "  - success [docker] (running)",
+        "  - failure [docker] (stopped)",
+        "\nTotal: 2 runtime(s)",
+        "\nRemoving sandbox runtimes...\n",
+        "✓ Removed success",
+        "\nDone: 1 removed, 1 failed",
+        "\nRuntimes will be automatically recreated when the agent is next used.",
+      ]);
+    }
     const errorOutput = expectOutput(
       "error",
       "Failed to remove failure: Removal failed.",
       `${command} to inspect what remains.`,
     );
     expect(errorOutput.match(/to inspect what remains\./gu)).toHaveLength(1);
-    expectOutput("log", "1 removed, 1 failed");
+    expectOutput("log", "✓ Removed", "1 removed, 1 failed", "automatically recreated");
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 });

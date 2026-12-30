@@ -1,12 +1,12 @@
-// Imessage test support covers media staging plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import * as mediaStore from "openclaw/plugin-sdk/media-store";
+import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import * as securityRuntime from "openclaw/plugin-sdk/security-runtime";
 import * as webMedia from "openclaw/plugin-sdk/web-media";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stageIMessageAttachments } from "./media-staging.js";
+import { createIMessageAttachmentMediaFact, stageIMessageAttachments } from "./media-staging.js";
 
 let tempDir: string;
 const openLocalFileSafely = securityRuntime.openLocalFileSafely;
@@ -100,7 +100,7 @@ describe("stageIMessageAttachments", () => {
     await fs.symlink(outsideRoot, path.join(allowedRoot, "link"), "dir");
 
     const saveMediaBuffer = vi.spyOn(mediaStore, "saveMediaBuffer");
-    const logVerbose = vi.fn();
+    const logVerbose = vi.spyOn(runtimeEnv, "logVerbose").mockImplementation(() => {});
 
     await expect(
       stageIMessageAttachments(
@@ -111,7 +111,7 @@ describe("stageIMessageAttachments", () => {
             missing: false,
           },
         ],
-        { maxBytes: 1024, allowedRoots: [allowedRoot], deps: { logVerbose } },
+        { maxBytes: 1024, allowedRoots: [allowedRoot] },
       ),
     ).resolves.toEqual({
       attachments: [{ contentType: "image/png", kind: "image" }],
@@ -170,7 +170,7 @@ describe("stageIMessageAttachments", () => {
     const sourcePath = await writeTempFile("IMG_0002.HEIC", Buffer.from("heic"));
     const saveMediaBuffer = vi.spyOn(mediaStore, "saveMediaBuffer");
     const loadWebMedia = vi.spyOn(webMedia, "loadWebMedia");
-    const logVerbose = vi.fn();
+    const logVerbose = vi.spyOn(runtimeEnv, "logVerbose").mockImplementation(() => {});
     vi.spyOn(securityRuntime, "openLocalFileSafely").mockImplementation(async (options) => {
       const opened = await openLocalFileSafely(options);
       await fs.appendFile(sourcePath, Buffer.alloc(64));
@@ -182,9 +182,6 @@ describe("stageIMessageAttachments", () => {
         [{ original_path: sourcePath, mime_type: "image/heic", missing: false }],
         {
           maxBytes: 4,
-          deps: {
-            logVerbose,
-          },
         },
       ),
     ).resolves.toEqual({
@@ -200,12 +197,12 @@ describe("stageIMessageAttachments", () => {
   it("drops attachments over the inbound media limit", async () => {
     const sourcePath = await writeTempFile("huge.png", Buffer.from("too large"));
     const saveMediaBuffer = vi.spyOn(mediaStore, "saveMediaBuffer");
-    const logVerbose = vi.fn();
+    const logVerbose = vi.spyOn(runtimeEnv, "logVerbose").mockImplementation(() => {});
 
     await expect(
       stageIMessageAttachments(
         [{ original_path: sourcePath, mime_type: "image/png", missing: false }],
-        { maxBytes: 4, deps: { logVerbose } },
+        { maxBytes: 4 },
       ),
     ).resolves.toEqual({
       attachments: [{ contentType: "image/png", kind: "image" }],
@@ -226,5 +223,28 @@ describe("stageIMessageAttachments", () => {
       attachments: [{ contentType: "image/heic", kind: "image" }],
       unavailableCount: 1,
     });
+  });
+});
+
+describe("createIMessageAttachmentMediaFact", () => {
+  it.each([
+    [
+      { original_path: "/tmp/voice.caf", mime_type: "unknown" },
+      { contentType: "audio/x-caf", kind: "audio" },
+    ],
+    [
+      { original_path: "/tmp/voice.caf", mime_type: "" },
+      { contentType: "audio/x-caf", kind: "audio" },
+    ],
+    [
+      { original_path: "/tmp/diagram.svg", mime_type: "unknown" },
+      { contentType: undefined, kind: "unknown" },
+    ],
+    [
+      { original_path: "/tmp/voice.caf", mime_type: "text/plain" },
+      { contentType: "text/plain", kind: "document" },
+    ],
+  ])("normalizes iMessage attachment metadata %j", (attachment, expected) => {
+    expect(createIMessageAttachmentMediaFact(attachment)).toEqual(expected);
   });
 });

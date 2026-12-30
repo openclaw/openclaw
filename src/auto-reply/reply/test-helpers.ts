@@ -1,4 +1,3 @@
-/** Shared test fixtures for reply queue and typing-controller tests. */
 import path from "node:path";
 import { onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -6,10 +5,35 @@ import { createReplyOperationExecutionCustody } from "../../sessions/session-con
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { createSessionControllerWatchdog } from "../../sessions/session-controller.watchdog.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import type { RunReplyAgentParams } from "./agent-runner-core.js";
 import type { FollowupRun } from "./queue.js";
 import type { TypingController } from "./typing.js";
 
-/** Creates a stateful reply-operation double without registering global run state. */
+export function createReplyParams(
+  followupRun: RunReplyAgentParams["followupRun"],
+  overrides: Partial<RunReplyAgentParams> = {},
+): RunReplyAgentParams {
+  return {
+    commandBody: followupRun.prompt,
+    followupRun,
+    queueKey: followupRun.run.sessionKey!,
+    defaultModel: followupRun.run.model,
+    sessionCtx: {},
+    resolvedQueue: { mode: "interrupt" },
+    shouldSteer: false,
+    shouldFollowup: false,
+    isActive: false,
+    typing: createMockTypingController(),
+    resolvedVerboseLevel: "off",
+    isNewSession: false,
+    blockStreamingEnabled: false,
+    resolvedBlockStreamingBreak: "message_end",
+    shouldInjectGroupIntro: false,
+    typingMode: "never",
+    ...overrides,
+  };
+}
+
 export function createMockReplyOperation(
   overrides: {
     abortSignal?: AbortSignal;
@@ -84,6 +108,7 @@ export function createMockReplyOperation(
     markTerminalRecovery: vi.fn(),
     markSteeredInputAccepted: vi.fn(),
     markSourceReplyDelivered: vi.fn(),
+    onSourceReplyDelivered: vi.fn(() => () => undefined),
     bindToolAuthoritySnapshot: vi.fn((snapshot) => {
       if (replyOperation.result || (toolAuthoritySnapshot && toolAuthoritySnapshot !== snapshot)) {
         throw new Error("Reply operation cannot change tool authority after admission");
@@ -168,15 +193,9 @@ export function createMockReplyOperation(
     abortForRestart: vi.fn(() => true),
     supersede: vi.fn(() => true),
   };
-  return {
-    replyOperation,
-    failMock,
-    freezeAbortMock,
-    updateSessionIdMock,
-  };
+  return { replyOperation, failMock, freezeAbortMock, updateSessionIdMock };
 }
 
-/** Creates a typed mock typing controller with optional method overrides. */
 export function createMockTypingController(
   overrides: Partial<TypingController> = {},
 ): TypingController {
@@ -193,17 +212,17 @@ export function createMockTypingController(
   };
 }
 
-/** Creates a minimal queued follow-up run fixture. */
 export function createMockFollowupRun(
   overrides: Partial<Omit<FollowupRun, "run">> & { run?: Partial<FollowupRun["run"]> } = {},
 ): FollowupRun {
   const rootDir = useAutoCleanupTempDirTracker(onTestFinished).make("openclaw-mock-followup-");
   const skipProviderRuntimeHints = process.env.OPENCLAW_TEST_FAST === "1";
-  const base: FollowupRun = {
+  return {
     prompt: "hello",
     summaryLine: "hello",
     enqueuedAt: Date.now(),
     originatingTo: "channel:C1",
+    ...overrides,
     run: {
       agentId: "main",
       agentDir: path.join(rootDir, "agent"),
@@ -214,10 +233,7 @@ export function createMockFollowupRun(
       sessionFile: path.join(rootDir, "session.jsonl"),
       workspaceDir: rootDir,
       config: {},
-      skillsSnapshot: {
-        prompt: "",
-        skills: [],
-      },
+      skillsSnapshot: { prompt: "", skills: [] },
       provider: "anthropic",
       model: "claude",
       thinkingCatalog: [
@@ -229,21 +245,10 @@ export function createMockFollowupRun(
       ],
       verboseLevel: "off",
       elevatedLevel: "off",
-      bashElevated: {
-        enabled: false,
-        allowed: false,
-        defaultLevel: "off",
-      },
+      bashElevated: { enabled: false, allowed: false, defaultLevel: "off" },
       timeoutMs: 1_000,
       blockReplyBreak: "message_end",
       skipProviderRuntimeHints,
-    },
-  };
-  return {
-    ...base,
-    ...overrides,
-    run: {
-      ...base.run,
       ...overrides.run,
     },
   };

@@ -13,12 +13,12 @@ import {
   readNestedToolActivity,
   type NestedToolActivity,
 } from "../../../sessions/nested-tool-activity.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import {
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
 } from "../../../state/openclaw-agent-write-admission.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { installSessionToolResultGuard } from "../../session-tool-result-guard.js";
 import {
   createTestSession,
@@ -119,16 +119,12 @@ describe("nested tool activity ownership", () => {
             yieldDetected: false,
           }),
         });
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createEnteredGate();
         const databaseOptions = toDatabaseOptions(resolveSqliteReadScope(target));
-        const held = runOpenClawAgentWorkerWrite(databaseOptions, async () => {
-          entered.resolve();
-          await release.promise;
-        });
+        const held = runOpenClawAgentWorkerWrite(databaseOptions, gate.wait);
         let execution: Promise<unknown> | undefined;
         try {
-          await entered.promise;
+          await gate.entered;
           let settled = false;
           execution = parent
             .run(() =>
@@ -138,6 +134,7 @@ describe("nested tool activity ownership", () => {
                   execute: async () => ({ content: [{ type: "text", text: "synthetic result" }] }),
                 } as never,
                 toolName: "lookup",
+                toolId: "openclaw:core:lookup",
                 source: "openclaw",
                 toolCallId: "nested-admission",
                 parentToolCallId: "outer-exec",
@@ -165,19 +162,21 @@ describe("nested tool activity ownership", () => {
             await yieldToEventLoop();
             expect(releaseRuntime).not.toHaveBeenCalled();
           }
-          release.resolve();
+          gate.release();
           if (owner === "cancelled") {
             await Promise.allSettled([held, execution]);
           } else {
             await Promise.all([held, execution]);
           }
           await parent.release();
-          expect(await prepared.readActivities()).toHaveLength(owner === "current" ? 1 : 0);
+          expect(await prepared.readActivities()).toHaveLength(
+            owner === "current" || owner === "committed-abort" ? 1 : 0,
+          );
           expect(SessionManager.open(target).getEntries()).toHaveLength(
             originalEntries.length + (owner === "current" || owner === "committed-abort" ? 1 : 0),
           );
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled([held, execution]);
           await runOpenClawAgentWriteAdmission(databaseOptions, () => undefined);
           await parent.release();
@@ -257,6 +256,7 @@ describe("nested tool activity ownership", () => {
               execute: async () => ({ content: [{ type: "text", text: "original tool output" }] }),
             } as never,
             toolName: "lookup",
+            toolId: "openclaw:core:lookup",
             source: "openclaw",
             toolCallId,
             input: {},
@@ -356,6 +356,7 @@ describe("nested tool activity ownership", () => {
           },
         } as never,
         toolName,
+        toolId: `${kind === "canonical failure" || kind === "thrown" ? "mcp" : "openclaw"}:core:${toolName}`,
         source: kind === "canonical failure" || kind === "thrown" ? "mcp" : "openclaw",
         toolCallId: "nested-lookup",
         parentToolCallId: "outer-exec",

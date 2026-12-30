@@ -1,10 +1,12 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  recordCodexThreadForkSettings,
+  readCodexThreadToolResultMaxBytes,
+  recordThreadSettings,
   recordCodexTurnForkSettings,
   requireCodexThreadForkSettings,
 } from "./client-fork-settings.js";
+import { wasCodexAppServerThreadClosed } from "./client-thread-closure.js";
 import type { CodexAppServerClient } from "./client.js";
 import { createClientHarness } from "./test-support.js";
 
@@ -101,21 +103,28 @@ afterEach(() => {
 it("keeps native creation instructions and latest turn settings only for the live parent", () => {
   const { client } = createRuntimeHarness();
   expect(() => requireCodexThreadForkSettings(client, "parent")).toThrow("normal message first");
-  recordCodexThreadForkSettings(client, "parent", {
-    model: "parent-model",
-    developerInstructions: "creation policy",
-    config: { web_search: "disabled", "features.computer_use": true },
-  });
+  recordThreadSettings(
+    client,
+    "parent",
+    {
+      model: "parent-model",
+      developerInstructions: "creation policy",
+      config: { web_search: "disabled", "features.computer_use": true },
+    },
+    { config: { tool_output_token_limit: 1024 }, origins: {} },
+  );
   recordCodexTurnForkSettings(client, {
     threadId: "parent",
     input: [],
     effort: "high",
     environments: [{ environmentId: "parent-env", cwd: "/workspace" }],
   });
-  recordCodexThreadForkSettings(client, "parent", {
+  recordThreadSettings(client, "parent", {
     threadId: "parent",
     developerInstructions: "ignored warm resume override",
+    config: { tool_output_token_limit: 10000 },
   });
+  expect(readCodexThreadToolResultMaxBytes(client, "parent")).toBe(4096);
   recordCodexTurnForkSettings(client, {
     threadId: "parent",
     input: [],
@@ -181,9 +190,9 @@ it("installs shared handlers once per physical client", async () => {
   ensureCodexAppServerClientRuntime(client, context);
   ensureCodexAppServerClientRuntime(client, updatedContext);
 
-  expect(addNotificationHandler).toHaveBeenCalledTimes(1);
+  expect(addNotificationHandler).toHaveBeenCalledTimes(2);
   expect(addRequestHandler).toHaveBeenCalledTimes(1);
-  expect(addCloseHandler).toHaveBeenCalledTimes(1);
+  expect(addCloseHandler).toHaveBeenCalledTimes(2);
   send({
     method: "account/rateLimits/updated",
     params: { rateLimits: { primary: { usedPercent: 12 } } },
@@ -679,8 +688,11 @@ it("discards only the exact thread after thread/closed", async () => {
   send({ method, params: { threadId: "thread-a" } });
   await notificationObserved;
   expect(invalidated).toHaveBeenCalledOnce();
+  expect(wasCodexAppServerThreadClosed(client, "thread-a")).toBe(true);
   await expect(thread.consume()).resolves.toBeUndefined();
   await expect(consumeCodexAppServerLiveThread(client, "thread-b")).resolves.toEqual(liveOwnership);
+  await expect(retainCodexAppServerLiveThread(client, "thread-a")).resolves.toBe(true);
+  expect(wasCodexAppServerThreadClosed(client, "thread-a")).toBe(false);
 });
 
 it("keeps the exact retained owner when a same-build plugin module copy resumes the client", async () => {
@@ -695,7 +707,7 @@ it("keeps the exact retained owner when a same-build plugin module copy resumes 
   vi.resetModules();
   const nextCopy = await import("./client-runtime.js");
   nextCopy.ensureCodexAppServerClientRuntime(client, { agentDir: "/tmp/agent" });
-  expect(addCloseHandler).toHaveBeenCalledTimes(1);
+  expect(addCloseHandler).toHaveBeenCalledTimes(2);
   expect(nextCopy.isCodexAppServerClientRuntimeLive(client)).toBe(true);
   expect(nextCopy.hasCodexAppServerLiveThread(client, "copy-retained")).toBe(true);
   const claimed = await nextCopy.claimCodexAppServerLiveThread(client, "copy-retained");

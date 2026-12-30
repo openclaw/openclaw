@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 
-// Advisory audit for Control UI class selectors that have no production source reference.
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import postcss, { type Rule } from "postcss";
 import selectorParser, { type ClassName, type Root as SelectorRoot } from "postcss-selector-parser";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { groupBy } from "./lib/group-by.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { getPropertyNameText, unwrapExpression } from "./lib/ts-guard-utils.mts";
@@ -19,16 +18,7 @@ const UI_SOURCE_ROOT = path.join(UI_ROOT, "src");
 const CLASS_TOKEN_PATTERN = /[-_A-Za-z][-_A-Za-z0-9]*/gu;
 const CLASS_STEM_PATTERN = /(?:^|[\s"'`=])([-_A-Za-z][-_A-Za-z0-9]*)$/u;
 
-// These classes are emitted by dependencies rather than written literally in ui/src.
-const EXTERNAL_CLASS_PREFIXES = [
-  // highlight.js emits language token spans during markdown rendering.
-  "hljs-",
-  // CodeMirror owns cm-* editor DOM; its Lezer highlighter owns tok-* spans.
-  "cm-",
-  "tok-",
-  // ProseMirror owns the editor-root and state classes it adds to its DOM.
-  "ProseMirror",
-];
+const EXTERNAL_CLASS_PREFIXES = ["hljs-", "cm-", "tok-", "ProseMirror"];
 
 type SourceReferences = {
   literalClasses: Set<string>;
@@ -93,8 +83,6 @@ function addLiteralClassTokens(value: string, output: Set<string>): void {
 
 function addTrailingClassStem(value: string, output: Set<string>): void {
   const stem = value.match(CLASS_STEM_PATTERN)?.[1];
-  // Dynamic class families in this UI use kebab/BEM separators. Requiring one
-  // avoids treating ordinary string assembly ("item" + index) as CSS evidence.
   if (stem?.includes("-")) {
     output.add(stem);
   }
@@ -468,8 +456,6 @@ function auditStylesheet(
     for (const selectorText of rule.selectors) {
       const selector = selectorParser().astSync(selectorText);
       const classes = selectorClasses(selector);
-      // Element selectors (including html/body/:root) never become class
-      // candidates. ::part selectors target component-owned shadow DOM.
       if (classes.length === 0 || selectorTargetsPart(selector)) {
         continue;
       }

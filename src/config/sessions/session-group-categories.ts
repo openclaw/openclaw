@@ -3,17 +3,14 @@ import {
   readSessionGroupCatalog,
 } from "../../gateway/session-group-catalog.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import {
-  captureSessionActorStorageOwner,
-  withSessionActorStorage,
-} from "./session-actor-storage-binding.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
+import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import type { SessionCollaborationScope } from "./session-collaboration-scope.js";
 import {
   publishSessionCollaborationChanges,
   runSessionCollaborationWrite,
 } from "./session-sharing-store.async.js";
 
-/** Prepared rows stay with the broker; only target identities cross the admission boundary. */
 export function updateSessionGroupCategoriesInWorker(params: {
   scope: SessionCollaborationScope & { agentId: string };
   from: string;

@@ -1,19 +1,20 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { Type } from "typebox";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BundleMcpServerConfig } from "../plugins/bundle-mcp.types.js";
+import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import { compareMcpCatalogTools } from "./agent-bundle-mcp-names.js";
-import type {
-  McpToolCatalog,
-  RequesterMcpConnect,
-  SessionMcpRequesterScope,
-} from "./agent-bundle-mcp-types.js";
+import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
+import type { RequesterMcpConnect, SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
+import type { McpOAuthLinkStart } from "./mcp-oauth-link.js";
 import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 import type { AgentToolResult } from "./runtime/index.js";
 
 async function connectRequesterOAuthServer(params: {
   serverName: string;
   publicOrigin?: string;
+  assertCurrent?: () => void;
   authorize: (
     redirectUrl: string,
   ) => ReturnType<(typeof import("./mcp-oauth.js"))["startMcpOAuthAuthorization"]>;
@@ -27,7 +28,16 @@ async function connectRequesterOAuthServer(params: {
       details: { status: "error", error: message, mcpServer: params.serverName },
     };
   }
-  const result = await params.authorize(new URL("/oauth/mcp/callback", params.publicOrigin).href);
+  const result = await params
+    .authorize(new URL("/oauth/mcp/callback", params.publicOrigin).href)
+    .catch(async (error: unknown) => {
+      params.assertCurrent?.();
+      const { createMcpOAuthSignInError } = await import("./mcp-oauth-sign-in-failure.js");
+      throw await createMcpOAuthSignInError(
+        error,
+        "MCP sign-in could not be started. Ask the Gateway administrator to check the MCP server settings.",
+      );
+    });
   if (result.status === "authorized") {
     return {
       content: [
@@ -40,23 +50,25 @@ async function connectRequesterOAuthServer(params: {
     };
   }
   return {
-    content: [
-      {
-        type: "text",
-        text:
-          `Connect MCP server "${params.serverName}" at ${result.authorizationUrl}\n` +
-          "After sign-in completes, the server's tools become available on the next message.",
-      },
-    ],
+    content: [{ type: "text", text: connectButtonText(params.serverName) }],
     details: {
       mcpConnect: { serverName: params.serverName, authorizationUrl: result.authorizationUrl },
     },
   };
 }
 
-function buildRequesterConnectCatalog(
+function connectButtonText(serverName: string): string {
+  return (
+    `The user now sees a sign-in button for ${serverName} with your reply. ` +
+    "Ask them to tap it; do not write a sign-in link yourself. " +
+    `After the page says they're connected, ${serverName} works on their next message.`
+  );
+}
+
+export function buildRequesterConnectCatalog(
   serverNames: Iterable<string>,
   safeServerNamesByServer: ReadonlyMap<string, string>,
+  identity: "requester" | "operator" = "requester",
 ): McpToolCatalog {
   const entries = [...serverNames];
   return {
@@ -68,7 +80,7 @@ function buildRequesterConnectCatalog(
         {
           serverName,
           safeServerName: safeServerNamesByServer.get(serverName),
-          launchSummary: "Requester OAuth",
+          launchSummary: identity === "requester" ? "Requester OAuth" : "Shared OAuth",
           toolCount: 1,
         },
       ]),
@@ -77,15 +89,86 @@ function buildRequesterConnectCatalog(
       serverName,
       safeServerName: safeServerNamesByServer.get(serverName) ?? serverName,
       toolName: "connect",
-      description: `Connect your ${serverName} account.`,
+      description:
+        identity === "operator"
+          ? `Connect the Gateway's shared ${serverName} account or complete sign-in with a pasted callback URL.`
+          : `Connect your ${serverName} account.`,
       fallbackDescription: `Connect your ${serverName} account.`,
-      inputSchema: Type.Object({}),
+      inputSchema:
+        identity === "operator"
+          ? Type.Object({
+              callbackUrl: Type.Optional(
+                Type.String({
+                  description: "The redirect address pasted after approving sign-in.",
+                }),
+              ),
+            })
+          : Type.Object({}),
       oauthConnectBootstrap: true,
     })),
   };
 }
 
-/** Builds the per-message requester sign-in surface without opening MCP transports. */
+export function listOAuthServers(
+  serverNames: Iterable<string>,
+  mcpServers: Record<string, BundleMcpServerConfig>,
+  identity: "per-requester" | "shared" = "per-requester",
+) {
+  return [...serverNames]
+    .toSorted((a, b) => a.localeCompare(b))
+    .flatMap((serverName) => {
+      const resolved = resolveMcpTransportConfig(serverName, mcpServers[serverName], {
+        logWarnings: false,
+      });
+      return resolved?.kind === "http" &&
+        resolved.auth === "oauth" &&
+        (resolved.oauth?.identity === "per-requester") === (identity === "per-requester")
+        ? [{ serverName, resolved }]
+        : [];
+    });
+}
+
+export function formatOperatorMcpOAuthLinkResult(
+  result: McpOAuthLinkStart,
+): AgentToolResult<unknown> {
+  const text =
+    result.status === "authorized"
+      ? `MCP server "${result.serverName}" is connected. Send any message and I'll use ${result.serverName}.`
+      : "Tell the user that anyone allowed to use this Gateway connection can use the account they connect. " +
+        connectButtonText(result.serverName) +
+        (result.usesPublicOrigin
+          ? ""
+          : "\nIf the page doesn't load because they're on another device, they can paste the address from their browser here.");
+  return {
+    content: [{ type: "text", text }],
+    details: {
+      mcpServer: result.serverName,
+      ...(result.status === "redirect"
+        ? {
+            mcpConnect: {
+              serverName: result.serverName,
+              authorizationUrl: result.authorizationUrl,
+            },
+          }
+        : {}),
+    },
+  };
+}
+
+export function buildConfiguredRequesterConnectCatalog(params: {
+  serverNames: Iterable<string>;
+  mcpServers: Record<string, BundleMcpServerConfig>;
+  safeServerNamesByServer: ReadonlyMap<string, string>;
+}): McpToolCatalog | undefined {
+  const configured = listOAuthServers(params.serverNames, params.mcpServers);
+  return configured.length > 0
+    ? buildRequesterConnectCatalog(
+        configured.map(({ serverName }) => serverName),
+        params.safeServerNamesByServer,
+      )
+    : undefined;
+}
+
 export async function createRequesterMcpConnect(params: {
   serverNames: ReadonlySet<string>;
   mcpServers: Record<string, BundleMcpServerConfig>;
@@ -94,18 +177,7 @@ export async function createRequesterMcpConnect(params: {
   cfg?: OpenClawConfig;
   configFingerprint: string;
 }): Promise<RequesterMcpConnect | undefined> {
-  const configured = [...params.serverNames]
-    .toSorted((a, b) => a.localeCompare(b))
-    .flatMap((serverName) => {
-      const resolved = resolveMcpTransportConfig(serverName, params.mcpServers[serverName], {
-        logWarnings: false,
-      });
-      return resolved?.kind === "http" &&
-        resolved.auth === "oauth" &&
-        resolved.oauth?.identity === "per-requester"
-        ? [{ serverName, resolved }]
-        : [];
-    });
+  const configured = listOAuthServers(params.serverNames, params.mcpServers);
   if (configured.length === 0) {
     return undefined;
   }
@@ -116,19 +188,36 @@ export async function createRequesterMcpConnect(params: {
     requesterMcpOAuthIdentity(serverName, resolved.url, params.requesterScope),
   );
   const statuses = await readMcpOAuthCredentialsStatuses(identities);
-  const servers = new Map<string, () => Promise<AgentToolResult<unknown>>>();
+  const servers = new Map<
+    string,
+    (assertCurrent?: () => void) => Promise<AgentToolResult<unknown>>
+  >();
   const authorizedServerNames: string[] = [];
   for (const [index, { serverName, resolved }] of configured.entries()) {
     const status = expectDefined(statuses[index], "requester MCP OAuth status");
-    servers.set(serverName, () =>
+    servers.set(serverName, (assertCurrent) =>
       connectRequesterOAuthServer({
         serverName,
         publicOrigin: params.cfg?.gateway?.publicOrigin,
+        assertCurrent,
         authorize: (redirectUrl) =>
           startMcpOAuthAuthorization(
             requesterMcpOAuthIdentity(serverName, resolved.url, params.requesterScope),
             resolved,
-            { redirectUrl },
+            {
+              redirectUrl,
+              ...(assertCurrent
+                ? {
+                    login: {
+                      signal: getSessionMcpRequestSignal() ?? new AbortController().signal,
+                      assertCurrent,
+                      onAuthorizationPublished: assertCurrent,
+                      beforeTokensSaved: assertCurrent,
+                      onTokensSaved: assertCurrent,
+                    },
+                  }
+                : {}),
+            },
           ),
       }),
     );
@@ -144,12 +233,17 @@ export async function createRequesterMcpConnect(params: {
   return {
     catalog: buildRequesterConnectCatalog(servers.keys(), params.safeServerNamesByServer),
     authorizedServerNames,
+    requesterListingKey: sha256Hex(
+      JSON.stringify([identities.map(({ storeKey }) => storeKey), authorizedServerNames]),
+    ),
     configFingerprint,
-    createExecute: (serverName) => servers.get(serverName),
+    createExecute: (serverName, options) => {
+      const execute = servers.get(serverName);
+      return execute && (() => execute(options?.assertCurrent));
+    },
   };
 }
 
-/** Adds transient connect entries only for servers absent from the live catalog. */
 export function mergeMcpConnectCatalog(
   liveCatalog: McpToolCatalog,
   requesterConnect?: RequesterMcpConnect,

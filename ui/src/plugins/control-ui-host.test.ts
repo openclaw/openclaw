@@ -1,11 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import type { ControlUiSessionListSnapshot } from "../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult } from "../api/types.ts";
 import { createAgentSelectionCapability } from "../app/agent-selection.ts";
 import { AssistantDock, type AssistantDockOwner } from "../app/assistant-dock.ts";
+import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { PLUGIN_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
@@ -18,6 +20,7 @@ import {
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { createControlUiPluginHost } from "./control-ui-host.ts";
 import { type ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
@@ -78,8 +81,14 @@ const sessionSnapshot = (
 };
 
 function createRosterHost(request: GatewayBrowserClient["request"], assistantDock?: AssistantDock) {
-  const client = { request } as GatewayBrowserClient;
-  const { gateway } = createGatewayHarness(client);
+  const client = createTestGatewayClient((method, ...args) =>
+    method === "plugins.controlUi.list"
+      ? { plugins: [], diagnostics: [] }
+      : request(method, ...args),
+  );
+  const { gateway } = createGatewayHarness(client, undefined, {
+    initial: { hello: gatewayHelloForMethods(["plugins.controlUi.list"]) },
+  });
   const agents = createAgentCapability(gateway);
   const sessions = createTestSessionCapability(gateway);
   const context = {
@@ -135,6 +144,18 @@ async function observeGlobal(
   return { sessionKey: session.key, agentId: session.agentId };
 }
 
+it("retires retained toast calls with their native view and plugin activation", () => {
+  const { host, dispose } = createRosterHost(vi.fn());
+  const view = scopedHost(host);
+  const notifyView = view.host.ui.showToast;
+  const notifyPlugin = host.ui.showToast;
+  const receipt = { message: "Update failed", severity: "error", placement: "action" } as const;
+  view.view.abort();
+  expect(() => notifyView(receipt)).toThrow("This plugin UI view has ended.");
+  dispose();
+  expect(() => notifyPlugin(receipt)).toThrow("This plugin UI activation has ended.");
+});
+
 describe("native UI roster refresh", () => {
   it("forwards dock conversation creation through the host to the Gateway", async () => {
     const key = "agent:main:board-agent";
@@ -151,7 +172,11 @@ describe("native UI roster refresh", () => {
     const fixture = createRosterHost(client.request.bind(client));
     const params = { agentId: "main", displayName: "Board agent", surface: "plugin-dock" } as const;
     await expect(fixture.host.sessions.create(params)).resolves.toBe(key);
-    expect(request).toHaveBeenCalledWith("sessions.create", params);
+    expect(request).toHaveBeenCalledWith("sessions.create", params, {
+      timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+      signal: fixture.host.signal,
+      retainSentResultOnAbort: true,
+    });
     expect(request).toHaveBeenCalledWith(
       "sessions.list",
       expect.objectContaining({ excludeDock: true }),
@@ -187,6 +212,9 @@ describe("native UI roster refresh", () => {
       limit: 1,
     };
     await fixture.sessions.refresh({ agentId: "main" });
+    const primarySnapshot = fixture.host.sessions.rows;
+    expect(Object.isFrozen(primarySnapshot)).toBe(true);
+    expect(Object.isFrozen(primarySnapshot[0])).toBe(true);
     fixture.host.sessions.observe(query, linkedListener);
     fixture.host.sessions.observe({ agentId: "research", limit: 2 }, researchListener);
     await vi.waitFor(() => {
@@ -216,7 +244,8 @@ describe("native UI roster refresh", () => {
         archivedFilter: archived,
       }).result?.sessions[0]?.label,
     ).toBe("Linked session");
-    expect(fixture.host.sessions.rows).toEqual(primary.sessions);
+    expect(fixture.host.sessions.rows).toBe(primarySnapshot);
+    expect(primarySnapshot).toEqual(primary.sessions);
   });
 
   it("publishes session query errors and rejects failed refreshes while allowing recovery", async () => {
@@ -288,12 +317,7 @@ describe("native UI roster refresh", () => {
   it.each(["agents", "sessions"] as const)(
     "refreshes cached %s rows without discarding the current roster scope",
     async (surface) => {
-      const firstAgents: AgentsListResult = {
-        defaultId: "main",
-        mainKey: "main",
-        scope: "per-sender",
-        agents: [{ id: "main" }],
-      };
+      const firstAgents: AgentsListResult = makeBootRoster();
       const nextAgents: AgentsListResult = {
         ...firstAgents,
         agents: [...firstAgents.agents, { id: "research" }],
@@ -622,6 +646,7 @@ it("adapts dock operations, publishes snapshots, and retires activation and view
     get openSessionKey() {
       return session?.key ?? null;
     },
+    openHomePage: vi.fn(),
   };
   const detach = dock.attach(panel);
   const fixture = createRosterHost(vi.fn(), dock);
@@ -640,6 +665,13 @@ it("adapts dock operations, publishes snapshots, and retires activation and view
     detach();
   });
   expect(first.host.dock?.openSessionKey).toBeNull();
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  first.host.sessions.open({ sessionKey: params.sessionKey, agentId: params.agentId });
+  expect(first.host.dock?.openSessionKey).toBe(params.sessionKey);
+  first.host.dock?.close();
   first.host.dock?.openSession(params);
   expect(panel.openSession).toHaveBeenCalledWith(params, expect.any(AbortController));
   expect(notified).toHaveLastReturnedWith(params.sessionKey);

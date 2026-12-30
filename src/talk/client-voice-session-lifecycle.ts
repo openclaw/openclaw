@@ -3,14 +3,16 @@ import {
   releaseSessionSourceAuthorities,
   type PreparedSessionSourceAuthority,
 } from "../config/sessions/session-source-authority.js";
+import { GATEWAY_SHUTDOWN_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { runBestEffortCleanup } from "../infra/non-fatal-cleanup.js";
 import {
   captureSqliteWorkerStateContext,
   runWithSqliteWorkerStateContext,
 } from "../infra/sqlite-worker-state-context.js";
-import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { getProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
+import { GatewayRetainedWorkScope, type AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-cache.js";
+import { registerOpenClawStatePathAsyncResource } from "../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 
@@ -22,18 +24,16 @@ const current = new AsyncLocalStorage<{
 const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
 
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
-  let work = new AsyncWorkScope();
-  const scopes = new Set([work]);
-  let gateways = 0;
-  let closing = false;
-  const drain = (scope: AsyncWorkScope) =>
-    AsyncWorkScope.runWhenAllIdle(
-      () => [scope],
-      async () => {
-        await scope.drain();
-        scopes.delete(scope);
-      },
-    );
+  const work = new GatewayRetainedWorkScope(undefined, {
+    abortPendingAfterMs: () => {
+      const budget = getProcessCleanupBudget();
+      const remainingMs = budget
+        ? Math.max(0, budget.deadline - performance.now())
+        : GATEWAY_SHUTDOWN_TIMEOUT_MS;
+      return Math.min(30_000, Math.floor(remainingMs / 4));
+    },
+    reason: "[talk] voice session persistence shutdown grace expired; abort requested",
+  });
   const owner = {
     matchesDatabase(context: OpenClawStateWorkerContext) {
       const identity = context.admission.identity;
@@ -42,63 +42,26 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         admission.identity.birthtime === identity.birthtime
       );
     },
-    retainGateway() {
-      if (closing) {
-        work = new AsyncWorkScope();
-        scopes.add(work);
-        closing = false;
-      }
-      gateways += 1;
-      let released = false;
-      let pending: Promise<void> | undefined;
-      const beginClose = () => {
-        if (!released) {
-          released = true;
-          if (--gateways === 0) {
-            closing = true;
-            pending = drain(work);
-          }
-        }
-      };
-      return {
-        beginClose,
-        drain: () => {
-          beginClose();
-          return pending ?? Promise.resolve();
-        },
-      };
-    },
+    retainGateway: () => work.retainGateway(),
     assertOpen(inherited: boolean) {
-      if (closing && !inherited) {
+      if (work.isClosing && !inherited) {
         throw new Error("Voice session persistence admission is closed");
       }
     },
-    scope: () => work,
+    scope: () => work.scope,
   };
-  const unregister = registerOpenClawStateDatabaseAsyncResource({
-    async close(identity) {
-      if (
-        !identity ||
-        identity.key === admission.identity.key ||
-        identity.canonicalPath === admission.identity.canonicalPath
-      ) {
-        closing = true;
-        await Promise.all([...scopes].map(drain));
-        if (gateways > 0) {
-          // A store reopen retires admitted work, not the Gateways that still own cleanup.
-          work = new AsyncWorkScope();
-          scopes.add(work);
-          closing = false;
-        } else {
-          for (const [key, candidate] of lifetimes) {
-            if (candidate === owner) {
-              lifetimes.delete(key);
-            }
-          }
-          unregister();
+  const unregister = registerOpenClawStatePathAsyncResource(admission, async () => {
+    await work.beginDrainAll();
+    if (work.hasGateways) {
+      work.reopen();
+    } else {
+      for (const [key, candidate] of lifetimes) {
+        if (candidate === owner) {
+          lifetimes.delete(key);
         }
       }
-    },
+      unregister();
+    }
   });
   return owner;
 }
@@ -106,7 +69,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
 function lifetime(context: OpenClawStateWorkerContext) {
   let owner = lifetimes.get(context.admission.coordinationKey);
   if (!owner) {
-    // First creation preserves a path coordination key; reopening the same file gets a file key.
     owner = [...lifetimes.values()].find((candidate) => candidate.matchesDatabase(context));
     owner ??= createLifetime(context);
     lifetimes.set(context.admission.coordinationKey, owner);
@@ -114,7 +76,6 @@ function lifetime(context: OpenClawStateWorkerContext) {
   return owner;
 }
 
-/** Retain the original owner for later admissions without retaining an accepted permit. */
 export function captureClientVoiceSessionSettlementContext(
   env: NodeJS.ProcessEnv,
 ): OpenClawStateWorkerContext {
@@ -126,7 +87,6 @@ export function captureClientVoiceSessionSettlementContext(
   return { ...captureSqliteWorkerStateContext(selected), admission: selected.admission };
 }
 
-/** Retain accepted work before a bounded queue or provider can yield. */
 export function captureClientVoiceSessionSettlement(source?: OpenClawStateWorkerContext) {
   const inherited = current.getStore();
   const selected = source ?? inherited?.context ?? captureOpenClawStateWorkerContext();
@@ -156,7 +116,6 @@ export function captureClientVoiceSessionSettlement(source?: OpenClawStateWorker
         current.run(operation, () => runWithSqliteWorkerStateContext(context, run)),
       );
     },
-    // Refused entry does not settle accepted work; its lifetime owner releases it.
     release() {
       operation.active = false;
       settled.resolve();
@@ -178,7 +137,6 @@ export async function withClientVoiceSessionSettlement<T>(
       return run();
     });
   } catch (error) {
-    // Close still owns provider teardown after refusal, but may not replay entered work.
     if (!entered && onAdmissionFailure) {
       return await onAdmissionFailure(error);
     }
@@ -215,7 +173,6 @@ export function prepareClientVoiceSessionClose() {
   return lifetime(captureOpenClawStateWorkerContext()).retainGateway();
 }
 
-/** Await all cleanup without making an acknowledged operation appear replayable. */
 export async function withClientVoiceSessionResources<T>(
   resources:
     | readonly Pick<PreparedSessionSourceAuthority, "release">[]

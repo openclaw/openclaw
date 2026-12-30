@@ -9,8 +9,9 @@ import { loadNewSessionPreference } from "./preferences.ts";
 type Fixture = ReturnType<typeof createDraftFixture>;
 export const browserPreference = () => loadNewSessionPreference("ws://gateway.example", "main");
 export const acceptedNameWarning = {
+  severity: "error",
   message:
-    "Session accepted, but clearing the saved worktree name could not be confirmed. Check Name before starting another worktree.",
+    "OpenClaw couldn’t confirm it cleared the saved worktree name. Check Name before creating another worktree.",
 };
 
 export function resetWorktreeMocks() {

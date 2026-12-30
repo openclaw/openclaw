@@ -5,7 +5,7 @@ import {
   MAX_WORKSPACE_GIT_CANDIDATES,
   MAX_WORKSPACE_INVENTORY_TOTAL_BYTES,
 } from "../gateway/worker-environments/workspace-inventory-limits.js";
-import { hasNodeErrorCode } from "../infra/path-guards.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { tightenPrivateDirChain } from "../infra/private-dir-mode.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { NodeWorkerWorkspaceSeedInput } from "../worker/node-workspace-protocol.js";
@@ -23,12 +23,7 @@ export async function copyNodeWorkerProjectSeedObjects(params: {
   workspaceDir: string;
   signal?: AbortSignal;
 }): Promise<boolean> {
-  const root = await fsp.realpath(params.seedsRoot).catch((error: unknown) => {
-    if (hasNodeErrorCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
-  });
+  const root = await fsp.realpath(params.seedsRoot).catch(ignoreMissingPath);
   if (!root) {
     return false;
   }
@@ -51,8 +46,6 @@ export async function copyNodeWorkerProjectSeedObjects(params: {
     }
     let bytes = 0;
     let entries = 0;
-    // Only objects cross this boundary. Recreate config/index/refs locally and
-    // omit info (including alternates), which can reference another repository.
     await fsp.cp(objectsDir, path.join(params.workspaceDir, ".git", "objects"), {
       recursive: true,
       filter: async (source) => {
@@ -80,14 +73,9 @@ export async function copyNodeWorkerProjectSeedObjects(params: {
 }
 
 async function readSeedDirectory(parent: string, target: string): Promise<fs.Stats | undefined> {
-  let stats: fs.Stats;
-  try {
-    stats = await fsp.lstat(target);
-  } catch (error) {
-    if (hasNodeErrorCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
+  const stats = await fsp.lstat(target).catch(ignoreMissingPath);
+  if (!stats) {
+    return undefined;
   }
   if (!stats.isDirectory() || path.dirname(await fsp.realpath(target)) !== parent) {
     throw new Error("INVALID_REQUEST: workspace seed path escaped its owner root");
@@ -128,7 +116,6 @@ async function pruneWorkspaceSeeds(
     const target = path.join(namespaceDir, entry.name);
     await seedQueue.enqueue(target, async () => {
       const current = await readSeedDirectory(namespaceDir, target);
-      // Apply/store can refresh a seed after enumeration; eviction shares their lock.
       if (current?.mtimeMs === entry.mtimeMs) {
         await removeSeedDirectory(root, target);
       }
@@ -151,7 +138,6 @@ export async function runNodeWorkerWorkspaceSeed(params: {
   await readSeedDirectory(root, namespaceDir);
   await tightenPrivateDirChain(path.dirname(params.seedsRoot), namespaceDir, 0o700);
   const seedDir = path.join(namespaceDir, seed.key);
-  // Seed paths never travel in argv: this operation owns the machine-cache boundary.
   const result = await seedQueue.enqueue(seedDir, async () => {
     signal?.throwIfAborted();
     const existing = await readSeedDirectory(namespaceDir, seedDir);
@@ -160,9 +146,6 @@ export async function runNodeWorkerWorkspaceSeed(params: {
         return "absent" as const;
       }
       await fsp.cp(seedDir, workspaceDir, { recursive: true, verbatimSymlinks: true });
-      // Apply must not bump the seed mtime: it is the store-freshness clock. Active
-      // seeds refresh it through the periodic re-store; bumping on use would mark a
-      // stale seed permanently "fresh" and its content would never be replaced.
       return "applied" as const;
     }
     if (!(await readSeedDirectory(path.dirname(workspaceDir), workspaceDir))) {

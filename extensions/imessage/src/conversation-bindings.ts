@@ -2,7 +2,6 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createAccountScopedConversationBindingManager,
   createAccountScopedConversationBindingManagerV2,
-  resetAccountScopedConversationBindingsForTests,
   type AccountScopedConversationBindingManager,
   type AccountScopedConversationBindingManagerV2,
   type BindingTargetKind,
@@ -43,7 +42,6 @@ export function createIMessageConversationBindingManager(params: {
   });
 }
 
-/** Worker-owned manager used by bundled channel startup. */
 export function createIMessageConversationBindingManagerV2(params: {
   accountId?: string;
   cfg: OpenClawConfig;
@@ -57,11 +55,3 @@ export function createIMessageConversationBindingManagerV2(params: {
     toSessionBindingTargetKind,
   });
 }
-
-export const testing = {
-  resetIMessageConversationBindingsForTests() {
-    resetAccountScopedConversationBindingsForTests({
-      stateKey: IMESSAGE_CONVERSATION_BINDINGS_STATE_KEY,
-    });
-  },
-};

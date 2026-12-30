@@ -6,15 +6,18 @@ import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { defineSolidBridge } from "../../../lib/solid-bridge.ts";
+import { currentChatComments, dispatchChatCommentAction } from "./chat-comment-actions.runtime.ts";
 import { chatCommentLineEnd, resolveChatCommentAnchor } from "./chat-comment-anchor.ts";
-import { currentChatComments } from "./chat-comment-controller.ts";
-import { dispatchChatCommentAction } from "./chat-selection-annotations.tsx";
-import "../../../styles/chat/selection-annotations.css";
+import type { TranscriptMessageElements } from "./chat-transcript-message-elements.ts";
 
 registerChatMessageMetadataEnglish();
 
 type ChatCommentPinsProps = {
   threadState?: { commentPins?: ChatCommentPinsHandle };
+  transcript?: {
+    readonly messageElements: TranscriptMessageElements;
+    readonly contentElement: HTMLDivElement | null;
+  };
   attachments: readonly ChatAttachment[];
   sessionKey: string;
   disabled: boolean;
@@ -25,7 +28,6 @@ export type ChatCommentPinsHandle = {
 };
 const inputHandlers = new WeakMap<HTMLElement, () => void>();
 
-/** Draft attachments own the data; this transcript-local view owns source pins. */
 export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
   "openclaw-chat-comment-pins",
   (props, host) => {
@@ -34,7 +36,6 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
     let mutationObserver: MutationObserver | undefined;
     let observedInner: Element | undefined;
     let disposed = false;
-    /** Source bubbles placed by the last layout; null while any pin is unplaced. */
     let anchors: HTMLElement[] | null = null;
     let pins: HTMLButtonElement[] = [];
     const inputs = createMemo(
@@ -45,7 +46,7 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
       },
     );
     const comments = createMemo(() =>
-      currentChatComments(inputs().attachments, inputs().sessionKey),
+      currentChatComments(inputs().attachments, inputs().sessionKey, "source"),
     );
     const handle: ChatCommentPinsHandle = {
       visiblePin: (id) => {
@@ -70,7 +71,6 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
       },
     };
 
-    /** The transcript is top-aligned, so content after every placed source cannot move a pin. */
     function canMovePins(target: Node) {
       return (
         !host.contains(target) &&
@@ -97,12 +97,15 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
       if (!root) {
         return undefined;
       }
-      const inner = root.querySelector(".chat-thread-inner");
-      if (inner && inner !== observedInner) {
+      const content = props.transcript?.contentElement;
+      const inner = content?.isConnected ? content : undefined;
+      if (inner !== observedInner) {
         if (observedInner) {
           resizeObserver?.unobserve(observedInner);
         }
-        resizeObserver?.observe(inner);
+        if (inner) {
+          resizeObserver?.observe(inner);
+        }
         observedInner = inner;
       }
       const origin = host.getBoundingClientRect();
@@ -118,7 +121,10 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
           placed = false;
           continue;
         }
-        const anchor = resolveChatCommentAnchor(root, attachment.selectionAnnotation);
+        const anchor = resolveChatCommentAnchor(
+          props.transcript?.messageElements.elements.values() ?? [],
+          attachment.selectionAnnotation,
+        );
         const line = anchor ? chatCommentLineEnd(anchor) : null;
         if (!anchor || !line) {
           hidden.push(pin);
@@ -154,13 +160,11 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
 
     onSettled(() => {
       inputHandlers.set(host, queueLayout);
-      // The parent keys this view by its pane's thread state.
       const initialThreadState = props.threadState;
       if (initialThreadState) {
         initialThreadState.commentPins = handle;
       }
       let disconnect: (() => void) | undefined;
-      // Native bridge content settles before its host is inserted by the parent.
       queueMicrotask(() => {
         if (disposed) {
           return;
@@ -225,6 +229,7 @@ export const ChatCommentPins = defineSolidBridge<ChatCommentPinsProps>(
     propertyChanged: (host) => inputHandlers.get(host)?.(),
     properties: {
       threadState: { default: undefined, attribute: false },
+      transcript: { default: undefined, attribute: false },
       attachments: { default: [], attribute: false },
       sessionKey: { default: "" },
       disabled: { default: false, attribute: false },

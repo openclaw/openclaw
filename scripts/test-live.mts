@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { terminateManagedChild } from "./lib/managed-child-process.mts";
+import { isCiEnvironment, requirePinnedBun } from "./lib/pinned-bun.mts";
 import { resolveTestRuntime } from "./lib/test-runtime.mts";
 import { resolveVitestCliEntry } from "./lib/vitest-build-prerequisites.mts";
 import { resolveVitestHomeSelection } from "./lib/vitest-home-selection.mts";
@@ -111,9 +112,13 @@ export async function main(argv = process.argv.slice(2), baseEnv = process.env) 
     return;
   }
 
+  const runtime = resolveTestRuntime(baseEnv);
   const env = {
     ...buildTestLiveEnv(args, baseEnv),
-    OPENCLAW_VITEST_RUNTIME: resolveTestRuntime(baseEnv),
+    OPENCLAW_VITEST_RUNTIME: runtime,
+    ...(runtime === "bun" && !isCiEnvironment(baseEnv)
+      ? { OPENCLAW_BUN_PATH: requirePinnedBun(baseEnv) }
+      : {}),
   };
   const heartbeatMs = resolveTestLiveHeartbeatMs(baseEnv);
   const noOutputTimeoutMs = resolveVitestNoOutputTimeoutMs(baseEnv);
@@ -127,8 +132,6 @@ export async function main(argv = process.argv.slice(2), baseEnv = process.env) 
     [resolveVitestCliEntry({ env }), ...vitestArgs],
     env,
   );
-  // Live suites need the same compiled native owners as ordinary tests; source
-  // loaders cannot acquire Linux subreaper custody. Join every borrower before cleanup.
   const workers = createVitestWorkerRun(env);
   const cliIndex = testCommand.args.findIndex((arg) => path.basename(arg) === "vitest.mjs");
   testCommand.args.splice(

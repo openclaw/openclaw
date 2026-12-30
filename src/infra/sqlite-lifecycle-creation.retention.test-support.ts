@@ -46,7 +46,6 @@ function captureStagingCaller() {
 
 async function checkStaging() {
   const { owner, references } = captureStagingCaller();
-  // Per-request custody has its own lifetime; this caller only creates the reusable owner.
   const directory = await allocateWorkerOwnedSqliteSnapshotDirectory(root!, false);
   try {
     assert.ok(existsSync(directory.directory));
@@ -61,8 +60,8 @@ async function checkStaging() {
 }
 
 const readCommand = {
-  type: "deviceAuth.read",
-  input: { deviceId: "lifecycle-retention", role: "operator", readOnly: false },
+  type: "nativeHookRelay.listRecords",
+  input: undefined,
 } as const;
 
 async function completeStateOpening() {
@@ -81,7 +80,7 @@ async function completeStateOpening() {
         },
       },
     );
-    assert.deepEqual(result, { entry: null, expectedToken: null });
+    assert.deepEqual(result, []);
   });
   return { references, context };
 }
@@ -99,7 +98,7 @@ async function checkStateOpening() {
     assert.equal(getSqliteWorkerActorIdentity(store), actor);
     assert.deepEqual(
       await runOpenClawStateWorkerOperation(context, (scope) => scope.execute(readCommand)),
-      { entry: null, expectedToken: null },
+      [],
     );
   } finally {
     await closeOpenClawStateDatabaseAsync();
@@ -112,7 +111,6 @@ async function completeAgentCaller(
   prepare = false,
 ) {
   const caller = new RetainedCaller();
-  // Keep this lexical: an opening Promise's async context is a separate contract.
   const source: Parameters<OpenClawAgentDatabaseExecution["prepare"]>[0] = {
     assertCurrent() {
       context.admission.assertCurrent();
@@ -146,7 +144,6 @@ async function completeAgentCaller(
 async function checkAgentOpening() {
   let execution: OpenClawAgentDatabaseExecution | undefined;
   try {
-    // Establish shared identity before the agent's creating admission captures it.
     openOpenClawStateDatabase();
     const context = captureOpenClawStateWorkerContext();
     execution = captureOpenClawAgentDatabaseExecution({ agentId: "main" });

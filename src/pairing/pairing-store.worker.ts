@@ -1,17 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import { MessageChannel, receiveMessageOnPort } from "node:worker_threads";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
-import {
-  dedupePreserveOrder,
-  resolveAllowFromAccountId,
-  resolvePairingRequestAccountId,
-} from "./pairing-store-keys.js";
+import { resolveAllowFromAccountId, resolvePairingRequestAccountId } from "./pairing-store-keys.js";
 import {
   CHANNEL_PAIRING_PENDING_MAX,
   generateUniqueCode,
@@ -50,7 +47,6 @@ function selectedRequest(
   );
 }
 
-/** Preserve canonical snapshot normalization without rewriting unchanged rows. */
 function writeChanges(database: OpenClawStateDatabase, channel: string, snapshot: Snapshot) {
   const db = getNodeSqliteKysely<PairingDatabase>(database.db);
   const requests = snapshot.state.requests.flatMap((value) => {
@@ -77,7 +73,6 @@ function writeChanges(database: OpenClawStateDatabase, channel: string, snapshot
     throw new Error("Duplicate normalized channel pairing request");
   }
   const removedRequests = snapshot.requestRows.filter((row) => !newRequests.has(requestKey(row)));
-  // Bound each statement independently of the number of configured channel accounts.
   for (let offset = 0; offset < removedRequests.length; offset += 100) {
     const removed = removedRequests.slice(offset, offset + 100);
     executeSqliteQuerySync(
@@ -118,7 +113,7 @@ function writeChanges(database: OpenClawStateDatabase, channel: string, snapshot
   }
   const now = Date.now();
   const entries = Object.entries(snapshot.state.allowFrom ?? {}).flatMap(([account, values]) =>
-    dedupePreserveOrder(
+    normalizeUniqueStringEntries(
       values
         .map((value) => normalizeOptionalString(value) ?? "")
         .filter((value) => value && value !== "*"),
@@ -208,7 +203,6 @@ export const channelPairingOperations = {
     { channel, mutation }: Input,
     context: WorkerWriteOperationContext,
   ): Output => {
-    // Only a definite pre-write race can restart preparation. Accepted writes are never replayed.
     for (;;) {
       let prepared: PairingRequestRecord | undefined;
       let normalizedApproval = "";
@@ -222,7 +216,6 @@ export const channelPairingOperations = {
         );
         prepared = selectedRequest(pruned.requests, mutation.accountId, mutation.selector);
         if (!prepared && !pruned.removed) {
-          // A fresh absence has no write to settle, but still requires current write authority.
           context.open();
           requestSqliteWorkerOperationAdmission({
             stage: "commit",
@@ -310,7 +303,7 @@ export const channelPairingOperations = {
                     requestMatchesAccountId(request, mutation.accountId),
                   ).length >= CHANNEL_PAIRING_PENDING_MAX
                 ) {
-                  result = { action: "upsert", code: "", created: false };
+                  result = { action: "upsert", code: "", created: false, refused: "queue-full" };
                 } else {
                   const code = generateUniqueCode(existingCodes);
                   state.requests.push({

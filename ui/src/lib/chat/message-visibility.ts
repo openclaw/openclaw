@@ -4,6 +4,7 @@ import {
   isToolCallContentType,
   isToolResultContentType,
 } from "../../../../src/chat/tool-content.js";
+import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import type { MessageGroup, NormalizedMessage } from "./chat-types.ts";
 import {
   isAssistantHeartbeatAckForDisplay,
@@ -19,12 +20,13 @@ import {
 const SYNTHETIC_TRANSCRIPT_REPAIR_RESULT =
   "[openclaw] missing tool result in session history; inserted synthetic error result for transcript repair.";
 
-// Media and unknown blocks are visible outcomes; tool and thinking blocks are
-// activity. Classifying prepared content keeps replies out of work rollups.
 export function resolveMessageVisibleContent(
   message: unknown,
   normalized: NormalizedMessage,
 ): MessageGroup["visibleContent"] {
+  if (messageSubagentCompletions(message).length) {
+    return "text";
+  }
   if (readTranscriptMediaEntries(message).length > 0) {
     return "non-text";
   }
@@ -56,13 +58,9 @@ export function isHiddenAssistantStreamText(text: string): boolean {
   return stripHeartbeatTokenForDisplay(text).shouldSkip;
 }
 
-export function shouldHideAssistantChatMessage(message: unknown): boolean {
-  return isAssistantHeartbeatAckForDisplay(message);
-}
-
 export function isVisibleChatHistoryMessage(message: unknown): boolean {
   return !(
-    shouldHideAssistantChatMessage(message) ||
+    isAssistantHeartbeatAckForDisplay(message) ||
     isSyntheticTranscriptRepairToolResult(message) ||
     isEmptyUserTextOnlyMessage(message)
   );

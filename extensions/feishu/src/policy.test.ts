@@ -1,72 +1,62 @@
-// Feishu tests cover policy plugin behavior.
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { FeishuConfigSchema } from "./config-schema.js";
 import {
   hasExplicitFeishuGroupConfig,
+  resolveFeishuDmIngressAccess,
   resolveFeishuGroupSenderActivationIngressAccess,
   resolveFeishuGroupToolPolicy,
   resolveFeishuReplyPolicy,
 } from "./policy.js";
 import { setFeishuRuntime } from "./runtime.js";
-import type { FeishuConfig } from "./types.js";
 
 beforeEach(() => {
   setFeishuRuntime(createPluginRuntimeMock());
 });
 
 function createCfg(feishu: Record<string, unknown>): OpenClawConfig {
-  return {
-    channels: {
-      feishu,
+  return { channels: { feishu } } as OpenClawConfig;
+}
+
+describe("Feishu policy", () => {
+  it.each([
+    ["ou_sender", "on_sender", "verified"],
+    ["", "ou_sender", "asserted"],
+    [" ", "ou_sender", "asserted"],
+  ] as const)(
+    "preserves legacy sender matching without verifying alternate IDs: %j",
+    async (senderOpenId, senderUserId, subjectAuthentication) => {
+      const access = await resolveFeishuDmIngressAccess({
+        cfg: createCfg({}),
+        accountId: "default",
+        dmPolicy: "allowlist",
+        allowFrom: ["ou_sender"],
+        senderOpenId,
+        senderUserId,
+        conversationId: "oc_dm",
+        mayPair: false,
+      });
+
+      expect(access.senderAccess.allowed).toBe(true);
+      expect(access.state.allowlists.dm.match.matchedPairs).toMatchObject([
+        { subjectAuthentication },
+      ]);
     },
-  } as OpenClawConfig;
-}
-
-function createFeishuConfig(overrides: Partial<FeishuConfig>): FeishuConfig {
-  return FeishuConfigSchema.parse(overrides);
-}
-
-describe("resolveFeishuReplyPolicy", () => {
-  it("defaults open groups to no mention when unset", () => {
+  );
+  it.each([
+    [{}, false],
+    [{ requireMention: true }, true],
+    [{ groups: { oc_1: { requireMention: true } } }, true],
+  ])("resolves open-group mention policy %j", (config, requireMention) => {
     expect(
       resolveFeishuReplyPolicy({
-        isDirectMessage: false,
-        cfg: createCfg({ groupPolicy: "open" }),
+        cfg: createCfg({ groupPolicy: "open", ...config }),
         groupPolicy: "open",
         groupId: "oc_1",
       }),
-    ).toEqual({ requireMention: false });
+    ).toEqual({ requireMention });
   });
-
-  it("keeps explicit top-level mention gating in open groups", () => {
-    expect(
-      resolveFeishuReplyPolicy({
-        isDirectMessage: false,
-        cfg: createCfg({ groupPolicy: "open", requireMention: true }),
-        groupPolicy: "open",
-        groupId: "oc_1",
-      }),
-    ).toEqual({ requireMention: true });
-  });
-
-  it("keeps explicit per-group mention gating in open groups", () => {
-    expect(
-      resolveFeishuReplyPolicy({
-        isDirectMessage: false,
-        cfg: createCfg({
-          groupPolicy: "open",
-          groups: { oc_1: { requireMention: true } },
-        }),
-        groupPolicy: "open",
-        groupId: "oc_1",
-      }),
-    ).toEqual({ requireMention: true });
-  });
-});
-
-describe("resolveFeishuGroupToolPolicy", () => {
   it("keeps wildcard fields hidden by a matched whole group entry", () => {
     const cfg = createCfg({
       groups: {
@@ -75,67 +65,37 @@ describe("resolveFeishuGroupToolPolicy", () => {
       },
     });
 
-    expect(
-      resolveFeishuGroupToolPolicy({
-        cfg,
-        groupId: "oc_exact",
-      }),
-    ).toBeUndefined();
+    expect(resolveFeishuGroupToolPolicy({ cfg, groupId: "oc_exact" })).toBeUndefined();
     expect(resolveFeishuGroupToolPolicy({ cfg, groupId: "oc_missing" })).toEqual({
       allow: ["wildcard"],
     });
   });
-});
-
-describe("hasExplicitFeishuGroupConfig", () => {
   it("matches direct and case-insensitive group ids", () => {
-    const cfg = createFeishuConfig({
-      groups: {
-        OC_UPPER: { requireMention: true },
-      },
-    });
+    const cfg = FeishuConfigSchema.parse({ groups: { OC_UPPER: { requireMention: true } } });
 
     expect(hasExplicitFeishuGroupConfig({ cfg, groupId: "OC_UPPER" })).toBe(true);
     expect(hasExplicitFeishuGroupConfig({ cfg, groupId: "oc_upper" })).toBe(true);
   });
-});
-
-describe("resolveFeishuGroupSenderActivationIngressAccess", () => {
-  async function senderDecision(params: {
-    allowFrom: Array<string | number>;
-    senderOpenId: string;
-    senderUserId?: string;
-  }) {
-    return (
-      await resolveFeishuGroupSenderActivationIngressAccess({
-        cfg: createCfg({}),
-        accountId: "default",
-        chatId: "oc_group",
-        allowFrom: params.allowFrom,
-        senderOpenId: params.senderOpenId,
-        senderUserId: params.senderUserId,
-        requireMention: false,
-        mentionedBot: true,
-      })
-    ).senderAccess.decision;
-  }
-
-  it("keeps user and chat allowlist namespaces distinct", async () => {
-    await expect(
-      senderDecision({
-        allowFrom: ["user:oc_group_123"],
-        senderOpenId: "oc_group_123",
-      }),
-    ).resolves.toBe("block");
-  });
-
-  it("supports user_id as an additional immutable sender candidate", async () => {
-    await expect(
-      senderDecision({
-        allowFrom: ["on_user_123"],
-        senderOpenId: "ou_other",
-        senderUserId: "on_user_123",
-      }),
-    ).resolves.toBe("allow");
-  });
+  it.each([
+    ["user:oc_group_123", "oc_group_123", undefined, "block"],
+    ["on_user_123", "ou_other", "on_user_123", "allow"],
+  ] as const)(
+    "matches sender identities without crossing user/chat namespaces: %s",
+    async (allowed, senderOpenId, senderUserId, decision) => {
+      expect(
+        (
+          await resolveFeishuGroupSenderActivationIngressAccess({
+            cfg: createCfg({}),
+            accountId: "default",
+            chatId: "oc_group",
+            allowFrom: [allowed],
+            senderOpenId,
+            senderUserId,
+            requireMention: false,
+            mentionedBot: true,
+          })
+        ).senderAccess.decision,
+      ).toBe(decision);
+    },
+  );
 });

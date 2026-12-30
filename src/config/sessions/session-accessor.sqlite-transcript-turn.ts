@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isMainThread } from "node:worker_threads";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { IncognitoSessionMissingError } from "../../state/incognito-session-error.js";
@@ -7,15 +8,6 @@ import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { supportsOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
-import { ensureSessionGoalOperationsSchema } from "../../state/openclaw-agent-goal-operations-schema.js";
-import {
-  applySessionGoalOperation,
-  prepareSessionTurnGoalMessage,
-} from "./goals-operation-policy.js";
-import {
-  readSessionGoalOperationInDatabase,
-  readSessionGoalOperationReceipt,
-} from "./goals-operations.js";
 import type {
   SessionTranscriptWriteScope,
   SessionTranscriptTurnWriteContext,
@@ -33,15 +25,17 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptMessageByScopedIdempotencyKey } from "./session-accessor.sqlite-transcript-identity.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { resolveSessionTranscriptRuntimeTarget } from "./session-accessor.transcript-target.js";
+import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import {
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
-  withSessionActorStorage,
 } from "./session-actor-storage-binding.js";
 import { readWithCanonicalSessionAdmission } from "./session-canonical-key.js";
 import { getSessionInputActor } from "./session-input-actor.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import {
+  composeSessionSourceAssertion,
   prepareSessionSourceAuthority,
   releaseSessionSourceAuthorities,
   type SessionSourceAssertion,
@@ -51,10 +45,6 @@ import {
   assertLegacyTranscriptPreparation,
   normalizeTranscriptMessagePreparation,
 } from "./session-transcript-preparation.js";
-import {
-  prepareSessionTurnPredicates,
-  prepareSessionTurnRouting,
-} from "./session-turn-predicate.js";
 import { appendSessionTurnInWorker } from "./session-turn.js";
 import {
   createSessionTranscriptTurnKernel,
@@ -67,13 +57,11 @@ import type {
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { captureOwnedTranscriptWriteAssertion } from "./transcript-write-context.js";
 
-/** Appends a guarded transcript turn and touches its session row in one queued write. */
 export async function appendExpectedSessionTranscriptTurn(
   scope: SessionTranscriptWriteScope,
   requestedOptions: SqliteSessionTurnOptions,
   ownerScope: SessionTranscriptWriteScope = scope,
 ): Promise<SqliteExpectedSessionTranscriptTurnResult> {
-  // Keep the admitted logical locator while the worker pins its physical database.
   const assertOwnedWrite = captureOwnedTranscriptWriteAssertion({
     ...ownerScope,
     sessionId: requestedOptions.expectedSessionId,
@@ -102,12 +90,17 @@ export async function appendExpectedSessionTranscriptTurn(
       return result;
     }
   }
+  using phase = observeDiagnosticsTimelinePhases("persist.transcript.ownerAuthority");
   if (requestedOptions.ownerSource) {
-    return appendPreparedSessionTranscriptTurn(scope, requestedOptions, assertOwnedWrite);
+    phase.mark("persist.transcript.append");
+    return await appendPreparedSessionTranscriptTurn(scope, requestedOptions, assertOwnedWrite);
   }
-  const ownerSource = await prepareSessionSourceAuthority(assertOwnedWrite);
+  const ownerSource = await prepareSessionSourceAuthority(
+    composeSessionSourceAssertion([assertOwnedWrite, requestedOptions.assertCurrent]),
+  );
   const errors: unknown[] = [];
   try {
+    phase.mark("persist.transcript.append");
     return await appendPreparedSessionTranscriptTurn(
       scope,
       { ...requestedOptions, ownerSource },
@@ -117,6 +110,7 @@ export async function appendExpectedSessionTranscriptTurn(
     errors.push(error);
     throw error;
   } finally {
+    phase.mark("persist.transcript.releaseAuthority");
     await releaseSessionSourceAuthorities([ownerSource], errors);
   }
 }
@@ -147,7 +141,6 @@ async function appendPreparedSessionTranscriptTurn(
     (options.messages.length !== 1 ||
       options.messages.some((message) => message.predicate || message.shouldAppendInTransaction))
   ) {
-    // Compound callbacks depend on earlier transaction writes for their replay decisions.
     throw new Error(
       "Awaited transcript preparation requires one message without transaction predicates",
     );
@@ -170,7 +163,6 @@ async function appendPreparedSessionTranscriptTurn(
     ...(scope.storePath ? { storePath: scope.storePath } : {}),
   };
   const keys = new Set<string>();
-  // Dependent callbacks retain the released native callback ordering and veto contract.
   const independentPreparation =
     !options.messages.some((message) => message.workerPreparation) ||
     options.messages.every((append) => {
@@ -213,6 +205,26 @@ async function appendPreparedSessionTranscriptTurn(
   if (memory || inputActor) {
     throw new Error("Actor transcript turns require preparation outside the transaction");
   }
+  if (options.resolveRuntimeTarget) {
+    const runtimeTarget = await resolveSessionTranscriptRuntimeTarget(
+      { ...scope, ...resolved, storePath: resolved.path },
+      options.config,
+      { keyFormat: options.keyFormat },
+    );
+    const result = await appendPreparedSessionTranscriptTurn(
+      { ...scope, ...runtimeTarget },
+      {
+        ...options,
+        resolveRuntimeTarget: undefined,
+        selectedSessionId: runtimeTarget.selectedSessionId,
+        selectedLifecycleRevision: runtimeTarget.selectedLifecycleRevision,
+        sessionFile: runtimeTarget.sessionKey,
+      },
+      assertOwnedWrite,
+      nativeReservation,
+    );
+    return { ...result, runtimeTarget };
+  }
   if (options.ownerSource?.checks.length) {
     throw new Error(
       "Prepared transcript owner authority requires worker-compatible message preparation",
@@ -227,10 +239,6 @@ async function appendPreparedSessionTranscriptTurn(
     },
   };
   options.assertCurrent?.();
-  if (options.acceptedResultGuard || options.sessionTurnMutation?.routingPredicate) {
-    await prepareSessionTurnPredicates();
-  }
-  // Released durable callbacks and maintenance retain their native transaction contract.
   const { readEntry, resolveExpectedEntry } = createSessionTranscriptTurnKernel(resolved, options);
   const { restoreSessionColdTranscript } = await import("./session-cold-storage.js");
   const rebound = new Error("Session changed before cold transcript restoration");
@@ -242,21 +250,11 @@ async function appendPreparedSessionTranscriptTurn(
       options.keyFormat === "agent-qualified"
         ? () => {
             options.assertCurrent?.();
-            options.sessionTurnMutation?.assertCurrent?.();
             const current = withOpenClawAgentDatabaseReadOnly(
               (database) =>
                 readWithCanonicalSessionAdmission(database, () => {
                   restoreEntry = readEntry(database);
-                  return (
-                    resolveExpectedEntry(restoreEntry) ||
-                    (restoreEntry?.entry.sessionId === options.expectedSessionId &&
-                      options.sessionTurnMutation &&
-                      readSessionGoalOperationInDatabase(database, {
-                        sessionKey: resolved.sessionKey,
-                        expectedSessionId: options.expectedSessionId,
-                        operation: options.sessionTurnMutation.operation,
-                      }))
-                  );
+                  return resolveExpectedEntry(restoreEntry);
                 }),
               toDatabaseOptions(resolved),
             );
@@ -273,44 +271,16 @@ async function appendPreparedSessionTranscriptTurn(
     }
     return sqliteSessionTranscriptTurnRebound(restoreEntry, options.sessionFile);
   }
-  // Worker preparation can select the compatibility adapter while retaining its FIFO reservation.
   const withNativeAdmission: typeof runExclusiveSqliteSessionWrite = nativeReservation
     ? (_scope, run) => run()
     : runExclusiveSqliteSessionWrite;
   return await withNativeAdmission(
     resolved,
     async () => {
-      const mutation = options.sessionTurnMutation;
       options.assertCurrent?.();
-      mutation?.assertCurrent?.();
       const preparedDatabase = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
-      prepareSessionTurnRouting(mutation?.routingPredicate, resolved.env)?.(preparedDatabase);
-      if (mutation) {
-        ensureSessionGoalOperationsSchema(preparedDatabase.db);
-      }
-      // openclaw-agent-db.ts cache rule: LRU can close idle handles during shouldAppend awaits.
       const preparedEntry = readEntry(preparedDatabase);
-      const preparedReplay = mutation
-        ? readSessionGoalOperationReceipt(
-            preparedDatabase.db,
-            resolved.sessionKey,
-            options.expectedSessionId,
-            mutation.operation,
-          )
-        : undefined;
-      if (preparedReplay) {
-        if (preparedEntry?.entry.sessionId !== options.expectedSessionId) {
-          return sqliteSessionTranscriptTurnRebound(preparedEntry, options.sessionFile);
-        }
-        return {
-          appendedMessages: [],
-          sessionEntry: preparedEntry.entry,
-          sessionFile: options.sessionFile,
-          sessionTurnMutationResult: { result: preparedReplay, replayed: true },
-        };
-      }
-      const expectedEntry = resolveExpectedEntry(preparedEntry);
-      if (!expectedEntry) {
+      if (!resolveExpectedEntry(preparedEntry)) {
         return sqliteSessionTranscriptTurnRebound(preparedEntry, options.sessionFile);
       }
       const messages = await selectAppendableSqliteTranscriptTurnMessages(
@@ -320,10 +290,6 @@ async function appendPreparedSessionTranscriptTurn(
       const preparingAsync = messages.some(
         (append) => append.workerPreparation?.prepareMessageAfterIdempotencyCheckAsync,
       );
-      const preparedGoalId =
-        preparingAsync && mutation
-          ? applySessionGoalOperation(expectedEntry, mutation.operation, Date.now())?.id
-          : undefined;
       const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
       const identity = preparingAsync ? readOpenClawAgentDatabaseIdentity(database) : undefined;
       const version = preparingAsync
@@ -353,12 +319,7 @@ async function appendPreparedSessionTranscriptTurn(
         if (!existing && !pending) {
           preparedMessages.add(append);
         }
-        const message =
-          existing || pending
-            ? append.message
-            : await prepare(
-                prepareSessionTurnGoalMessage(append.message, mutation, preparedGoalId),
-              );
+        const message = existing || pending ? append.message : await prepare(append.message);
         append.workerPreparation = {
           ...hooks,
           prepareMessageAfterIdempotencyCheckAsync: undefined,
@@ -369,11 +330,7 @@ async function appendPreparedSessionTranscriptTurn(
         preparedEntry,
         options.sessionFile,
       );
-      const { commit } = createSessionTranscriptTurnKernel(
-        resolved,
-        { ...options, ...(preparedGoalId ? { preparedGoalId } : {}) },
-        prepareSessionTurnRouting(mutation?.routingPredicate, resolved.env),
-      );
+      const { commit } = createSessionTranscriptTurnKernel(resolved, options);
       const failures: unknown[] = [];
       let completion: Promise<void> | undefined;
       const publish = runOpenClawAgentWriteTransaction(
@@ -458,7 +415,10 @@ async function appendPreparedSessionTranscriptTurn(
             : undefined;
         },
         toDatabaseOptions(resolved),
-        { operationLabel: "session.transcript.append-turn" },
+        {
+          operationLabel: "session.transcript.append-turn",
+          diagnosticContext: { messages: messages.length },
+        },
       );
       try {
         publish?.();

@@ -1,4 +1,3 @@
-// Discovery I/O stays outside the metadata projections shared with plugin management.
 import type {
   CatalogBrowseParams,
   CatalogBrowseResult,
@@ -77,7 +76,6 @@ async function readCatalogPage(params: {
     if (!local.plugins) {
       throw new Error("Plugin installation status is unavailable.");
     }
-    // Join only registry listings. Bundled provenance cannot qualify an official catalog result.
     items = joinClawHubPluginCatalog({ remote: remote.items, local: local.plugins }).map((entry) =>
       Object.assign({ kind: "plugin" as const, registry }, entry),
     );
@@ -155,11 +153,6 @@ export async function browseClawHubCatalog(
 ): Promise<CatalogBrowseResult> {
   const { request } = params;
   const mode = request.query?.trim() ? "search" : (request.feed ?? "catalog");
-  if (mode === "search" && (request.cursor || request.feed === "trending")) {
-    throw new CatalogDiscoveryRequestError(
-      "Search accepts neither a browse cursor nor the trending feed.",
-    );
-  }
   const local = await prepareCatalogLocalState(params, [request.kind]);
   const searchFacts = mode === "search" ? { searchLimit: request.pageSize ?? 20 } : {};
   try {
@@ -234,7 +227,6 @@ export async function searchClawHubCatalogKeywords(
     ),
   );
   const identities = [...union.keys()].toSorted();
-  // Pagination is best effort if the remote catalog changes between requests.
   const signature = hash(identities);
   const pageSize = request.pageSize ?? 20;
   const items = identities.slice(offset, offset + pageSize).map((id) => union.get(id)!);

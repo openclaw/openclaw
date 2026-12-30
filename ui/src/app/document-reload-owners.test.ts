@@ -10,7 +10,10 @@ afterEach(() => {
 it("retains unsaved starts when a terminal policy change would reload the document", async () => {
   vi.resetModules();
   const reload = vi.fn();
-  vi.stubGlobal("window", { location: { origin: "http://localhost", reload } });
+  vi.stubGlobal("window", {
+    location: { origin: "http://localhost", reload },
+    dispatchEvent: window.dispatchEvent.bind(window),
+  });
   const { registerControlUiReloadGuard } = await import("./document-reload-guard.ts");
   const release = registerControlUiReloadGuard(() => false, vi.fn());
   try {
@@ -24,7 +27,6 @@ it("retains unsaved starts when a terminal policy change would reload the docume
     const attempt = async () => {
       const result = await config.refresh();
       expect(result).toMatchObject({ terminalEnabled: true });
-      // The existing document keeps its policy until a fresh document can load.
       expect(config.current.terminalEnabled).toBe(false);
       return result;
     };

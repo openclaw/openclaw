@@ -1,6 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { withTestTimeout } from "../../test/helpers/promise.js";
+import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
+import { loadAuthProfileStoreForRuntime } from "../agents/auth-profiles/store-runtime.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { readServiceChildMessage } from "../process/supervisor/service-child-protocol.js";
+import { withEnv } from "../test-utils/env.js";
 import type { GatewayChatClient } from "./gateway-chat.js";
 import { waitFor, type PtyRun } from "./tui-pty-test-support.js";
 
@@ -14,7 +22,6 @@ export function createIdempotentCleanup(cleanup: () => Promise<void>) {
   return () => (cleanupPromise ??= cleanup());
 }
 
-// Register before setup starts so a timed-out test still owns partial resources.
 export function registerIdempotentCleanup(
   registerCleanup: CleanupRegistrar,
   cleanup: () => Promise<void>,
@@ -36,8 +43,6 @@ export async function startGatewayCaseControlClient(params: {
   client.onConnected = () => {
     connected = true;
   };
-  // A timed-out RPC drops its pending response while leaving the socket open.
-  // Case-local ownership prevents that late work from crossing into the next test.
   const cleanup = registerIdempotentCleanup(registerCleanup, async () => {
     releaseResponse();
     try {
@@ -72,8 +77,6 @@ type ObservedChatTerminal = {
   state: "aborted" | "error" | "final";
 };
 
-// A completed-history assertion must wait for the run's terminal event first.
-// Polling history during the run can consume the RPC deadline and leak that run.
 export function createChatTerminalObserver() {
   const terminals = new Map<string, ObservedChatTerminal>();
   const keyFor = (sessionKey: string, runId: string) => `${sessionKey}\u0000${runId}`;
@@ -173,8 +176,6 @@ export async function createFreshSession(run: PtyRun, newSessionPrefix: string) 
       new Error(`timed out creating a fresh session after one submission\n${run.output()}`),
   });
   const newSessionOffset = run.visibleOutput().lastIndexOf(newSessionPrefix);
-  // Wait for the accepted session's own idle redraw; older PTY frames can
-  // replay busy messages and must never cause a second session creation.
   await waitForOutputAfter(run, "| idle", newSessionOffset);
 }
 
@@ -188,29 +189,36 @@ export async function cleanupStartedFixture(
   try {
     fixture = await startup;
   } catch {
-    // The setup hook already reports startup failures. Teardown only owns cleanup.
     return;
   }
   await fixture.cleanup();
 }
 
-export function createLocalShellControlFloodPreload() {
-  return `
+export async function createLocalShellControlFloodOwner(tempDir: string) {
+  const anchorPath = path.join(tempDir, "control-flood-anchor.mjs");
+  const anchor = resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor");
+  await writeFile(
+    anchorPath,
+    `
+    import { createRequire } from "node:module";
+    const require = createRequire(import.meta.url);
     const fs = require("node:fs");
     const path = require("node:path");
     const { Socket } = require("node:net");
-    const role = /service-child-(relay|group-anchor)\\.[cm]?[jt]s$/.exec(process.argv[1] || "")?.[1];
     const pidPath = process.env.OPENCLAW_CONTROL_PROBE_PATH;
-    if (role) fs.appendFileSync(pidPath, role + " " + process.pid + "\\n");
+    fs.appendFileSync(pidPath, "group-anchor " + process.pid + "\\n");
     const originalWrite = Socket.prototype.write;
     let armed = false;
     Socket.prototype.write = function (chunk, ...args) {
       const text = String(chunk);
-      if (armed || role !== "group-anchor" || !text.includes('"type":"ready"')) {
+      if (armed || !text.includes('"type":"ready"')) {
         return originalWrite.call(this, chunk, ...args);
       }
       armed = true;
       const ready = JSON.parse(text);
+      if (ready.treeOwnership !== "linux-subreaper") {
+        fs.appendFileSync(pidPath, "relay " + process.ppid + "\\n");
+      }
       const releasePath = pidPath + ".release";
       let released = false;
       const release = () => {
@@ -229,7 +237,11 @@ export function createLocalShellControlFloodPreload() {
       release();
       return accepted;
     };
-  `;
+    await import(${JSON.stringify(anchor.href)});
+  `,
+    "utf8",
+  );
+  return pathToFileURL(anchorPath).href;
 }
 
 export function readLocalShellControlFloodPids(rolePidPath: string, commandPidPath: string) {
@@ -247,8 +259,6 @@ export function readLocalShellControlFloodPids(rolePidPath: string, commandPidPa
   }
   const entries = new Map<string, number>();
   const records = [rolePidPath, commandPidPath].map((file) => readFileSync(file, "utf8"));
-  // The command writes both rows after its descendant's IPC-ready acknowledgement.
-  // Do not consume a partial write as a complete process ownership receipt.
   if (records.some((record) => !record.endsWith("\n"))) {
     return null;
   }
@@ -271,4 +281,145 @@ export function readLocalShellControlFloodPids(rolePidPath: string, commandPidPa
     throw new Error("control-flood PID receipt does not match its live anchor");
   }
   return entries;
+}
+
+export const writeJsonFixture = (file: string, value: unknown) =>
+  writeFile(file, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+
+export async function prepareLocalAuthProviderFixture(params: {
+  config: OpenClawConfig;
+  tempDir: string;
+  providerId: string;
+  storeToken: boolean;
+}): Promise<OpenClawConfig> {
+  const { config, tempDir, providerId, storeToken } = params;
+  const method = storeToken ? "device" : "api-key";
+  const label = storeToken ? "T05 local auth token" : "T05 local auth API key";
+  const pluginId = "t05-local-auth-fixture";
+  const pluginDir = path.join(tempDir, "auth-plugin");
+  await mkdir(pluginDir, { recursive: true });
+  await Promise.all([
+    writeJsonFixture(path.join(pluginDir, "package.json"), {
+      name: "@openclaw/t05-local-auth-fixture",
+      version: "0.0.0",
+      type: "module",
+      openclaw: { extensions: ["./index.js"] },
+    }),
+    writeJsonFixture(path.join(pluginDir, "openclaw.plugin.json"), {
+      id: pluginId,
+      name: "T05 Local Auth Fixture",
+      providers: [providerId],
+      setup: {
+        providers: [{ id: providerId, envVars: ["T05_LOCAL_AUTH_API_KEY"] }],
+      },
+      providerAuthChoices: [
+        {
+          provider: providerId,
+          method,
+          choiceId: `${providerId}-${method}`,
+          choiceLabel: label,
+          groupId: providerId,
+          groupLabel: "T05 local auth",
+          optionKey: "t05LocalAuthApiKey",
+          cliFlag: "--t05-local-auth-api-key",
+          cliOption: "--t05-local-auth-api-key <key>",
+          onboardingScopes: ["text-inference"],
+        },
+      ],
+      configSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {},
+      },
+    }),
+    writeFile(
+      path.join(pluginDir, "index.js"),
+      `const providerId = ${JSON.stringify(providerId)};
+const storeToken = ${storeToken};
+export default {
+  id: ${JSON.stringify(pluginId)},
+  name: "T05 Local Auth Fixture",
+  register(api) {
+    api.registerProvider({
+      id: providerId,
+      label: "T05 local auth",
+      envVars: ["T05_LOCAL_AUTH_API_KEY"],
+      auth: [{
+        id: ${JSON.stringify(method)},
+        kind: ${JSON.stringify(storeToken ? "device_code" : "api_key")},
+        label: ${JSON.stringify(label)},
+        run: async (ctx) => {
+          const value = await ctx.prompter.text({
+            message: ${JSON.stringify(`Enter ${label}`)},
+            sensitive: true,
+          });
+          return {
+            profiles: [{
+              profileId: providerId + ":default",
+              ...(storeToken
+                ? {
+                    credential: { type: "token", provider: providerId, token: value },
+                    secretStorage: { kind: "store", namePrefix: "TUI_AUTH_TOKEN" },
+                  }
+                : { credential: { type: "api_key", provider: providerId, key: value } }),
+            }],
+          };
+        },
+      }],
+    });
+  },
+};
+`,
+      "utf8",
+    ),
+  ]);
+  return {
+    ...config,
+    plugins: {
+      enabled: true,
+      slots: { memory: "none" },
+      load: { paths: [pluginDir] },
+      allow: [pluginId],
+      entries: { [pluginId]: { enabled: true } },
+    },
+  };
+}
+
+export async function signInToLocalPtyProvider(
+  run: PtyRun,
+  {
+    providerId,
+    prompt,
+    credential,
+    warmSession,
+  }: { providerId: string; prompt: string; credential: string; warmSession: boolean },
+) {
+  if (warmSession) {
+    await run.write("warm the session before sign-in\r");
+    await run.waitForOutput("WARM_SESSION_READY");
+    await waitForOutputAfter(run, "| idle", run.visibleOutput().indexOf("WARM_SESSION_READY"));
+  }
+  await run.write(`/auth ${providerId}\r`, { delay: false });
+  await run.waitForOutput(`opening auth flow for ${providerId}`);
+  await run.waitForOutput(prompt);
+  await run.write("\u0003", { delay: false });
+  await run.waitForOutput("auth flow failed:");
+
+  const retryOffset = run.visibleOutput().length;
+  await run.write(`/auth ${providerId}\r`, { delay: false });
+  await waitForOutputAfter(run, prompt, retryOffset);
+  await run.write(`${credential}\r`, { delay: false });
+  await run.waitForOutput(`auth flow finished for ${providerId}`);
+}
+
+export async function readLocalPtyAuthProfile(stateDir: string, profileId: string) {
+  await reloadSharedAuthStoreOwnership({ ...process.env, OPENCLAW_STATE_DIR: stateDir });
+  return withEnv(
+    { OPENCLAW_STATE_DIR: stateDir },
+    () =>
+      loadAuthProfileStoreForRuntime(path.join(stateDir, "agents", "main", "agent"), {
+        readOnly: true,
+        syncExternalCli: false,
+      })?.profiles[profileId],
+  );
 }

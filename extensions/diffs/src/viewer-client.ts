@@ -2,7 +2,6 @@ import { FileDiff, preloadHighlighter } from "@pierre/diffs";
 import type { FileDiffOptions, SupportedLanguages } from "@pierre/diffs";
 import { normalizeDiffViewerPayloadLanguages } from "./language-hints.js";
 import type { DiffViewerPayload, DiffLayout, DiffTheme } from "./types.js";
-import { parseViewerPayloadJson } from "./viewer-payload.js";
 
 // oxlint-disable-next-line eslint/no-underscore-dangle -- Bundled builds replace this compile-time define identifier.
 declare const __OPENCLAW_DIFFS_LANGUAGE_PACK__: boolean | undefined;
@@ -33,7 +32,11 @@ function parsePayload(element: HTMLScriptElement): DiffViewerPayload {
   if (!raw) {
     throw new Error("Diff payload was empty.");
   }
-  return parseViewerPayloadJson(raw);
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("Diff payload is not valid JSON.");
+  }
 }
 
 function getCards(): Array<{ host: HTMLElement; payload: DiffViewerPayload }> {
@@ -184,9 +187,6 @@ function createToolbar(): HTMLElement {
         syncAllControllers();
       },
     }),
-  );
-
-  toolbar.append(
     createToolbarButton({
       title: viewerState.wrapEnabled ? "Disable word wrap" : "Enable word wrap",
       active: viewerState.wrapEnabled,
@@ -196,9 +196,6 @@ function createToolbar(): HTMLElement {
         syncAllControllers();
       },
     }),
-  );
-
-  toolbar.append(
     createToolbarButton({
       title: viewerState.backgroundEnabled
         ? "Hide background highlights"
@@ -210,9 +207,6 @@ function createToolbar(): HTMLElement {
         syncAllControllers();
       },
     }),
-  );
-
-  toolbar.append(
     createToolbarButton({
       title: viewerState.theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
       active: viewerState.theme === "dark",
@@ -238,9 +232,6 @@ function createRenderOptions(payload: DiffViewerPayload): FileDiffOptions<undefi
     disableLineNumbers: payload.options.disableLineNumbers,
     disableBackground: !viewerState.backgroundEnabled,
     unsafeCSS: payload.options.unsafeCSS,
-    // Image/PDF exports are static; the interactive toggle toolbar would
-    // render as dead UI in the captured file. Returning null keeps the
-    // library's built-in +N/-N header counts without the buttons.
     renderHeaderMetadata: () => (isImageRenderMode() ? null : createToolbar()),
   };
 }

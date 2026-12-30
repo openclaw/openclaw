@@ -5,28 +5,13 @@ import Testing
 
 struct ExecApprovalPolicySnapshotTests {
     @Test
-    func `allow always source promotion is additive`() {
-        let expected = Self.snapshot(source: nil)
-        let current = Self.snapshot(source: "allow-always")
-
-        #expect(expected.isCurrent(current))
-    }
-
-    @Test
-    func `allow always source downgrade is rejected`() {
-        let expected = Self.snapshot(source: "allow-always")
-        let current = Self.snapshot(source: nil)
-
-        #expect(!expected.isCurrent(current))
-    }
-
-    @Test
     func `portable snapshot import preserves canonical policy semantics`() {
         let snapshot = ExecApprovalPolicySnapshot(
             security: .allowlist,
             ask: .onMiss,
             askFallback: .deny,
             autoAllowSkills: true,
+            allowAlways: false,
             allowlist: [
                 ExecAllowlistEntry(pattern: "/usr/bin/tool", source: "legacy"),
                 ExecAllowlistEntry(
@@ -40,6 +25,7 @@ struct ExecApprovalPolicySnapshotTests {
             ask: .onMiss,
             askFallback: .deny,
             autoAllowSkills: true,
+            allowAlways: false,
             allowlistRules: [
                 OpenClawSystemRunApprovalPolicySnapshot.Rule(pattern: "/usr/bin/tool"),
                 OpenClawSystemRunApprovalPolicySnapshot.Rule(
@@ -101,17 +87,5 @@ struct ExecApprovalPolicySnapshotTests {
                 ExecAllowlistEntry(pattern: "/ä"),
                 ExecAllowlistEntry(pattern: "/é"),
             ]))
-    }
-
-    private static func snapshot(source: String?) -> ExecApprovalPolicySnapshot {
-        ExecApprovalPolicySnapshot(
-            security: .allowlist,
-            ask: .always,
-            askFallback: .deny,
-            autoAllowSkills: false,
-            allowlist: [ExecAllowlistEntry(
-                pattern: "/usr/bin/printf",
-                source: source,
-                argPattern: "^ok$")])
     }
 }

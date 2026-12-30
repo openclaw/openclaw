@@ -8,7 +8,7 @@ import type { ModelSetupWizardState } from "./state.ts";
 import { ModelSetupWizard } from "./wizard-view-solid.tsx";
 
 it.runIf("__vitest_browser__" in globalThis)(
-  "keeps the success dialog height stable and centers the model readiness message",
+  "fits the dialog to its content and centers the model readiness message",
   async () => {
     const [state, setState] = createSignal<ModelSetupWizardState>({
       phase: "starting",
@@ -26,7 +26,7 @@ it.runIf("__vitest_browser__" in globalThis)(
             return state();
           },
           refreshWarning: null,
-          doneMessage: "Muse Code is connected",
+          doneMessage: "Muse Code is ready",
           doneDescription: "Muse Spark 1.3 is ready for your agent.",
           doneAction: { label: "Start a new chat with Muse Spark 1.3", onClick: startChat },
           value: undefined,
@@ -43,18 +43,37 @@ it.runIf("__vitest_browser__" in globalThis)(
     });
     await waitForSolid(() => expect(container.querySelector("dialog")?.open).toBe(true));
     const wizard = container.querySelector<HTMLElement>(".model-setup-wizard")!;
-    await waitForSolid(() =>
-      expect(wizard.getBoundingClientRect().height).toBe(Math.min(420, window.innerHeight - 48)),
-    );
-    const startingHeight = wizard.getBoundingClientRect().height;
+    setState({
+      phase: "step",
+      authChoice: "meta/muse-code",
+      step: {
+        id: "reuse",
+        type: "select",
+        message: "How do you want to continue?",
+        options: [
+          { label: "Reuse", value: "reuse" },
+          { label: "Mit einem anderen, bisher nicht verwendeten Konto ".repeat(3), value: "new" },
+        ],
+      },
+      busy: false,
+      validationError: null,
+    });
+    await waitForSolid(() => {
+      const [question, ...answers] = Array.from(
+        container.querySelectorAll(".wizard-step__message, .wizard-step__choices button"),
+        (item) => item.getBoundingClientRect(),
+      );
+      expect(answers.map((item) => item.width)).toEqual([question!.width, question!.width]);
+      expect(answers[0]!.top - question!.bottom).toBe(12);
+      expect(answers[1]!.top - answers[0]!.bottom).toBe(8);
+      expect(wizard.getBoundingClientRect().bottom - answers[1]!.bottom).toBe(20);
+    });
     setState({ phase: "done", authLabel: "Muse Code" });
     await waitForSolid(() =>
       expect(container.querySelector(".model-setup-wizard__success-title")?.textContent).toBe(
-        "Muse Code is connected",
+        "Muse Code is ready",
       ),
     );
-    expect(wizard.getBoundingClientRect().height).toBe(startingHeight);
-    expect(container.querySelector(".model-setup-wizard__header")).toBeNull();
     const success = container.querySelector<HTMLElement>(".model-setup-wizard__success")!;
     const mark = success.querySelector<HTMLElement>(".model-setup-wizard__success-icon")!;
     const title = success.querySelector<HTMLElement>("h2")!;
@@ -74,8 +93,8 @@ it.runIf("__vitest_browser__" in globalThis)(
       ...container.querySelectorAll<HTMLButtonElement>(".model-setup-wizard__footer button"),
     ];
     expect(actions.map((button) => button.textContent?.trim())).toEqual([
-      "Start a new chat with Muse Spark 1.3",
       "Close",
+      "Start a new chat with Muse Spark 1.3",
     ]);
     actions[0]!.click();
     actions[1]!.click();

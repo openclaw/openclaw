@@ -1,9 +1,9 @@
-/** Typed CLI transport shared by command inspection and native-off inventory. */
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   getServiceInspectionClock,
   runServiceInspectionGuard,
 } from "./service-inspection-budget.js";
-import { ServiceInspectionError } from "./service-inspection-error.js";
+import { ServiceInspectionError, SystemdInspectionTimeout } from "./service-inspection-error.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 import { decodeSystemdBusProperties, type SystemdBusQuery } from "./systemd-bus-query.js";
 import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
@@ -27,13 +27,14 @@ export function createSystemdBusctlQuery(options: {
   let legacyOutput = false;
   return async (args, signatures) => {
     const assertCurrent = options.assertCurrent?.(args);
+    const check = `busctl ${args.slice(0, 5).join(" ")}`;
     if (now() >= deadline) {
-      throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+      throw new SystemdInspectionTimeout(check);
     }
     if (options.boundCalls && remainingCalls <= 0) {
       throw unavailable();
     }
-    const callTimeout = Math.max(1, Math.floor((deadline - now()) / remainingCalls--));
+    const callTimeout = Math.max(1, Math.floor((deadline - now()) / Math.max(1, remainingCalls--)));
     const callDeadline = Math.min(deadline, now() + callTimeout);
     const exec = async (queryArgs: string[], callBudget: number) => {
       if (scope === "system") {
@@ -58,10 +59,11 @@ export function createSystemdBusctlQuery(options: {
       result.stdout === "" &&
       result.stderr.trim() === "busctl: unrecognized option '--json=short'"
     ) {
-      // Option parsing failed before a manager call. Keep the original deadline.
       const remaining = Math.floor(callDeadline - now());
       if (remaining <= 0) {
-        throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+        throw new SystemdInspectionTimeout(
+          `busctl legacy-output negotiation for ${args.slice(0, 5).join(" ")}`,
+        );
       }
       legacyOutput = true;
       result = await exec(
@@ -83,23 +85,25 @@ export function createSystemdBusctlQuery(options: {
       throw new ServiceInspectionError(reason);
     }
     if (now() >= (legacyOutput ? callDeadline : deadline)) {
-      throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+      throw new SystemdInspectionTimeout(check);
     }
     if ((legacyOutput || options.boundCalls) && result.termination !== "exit") {
       throw systemdInspectionError(result, unavailable().message, scope);
     }
     if (result.code !== 0) {
       const unitName = options.unitName ?? args[6];
-      const detail = result.stderr.trim();
+      const detail = stripAnsi(result.stderr)
+        .trim()
+        .replace(/^Call failed: /, "");
       if (
         result.termination === "exit" &&
-        ((args.includes("LoadUnit") && detail === `Call failed: Unit ${unitName} not found.`) ||
+        ((args.includes("LoadUnit") && detail === `Unit ${unitName} not found.`) ||
           (args.includes("GetUnit") &&
-            (detail === `Call failed: Unit ${unitName} not loaded.` ||
-              detail === `Call failed: Unit ${unitName} not found.`)) ||
+            (detail === `Unit ${unitName} not loaded.` ||
+              detail === `Unit ${unitName} not found.`)) ||
           (args.includes("GetUnitFileState") &&
-            (detail === `Call failed: Unit file ${unitName} does not exist.` ||
-              detail === "Call failed: No such file or directory")))
+            (detail === `Unit file ${unitName} does not exist.` ||
+              detail === "No such file or directory")))
       ) {
         return null;
       }

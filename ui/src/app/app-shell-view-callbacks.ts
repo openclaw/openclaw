@@ -1,27 +1,27 @@
-import { isRouteId } from "../app-routes.ts";
+import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { NewSessionTarget } from "../pages/new-session/location.ts";
+import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
+import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
 import { createUpdateProgressWatcher, type UpdateProgress } from "./update-confirmation.ts";
 
-type ShellViewCallbackHost = {
+export function createShellViewCallbacks(host: {
   readonly context: ApplicationContext | undefined;
-  openNewSession(agentId: string, target?: NewSessionTarget): void;
+  readonly routeOutlet?: ControlUiReadinessOutlet;
+  readonly shellNavigation: ShellNavigationCapability;
   toggleNavigationSurface(): void;
-};
-
-/** Stable child bindings resolve current owners when invoked, without invalidating every paint. */
-export function createShellViewCallbacks(host: ShellViewCallbackHost) {
+}) {
   return {
-    retryGateway: () => host.context?.gateway.connect(),
+    retryGateway: () => {
+      const gateway = host.context?.gateway;
+      if (gateway && !isGatewayConnectionAttemptPending(gateway.snapshot)) {
+        gateway.connect();
+      }
+    },
     toggleSidebar: () => host.toggleNavigationSurface(),
     updateSidebarEntries: (entries: string[]) =>
       host.context?.navigation.update({ sidebarEntries: entries }),
-    openDevicePairSetup: () => void host.context?.overlays.openDevicePairSetup(),
-    preloadRoute: (routeId: string): Promise<void> =>
-      isRouteId(routeId)
-        ? (host.context?.preload(routeId) ?? Promise.resolve())
-        : Promise.resolve(),
     requestOpenNewSession: (agentId: string, target?: NewSessionTarget) => {
       const context = host.context;
       if (
@@ -32,7 +32,7 @@ export function createShellViewCallbacks(host: ShellViewCallbackHost) {
           sessionScope: true,
         }).allowed
       ) {
-        host.openNewSession(agentId, target);
+        host.shellNavigation.openNewSession(agentId, target);
       }
     },
     watchUpdateProgress: (listener: (progress: UpdateProgress) => void) => {

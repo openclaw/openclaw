@@ -1,10 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import {
-  sanitizeForPromptLiteral,
-  wrapUntrustedPromptDataBlock,
-} from "../agents/sanitize-for-prompt.js";
+import { sanitizeForPromptLiteral, wrapPromptDataBlock } from "../agents/sanitize-for-prompt.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
+import { resolveSessionCreatorActor } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -33,7 +31,6 @@ function reportCreationSignalFailure(error: unknown): void {
   log.warn(`failed to record session creation: ${String(error)}`);
 }
 
-/** Notify Home of a new logical session and record its trusted creation attribution. */
 export async function recordSessionCreated(
   cfg: OpenClawConfig,
   params: {
@@ -44,7 +41,7 @@ export async function recordSessionCreated(
   },
 ): Promise<void> {
   const agentId = params.agentId ?? resolveAgentIdFromSessionKey(params.sessionKey);
-  const actor = params.entry.createdActor;
+  const actor = resolveSessionCreatorActor(params.entry.createdActor);
   const event = actor
     ? {
         sessionKey: params.sessionKey,
@@ -91,7 +88,6 @@ function noticeLabel(value: string | undefined): string | undefined {
   return text ? truncateUtf16Safe(text, 200) : undefined;
 }
 
-/** Creation awareness is one ambient notice, not a subscription to future session activity. */
 async function enqueueSessionCreatedNotice(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -118,7 +114,7 @@ async function enqueueSessionCreatedNotice(params: {
   if (sessionKey === mainSessionKey) {
     return;
   }
-  const actor = entry.createdActor;
+  const actor = resolveSessionCreatorActor(entry.createdActor);
   const details = {
     sessionKey,
     title: noticeLabel(entry.label ?? entry.displayName ?? entry.subject),
@@ -145,10 +141,8 @@ async function enqueueSessionCreatedNotice(params: {
   const pending = peekSystemEventEntries(options.sessionKey).find(
     (event) => event.contextKey === options.contextKey,
   );
-  // JSON metadata has no literal blank lines, so each wrapped record stays intact.
-  // The queue owns the batch lifetime; read it after store preparation, without another await.
   const notices = pending?.text.split("\n\n").slice(1) ?? [];
-  const notice = wrapUntrustedPromptDataBlock({
+  const notice = wrapPromptDataBlock({
     label: "New session created",
     text: JSON.stringify(details),
     maxEscapedChars: 2048,

@@ -1,7 +1,5 @@
 import {
   abortAndDrainAgentHarnessRun,
-  embeddedAgentLog,
-  resolveAgentExecutorController,
   AgentHarnessPreflightError,
   AgentHarnessSessionCleanupError,
   AgentHarnessSessionSupersededError,
@@ -25,7 +23,6 @@ import { migrateAgentsApiBinding } from "./agentsapi-binding-migration.js";
 import type { AgentsApiCleanupBinding } from "./agentsapi-binding-record.js";
 import { createAgentsApiBindings } from "./agentsapi-bindings.js";
 import { AgentsApiClient } from "./agentsapi-client.js";
-import { retireAgentsApiExecutor } from "./agentsapi-environment.js";
 import { runAgentsApiIsolatedCompletion } from "./agentsapi-isolated-completion.js";
 import { requireAgentsApiSessionTarget } from "./agentsapi-target.js";
 
@@ -39,7 +36,6 @@ const AGENTS_API_NATIVE_TOOL_REQUIREMENTS = [
   "web_search",
 ] as const;
 
-/** Agents API owns native protocol; the host harness runtime owns coordination. */
 export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
   let disposed = false;
   let closing = false;
@@ -65,17 +61,10 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
         ) {
           assertCurrent();
           assertCleanupCurrent();
-          // Reacquire agent-scoped auth after restart without persisting credentials
-          // or validating the new configuration against the session being removed.
           const config = runtime.config.current({ clone: true });
-          // Older hosted/external bindings have no executor metadata. The host
-          // mutation target supplies their original agent, never the current default.
-          const agentId = binding.executor?.agentId ?? targetAgentId;
+          const agentId = targetAgentId;
           if (!agentId) {
             throw new Error("Agents API session cleanup requires its owning agent");
-          }
-          if (targetAgentId && targetAgentId !== agentId) {
-            throw new Error("Agents API session cleanup target differs from its owning agent");
           }
           const auth = await resolveApiKeyForProvider({
             provider: "openai",
@@ -93,17 +82,12 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
           }
           prepared = prepareNativeCleanup(localSessionId, binding, auth.apiKey);
         }
-        // Losing the binding before native settlement would orphan active work.
         try {
           await prepared.settle(assertCleanupCurrent);
         } catch (error) {
-          // Retry with current authentication after an operator repairs access.
           preparedNativeCleanup.delete(localSessionId);
           throw error;
         }
-      },
-      retire: async (_localSessionId, binding, assertCleanupCurrent) => {
-        await retireExecutor(binding, assertCleanupCurrent);
       },
     }));
   const assertCurrent = () => {
@@ -115,12 +99,9 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
     id: "agentsapi",
     label: "OpenAI Agents API (MVP)",
     autoSelection: { providerIds: [] },
-    contextManagement: "native",
     deliveryDefaults: { visibleReplies: "automatic" },
     conversationToolPolicySupport: "exact",
     conversationToolPolicyNativeTools: AGENTS_API_NATIVE_TOOL_REQUIREMENTS,
-    // These capabilities exist only in the policy-filtered Gateway tool surface.
-    // Native multi-agent tools are disabled when the hosted session is created.
     conversationToolPolicySafeDenyTools: [
       "gateway",
       "agents_list",
@@ -219,11 +200,6 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
               promptHistories,
               (nativeBinding, apiKey) =>
                 prepareNativeCleanup(params.sessionId, nativeBinding, apiKey),
-              (failedBinding) =>
-                retireExecutor(failedBinding, () => {
-                  assertCurrent();
-                  assertLeaseCurrent();
-                }),
             );
           },
           (binding, assertMigrationCurrent) =>
@@ -251,14 +227,13 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
             runningSessions.has(params.sessionId) ||
             preparedNativeCleanup.has(params.sessionId)
           ) {
-            await drainForExecutorCleanup(params.sessionId);
+            await drainForNativeCleanup(params.sessionId);
             assertCurrent();
           }
           await getBindings().reset(params.sessionId, assertCurrent, params.agentId);
           preparedNativeCleanup.delete(params.sessionId);
         }
       } catch (error) {
-        // Native ownership is required cleanup, not a best-effort reset observer.
         throw new AgentHarnessSessionCleanupError(formatErrorMessage(error), { cause: error });
       }
     },
@@ -270,7 +245,7 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
         params.sessionId,
         params.previousSessionId,
       );
-      return withSessionDeletion({ ...params, sessionId }, run, true);
+      return withSessionDeletion({ ...params, sessionId }, run);
     },
     dispose: async () => {
       closing = true;
@@ -290,8 +265,6 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
       } else {
         disposed = true;
       }
-      // A Gateway restart drops credential handles, but retains the executor and
-      // canonical native bindings so the next input can reconcile them.
       preparedNativeCleanup.clear();
     },
   };
@@ -299,12 +272,11 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
   async function withSessionDeletion<T>(
     params: AgentHarnessSessionDeletionParams,
     run: (mutation: AgentHarnessSessionDeletionMutation) => Promise<T>,
-    retireAfterCommit = false,
   ): Promise<T> {
     params.assertCurrent();
     assertCurrent();
     if (runningSessions.has(params.sessionId) || preparedNativeCleanup.has(params.sessionId)) {
-      await drainForExecutorCleanup(params.sessionId);
+      await drainForNativeCleanup(params.sessionId);
       params.assertCurrent();
       assertCurrent();
     }
@@ -333,7 +305,6 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
               },
             }),
           ),
-        retireAfterCommit,
       );
     } finally {
       if (committed) {
@@ -342,42 +313,7 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
     }
   }
 
-  async function retireExecutor(
-    binding: AgentsApiCleanupBinding,
-    assertCleanupCurrent: () => void,
-  ) {
-    const executor = binding.executor;
-    if (!executor) {
-      return;
-    }
-    await attemptExecutorCleanup(
-      () =>
-        retireAgentsApiExecutor(
-          resolveAgentExecutorController(binding.executorControllerPluginId!),
-          executor,
-          assertCleanupCurrent,
-        ),
-      assertCleanupCurrent,
-    );
-  }
-
-  async function attemptExecutorCleanup(
-    run: () => Promise<void>,
-    assertCleanupCurrent: () => void,
-  ) {
-    try {
-      assertCleanupCurrent();
-      await run();
-      assertCleanupCurrent();
-    } catch (error) {
-      // Lost authority still stops mutation; an unused remote child must not
-      // prevent the user from resetting or deleting the conversation.
-      assertCleanupCurrent();
-      embeddedAgentLog.warn("Agents API executor cleanup was not acknowledged", { error });
-    }
-  }
-
-  async function drainForExecutorCleanup(sessionId: string) {
+  async function drainForNativeCleanup(sessionId: string) {
     const result = await abortAndDrainAgentHarnessRun({ sessionId, settleMs: 95_000 });
     assertCurrent();
     if ((result.aborted && !result.drained) || runningSessions.has(sessionId)) {
@@ -418,14 +354,23 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
 }
 
 function validateAgentsApiInput(params: AgentHarnessAttemptParamsV2) {
+  const gatewayExec = params.scheduledToolPolicy?.execTarget?.host === "gateway";
   const runtimeToolAllowed = toolPolicy.createToolPolicyMatcher({ allow: params.toolsAllow });
   if (
+    gatewayExec ||
     params.disableTools ||
     params.pluginHarnessToolPolicyRestricted ||
     params.toolExecutionAllow !== undefined ||
     params.toolsAllow?.length === 0 ||
     AGENTS_API_NATIVE_TOOL_REQUIREMENTS.some((name) => !runtimeToolAllowed(name))
   ) {
+    if (gatewayExec || params.trigger === "cron" || (params.trigger === "event" && params.jobId)) {
+      const reason = gatewayExec
+        ? "This automation requires commands to run on the Gateway, but Agents API uses its own execution environment."
+        : "Agents API cannot enforce the tool restrictions for this automation on its native tools.";
+      const message = `${reason} Choose an authorized runtime that enforces the same restrictions.`;
+      throw new AgentHarnessPreflightError(message, { scope: "harness", userMessage: message });
+    }
     throw new AgentHarnessPreflightError(
       "Agents API cannot enforce this run's restrictions on native shell, file, or web-search tools.",
       {

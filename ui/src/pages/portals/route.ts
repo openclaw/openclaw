@@ -1,12 +1,11 @@
-import { definePage } from "@openclaw/uirouter";
-import { createComponent } from "solid-js";
-import { routePageSpec } from "../../app-route-paths.ts";
+import type { RouteLocation } from "@openclaw/uirouter";
+import { defineSolidPage } from "../../app-route-types.tsx";
 
-export const page = definePage({
-  ...routePageSpec("portals"),
-  component: () =>
-    import("./portals-page.tsx").then((module) => ({
-      header: true,
-      renderSolid: () => createComponent(module.PortalsPage, {}),
-    })),
-});
+export const page = defineSolidPage<"portals", unknown, string>(
+  "portals",
+  () => import("./portals-page.tsx").then((module) => module.PortalsRoutePage),
+  {
+    loaderDeps: (_context: unknown, location: RouteLocation) => location.search,
+    loader: (_context: unknown, { location }): string => location.search,
+  },
+);

@@ -8,11 +8,10 @@ import {
   isAgentDatabaseInspectionPendingError,
   resolveGatewayReadRetryDelayMs,
 } from "../gateway-availability.ts";
-import { modelCatalogKey, modelCatalogParams } from "../model-catalog-cache.ts";
+import { modelCatalogParams } from "../model-catalog-cache.ts";
 import {
   loadModelCatalog,
   peekModelCatalog,
-  settleModelCatalogRequests,
   subscribeModelCatalogCache,
 } from "../model-catalog-store.ts";
 import { uiConversationMatches, type UiSessionDefaultsHost } from "../sessions/session-key.ts";
@@ -54,12 +53,16 @@ function metadataEntryFor(
       sessionDefaults?: UiSessionDefaultsHost,
       {
         sessionOnly = false,
+        refreshSessionFacts = sessionOnly || !scope?.sessionKey,
         retireCatalog = false,
         matchesCatalog,
         commandsChanged = true,
         delayMs = 0,
       }: ChatMetadataInvalidation = {},
     ) => {
+      if (cache && !sessionOnly && commandsChanged) {
+        delete cache.startupCommands;
+      }
       const invalidated = Array.from(entries.values()).filter(
         (entry) =>
           (!matchesCatalog || matchesCatalog(entry.scope)) &&
@@ -76,7 +79,6 @@ function metadataEntryFor(
               (!scope?.sessionKey || entry.scope.sessionKey === scope.sessionKey)) &&
           (!scope?.authProfileId || entry.scope.authProfileId === scope.authProfileId),
       );
-      // Retire every affected writer before subscribers can synchronously start replacements.
       for (const entry of invalidated) {
         entry.refreshRevision += 1;
         entry.refreshAfter = delayMs ? Date.now() + delayMs : undefined;
@@ -90,7 +92,7 @@ function metadataEntryFor(
         notifyChatMetadataListeners(entry, {
           type: "invalidated",
           scope: sessionOnly ? "session" : "full",
-          refreshSessionFacts: sessionOnly || !scope?.sessionKey,
+          refreshSessionFacts,
           ...(retireCatalog ? { retireCatalog: true } : {}),
         });
         entry.release();
@@ -103,7 +105,6 @@ function metadataEntryFor(
   let entry = entries.get(key);
   if (!entry) {
     const catalogScope = modelCatalogParams(params);
-    const catalogKey = modelCatalogKey(catalogScope);
     const created: ChatMetadataEntry = {
       scope: params,
       catalogController: new AbortController(),
@@ -111,7 +112,6 @@ function metadataEntryFor(
       refreshRevision: 0,
       catalogRevision: 0,
       release: () => {
-        // Keep completed metadata across remounts; active consumers and transports are never evicted.
         if (
           created.listeners.size === 0 &&
           !created.activeRequest &&
@@ -126,11 +126,15 @@ function metadataEntryFor(
         }
       },
     };
-    const stopCatalog = subscribeModelCatalogCache(client, (update) => {
-      if (update.type === "invalidated" && update.matches(catalogScope, catalogKey)) {
-        created.catalogRevision += 1;
-      }
-    });
+    const stopCatalog = subscribeModelCatalogCache(
+      client,
+      (update) => {
+        if (update.type === "invalidated") {
+          created.catalogRevision += 1;
+        }
+      },
+      () => catalogScope,
+    );
     entry = created;
     entries.set(key, entry);
     for (const candidate of entries.values()) {
@@ -155,7 +159,6 @@ function preparePublication(entry: ChatMetadataEntry): ChatMetadataPublication {
   return {
     isCurrent,
     publish: (result) => {
-      // Startup responses may include a catalog; models.list owns its UI publication.
       const metadata =
         "unchanged" in result
           ? entry.result
@@ -172,7 +175,7 @@ function preparePublication(entry: ChatMetadataEntry): ChatMetadataPublication {
         if (isCurrent()) {
           entry.invalidated = true;
         }
-        throw new Error("Chat commands are unavailable. Retry the metadata request.");
+        throw new Error("Couldn’t load session commands. Request the session metadata again.");
       }
       if ("unchanged" in result && metadata.revision !== result.revision) {
         throw new Error("Chat metadata was unchanged without a retained revision.");
@@ -216,7 +219,6 @@ function beginChatMetadataRequest(
   const publication = preparePublication(entry);
   const queued = entry.queuedRequest;
   if (queued) {
-    // Pending demand adopts the latest writer, but never adds another queued read.
     if (queued.controller.signal.aborted) {
       queued.controller = new AbortController();
     }
@@ -233,7 +235,6 @@ function beginChatMetadataRequest(
     publication,
     revalidation,
     start: () => {
-      // Once dispatched, this request cannot regain publication authority after invalidation.
       const activePublication = request.publication;
       void (async () => {
         try {
@@ -265,7 +266,6 @@ function beginChatMetadataRequest(
               }
             }
           } finally {
-            // Observers may retry synchronously; retire the settled request before notifying them.
             entry.activeRequest = undefined;
             const next = entry.queuedRequest;
             entry.queuedRequest = undefined;
@@ -289,7 +289,6 @@ function beginChatMetadataRequest(
   } else {
     entry.activeRequest = request;
   }
-  // Reserve ownership before consumers synchronously react to the new generation.
   notifyChatMetadataListeners(entry, { type: "loading" });
   if (entry.activeRequest === request) {
     request.start();
@@ -329,7 +328,7 @@ export function subscribeChatMetadata(
   };
 }
 
-export function loadChatMetadata(
+function loadChatMetadata(
   client: GatewayBrowserClient,
   scope: ChatMetadataParams,
 ): Promise<ChatMetadataResult> {
@@ -353,8 +352,16 @@ export function beginChatMetadataPublication(
 ) {
   const entry = metadataEntryFor(client, scope);
   const { isCurrent, publish } = preparePublication(entry);
-  notifyChatMetadataListeners(entry, { type: "loading" });
-  return { isCurrent, publish };
+  notifyChatMetadataListeners(entry, { type: "loading", startup: true });
+  return {
+    isCurrent,
+    publish,
+    publishWorkerProfile(profileId: string) {
+      if (isCurrent()) {
+        notifyChatMetadataListeners(entry, { type: "worker-profile", profileId });
+      }
+    },
+  };
 }
 
 export function retireChatMetadataRefresh(client: GatewayBrowserClient, scope: ChatMetadataParams) {
@@ -363,11 +370,9 @@ export function retireChatMetadataRefresh(client: GatewayBrowserClient, scope: C
   entry.refreshAfter = undefined;
   const previous = entry.refresh;
   entry.refresh = undefined;
-  // Foreground demand can adopt this catalog read; only scope release cancels it.
   previous?.start();
 }
 
-/** Automatic presentations share admission; command and catalog owners dispatch their own reads. */
 export function loadChatMetadataRefresh(
   client: GatewayBrowserClient,
   scope: ChatMetadataParams,
@@ -377,7 +382,6 @@ export function loadChatMetadataRefresh(
   if (entry.catalogController.signal.aborted) {
     entry.catalogController = new AbortController();
   }
-  // Expiry belongs to the catalog owner and may retire the previous attempt synchronously.
   peekModelCatalog(client, scope);
   const previous = entry.refresh;
   const startupOwnsMetadata =
@@ -417,7 +421,6 @@ export function loadChatMetadataRefresh(
       : undefined;
   const catalog = createDeferredCore<ModelCatalogResult | undefined>();
   const completed = createDeferredCore();
-  let wakePending = false;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   const record: ChatMetadataRefreshRecord = {
     controller: entry.catalogController,
@@ -449,7 +452,6 @@ export function loadChatMetadataRefresh(
         return;
       }
       if (active && record.metadataRequired && entry.queuedRequest) {
-        // Refresh the queued publication without admitting another transport.
         void loadChatMetadata(client, scope);
       }
       const inheritedCatalog =
@@ -457,23 +459,6 @@ export function loadChatMetadataRefresh(
         requestedCatalogRevision === entry.catalogRevision
           ? startupCatalog
           : undefined;
-      // A same-generation startup extension adds commands beside its existing catalog.
-      // Hidden or invalidated demand must retain both producer barriers through remount.
-      const catalogSettlement =
-        inheritedCatalog && active ? undefined : settleModelCatalogRequests(client, scope);
-      const pending = [entry.activeRequest?.promise, catalogSettlement].filter(
-        (promise) => promise !== undefined,
-      );
-      if (current && pending.length) {
-        if (!wakePending) {
-          wakePending = true;
-          void Promise.allSettled(pending).then(() => {
-            wakePending = false;
-            record.start();
-          });
-        }
-        return;
-      }
       if (!active) {
         record.phase = "inactive";
         catalog.resolve(undefined);

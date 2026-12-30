@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -29,8 +30,10 @@ export async function createReplyBoundary(
     channel?: Partial<Channel>;
     account?: NonNullable<Channel["accounts"]>[string];
     agents?: OpenClawConfig["agents"];
+    kind?: "direct" | "group";
   } = {},
 ) {
+  const kind = options.kind ?? "direct";
   const cfg: OpenClawConfig = {
     agents: { defaults: { workspace: path.join(root, "workspace") }, ...options.agents },
     session: { dmScope: "per-channel-peer" },
@@ -48,7 +51,7 @@ export async function createReplyBoundary(
     cfg,
     channel: "whatsapp",
     accountId: boundaryAccount,
-    peer: { kind: "direct", id: peer },
+    peer: { kind, id: peer },
   });
   const backgroundTasks = new Set<Promise<unknown>>();
   return {
@@ -57,12 +60,13 @@ export async function createReplyBoundary(
     backgroundTasks,
     process: (msg: Parameters<typeof processMessage>[0]["msg"], replyResolver: ReplyResolver) =>
       processMessage({
+        buildContext: buildChannelInboundEventContext,
         cfg,
         msg,
         route,
         replyResolver,
         backgroundTasks,
-        groupHistoryKey: `whatsapp:${boundaryAccount}:direct:${peer}`,
+        groupHistoryKey: `whatsapp:${boundaryAccount}:${kind}:${peer}`,
         groupHistories: new Map(),
         groupMemberNames: new Map(),
         connectionId: "reply-boundary-proof",

@@ -1,74 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { QueueDropPolicy } from "../config/types.queue.js";
 import { isFastTestRuntimeEnv } from "../infra/env.js";
+import { sleep } from "./sleep.js";
 
-type QueueSummaryState = {
-  droppedCount: number;
-  summaryLines: string[];
-};
-
-type QueueState<T> = QueueSummaryState & {
-  items: T[];
-  cap: number;
-  dropPolicy: QueueDropPolicy;
-};
-
-/** Build a summary prompt preview without mutating the source queue state. */
-export function previewQueueSummaryPrompt(params: {
-  state: QueueSummaryState;
-  noun: string;
-  title?: string;
-}): string | undefined {
-  if (params.state.droppedCount <= 0) {
-    return undefined;
-  }
-  const title =
-    params.title ??
-    `[Queue overflow] Dropped ${params.state.droppedCount} ${params.noun}${params.state.droppedCount === 1 ? "" : "s"} due to cap.`;
-  const lines = [title];
-  if (params.state.summaryLines.length > 0) {
-    lines.push("Summary:");
-    for (const line of params.state.summaryLines) {
-      lines.push(`- ${line}`);
-    }
-  }
-  return lines.join("\n");
-}
-
-/** Apply runtime queue settings while preserving previous values for omitted fields. */
-export function applyQueueRuntimeSettings<TMode extends string>(params: {
-  target: {
-    mode: TMode;
-    debounceMs: number;
-    cap: number;
-    dropPolicy: QueueDropPolicy;
-  };
-  settings: {
-    mode: TMode;
-    debounceMs?: number;
-    cap?: number;
-    dropPolicy?: QueueDropPolicy;
-  };
-}): void {
-  params.target.mode = params.settings.mode;
-  params.target.debounceMs =
-    typeof params.settings.debounceMs === "number"
-      ? Math.max(0, params.settings.debounceMs)
-      : params.target.debounceMs;
-  params.target.cap =
-    typeof params.settings.cap === "number" && params.settings.cap > 0
-      ? Math.floor(params.settings.cap)
-      : params.target.cap;
-  params.target.dropPolicy = params.settings.dropPolicy ?? params.target.dropPolicy;
-}
-
-function buildQueueSummaryLine(text: string): string {
-  const cleaned = text.replace(/\s+/g, " ").trim();
-  return cleaned.length <= 160 ? cleaned : `${truncateUtf16Safe(cleaned, 159).trimEnd()}…`;
-}
-
-/** Count identities that are still pending in the queue, excluding active deliveries. */
 export function countPendingQueueItems<T>(items: readonly T[], inFlight?: ReadonlySet<T>): number {
   if (!inFlight || inFlight.size === 0) {
     return items.length;
@@ -76,13 +10,13 @@ export function countPendingQueueItems<T>(items: readonly T[], inFlight?: Readon
   return items.reduce((count, item) => count + (inFlight.has(item) ? 0 : 1), 0);
 }
 
-/** Apply overflow policy before enqueueing another item. */
 export function applyQueueDropPolicy<T>(params: {
-  queue: QueueState<T>;
-  summarize: (item: T) => string;
-  summaryLimit?: number;
+  queue: {
+    items: T[];
+    cap: number;
+    dropPolicy: QueueDropPolicy;
+  };
   onDrop?: (items: T[]) => void;
-  onSummaryElide?: (lines: string[]) => void;
   inFlight?: ReadonlySet<T>;
   isProtected?: (item: T) => boolean;
 }): boolean {
@@ -94,49 +28,31 @@ export function applyQueueDropPolicy<T>(params: {
   if (params.queue.dropPolicy === "new") {
     return false;
   }
-  const dropCount = pendingCount - cap + 1;
-  // Collect victim indices first. In-flight identities stay until delivery
-  // succeeds; protected priority runs (e.g. stranded-reply retries) also stay.
-  // Only mutate the queue when enough victims exist so a partial drop cannot
-  // admit overflow when the queue is full of in-flight/protected work.
-  const victimIndices: number[] = [];
+  const requiredDrops = pendingCount - cap + 1;
+  const dropIndices: number[] = [];
   for (const [index, item] of params.queue.items.entries()) {
     if (params.inFlight?.has(item) || params.isProtected?.(item) === true) {
       continue;
     }
-    victimIndices.push(index);
-    if (victimIndices.length === dropCount) {
+    dropIndices.push(index);
+    if (dropIndices.length === requiredDrops) {
       break;
     }
   }
-  if (victimIndices.length < dropCount) {
+  if (dropIndices.length < requiredDrops) {
     return false;
   }
   const dropped: T[] = [];
-  for (let i = victimIndices.length - 1; i >= 0; i -= 1) {
+  for (let i = dropIndices.length - 1; i >= 0; i -= 1) {
     dropped.unshift(
-      ...params.queue.items.splice(expectDefined(victimIndices[i], "victim indices entry at i"), 1),
+      ...params.queue.items.splice(expectDefined(dropIndices[i], "victim indices entry at i"), 1),
     );
   }
   params.onDrop?.(dropped);
-  if (params.queue.dropPolicy === "summarize") {
-    for (const item of dropped) {
-      params.queue.droppedCount += 1;
-      params.queue.summaryLines.push(buildQueueSummaryLine(params.summarize(item)));
-    }
-    // Summary memory is bounded independently from the item cap to avoid prompt blowups.
-    const limit = Math.max(0, params.summaryLimit ?? cap);
-    const summaryLines = params.queue.summaryLines;
-    if (summaryLines.length > limit) {
-      // Round the cutoff first; subtraction can erase a fraction just below an integer.
-      const elidedLines = summaryLines.splice(0, summaryLines.length - Math.floor(limit));
-      params.onSummaryElide?.(elidedLines);
-    }
-  }
   return true;
 }
 
-export function waitForQueueDebounce(
+export async function waitForQueueDebounce(
   queue: {
     debounceMs: number;
     lastEnqueuedAt: number;
@@ -144,62 +60,34 @@ export function waitForQueueDebounce(
   abortSignal?: AbortSignal,
 ): Promise<void> {
   if (isFastTestRuntimeEnv()) {
-    // Tests use this escape hatch so debounce logic does not slow deterministic queue specs.
-    return Promise.resolve();
+    return;
   }
   const debounceMs = Math.max(0, queue.debounceMs);
-  if (debounceMs <= 0) {
-    return Promise.resolve();
+  if (debounceMs <= 0 || abortSignal?.aborted) {
+    return;
   }
-  if (abortSignal?.aborted) {
-    return Promise.resolve();
+  let observedEnqueuedAt: number | undefined;
+  let observedMonoMs = 0;
+  while (true) {
+    const monoNowMs = performance.now();
+    if (queue.lastEnqueuedAt !== observedEnqueuedAt) {
+      observedEnqueuedAt = queue.lastEnqueuedAt;
+      observedMonoMs = monoNowMs;
+    }
+    const quietMs = Math.max(Date.now() - queue.lastEnqueuedAt, monoNowMs - observedMonoMs);
+    if (abortSignal?.aborted || quietMs >= debounceMs) {
+      return;
+    }
+    await sleep(debounceMs - quietMs, abortSignal).catch(() => undefined);
   }
-  return new Promise<void>((resolve) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let observedEnqueuedAt: number | undefined;
-    let observedAtMs = 0;
-    const finish = () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-      abortSignal?.removeEventListener("abort", finish);
-      resolve();
-    };
-    const check = () => {
-      if (abortSignal?.aborted) {
-        finish();
-        return;
-      }
-      const nowMs = performance.now();
-      if (queue.lastEnqueuedAt !== observedEnqueuedAt) {
-        observedEnqueuedAt = queue.lastEnqueuedAt;
-        observedAtMs = nowMs;
-      }
-      // Wall time counts quiet time before this wait; elapsed time keeps a
-      // backward wall-clock step from extending the window until wall time catches up.
-      const since = Math.max(Date.now() - queue.lastEnqueuedAt, nowMs - observedAtMs);
-      if (since >= debounceMs) {
-        finish();
-        return;
-      }
-      timer = setTimeout(check, debounceMs - since);
-    };
-    abortSignal?.addEventListener("abort", finish, { once: true });
-    check();
-  });
 }
 
-/** Render a collect prompt from queued items and optional overflow summary. */
 export function buildCollectPrompt<T>(params: {
   title: string;
   items: T[];
-  summary?: string;
   renderItem: (item: T, index: number) => string;
 }): string {
   const blocks: string[] = [params.title];
-  if (params.summary) {
-    blocks.push(params.summary);
-  }
   params.items.forEach((item, idx) => {
     blocks.push(params.renderItem(item, idx));
   });

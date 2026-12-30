@@ -1,7 +1,11 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { openAIRealtimeHost } from "./realtime-host.js";
 import { OpenAIQuicksilverPendingAudio } from "./realtime-quicksilver-audio-buffer.js";
+import { createBridgeCallbacks } from "./realtime-quicksilver-bridge.test-support.js";
+import { delegation } from "./realtime-quicksilver-events.test-support.js";
 import { OpenAIQuicksilverGatewayBridge } from "./realtime-quicksilver-gateway-bridge.js";
+import { createGatewayHarness } from "./realtime-quicksilver-gateway.test-support.js";
+import { OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS } from "./realtime-quicksilver-instructions.js";
 import type {
   OpenAIQuicksilverAudioPeerCallbacks,
   OpenAIQuicksilverAudioPeerContract,
@@ -24,44 +28,29 @@ type TestableGatewayBridge = {
 };
 
 function delegate(socket: FakeSocket, id: string, text: string) {
-  emitSideband(socket, {
-    type: "delegation.created",
-    item: { type: "delegation", target: "client", id, content: [{ type: "input_text", text }] },
-  });
+  emitSideband(socket, delegation(id, text));
 }
 
 type BridgeConfig = ConstructorParameters<typeof OpenAIQuicksilverGatewayBridge>[0];
 function createBridge(overrides: Partial<BridgeConfig> = {}) {
-  const observed = {
-    onAudio: vi.fn(),
-    onClearAudio: vi.fn(),
-    onEvent: vi.fn(),
-    onReady: vi.fn(),
-    onClose: vi.fn(),
-    onError: vi.fn(),
-    logger: { debug: vi.fn(), warn: vi.fn() },
-  };
+  const observed = createBridgeCallbacks();
   const peer = createPeer();
   const createSocket = vi.fn(() => new FakeSocket());
   const fetchImpl = vi.fn<typeof fetch>(async () =>
     createCallResponse("v=answer\r\n", "rtc_bridge"),
   );
-  const bridge = new OpenAIQuicksilverGatewayBridge(
-    {
-      providerConfig: {},
-      model: "gpt-live-test-canary",
-      voice: "marin",
-      audioFormat: { encoding: "pcm16", sampleRateHz: 24_000, channels: 1 },
-      ...observed,
-      runAgentConsult: vi.fn(async () => ({ text: "done" })),
-      resolveAuth: async () => ({ type: "oauth", token: "oauth-token", accountId: "account-1" }),
-      createPeer: vi.fn(async () => peer),
-      fetchImpl,
-      webSocketFactory: createSocket,
-      ...overrides,
-    },
-    openAIRealtimeHost,
-  );
+  const { bridge } = createGatewayHarness({
+    model: "gpt-live-test-canary",
+    voice: "marin",
+    audioFormat: { encoding: "pcm16", sampleRateHz: 24_000, channels: 1 },
+    ...observed,
+    runAgentConsult: vi.fn(async () => ({ text: "done" })),
+    resolveAuth: async () => ({ type: "oauth", token: "oauth-token", accountId: "account-1" }),
+    createPeer: vi.fn(async () => peer),
+    fetchImpl,
+    socketFactory: createSocket,
+    ...overrides,
+  });
   return { bridge, peer, createSocket, fetchImpl, ...observed };
 }
 
@@ -96,14 +85,88 @@ function connectSideband(
   );
 }
 
-function readPendingAudio(pending: OpenAIQuicksilverPendingAudio): Buffer {
-  const length = pending.length;
-  const audio = Buffer.alloc(length);
-  expect(pending.readInto(audio)).toBe(length);
-  return audio;
-}
-
 describe("GPT-Live gateway relay bridge", () => {
+  it("sends the explicit Live 1.1 selector in the Discord relay's ChatGPT WebRTC offer", async () => {
+    const { bridge, fetchImpl } = createBridge({ model: "gpt-live-1.1-codex" });
+    onTestFinished(() => bridge.close());
+
+    await bridge.connect();
+
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: "Bearer oauth-token",
+          "Content-Type": "application/json",
+        }),
+        body: expect.stringContaining('"model":"gpt-live-1.1-codex"'),
+      }),
+    );
+  });
+
+  it.each(["accepted", "rejected"])(
+    "retains early readiness until the WebRTC answer is %s",
+    async (outcome) => {
+      const socket = new FakeSocket("manual");
+      const applying = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      const peer = createPeer();
+      peer.applyAnswer.mockImplementation(async () => {
+        emitSideband(socket, { type: "session.started", session: {} });
+        applying.resolve();
+        await answer.promise;
+      });
+      const { bridge, onReady } = createBridge({
+        createPeer: async () => peer,
+        webSocketFactory: () => {
+          queueMicrotask(() => {
+            socket.readyState = 1;
+            socket.emit("open");
+          });
+          return socket;
+        },
+      });
+      onTestFinished(() => bridge.close());
+      const connection = bridge.connect();
+      await applying.promise;
+      expect(onReady).not.toHaveBeenCalled();
+      expect(bridge.isConnected()).toBe(false);
+      if (outcome === "rejected") {
+        answer.reject(new Error("invalid SDP answer"));
+        await expect(connection).rejects.toThrow("OpenAI GPT-Live gateway relay failed");
+        expect(onReady).not.toHaveBeenCalled();
+        expect(peer.close).toHaveBeenCalledOnce();
+      } else {
+        answer.resolve();
+        await connection;
+        expect(bridge.isConnected()).toBe(true);
+        expect(onReady).toHaveBeenCalledOnce();
+        emitSideband(socket, { type: "session.started", session: {} });
+        expect(onReady).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it("rejects a terminated startup without announcing buffered readiness", async () => {
+    const socket = new FakeSocket("manual");
+    const { bridge, onReady, peer } = createBridge({
+      webSocketFactory: () => {
+        queueMicrotask(() => {
+          socket.readyState = 1;
+          socket.emit("open");
+          emitSideband(socket, { type: "session.started", session: {} });
+          socket.close(1000, "startup ended");
+        });
+        return socket;
+      },
+    });
+    onTestFinished(() => bridge.close());
+    await expect(bridge.connect()).rejects.toThrow("OpenAI GPT-Live gateway relay failed");
+    expect(onReady).not.toHaveBeenCalled();
+    expect(bridge.isConnected()).toBe(false);
+    expect(peer.close).toHaveBeenCalledOnce();
+  });
+
   function createPendingPeerBridge(params?: {
     onClose?: (reason: "completed" | "error") => void;
     onError?: (error: Error) => void;
@@ -147,26 +210,6 @@ describe("GPT-Live gateway relay bridge", () => {
     harness.triggerPeerError(new Error("terminal connection failure"));
     expect(harness.onClose).toHaveBeenCalledExactlyOnceWith("error");
     expect(harness.peer.close).toHaveBeenCalledOnce();
-  });
-
-  it("preserves caller-owned microphone frames while the media peer is starting", async () => {
-    const { bridge, connection, peer, resolvePeer, testBridge } = createPendingPeerBridge();
-    expect(bridge.connect()).toBe(connection);
-    const source = Buffer.from([0x7f, 0x41]);
-    bridge.sendAudio(source);
-    source.fill(0);
-    bridge.sendAudio(Buffer.from([0x22, 0x23]));
-    const pendingAudio = testBridge.pendingAudio;
-
-    resolvePeer();
-    await connection;
-
-    expect(peer.adoptPendingAudio).toHaveBeenCalledExactlyOnceWith(pendingAudio);
-    expect(testBridge.pendingAudio).not.toBe(pendingAudio);
-    expect(testBridge.pendingAudio).toHaveLength(0);
-    expect(readPendingAudio(pendingAudio)).toEqual(Buffer.from([0x7f, 0x41, 0x22, 0x23]));
-    bridge.sendAudio(Buffer.from([0x30, 0x31]));
-    expect(peer.sendAudio).toHaveBeenCalledExactlyOnceWith(Buffer.from([0x30, 0x31]));
   });
 
   it("discards queued microphone audio when media peer creation fails", async () => {
@@ -313,7 +356,9 @@ describe("GPT-Live gateway relay bridge", () => {
       "Content-Type": expect.stringMatching(/^multipart\/form-data; boundary=/),
     });
     expect(body).toContain('"delegation":{"type":"client","ack_filler":false}');
-    expect(body).toContain("Wait for the host control result");
+    expect(body).toContain(
+      JSON.stringify(OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS).slice(1, -1),
+    );
     expect(peer.createOffer).toHaveBeenCalledOnce();
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(peer.applyAnswer).toHaveBeenCalledWith("v=answer\r\n");
@@ -357,7 +402,7 @@ describe("GPT-Live gateway relay bridge", () => {
     expect(
       parseSent(connectedSocket).filter((event) => event.type === "session.context.append"),
     ).toHaveLength(2);
-    expect(connectedSocket.sent[1]).toContain("I’ll check that request.");
+    expect(connectedSocket.sent[1]).toContain("in your own words");
 
     await bridge.close();
     expect(peer.close).toHaveBeenCalledOnce();

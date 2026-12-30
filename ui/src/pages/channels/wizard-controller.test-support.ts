@@ -1,4 +1,3 @@
-// Shared fixtures for the channel wizard controller suites.
 import { vi } from "vitest";
 import { createChannelWizard } from "./wizard-runner.ts";
 

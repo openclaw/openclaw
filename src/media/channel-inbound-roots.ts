@@ -5,8 +5,6 @@ import { MissingPublicSurfaceError } from "../plugin-sdk/facade-loader.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { resolveManifestOwnerBasePolicyBlock } from "../plugins/manifest-owner-policy.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
-// Metadata reads stay behind the registration bridge so media root resolution
-// never pulls the control-plane/kysely graph into light call paths.
 import { getCurrentPluginMetadataSnapshotRuntime } from "../plugins/plugin-metadata-snapshot.runtime.js";
 import {
   loadBundledPluginPublicArtifactModuleFromCandidatesSync,
@@ -25,22 +23,18 @@ type ChannelMediaContractApi = {
     accountId?: string;
   }) => readonly string[] | undefined;
 };
-type ChannelMediaRootResolver = keyof ChannelMediaContractApi;
 
 function resolveInstalledChannelMediaContractOwners(params: {
   channelId: string;
   cfg: OpenClawConfig;
 }): PluginManifestRecord[] {
   try {
-    // Read the current plugin metadata generation only. Attachment-root
-    // resolution must never start plugin discovery or index work of its own.
     const snapshot = getCurrentPluginMetadataSnapshotRuntime({
       config: params.cfg,
       allowScopedSnapshot: true,
       allowWorkspaceScopedSnapshot: true,
     });
     const normalizedConfig = normalizePluginsConfig(params.cfg.plugins);
-    // Only operator-enabled official npm installs may grant attachment-root authority.
     return (snapshot?.manifestRegistry.plugins ?? [])
       .filter(
         (plugin) =>
@@ -53,7 +47,6 @@ function resolveInstalledChannelMediaContractOwners(params: {
       )
       .toSorted((left, right) => left.id.localeCompare(right.id));
   } catch {
-    // Snapshot reads must never turn a missing channel artifact into a hard failure.
     return [];
   }
 }
@@ -61,15 +54,12 @@ function resolveInstalledChannelMediaContractOwners(params: {
 function findChannelMediaContractApi(params: {
   channelId: string | null | undefined;
   cfg: OpenClawConfig;
-  resolver: ChannelMediaRootResolver;
+  resolver: keyof ChannelMediaContractApi;
 }): ChannelMediaContractApi | undefined {
   const channelId = normalizeOptionalLowercaseString(params.channelId);
   if (!channelId) {
     return undefined;
   }
-  // Resolve only the narrow contract artifact, never the full channel bootstrap:
-  // a missing artifact stays optional, but an artifact that resolves and then
-  // fails to initialize must propagate instead of reading as "no contract".
   const bundled = loadBundledPluginPublicArtifactModuleFromCandidatesSync<ChannelMediaContractApi>({
     dirName: channelId,
     artifactCandidates: [CHANNEL_MEDIA_CONTRACT_ARTIFACT],
@@ -96,7 +86,6 @@ function findChannelMediaContractApi(params: {
   return undefined;
 }
 
-/** Resolves local inbound attachment roots from the channel named in a message context. */
 export function resolveChannelInboundAttachmentRoots(params: {
   cfg: OpenClawConfig;
   ctx: MsgContext;
@@ -108,7 +97,6 @@ export function resolveChannelInboundAttachmentRoots(params: {
   });
 }
 
-/** Resolves local inbound attachment roots for callers that already know the channel id. */
 export function resolveChannelInboundAttachmentRootsForChannel(params: {
   cfg: OpenClawConfig;
   channelId?: string | null;
@@ -125,7 +113,6 @@ export function resolveChannelInboundAttachmentRootsForChannel(params: {
   });
 }
 
-/** Resolves remote staging roots for inbound channel attachments without loading full channel code. */
 export function resolveChannelRemoteInboundAttachmentRoots(params: {
   cfg: OpenClawConfig;
   ctx: MsgContext;

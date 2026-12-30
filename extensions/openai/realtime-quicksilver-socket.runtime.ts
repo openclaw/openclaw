@@ -23,7 +23,6 @@ import {
   type QuicksilverSocketMessage,
 } from "./realtime-quicksilver-socket.shared.js";
 
-/** Worker-only media owner. Admission and agent delegation never enter this module. */
 export class OpenAIQuicksilverSocketRuntime {
   private readonly audio: OpenAIQuicksilverAudioAdapter;
   private readonly pending = new OpenAIQuicksilverPendingAudio();
@@ -159,7 +158,6 @@ export class OpenAIQuicksilverSocketRuntime {
         return;
       }
       const pcm = Buffer.from(canonical, "base64");
-      // The direct sink is always PCM16/24kHz, independent of carrier encoding.
       if (this.output) {
         this.output.sendAudio(pcm);
       } else {
@@ -183,8 +181,6 @@ export class OpenAIQuicksilverSocketRuntime {
     if (event?.kind === "session-closed") {
       this.stopAudio();
     }
-    // Keep control-plane frames intact, including final transcripts and session.closed.
-    // No PCM/base64 payload crosses back to the Gateway for parsing.
     const bytes = isBinary
       ? Array.isArray(data)
         ? Buffer.concat(data)
@@ -286,7 +282,6 @@ export class OpenAIQuicksilverSocketRuntime {
     }
     this.failed = true;
     this.stopAudio();
-    // Never clone a ws exception: its message can contain a URL or auth headers.
     try {
       this.enqueue({ type: "error" });
     } finally {

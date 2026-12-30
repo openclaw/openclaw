@@ -1,4 +1,3 @@
-/** Read loaded service commands without loading units or reading their environment files. */
 import path from "node:path";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { pathEntryExists } from "../infra/path-existence.js";
@@ -7,6 +6,7 @@ import { withServiceInspectionBudget } from "./service-inspection-budget.js";
 import {
   ServiceInspectionError,
   ServiceOwnershipRefusalError,
+  SystemdInspectionTimeout,
 } from "./service-inspection-error.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
@@ -57,21 +57,6 @@ export async function hasSystemdManager(
   );
 }
 
-function parseUnitNames(output: string): string[] {
-  const names: string[] = [];
-  for (const line of output.split(/\r?\n/)) {
-    if (!line.trim()) {
-      continue;
-    }
-    const name = line.trimStart().split(/\s+/, 1)[0];
-    if (!name?.endsWith(".service")) {
-      throw new Error("Loaded systemd service list could not be inspected.");
-    }
-    names.push(name);
-  }
-  return [...new Set(names)];
-}
-
 const unavailable = () => new Error("Loaded systemd service properties could not be inspected.");
 
 export async function listLoadedSystemdUnits(
@@ -91,7 +76,6 @@ export async function listLoadedSystemdUnits(
       throw new ServiceInspectionError("systemd-user-bus-unavailable");
     }
     const mode = process.env.PROC_SAFE_NATIVE ?? "auto";
-    // Match systemctl's local root route, including its explicit broker override.
     const systemPrivate =
       scope === "system" &&
       isRunningAsRoot() &&
@@ -123,8 +107,6 @@ export async function listLoadedSystemdUnits(
                   );
         }
       } catch (error) {
-        // Shipped CLI inspection remains available when optional native support is absent.
-        // Connection, authority, timeout and decoding failures are not fallback signals.
         if (
           mode !== "auto" ||
           !(error instanceof ProcSafeError) ||
@@ -135,7 +117,6 @@ export async function listLoadedSystemdUnits(
       }
     }
     if (!connection && (systemPrivate || transport?.kind === "private")) {
-      // A broker can select another manager; it cannot substitute for a selected private peer.
       if (systemPrivate) {
         throw Object.assign(new ServiceInspectionError(undefined), {
           message: "The selected systemd private manager requires native inspection support.",
@@ -185,20 +166,30 @@ export async function listLoadedSystemdUnits(
       ];
       const remaining = deadline - budget.now();
       if (remaining <= 0) {
-        throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+        throw new SystemdInspectionTimeout(`systemctl --${scope} list-units`);
       }
       const listed =
         scope === "user"
           ? await execSystemctlUser(env, args, remaining)
           : await execSystemctl(["--system", ...args], undefined, remaining);
       if (budget.now() >= deadline) {
-        throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+        throw new SystemdInspectionTimeout(`systemctl --${scope} list-units`);
       }
       if (listed.termination !== "exit" || listed.code !== 0) {
         throw new Error("Loaded systemd service list could not be inspected.");
       }
-      const names = parseUnitNames(listed.stdout);
-      // Preserve the two bounded phases, but carry the original manager through both.
+      const parsedNames: string[] = [];
+      for (const line of listed.stdout.split(/\r?\n/)) {
+        if (!line.trim()) {
+          continue;
+        }
+        const name = line.trimStart().split(/\s+/, 1)[0];
+        if (!name?.endsWith(".service")) {
+          throw new Error("Loaded systemd service list could not be inspected.");
+        }
+        parsedNames.push(name);
+      }
+      const names = [...new Set(parsedNames)];
       deadline = budget.now() + INSPECTION_TIMEOUT_MS;
       phaseQuery = createQuery(names.length * 3 + (connection ? 1 : 2));
       for (const name of names) {
@@ -277,7 +268,7 @@ export async function listLoadedSystemdUnits(
       throw failure.error;
     }
     if (budget.now() >= deadline) {
-      throw new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+      throw new SystemdInspectionTimeout("loaded unit inventory cleanup");
     }
     return units;
   });

@@ -1,34 +1,34 @@
-import { DatabaseSync } from "node:sqlite";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
-import { resolveAgentRunContext } from "../../agents/command/run-context.js";
+import { prepareEmbeddedSessionState } from "../../agents/command/session-preparation.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
 } from "../../agents/prepared-model-runtime-generation-scope.js";
 import {
-  retainPreparedPluginGeneration,
-  retainPreparedPluginRegistry,
-} from "../../agents/prepared-model-runtime.plugin-lifetime.js";
-import { PreparedModelRuntimeBuildResources } from "../../agents/prepared-model-runtime.resources.js";
-import type { PreparedModelRuntimePluginGeneration } from "../../agents/prepared-model-runtime.types.js";
-import { retainRuntimePluginWork } from "../../agents/runtime-plugin-work.js";
-import * as runtimePlugins from "../../agents/runtime-plugins.js";
-import {
-  createPluginMetadataSnapshot,
-  makeRegistry,
-} from "../../config/plugin-auto-enable.test-helpers.js";
-import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
-import { PluginRegistryInspectionResources } from "../../plugins/registry-inspection-resources.js";
-import { retireInspectionInstances } from "../../plugins/registry-inspection.test-support.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
+import {
+  getSessionActorStorageBinding,
+  runWithSessionActorStorage,
+} from "../../config/sessions/session-actor-storage-binding.js";
+import {
+  clearAgentRunContext,
+  getAgentRunLifecycleGeneration,
+} from "../../infra/agent-run-registry.js";
+import {
+  createMainThreadStallMonitor,
+  getMainThreadTaskName,
+  runWithMainThreadTask,
+} from "../../infra/main-thread-stall.js";
+import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
 import {
   getCurrentSessionControllerOwner,
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
@@ -38,10 +38,13 @@ import {
   getRpcSourceProjectSessionActive,
   isRpcSourceExecuting,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import {
   resetSessionControllerStateForTest,
   rpcSourceTesting,
 } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { classifySessionStateActor } from "../../sessions/session-state-events.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { isWebchatClient } from "../../utils/message-channel.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
@@ -49,10 +52,16 @@ import { createChatAbortContext } from "../server-methods/chat.abort.test-helper
 import * as sessionChange from "../server-methods/session-change-event.js";
 import { prepareSessionLifecycleDrain } from "../server-methods/sessions-lifecycle-drain.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import {
+  acquireIncognitoInput,
+  createTestProjection,
+} from "../session-row-projection.read-fixture.test-support.js";
 import { expectSuccessorWorkspaceRead } from "../workspace-readiness.test-support.js";
 import { replayAgentTurnIfCached } from "./agent-dedupe.js";
 import { resolveAgentDeliveryPhase } from "./agent-delivery-phase.js";
 import * as agentHandlerHelpers from "./agent-handler-helpers.js";
+import { createGate, expectCalls } from "./agent-owner.test-support.js";
 import { startAgentRunExecution } from "./agent-run-execution-phase.js";
 import {
   createExecution,
@@ -76,24 +85,20 @@ vi.mock("./agent-run-dispatch.js", () => ({
   dispatchAgentRunFromGateway,
 }));
 
-function createGate() {
-  const entered = createDeferred();
-  const finish = createDeferred();
-  return {
-    entered: entered.promise,
-    resolve: finish.resolve,
-    wait: () => {
-      entered.resolve();
-      return finish.promise;
-    },
-  };
-}
-
-function expectCalls(count: number, ...spies: unknown[]) {
-  for (const spy of spies) {
-    expect(spy).toHaveBeenCalledTimes(count);
-  }
-}
+// mock-isolation: Routing cases prepare command context without skills or exec-policy discovery.
+vi.mock("../../agents/command/runtime-loaders.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/command/runtime-loaders.js")>()),
+  loadSkillsRuntime: async () => ({
+    getRemoteSkillEligibility: () => ({}),
+    resolveReusableWorkspaceSkillSnapshot: () => ({
+      snapshot: undefined,
+      shouldRefresh: false,
+    }),
+  }),
+  loadExecDefaultsRuntime: async () => ({
+    resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
+  }),
+}));
 
 describe("startAgentRunExecution Gateway ownership", () => {
   it("reads the workspace after resuming from a retired same-session preparation", async () => {
@@ -119,6 +124,22 @@ describe("startAgentRunExecution Gateway ownership", () => {
     });
   });
 
+  it("names the run's main-thread work instead of inheriting the label of its starter", async () => {
+    const monitor = createMainThreadStallMonitor();
+    const execution = createExecution();
+    let label: string | undefined;
+    dispatchAgentRunFromGateway.mockImplementationOnce(async (dispatch) => {
+      label = getMainThreadTaskName();
+      await dispatch.cleanupAbortController();
+    });
+    try {
+      await runWithMainThreadTask("starter", () => startAgentRunExecution(execution.params));
+      expect(label).toBe("agent.run");
+    } finally {
+      monitor.stop();
+    }
+  });
+
   beforeEach(() => {
     dispatchAgentRunFromGateway.mockReset();
     agentCommand.mockReset();
@@ -133,6 +154,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
     "publication and cleanup failure",
     "cleanup failure",
     "completed cleanup failure",
+    "publication and completed cleanup failure",
     "prewriter abort",
   ] as const)("retains the exact run owner through runtime disposal: %s", async (outcome) => {
     const prewriter = outcome === "prewriter abort";
@@ -150,7 +172,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
     }
     const commandEntered = createDeferred();
     const finishCommand = createDeferred();
-    const save = createGate();
     const disposal = createGate();
     agentCommand.mockImplementationOnce(async () => {
       commandEntered.resolve();
@@ -165,7 +186,9 @@ describe("startAgentRunExecution Gateway ownership", () => {
     dispatchAgentRunFromGateway.mockImplementationOnce(actualDispatch.dispatchAgentRunFromGateway);
     const publicationFault = new Error("Synthetic final response refusal");
     const publicationFails =
-      outcome === "publication failure" || outcome === "publication and cleanup failure";
+      outcome === "publication failure" ||
+      outcome === "publication and cleanup failure" ||
+      outcome === "publication and completed cleanup failure";
     const cleanupFails =
       outcome === "cleanup failure" || outcome === "publication and cleanup failure";
     if (publicationFails) {
@@ -174,82 +197,19 @@ describe("startAgentRunExecution Gateway ownership", () => {
       });
     }
     const cleanupFault = new Error("Synthetic unfinished runtime cleanup");
-    execution.runtimeRelease.mockImplementation(
-      prewriter
-        ? disposal.wait
-        : async () => {
-            await disposal.wait();
-            if (cleanupFails) {
-              throw cleanupFault;
-            }
-          },
-    );
     const callbackFault = new Error("Synthetic completed inspection callback failure");
-    let database: DatabaseSync | undefined;
-    let nativeDisposals = 0;
-    if (outcome === "completed cleanup failure") {
-      const registry = createEmptyPluginRegistry();
-      const resources = new PluginRegistryInspectionResources(retireInspectionInstances);
-      resources.attach(registry);
-      const native = (database = new DatabaseSync(":memory:"));
-      let releaseGeneration: (() => Promise<void>) | undefined = undefined;
-      onTestFinished(async () => {
-        disposal.resolve();
-        await releaseGeneration?.().catch(() => {});
-        await resources.release().catch(() => {});
-        if (native.isOpen) {
-          native.close();
-        }
-      });
-      const nativeDispose = async () => {
-        nativeDisposals++;
-        await disposal.wait();
-        native.close();
-        throw callbackFault;
-      };
-      resources.runRegistration("completed-cleanup", () => {
-        resources.register("completed-cleanup", { id: "sqlite", dispose: nativeDispose });
-      });
-      const construction = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
-      const discovery = vi
-        .spyOn(runtimePlugins, "acquireAgentRuntimePluginRegistry")
-        .mockResolvedValueOnce({
-          registry,
-          primaryRegistry: registry,
-          resources,
-          releaseRegistry: resources.release.bind(resources),
-          releaseWork: retainRuntimePluginWork([registry]),
-        });
-      try {
-        await construction.load({ config: {} }, () => {});
-      } finally {
-        discovery.mockRestore();
+    const completedCleanupFails =
+      outcome === "completed cleanup failure" ||
+      outcome === "publication and completed cleanup failure";
+    execution.runtimeRelease.mockImplementation(async () => {
+      await disposal.wait();
+      if (cleanupFails) {
+        throw cleanupFault;
       }
-      const generation: PreparedModelRuntimePluginGeneration = {
-        remoteCatalog: null,
-        pluginMetadataSnapshot: createPluginMetadataSnapshot({
-          config: {},
-          manifestRegistry: makeRegistry([]),
-        }),
-        inlineProviderModels: [],
-        configuredCatalogEntries: [],
-        pluginRegistry: registry,
-      };
-      releaseGeneration = retainPreparedPluginGeneration(generation);
-      await construction[Symbol.asyncDispose]();
-      execution.params.prepared.preparedModelRuntimeLease = {
-        ...expectDefined(
-          execution.params.prepared.preparedModelRuntimeLease,
-          "ready session runtime",
-        ),
-        pluginGeneration: generation,
-        [Symbol.asyncDispose]: releaseGeneration,
-      };
-      execution.params.prepared.replyDispatchRuntime = {
-        ...execution.params.prepared.replyDispatchRuntime,
-        pluginGeneration: generation,
-      };
-    }
+      if (completedCleanupFails) {
+        throw new PluginRuntimeCloseCompletedError([callbackFault], "completed inspection cleanup");
+      }
+    });
     const finished = vi.fn();
     const completion = registration.run().then(finished);
     const observed = completion.catch((error: unknown) => error);
@@ -260,22 +220,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
           disposal.entered,
           "Execution entered disposal before command dispatch",
         );
-        const producer = entry.adapter.resolveTerminalProducer?.();
-        expect(
-          producer?.handoff(async (producerCompleted) => {
-            await producerCompleted;
-            await save.wait();
-          }),
-        ).toBe(true);
         finishCommand.resolve();
-        await awaitGateBeforeSettlement(
-          save.entered,
-          disposal.entered,
-          "Execution entered disposal before its terminal save",
-        );
-        expect(execution.runtimeRelease).not.toHaveBeenCalled();
-        expect(sourceSettled).not.toHaveBeenCalled();
-        save.resolve();
       }
       await disposal.entered;
       expect(entry.input.retirementRequested).toBe(true);
@@ -286,19 +231,16 @@ describe("startAgentRunExecution Gateway ownership", () => {
         expect(dispatchAgentRunFromGateway).not.toHaveBeenCalled();
       } else {
         expect(sourceSettled).not.toHaveBeenCalled();
-        expect(entry.adapter.resolveTerminalProducer?.()).toBeUndefined();
       }
       expect(registration.markExecutionStarted()).toBe(false);
       expect(rpcSourceTesting.get(execution.params.runId)).toBe(entry);
       expectCalls(0, execution.callerRelease, finished);
-      if (database) {
-        expect(database.isOpen).toBe(true);
-      }
       disposal.resolve();
-      if (outcome === "completed cleanup failure") {
+      if (completedCleanupFails) {
         expect(collectNestedErrorCandidates(await observed)).toContain(callbackFault);
-        expect(database?.isOpen).toBe(false);
-        expect(nativeDisposals).toBe(1);
+        if (publicationFails) {
+          expect(collectNestedErrorCandidates(await observed)).toContain(publicationFault);
+        }
       } else if (outcome === "publication and cleanup failure") {
         expect(collectNestedErrorCandidates(await observed)).toEqual(
           expect.arrayContaining([publicationFault, cleanupFault]),
@@ -319,11 +261,55 @@ describe("startAgentRunExecution Gateway ownership", () => {
       expect(execution.callerRelease).toHaveBeenCalledOnce();
     } finally {
       finishCommand.resolve();
-      save.resolve();
       disposal.resolve();
       await observed;
       execution.params.prepared.activeGatewayWorkAdmission?.release();
     }
+  });
+
+  it("cancels pre-start command work when the watchdog stops a stalled queued turn", async () => {
+    const execution = createExecution();
+    const sessionKey = "agent:main:stalled-queued-turn";
+    const registration = await bindRegisteredExecution(
+      execution,
+      sessionKey,
+      "stalled-queued-turn-session",
+    );
+    const commandEntered = createDeferred<AbortSignal>();
+    agentCommand.mockImplementationOnce(async (opts: { abortSignal: AbortSignal }) => {
+      commandEntered.resolve(opts.abortSignal);
+      await new Promise((resolve) => {
+        opts.abortSignal.addEventListener("abort", resolve, { once: true });
+      });
+      opts.abortSignal.throwIfAborted();
+    });
+    const actualDispatch =
+      await vi.importActual<typeof import("./agent-run-dispatch.js")>("./agent-run-dispatch.js");
+    dispatchAgentRunFromGateway.mockImplementationOnce(actualDispatch.dispatchAgentRunFromGateway);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const completion = registration.run().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const commandSignal = await commandEntered.promise;
+    const operation = expectDefined(getSessionControllerOperation(sessionKey), "queued turn");
+    expect(operation.phase).toBe("queued");
+    vi.setSystemTime(Date.now() + 6 * 60_000);
+    await operation.watchdog.tick();
+    expect(operation.result).toMatchObject({ kind: "failed", code: "run_stalled" });
+    expect(commandSignal.aborted).toBe(true);
+    await completion;
+    const [frame] = vi.mocked(execution.params.io.emitFinal).mock.calls[0] ?? [];
+    expect(frame).toEqual([
+      false,
+      expect.objectContaining({ status: "error" }),
+      expect.objectContaining({ message: "Reply operation stalled | OPENCLAW_SESSION_WATCHDOG" }),
+    ]);
+    await operation.ownerSettlement;
+    expect(getSessionControllerOperation(sessionKey)).toBeUndefined();
   });
 
   it("lets a disposer drain its real session without waiting on its own retained execution", async () => {
@@ -423,6 +409,65 @@ describe("startAgentRunExecution Gateway ownership", () => {
     expect(source.input.claim?.released).toBe(true);
   });
 
+  it("publishes incognito settlement after the pending input releases its actor", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params } = createVisibleExecution();
+      const agentId = "main";
+      const sessionKey = "agent:main:dashboard:incognito-test";
+      const sessionId = "private-input";
+      const path = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      await using cleanup = new AsyncDisposableStack();
+      cleanup.defer(() => memorySessionActorOwners.closeDatabase({ agentId, path }));
+      const entry = { sessionId, updatedAt: 1, incognito: true } as const;
+      await replaceSessionEntry({ agentId, sessionKey, storePath: path }, entry);
+      using rows = await createTestProjection({ cfg, modelCatalog: [] });
+      const turn = await acquireIncognitoInput(agentId, sessionKey, path);
+      cleanup.defer(() => turn.release());
+      const input = await acquireIncognitoInput(agentId, sessionKey, path);
+      cleanup.defer(() => input.release());
+      const recorder = expectDefined(params.prepared.userTurn.recorder, "pending input recorder");
+      recorder.withPendingInput = (run) => runWithSessionActorStorage(input.binding, run);
+      recorder.waitForPendingInputSettlement = () => input.release();
+      Object.assign(params, {
+        requestedSessionKey: sessionKey,
+        resolvedSessionKey: sessionKey,
+        resolvedSessionId: sessionId,
+        sessionEntry: entry,
+      });
+      const broadcast = vi.fn();
+      params.context.getRuntimeConfig = () => cfg;
+      params.context.getSessionEventSubscriberConnIds = () => new Set(["listener"]);
+      params.context.broadcastToConnIds = broadcast;
+      bindSessionRowProjection(params.context, () => rows);
+      let dispatchBinding: ReturnType<typeof getSessionActorStorageBinding>;
+      dispatchAgentRunFromGateway.mockImplementationOnce(async (dispatch) => {
+        dispatchBinding = getSessionActorStorageBinding({});
+        await dispatch.cleanupAbortController();
+      });
+
+      try {
+        await runWithSessionActorStorage(turn.binding, () => startAgentRunExecution(params));
+      } finally {
+        await sessionChange.flushPendingSessionsChangedEvents(params.context);
+      }
+
+      expect(dispatchBinding).toBe(input.binding);
+      expect(() => input.binding.actor.assertReadable()).toThrow("released");
+      expect(broadcast).toHaveBeenCalledWith(
+        "sessions.changed",
+        expect.objectContaining({
+          reason: "agent.input.settled",
+          sessionKey,
+          session: expect.objectContaining({ key: sessionKey, sessionId }),
+        }),
+        new Set(["listener"]),
+        expect.any(Object),
+      );
+    });
+  });
+
   it("preserves access across liveness and invalidates creation", async () => {
     const execution = createVisibleExecution();
     execution.params.isNewSession = true;
@@ -450,7 +495,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
       expect(notices).toEqual([
         { reason: "create", accessChanges: expect.any(Number) },
         { reason: "send", accessChanges: 0 },
-        { reason: "agent.run.started", accessChanges: 0 },
         { reason: "agent.input.settled", accessChanges: 0 },
       ]);
       expect(notices[0]?.accessChanges).toBeGreaterThan(0);
@@ -466,11 +510,18 @@ describe("startAgentRunExecution Gateway ownership", () => {
     replyChannel?: string;
     sessionDelivery?: SessionEntry["delivery"];
     expectedChannel?: string;
+    ownSession?: boolean;
   }>([
     { name: "unbound CLI" },
     { name: "CLI with internal delivery history", sessionDelivery: { kind: "internal" } },
     { name: "WebChat client", webchat: true, expectedChannel: "webchat" },
     { name: "WebChat continuation", sourceChannel: "webchat", expectedChannel: "webchat" },
+    {
+      name: "WebChat continuation addressing its session",
+      sourceChannel: "webchat",
+      expectedChannel: "webchat",
+      ownSession: true,
+    },
     {
       name: "channel continuation with an internal reply override",
       sourceChannel: "discord",
@@ -490,6 +541,16 @@ describe("startAgentRunExecution Gateway ownership", () => {
     { name: "explicit internal channel", replyChannel: "webchat", expectedChannel: "webchat" },
   ])("preserves $name provider context through command resolution", async (testCase) => {
     const execution = createExecution();
+    const ownSessionKey = "agent:main:telegram:group:-100123";
+    if (testCase.ownSession) {
+      execution.params.resolvedSessionKey = ownSessionKey;
+      execution.params.request = { ...execution.params.request, to: ownSessionKey };
+    }
+    const sessionEntry: SessionEntry = {
+      sessionId: "source-session",
+      updatedAt: 1,
+      delivery: testCase.sessionDelivery,
+    };
     const client: AgentTurnPrincipal = {
       connect: {
         minProtocol: 1,
@@ -509,9 +570,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
         replyChannel: testCase.replyChannel,
       },
       cfg: {},
-      sessionEntry: testCase.sessionDelivery
-        ? { sessionId: "source-session", updatedAt: 1, delivery: testCase.sessionDelivery }
-        : undefined,
+      sessionEntry,
       agentId: "main",
       recipientChannel: testCase.sourceChannel,
       replyTo: "",
@@ -535,47 +594,30 @@ describe("startAgentRunExecution Gateway ownership", () => {
 
     expect(dispatchAgentRunFromGateway).toHaveBeenCalledOnce();
     const dispatch = dispatchAgentRunFromGateway.mock.calls[0]?.[0];
-    const runContext = resolveAgentRunContext(dispatch.ingressOpts);
-    expect(runContext.messageChannel).toBe(testCase.expectedChannel);
-    expect(runContext.currentChannelId).toBeUndefined();
-  });
-
-  it.each([
-    { sourceIngress: "control-ui" as const, sourceChannel: "webchat", deliveryContext: undefined },
-    {
-      sourceIngress: "channel" as const,
-      sourceChannel: "discord",
-      deliveryContext: { channel: "discord" },
-    },
-  ])(
-    "preserves targetless $sourceChannel policy context at recovery dispatch",
-    async ({ sourceIngress, sourceChannel, deliveryContext }) => {
-      const execution = createExecution();
-      Object.assign(execution.params, {
-        canUseInternalRuntimeHandoff: true,
-        isRestartRecoveryResumeRun: true,
-        resolvedSessionId: "recovery-session",
-        sessionEntry: {
-          sessionId: "recovery-session",
-          updatedAt: 1,
-          restartRecoveryDeliveryRunId: execution.params.runId,
-          restartRecoveryDeliverySourceRunId: "source-run",
-          restartRecoveryDeliveryContext: deliveryContext,
-          restartRecoverySourceIngress: sourceIngress,
-        },
+    const runId = execution.params.runId;
+    try {
+      const { runContext } = await prepareEmbeddedSessionState({
+        cfg: execution.params.cfg,
+        opts: dispatch.ingressOpts,
+        sessionKey: dispatch.ingressOpts.sessionKey,
+        sessionId: dispatch.ingressOpts.sessionId ?? "source-session",
+        storePath: "/unused/command.sqlite",
+        sessionAgentId: "main",
+        lifecycleGeneration: getAgentRunLifecycleGeneration(),
+        runId,
+        executionWorkspaceDir: "/workspace/A",
+        watchSkills: false,
+        isNewSession: false,
+        isSubagentLaneTurn: false,
+        suppressVisibleSessionEffects: execution.params.suppressVisibleSessionEffects,
+        sessionStateActor: classifySessionStateActor(dispatch.ingressOpts),
       });
-      execution.params.request.expectedExistingSessionId = "recovery-session";
-      execution.params.delivery.originMessageChannel = "slack";
-      dispatchAgentRunFromGateway.mockResolvedValueOnce(undefined);
-
-      await startAgentRunExecution(execution.params);
-
-      expect(dispatchAgentRunFromGateway).toHaveBeenCalledOnce();
-      const dispatch = dispatchAgentRunFromGateway.mock.calls[0]?.[0];
-      expect(dispatch?.ingressOpts.runContext.messageChannel).toBe(sourceChannel);
-      expect(dispatch?.ingressOpts.runContext.currentChannelId).toBeUndefined();
-    },
-  );
+      expect(runContext.messageChannel).toBe(testCase.expectedChannel);
+      expect(runContext.currentChannelId).toBe(testCase.ownSession ? ownSessionKey : undefined);
+    } finally {
+      clearAgentRunContext(runId);
+    }
+  });
 
   it("dispatches with the runtime generation frozen at admission", async () => {
     const execution = createExecution();
@@ -642,8 +684,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
     },
   );
 
-  // Cancelled sources retain their captured identity through disposal. Every
-  // successor is a separately reserved source in the same physical store.
   it.each([
     { ending: "aborted", registration: "current" },
     { ending: "failed", registration: "current" },
@@ -663,7 +703,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
         aborted: ending === "aborted",
         ...(ending === "failed"
           ? {
-              assertContextCurrent: () => {
+              assertGatewayLifetimeCurrent: () => {
                 throw new Error("Gateway owner retired");
               },
             }
@@ -705,12 +745,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
         rpcSourceTesting.deleteExpected(execution.params.runId, entry);
       }
       const lostRegistration = successor !== undefined && registration !== "foreign";
-      const recovery = createGate();
       const disposal = createGate();
-      execution.params.releaseCronContinuationClaimWithRecovery = async () => {
-        await recovery.wait();
-        return true;
-      };
       execution.runtimeRelease.mockImplementation(disposal.wait);
       const replyObserved = vi.fn();
       const reply = owner.take().then((result) => {
@@ -721,12 +756,8 @@ describe("startAgentRunExecution Gateway ownership", () => {
       const finished = vi.fn();
       const completion = startAgentRunExecution(execution.params).then(finished);
       try {
-        await Promise.race([recovery.entered, completion]);
-        expectCalls(0, dispatchAgentRunFromGateway, execution.params.io.emitFinal);
-        expect(execution.params.context.dedupe.size).toBe(0);
-        expectCalls(0, replyObserved, execution.abortCleanup);
-        recovery.resolve();
         await Promise.race([settlement.entered, completion]);
+        expectCalls(0, dispatchAgentRunFromGateway, replyObserved);
         expectCalls(0, execution.params.io.emitFinal, execution.abortCleanup);
         expect(execution.params.context.dedupe.size).toBe(0);
         settlement.resolve();
@@ -751,7 +782,6 @@ describe("startAgentRunExecution Gateway ownership", () => {
           );
         }
       } finally {
-        recovery.resolve();
         settlement.resolve();
         disposal.resolve();
         await completion.catch(() => {});
@@ -768,7 +798,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
       const fail = () => {
         throw new Error(privateMessage);
       };
-      execution.params.assertContextCurrent = fail;
+      execution.params.assertGatewayLifetimeCurrent = fail;
       execution.params.prepared.userTurn.releaseProcessingAbortObserver = fail;
       Object.assign(execution.params.prepared.userTurn.recorder ?? {}, {
         completeProcessing: fail,

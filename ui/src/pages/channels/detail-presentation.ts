@@ -1,11 +1,3 @@
-import type { ImportGlobFunction } from "vite/types/importGlob.js";
-
-declare global {
-  interface ImportMeta {
-    glob: ImportGlobFunction;
-  }
-}
-
 export type ChannelDetailPresentation = {
   pluginId: string;
   titleKey: string;
@@ -20,7 +12,6 @@ export type ChannelDetailPresentation = {
   };
 };
 
-// Bundled display facts remain available before channel discovery or activation.
 const presentations = import.meta.glob<ChannelDetailPresentation>(
   "../../../../extensions/*/control-ui.channel-detail.json",
   { eager: true, import: "default" },

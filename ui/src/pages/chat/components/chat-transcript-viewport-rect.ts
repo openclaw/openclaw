@@ -1,10 +1,10 @@
-import { observeElementRect, type Rect, type Virtualizer } from "@tanstack/virtual-core";
+import type { Rect, Virtualizer } from "@tanstack/virtual-core";
 import {
   resolveTranscriptScrollMargin,
   syncScrollMargin,
   type createPositionRailGutter,
 } from "./chat-transcript-geometry.ts";
-import { unscaledBorderBox } from "./chat-transcript-layout-owner.ts";
+import { type TranscriptLayoutOwner, unscaledBorderBox } from "./chat-transcript-layout-owner.ts";
 
 type ViewportRectOwner = {
   getScrollElement(): HTMLDivElement | null;
@@ -14,6 +14,9 @@ type ViewportRectOwner = {
   measureConnectedRows(): boolean;
   queueRowMeasure(): void;
   onViewportResize(): void;
+  onHide(): void;
+  onReveal(): void;
+  layout: TranscriptLayoutOwner;
   invalidate(): void;
 };
 
@@ -21,7 +24,6 @@ function sameDimension(previous: number | null | undefined, next: number): boole
   return previous != null && Math.abs(previous - next) < 0.5;
 }
 
-/** Delivers each viewport geometry once, including pane and sidebar pre-measurement. */
 export class TranscriptViewportRect {
   private observedWidth: number | null = null;
   private observedHeight: number | null = null;
@@ -38,7 +40,6 @@ export class TranscriptViewportRect {
     if (!rect?.width || !rect.height) {
       return;
     }
-    // The observer must not repeat this committed width's row scan.
     this.observedWidth = Math.round(rect.width);
     this.owner.measureConnectedRows();
   }
@@ -53,15 +54,18 @@ export class TranscriptViewportRect {
   ): (() => void) => {
     let delivered = false;
     const deliverRect = (rect: Rect) => {
-      // Hidden tabs and detached faces retain their last measurable geometry.
-      if (instance.scrollElement !== this.owner.getScrollElement() || !rect.width || !rect.height) {
+      if (instance.scrollElement !== this.owner.getScrollElement()) {
         return;
       }
+      if (!rect.width || !rect.height) {
+        this.owner.onHide();
+        return;
+      }
+      this.owner.onReveal();
       const scrollMargin = resolveTranscriptScrollMargin(
         instance.scrollElement,
         this.owner.getHeaderHeight(),
       );
-      // Sidebar commits can measure rows before the virtualizer gets its rect.
       if (
         delivered &&
         scrollMargin === instance.options.scrollMargin &&
@@ -81,11 +85,17 @@ export class TranscriptViewportRect {
         this.observedHeight !== null && !sameDimension(this.observedHeight, rect.height);
       this.observedWidth = rect.width;
       this.observedHeight = rect.height;
-      // The host supplies only the header height already compensated by its render.
       syncScrollMargin(instance, scrollMargin);
       callback(rect);
+      if (railGeometry) {
+        this.owner.layout.restoreRows(
+          instance,
+          railGeometry.columnWidth,
+          rect.width,
+          railGeometry.gutter,
+        );
+      }
       if (widthChanged) {
-        // Preserve offscreen estimates; connected resizeItem measurements own scroll compensation.
         this.owner.measureConnectedRows();
         this.owner.queueRowMeasure();
       }
@@ -99,14 +109,29 @@ export class TranscriptViewportRect {
       const element = instance.scrollElement;
       if (element?.getClientRects().length) {
         const rect = unscaledBorderBox(element);
-        // Match virtual-core's observer normalization, including exact half-pixels.
         deliverRect({ width: Math.round(rect.width), height: Math.round(rect.height) });
       }
     };
     this.syncRect = syncRect;
-    const cleanup = observeElementRect(instance, deliverRect);
+    syncRect();
+    const element = instance.scrollElement;
+    const ResizeObserver = instance.targetWindow?.ResizeObserver;
+    const observer =
+      element && ResizeObserver
+        ? new ResizeObserver(([entry]) => {
+            const box = entry?.borderBoxSize?.[0];
+            if (box) {
+              deliverRect({ width: Math.round(box.inlineSize), height: Math.round(box.blockSize) });
+            } else {
+              syncRect();
+            }
+          })
+        : null;
+    if (element) {
+      observer?.observe(element, { box: "border-box" });
+    }
     return () => {
-      cleanup?.();
+      observer?.disconnect();
       if (this.syncRect === syncRect) {
         this.syncRect = null;
       }

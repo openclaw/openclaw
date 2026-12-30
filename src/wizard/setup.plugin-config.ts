@@ -1,4 +1,5 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import type { PluginConfigUiHint } from "../plugins/types.js";
@@ -17,7 +18,6 @@ type ConfigurablePlugin = {
   id: string;
   name: string;
   uiHints: Record<string, PluginConfigUiHint>;
-  /** JSON schema from the plugin manifest (used for type/enum info). */
   jsonSchema?: JsonSchemaObject;
 };
 
@@ -49,7 +49,6 @@ function resolvePluginField(
   const pathSegments = segments.map((segment) => {
     const schema =
       cursor && typeof cursor === "object" ? (cursor as Record<string, unknown>) : undefined;
-    // Existing containers own their shape; the schema recovers arrays not created yet.
     const arrayContainer = Array.isArray(value) || (value == null && schema?.type === "array");
     const arrayIndex =
       typeof segment === "string" && arrayContainer
@@ -147,7 +146,6 @@ async function promptPluginFields(params: {
   plugin: ConfigurablePlugin;
   config: OpenClawConfig;
   prompter: WizardPrompter;
-  /** When true, show all fields including already-configured ones (for configure flow). */
   showConfigured?: boolean;
 }): Promise<OpenClawConfig> {
   const { plugin, config, prompter } = params;
@@ -164,10 +162,9 @@ async function promptPluginFields(params: {
       continue;
     }
 
-    const label = hint.label ?? key;
-    const helpSuffix = hint.help ? ` — ${hint.help}` : "";
+    const label = terminalText`${hint.label ?? key}`;
+    const helpSuffix = hint.help ? terminalText` — ${hint.help}` : "";
 
-    // Plugin secrets stay with config set and the Web UI's secret-storage flow.
     if (hint.sensitive) {
       await prompter.note(
         t("wizard.plugins.sensitiveField", {
@@ -184,12 +181,14 @@ async function promptPluginFields(params: {
     if (schemaProp?.enum && Array.isArray(schemaProp.enum)) {
       const options = schemaProp.enum.map((configValue, index) => ({
         value: String(index),
-        label: JSON.stringify(configValue) ?? String(configValue),
+        label: terminalText`${JSON.stringify(configValue) ?? String(configValue)}`,
       }));
       if (hasValue) {
         options.unshift({
           value: "__keep__",
-          label: t("wizard.plugins.currentValue", { value: formatCurrentValue(currentValue) }),
+          label: t("wizard.plugins.currentValue", {
+            value: terminalText`${formatCurrentValue(currentValue)}`,
+          }),
         });
       }
       const selected = await prompter.select({
@@ -223,8 +222,11 @@ async function promptPluginFields(params: {
       const input = await prompter.text({
         message: `${label}${isArray ? t("wizard.plugins.arrayPromptSuffix") : ""}${helpSuffix}`,
         initialValue: currentStr,
-        placeholder:
-          hint.placeholder ?? (isArray ? t("wizard.plugins.arrayPlaceholder") : undefined),
+        placeholder: hint.placeholder
+          ? terminalText`${hint.placeholder}`
+          : isArray
+            ? t("wizard.plugins.arrayPlaceholder")
+            : undefined,
         validate: numberType
           ? (value) => {
               const trimmed = value.trim();
@@ -308,7 +310,7 @@ export async function setupPluginConfig(params: {
       },
       ...unconfigured.map((p) => ({
         value: p.id,
-        label: p.name,
+        label: terminalText`${p.name}`,
         hint: t("wizard.plugins.fieldsCount", {
           count: Object.keys(p.uiHints).length,
           plural: Object.keys(p.uiHints).length === 1 ? "" : "s",
@@ -324,7 +326,7 @@ export async function setupPluginConfig(params: {
       continue;
     }
     await params.prompter.note(
-      t("wizard.plugins.configurePlugin", { plugin: plugin.name }),
+      t("wizard.plugins.configurePlugin", { plugin: terminalText`${plugin.name}` }),
       t("wizard.plugins.configureFieldsTitle"),
     );
     config = await promptPluginFields({
@@ -367,7 +369,7 @@ export async function configurePluginConfig(params: {
         const totalCount = Object.keys(p.uiHints).length;
         return {
           value: p.id,
-          label: p.name,
+          label: terminalText`${p.name}`,
           hint: t("wizard.plugins.configuredCount", {
             configured: configuredCount,
             total: totalCount,

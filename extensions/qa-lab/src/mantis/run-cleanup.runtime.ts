@@ -22,10 +22,9 @@ type MantisCleanupDeadline = {
 };
 
 class MantisCleanupDeadlineError extends Error {
-  constructor(deadline: MantisCleanupDeadline, operation: string, cause?: unknown) {
+  constructor(deadline: MantisCleanupDeadline, operation: string) {
     super(
       `${deadline.lane} worktree cleanup exceeded its total ${deadline.timeoutMs}ms deadline while ${operation}`,
-      cause === undefined ? undefined : { cause },
     );
     this.name = "MantisCleanupDeadlineError";
   }
@@ -46,7 +45,6 @@ function resolveMantisCleanupRemainingMs(
   deadline: MantisCleanupDeadline,
   operation: string,
 ): number {
-  // Bound Git commands; local filesystem operations are not cancellable.
   const remainingMs = deadline.expiresAtMs - Date.now();
   if (remainingMs <= 0) {
     throw new MantisCleanupDeadlineError(deadline, operation);
@@ -135,8 +133,6 @@ async function listRegisteredWorktreePaths(params: {
     listResult = await list(true);
   } catch (nulListError) {
     rethrowMantisCleanupBoundaryError(nulListError);
-    // Git gained `worktree list -z` in 2.36. Older porcelain is safe for the
-    // generated path unless an ancestor contains a newline.
     if (params.worktreeDir.includes("\n")) {
       throw new Error(
         `${params.lane} worktree cleanup cannot verify a newline-containing path with legacy Git`,
@@ -179,7 +175,7 @@ function createCleanupVerificationAggregate(params: {
 type RemoveMantisWorktreeParams = {
   commandTimeouts: MantisCommandTimeouts;
   lane: "baseline" | "candidate";
-  ownership?: MantisDirectoryOwnership;
+  ownership: MantisDirectoryOwnership;
   repoRoot: string;
   runner: MantisCommandRunner;
   worktreeDir: string;
@@ -205,20 +201,6 @@ async function removeMantisWorktreeBeforeDeadline(
   const listRegisteredPaths = () =>
     listRegisteredWorktreePaths({ ...params, createExecution: createCleanupExecution });
 
-  if (!ownership) {
-    const registeredWorktreePaths = await listRegisteredPaths();
-    if (!registeredWorktreePaths.includes(normalizedWorktreeDir)) {
-      if (await pathEntryExists(params.worktreeDir)) {
-        throw retainedDirectoryError(
-          new Error("the failed worktree add did not yield an ownership receipt"),
-        );
-      }
-      return;
-    }
-    throw new Error(`${params.lane} worktree cleanup left registered path ${params.worktreeDir}`, {
-      cause: new Error("Mantis cannot prove ownership without a directory receipt"),
-    });
-  }
   const verifyOwnership = () =>
     verifyMantisDirectoryOwnership({
       ownership,
@@ -237,9 +219,6 @@ async function removeMantisWorktreeBeforeDeadline(
 
   let removeError: unknown;
   try {
-    // The helper binds cwd before checking the receipt, then Git resolves `.`
-    // through that pinned cwd. A pathname replacement is preserved or makes
-    // Git fail; it is never selected as the removal target.
     await runMantisCommand({
       command: "git",
       args: ["worktree", "remove", "--force", "--", "."],
@@ -281,13 +260,9 @@ async function removeMantisWorktreeBeforeDeadline(
       const stillOwned = await verifyOwnership();
       const entries = stillOwned ? await fs.readdir(params.worktreeDir) : undefined;
       if (entries?.length === 0) {
-        // Git no longer owns this unique prepared directory. Keep the empty
-        // inode rather than deleting through a pathname race.
         return;
       }
-    } catch {
-      // The retained-path error below reports the safe fail-closed outcome.
-    }
+    } catch {}
     throw retainedDirectoryError(
       removeError ?? new Error("Git reported success but left the directory"),
     );
@@ -331,8 +306,6 @@ export async function removeLegacyMantisWorktrees(params: {
     worktreeDir: legacyRoot,
   });
   for (const lane of ["baseline", "candidate"] as const) {
-    // Share the absolute expiry while attributing any timeout to the lane that
-    // was active when the remaining budget ran out.
     const laneDeadline = { ...deadline, lane };
     const worktreeDir = path.join(legacyRoot, lane);
     if (!registeredPaths.includes(path.join(normalizedLegacyRoot, lane))) {

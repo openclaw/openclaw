@@ -1,6 +1,5 @@
 import type { WorktreeTemplateWorkerOperations } from "../agents/worktrees/template-registry.worker.js";
-import { isClawAddStateCommand } from "../claws/add-state-worker-contract.js";
-import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { restartLifecycleOperations } from "../infra/restart-lifecycle.worker.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { refreshSqlitePlannerStatistics } from "../infra/sqlite-planner-statistics.js";
 import { assertNoActiveSqliteReaders } from "../infra/sqlite-reader-lifecycle.js";
@@ -24,6 +23,8 @@ import {
   isPluginStateWorkerCommand,
   pluginStateWorkerOperations,
 } from "../plugin-state/plugin-state-worker-contract.js";
+import { isTemplateAddStateCommand } from "../templates/add-state-worker-contract.js";
+import { executeAgentDatabaseCleanupCommand } from "./openclaw-agent-execution-cleanup.worker.js";
 import {
   openClawStateDatabaseCache,
   retainOpenClawStateDatabase,
@@ -42,7 +43,6 @@ import {
 } from "./openclaw-state-lease-worker.js";
 import type {
   OpenClawStateWorkerBackend,
-  OpenClawStateWorkerOpenPreparation,
   OpenClawStateWorkerOperations,
 } from "./openclaw-state-worker-contract.js";
 import { stateWorkerRegistry } from "./openclaw-state-worker-registry.js";
@@ -51,24 +51,17 @@ import {
   type WorkerWriteOperationContext,
 } from "./worker-operation-registry.js";
 
-// Restart handoff must stay cheap when shutdown has already retired every actor.
 const commandRegistry = createWorkerOperationRegistry<
   WorktreeTemplateWorkerOperations &
     Pick<
       OpenClawStateWorkerOperations,
       | "worktrees.reserveCapacity"
       | "worktrees.recoverPending"
-      | Extract<keyof OpenClawStateWorkerOperations, `deviceAuth.${string}`>
       | Extract<keyof OpenClawStateWorkerOperations, `restartLifecycle.${string}`>
     >,
   WorkerWriteOperationContext
 >({
-  deviceAuth: async () =>
-    (await import("../infra/device-auth-store.worker.js")).deviceAuthWorkerOperations,
-  restartLifecycle: () =>
-    import("../infra/restart-lifecycle.worker.js").then(
-      (loaded) => loaded.restartLifecycleOperations,
-    ),
+  restartLifecycle: async () => restartLifecycleOperations,
   worktrees: async () => {
     const [templates, reserveCapacity, recoverPending] = await Promise.all([
       import("../agents/worktrees/template-registry.worker.js").then(
@@ -89,8 +82,7 @@ const commandRegistry = createWorkerOperationRegistry<
   },
 });
 
-let agentCleanup: typeof import("./openclaw-agent-execution-cleanup.worker.js") | undefined;
-let clawAddState: typeof import("../claws/add-state.worker.js") | undefined;
+let templateAddState: typeof import("../templates/add-state.worker.js") | undefined;
 let pluginState: typeof import("../plugin-state/plugin-state.worker.js") | undefined;
 let capture: typeof import("../proxy-capture/store.worker.js") | undefined;
 let cron: typeof import("../cron/store/dispatch.worker.js") | undefined;
@@ -104,15 +96,8 @@ function stateDatabaseInitializationEnvironment(): NodeJS.ProcessEnv {
 
 export function createSqliteWorkerBackend(
   _input: undefined,
-  context: { databasePath: string; preparation?: OpenClawStateWorkerOpenPreparation },
+  context: { databasePath: string },
 ): OpenClawStateWorkerBackend {
-  if (context.preparation?.type === "deviceIdentity") {
-    loadOrCreateDeviceIdentity({
-      path: context.databasePath,
-      env: stateDatabaseInitializationEnvironment(),
-      identityKey: context.preparation.identityKey,
-    });
-  }
   const database = openOpenClawStateDatabase({
     path: context.databasePath,
     env: stateDatabaseInitializationEnvironment(),
@@ -152,7 +137,6 @@ function createSharedStateWorkerBackend(
     | ReturnType<NonNullable<typeof publicationSource>["createGitHubPublicationSourceWorker"]>
     | undefined;
   const retainCachedDatabase = () => {
-    // Existing-only operations can acquire their first writable handle through a native owner.
     if (!nativeDatabase) {
       const database = openClawStateDatabaseCache.getCachedOpenClawStateDatabase(
         context.databasePath,
@@ -173,7 +157,6 @@ function createSharedStateWorkerBackend(
       borrow = retainOpenClawStateDatabase(opened);
       nativeDatabase = opened;
     }
-    // The cache lookup also enforces current schema and terminal-failure admission.
     if (
       !nativeDatabase.db.isOpen ||
       openClawStateDatabaseCache.getCachedOpenClawStateDatabase(nativeDatabase.path) !==
@@ -189,7 +172,6 @@ function createSharedStateWorkerBackend(
       path: context.databasePath,
       env: getSqliteWorkerStateContext().environment,
     });
-  // The transaction owner validates schema and write authority after BEGIN.
   const write = <T>(
     operation: (database: OpenClawStateDatabase) => T,
     transactionOptions?: Parameters<WorkerWriteOperationContext["write"]>[1],
@@ -211,9 +193,9 @@ function createSharedStateWorkerBackend(
   ) => {
     const { receipt, transactionEnvironment, ...options } = transactionOptions;
     const openedDatabase = open();
+    requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
     return write(
       (database) => {
-        requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
         const result = operation(database);
         requestSqliteWorkerOperationAdmission({
           stage: "commit",
@@ -287,7 +269,10 @@ function createSharedStateWorkerBackend(
       }
       return undefined;
     },
-    [SQLITE_WORKER_PREPARE_COMMAND](commandType) {
+    [SQLITE_WORKER_PREPARE_COMMAND](commandType, command) {
+      if (command?.type === "stateLease.acquire" && command.input.prepareCommand) {
+        return stateWorkerRegistry.prepare(command.input.prepareCommand);
+      }
       if (commandType.startsWith("cron.")) {
         if (cron) {
           return cron.prepareCronStateWorkerCommand(commandType);
@@ -305,17 +290,18 @@ function createSharedStateWorkerBackend(
           updater = loaded;
         });
       }
-      if (isClawAddStateCommand({ type: commandType })) {
-        if (clawAddState) {
+      if (isTemplateAddStateCommand({ type: commandType })) {
+        if (templateAddState) {
           return undefined;
         }
-        return import("../claws/add-state.worker.js").then((loaded) => {
-          clawAddState = loaded;
+        return import("../templates/add-state.worker.js").then((loaded) => {
+          templateAddState = loaded;
         });
       }
       if (
         commandType === "githubPublication.sourceFacts" ||
-        commandType.startsWith("githubPublications.")
+        (commandType.startsWith("githubPublications.") &&
+          commandType !== "githubPublications.personalRestart")
       ) {
         const sourcePreparation = publicationSource
           ? undefined
@@ -326,13 +312,11 @@ function createSharedStateWorkerBackend(
           commandType === "githubPublication.sourceFacts"
             ? undefined
             : stateWorkerRegistry.prepare(commandType);
-        // A Promise marks newly loaded modules for the transport's compile-cache flush.
         return sourcePreparation || commandPreparation
           ? Promise.all([sourcePreparation, commandPreparation]).then(() => undefined)
           : undefined;
       }
       if (
-        commandType.startsWith("deviceAuth.") ||
         commandType.startsWith("restartLifecycle.") ||
         commandType.startsWith("worktrees.templates.") ||
         commandType === "worktrees.reserveCapacity" ||
@@ -348,14 +332,6 @@ function createSharedStateWorkerBackend(
           capture = loaded;
         });
       }
-      if (commandType === "agentDatabases.releaseExitedLease") {
-        if (agentCleanup) {
-          return undefined;
-        }
-        return import("./openclaw-agent-execution-cleanup.worker.js").then((loaded) => {
-          agentCleanup = loaded;
-        });
-      }
       if (Object.hasOwn(pluginStateWorkerOperations, commandType)) {
         if (pluginState) {
           return undefined;
@@ -368,7 +344,6 @@ function createSharedStateWorkerBackend(
         commandType === "database.walMaintenance" ||
         commandType === "database.publishSchema" ||
         commandType === "stateLease.acquire" ||
-        commandType === "deviceIdentity.load" ||
         commandType === "stateLease.verify" ||
         commandType === "stateLease.renew" ||
         commandType === "stateLease.release"
@@ -381,11 +356,11 @@ function createSharedStateWorkerBackend(
       if (closed) {
         throw new Error("Shared-state worker is closed");
       }
-      if (isClawAddStateCommand(command)) {
-        if (!clawAddState) {
-          throw new Error("Claw Add state runtime is not prepared");
+      if (isTemplateAddStateCommand(command)) {
+        if (!templateAddState) {
+          throw new Error("Template Add state runtime is not prepared");
         }
-        return clawAddState.executeClawAddStateCommand(command, open());
+        return templateAddState.executeTemplateAddStateCommand(command, operationContext);
       }
       if (command.type === "githubPublication.sourceFacts") {
         if (!publicationSourceReader) {
@@ -415,22 +390,8 @@ function createSharedStateWorkerBackend(
         }
         return capture.executeCaptureCommand(command, open());
       }
-      if (command.type === "deviceIdentity.load") {
-        try {
-          return loadOrCreateDeviceIdentity({
-            path: context.databasePath,
-            identityKey: command.input.identityKey,
-            env: stateDatabaseInitializationEnvironment(),
-          });
-        } finally {
-          retainCachedDatabase();
-        }
-      }
       if (command.type === "agentDatabases.releaseExitedLease") {
-        if (!agentCleanup) {
-          throw new Error("Agent database cleanup runtime is not prepared");
-        }
-        return agentCleanup.executeAgentDatabaseCleanupCommand(
+        return executeAgentDatabaseCleanupCommand(
           command,
           open(),
           getSqliteWorkerStateContext().environment,
@@ -438,7 +399,6 @@ function createSharedStateWorkerBackend(
       }
       if (command.type === "stateLease.acquire") {
         if (command.input.schemaPolicy === "existing" && existingIdentity) {
-          // Existing-schema leases open a separate native connection outside open().
           assertExistingDatabaseIdentity(context.databasePath, existingIdentity);
         }
         return acquireOpenClawStateLeaseInWorker(command.input, context.databasePath, open);
@@ -528,6 +488,9 @@ function createSharedStateWorkerBackend(
       updateRunWriter?.assertSettled();
       if (nativeDatabase) {
         assertTransactionUsable(nativeDatabase.db);
+        if (!nativeDatabase.db.isOpen && isPostgresSqlConnection(nativeDatabase.db)) {
+          throw new Error("Shared-state worker retained a closed PostgreSQL connection");
+        }
         if (nativeDatabase.db.isOpen && nativeDatabase.db.isTransaction) {
           throw new Error("Shared-state worker retained an unsettled transaction");
         }

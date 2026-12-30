@@ -5,8 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { root as fsSafeRoot } from "@openclaw/fs-safe/root";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { isMissingPathError } from "../../infra/errno.js";
-import { hasNodeErrorCode } from "../../infra/path-guards.js";
+import { ignoreMissingPath, isMissingPathError } from "../../infra/errno.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import type { CommandOptions, SpawnResult } from "../../process/exec.js";
 import { WORKER_BUNDLE_RSYNC_RECEIVER_PATH } from "../../shared/worker-bundle-hash.js";
@@ -199,7 +198,7 @@ export async function captureRemoteWorkspaceManifest(params: {
         : createRemoteWorkspaceManifestScript(params.maxHashMemoBytes),
       params.remoteWorkspaceDir,
       params.baseCommit ?? "",
-      params.baseCommit ? "eligible" : "all",
+      "all",
       ...params.priorManifestDigests,
       "memo-v1",
     ],
@@ -230,12 +229,7 @@ export async function probeWorkspaceGitMode(params: {
   commandOptions: CommandOptions;
   runTask: (argv: string[], options: CommandOptions) => Promise<SpawnResult>;
 }): Promise<{ mode: "git" | "plain"; gitRoot: string; baseCommit: string }> {
-  const gitAdmin = await fs.lstat(path.join(params.localPath, ".git")).catch((error: unknown) => {
-    if (hasNodeErrorCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
-  });
+  const gitAdmin = await fs.lstat(path.join(params.localPath, ".git")).catch(ignoreMissingPath);
   if (!gitAdmin) {
     return { mode: "plain", gitRoot: params.localPath, baseCommit: "" };
   }
@@ -392,15 +386,12 @@ export async function runBoundedInboundRsync(params: {
   );
   let quotaFailure: { error: unknown } | undefined;
   let pollIntervalMs = INBOUND_QUOTA_INITIAL_POLL_MS;
-  // Rsync reports logical updates, not partial files or retry residue. Back off
-  // the canonical tree scan, then always recheck once more before acceptance.
   try {
     while (!(await Promise.race([transferSettled, delay(pollIntervalMs).then(() => false)]))) {
       await assertInboundDirectoryQuota(params.destinationRoot, {
         bytes: params.totalByteLimit,
         entries: params.entryLimit,
       }).catch((error: unknown) => {
-        // Rsync renames temporary files during active scans; the final scan stays strict.
         if (!isMissingPathError(error)) {
           throw error;
         }

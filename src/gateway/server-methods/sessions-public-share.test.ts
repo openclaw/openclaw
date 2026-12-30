@@ -15,6 +15,11 @@ import { projectPublicSessionEntry } from "../../config/sessions/session-entry-p
 import * as sharingStore from "../../config/sessions/session-sharing-store.js";
 import { isSecretValueRegisteredForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import * as sharingLifecycle from "../../sessions/session-controller.lifecycle.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -29,6 +34,7 @@ import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  resetGlobalHookRunner();
   resetSecretRedactionRegistryForTest();
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
@@ -46,6 +52,14 @@ const grant = () =>
   expectDefined(loadSessionEntry(scope)?.publicShare, "persisted public share grant");
 const resolveToken = (share: { token: string } | undefined) =>
   publicSessionTokens.resolvePublicSessionShareToken(share?.token ?? "");
+const entry = () => loadSessionEntry(scope);
+function adminClient() {
+  const client = identifiedClient("admin");
+  client.connect.scopes = ["operator.admin"];
+  return client;
+}
+const patch = (fields: Parameters<typeof upsertSessionEntryCore>[1]) =>
+  upsertSessionEntryCore(scope, fields);
 
 async function call(
   method: "session.publicShare.set" | "session.members.listEvidence" | "session.visibility.set",
@@ -95,6 +109,10 @@ async function setPublic(enabled: boolean, client?: GatewayClient, expectedSessi
 
 it("publishes, reuses, revokes and rotates links independently of team visibility", () =>
   withSession(async () => {
+    const publishedHook = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "public_session_published", handler: publishedHook }]),
+    );
     const published = await setPublic(true);
     expect(published?.[0]).toBe(true);
     const result = publication(published);
@@ -103,6 +121,7 @@ it("publishes, reuses, revokes and rotates links independently of team visibilit
       token: expect.stringMatching(/^v1\.[A-Za-z0-9_-]+$/u),
       createdAt: firstGrant.createdAt,
     });
+    await closeOpenClawAgentDatabasesAsync();
     await expectToken(result, firstGrant.id);
     expect(isSecretValueRegisteredForRedaction(result?.token ?? "")).toBe(true);
     expect(isSecretValueRegisteredForRedaction(firstGrant.id)).toBe(true);
@@ -111,6 +130,11 @@ it("publishes, reuses, revokes and rotates links independently of team visibilit
     const repeated = publication(await setPublic(true));
     expect(repeated?.token).not.toBe(result?.token);
     expect(repeated?.createdAt).toBe(result?.createdAt);
+    expect(publishedHook).toHaveBeenCalledExactlyOnceWith(
+      { publicationId: expect.stringMatching(/^[a-f0-9]{64}$/u), title: "Shared session" },
+      { agentId: scope.agentId },
+    );
+    expect(JSON.stringify(publishedHook.mock.calls)).not.toContain(firstGrant.id);
     const listed = await call("session.members.listEvidence", scope);
     const listedShare = Value.Decode(
       SessionMembersListEvidenceResultSchema,
@@ -133,10 +157,8 @@ it("rejects non-managers and stale generations without changing publication", ()
     expect((await setPublic(true, identifiedClient("outsider")))?.[0]).toBe(false);
     expect((await setPublic(true, undefined, "previous-generation"))?.[0]).toBe(false);
     expect(loadSessionEntry(scope)?.publicShare).toBeUndefined();
-    const admin = identifiedClient("admin");
-    admin.connect.scopes = ["operator.admin"];
-    expect((await setPublic(true, admin))?.[0]).toBe(true);
-    const existingGrant = loadSessionEntry(scope)?.publicShare;
+    expect((await setPublic(true, adminClient()))?.[0]).toBe(true);
+    const existingGrant = entry()?.publicShare;
     expect((await setPublic(false, identifiedClient("outsider")))?.[0]).toBe(false);
     expect(loadSessionEntry(scope)?.publicShare).toEqual(existingGrant);
   }));
@@ -167,15 +189,13 @@ it("rejects publication when runtime config remaps the exact store before commit
     beforeWrite(() => {
       currentConfig = secondConfig;
     });
-    const admin = identifiedClient("admin");
-    admin.connect.scopes = ["operator.admin"];
     const respond = vi.fn<RespondFn>();
 
     await expectStale(
       call(
         "session.publicShare.set",
         { sessionKey, expectedSessionId: sessionId, enabled: true },
-        admin,
+        adminClient(),
         requestContext,
         respond,
       ),
@@ -205,10 +225,7 @@ it.each([
       expect(loadSessionEntry(scope)?.visibility).toBeUndefined();
     }
     const resetSession = () =>
-      upsertSessionEntryCore(
-        scope,
-        resetGeneration ? { sessionId: "replacement-generation" } : { visibility: "draft" },
-      );
+      patch(resetGeneration ? { sessionId: "replacement-generation" } : { visibility: "draft" });
     if (method !== "session.members.listEvidence") {
       beforeWrite(resetSession);
     } else {
@@ -228,12 +245,11 @@ it.each([
           });
     if (resetGeneration) {
       await expectStale(pending);
-      const entry = loadSessionEntry(scope);
-      expect(entry).toMatchObject({
+      expect(entry()).toMatchObject({
         sessionId: "replacement-generation",
         createdActor: { id: "owner" },
       });
-      expect(entry?.publicShare).toBeUndefined();
+      expect(entry()?.publicShare).toBeUndefined();
     } else {
       expect((await pending)?.[0]).toBe(true);
       expect(loadSessionEntry(scope)?.visibility).toBe("shared");
@@ -252,18 +268,16 @@ it.each([false, true])(
         const read = sharingStore.readSessionMembersInWorker;
         vi.spyOn(sharingStore, "readSessionMembersInWorker").mockImplementationOnce(
           async (input) => {
-            await upsertSessionEntryCore(scope, { publicShare: publishedGrant });
+            await patch({ publicShare: publishedGrant });
             return read(input);
           },
         );
       }
       const loadCodec = publicSessionTokens.loadPublicSessionShareTokenCodec;
       vi.spyOn(publicSessionTokens, "loadPublicSessionShareTokenCodec").mockImplementationOnce(
-        async (options) => {
-          const codec = await loadCodec(options);
-          await upsertSessionEntryCore(scope, {
-            sessionId: "replacement-generation",
-          });
+        async () => {
+          const codec = await loadCodec();
+          await patch({ sessionId: "replacement-generation" });
           return codec;
         },
       );

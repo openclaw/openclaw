@@ -30,7 +30,6 @@ function seedLegacyReplay(db: EngineConnection) {
       event.run(id, seq, "key😀\0", seq % 2 ? null : "run-\udc00", update, estimate);
     }
   }
-  // Even already-correct event estimates must contribute to a repaired aggregate.
   event.run("session-0-漢\0\ud800", 4, "ascii", null, "{}", 56);
   db.exec(
     "UPDATE schema_meta SET app_version = 'synthetic-previous-build' WHERE meta_key = 'primary'",
@@ -65,7 +64,7 @@ const dropAccounting = `ALTER TABLE acp_replay_events DROP COLUMN estimated_byte
   ALTER TABLE acp_replay_sessions DROP COLUMN estimated_bytes;`;
 const schemaChanges = {
   current: "",
-  "missing-column": "ALTER TABLE claw_installs DROP COLUMN bootstrap_source_path",
+  "missing-column": "ALTER TABLE template_installs DROP COLUMN bootstrap_source_path",
   "ordered-column": "ALTER TABLE worktrees DROP COLUMN provisioned_paths_json",
   "sandbox-column": "ALTER TABLE sandbox_registry_entries DROP COLUMN image",
   "cron-description": "ALTER TABLE cron_jobs DROP COLUMN description",

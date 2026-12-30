@@ -1,8 +1,8 @@
 import type { Command } from "commander";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { defaultRuntime } from "../../runtime.js";
+import { defaultRuntime, writeRuntimeJson } from "../../runtime.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
-import { emitJsonOrText } from "./output.js";
 
 export function runCapabilityCommand<T>(
   json: boolean | undefined,
@@ -10,12 +10,21 @@ export function runCapabilityCommand<T>(
   run: () => T | Promise<T>,
 ): Promise<void> {
   return runCommandWithRuntime(defaultRuntime, async () => {
-    emitJsonOrText(
-      defaultRuntime,
-      Boolean(json),
-      await run(),
-      format ?? ((value) => JSON.stringify(value, null, 2)),
-    );
+    const signal = getAsyncWorkSignal();
+    try {
+      const result = await run();
+      signal?.throwIfAborted();
+      if (json) {
+        writeRuntimeJson(defaultRuntime, result);
+        return;
+      }
+      defaultRuntime.log((format ?? ((value) => JSON.stringify(value, null, 2)))(result));
+    } catch (error) {
+      if (signal?.aborted) {
+        return;
+      }
+      throw error;
+    }
   });
 }
 

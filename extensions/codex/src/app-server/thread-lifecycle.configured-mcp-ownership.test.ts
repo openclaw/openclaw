@@ -217,17 +217,20 @@ describe("startOrResumeThread — configured MCP ownership", () => {
     const clientStub = (instanceId: string, request: (method: string) => Promise<unknown>) =>
       ({
         getInstanceId: () => instanceId,
+        getCloseError: () => undefined,
         request: vi.fn(request),
         addNotificationHandler: () => () => undefined,
         addRequestHandler: () => () => undefined,
         addCloseHandler: () => () => undefined,
       }) as never;
     const oldClient = clientStub("client-old", async (method) => {
+      if (method === "thread/read") {
+        return { thread: { id: "thread-ordinary-old", status: { type: "idle" } } };
+      }
       throw new Error(`unexpected method: ${method}`);
     });
     ensureCodexAppServerClientRuntime(oldClient, { agentDir: workspaceDir });
     const exitWaitStarted = createDeferred<void>();
-    // Another lease keeps the retired owner's native writer alive.
     const ownerExit = createDeferred<void>();
     sharedClientMocks.retainByInstanceId = (clientId) =>
       clientId === "client-old"
@@ -263,7 +266,6 @@ describe("startOrResumeThread — configured MCP ownership", () => {
     stop.abort(reason);
 
     await expect(run).rejects.toBe(reason);
-    // The successor thread already subscribed this client; its caller must still retire it.
     expect(onPrewriteHandoffCancelled).not.toHaveBeenCalled();
     await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
       threadId: "thread-scheduled",

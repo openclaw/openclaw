@@ -1,3 +1,4 @@
+import type { AgentMessage } from "@openclaw/agent-core";
 import { describe, expect, it } from "vitest";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { boundContextEngineAssembly } from "./bounded-context.js";
@@ -19,6 +20,33 @@ const result = (text: string) => ({
 });
 
 describe("bounded context assembly", () => {
+  it.each(["runtime-context", "prompt-update"])(
+    "charges every saved %s body without rewriting replay",
+    (kind) => {
+      const update = (): AgentMessage => ({
+        role: "custom",
+        customType: "openclaw.system-update",
+        content: "quoted ingress context ".padEnd(30 * 1024, "x"),
+        display: false,
+        details: { kind, turnScoped: kind === "runtime-context" },
+        timestamp: 1,
+      });
+      const messages: AgentMessage[] = [user("current request")];
+      for (let round = 0; round < 10; round++) {
+        messages.push(update());
+        messages.push(call(), result("read complete"));
+      }
+      messages.push(update());
+      const original = JSON.stringify(messages);
+      const assembled: AssembleResult = { messages, estimatedTokens: 90_000 };
+      const cap = 64 * 1024;
+      const bounded = boundContextEngineAssembly(assembled, cap, 10_000);
+      expect(bounded.messages).not.toEqual(messages);
+      expect(Buffer.byteLength(JSON.stringify(bounded.messages))).toBeLessThanOrEqual(cap);
+      expect(JSON.stringify(messages)).toBe(original);
+    },
+  );
+
   it("drops displaced call/result occurrences together and retains the newest complete pair", () => {
     const messages = [
       user("older history ".repeat(1000)),

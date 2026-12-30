@@ -22,17 +22,9 @@ export const MATRIX_QA_KEYS_SIGNATURES_UPLOAD_ENDPOINT =
   "/_matrix/client/v3/keys/signatures/upload";
 export const MATRIX_QA_SYNC_ENDPOINT = "/_matrix/client/v3/sync";
 export const MATRIX_QA_SYNC_STATE_AFTER_FAULT_RULE_ID = "sync-state-after-missing-encryption";
-export const MATRIX_QA_SYNC_STATE_AFTER_KEY = "org.matrix.msc4222.state_after";
-export const MATRIX_QA_SYNC_STATE_AFTER_PARAM = "org.matrix.msc4222.use_state_after";
+export const MATRIX_QA_SYNC_STATE_AFTER_PARAM = "use_state_after";
 
 type MatrixQaE2eeBootstrapResult = Awaited<ReturnType<typeof runMatrixQaE2eeBootstrap>>;
-
-export function requireMatrixQaE2eeOutputDir(context: MatrixQaScenarioContext) {
-  if (!context.outputDir) {
-    throw new Error("Matrix E2EE QA scenarios require an output directory");
-  }
-  return context.outputDir;
-}
 
 export function requireMatrixQaCliRuntimeEnv(context: MatrixQaScenarioContext) {
   if (!context.gatewayRuntimeEnv) {
@@ -324,7 +316,7 @@ export async function createMatrixQaE2eeAccountClient(
     ...account,
     baseUrl: context.baseUrl,
     observedEvents: context.observedEvents,
-    outputDir: requireMatrixQaE2eeOutputDir(context),
+    outputDir: context.outputDir,
     timeoutMs: context.timeoutMs,
   });
 }
@@ -361,7 +353,6 @@ export async function withMatrixQaE2eeDriverAndObserver<T>(
       return await run({ driver, observer });
     })(),
   ]);
-  // Join every acquired client before the next scenario can reuse its device and crypto state.
   const cleanup = await Promise.allSettled(
     [driver, observer].map(async (client) => client?.stop()),
   );

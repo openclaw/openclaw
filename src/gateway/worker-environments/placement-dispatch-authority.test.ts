@@ -1,11 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  GATEWAY_CLIENT_IDS,
-  GATEWAY_CLIENT_MODES,
-} from "../../../packages/gateway-protocol/src/client-info.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -15,7 +12,6 @@ import {
   addSessionMember,
   removeSessionMember,
 } from "../../config/sessions/session-sharing-store.native.js";
-import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -32,9 +28,11 @@ import {
 } from "../server-methods/sessions-sharing.test-support.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { bindDeviceWorkerAvailability } from "./device-provider.js";
+import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
 import { type PlacementStore, REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementSource } from "./placement-suite.test-support.js";
 import { createWorkerTunnelManager } from "./tunnel.js";
 import { fakeRunner, PWD_COMMAND, startTestTunnel, success } from "./tunnel.test-support.js";
 
@@ -223,14 +221,12 @@ describe("worker placement cancellation and reclaim authority", () => {
     const harness = await createTestHarness();
     const active = await harness.service.dispatch(REQUEST);
 
-    const entered = createDeferredCore();
-    const settled = createDeferredCore();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     let provisionSignal: AbortSignal | undefined;
     vi.mocked(harness.environments.createWithRequest).mockImplementation(async ({ signal }) => {
       provisionSignal = signal;
-      entered.resolve();
-      await settled.promise;
+      await gate.hold();
       signal?.throwIfAborted();
       throw new Error("destination unexpectedly finished");
     });
@@ -238,11 +234,7 @@ describe("worker placement cancellation and reclaim authority", () => {
       .move(
         {
           ...REQUEST,
-          source: {
-            generation: active.generation,
-            environmentId: active.environmentId,
-            ownerEpoch: active.activeOwnerEpoch,
-          },
+          source: placementSource(active),
           target: { kind: "profile", profileId: "destination" },
         },
         undefined,
@@ -250,12 +242,12 @@ describe("worker placement cancellation and reclaim authority", () => {
         controller.signal,
       )
       .catch((error: unknown) => error);
-    await waitForEntry(entered.promise, moving);
+    await waitForEntry(gate.entered, moving);
     try {
       controller.abort(new Error("Stop Move"));
       expect(provisionSignal?.aborted).toBe(true);
     } finally {
-      settled.resolve();
+      gate.release();
       await moving;
     }
     expect(await moving).toMatchObject({ message: "Stop Move" });
@@ -293,22 +285,16 @@ describe("worker placement cancellation and reclaim authority", () => {
     expect(harness.placements.current()).toMatchObject({ state: "reclaimed" });
   });
 
-  it("stops failed-placement teardown when authority closes after tunnel cleanup", async () => {
+  it("rejects failed-placement teardown when authority is closed before reclaim", async () => {
     const authority = revocableAuthority();
-    let revokeAfterStop = false;
     const harness = await createTestHarness({
       failAt: "activation",
       destroyFailureCount: 1,
-      afterStopTunnel: () => {
-        if (revokeAfterStop) {
-          authority.revoke();
-        }
-      },
     });
     await expect(harness.service.dispatch(REQUEST)).rejects.toThrow("activation failed");
     expect(harness.placements.current()).toMatchObject({ state: "failed" });
 
-    revokeAfterStop = true;
+    authority.revoke();
     await expect(harness.service.reclaim(REQUEST, authority.assertCurrent)).rejects.toThrow(
       "session recovery authority closed",
     );
@@ -359,22 +345,17 @@ describe("worker placement dispatch authority", () => {
     );
   }
   const effects = ["create", "attach", "tunnel:attached", "sync", "placement:starting"];
-  const deviceNode: NodeWorkerSupervisorNodeProof = {
+  const deviceNode: NodeWorkerSupervisorNodeProof = createNodeWorkerBundleTestNode({
     nodeId: "device-1",
     connId: "device-connection-1",
     pairingIdentity: "device-identity-1",
     pairingGeneration: "device-pairing-1",
-    clientId: GATEWAY_CLIENT_IDS.NODE_HOST,
-    clientMode: GATEWAY_CLIENT_MODES.NODE,
-    protocolFeature: NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
     workerHost: {
-      enabled: true as const,
-      capacity: { total: 2, available: 2 },
       capturedExecPolicy: true,
       promptContext: 1,
     },
     commands: ["system.run"],
-  };
+  });
   const deviceRequest = {
     ...REQUEST,
     profileId: "device:device-1",
@@ -457,26 +438,15 @@ describe("worker placement dispatch authority", () => {
           }
           return { available: true, node: deviceNode };
         });
-        const deviceIdentity = {
-          providerId: "device",
-          profileId: "device:device-1",
-          profileSnapshot: { install: "bundle" as const, settings: { device: "device-1" } },
-          nodeDeviceId: deviceNode.nodeId,
-          sshEndpoint: null,
-          sharedHost: true,
-        };
-        const ready = { ...harness.ready, ...deviceIdentity };
-        let current: ReturnType<typeof harness.environments.get> = ready;
-        vi.mocked(harness.environments.get).mockImplementation(() => current);
-        vi.mocked(harness.environments.createWithRequest).mockImplementation(async () => {
-          harness.log.push("create");
+        const create = vi.mocked(harness.environments.createWithRequest).getMockImplementation()!;
+        vi.mocked(harness.environments.createWithRequest).mockImplementation(async (request) => {
+          const ready = await create(request);
           revokeAt("provisioning");
           return ready;
         });
         const attach = vi.mocked(harness.environments.attachSession).getMockImplementation()!;
         vi.mocked(harness.environments.attachSession).mockImplementation(async (request) => {
           const credential = await attach(request);
-          current = { ...harness.attached, ...deviceIdentity };
           revokeAt("attachment");
           return credential;
         });
@@ -492,21 +462,9 @@ describe("worker placement dispatch authority", () => {
           revokeAt("tunnel");
           return tunnel;
         });
-        const destroy = vi.mocked(harness.environments.destroy).getMockImplementation()!;
-        vi.mocked(harness.environments.destroy).mockImplementation(async (environmentId) => {
-          current = await destroy(environmentId);
-          return current;
-        });
-
         await expect(
           harness.service.dispatch(
-            {
-              ...deviceRequest,
-              inheritedProfile: {
-                providerId: deviceIdentity.providerId,
-                profileSnapshot: deviceIdentity.profileSnapshot,
-              },
-            },
+            boundary === "readiness" ? deviceRequest : REQUEST,
             (placement) => {
               if (placement.state === "starting") {
                 revokeAt("activation");

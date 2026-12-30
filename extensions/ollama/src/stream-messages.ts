@@ -127,7 +127,7 @@ export function convertToOllamaMessages(
       }),
       ...(images.length > 0 ? { images } : {}),
       ...(msg.toolCallId ? { tool_call_id: msg.toolCallId } : {}),
-      ...(msg.toolName ? { tool_name: msg.toolName } : {}),
+      ...(msg.toolName ? { tool_name: normalizeOllamaToolCallName(msg.toolName, options) } : {}),
     });
   }
 
@@ -135,7 +135,6 @@ export function convertToOllamaMessages(
     const split = splitSystemPromptRelocatableBoundary(system);
     const carrier = split?.relocatable ? result.find((msg) => msg.role === "user") : undefined;
     if (split && carrier) {
-      // The first user stays in place across tool rounds and follow-ups; a trailing carrier moves.
       carrier.content += `\n\n${stripSystemPromptCacheBoundary(split.relocatable)}`;
     }
     result.unshift({

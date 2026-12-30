@@ -1,4 +1,3 @@
-import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import type { CodexThread, CodexThreadListResponse } from "./app-server/protocol.js";
 import type { CodexCatalogPageDiagnostics } from "./session-catalog-diagnostics.js";
 import { codexCatalogRowRecency } from "./session-catalog-index-order.js";
@@ -28,7 +27,6 @@ export class CodexCatalogProjectionCapacityError extends Error {
   }
 }
 
-/** Direct mutations and events share one bound across asynchronous projection work. */
 export class CodexCatalogProjections {
   private active = 0;
 
@@ -36,23 +34,19 @@ export class CodexCatalogProjections {
     return this.active > 0;
   }
 
-  run<T>(work: () => Promise<T>): Promise<T> {
+  async run<T>(work: () => Promise<T>): Promise<T> {
     if (this.active >= CODEX_CATALOG_MAX_ROWS) {
-      return Promise.reject(new CodexCatalogProjectionCapacityError());
+      throw new CodexCatalogProjectionCapacityError();
     }
     this.active++;
     try {
-      return work().finally(() => {
-        this.active--;
-      });
-    } catch (error) {
+      return await work();
+    } finally {
       this.active--;
-      return Promise.reject(toErrorObject(error, "Codex catalog projection failed"));
     }
   }
 }
 
-/** Consumes metadata already bounded by the native transport or rollout projector. */
 export async function projectCodexCatalogPage(
   response: Omit<CodexThreadListResponse, "data"> & { data: CodexCatalogNativeThread[] },
   params: CodexCatalogProjectionParams = {},
@@ -114,7 +108,6 @@ export async function projectCodexCatalogPage(
   }
 }
 
-/** Native activity/path changes invalidate the retained first-user preview. */
 export function canReuseCodexCatalogPreview(
   row: CodexCatalogIndexRow | undefined,
   thread: Pick<CodexThread, "id" | "path" | "updatedAt" | "recencyAt">,
@@ -166,7 +159,6 @@ export async function projectCodexCatalogDeltaPage(
   };
 }
 
-/** Sampled rollout content cannot supersede authoritative native settings. */
 export function mergeCodexCatalogRolloutRow(
   row: CodexCatalogIndexRow,
   existing: CodexCatalogIndexRow | undefined,

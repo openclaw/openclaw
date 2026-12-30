@@ -29,7 +29,6 @@ export async function openChatSidePanelType(page: Page | Locator, label: string)
     browser: { slot: "browser", action: "Toggle browser panel" },
     Desktop: { slot: "desktop", action: /^(Toggle desktop panel|Desktop)$/ },
     Files: { slot: "workspace", action: /^(Show session files|Collapse session workspace)$/ },
-    "Side chat": { slot: "companion", action: /^(Show side chat|Collapse side chat)$/ },
     Subagents: { slot: "subagents", action: "Subagents" },
     Terminal: { slot: "terminal", action: "Toggle terminal" },
   };
@@ -42,15 +41,17 @@ export async function openChatSidePanelType(page: Page | Locator, label: string)
 }
 
 export async function focusChatSidePanel(page: Page): Promise<void> {
-  await selectChatLayoutAction(page, /^Swap /);
   await selectChatLayoutAction(page, "Focus");
   await page.locator(".sidebar-region--expanded").waitFor();
 }
 
 export async function restoreChatAsMain(page: Page): Promise<void> {
-  const side = page.locator('[data-region-header="side"]');
-  await side.locator('.tabstrip-tab[data-tab-value="conversation"]').click();
-  await selectChatLayoutAction(page, /^Swap /);
+  const chat = page.locator(".sidebar-region__primary");
+  if ((await chat.getAttribute("data-region")) !== "main") {
+    const side = page.locator('[data-region-header="side"]');
+    await side.locator('.tabstrip-tab[data-tab-value="conversation"]').click();
+    await selectChatLayoutAction(page, /^Swap /);
+  }
   await page.locator('.sidebar-region__primary[data-region="main"]').waitFor();
 }
 
@@ -60,6 +61,19 @@ export async function dockChatSidePanel(
 ): Promise<void> {
   await selectChatLayoutAction(page, `Move side panel ${dock === "bottom" ? "below" : dock}`);
   await page.locator(`.sidebar-region--${dock}`).waitFor();
+}
+
+export async function waitForPanelGeometry(page: Page): Promise<void> {
+  await page.locator(".sidebar-region").evaluate(async (element) => {
+    const animations = element
+      .getAnimations({ subtree: true })
+      .filter(
+        (animation) =>
+          animation.playState === "running" &&
+          Number.isFinite(animation.effect?.getComputedTiming().endTime),
+      );
+    await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
+  });
 }
 
 export async function activateChatHeaderPanelAction(page: Page, label: string): Promise<void> {

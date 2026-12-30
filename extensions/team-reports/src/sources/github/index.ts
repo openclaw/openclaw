@@ -11,9 +11,7 @@ import type {
   SourceRuntime,
   SourceStatus,
 } from "../../types.js";
-import { checkAbort } from "../http.js";
 import {
-  ABORT_LABEL,
   GithubClient,
   GithubHttpError,
   GithubSourceError,
@@ -113,13 +111,10 @@ async function* search<T>(
   ): AsyncGenerator<T> {
     let page = initial ?? (await client.get(searchPath(query, org, start, end)));
     let result = parse(schema, page.data);
-    // The parsed page owns the useful fields; release bodies stripped by the schema,
-    // including the caller's reused probe, before descending into split searches.
     page.data = undefined;
     if (result.total_count >= 1000 && start < end) {
       result.items = [];
       client.status.stats.searchSplits = Number(client.status.stats.searchSplits) + 1;
-      // Search ranges are inclusive at second precision; disjoint children avoid cap-boundary duplicates.
       const mid = Math.floor((start + end) / 2);
       yield* range(start, mid);
       yield* range(mid + 1, end);
@@ -228,7 +223,7 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
   return {
     async loadRoster(cfg) {
       const status = newStatus();
-      const client = new GithubClient(cfg, runtime, status);
+      const client = new GithubClient(cfg, status);
       const people = new Map<string, Person>();
       const add = (login: string) => people.set(login.toLowerCase(), { github: [login] });
       for (const team of cfg.teams) {
@@ -260,7 +255,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
           });
         }
       }
-      checkAbort(runtime.signal, ABORT_LABEL);
       runtime.logger.info(`team-reports: GitHub roster loaded: ${people.size} people`);
       return {
         people: [...people]
@@ -272,8 +266,7 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
 
     async collect(cfg, window, roster, emit) {
       const status = newStatus();
-      const client = new GithubClient(cfg, runtime, status);
-      checkAbort(runtime.signal, ABORT_LABEL);
+      const client = new GithubClient(cfg, status);
       if (window.untilMs <= window.sinceMs) {
         throw new Error("Invalid GitHub activity window");
       }
@@ -291,15 +284,12 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
       };
       const active = new Set<string>();
       const updatedRepos = new Set<string>();
-      // updated_at is an item's LAST update, so a later edit would hide in-window comments during
-      // historical regeneration; bound discovery by now and let the comment endpoints filter events.
       const discoveryWindow: ActivityWindow = {
         sinceMs: window.sinceMs,
         untilMs: Math.max(window.untilMs, Date.now()),
       };
       const seenIssues = new Set<string>();
       const add = async (item: GithubItem) => {
-        checkAbort(runtime.signal, ABORT_LABEL);
         if (item.atMs >= window.sinceMs && item.atMs < window.untilMs) {
           pending.push({
             key: JSON.stringify([item.kind, item.url, item.actor.toLowerCase(), item.atMs]),
@@ -357,7 +347,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
         if (orgRepos.length === 0) {
           continue;
         }
-        // pushed_at also discovers commit-only repos; do not require issue activity to scan commits.
         const candidates = orgRepos.filter(
           (repo) => !repo.pushed_at || Date.parse(repo.pushed_at) >= window.sinceMs,
         );
@@ -393,7 +382,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
               if (seenIssues.has(key)) {
                 continue;
               }
-              // Deduplicate event searches before emitting events or looking up the merger.
               seenIssues.add(key);
               active.add(repo.full_name.toLowerCase());
               const common = {
@@ -469,7 +457,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
           continue;
         }
         if (candidates.length === 1) {
-          // A single REST list costs no more requests and avoids the smaller search quota.
           strategies.add("per-repo");
           await collectRepoCommits(candidates);
         } else {
@@ -485,7 +472,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
               z.object({ total_count: z.number().int().nonnegative() }),
               first.data,
             ).total_count;
-            // Reuse the probe when search is cheaper; prefer repo lists when estimated search pages exceed repo count.
             if (Math.ceil(count / 100) > candidates.length) {
               strategies.add("per-repo");
               await collectRepoCommits(candidates);
@@ -564,7 +550,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
               advisorySchema,
               flush,
             )) {
-              // Newest-first updates let us stop before fetching any older pages.
               if (advisory.updated_at && Date.parse(advisory.updated_at) < window.sinceMs) {
                 break;
               }
@@ -592,7 +577,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
               }
             }
           } catch (error) {
-            checkAbort(runtime.signal, ABORT_LABEL);
             if (
               error instanceof GithubHttpError &&
               (error.status === 403 || error.status === 404)
@@ -605,7 +589,6 @@ export function createGithubSource(runtime: SourceRuntime): GithubSource {
         });
         await flush();
       }
-      checkAbort(runtime.signal, ABORT_LABEL);
       runtime.logger.info(
         `team-reports: GitHub comments scanned: ${status.stats.reposScanned} repos; advisories scanned: ${advisoryReposScanned} repos`,
       );

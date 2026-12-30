@@ -2,6 +2,7 @@ import type {
   ExecApprovalPendingView,
   ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
+import { resolveExecApprovalCommandDisplay } from "openclaw/plugin-sdk/approval-reply-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -10,6 +11,7 @@ import {
   shouldSuppressGoogleChatManualExecApprovalFollowupText,
   unregisterGoogleChatManualApprovalFollowupSuppression,
 } from "./approval-card-actions.js";
+import type { GoogleChatCardV2 } from "./types.js";
 
 const sendGoogleChatMessage = vi.hoisted(() => vi.fn());
 const updateGoogleChatMessage = vi.hoisted(() => vi.fn());
@@ -24,6 +26,7 @@ vi.mock("./api.js", async () => {
 });
 
 const { googleChatApprovalNativeRuntime } = await import("./approval-handler.runtime.js");
+const { presentation, transport } = googleChatApprovalNativeRuntime;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -85,21 +88,10 @@ function createPendingView(): ExecApprovalPendingView {
   };
 }
 
-type CardPayloadWithTextWidgets = {
-  cardsV2: Array<{
-    card: {
-      sections?: Array<{
-        header?: string;
-        widgets?: Array<{ textParagraph?: { text: string } }>;
-      }>;
-    };
-  }>;
-};
-
-function getTextParagraphText(payload: unknown, header: string): string {
-  const text = (payload as CardPayloadWithTextWidgets).cardsV2[0]?.card.sections?.find(
-    (section) => section.header === header,
-  )?.widgets?.[0]?.textParagraph?.text;
+function getTextParagraphText(payload: { cardsV2: GoogleChatCardV2[] }, header: string): string {
+  const widget = payload.cardsV2[0]?.card.sections?.find((section) => section.header === header)
+    ?.widgets?.[0];
+  const text = widget && "textParagraph" in widget ? widget.textParagraph.text : undefined;
   if (typeof text !== "string") {
     throw new Error(`Expected ${header} text paragraph`);
   }
@@ -119,7 +111,7 @@ async function preparePendingDelivery(view = createPendingView(), context = hand
     expiresAtMs: view.expiresAtMs,
   };
   const params = { ...context, request, approvalKind: "exec" as const, view };
-  const pendingPayload = await googleChatApprovalNativeRuntime.presentation.buildPendingPayload({
+  const pendingPayload = await presentation.buildPendingPayload({
     ...params,
     nowMs,
   });
@@ -128,7 +120,7 @@ async function preparePendingDelivery(view = createPendingView(), context = hand
     target: { to: "spaces/AAA", threadId: "threads/T1" },
     reason: "preferred" as const,
   };
-  const prepared = await googleChatApprovalNativeRuntime.transport.prepareTarget({
+  const prepared = await transport.prepareTarget({
     ...params,
     plannedTarget,
     pendingPayload,
@@ -137,7 +129,7 @@ async function preparePendingDelivery(view = createPendingView(), context = hand
     throw new Error("Expected prepared target");
   }
   const deliver = () =>
-    googleChatApprovalNativeRuntime.transport.deliverPending({
+    transport.deliverPending({
       ...params,
       plannedTarget,
       preparedTarget: prepared.target,
@@ -146,17 +138,75 @@ async function preparePendingDelivery(view = createPendingView(), context = hand
   return { pendingPayload, request, view, deliver };
 }
 
-it("keeps truncated pending command card text UTF-16 well formed", async () => {
+it("shows both ends of a shortened command and links its exact approval", async () => {
   const view = createPendingView();
-  view.commandText = `${"a".repeat(1796)}😀${"b".repeat(100)}`;
+  view.approvalId = "exec:approval/1";
+  view.commandText = `echo start ${"a".repeat(1796)}😀${"b".repeat(100)}; echo tail`;
 
-  const { pendingPayload } = await preparePendingDelivery(view);
+  const { pendingPayload } = await preparePendingDelivery(view, {
+    ...handlerContext,
+    cfg: {
+      ...cfg,
+      gateway: {
+        publicOrigin: "https://gateway.example.test",
+        controlUi: { basePath: "/control" },
+      },
+    },
+  });
   const commandText = getTextParagraphText(pendingPayload, "Command");
 
-  expect(commandText.length).toBeLessThanOrEqual(1800);
-  expect(commandText.endsWith("...")).toBe(true);
+  expect(commandText).toMatch(
+    /^<b>Shortened command preview<\/b><br><pre><code>echo start .*…\[\d+ chars hidden\]…/s,
+  );
+  expect(commandText).toContain("; echo tail</code></pre>");
   expect(commandText.isWellFormed()).toBe(true);
   expect(JSON.stringify(pendingPayload.cardsV2)).not.toContain("\\ud83d");
+  expect(JSON.stringify(pendingPayload.cardsV2)).toContain(
+    "https://gateway.example.test/control/approve/exec%3Aapproval%2F1",
+  );
+  expect(pendingPayload.allowedDecisions).toEqual(["allow-once", "deny"]);
+});
+
+it.each([
+  { gateway: undefined },
+  { gateway: { publicOrigin: "https://gateway.example.test", controlUi: { enabled: false } } },
+])("retains decisions when a shortened preview has no reachable review link", async (options) => {
+  const view = createPendingView();
+  view.commandPreview = `${"x".repeat(2000)}; echo preview-tail`;
+  const { pendingPayload } = await preparePendingDelivery(view, {
+    ...handlerContext,
+    cfg: { ...cfg, ...options },
+  });
+  expect(getTextParagraphText(pendingPayload, "Preview")).toContain("preview-tail</code></pre>");
+  expect(JSON.stringify(pendingPayload.cardsV2)).not.toContain("Review in OpenClaw");
+  expect(pendingPayload.allowedDecisions).toEqual(["allow-once", "deny"]);
+});
+
+it("renders control characters through the production exec display contract", async () => {
+  const view = createPendingView();
+  Object.assign(
+    view,
+    resolveExecApprovalCommandDisplay({
+      command: "printf 'before\\r\\nafter'\r\n",
+      commandPreview: "echo before\rafter",
+    }),
+  );
+  const { pendingPayload } = await preparePendingDelivery(view);
+  expect(getTextParagraphText(pendingPayload, "Command")).toBe(
+    "<pre><code>printf 'before\\r\\nafter'\\u{D}\\u{A}</code></pre>",
+  );
+  expect(getTextParagraphText(pendingPayload, "Preview")).toBe(
+    "<pre><code>echo before\\u{D}after</code></pre>",
+  );
+});
+
+it("does not mistake a literal omission marker for a shortened command", async () => {
+  const view = createPendingView();
+  view.commandText = "echo '…[42 chars hidden]…'";
+  const { pendingPayload } = await preparePendingDelivery(view);
+  expect(getTextParagraphText(pendingPayload, "Command")).toBe(
+    `<pre><code>${view.commandText}</code></pre>`,
+  );
 });
 
 it("sends pending cards and updates the delivered message without buttons", async () => {
@@ -167,7 +217,7 @@ it("sends pending cards and updates the delivered message without buttons", asyn
 
   expect(JSON.stringify(pendingPayload)).toContain("cardsV2");
   const commandText = getTextParagraphText(pendingPayload, "Command");
-  expect(commandText).toBe(`&lt;tag&gt; &amp; &amp;amp; "double" 'single'`);
+  expect(commandText).toBe(`<pre><code>&lt;tag&gt; &amp; &amp;amp; "double" 'single'</code></pre>`);
   expect(JSON.stringify(pendingPayload.cardsV2)).toContain(
     "https://chat-app.example.test/googlechat",
   );
@@ -197,7 +247,7 @@ it("sends pending cards and updates the delivered message without buttons", asyn
     decision: "allow-once",
     resolvedBy: "users/123",
   };
-  const final = await googleChatApprovalNativeRuntime.presentation.buildResolvedResult({
+  const final = await presentation.buildResolvedResult({
     ...handlerContext,
     request,
     resolved: {
@@ -213,7 +263,7 @@ it("sends pending cards and updates the delivered message without buttons", asyn
   if (final.kind !== "update" || !entry) {
     throw new Error("Expected update result and entry");
   }
-  await googleChatApprovalNativeRuntime.transport.updateEntry?.({
+  await transport.updateEntry?.({
     ...handlerContext,
     entry,
     request,

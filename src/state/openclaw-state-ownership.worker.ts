@@ -1,3 +1,5 @@
+import { withStateMaintenanceWait } from "../infra/gateway-state-owner-cold-admission.js";
+import { routeLogsToStderr } from "../logging/console.js";
 import type { OpenClawStateOwnershipWorkerReply } from "./openclaw-state-ownership-worker.js";
 import {
   inspectOpenClawStateOwnershipInProcess,
@@ -22,4 +24,9 @@ function inspect(databasePath: string | undefined): OpenClawStateOwnershipWorker
   }
 }
 
-process.stdout.write(JSON.stringify(inspect(process.argv[2])));
+routeLogsToStderr();
+const reply = withStateMaintenanceWait(
+  () => inspect(process.argv[2]),
+  Number(process.argv[3] ?? 0),
+);
+process.stdout.write(JSON.stringify(reply));

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AllowAlwaysPersistenceDecision } from "./exec-approvals-contracts.js";
-// Resolves exec approval requirements and approval-decision availability.
 import {
+  EXEC_APPROVAL_DECISIONS,
   normalizeExecAsk,
   type ExecApprovalsFile,
   type ExecApprovalDecision,
@@ -40,11 +40,6 @@ export function maxAsk(a: ExecAsk, b: ExecAsk): ExecAsk {
   return order[a] >= order[b] ? a : b;
 }
 
-const DEFAULT_EXEC_APPROVAL_DECISIONS = [
-  "allow-once",
-  "allow-always",
-  "deny",
-] as const satisfies readonly ExecApprovalDecision[];
 const OPTIONAL_EXEC_APPROVAL_DECISIONS = [
   "allow-always",
 ] as const satisfies readonly ExecApprovalDecision[];
@@ -58,17 +53,23 @@ export function normalizeExecApprovalUnavailableDecisions(
 
 export function resolveExecApprovalAllowedDecisions(params?: {
   ask?: string | null;
+  allowAlways?: boolean;
   allowAlwaysPersistence?: AllowAlwaysPersistenceDecision | null;
 }): readonly ExecApprovalDecision[] {
   const ask = normalizeExecAsk(params?.ask);
-  if (ask === "always" || params?.allowAlwaysPersistence?.kind === "one-shot") {
+  if (
+    ask === "always" ||
+    params?.allowAlways === false ||
+    params?.allowAlwaysPersistence?.kind === "one-shot"
+  ) {
     return ["allow-once", "deny"];
   }
-  return DEFAULT_EXEC_APPROVAL_DECISIONS;
+  return EXEC_APPROVAL_DECISIONS;
 }
 
 export function resolveExecApprovalUnavailableDecisions(params?: {
   ask?: string | null;
+  allowAlways?: boolean;
   allowAlwaysPersistence?: AllowAlwaysPersistenceDecision | null;
 }): readonly ExecApprovalUnavailableDecision[] {
   const allowed = new Set(resolveExecApprovalAllowedDecisions(params));
@@ -89,7 +90,6 @@ export function resolveExecApprovalRequestAllowedDecisions(params?: {
   return policyDecisions.filter((decision) => !unavailableDecisions.has(decision));
 }
 
-/** These worker commands may change grants/usage, never host execution floors. */
 export function assertExecApprovalsHostPolicyUnchanged(
   before: ExecApprovalsFile,
   after: ExecApprovalsFile,
@@ -97,13 +97,22 @@ export function assertExecApprovalsHostPolicyUnchanged(
   const fields = (file: ExecApprovalsFile) => ({
     security: file.defaults?.security,
     ask: file.defaults?.ask,
+    allowAlways: file.defaults?.allowAlways,
     agents: Object.fromEntries(
       Object.entries(file.agents ?? {})
-        .filter(([, agent]) => agent.security !== undefined || agent.ask !== undefined)
-        .map(([id, agent]) => [id, { security: agent.security, ask: agent.ask }]),
+        .filter(
+          ([, agent]) =>
+            agent.security !== undefined ||
+            agent.ask !== undefined ||
+            agent.allowAlways !== undefined,
+        )
+        .map(([id, agent]) => [
+          id,
+          { security: agent.security, ask: agent.ask, allowAlways: agent.allowAlways },
+        ]),
     ),
   });
   if (!isDeepStrictEqual(fields(before), fields(after))) {
-    throw new Error("Exec grant workers cannot change host security or ask policy");
+    throw new Error("Exec grant workers cannot change host security, ask, or allowAlways policy");
   }
 }

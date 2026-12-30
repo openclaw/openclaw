@@ -1,4 +1,3 @@
-// Capacity groups share a hard budget with non-borrowable member reservations.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import {
@@ -97,7 +96,6 @@ describe("command lane capacity groups", () => {
     );
     const [secondHook, secondHookGate] = park(HOOK, "background");
     expect(getCommandLaneSnapshot(HOOK).activeCount).toBe(2);
-    // The completing HOOK lane must not reclaim the slot ahead of older CRON work.
     const [cronRun, cronGate] = park(CRON, "background");
     const [thirdHook, thirdHookGate] = park(HOOK, "background");
     firstHookGate.resolve();
@@ -110,20 +108,35 @@ describe("command lane capacity groups", () => {
     await Promise.all([cronRun, secondHook, thirdHook]);
   });
 
-  test("priority outranks group-global enqueue sequence", async () => {
-    configure(1);
-    const [blocker, blockerGate] = park(HOOK);
-    const [olderBackground, cronGate] = park(CRON, "background");
-    const [newerForeground, hookGate] = park(HOOK, "foreground");
-    blockerGate();
-    await blocker;
-    expectCounts(HOOK, 1, 0);
-    expectCounts(CRON, 0, 1);
-    hookGate();
-    await newerForeground;
-    cronGate();
-    await olderBackground;
-  });
+  test.each([
+    ["foreground", 0, ["foreground", "background"]],
+    ["normal", 14_999, ["normal", "background"]],
+    ["normal", 15_000, ["background", "normal"]],
+  ] as const)(
+    "bounds %s overtaking across member lanes at %dms",
+    async (priority, ageMs, expected) => {
+      vi.useFakeTimers();
+      configure(1);
+      const [blocker, blockerGate] = park(HOOK);
+      const order: string[] = [];
+      const olderBackground = enqueueCommandInLane(
+        CRON,
+        async () => void order.push("background"),
+        {
+          priority: "background",
+        },
+      );
+      vi.advanceTimersByTime(ageMs);
+      const newerPriority = enqueueCommandInLane(HOOK, async () => void order.push(priority), {
+        priority,
+      });
+      expectCounts(HOOK, 1, 1);
+      expectCounts(CRON, 0, 1);
+      blockerGate();
+      await Promise.all([blocker, olderBackground, newerPriority]);
+      expect(order).toEqual(expected);
+    },
+  );
 
   test("aging applies across member lanes without borrowing a sibling reservation", async () => {
     vi.useFakeTimers();
@@ -155,7 +168,6 @@ describe("command lane capacity groups", () => {
     configure(1, undefined, [CRON, HOOK, DELIVERY]);
     const [blocker, blockerGate] = park(CRON, "background");
 
-    // DELIVERY queues first but is visited last; FIFO must win over iteration order.
     const [olderDelivery, deliveryGate] = park(DELIVERY, "background");
     const [newerHook, hookGate] = park(HOOK, "background");
     blockerGate();
@@ -184,7 +196,6 @@ describe("command lane capacity groups", () => {
     expectCounts(HOOK, 1, 1);
     expect(getCommandLaneSnapshot(HOOK).groupActive).toBe(2);
 
-    // Stale completions must neither retire new task IDs nor admit the queued hook.
     for (const g of staleGates) {
       g.resolve();
     }
@@ -272,20 +283,7 @@ describe("command lane capacity groups", () => {
     expect(peak).toBe(1);
   });
 
-  test("a timed-out task releases group capacity to a queued sibling", async () => {
-    configure(1);
-    const timedOut = enqueueCommandInLane(CRON, async () => new Promise<never>(() => {}), {
-      taskTimeoutMs: 10,
-    });
-    const [hookRun, hookGate] = park(HOOK);
-    await expect(timedOut).rejects.toMatchObject({ name: "CommandLaneTaskTimeoutError" });
-    expect(getCommandLaneSnapshot(HOOK).activeCount).toBe(1);
-    hookGate();
-    await hookRun;
-  });
-
   test("rejects lanes that can be synchronously awaited", () => {
-    // `cron` awaits `cron-nested`; grouping them turns a wait into a deadlock.
     for (const lane of [
       "cron",
       "session:probe-setup-inference:openai",

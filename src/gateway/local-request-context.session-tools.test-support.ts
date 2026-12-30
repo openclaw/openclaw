@@ -11,12 +11,16 @@ import {
   registerTestEmbeddedRun,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../agents/harness/tool-authority.runtime.js";
+import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
 import { persistAgentSessionMessage } from "../agents/sessions/agent-session-transcript.js";
 import type { AgentSessionEvent } from "../agents/sessions/agent-session-types.js";
 import { registerQueuedUserMessageRetirement } from "../agents/sessions/queued-user-message-retirement.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
-import { setSteeringMessageIdentity } from "../agents/sessions/steering-message-identity.js";
+import {
+  reportSteeringMessagePersistenceFailure,
+  setSteeringMessageIdentity,
+} from "../agents/sessions/steering-message-identity.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -28,17 +32,17 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
+  loadSessionEntry,
+  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../sessions/user-turn-transcript-runtime-context.js";
-import type {
-  PersistedUserTurnMessage,
-  UserTurnTranscriptRecorder,
-} from "../sessions/user-turn-transcript.types.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withLocalGatewayRequestScope } from "./local-request-context.js";
@@ -51,7 +55,22 @@ export const INCOGNITO = "agent:main:dashboard:incognito-session-tools";
 export const PARTICIPANT_SHARED = "agent:main:dashboard:participant-shared";
 export const PARTICIPANT_DRAFT = "agent:main:dashboard:participant-draft";
 export const PARTICIPANT_DRAFT_ID = "participant-draft-id";
+export const sessionToolsContext = () =>
+  expectDefined(getPluginRuntimeGatewayRequestScope()?.context, "local Gateway context");
+export const sessionToolsEntry = (sessionKey: string) =>
+  loadSessionEntry({ agentId: "main", sessionKey });
+export const sessionToolsStorePath = (cfg: OpenClawConfig) =>
+  resolveSessionStorePathCore(cfg.session?.store, { agentId: "main" });
+export const sessionToolsTranscript = (sessionKey: string, sessionId: string) =>
+  loadTranscriptEvents({ agentId: "main", sessionKey, sessionId });
 let fixtureRun: Promise<void> | undefined;
+
+export const seedSessionToolsEntry = (
+  sessionKey: string,
+  sessionId: string,
+  entry: Parameters<typeof upsertSessionEntryCore>[1] = {},
+  agentId = "main",
+) => upsertSessionEntryCore({ agentId, sessionKey }, { sessionId, updatedAt: 1, ...entry });
 
 export async function seedSessionToolsFixtureSession({
   agentId = "main",
@@ -66,15 +85,15 @@ export async function seedSessionToolsFixtureSession({
   creatorId?: string;
   visibility?: "shared" | "draft";
 }) {
-  await upsertSessionEntryCore(
-    { agentId, sessionKey },
+  await seedSessionToolsEntry(
+    sessionKey,
+    sessionId,
     {
-      sessionId,
-      updatedAt: 1,
       visibility,
       createdVia: "operator",
       createdActor: { type: "human", source: "profile", id: creatorId },
     },
+    agentId,
   );
   return { sessionKey, sessionId };
 }
@@ -89,7 +108,10 @@ export function withSessionToolsFixture(
       ...(options?.audit ? { logging: { audit: { enabled: true, executionIdentity: true } } } : {}),
       agents: {
         ownership: "explicit",
-        defaults: { systemAgent: { agentId: "main" } },
+        defaults: {
+          systemAgent: { agentId: "main" },
+          model: { primary: "openai/gpt-6-astra" },
+        },
         entries: {
           main: { workspace: state.workspaceDir },
           other: { workspace: state.path("other-workspace") },
@@ -113,7 +135,6 @@ export function withSessionToolsFixture(
         withLocalGatewayRequestScope(
           { deps: {} as CliDeps, getRuntimeConfig: () => cfg },
           async () => {
-            // Fixture startup must finish before a tool's request deadline begins.
             await getPluginRuntimeGatewayRequestScope()?.context?.ensureSessionRowProjection?.();
             return run(cfg);
           },
@@ -142,7 +163,7 @@ export function withParticipantSessionToolsFixture(
         profileId,
         senderId: `${name.toLowerCase()}-sender`,
         name,
-        readCurrentRoleAssignment: () => "write",
+        readCurrentRoleFacts: () => ({ assignedRole: "write" }),
       };
     };
     const alice = person("Alice");
@@ -188,7 +209,6 @@ export function withParticipantSessionToolsFixture(
 }
 
 export async function drainSessionToolsFixture() {
-  // Failed test callbacks can still hold isolated state; join cleanup before the next fixture.
   await fixtureRun?.catch(() => {});
   fixtureRun = undefined;
 }
@@ -198,6 +218,8 @@ export async function withDelayedSessionToolsSteering(
   run: (receiver: {
     commit: () => Promise<void>;
     cancel: () => Promise<void>;
+    waitForAccepted: () => Promise<void>;
+    restartAfterDequeue: () => Promise<void>;
     pendingCount: () => number;
     end: () => void;
     abort: () => boolean;
@@ -209,18 +231,20 @@ export async function withDelayedSessionToolsSteering(
     agentId: "main",
     sessionKey: PARTICIPANT_SHARED,
     sessionId: "participant-shared-id",
-    storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: "main" }),
+    storePath: sessionToolsStorePath(cfg),
   };
   const manager = guardSessionManager(await SessionManager.openAsync(target), {
     ...target,
     config: cfg,
     runId: "participant-steering-target",
   });
+  const closure = new AbortController();
   const queued: Array<{
     message: PersistedUserTurnMessage;
     recorder: UserTurnTranscriptRecorder;
   }> = [];
   const listeners = new Set<(event: AgentSessionEvent) => unknown>();
+  const accepted = createDeferredCore();
   const settled = createDeferredCore();
   const emit = (event: AgentSessionEvent) => {
     for (const listener of listeners) {
@@ -269,14 +293,25 @@ export async function withDelayedSessionToolsSteering(
       steerActiveSessionWithOptionalDeliveryWait(
         session,
         text,
-        options?.reportSettlement === false
-          ? { ...queueOptions, onQueueSettled: undefined }
-          : queueOptions,
+        {
+          ...queueOptions,
+          onQueueAccepted: (value) => {
+            queueOptions?.onQueueAccepted?.(value);
+            if (value) {
+              accepted.resolve();
+            }
+          },
+          ...(options?.reportSettlement === false ? { onQueueSettled: undefined } : {}),
+        },
         target.sessionKey,
         () => {
           assertCurrent();
           return true;
         },
+        undefined,
+        undefined,
+        undefined,
+        { closedSignal: closure.signal, withdrawnMail: [] },
       ),
   };
   const cancel = async () => {
@@ -329,6 +364,12 @@ export async function withDelayedSessionToolsSteering(
         );
         await withGatewayToolCallerIdentity(source, () =>
           run({
+            waitForAccepted: () => accepted.promise,
+            restartAfterDequeue: async () => {
+              expectDefined(queued.shift(), "Expected an accepted steering message");
+              closure.abort(createAgentRunRestartAbortError());
+              await settled.promise;
+            },
             pendingCount: () => queued.length,
             cancel,
             end: () => {
@@ -351,12 +392,16 @@ export async function withDelayedSessionToolsSteering(
               );
             },
             commit: async () => {
-              const entry = expectDefined(queued[0], "Expected an accepted steering message");
-              await persistAgentSessionMessage(manager, entry.message, {
-                invalidateSerializedPrefixCache: true,
-              });
-              await entry.recorder.waitForRuntimePersistence();
-              queued.shift();
+              const entry = expectDefined(queued.shift(), "Expected an accepted steering message");
+              try {
+                await persistAgentSessionMessage(manager, entry.message, {
+                  invalidateSerializedPrefixCache: true,
+                });
+                await entry.recorder.waitForRuntimePersistence();
+              } catch (error) {
+                reportSteeringMessagePersistenceFailure(entry.message, error);
+                throw error;
+              }
               emit({ type: "message_end", message: entry.message });
               await settled.promise;
             },

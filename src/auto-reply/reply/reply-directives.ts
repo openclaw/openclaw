@@ -21,14 +21,12 @@ export function parseReplyDirectives(
   options: {
     currentMessageId?: string;
     extractMarkdownImages?: boolean;
-    extractMediaDirectives?: boolean;
     preserveTrailingWhitespace?: boolean;
     onAudioDirective?: () => void;
   } = {},
 ): ReplyDirectiveParseResult {
   const split = splitMediaFromOutput(raw, {
     extractMarkdownImages: options.extractMarkdownImages,
-    extractMediaDirectives: options.extractMediaDirectives,
     preserveTrailingWhitespace: options.preserveTrailingWhitespace,
     onAudioDirective: options.onAudioDirective,
   });
@@ -57,7 +55,6 @@ export function parseReplyDirectives(
 
   return {
     text: appendReplyMediaFailures(text, mediaFailures) ?? "",
-    // Keep native path conversion outside the browser-shared parser and before reply policy.
     mediaUrls: split.mediaUrls?.map((source) => trySafeFileURLToPath(source) ?? source),
     ...(mediaFailures.length ? { mediaFailures } : {}),
     replyToId: replyParsed?.replyToId,

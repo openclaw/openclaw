@@ -1,12 +1,6 @@
-// Declaration printing keeps compiler-rendered public SDK signatures stable.
-import * as ts from "typescript/unstable/ast";
-import * as factory from "typescript/unstable/ast/factory";
-import {
-  NodeBuilderFlags,
-  SignatureKind,
-  type Checker,
-  type Printer,
-} from "typescript/unstable/sync";
+import * as ts from "typescript/ast";
+import * as factory from "typescript/ast/factory";
+import { NodeBuilderFlags, SignatureKind, type Checker, type Printer } from "typescript/sync";
 import { normalizePluginSdkApiDeclarationText } from "./api-baseline-normalization.js";
 
 const DECLARATION_TYPE_FORMAT_FLAGS =
@@ -196,7 +190,6 @@ function printTypeParameters(printer: Printer, declaration: ts.TypeAliasDeclarat
   return `<${parameters.join(", ")}>`;
 }
 
-/** Render tuple-derived literal unions in declaration order, independent of compiler traversal. */
 export function formatPluginSdkApiTypeAlias(
   checker: Checker,
   declaration: ts.TypeAliasDeclaration,
@@ -251,7 +244,6 @@ export function printPluginSdkExportDeclaration(
             signature,
             ts.SyntaxKind.FunctionDeclaration,
             declaration,
-            // Empty tuple defaults are valid public generic signatures.
             DECLARATION_TYPE_FORMAT_FLAGS | NodeBuilderFlags.AllowEmptyTuple,
           );
           if (!rendered || !ts.isFunctionDeclaration(rendered)) {

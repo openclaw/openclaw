@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
   type OpenClawDatabaseMaintenanceScope,
@@ -10,11 +11,13 @@ import { hasUncommittedSqliteWrites } from "./sqlite-schema-facts.js";
 
 export type SqliteIntegrityCheckOptions = {
   check?: "quick" | "full";
-  /** Tables rewritten or re-indexed by the migration; absent tables may be created by it. */
+  schemaOnly?: true;
   tables?: readonly string[];
+  ftsSchemas?: readonly string[];
 };
 
 type CapturedIntegrity = {
+  schemaOnly: boolean;
   source: FileMutationFingerprint;
   tables: ReadonlySet<string>;
 };
@@ -24,7 +27,6 @@ const capturedIntegrity = new WeakMap<
   Map<string, CapturedIntegrity>
 >();
 
-/** Only a recovery-free raw copy has the source's exact pre-normalization bytes. */
 export function captureSqliteMaintenanceIntegrity(
   pathname: string,
   options?: SqliteIntegrityCheckOptions,
@@ -42,19 +44,12 @@ export function captureSqliteMaintenanceIntegrity(
   const source = fs.statSync(pathname, { bigint: true });
   const tables = new Set(options.tables);
   const key = path.resolve(pathname);
-  // The raw-copy owner compares every byte before returning this image. Record
-  // its successful QUICK before any private normalization or transform runs.
   return () => {
-    let receipts = capturedIntegrity.get(scope);
-    if (!receipts) {
-      receipts = new Map();
-      capturedIntegrity.set(scope, receipts);
-    }
-    receipts.set(key, { source, tables });
+    const receipts = getOrCreateWeakOwnerMap(capturedIntegrity, scope);
+    receipts.set(key, { source, tables, schemaOnly: options.schemaOnly === true });
   };
 }
 
-/** A copied QUICK is usable once, in the same custody, before any source mutation. */
 export function consumeSqliteMaintenanceIntegrity(
   database: DatabaseSync,
   pathname: string,
@@ -78,11 +73,11 @@ export function consumeSqliteMaintenanceIntegrity(
     return false;
   }
   const source = fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
-  // A native read may create an empty WAL; it contains no changed database pages.
   const hasRecoveryData = ["-wal", "-journal"].some(
     (suffix) => (fs.statSync(`${pathname}${suffix}`, { throwIfNoEntry: false })?.size ?? 0) > 0,
   );
   return (
+    (!receipt.schemaOnly || options.schemaOnly === true) &&
     source !== undefined &&
     sameFileMutationFingerprint(receipt.source, source) &&
     !hasRecoveryData &&

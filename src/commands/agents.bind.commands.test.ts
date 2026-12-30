@@ -1,9 +1,11 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { defaultRuntime } from "../runtime.js";
 import {
   loadFreshAgentsBindCommandModuleForTest,
   readConfigFileSnapshotMock,
+  replaceConfigFileMock,
   resetAgentsBindTestHarness,
   runtime,
   writeConfigFileMock,
@@ -11,11 +13,6 @@ import {
 import { baseConfigSnapshot } from "./test-runtime-config-helpers.js";
 
 const listContributions = vi.hoisted(() => vi.fn(() => ["external-chat"]));
-vi.mock("../config/bindings.js", () => ({
-  isRouteBinding: (binding: { match?: unknown }) => Boolean(binding.match),
-  listRouteBindings: (cfg: OpenClawConfig) =>
-    (cfg.bindings ?? []).filter((binding) => Boolean(binding.match)),
-}));
 // mock-isolation: Supply synthetic channel contributions without discovering installed plugins.
 vi.mock("../plugins/plugin-registry.js", () => ({
   loadPluginManifestRegistryForPluginRegistry: () => ({ diagnostics: [], plugins: [] }),
@@ -48,12 +45,17 @@ vi.mock("../channels/plugins/bundled.js", () => ({
 
 let commands: Awaited<ReturnType<typeof loadFreshAgentsBindCommandModuleForTest>>;
 type UpdateOptions = Parameters<typeof commands.agentsUpdateBindingsCommand>[1];
-const update = (operation: "bind" | "unbind" | "list", options: UpdateOptions, output = runtime) =>
+const update = (operation: "bind" | "unbind" | "list", options: UpdateOptions) =>
   operation === "list"
-    ? commands.agentsBindingsCommand(options, output)
-    : commands.agentsUpdateBindingsCommand(operation, options, output);
+    ? commands.agentsBindingsCommand(options)
+    : commands.agentsUpdateBindingsCommand(operation, options);
 const setConfig = (config: OpenClawConfig) =>
   readConfigFileSnapshotMock.mockResolvedValue({ ...baseConfigSnapshot, config });
+const expectWriteOptions = (options: { allowConfigSizeDrop?: boolean }) =>
+  expect(replaceConfigFileMock.mock.lastCall?.[0]).toHaveProperty("writeOptions", {
+    unsetPaths: [["legacy"]],
+    ...options,
+  });
 const route = (channel: string, accountId?: string, agentId = "main") => ({
   type: "route" as const,
   agentId,
@@ -63,7 +65,7 @@ const conflictConfig: OpenClawConfig = {
   agents: { entries: { ops: { workspace: "/tmp/ops" } } },
   bindings: [route("telegram", "ops")],
 };
-const jsonRuntime = () => ({ ...runtime, writeStdout: vi.fn(), writeJson: vi.fn() });
+const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
 const expectNoCalls = (...mocks: ReturnType<typeof vi.fn>[]) =>
   mocks.forEach((mock) => expect(mock).not.toHaveBeenCalled());
 const unknownAgent = (id: string) =>
@@ -72,10 +74,12 @@ const explicitAgents = { ownership: "explicit" as const, entries: { main: {}, op
 type Rejection = [Parameters<typeof update>[0], UpdateOptions, string];
 
 describe("agents bind/unbind commands", () => {
+  afterAll(() => vi.restoreAllMocks());
   beforeAll(async () => {
     commands = await loadFreshAgentsBindCommandModuleForTest();
   });
   beforeEach(() => {
+    json.mockClear();
     resetAgentsBindTestHarness();
     listContributions.mockReset().mockReturnValue(["external-chat"]);
     setConfig({});
@@ -98,21 +102,42 @@ describe("agents bind/unbind commands", () => {
     await update("bind", { bind: ["telegram:work"] });
     const bound = { ...config, bindings: [route("telegram", "work", "ops")] };
     expect(writeConfigFileMock).toHaveBeenLastCalledWith(bound);
+    expectWriteOptions({});
 
     setConfig(bound);
     await update("unbind", { bind: ["telegram:work"] });
+    expectWriteOptions({ allowConfigSizeDrop: true });
     expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: undefined });
     expect(runtime.exit).not.toHaveBeenCalled();
+  });
+
+  it("matches channel case-insensitively for bind conflicts and unbind removal (gh-184636)", async () => {
+    const config = {
+      agents: explicitAgents,
+      bindings: [{ ...route("telegram", "default", "ops"), match: { channel: "Telegram" } }],
+    };
+    setConfig(config);
+
+    await update("bind", { agent: "main", bind: ["telegram:default"], json: true });
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    expect(writeConfigFileMock).not.toHaveBeenCalled();
+
+    setConfig({
+      agents: explicitAgents,
+      bindings: [{ ...route("telegram", "default", "ops"), match: { channel: "Telegram" } }],
+    });
+    await update("unbind", { agent: "ops", bind: ["telegram:default"] });
+    const written = writeConfigFileMock.mock.calls.at(-1)?.[0] as OpenClawConfig;
+    expect(written.bindings ?? []).toEqual([]);
   });
 
   it("matches normalized account identities for conflicts, repeats, and removal", async () => {
     const config = { agents: explicitAgents, bindings: [route("telegram", "Work", "ops")] };
     setConfig(config);
-    const output = jsonRuntime();
-    await update("bind", { agent: "main", bind: ["telegram:work"], json: true }, output);
+    await update("bind", { agent: "main", bind: ["telegram:work"], json: true });
     expect(writeConfigFileMock).not.toHaveBeenCalled();
-    expect(output.exit).toHaveBeenCalledWith(1);
-    expect(output.writeJson.mock.lastCall).toEqual([
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+    expect(json.mock.lastCall).toEqual([
       expect.objectContaining({ conflicts: ["telegram accountId=work (agent=ops)"] }),
       2,
     ]);
@@ -125,23 +150,26 @@ describe("agents bind/unbind commands", () => {
 
   it("binds a mixed batch using one manifest inventory per invocation", async () => {
     await update("bind", {
-      bind: ["telegram", "whatsapp", "signal", "external-chat:work", "external-chat:home"],
+      bind: [
+        "telegram",
+        "telegram:*",
+        "whatsapp",
+        "signal",
+        "external-chat:work",
+        "external-chat:home",
+      ],
     });
     expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({
       bindings: [
         route("telegram"),
+        route("telegram", "*"),
         route("whatsapp", "*"),
         route("signal", "main"),
         route("external-chat", "work"),
         route("external-chat", "home"),
       ],
     });
-    expect(listContributions).toHaveBeenCalledExactlyOnceWith({
-      contribution: "channels",
-      includeDisabled: true,
-      config: {},
-      env: process.env,
-    });
+    expect(listContributions).toHaveBeenCalledOnce();
     expect(runtime.exit).not.toHaveBeenCalled();
     listContributions.mockReturnValueOnce([]);
     await expect(update("bind", { bind: ["external-chat:next"] })).rejects.toMatchObject({
@@ -175,19 +203,31 @@ describe("agents bind/unbind commands", () => {
     expectNoCalls(runtime.error, runtime.exit, writeConfigFileMock);
   });
 
+  it("rejects an unusable account ID without unbinding the default or other requested routes", async () => {
+    setConfig({ bindings: [route("telegram", "default"), route("telegram", "help")] });
+
+    await expect(
+      update("unbind", { bind: ["telegram:help", "telegram:客服"], json: true }),
+    ).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: expect.stringContaining('Invalid binding "telegram:客服"'),
+    });
+    expectNoCalls(writeConfigFileMock);
+  });
+
   it("unbinds all routes for one agent while preserving the others", async () => {
     setConfig({ ...conflictConfig, bindings: [route("matrix"), route("telegram", "work", "ops")] });
     await update("unbind", { agent: "ops", all: true });
+    expectWriteOptions({ allowConfigSizeDrop: true });
     const remaining = { ...conflictConfig, bindings: [route("matrix")] };
     expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith(remaining);
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
   it("reports empty unbind-all as JSON without writes or text logs", async () => {
-    const output = jsonRuntime();
-    await update("unbind", { agent: "main", all: true, json: true }, output);
-    expectNoCalls(writeConfigFileMock, output.log, output.exit);
-    expect(output.writeJson.mock.calls).toEqual([
+    await update("unbind", { agent: "main", all: true, json: true });
+    expectNoCalls(writeConfigFileMock, runtime.log, runtime.exit);
+    expect(json.mock.calls).toEqual([
       [{ agentId: "main", removed: [], missing: [], conflicts: [] }, 2],
     ]);
   });

@@ -33,8 +33,6 @@ const sourceNeedsBuiltFallback =
   /\.[cm]?ts$/u.test(sourceWorkerUrl.pathname) &&
   (typeof process.versions.bun === "string" ||
     resolveRuntimeWorkerArgv(sourceWorkerUrl).length === 1);
-// oxlint-disable-next-line no-warning-comments -- removal awaits Bun Worker preload resolver support.
-// TODO: Remove this fallback once Bun Workers apply resolver hooks from execArgv --import preloads.
 const historyReads = new WorkerTaskPool<CodexHistoryWorkerInput, CodexHistoryWorkerResult>({
   workerUrl: sourceNeedsBuiltFallback
     ? resolveRuntimeWorkerUrl({
@@ -90,6 +88,8 @@ export async function projectCodexSettledHistoryInWorker(
     mirroredMessages: target.mirroredMessages,
     settledMessages: target.settledMessages,
     turnId: target.turnId,
+    ...(target.promptIdentity ? { promptIdentity: target.promptIdentity } : {}),
+    ...(target.promptSuppressed ? { promptSuppressed: true } : {}),
   };
   if (resolved.kind === "sqlite") {
     try {

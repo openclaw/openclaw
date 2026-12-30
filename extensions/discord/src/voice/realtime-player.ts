@@ -7,7 +7,6 @@ type DiscordRealtimePlayerLane = {
   cancelForControl: () => void;
 };
 
-/** Room-level policy stays on main; the worker owns the physical player and FIFO. */
 export class DiscordRealtimePlayer {
   private readonly lanes = new Set<DiscordRealtimePlayerLane>();
   private readonly outputs = new Map<number, (reason: string) => boolean>();

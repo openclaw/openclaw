@@ -56,10 +56,7 @@ const getActiveMcpLoopbackRuntimeMock = vi.hoisted(() =>
 const closeMcpLoopbackServerMock = vi.hoisted(() => vi.fn(async () => {}));
 const outputRootHelpMock = vi.hoisted(() => vi.fn());
 const outputPrecomputedRootHelpTextMock = vi.hoisted(() => vi.fn(() => false));
-const outputPrecomputedBrowserHelpTextMock = vi.hoisted(() => vi.fn(() => false));
-const outputPrecomputedSecretsHelpTextMock = vi.hoisted(() => vi.fn(() => false));
-const outputPrecomputedNodesHelpTextMock = vi.hoisted(() => vi.fn(() => false));
-const outputPrecomputedSubcommandHelpTextMock = vi.hoisted(() => vi.fn(() => false));
+const outputPrecomputedCommandHelpTextMock = vi.hoisted(() => vi.fn(() => false));
 const loadRootHelpRenderOptionsForConfigSensitivePluginsMock = vi.hoisted(() =>
   vi.fn<() => Promise<RootHelpRenderOptions | null>>(async () => null),
 );
@@ -115,10 +112,15 @@ const runTuiMock = vi.hoisted(() => vi.fn<(opts: unknown) => Promise<void>>(asyn
 const runTuiCliActionMock = vi.hoisted(() =>
   vi.fn<(target: string | undefined, opts: unknown) => Promise<void>>(async () => {}),
 );
+const inspectCliGatewayServiceInstallationMock = vi.hoisted(() =>
+  vi.fn<typeof import("./run-main-service-installation.js").inspectCliGatewayServiceInstallation>(
+    async () => undefined,
+  ),
+);
 const probeGatewayConfiguredModelMock = vi.hoisted(() =>
-  vi.fn<typeof import("../commands/onboard-helpers.js").probeGatewayConfiguredModel>(async () => ({
-    kind: "configured",
-  })),
+  vi.fn<typeof import("../commands/onboard-helpers.js").probeGatewayConfiguredModel>(
+    async () => "configured",
+  ),
 );
 const readActiveGatewayLockPortMock = vi.hoisted(() =>
   vi.fn(async (): Promise<number | undefined> => undefined),
@@ -207,7 +209,8 @@ vi.mock("./gateway-cli/run-command.js", async (importOriginal) => ({
   addGatewayRunCommand: addGatewayRunCommandMock,
 }));
 
-vi.mock("../daemon/launchd.js", () => ({
+vi.mock("../daemon/launchd.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/launchd.js")>()),
   parkCurrentLaunchAgentForMaintenance: parkCurrentLaunchAgentForMaintenanceMock,
 }));
 
@@ -215,8 +218,10 @@ vi.mock("./command-execution-startup.js", () => ({
   ensureCliExecutionBootstrap: ensureCliExecutionBootstrapMock,
 }));
 
+// mock-isolation: a fixed version and no build identity keep CLI output deterministic.
 vi.mock("../version.js", () => ({
   VERSION: "9.9.9-test",
+  resolveRuntimeServiceBuildId: () => null,
   resolveRuntimeServiceCommit: () => null,
 }));
 
@@ -232,15 +237,17 @@ vi.mock("./container-target.js", () => ({
   parseCliContainerArgs: (argv: string[]) => ({ ok: true, container: null, argv }),
 }));
 
-vi.mock("node:fs", async () => {
-  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
-  return {
-    ...actual,
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:fs") & { default: typeof import("node:fs") }
+  >();
+  const overrides = {
     existsSync: (target: Parameters<typeof actual.existsSync>[0]) =>
       typeof target === "string" && existsSyncOverride.value
         ? existsSyncOverride.value(target)
         : actual.existsSync(target),
   };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 
 vi.mock("./dotenv.js", () => {
@@ -322,12 +329,10 @@ vi.mock("../gateway/mcp-http.js", () => ({ closeMcpLoopbackServer: closeMcpLoopb
 
 vi.mock("./program/root-help.js", () => ({ outputRootHelp: outputRootHelpMock }));
 
-vi.mock("./root-help-metadata.js", () => ({
-  outputPrecomputedBrowserHelpText: outputPrecomputedBrowserHelpTextMock,
-  outputPrecomputedNodesHelpText: outputPrecomputedNodesHelpTextMock,
+vi.mock("./root-help-metadata.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./root-help-metadata.js")>()),
+  outputPrecomputedCommandHelpText: outputPrecomputedCommandHelpTextMock,
   outputPrecomputedRootHelpText: outputPrecomputedRootHelpTextMock,
-  outputPrecomputedSecretsHelpText: outputPrecomputedSecretsHelpTextMock,
-  outputPrecomputedSubcommandHelpText: outputPrecomputedSubcommandHelpTextMock,
 }));
 
 vi.mock("./root-help-live-config.js", () => ({
@@ -387,8 +392,16 @@ vi.mock("../infra/net/undici-global-dispatcher.js", () => ({
 
 vi.mock("../config/config.js", () => ({ readConfigFileSnapshot: readConfigFileSnapshotMock }));
 
-// mock-isolation: Dispatcher fixtures replace storage startup; real CLI tests cover selection.
-vi.mock("./database-engine-selection.js", () => ({ prepareCliDatabaseEngine: async () => false }));
+// mock-isolation: Dispatcher fixtures replace native startup; real CLI tests cover admission.
+vi.mock("./run-main-service-installation.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./run-main-service-installation.js")>()),
+  inspectCliGatewayServiceInstallation: inspectCliGatewayServiceInstallationMock,
+}));
+
+vi.mock("./database-engine-selection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./database-engine-selection.js")>()),
+  prepareCliDatabaseEngine: async () => false,
+}));
 
 // mock-isolation: Gateway admission must read synthetic snapshots without real config I/O.
 vi.mock("../config/io.factory.js", () => ({
@@ -445,15 +458,10 @@ async function withCliExitSpies(
     exitSpy: MockInstance<RuntimeEnv["exit"]>,
   ) => Promise<void>,
 ): Promise<void> {
-  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  using errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   const { defaultRuntime } = await import("../runtime.js");
-  const exitSpy = vi.spyOn(defaultRuntime, "exit");
-  try {
-    await run(errorSpy, exitSpy);
-  } finally {
-    exitSpy.mockRestore();
-    errorSpy.mockRestore();
-  }
+  using exitSpy = vi.spyOn(defaultRuntime, "exit");
+  await run(errorSpy, exitSpy);
 }
 
 async function runGatewayBeforeHook(opts: { reset?: boolean } = {}): Promise<void> {
@@ -468,7 +476,7 @@ function validConfig(
   sourceConfig: ConfigSnapshotStub["sourceConfig"],
   overrides: Partial<Omit<ConfigSnapshotStub, "sourceConfig">> = {},
 ): ConfigSnapshotStub {
-  return { exists: true, valid: true, sourceConfig, ...overrides };
+  return { ...createSnapshot({ sourceConfig }), ...overrides };
 }
 
 export {
@@ -492,7 +500,7 @@ export {
   closeMcpLoopbackServerMock,
   outputRootHelpMock,
   outputPrecomputedRootHelpTextMock,
-  outputPrecomputedNodesHelpTextMock,
+  outputPrecomputedCommandHelpTextMock,
   loadRootHelpRenderOptionsForConfigSensitivePluginsMock,
   tryOutputSetupOnboardConfigureHelpMock,
   buildProgramMock,
@@ -515,6 +523,7 @@ export {
   runRemoteGatewayInferenceOnboardingMock,
   runTuiMock,
   runTuiCliActionMock,
+  inspectCliGatewayServiceInstallationMock,
   probeGatewayConfiguredModelMock,
   inspectGatewayTlsCertificateMock,
   resolveControlUiLinksMock,
@@ -547,27 +556,23 @@ export function installRunMainTestHooks(): void {
     startupConfig = await import("../commands/config-preflight-snapshot.js");
   });
 
-  afterAll(() => {
-    serviceEnvSnapshot.restore();
-  });
+  afterAll(() => serviceEnvSnapshot.restore());
 
   beforeEach(() => {
     delete process.env.OPENCLAW_SERVICE_MARKER;
     delete process.env.OPENCLAW_SERVICE_KIND;
-    // Sibling CLI suites run `gateway run --token/--password`, which exports
-    // credentials into process.env; leaked values change gateway preflight
-    // auth in shared vitest workers.
     delete process.env.OPENCLAW_GATEWAY_TOKEN;
     delete process.env.OPENCLAW_GATEWAY_PASSWORD;
     delete process.env[GATEWAY_SERVICE_RUNTIME_PID_ENV];
     existsSyncOverride.value = undefined;
     vi.clearAllMocks();
+    buildProgramMock.mockReset();
     vi.spyOn(startupConfig, "readConfigSnapshotForEngineSelection").mockResolvedValue(
       createSnapshot({ hash: "fixture", sourceConfig: {} }),
     );
     readConfigFileSnapshotMock.mockResolvedValue(validConfig({ gateway: { mode: "local" } }));
     readLocalOnboardingStateMock.mockReset().mockResolvedValue(undefined);
-    probeGatewayConfiguredModelMock.mockResolvedValue({ kind: "configured" });
+    probeGatewayConfiguredModelMock.mockResolvedValue("configured");
     readActiveGatewayLockPortMock.mockReset().mockResolvedValue(undefined);
     inspectGatewayTlsCertificateMock
       .mockReset()
@@ -579,15 +584,13 @@ export function installRunMainTestHooks(): void {
     hasMemoryRuntimeMock.mockReturnValue(false);
     listRegisteredAgentHarnessesMock.mockReturnValue([]);
     hasProviderTransportDispatcherPoolMock.mockReturnValue(false);
-    outputPrecomputedBrowserHelpTextMock.mockReturnValue(false);
-    outputPrecomputedNodesHelpTextMock.mockReturnValue(false);
+    outputPrecomputedCommandHelpTextMock.mockReset().mockReturnValue(false);
     outputPrecomputedRootHelpTextMock.mockReturnValue(false);
-    outputPrecomputedSecretsHelpTextMock.mockReturnValue(false);
-    outputPrecomputedSubcommandHelpTextMock.mockReturnValue(false);
     loadRootHelpRenderOptionsForConfigSensitivePluginsMock.mockResolvedValue(null);
     tryOutputSetupOnboardConfigureHelpMock.mockResolvedValue(true);
     hasEnvHttpProxyAgentConfiguredMock.mockReturnValue(false);
     loadConfigMock.mockReturnValue({});
+    inspectCliGatewayServiceInstallationMock.mockReset().mockResolvedValue(undefined);
     startProxyMock.mockResolvedValue(null);
     stopProxyMock.mockResolvedValue(undefined);
     getProgramContextMock.mockReturnValue(null);

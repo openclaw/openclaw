@@ -10,6 +10,7 @@ import plugin from "../../extensions/codex/index.js";
 import { setRuntimeConfigSnapshot } from "../../src/config/config.js";
 import { loadTranscriptEvents } from "../../src/config/sessions/session-accessor.js";
 import { createGatewaySession } from "../../src/gateway/session-create-service.js";
+import { readGatewayLockProcessNamespace } from "../../src/infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../../src/infra/gateway-state-owner.js";
 import { createPluginRecord } from "../../src/plugins/loader-records.js";
 import {
@@ -30,6 +31,7 @@ it("adopts duplicate native titles without claiming labels or replacing local na
       databasePath: resolveOpenClawStateSqlitePath(state.env),
       payload: {
         pid: process.pid,
+        processNamespace: readGatewayLockProcessNamespace(),
         createdAt: new Date().toISOString(),
         configPath: state.configPath,
         role: "gateway",
@@ -46,6 +48,7 @@ it("adopts duplicate native titles without claiming labels or replacing local na
           }
           const pluginConfig = {
             appServer: { transport: "websocket" as const, url: `ws://127.0.0.1:${address.port}` },
+            supervision: { enabled: true },
           };
           const config = {
             agents: {
@@ -81,7 +84,6 @@ it("adopts duplicate native titles without claiming labels or replacing local na
           const title = "Shared native title";
           const longTitle = ` ${"界".repeat(499)}${"🦞".repeat(300)} `;
           const titles = [`  ${title}  `, title, null, "   ", "", longTitle];
-          // WebSocket supervision selects the agent's native home, not process CODEX_HOME.
           const sessionsRoot = path.join(state.agentDir(), "codex-home", "sessions");
           await fs.mkdir(sessionsRoot, { recursive: true });
           const threads = titles.map((name, index) => ({
@@ -164,7 +166,6 @@ it("adopts duplicate native titles without claiming labels or replacing local na
             const getEntry = (sessionKey: string) =>
               runtime.agent.session.getSessionEntry({ sessionKey, readConsistency: "latest" })!;
 
-            // The second adoption previously collided with the first's durable label.
             const first = await continueThread(threads[0]!.id);
             const second = await continueThread(threads[1]!.id);
             expect(second.sessionKey).not.toBe(first.sessionKey);
@@ -183,7 +184,6 @@ it("adopts duplicate native titles without claiming labels or replacing local na
               expect(JSON.stringify(transcript)).toContain(`Answer ${index}`);
             }
 
-            // Equality with the old source name cannot identify label authorship.
             for (const [index, result] of [first, second].entries()) {
               const label = index === 0 ? "Operator chosen label" : title;
               await runtime.agent.session.patchSessionEntry({

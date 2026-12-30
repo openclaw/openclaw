@@ -1,3 +1,4 @@
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import {
@@ -13,10 +14,7 @@ import type {
   OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db-contract.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "../state/openclaw-state-db-readonly.js";
-import type {
-  OpenClawStateReadCommand,
-  OpenClawStateReadReply,
-} from "../state/openclaw-state-read.types.js";
+import type { OpenClawStateReadCommand } from "../state/openclaw-state-read.types.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
 import {
   TUI_LAST_SESSION_STATE_KEY_PREFIX,
@@ -56,7 +54,7 @@ function listRetiredTuiPointersInDatabase(
       .where("state_key", "like", `${TUI_LAST_SESSION_STATE_KEY_PREFIX}%`),
   ).rows;
   return rows.flatMap((row) => {
-    const sessionKey: unknown = JSON.parse(row.value_json);
+    const sessionKey = safeParseJson(row.value_json);
     return typeof sessionKey === "string" && retiredSessionKeys.has(sessionKey)
       ? [row.state_key]
       : [];
@@ -78,7 +76,6 @@ export function clearRetiredTuiPointers(
   const writeOptions = { ...options, database: open() };
   let cleared = 0;
   for (const stateKey of stateKeys) {
-    // Recheck inside each write transaction: a replacement after the scan must survive.
     updateConfigMachineState<string>(
       stateKey,
       (current) => {
@@ -97,11 +94,11 @@ export function clearRetiredTuiPointers(
 export function readTuiLastSessionCommand(
   database: EngineConnection,
   command: Extract<OpenClawStateReadCommand, { type: "tui.lastSession.read" }>,
-): Extract<OpenClawStateReadReply, { type: "tui.lastSession.read" }> {
+) {
   return {
-    ok: true,
+    ok: true as const,
     type: command.type,
-    sourceAdmitted: true,
+    sourceAdmitted: true as const,
     row: readConfigMachineStateRowInDatabase(database, command.stateKey),
   };
 }

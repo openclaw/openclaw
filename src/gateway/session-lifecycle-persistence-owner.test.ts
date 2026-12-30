@@ -3,6 +3,9 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 const persistLifecycle = vi.hoisted(() => vi.fn());
+const prepareLifecycle = vi.hoisted(() =>
+  vi.fn((params: unknown) => () => persistLifecycle(params)),
+);
 const ownerStatus = vi.hoisted(() => vi.fn());
 const runtimeConfig = vi.hoisted<{ value: OpenClawConfig }>(() => ({ value: {} }));
 vi.mock("../config/io.js", async (importOriginal) => ({
@@ -12,7 +15,8 @@ vi.mock("../config/io.js", async (importOriginal) => ({
 
 // mock-isolation: Hold persistence settlement without opening a database.
 vi.mock("./session-lifecycle-state.js", () => ({
-  prepareGatewaySessionLifecycleEvent: (params: unknown) => () => persistLifecycle(params),
+  captureSessionLifecycleContext: () => ({}),
+  prepareGatewaySessionLifecycleEvent: prepareLifecycle,
 }));
 vi.mock("../infra/agent-run-registry.js", () => ({
   getAgentRunContextOwnerStatus: ownerStatus,
@@ -40,6 +44,7 @@ const terminal = {
 describe("session lifecycle persistence owner", () => {
   beforeEach(() => {
     runtimeConfig.value = {};
+    prepareLifecycle.mockClear();
     persistLifecycle.mockReset();
     ownerStatus.mockReset().mockReturnValue("active");
   });
@@ -80,7 +85,6 @@ describe("session lifecycle persistence owner", () => {
       lifecycleGeneration: { value: "generation-recovery", enumerable: false },
       mainSessionRestartRecovery: { value: true, enumerable: false },
       controlUiVisible: { value: true, enumerable: false },
-      isHeartbeat: { value: false, enumerable: false },
       contextClaimId: { value: "claim-recovery", enumerable: false },
     });
     const owner = createSessionLifecyclePersistenceOwner();
@@ -94,7 +98,6 @@ describe("session lifecycle persistence owner", () => {
         lifecycleGeneration: "generation-recovery",
         mainSessionRestartRecovery: true,
         controlUiVisible: true,
-        isHeartbeat: false,
         contextClaimId: "claim-recovery",
       }),
     });
@@ -130,6 +133,7 @@ describe("session lifecycle persistence owner", () => {
       });
       const draining = owner.drain();
       try {
+        expect(prepareLifecycle).toHaveBeenCalledOnce();
         expect(persistLifecycle).toHaveBeenCalledOnce();
         releaseStart.resolve();
         await Promise.all([start, end, draining]);
@@ -140,21 +144,6 @@ describe("session lifecycle persistence owner", () => {
       }
     },
   );
-
-  it("reuses the original event's write before and after settlement", async () => {
-    const deferred = createDeferred();
-    persistLifecycle.mockReturnValue(deferred.promise);
-    const owner = createSessionLifecyclePersistenceOwner();
-    const prepared = owner.observe(terminal);
-
-    expect(owner.observe(terminal)).toBe(prepared);
-    expect(owner.persist(terminal)).toBe(prepared);
-    deferred.resolve();
-    await prepared;
-    expect(owner.persist(terminal)).toBe(prepared);
-    expect(persistLifecycle).toHaveBeenCalledOnce();
-    await owner.drain();
-  });
 
   it("keeps a prepared write available while shutdown drain waits", async () => {
     const deferred = createDeferred();
@@ -247,11 +236,15 @@ describe("session lifecycle persistence owner", () => {
     { name: "native cancellation", data: { phase: "error", aborted: true, stopReason: "aborted" } },
     { name: "fallback exhaustion", data: { phase: "error", fallbackExhaustedFailure: true } },
     { name: "settled execution failure", data: { phase: "error", executionSettled: true } },
-  ])("reuses settled $name only for the original runtime event", async ({ data }) => {
-    persistLifecycle.mockResolvedValue(undefined);
+  ])("reuses pending and settled $name only for the original runtime event", async ({ data }) => {
+    const deferred = createDeferred();
+    persistLifecycle.mockReturnValue(deferred.promise);
     const owner = createSessionLifecyclePersistenceOwner();
     const event = { ...terminal, event: { ...terminal.event, data } };
     const prepared = owner.observe(event);
+    expect(owner.observe(event)).toBe(prepared);
+    expect(owner.persist(event)).toBe(prepared);
+    deferred.resolve();
     await prepared;
 
     expect(owner.persist(event)).toBe(prepared);
@@ -263,5 +256,6 @@ describe("session lifecycle persistence owner", () => {
       code: "ERR_STALE_GATEWAY_LIFECYCLE",
     });
     expect(persistLifecycle).toHaveBeenCalledOnce();
+    await owner.drain();
   });
 });

@@ -1,4 +1,3 @@
-// Control UI tests cover browser credential submission and visible recovery.
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
@@ -38,7 +37,10 @@ function readConnectAuth(request: MockGatewayRequest): Record<string, unknown> |
 async function createCredentialPage() {
   const context = await suite.newBrowserContext({
     locale: "en-US",
-    recordVideo: { dir: artifactDir, size: viewport },
+    recordVideo:
+      process.env.OPENCLAW_CAPTURE_UI_PROOF === "1"
+        ? { dir: artifactDir, size: viewport }
+        : undefined,
     serviceWorkers: "block",
     viewport,
   });

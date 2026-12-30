@@ -7,16 +7,19 @@ import {
 } from "../../../packages/gateway-client/src/websocket.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createOneTimeTicketStore } from "../../shared/one-time-ticket-store.js";
-import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
 import {
-  getRemoteControlUiIngressContext,
-  hasCurrentRemoteControlUiIngress,
-} from "../ingress-attribution.js";
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../../shared/websocket-upgrade-reject.js";
+import { getRemoteControlUiIngressContext } from "../ingress-attribution.js";
 import { startWebSocketKeepalive } from "../websocket-keepalive.js";
 import { connectRfbAttachment, type DesktopRfbAttachment } from "./attachment.js";
 import { mintDesktopAudioObserver } from "./audio-bridge.js";
 import type { DesktopAudioSource } from "./managed-linux-audio.js";
-import type { DesktopObserveRequester } from "./observe-requester.js";
+import {
+  hasCurrentDesktopObserveRequester,
+  type DesktopObserveRequester,
+} from "./observe-requester.js";
 import {
   preauthenticateRfb,
   RfbAuthenticationRejectedError,
@@ -80,7 +83,6 @@ export function mintDesktopObserverToken(params: {
   audio?: DesktopAudioSource;
 }) {
   const { nowMs, audio: source, ...payload } = params;
-  // Audio is gated on the screen authentication result, not possession of its token.
   const audio =
     source && params.preauth
       ? mintDesktopAudioObserver({ source, requester: params.requester })
@@ -171,7 +173,6 @@ class WebSocketPreauthPeer extends RfbPreauthBuffer implements RfbPreauthPeer {
   }
 }
 
-/** Upgrades one authenticated observer token into a raw bidirectional RFB stream. */
 export function handleDesktopObserveUpgrade(
   req: IncomingMessage,
   socket: Duplex,
@@ -187,18 +188,14 @@ export function handleDesktopObserveUpgrade(
   const token = resource.searchParams.get("token") ?? "";
   const ingress = getRemoteControlUiIngressContext(req);
   const entry = observerTokens.consume(token);
-  const isCurrent = () =>
-    hasCurrentRemoteControlUiIngress(ingress) &&
-    (!ingress ||
-      entry?.requester?.remoteIngressPrincipal?.assertCurrent ===
-        ingress.resolvePrincipal().assertCurrent) &&
-    entry?.requester?.isCurrent() !== false;
+  const isCurrent = () => hasCurrentDesktopObserveRequester(entry?.requester, req);
   if (!entry || !isCurrent()) {
     entry?.audio?.close();
     rejectWebSocketUpgrade(socket, { status: 401 });
     return true;
   }
   desktopObserverWss.handleUpgrade(req, socket, head, (ws) => {
+    markWebSocketUpgradeAccepted(socket);
     const claimedStream =
       entry.attachment.kind === "stream"
         ? deps.registry.claimStream(entry.sourceKey, entry.attachment)
@@ -208,12 +205,10 @@ export function handleDesktopObserveUpgrade(
       ws.close(1013, "desktop stream unavailable");
       return;
     }
-    // View-only is enforced here at the RFB message boundary; the UI setting is only UX.
     const observer = deps.registry.attachObserver(entry.sourceKey, {
       control: entry.control,
       operatorName: entry.requester?.operatorName,
       ownerEpoch: entry.ownerEpoch,
-      // Retire the stream and keepalive before the close handshake can wait on a paused peer.
       close: (code, reason) => closeBoth(code, reason, "owner-close"),
     });
     if (!observer) {
@@ -240,7 +235,6 @@ export function handleDesktopObserveUpgrade(
       if (closeCause) {
         return;
       }
-      // Keep the first cleanup decision when its destroyed stream emits a later close.
       closeCause = { trigger, code };
       entry.audio?.close();
       entry.requester?.signal?.removeEventListener("abort", onRequesterGone);
@@ -250,7 +244,6 @@ export function handleDesktopObserveUpgrade(
       resumeTimer = undefined;
       observer.release();
       desktopSocket.off("drain", resumeWebSocket);
-      // A blocked desktop cannot drain, but the browser must still acknowledge close.
       ws.resume();
       desktopSocket.destroy();
       if (ws.readyState === NpmWebSocket.OPEN || ws.readyState === NpmWebSocket.CONNECTING) {
@@ -312,8 +305,7 @@ export function handleDesktopObserveUpgrade(
             resumeTimer = undefined;
             desktopSocket.resume();
           }
-        }, RESUME_CHECK_MS);
-        resumeTimer.unref?.();
+        }, RESUME_CHECK_MS).unref();
       });
       if (browserRemainder.length > 0) {
         forwardClientChunk(browserRemainder);
@@ -364,7 +356,7 @@ export function handleDesktopObserveUpgrade(
           signal: ingress?.signal,
           assertCurrent: () => {
             if (!isCurrent()) {
-              throw new Error("Desktop observer authority is no longer current");
+              throw new Error("Desktop observer connection ended. Reconnect and try again.");
             }
           },
         });

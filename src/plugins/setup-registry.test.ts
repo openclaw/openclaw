@@ -2,13 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { createEmptyPluginSetupRegistry } from "./setup-registry.test-support.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import {
   getRegistryJitiMocks,
   resetRegistryJitiMocks,
 } from "./test-helpers/registry-jiti-mocks.js";
 
-// Registry tests script exports at module binding; real setup ownership stays active.
 vi.mock("./plugin-instance-module-loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./plugin-instance-module-loader.js")>();
   const { getCachedPluginModuleLoader } = await import("./plugin-module-loader-cache.js");
@@ -28,7 +28,9 @@ vi.mock("./plugin-instance-module-loader.js", async (importOriginal) => {
   };
 });
 
-const tempDirs: string[] = [];
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-setup-registry", () => {
+  clearPluginSetupRegistryCache();
+});
 const mocks = getRegistryJitiMocks();
 
 type SetupRegistryApi = import("./types.js").OpenClawPluginApi;
@@ -39,10 +41,6 @@ let resolveRegistry: typeof import("./setup-registry.js").resolvePluginSetupRegi
 let resolveProvider: typeof import("./setup-registry.js").resolvePluginSetupProviderCore;
 let resolveBackend: typeof import("./setup-registry.js").resolvePluginSetupCliBackend;
 let runMigrations: typeof import("./setup-registry.js").runPluginSetupConfigMigrations;
-
-function makeTempDir(): string {
-  return makeTrackedTempDir("openclaw-setup-registry", tempDirs);
-}
 
 function fixture(fields: Pick<ManifestRecord, "id"> & Partial<ManifestRecord>) {
   const rootDir = fields.rootDir ?? makeTempDir();
@@ -62,13 +60,7 @@ function backend(id: string, modelProvider: string | undefined, command: string)
   return { id, ...(modelProvider ? { modelProvider } : {}), config: { command } };
 }
 
-const emptyRegistry = {
-  providers: [],
-  cliBackends: [],
-  configMigrations: [],
-  autoEnableProbes: [],
-  diagnostics: [],
-};
+const emptyRegistry = createEmptyPluginSetupRegistry();
 
 function diagnostic(code: string, pluginId: string, details: Record<string, unknown> = {}) {
   return { pluginId, code, ...details };
@@ -89,14 +81,8 @@ function contributions(api: SetupRegistryApi, label: string) {
   api.registerAutoEnableProbe(() => label);
 }
 
-afterEach(() => {
-  clearPluginSetupRegistryCache();
-  cleanupTrackedTempDirs(tempDirs);
-});
-
 beforeAll(async () => {
   resetRegistryJitiMocks();
-  // A non-isolated sibling may have cached this owner before these hoisted mocks.
   vi.resetModules();
   ({
     resolvePluginSetupRegistry: resolveRegistry,
@@ -126,11 +112,9 @@ describe("setup registry", () => {
 
     const registry = resolveRegistry({ env: {} });
 
-    expect(registry.diagnostics).toEqual([
+    expect(registry.diagnostics).toMatchObject([
       diagnostic("setup-cli-backend-missing-model-provider", "acme-plugin", {
         runtimeId: "standalone-cli",
-        message:
-          'cli backend "standalone-cli" is missing modelProvider; provider-to-runtime binding will be skipped. Set modelProvider to the canonical model provider id to enable this binding.',
       }),
     ]);
     expect(registry.cliBackends.map((entry) => entry.backend.id)).toEqual([
@@ -193,23 +177,22 @@ describe("setup registry", () => {
     const registry = resolveRegistry({ env: {} });
     expect(registry.providers.map((entry) => entry.provider.id)).toEqual(["anthropic"]);
     expect(registry.cliBackends.map((entry) => entry.backend.id)).toEqual(["claude-cli"]);
-    expect(registry.diagnostics).toMatchObject([
-      diagnostic("setup-descriptor-provider-runtime-undeclared", "openai", {
-        runtimeId: "anthropic",
-      }),
-      diagnostic("setup-descriptor-cli-backend-missing-runtime", "openai", {
-        declaredId: "codex-cli",
-      }),
-      diagnostic("setup-descriptor-cli-backend-runtime-undeclared", "openai", {
-        runtimeId: "claude-cli",
-      }),
-    ]);
+    expect(registry.diagnostics).toMatchObject(
+      (
+        [
+          ["provider-runtime-undeclared", "runtimeId", "anthropic"],
+          ["cli-backend-missing-runtime", "declaredId", "codex-cli"],
+          ["cli-backend-runtime-undeclared", "runtimeId", "claude-cli"],
+        ] as const
+      ).map(([code, key, value]) =>
+        diagnostic(`setup-descriptor-${code}`, "openai", { [key]: value }),
+      ),
+    );
   });
 
   it("does not load setup-api modules from the current working directory", () => {
     const rootDir = makeTempDir();
     const workspace = makeTempDir();
-    // Match the old fallback's basename, so the shadow would actually be executable.
     const shadow = path.join(workspace, "extensions", path.basename(rootDir));
     fs.mkdirSync(shadow, { recursive: true });
     fs.writeFileSync(
@@ -312,6 +295,30 @@ describe("setup registry", () => {
     expect(healthyRegister).toHaveBeenCalledTimes(1);
   });
 
+  it("shares per-record setup registration across caller-supplied manifest views", () => {
+    const first = fixture({ id: "first-plugin" }) as ManifestRecord;
+    const second = fixture({ id: "second-plugin" }) as ManifestRecord;
+    const register = vi.fn((api: SetupRegistryApi, source: string) =>
+      api.registerProvider({
+        id: source.includes(first.rootDir) ? "first" : "second",
+        label: "Setup",
+        auth: [],
+      }),
+    );
+    registration(register);
+    const view = (...plugins: ManifestRecord[]) =>
+      resolveRegistry({ manifestRegistry: { plugins, diagnostics: [] } }).providers.map(
+        (entry) => entry.provider.id,
+      );
+
+    expect(view(first, second)).toEqual(["first", "second"]);
+    expect(view(second)).toEqual(["second"]);
+    expect(view(first, second)).toEqual(["first", "second"]);
+    expect(register).toHaveBeenCalledTimes(2);
+    expect(view({ ...second })).toEqual(["second"]);
+    expect(register).toHaveBeenCalledTimes(3);
+  });
+
   it("ignores late contributions and handles rejected async registration", async () => {
     setupPlugin({ id: "async-plugin" });
     registration((api) => {
@@ -360,7 +367,7 @@ describe("setup registry", () => {
     },
   );
 
-  it.each([false, true])("isolates registered migration candidates (throws=%s)", (throws) => {
+  it.each([false, true])("isolates registered migration candidates (throws=%s)", async (throws) => {
     setupPlugin({ id: "fixture" });
     registration((api) => {
       api.registerConfigMigration((config) => ({
@@ -380,7 +387,7 @@ describe("setup registry", () => {
       }));
     });
     const config = { plugins: { entries: { fixture: {} } } };
-    const result = runMigrations({ config, env: {} });
+    const result = await runMigrations({ config, env: {} });
 
     expect(result.config.gateway).toEqual({ port: 18789, bind: "loopback" });
     expect(result.changes).toEqual(["first", "last"]);

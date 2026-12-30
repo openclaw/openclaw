@@ -1,4 +1,5 @@
 import type { OperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import {
   createEnvironmentComputerTransportOwner,
   createWorkerComputerTransportOwner,
@@ -10,7 +11,6 @@ import type { WorkerComputerExecutor } from "./worker-turn-computer-rpc.js";
 
 type WorkerComputerTransport = ReturnType<PreparedWorkerComputer["bind"]>;
 
-/** Owns prepared computer lifetimes across conversation, worker-connection, and Gateway closure. */
 export function createWorkerComputerService(
   options: Parameters<typeof createWorkerComputerTransportOwner>[0] & {
     placements: Pick<
@@ -40,8 +40,6 @@ export function createWorkerComputerService(
     }
     owner.transport = undefined;
     owner.connection?.signal.removeEventListener("abort", owner.connection.abort);
-    // Fence this exact owner immediately, but retain cleanup custody until the
-    // native ACK so concurrent claim closure or Gateway stop joins the same close.
     owner.closing = (async () => {
       try {
         await owner.prepared;
@@ -110,12 +108,7 @@ export function createWorkerComputerService(
             (await prepared.catch(() => undefined))?.close("environment-stopped"),
           ),
       );
-      const failures = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
-      if (failures.length) {
-        throw new AggregateError(failures, "Attached computer cleanup failed");
-      }
+      throwSettledAggregate(results, "Attached computer cleanup failed");
     },
     prepare: (claim: WorkerSessionTurnClaim) => {
       if (stopped || !options.placements.validateTurnClaim(claim)) {
@@ -189,8 +182,6 @@ export function createWorkerComputerService(
       }
       signal.throwIfAborted();
       if (!owner.connection) {
-        // The worker socket owns input between requests too. Reconnects cannot
-        // adopt this execution; Codex's local prepare/bind path has no socket owner.
         const abort = () => {
           void closeOwner(owner, "worker-disconnect").catch(() =>
             options.warn("Session computer cleanup failed after worker disconnect."),
@@ -222,12 +213,7 @@ export function createWorkerComputerService(
           (await prepared.catch(() => undefined))?.close("gateway-stop"),
         ),
       ]);
-      const failures = results.flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
-      if (failures.length) {
-        throw new AggregateError(failures, "Session computer cleanup failed");
-      }
+      throwSettledAggregate(results, "Session computer cleanup failed");
     },
   };
 }

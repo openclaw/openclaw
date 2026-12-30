@@ -3,6 +3,7 @@ import {
   hasFinalInboundReplyDispatch,
   resolveInboundReplyDispatchCounts,
 } from "openclaw/plugin-sdk/channel-inbound";
+import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createReplyPrefixOptions,
   createTypingCallbacks,
@@ -14,6 +15,7 @@ import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-local-r
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { prepareMatrixReplyPayload } from "../../outbound.js";
 import { isPollEventType } from "../poll-types.js";
 import type { LocationMessageEventContent } from "../sdk.js";
@@ -25,6 +27,7 @@ import { createMatrixDraftController } from "./handler-draft-controller.js";
 import {
   hasBundledMatrixReplacementRelation,
   markTrackedRoomIfFirst,
+  resolveMatrixCurrentContent,
   shouldDeferMatrixAudioPreflightForRoomIngress,
 } from "./handler-helpers.js";
 import {
@@ -42,8 +45,6 @@ import type { MatrixRawEvent } from "./types.js";
 import { EventType } from "./types.js";
 import { isMatrixVerificationRoomMessage } from "./verification-utils.js";
 
-// Core emits this stable error code across the plugin boundary; Matrix cannot import the
-// core lifecycle module that owns it. Keep the notice actionable or replay will dead-end.
 const SESSION_RESTART_RECOVERY_TOMBSTONE_ERROR_CODE = "SESSION_RESTART_RECOVERY_TOMBSTONE";
 const RESTART_RECOVERY_TOMBSTONE_NOTICE =
   "This session ended during gateway restart recovery and cannot accept more messages. Send /new or /reset to start a replacement session.";
@@ -65,9 +66,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
     previewToolProgressEnabled,
     blockStreamingEnabled,
     historyLimit,
-    startupMs,
-    dropPreStartupMessages,
-    inboundDeduper,
     directTracker,
     getMemberDisplayName,
   } = params;
@@ -100,16 +98,16 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
   const roomIngressQueue = new KeyedAsyncQueue();
   const sharedDmContextNoticeRooms = new Set<string>();
 
-  return async (roomId: string, event: MatrixRawEvent) => {
+  const handleRoomMessage = async (
+    roomId: string,
+    event: MatrixRawEvent,
+    lifecycle: ChannelIngressMonitorLifecycle,
+  ) => {
     const eventId = typeof event.event_id === "string" ? event.event_id.trim() : "";
-    let inboundReplayClaim:
-      | import("openclaw/plugin-sdk/persistent-dedupe").ChannelReplayClaimHandle
-      | undefined;
     let draftControllerRef: Awaited<ReturnType<typeof createMatrixDraftController>> | undefined;
     try {
       const eventType = event.type;
       if (eventType === EventType.RoomMessageEncrypted) {
-        // Encrypted payloads are emitted separately after decryption.
         return;
       }
 
@@ -138,32 +136,12 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         return;
       }
       const eventTs = event.origin_server_ts;
-      const eventAge = event.unsigned?.age;
-      const commitInboundEventIfClaimed = async () => {
-        const claim = inboundReplayClaim;
-        if (!claim) {
-          return;
-        }
-        await claim.commit();
-        if (inboundReplayClaim === claim) {
-          inboundReplayClaim = undefined;
-        }
-      };
       const readIngressPrefix = async () => {
         const selfUserId = await client.getUserId();
         if (senderId === selfUserId) {
           return undefined;
         }
-        if (dropPreStartupMessages) {
-          if (typeof eventTs === "number" && eventTs < startupMs) {
-            return undefined;
-          }
-          if (typeof eventTs !== "number" && typeof eventAge === "number" && eventAge > 0) {
-            return undefined;
-          }
-        }
-
-        const content = locationContent;
+        const content = resolveMatrixCurrentContent(locationContent);
 
         if (
           eventType === EventType.RoomMessage &&
@@ -181,24 +159,19 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
           content,
         });
 
-        const relates = content["m.relates_to"];
-        if (relates && "rel_type" in relates && relates.rel_type === RelationType.Replace) {
+        const relates = asOptionalRecord(content["m.relates_to"]);
+        if (relates?.rel_type === RelationType.Replace) {
+          logger.info("skipping room message", {
+            roomId,
+            eventId,
+            reason: "replacement",
+            targetEventId: typeof relates.event_id === "string" ? relates.event_id : undefined,
+          });
           return undefined;
         }
         if (hasBundledMatrixReplacementRelation(event)) {
           return undefined;
         }
-        if (eventId && inboundDeduper) {
-          const claim = await inboundDeduper.claim({ roomId, eventId });
-          // Missing identifiers fail open; committed and in-flight events do not.
-          if (claim.kind === "claimed") {
-            inboundReplayClaim = claim.handle;
-          } else if (claim.kind !== "invalid") {
-            logVerboseMessage(`matrix: skip duplicate inbound event room=${roomId} id=${eventId}`);
-            return undefined;
-          }
-        }
-
         const directMessage = await directTracker.isDirectMessage({
           roomId,
           senderId,
@@ -213,7 +186,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         eventTs: eventTs ?? undefined,
         senderId,
         roomHistoryTracker,
-        commitInboundEventIfClaimed,
       };
       const continueIngress = async (paramsLocal: MatrixIngressAccessParams) => {
         const access = await resolveMatrixIngressAccess({
@@ -294,8 +266,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         botLoopProtection,
       } = resolvedIngressResult;
 
-      // Keep the per-room ingress gate focused on ordering-sensitive state updates.
-      // Prompt/session enrichment below can run concurrently after the history snapshot is fixed.
       const inboundContext = await resolveMatrixInboundContext({
         ...ingressContext,
         ingress: resolvedIngressResult,
@@ -313,6 +283,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         ctxPayload,
         replyTarget,
         sharedDmContextNotice,
+        showJoinedReaction,
       } = inboundContext;
       const mediaLocalRoots = getAgentScopedMediaLocalRoots(cfg, _route.agentId);
       const { onModelSelected, ...prefixOptions } = createReplyPrefixOptions({
@@ -340,8 +311,6 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         onStartError: (err) => onTypingError("start", err),
         onStopError: (err) => onTypingError("stop", err),
       });
-      // Matrix drafts are provider-visible before outbound modifiers run. Keep them off when a
-      // hook can rewrite or cancel so the original payload cannot escape the delivery gate.
       const hookRunner = getGlobalHookRunner();
       const allowProviderPreview = !(
         (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
@@ -393,39 +362,11 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         route: _route,
         sessionKey: _route.sessionKey,
       });
-      const replayClaimAtDispatch = inboundReplayClaim;
-      // Active-run deferral outlives this handler. Transfer the exact replay claim to the
-      // reply lane so adoption commits it and abandonment reopens it for Matrix replay.
-      const turnAdoptionLifecycle = replayClaimAtDispatch
-        ? {
-            admission: "exclusive" as const,
-            onDeferred: () => {
-              if (inboundReplayClaim !== replayClaimAtDispatch) {
-                return false;
-              }
-              inboundReplayClaim = undefined;
-              return undefined;
-            },
-            onAdopted: async () => {
-              if (inboundReplayClaim === replayClaimAtDispatch) {
-                inboundReplayClaim = undefined;
-              }
-              await replayClaimAtDispatch.commit();
-            },
-            onAbandoned: () => {
-              if (inboundReplayClaim === replayClaimAtDispatch) {
-                inboundReplayClaim = undefined;
-              }
-              replayClaimAtDispatch.release();
-            },
-          }
-        : undefined;
-
       const turnResultPromise = core.channel.inbound.run({
         channel: "matrix",
         accountId: _route.accountId,
         raw: event,
-        ...(turnAdoptionLifecycle ? { turnAdoptionLifecycle } : {}),
+        turnAdoptionLifecycle: lifecycle,
         adapter: {
           ingest: () => ({
             id: messageId,
@@ -496,6 +437,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
             delivery: {
               observeMessageSent: true,
               preparePayload: prepareMatrixReplyPayload,
+              durable: replyDispatcher.durable,
               deliver: deliverReply,
               onError: (err, info) => onReplyError(err, info as Parameters<typeof onReplyError>[1]),
             },
@@ -505,24 +447,10 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
             },
             replyOptions: {
               skillFilter: roomConfig?.skills,
-              // Preserve explicit block streaming with draft previews: drafts update the live
-              // block, while block deliveries finalize completed blocks as separate events.
               disableBlockStreaming: !blockStreamingEnabled,
               onPartialReply: draftStream
                 ? (payload) => draftController.onPartialReply(payload.text ?? "")
                 : undefined,
-              onBlockReplyQueued: draftStream
-                ? (payload, context) => {
-                    if (payload.isCompactionNotice === true) {
-                      return false;
-                    }
-                    draftController.queueDraftBlockBoundary(payload, context);
-                    return false;
-                  }
-                : undefined,
-              // Reset draft boundary bookkeeping on assistant message
-              // boundaries so post-tool blocks stream from a fresh
-              // cumulative payload (payload.text resets upstream).
               onAssistantMessageStart: draftStream
                 ? () => {
                     draftController.resetDraftBlockOffsets();
@@ -563,25 +491,26 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
             deliveryPartCount: 1,
             extraContent: { msgtype: "m.notice" },
           });
-          await commitInboundEventIfClaimed();
         } catch (noticeError) {
           runtime.error?.(
             `matrix: failed completing restart-recovery tombstone notice room=${roomId} id=${eventId || "unknown"}: ${String(noticeError)}`,
           );
+          throw noticeError;
         }
         return;
       }
       if (!turnResult.dispatched) {
-        if (
-          turnResult.admission.kind === "drop" &&
-          turnResult.admission.reason === "bot-loop-protection"
-        ) {
-          await commitInboundEventIfClaimed();
-        }
         return;
       }
       const { dispatchResult } = turnResult;
       const { queuedFinal } = dispatchResult;
+      if (
+        dispatchResult.deferredToActiveRun === "steer" &&
+        !dispatchResult.sendPolicyDenied &&
+        dispatchResult.sourceReplyDeliveryMode !== "message_tool_only"
+      ) {
+        void showJoinedReaction();
+      }
       const failedDeliveryKind = draftController.previewLifecycle.finalFailed
         ? "final"
         : !queuedFinal && replyDispatcher.nonFinalReplyDeliveryFailed()
@@ -589,14 +518,10 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
           : undefined;
       if (failedDeliveryKind) {
         logVerboseMessage(
-          `matrix: ${failedDeliveryKind} reply delivery failed room=${roomId} id=${messageId}; keeping replay committed`,
+          `matrix: ${failedDeliveryKind} reply delivery failed room=${roomId} id=${messageId}; turn already adopted`,
         );
-        await commitInboundEventIfClaimed();
         return;
       }
-      // Advance the per-agent watermark now that the reply succeeded (or no reply was needed).
-      // Only advance to the snapshot position — messages added during async processing remain
-      // visible for the next trigger.
       if (isRoom && triggerSnapshot) {
         roomHistoryTracker.consumeHistory(
           _route.agentId,
@@ -607,31 +532,61 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         );
       }
       if (!hasFinalInboundReplyDispatch(dispatchResult)) {
-        await commitInboundEventIfClaimed();
         return;
       }
       const finalCount = resolveInboundReplyDispatchCounts(dispatchResult).final;
       logVerboseMessage(
         `matrix: delivered ${finalCount} reply${finalCount === 1 ? "" : "ies"} to ${replyTarget}`,
       );
-      await commitInboundEventIfClaimed();
     } catch (err) {
       const draftController = draftControllerRef;
       if (draftController?.draftStream?.eventId()) {
-        // A Matrix-accepted preview is the only visible reply after an abort.
         draftController.previewLifecycle.retainPreview();
       }
       runtime.error?.(`matrix handler failed: ${String(err)}`);
+      throw err;
     } finally {
-      // Stop the draft stream timer so partial drafts don't leak if the
-      // model run throws or times out mid-stream.
       const draftStream = draftControllerRef?.draftStream;
       if (draftStream) {
         await draftStream.stop().catch(() => undefined);
         await draftControllerRef?.previewLifecycle.cleanup();
         await draftStream.cleanupPending();
       }
-      inboundReplayClaim?.release();
     }
   };
+
+  const shouldAwaitDecryption = async (roomId: string, event: MatrixRawEvent): Promise<boolean> => {
+    const senderId = event.sender;
+    if (!senderId || event.unsigned?.redacted_because) {
+      return false;
+    }
+    const selfUserId = await client.getUserId();
+    if (senderId === selfUserId) {
+      return false;
+    }
+    if (await directTracker.isDirectMessage({ roomId, senderId, selfUserId })) {
+      return true;
+    }
+    const access = await resolveMatrixIngressAccess({
+      handler: handlerConfig,
+      roomId,
+      event,
+      eventTs: event.origin_server_ts ?? undefined,
+      senderId,
+      roomHistoryTracker,
+      params: {
+        content: event.content,
+        isDirectMessage: false,
+        locationPayload: null,
+        selfUserId,
+      },
+      isReactionEvent: false,
+      readStoreAllowFrom: handlerState.readStoreAllowFrom,
+      shouldSendPairingReply: handlerState.shouldSendPairingReply,
+      resolveLiveAccountAllowlists: handlerState.resolveLiveAccountAllowlists,
+    });
+    return access !== undefined;
+  };
+
+  return Object.assign(handleRoomMessage, { shouldAwaitDecryption });
 }

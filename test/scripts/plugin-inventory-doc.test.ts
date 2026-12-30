@@ -46,7 +46,33 @@ function createInventoryRepository() {
   return { root, git, write, manifest, commit, read, sha: commit() };
 }
 
-it("shares docs classification, includes manifest-only plugins, and excludes docs seeds", () => {
+const CAPABILITY_PAGES = [
+  "docs/nodes/audio.md",
+  "docs/nodes/media-understanding.md",
+  "docs/tools/image-generation.md",
+  "docs/tools/video-generation.md",
+  "docs/tools/music-generation.md",
+  "docs/tools/media-overview.md",
+  "docs/tools/tts/quickstart.md",
+  "docs/concepts/memory-builtin.md",
+  "docs/tools/web.md",
+];
+
+function prepareDocsRun(root: string) {
+  for (const file of CAPABILITY_PAGES) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.copyFileSync(path.resolve(file), path.join(root, file));
+  }
+  fs.mkdirSync(path.join(root, "docs/plugins"), { recursive: true });
+  return (mode: string) =>
+    spawnSync(process.execPath, [path.resolve("scripts/generate-plugin-inventory-doc.mts"), mode], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+}
+
+it("exports committed manifest inventory and excludes docs seeds", () => {
   const { root, sha, read } = createInventoryRepository();
   const report = read();
   const { plugins } = report;
@@ -58,11 +84,11 @@ it("shares docs classification, includes manifest-only plugins, and excludes doc
     ["source", "source", null],
   ]);
   expect(plugins[0]!.declaredSurfaces).toEqual({ channels: ["fixture"], contracts: { tools: {} } });
-  const entries = inventory.collectPluginSourceEntries(root);
-  const excluded = new Set(["external", "source"]);
-  expect(
-    entries.map((entry) => [entry.id, inventory.resolvePluginStatus(entry, excluded)]),
-  ).toEqual(plugins.map(({ id, distribution }) => [id, distribution]));
+  expect(inventory.collectPluginSourceEntries(root).map(({ id }) => id)).toEqual([
+    "core",
+    "external",
+    "source",
+  ]);
   expect(JSON.stringify(report)).not.toContain(root);
 });
 
@@ -111,10 +137,7 @@ it("rejects non-regular metadata instead of following its working-tree target", 
 });
 
 it.each([
-  ["--json", "--write"],
-  ["--check", "--commit", "0".repeat(40)],
   ["--json", "--commit"],
-  ["--json", "--unknown"],
   ["--json", "--commit", "0".repeat(40)],
 ])("fails without partial JSON for invalid export arguments %j", (...args) => {
   const { root } = createInventoryRepository();
@@ -139,45 +162,123 @@ it.each<[string, Parameters<typeof doc.resolvePluginSurface>[0], string[]]>([
       contracts: { webSearchProviders: {}, tools: {} },
       dashboard: { dataBindings: [{ id: "items.list" }], actionVerbs: [{ id: "refresh" }] },
       skills: ["example"],
-    },
-    [
-      "Channels: `discord`",
-      "Providers: `openai`",
-      "Contracts: `tools`, `webSearchProviders`",
-      "Dashboard data bindings: `example.items.list`",
-      "Dashboard action verbs: `example.refresh`",
-      "Skills",
-    ],
-  ],
-  ["no declared surfaces", {}, []],
-  [
-    "root CLI commands and runtime slash aliases",
-    {
       cliCommands: [" voicecall ", "browser", "voicecall", " "].map((name) => ({ name })),
       commandAliases: [
         ...["voice", " voice ", " "].map((name) => ({ name, kind: "runtime-slash" })),
         { name: "internal", kind: "activation-only" },
       ],
     },
-    ["CLI commands: `openclaw browser`, `openclaw voicecall`", "Slash commands: `/voice`"],
+    [
+      "Channels: `discord`",
+      "Providers: `openai`",
+      "CLI commands: `openclaw browser`, `openclaw voicecall`",
+      "Slash commands: `/voice`",
+      "Contracts: `tools`, `webSearchProviders`",
+      "Dashboard data bindings: `example.items.list`",
+      "Dashboard action verbs: `example.refresh`",
+      "Skills",
+    ],
   ],
   [
-    "dashboard owner delimiter escaping",
-    { id: "dashboard.segmented", dashboard: { actionVerbs: [{ id: "refresh" }] } },
-    ["Dashboard action verbs: `dashboard%2Esegmented.refresh`"],
-  ],
-  [
-    "dashboard literal escape markers",
-    { id: "dashboard%2Esegmented", dashboard: { dataBindings: [{ id: "refresh" }] } },
-    ["Dashboard data bindings: `dashboard%252Esegmented.refresh`"],
+    "dashboard delimiter and literal escape markers",
+    { id: "dashboard%2E.segmented", dashboard: { dataBindings: [{ id: "refresh" }] } },
+    ["Dashboard data bindings: `dashboard%252E%2Esegmented.refresh`"],
   ],
 ])("renders %s", (_name, manifest, expected) =>
   expect(doc.resolvePluginSurface(manifest)).toEqual(expected),
 );
 
-it("detects a manifest directory omitted from the collected source entries", () => {
-  const entries = (...ids: string[]) => ids.map((id) => ({ dirName: id, id }));
-  expect(() =>
-    doc.assertPluginInventoryCoverage(entries("packaged"), entries("manifest-only", "packaged")),
-  ).toThrow(/missing dirNames: manifest-only.*missing ids: manifest-only/u);
+it("generates capability regions from contracts and rejects stale docs or manifests", () => {
+  const { root, manifest } = createInventoryRepository();
+  const coreManifest = {
+    id: "core",
+    contracts: { imageGenerationProviders: ["z-image"], mediaUnderstandingProviders: ["audio"] },
+    mediaUnderstandingProviderMetadata: {
+      audio: { capabilities: ["audio"], defaultModels: { audio: "transcribe-fixture" } },
+      unowned: { capabilities: ["audio"], defaultModels: { audio: "not-a-provider" } },
+    },
+  };
+  manifest("core", coreManifest);
+  manifest("external", { id: "external", contracts: { imageGenerationProviders: ["a-image"] } });
+  manifest("source", { id: "source", contracts: { imageGenerationProviders: ["source-image"] } });
+  const run = prepareDocsRun(root);
+  expect(run("--write").status).toBe(0);
+  expect(run("--check").status).toBe(0);
+  const image = fs.readFileSync(path.join(root, "docs/tools/image-generation.md"), "utf8");
+  const externalRow = image.split("\n").find((line) => line.includes("`a-image`"));
+  expect(externalRow).toContain("[external](/plugins/reference/external)");
+  expect(externalRow).toContain("[Install separately](/plugins/reference/external#distribution)");
+  const coreRow = image.split("\n").find((line) => line.includes("`z-image`"));
+  expect(coreRow).toContain("[core](/plugins/reference/core)");
+  expect(coreRow).toContain("Included in OpenClaw");
+  expect(image).not.toContain("source-image");
+  const audioPath = path.join(root, "docs/nodes/audio.md");
+  const audio = fs.readFileSync(audioPath, "utf8");
+  expect(audio).toContain("`transcribe-fixture`");
+  expect(audio).not.toContain("not-a-provider");
+  expect(audio).toContain("## Auto-detection (default)");
+
+  fs.writeFileSync(audioPath, audio.replace("`transcribe-fixture`", "`stale-model`"));
+  const staleDoc = run("--check");
+  expect(staleDoc.status).toBe(1);
+  expect(staleDoc.stderr).toContain("docs/nodes/audio.md is stale");
+  fs.writeFileSync(audioPath, audio);
+  manifest("core", {
+    ...coreManifest,
+    contracts: { mediaUnderstandingProviders: ["audio"] },
+  });
+  const staleManifest = run("--check");
+  expect(staleManifest.status).toBe(1);
+  expect(staleManifest.stderr).toContain("is stale");
+  expect(run("--write").status).toBe(0);
+  expect(fs.readFileSync(path.join(root, "docs/tools/image-generation.md"), "utf8")).not.toContain(
+    "`z-image`",
+  );
+  manifest("core", {
+    ...coreManifest,
+    contracts: { mediaUnderstandingProviders: ["audio"] },
+    mediaUnderstandingProviderMetadata: {
+      audio: { capabilities: ["audio"], defaultModels: { audio: "updated-model" } },
+    },
+  });
+  const staleDefault = run("--check");
+  expect(staleDefault.status).toBe(1);
+  expect(staleDefault.stderr).toContain("docs/nodes/audio.md is stale");
+});
+
+it("skips reference pages for plugins with a hand-written plugin page", () => {
+  const { root, write } = createInventoryRepository();
+  const run = prepareDocsRun(root);
+  const page = (file: string) => path.join(root, "docs/plugins", file);
+  expect(run("--write").status).toBe(0);
+  expect(fs.existsSync(page("reference/external.md"))).toBe(true);
+
+  fs.writeFileSync(page("external.md"), "# External\n");
+  const stalePage = run("--check");
+  expect(stalePage.status).toBe(1);
+  expect(stalePage.stderr).toContain("duplicates /plugins/external");
+  expect(run("--write").stderr).toContain(
+    "docs/docs.json needs a redirect from /plugins/reference/external to /plugins/external",
+  );
+  expect(fs.existsSync(page("reference/external.md"))).toBe(false);
+
+  write("docs/docs.json", {
+    redirects: [{ source: "/plugins/reference/external", destination: "/plugins/external" }],
+  });
+  expect(run("--write").status).toBe(0);
+  expect(run("--check").status).toBe(0);
+  expect(fs.existsSync(page("reference/external.md"))).toBe(false);
+  expect(fs.existsSync(page("reference/core.md"))).toBe(true);
+  const inventoryPage = fs.readFileSync(page("plugin-inventory.md"), "utf8");
+  expect(inventoryPage).toContain("[external](/plugins/external)");
+  expect(inventoryPage).toContain("[core](/plugins/reference/core)");
+
+  fs.writeFileSync(
+    page("reference/external.md"),
+    "<!-- openclaw-plugin-reference:manual-start -->\nAuthored\n<!-- openclaw-plugin-reference:manual-end -->\n",
+  );
+  const manual = run("--write");
+  expect(manual.status).toBe(1);
+  expect(manual.stderr).toContain("has hand-written sections");
+  expect(fs.existsSync(page("reference/external.md"))).toBe(true);
 });

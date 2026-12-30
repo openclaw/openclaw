@@ -2,6 +2,7 @@ import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { runExclusiveSessionStoreWrite } from "../config/sessions/store-writer.js";
 import {
   resetGatewayWorkAdmission,
@@ -77,6 +78,77 @@ it("validates default admission once after earlier store writes", async () => {
   expect(observations).toEqual(["after"]);
 });
 
+it.each([
+  { label: "Error", reason: new Error("cancel queued admission") },
+  { label: "primitive", reason: "cancel queued admission" },
+])(
+  "cancels queued writer admission without later validation ($label)",
+  async ({ label, reason }) => {
+    const scope = `store-cancel-validation-${label}`;
+    const identities = ["session-cancel-validation"];
+    const enteredGate = createEnteredGate();
+    const writer = runExclusiveSessionStoreWrite(scope, enteredGate.wait);
+    await enteredGate.entered;
+    const controller = new AbortController();
+    const assertAllowed = vi.fn();
+    const pending = admit({ scope, identities, signal: controller.signal, assertAllowed });
+    const rejected =
+      reason instanceof Error
+        ? expect(pending).rejects.toBe(reason)
+        : expect(pending).rejects.toMatchObject({
+            message: "Session effect cancelled",
+            cause: reason,
+          });
+    try {
+      await waitForImmediate();
+      controller.abort(reason);
+      await rejected;
+      expect(assertAllowed).not.toHaveBeenCalled();
+      expect(workActive(scope, identities)).toBe(false);
+    } finally {
+      enteredGate.release();
+      await writer;
+    }
+    expect(assertAllowed).not.toHaveBeenCalled();
+  },
+);
+
+it("joins an admitted validator before releasing cancelled effect custody", async () => {
+  const owner = target("store-admitted-validation", "session-admitted-validation");
+  const enteredGate = createEnteredGate();
+  const controller = new AbortController();
+  const reason = "cancel admitted validation";
+  let completed = false;
+  const pending = admit({
+    ...owner,
+    signal: controller.signal,
+    assertAllowed: enteredGate.wait,
+  });
+  const outcome = pending.then(
+    (ref) => {
+      completed = true;
+      ref.release();
+    },
+    (error: unknown) => {
+      completed = true;
+      return error;
+    },
+  );
+  try {
+    await enteredGate.entered;
+    controller.abort(reason);
+    await waitForImmediate();
+    expect(completed).toBe(false);
+    expect(workActive(owner.scope, owner.identities)).toBe(true);
+    enteredGate.release();
+    await expect(outcome).resolves.toBe(reason);
+    expect(workActive(owner.scope, owner.identities)).toBe(false);
+  } finally {
+    enteredGate.release();
+    await outcome;
+  }
+});
+
 it("atomically hands admitted work across an interrupted RPC boundary", async () => {
   const scope = "store-rpc-handoff";
   const identities = ["agent:main:main", "session-rpc-handoff"];
@@ -129,24 +201,20 @@ it("keeps an admission handoff bound to its original identities", async () => {
 
 it("keeps a same-identity mutation queued until finalization completes", async () => {
   const owner = { scope: "store-finalize-order", identities: ["session-finalize-order"] };
-  const finalizeStarted = createDeferred();
-  const releaseFinalize = createDeferred();
+  const finalizeStartedGate = createEnteredGate();
   const secondRun = vi.fn(async () => {});
   const first = mutate({
     ...owner,
     run: async () => {},
-    finalize: async () => {
-      finalizeStarted.resolve();
-      await releaseFinalize.promise;
-    },
+    finalize: finalizeStartedGate.wait,
   });
-  await finalizeStarted.promise;
+  await finalizeStartedGate.entered;
   const second = mutate({ ...owner, run: secondRun });
   try {
     await waitForImmediate();
     expect(secondRun).not.toHaveBeenCalled();
   } finally {
-    releaseFinalize.resolve();
+    finalizeStartedGate.release();
     await Promise.all([first, second]);
   }
   expect(secondRun).toHaveBeenCalledOnce();
@@ -365,8 +433,7 @@ it("admits an independent session while revalidating a conflicting writer's auth
   const independentKey = "agent:main:independent";
   const releaseWriter = createDeferred();
   const initialValidation = createDeferred();
-  const independentEntered = createDeferred();
-  const releaseIndependent = createDeferred();
+  const independentEnteredGate = createEnteredGate();
   let allowed = true;
   const validateBlocked = vi.fn(() => {
     if (!allowed) {
@@ -397,14 +464,11 @@ it("admits an independent session while revalidating a conflicting writer's auth
     scope,
     identities: [independentKey, "independent-id"],
     storeWriterIdentities: [independentKey],
-    revalidateAllowed: async () => {
-      independentEntered.resolve();
-      await releaseIndependent.promise;
-    },
+    revalidateAllowed: independentEnteredGate.wait,
   });
 
   try {
-    await independentEntered.promise;
+    await independentEnteredGate.entered;
     expect(validateBlocked).toHaveBeenCalledTimes(1);
     releaseWriter.resolve();
     await writer;
@@ -412,11 +476,11 @@ it("admits an independent session while revalidating a conflicting writer's auth
     expect(validateBlocked).toHaveBeenCalledTimes(2);
     expect(workActive(scope, [blockedKey])).toBe(false);
     expect(workActive(scope, [independentKey])).toBe(true);
-    releaseIndependent.resolve();
+    independentEnteredGate.release();
     (await independent).release();
   } finally {
     releaseWriter.resolve();
-    releaseIndependent.resolve();
+    independentEnteredGate.release();
     const results = await Promise.allSettled([blocked, independent]);
     for (const result of results) {
       if (result.status === "fulfilled") {

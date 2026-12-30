@@ -1,3 +1,5 @@
+import { getPublishedRuntimeToolInputSchema } from "./tool-schema-json-projection.js";
+
 type OpenAIFunctionDescriptor = {
   name: string;
   description: string | undefined;
@@ -5,21 +7,23 @@ type OpenAIFunctionDescriptor = {
   strict?: boolean;
 };
 
-type PreparedOpenAIFunctionTool = {
-  responses: OpenAIFunctionDescriptor & { type: "function" };
-  completions: { type: "function"; function: OpenAIFunctionDescriptor };
-};
-
 export function prepareOpenAIFunctionTool(
   name: string,
   description: string | undefined,
   parameters: Record<string, unknown>,
   strict: boolean | undefined,
-): PreparedOpenAIFunctionTool {
+  mutableParameters = false,
+): {
+  responses: OpenAIFunctionDescriptor & { type: "function" };
+  completions: { type: "function"; function: OpenAIFunctionDescriptor };
+} {
   const descriptor: OpenAIFunctionDescriptor = {
     name,
     description,
-    parameters,
+    parameters:
+      mutableParameters && getPublishedRuntimeToolInputSchema(parameters)
+        ? structuredClone(parameters)
+        : parameters,
     ...(strict !== undefined ? { strict } : {}),
   };
   return {

@@ -1,39 +1,16 @@
-/**
- * JSONL parser — splits on `\n`, parses each non-empty line as JSONC
- * (allowing comments/trailing-comma is harmless and matches what
- * openclaw session logs actually emit). Soft-error policy: malformed
- * lines surface as `kind: 'malformed'` AST entries plus a diagnostic.
- *
- * @module @openclaw/oc-path/jsonl/parse
- */
-
-import type { Diagnostic } from "../ast.js";
 import { parseJsonc } from "../jsonc/parse.js";
 import { sourceLineEnding } from "../source.js";
 import type { JsonlAst, JsonlLine } from "./ast.js";
 
-interface JsonlParseResult {
-  readonly ast: JsonlAst;
-  readonly diagnostics: readonly Diagnostic[];
-}
-
-export function parseJsonl(raw: string): JsonlParseResult {
-  const diagnostics: Diagnostic[] = [];
-  // Use the dominant newline (CRLF wins ties) for rendering and unterminated
-  // appends. Targeted edits preserve existing separators verbatim.
+export function parseJsonl(raw: string): JsonlAst {
   const lineEnding = sourceLineEnding(raw);
 
-  // Trim trailing newline so we don't fabricate a blank line at EOF
-  // for files that end with `\n` (which is most of them).
   let body = raw.endsWith("\r\n") ? raw.slice(0, -2) : raw.endsWith("\n") ? raw.slice(0, -1) : raw;
-  // Normalize line endings to LF for consistent splitting; per-line
-  // `raw` is stored without the trailing `\r`, and render mode
-  // restores the original convention via `lineEnding`.
   body = body.replace(/\r\n/g, "\n");
   const lines: JsonlLine[] = [];
 
-  if (body.length === 0) {
-    return { ast: { kind: "jsonl", raw, lines, lineEnding }, diagnostics };
+  if (raw.length === 0) {
+    return { kind: "jsonl", raw, lines, lineEnding };
   }
 
   const parts = body.split("\n");
@@ -44,23 +21,17 @@ export function parseJsonl(raw: string): JsonlParseResult {
       return;
     }
     const r = parseJsonc(lineText);
-    if (r.ast.root === null) {
+    if (r.root === null) {
       lines.push({ kind: "malformed", line: lineNo, raw: lineText });
-      diagnostics.push({
-        line: lineNo,
-        message: `line ${lineNo} could not be parsed as JSON`,
-        severity: "warning",
-        code: "OC_JSONL_LINE_MALFORMED",
-      });
       return;
     }
     lines.push({
       kind: "value",
       line: lineNo,
-      value: r.ast.root,
+      value: r.root,
       raw: lineText,
     });
   });
 
-  return { ast: { kind: "jsonl", raw, lines, lineEnding }, diagnostics };
+  return { kind: "jsonl", raw, lines, lineEnding };
 }

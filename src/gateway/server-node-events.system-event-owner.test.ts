@@ -2,14 +2,29 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import { peekSystemEvents, resetSystemEventsForTest } from "../infra/system-events.js";
+import {
+  enqueueSystemEventEntry,
+  peekSystemEvents,
+  resetSystemEventsForTest,
+} from "../infra/system-events.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { NodeEventContext } from "./server-node-events-types.js";
 
-const requestHeartbeat = vi.hoisted(() => vi.fn());
-vi.mock("../infra/heartbeat-wake.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/heartbeat-wake.js")>()),
-  requestHeartbeat,
+const enqueueSessionEvent = vi.hoisted(() =>
+  vi.fn(() => ({
+    id: "node-event-receipt",
+    cancel: () => true,
+    accepted: Promise.resolve({ ok: true as const }),
+    settled: Promise.resolve({
+      status: "completed" as const,
+      executionStarted: true,
+      delivered: false,
+    }),
+  })),
+);
+vi.mock("../auto-reply/reply/session-event-handoff.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../auto-reply/reply/session-event-handoff.js")>()),
+  enqueueSessionEventForHost: enqueueSessionEvent,
 }));
 
 const { handleNodeEvent } = await import("./server-node-events.js");
@@ -19,14 +34,17 @@ afterEach(resetSystemEventsForTest);
 it.each([
   { name: "explicit notification", event: "notifications.changed", explicit: true },
   { name: "system-agent notification", event: "notifications.changed", explicit: false },
+  { name: "removed notification", event: "notifications.changed", explicit: true, removed: true },
   { name: "authorized exec completion", event: "exec.finished", explicit: true },
   { name: "unmatched exec completion", event: "exec.finished", explicit: true, denied: true },
-])("preserves the loaded global owner for $name", async ({ name, event, explicit, denied }) => {
-  requestHeartbeat.mockClear();
-  resetSystemEventsForTest();
-  await withOpenClawTestState(
-    { label: "node-event-owner", layout: "state-only" },
-    async (state) => {
+  { name: "rejected notification", event: "notifications.changed", explicit: true, rejected: true },
+  { name: "rejected exec completion", event: "exec.finished", explicit: true, rejected: true },
+])(
+  "preserves the loaded global owner for $name",
+  async ({ name, event, explicit, removed, denied, rejected }) => {
+    enqueueSessionEvent.mockClear();
+    resetSystemEventsForTest();
+    await withOpenClawTestState({ label: "node-owner", layout: "state-only" }, async (state) => {
       const config = {
         agents: {
           ownership: "explicit" as const,
@@ -45,12 +63,11 @@ it.each([
           { sessionId: `${agentId}-session`, updatedAt: 1 },
         );
       }
-      const authorizeNodeSystemRunEvent = vi.fn(() => !denied);
       const ctx: NodeEventContext = {
         deps: {},
         broadcast: () => {},
         nodeSendToSession: () => {},
-        nodeSubscribe: () => {},
+        nodeSubscribe: () => false,
         nodeUnsubscribe: () => {},
         broadcastVoiceWakeChanged: () => {},
         addChatRun: () => {},
@@ -62,18 +79,26 @@ it.each([
           throw new Error("Unexpected health refresh");
         },
         loadGatewayModelCatalog: async () => [],
-        authorizeNodeSystemRunEvent,
+        authorizeNodeSystemRunEvent: () => !denied,
         logGateway: { warn: vi.fn() },
       };
       const runId = `node-owner-${name}`;
-      const result = await handleNodeEvent(
+      if (rejected) {
+        enqueueSystemEventEntry("Unrelated pending occurrence", {
+          sessionKey: "agent:research:global",
+        });
+        enqueueSessionEvent.mockImplementationOnce(() => {
+          throw new Error("Session event admission rejected");
+        });
+      }
+      const request = handleNodeEvent(
         ctx,
         "node-owner",
         {
           event,
           payloadJSON: JSON.stringify({
             ...(explicit ? { sessionKey: "agent:research:main" } : {}),
-            change: "posted",
+            change: removed ? "removed" : "posted",
             key: "notification-owner",
             title: "Owned notification",
             runId,
@@ -83,46 +108,49 @@ it.each([
         },
         { connId: "owner-connection" },
       );
+      let result;
+      if (rejected) {
+        await expect(request).rejects.toThrow("Session event admission rejected");
+      } else {
+        result = await request;
+      }
 
       expect(peekSystemEvents("agent:main:global")).toEqual([]);
-      if (event === "exec.finished") {
-        expect(authorizeNodeSystemRunEvent).toHaveBeenCalledExactlyOnceWith({
-          nodeId: "node-owner",
-          connId: "owner-connection",
-          runId,
-          sessionKey: "agent:research:main",
-          event: "exec.finished",
-        });
-      }
-      if (denied) {
-        expect(result).toMatchObject({ handled: false, reason: "unmatched_exec_event" });
-        expect(peekSystemEvents("agent:research:global")).toEqual([]);
-        expect(requestHeartbeat).not.toHaveBeenCalled();
-        return;
-      }
-      expect(result).toBeUndefined();
-      expect(peekSystemEvents("agent:research:global")).toEqual([
-        expect.stringContaining(
-          event === "exec.finished" ? "owned exec result" : "Owned notification",
-        ),
-      ]);
-      expect(requestHeartbeat).toHaveBeenCalledExactlyOnceWith(
-        event === "exec.finished"
-          ? {
-              source: "exec-event",
-              intent: "event",
-              reason: "exec-event",
-              coalesceMs: 0,
-              agentId: "research",
-            }
-          : {
-              source: "notifications-event",
-              intent: "event",
-              reason: "notifications-event",
-              agentId: "research",
-              sessionKey: "global",
-            },
+      expect(result).toEqual(
+        denied
+          ? expect.objectContaining({ handled: false, reason: "unmatched_exec_event" })
+          : undefined,
       );
-    },
-  );
-});
+      const notificationText = removed ? "Notification removed" : "Owned notification";
+      const text = event === "exec.finished" ? "owned exec result" : notificationText;
+      expect(peekSystemEvents("agent:research:global")).toEqual(
+        rejected ? ["Unrelated pending occurrence"] : denied ? [] : [expect.stringContaining(text)],
+      );
+      const handoff = {
+        source: event === "exec.finished" ? "node" : "device",
+        agentId: "research",
+        sessionKey: "global",
+        expectedTarget: expect.objectContaining({
+          agentId: "research",
+          sessionKey: "global",
+          sessionId: "research-session",
+          toolsAllow:
+            event === "notifications.changed"
+              ? {
+                  mode: "exact",
+                  allow: ["canvas", "pdf", "tts", "view_image", "web_fetch", "web_search"],
+                }
+              : undefined,
+        }),
+      };
+      if (denied) {
+        expect(enqueueSessionEvent).not.toHaveBeenCalled();
+      } else {
+        expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining(text),
+          expect.objectContaining(handoff),
+        );
+      }
+    });
+  },
+);

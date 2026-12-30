@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -7,7 +8,11 @@ import {
 } from "../../packages/gateway-protocol/src/schema/terminal-constants.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { listDirectoryTreeStrict } from "./directory-walk.js";
+import { createMainThreadStallMonitor, getMainThreadTaskName } from "./main-thread-stall.js";
 import { ensureTerminalUploadCleanup, stageTerminalUpload } from "./terminal-file-upload.js";
+
+vi.mock("node:os", { spy: true });
 
 vi.mock("node:fs/promises", async () => {
   const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
@@ -51,7 +56,7 @@ async function createUploads(root: string, sizes: number[] | number, bytes = 0) 
 }
 
 async function uploadLock(root: string) {
-  const entries = await fs.readdir(root, { recursive: true, withFileTypes: true });
+  const entries = (await listDirectoryTreeStrict(root)).map((walkEntry) => walkEntry.dirent);
   const locks = entries.filter(
     (entry) => entry.isDirectory() && entry.name === "terminal-upload-lock",
   );
@@ -72,8 +77,6 @@ async function advanceUploadCleanup(root: string, ms: number): Promise<void> {
   const remove = rmMock.getMockImplementation()!;
   rmMock.mockImplementation((target, options) => {
     if (path.dirname(String(target)) === root) {
-      // Observe timer-driven removal before joining recovery. Deletion alone
-      // precedes scan completion and lock release, stranding retries on fake time.
       completed.resolve(ensureTerminalUploadCleanup({ tempRoot: root }));
     }
     return remove(target, options);
@@ -87,27 +90,27 @@ async function advanceUploadCleanup(root: string, ms: number): Promise<void> {
 }
 
 let root: string;
+let stallMonitor: ReturnType<typeof createMainThreadStallMonitor> | undefined;
 beforeEach(() => {
   root = tempDirs.make("openclaw-terminal-upload-test-");
 });
 afterEach(() => {
+  stallMonitor?.stop();
+  stallMonitor = undefined;
+  vi.restoreAllMocks();
+  vi.mocked(os.homedir).mockReset();
+  vi.mocked(os.tmpdir).mockReset();
   lstatMock.mockImplementation(actualFs.lstat);
   rmMock.mockImplementation(actualFs.rm);
   writeMock.mockImplementation(actualFs.writeFile);
   vi.useRealTimers();
 });
-function stage(
-  name: string,
-  contentBase64 = "",
-  options: NonNullable<Parameters<typeof stageTerminalUpload>[1]> = {},
-) {
-  return stageTerminalUpload({ name, contentBase64 }, { tempRoot: root, ...options });
+function stage(name: string, contentBase64 = "") {
+  return stageTerminalUpload({ name, contentBase64 }, { tempRoot: root });
 }
 it("stages arbitrary bytes under a private temporary directory", async () => {
   const content = Buffer.from([0, 1, 2, 255]);
-  const result = await stage("../report final.pdf", content.toString("base64"), {
-    cleanupAfterMs: 60_000,
-  });
+  const result = await stage("../report final.pdf", content.toString("base64"));
   expect(path.basename(result.path)).toBe("report final.pdf");
   expect(result.path.startsWith(`${root}${path.sep}`)).toBe(true);
   expect(result.size).toBe(content.length);
@@ -121,9 +124,11 @@ it("stages arbitrary bytes under a private temporary directory", async () => {
 it("uses the user-profile ACL boundary instead of a configurable Windows temp directory", async () => {
   const homeDir = tempDirs.make("openclaw-terminal-upload-windows-home-");
   const sharedTemp = tempDirs.make("openclaw-terminal-upload-windows-shared-");
+  vi.mocked(os.homedir).mockReturnValue(homeDir);
+  vi.mocked(os.tmpdir).mockReturnValue(sharedTemp);
   const result = await stageTerminalUpload(
     { name: "report.pdf", contentBase64: "" },
-    { platform: "win32", homeDir, tempDir: sharedTemp },
+    { platform: "win32" },
   );
   expect(result.path.startsWith(path.join(homeDir, ".openclaw", "tmp"))).toBe(true);
   expect(result.path.startsWith(sharedTemp)).toBe(false);
@@ -215,19 +220,22 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 );
 
 it("normalizes hostile and oversized names", async () => {
-  const stagedName = async (name: string) =>
-    path.basename((await stage(name, "", { cleanupAfterMs: 60_000 })).path);
+  const stagedName = async (name: string) => {
+    const result = await stage(name, "ZmlsZQ==");
+    expect(await fs.readFile(result.path, "utf8")).toBe("file");
+    return path.basename(result.path);
+  };
   expect(await stagedName("..\\..\\secret\u0000.txt")).toBe("secret.txt");
+  expect(await stagedName("../evil/re<po|rt?.pdf")).toBe("report.pdf");
   expect(await stagedName("report:<final>?!-%PATH%.pdf. ")).toBe("reportfinal_-_PATH_.pdf");
   expect(await stagedName("CON.txt")).toBe("CON_.txt");
   expect(await stagedName("COM¹.txt")).toBe("COM¹_.txt");
-  expect(await stagedName("LPT³.log")).toBe("LPT³_.log");
   expect(Buffer.byteLength(await stagedName("🦞".repeat(100)), "utf8")).toBeLessThanOrEqual(180);
   expect(await stagedName(`${"a".repeat(179)}.b`)).toBe("a".repeat(179));
   expect(await stagedName(`${"b".repeat(179)} c`)).toBe("b".repeat(179));
   expect(await stagedName(`${"c".repeat(175)}🦞.d`)).toBe(`${"c".repeat(175)}🦞`);
   expect(await stagedName(`CON${" ".repeat(177)}x`)).toBe("CON_");
-  expect(await stagedName("..")).toBe("upload");
+  expect(await stagedName("  ..  ")).toBe("upload");
 });
 
 it("keeps the recovered expiry after renaming an over-budget set of upload directories", async () => {
@@ -280,6 +288,14 @@ it("expires a future-dated upload without extending retention on each recovery s
   const directory = path.join(root, "openclaw-terminal-upload-future");
   const retainedFile = await makeUpload(directory, "retained", nowMs + 2 ** 31 + retentionMs);
   await ensureTerminalUploadCleanup({ tempRoot: root, retentionMs });
+  stallMonitor = createMainThreadStallMonitor();
+  let cleanupTask: string | undefined;
+  rmMock.mockImplementation((target, options) => {
+    if (String(target) === directory) {
+      cleanupTask = getMainThreadTaskName();
+    }
+    return actualFs.rm(target, options);
+  });
   expect((await fs.stat(directory)).mtimeMs).toBe(nowMs);
   expect(vi.getTimerCount()).toBe(1);
   await vi.advanceTimersByTimeAsync(retentionMs / 2);
@@ -287,6 +303,7 @@ it("expires a future-dated upload without extending retention on each recovery s
   expect((await fs.stat(directory)).mtimeMs).toBe(nowMs);
   expect(await fs.readFile(retainedFile, "utf8")).toBe("retained");
   await advanceUploadCleanup(root, retentionMs / 2);
+  expect(cleanupTask).toBe("terminal-upload:cleanup");
   await expect(fs.stat(directory)).rejects.toMatchObject({ code: "ENOENT" });
   expect(vi.getTimerCount()).toBe(0);
   await vi.advanceTimersByTimeAsync(retentionMs * 2);

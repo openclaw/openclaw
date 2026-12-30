@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import pLimit from "p-limit";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { formatHostForUrl } from "./net/hostname.js";
 import { isTailnetIPv4 } from "./tailnet.js";
 import { MAX_TCP_PORT, parseTcpPort } from "./tcp-port.js";
 import { resolveWideAreaDiscoveryDomain } from "./widearea-dns.js";
@@ -38,7 +39,7 @@ export type GatewayDiscoveryResolvedEndpoint = {
 export function resolveGatewayDiscoveryEndpoint(
   beacon: GatewayBonjourBeacon,
 ): GatewayDiscoveryResolvedEndpoint | null {
-  const host = beacon.host?.trim();
+  const host = beacon.host?.trim().replace(/^\[([^\]]+)\]$/, "$1");
   const port = beacon.port;
   if (
     !host ||
@@ -54,14 +55,25 @@ export function resolveGatewayDiscoveryEndpoint(
     host,
     port,
     gatewayTlsFingerprintSha256: beacon.gatewayTlsFingerprintSha256,
-    wsUrl: `${scheme}://${host}:${port}`,
+    wsUrl: `${scheme}://${formatHostForUrl(host)}:${port}`,
   };
 }
 
 type GatewayBonjourDiscoverOpts = {
   timeoutMs?: number;
   wideAreaDomain?: string | null;
+  deadlineMs?: number;
+  signal?: AbortSignal;
 };
+
+function remainingDiscoveryMs(timeoutMs: number, opts: GatewayBonjourDiscoverOpts): number {
+  return opts.signal?.aborted
+    ? 0
+    : Math.max(
+        0,
+        Math.min(timeoutMs, Math.ceil((opts.deadlineMs ?? Infinity) - performance.now())),
+      );
+}
 
 const DEFAULT_TIMEOUT_MS = 2000;
 const GATEWAY_SERVICE_TYPE = "_openclaw-gw._tcp";
@@ -84,19 +96,15 @@ function decodeDnsSdEscapes(value: string): string {
   return Buffer.concat(parts).toString("utf8");
 }
 
-function parseDigTxt(stdout: string): string[] {
-  // Each dig +short TXT line contains one or more quoted strings.
-  return stdout
-    .split("\n")
-    .flatMap((line) =>
-      Array.from(line.matchAll(/"([^"]*)"/g), (match) =>
-        (match[1] ?? "").replaceAll("\\\\", "\\").replaceAll('\\"', '"').replaceAll("\\n", "\n"),
-      ),
-    );
+function decodeDnsSdTxtEscapes(value: string): string {
+  return value.replace(
+    /\\\\\\\\|\\\\x([0-9a-f]{2})|\\(.)/gi,
+    (_match, hex: string | undefined, escaped: string | undefined) =>
+      hex !== undefined ? String.fromCharCode(Number.parseInt(hex, 16)) : (escaped ?? "\\"),
+  );
 }
 
 function parseDigSrv(stdout: string): { host: string; port: number } | null {
-  // dig +short SRV: "0 0 18790 host.domain."
   const line = stdout
     .split("\n")
     .map((l) => l.trim())
@@ -155,7 +163,10 @@ function parseTailscaleStatusIPv4s(stdout: string): string[] {
   return uniqueStrings(out);
 }
 
-function parseTxtTokens(tokens: string[]): Record<string, string> {
+function parseTxtTokens(
+  tokens: string[],
+  decodeValue?: (value: string) => string,
+): Record<string, string> {
   const txt: Record<string, string> = {};
   for (const token of tokens) {
     const idx = token.indexOf("=");
@@ -163,7 +174,8 @@ function parseTxtTokens(tokens: string[]): Record<string, string> {
       continue;
     }
     const key = token.slice(0, idx).trim();
-    const value = decodeDnsSdEscapes(token.slice(idx + 1).trim());
+    const rawValue = token.slice(idx + 1);
+    const value = decodeValue ? decodeValue(rawValue) : decodeDnsSdEscapes(rawValue.trim());
     if (!key) {
       continue;
     }
@@ -190,28 +202,39 @@ function applyBeaconTxt(beacon: GatewayBonjourBeacon, txt: Record<string, string
 }
 
 function parseDnsSdBrowse(stdout: string): string[] {
-  const instances = new Set<string>();
+  const instances = new Map<string, Set<string>>();
   for (const raw of stdout.split("\n")) {
-    const line = raw.trim();
-    if (!line || !line.includes(GATEWAY_SERVICE_TYPE)) {
+    const match = raw
+      .trim()
+      .match(/(?:^|\s)(Add|Rmv)\s+\S+\s+(\S+)\s+(\S+)\s+_openclaw-gw\._tcp\.?\s+(.+)$/);
+    if (!match?.[4]) {
       continue;
     }
-    if (!line.includes("Add")) {
-      continue;
-    }
-    const match = line.match(/_openclaw-gw\._tcp\.?\s+(.+)$/);
-    if (match?.[1]) {
-      instances.add(decodeDnsSdEscapes(match[1].trim()));
+    const instance = decodeDnsSdEscapes(match[4].trim());
+    const key = JSON.stringify([match[2], match[3]]);
+    const active = instances.get(instance);
+    if (match[1] === "Add") {
+      if (active) {
+        active.add(key);
+      } else {
+        instances.set(instance, new Set([key]));
+      }
+    } else if (active) {
+      active.delete(key);
+      if (active.size === 0) {
+        instances.delete(instance);
+      }
     }
   }
-  return Array.from(instances.values());
+  return Array.from(instances.keys());
 }
 
 function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjourBeacon {
   const decodedInstanceName = decodeDnsSdEscapes(instanceName);
   const beacon: GatewayBonjourBeacon = { instanceName: decodedInstanceName };
   let txt: Record<string, string> = {};
-  for (const raw of stdout.split("\n")) {
+  const lines = stdout.split("\n");
+  for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (!line) {
       continue;
@@ -225,18 +248,20 @@ function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjour
       if (match?.[2]) {
         beacon.port = parseTcpPort(match[2]) ?? undefined;
       }
-      continue;
-    }
-
-    if (line.startsWith("txt") || line.includes("txtvers=")) {
-      const tokens = line.split(/\s+/).filter(Boolean);
-      txt = parseTxtTokens(tokens);
+      if (match) {
+        const record = lines[index + 1];
+        const tokens =
+          record?.startsWith(" ") && !/^ [0-9]:[0-9]{2}:[0-9]{2}[.][0-9]{3} {2}/.test(record)
+            ? (record.match(/(?:\\.|[^ \r\n\\])+/g) ?? [])
+            : [];
+        txt = parseTxtTokens(tokens, decodeDnsSdTxtEscapes);
+      }
     }
   }
 
   beacon.txt = Object.keys(txt).length ? txt : undefined;
   if (txt.displayName) {
-    beacon.displayName = decodeDnsSdEscapes(txt.displayName);
+    beacon.displayName = txt.displayName;
   }
   if (txt.lanHost) {
     beacon.lanHost = txt.lanHost;
@@ -252,16 +277,26 @@ function parseDnsSdResolve(stdout: string, instanceName: string): GatewayBonjour
 async function discoverViaDnsSd(
   domain: string,
   timeoutMs: number,
+  opts: GatewayBonjourDiscoverOpts,
 ): Promise<GatewayBonjourBeacon[]> {
+  const browseBudget = remainingDiscoveryMs(timeoutMs, opts);
+  if (browseBudget <= 0) {
+    return [];
+  }
   const browse = await runCommandWithTimeout(["dns-sd", "-B", GATEWAY_SERVICE_TYPE, domain], {
-    timeoutMs,
+    timeoutMs: browseBudget,
+    signal: opts.signal,
   });
   const instances = parseDnsSdBrowse(browse.stdout);
   const results: GatewayBonjourBeacon[] = [];
   for (const instance of instances) {
+    const budget = remainingDiscoveryMs(timeoutMs, opts);
+    if (budget <= 0) {
+      break;
+    }
     const resolved = await runCommandWithTimeout(
       ["dns-sd", "-L", instance, GATEWAY_SERVICE_TYPE, domain],
-      { timeoutMs },
+      { timeoutMs: budget, signal: opts.signal },
     );
     results.push({ ...parseDnsSdResolve(resolved.stdout, instance), domain });
   }
@@ -271,27 +306,30 @@ async function discoverViaDnsSd(
 async function discoverWideAreaViaTailnetDns(
   domain: string,
   timeoutMs: number,
+  opts: GatewayBonjourDiscoverOpts,
 ): Promise<GatewayBonjourBeacon[]> {
   if (!domain || domain === "local.") {
     return [];
   }
   const startedAt = Date.now();
-  const remainingMs = () => timeoutMs - (Date.now() - startedAt);
+  const remainingMs = () => remainingDiscoveryMs(timeoutMs - (Date.now() - startedAt), opts);
 
   const tailscaleCandidates = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
   let ips: string[] = [];
   for (const candidate of tailscaleCandidates) {
+    if (remainingMs() <= 0) {
+      break;
+    }
     try {
       const res = await runCommandWithTimeout([candidate, "status", "--json"], {
         timeoutMs: Math.max(1, Math.min(700, remainingMs())),
+        signal: opts.signal,
       });
       ips = parseTailscaleStatusIPv4s(res.stdout);
       if (ips.length > 0) {
         break;
       }
-    } catch {
-      // ignore
-    }
+    } catch {}
   }
   if (ips.length === 0) {
     return [];
@@ -300,7 +338,6 @@ async function discoverWideAreaViaTailnetDns(
     return [];
   }
 
-  // Keep scans bounded: this is a fallback and should not block long.
   ips = ips.slice(0, 40);
 
   const probeName = `${GATEWAY_SERVICE_TYPE}.${domain.replace(/\.$/, "")}`;
@@ -319,16 +356,14 @@ async function discoverWideAreaViaTailnetDns(
     try {
       const probe = await runCommandWithTimeout(
         ["dig", "+short", "+time=1", "+tries=1", `@${ip}`, probeName, "PTR"],
-        { timeoutMs: Math.max(1, Math.min(250, budget)) },
+        { timeoutMs: Math.max(1, Math.min(250, budget)), signal: opts.signal },
       );
       const lines = normalizeStringEntries(probe.stdout.split("\n"));
       if (lines.length > 0) {
         nameserver = ip;
         ptrs = lines;
       }
-    } catch {
-      // ignore
-    }
+    } catch {}
   });
 
   if (!nameserver || ptrs.length === 0) {
@@ -353,7 +388,7 @@ async function discoverWideAreaViaTailnetDns(
 
     const srv = await runCommandWithTimeout(
       ["dig", "+short", "+time=1", "+tries=1", nameserverArg, ptrName, "SRV"],
-      { timeoutMs: Math.max(1, Math.min(350, budget)) },
+      { timeoutMs: Math.max(1, Math.min(350, budget)), signal: opts.signal },
     ).catch(() => null);
     const srvParsed = srv ? parseDigSrv(srv.stdout) : null;
     if (!srvParsed) {
@@ -375,9 +410,15 @@ async function discoverWideAreaViaTailnetDns(
 
     const txt = await runCommandWithTimeout(
       ["dig", "+short", "+time=1", "+tries=1", nameserverArg, ptrName, "TXT"],
-      { timeoutMs: Math.max(1, Math.min(350, txtBudget)) },
+      { timeoutMs: Math.max(1, Math.min(350, txtBudget)), signal: opts.signal },
     ).catch(() => null);
-    const txtTokens = txt ? parseDigTxt(txt.stdout) : [];
+    const txtTokens = (txt?.stdout ?? "")
+      .split("\n")
+      .flatMap((line) =>
+        Array.from(line.matchAll(/"([^"]*)"/g), (match) =>
+          (match[1] ?? "").replaceAll("\\\\", "\\").replaceAll('\\"', '"').replaceAll("\\n", "\n"),
+        ),
+      );
     const txtMap = txtTokens.length > 0 ? parseTxtTokens(txtTokens) : {};
 
     beacon.displayName = txtMap.displayName || beacon.displayName;
@@ -461,13 +502,17 @@ function parseAvahiBrowse(stdout: string): GatewayBonjourBeacon[] {
 async function discoverViaAvahi(
   domain: string,
   timeoutMs: number,
+  opts: GatewayBonjourDiscoverOpts,
 ): Promise<GatewayBonjourBeacon[]> {
   const args = ["avahi-browse", "-rt", GATEWAY_SERVICE_TYPE];
   if (domain && domain !== "local.") {
-    // avahi-browse wants a plain domain (no trailing dot)
     args.push("-d", domain.replace(/\.$/, ""));
   }
-  const browse = await runCommandWithTimeout(args, { timeoutMs });
+  const budget = remainingDiscoveryMs(timeoutMs, opts);
+  if (budget <= 0) {
+    return [];
+  }
+  const browse = await runCommandWithTimeout(args, { timeoutMs: budget, signal: opts.signal });
   return parseAvahiBrowse(browse.stdout).map((beacon) => Object.assign({}, beacon, { domain }));
 }
 
@@ -484,7 +529,9 @@ export async function discoverGatewayBeacons(
   if (!discover) {
     return [];
   }
-  const perDomain = await Promise.allSettled(domains.map((domain) => discover(domain, timeoutMs)));
+  const perDomain = await Promise.allSettled(
+    domains.map((domain) => discover(domain, timeoutMs, opts)),
+  );
   const discovered = perDomain.flatMap((result) =>
     result.status === "fulfilled" ? result.value : [],
   );
@@ -493,7 +540,9 @@ export async function discoverGatewayBeacons(
     wideAreaDomain &&
     !discovered.some((beacon) => beacon.domain === wideAreaDomain)
   ) {
-    const fallback = await discoverWideAreaViaTailnetDns(wideAreaDomain, timeoutMs).catch(() => []);
+    const fallback = await discoverWideAreaViaTailnetDns(wideAreaDomain, timeoutMs, opts).catch(
+      () => [],
+    );
     return [...discovered, ...fallback];
   }
   return discovered;

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { FsSafeError, type Root } from "../../infra/fs-safe.js";
-import { hasNodeErrorCode } from "../../infra/path-guards.js";
+import { FsSafeError, root as openFsSafeRoot, type Root } from "../../infra/fs-safe.js";
+import { lstatIfExists } from "../../infra/path-existence.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import type { createStagedInputPathMatcher } from "../../media/staged-inputs.js";
 import type { WorkspaceNode } from "./workspace-manifest-comparison.js";
@@ -32,8 +32,6 @@ export async function removeEmptyWorkspaceDirectory(root: Root, entryPath: strin
     throw error;
   }
   if (children.length > 0) {
-    // Conflicted descendants deliberately keep their containing directory
-    // even when the cloud result removed that directory.
     return;
   }
   try {
@@ -52,12 +50,7 @@ export async function removeEmptyWorkspaceDirectory(root: Root, entryPath: strin
 
 export async function localWorkspaceNode(root: string, entryPath: string): Promise<WorkspaceNode> {
   const absolute = localPath(root, entryPath);
-  const stats = await fs.lstat(absolute).catch((error: unknown) => {
-    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
-      return undefined;
-    }
-    throw error;
-  });
+  const stats = await lstatIfExists(absolute);
   if (!stats) {
     return undefined;
   }
@@ -81,12 +74,10 @@ export async function localWorkspaceNode(root: string, entryPath: string): Promi
 async function fileEntryMatches(
   absolute: string,
   entry: Extract<WorkerWorkspaceManifestEntry, { type: "file" }>,
-  root?: string,
 ): Promise<boolean> {
   const snapshot = await computeWorkspaceFileSnapshot(
     absolute,
     MAX_RECONCILIATION_FILE_BYTES,
-    root,
   ).catch((error: unknown) => {
     if (error instanceof WorkerTaskError) {
       throw error;
@@ -118,14 +109,33 @@ export async function absoluteEntryMatches(
   return await fileEntryMatches(absolute, entry);
 }
 
-export async function entryMatches(
-  root: string,
-  entry: WorkerWorkspaceManifestEntry,
-): Promise<boolean> {
-  if (entry.type === "symlink") {
-    return await absoluteEntryMatches(localPath(root, entry.path), entry);
+export async function removeCutOffWorkspaceFile(params: {
+  root: string;
+  stagingRoot: string;
+  appliedEntries: readonly WorkerWorkspaceManifestEntry[];
+  error: unknown;
+  assertCurrent?: () => void;
+}): Promise<void> {
+  const message = params.error instanceof Error ? params.error.message : "";
+  const matches = params.appliedEntries.filter((candidate) =>
+    message.includes(`failed to write to '${candidate.path}': `),
+  );
+  const entry = matches.length === 1 ? matches[0] : undefined;
+  if (!entry) {
+    return;
   }
-  return await fileEntryMatches(localPath(root, entry.path), entry, root);
+  const absolute = localPath(params.root, entry.path);
+  if (!(await lstatIfExists(absolute))?.isFile()) {
+    return;
+  }
+  const written = await fs.readFile(absolute);
+  const complete = await fs.readFile(localPath(params.stagingRoot, entry.path));
+  if (written.length < complete.length && complete.subarray(0, written.length).equals(written)) {
+    const workspaceRoot = await openFsSafeRoot(params.root, {
+      assertBeforeMutation: params.assertCurrent,
+    });
+    await workspaceRoot.remove(entry.path);
+  }
 }
 
 export async function readWorkspaceTreeFile(params: {
@@ -173,6 +183,7 @@ export async function directoryContainsOnlyWorkspaceEntries(
   directory: string,
   isRetainedInput: ReturnType<typeof createStagedInputPathMatcher>,
   journal?: { paths: ReadonlySet<string>; directories: ReadonlySet<string> },
+  excludeBuildCaches = false,
 ): Promise<boolean> {
   let foundEntry = false;
   for (const name of await fs.readdir(localPath(root, directory))) {
@@ -180,7 +191,7 @@ export async function directoryContainsOnlyWorkspaceEntries(
     if (isRuntimeOwnedWorkspacePath(child)) {
       return false;
     }
-    if (!isDerivedWorkspacePath(child, await isRetainedInput(child))) {
+    if (!isDerivedWorkspacePath(child, await isRetainedInput(child), excludeBuildCaches)) {
       const stats = await fs.lstat(localPath(root, child));
       if (stats.isDirectory() && !stats.isSymbolicLink()) {
         if (
@@ -189,6 +200,7 @@ export async function directoryContainsOnlyWorkspaceEntries(
             child,
             isRetainedInput,
             journal?.directories.has(child) ? journal : undefined,
+            excludeBuildCaches,
           ))
         ) {
           return false;
@@ -199,7 +211,5 @@ export async function directoryContainsOnlyWorkspaceEntries(
     }
     foundEntry = true;
   }
-  // Journal-owned directories may be empty; an unlisted directory must contain
-  // derived content before it can be treated as disposable residue.
   return journal !== undefined || foundEntry;
 }

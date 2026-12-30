@@ -2,8 +2,10 @@ import { isParentOwnedBackgroundAcpSession } from "@openclaw/acp-core/session-in
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { withAcpSessionEntryRead } from "../../acp/runtime/session-meta-read.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import { logVerbose } from "../../globals.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
+import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import {
   copyReplyPayloadMetadata,
@@ -17,7 +19,7 @@ import {
   loadReplyMediaPathsRuntime,
   loadRouteReplyRuntime,
 } from "./dispatch-from-config.runtime-loaders.js";
-import { resolveReplyPolicyConversationType } from "./get-reply-conversation-type.js";
+import { resolveRoutedReplyDeliveryOutcome } from "./reply-dispatch-outcome.js";
 import type { ReplyDispatchKind, ReplyDispatchOperation } from "./reply-dispatcher.types.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
 import {
@@ -25,11 +27,23 @@ import {
   resolveReplyDeliveryAccountId,
   resolveReplyToMode,
 } from "./reply-threading.js";
+import { captureInboundRequesterOrigin } from "./reply-tool-authority-inbound.js";
 import type { ResponsePrefixContext } from "./response-prefix-template.js";
-import { resolveReplyRoutingDecision } from "./routing-policy.js";
+import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
+
+function resolveReplyPolicyConversationType(ctx: GatherDispatchRequestReadyState["ctx"]) {
+  const sourceSessionKey = ctx.SessionKey;
+  const targetSessionKey = resolveCommandTurnTargetSessionKey(ctx);
+  if (targetSessionKey && targetSessionKey !== sourceSessionKey) {
+    return undefined;
+  }
+  const chatType = normalizeChatType(ctx.ChatType);
+  return chatType === "channel" ? "group" : chatType;
+}
 
 export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyState) {
   const {
+    boundAcpDispatchSessionKey,
     cfg,
     ctx,
     groupId,
@@ -38,55 +52,65 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     sessionStoreEntry,
     turnLedger,
   } = state;
-  const assertPreparationCurrent = () => {
-    state.getPreDispatchAbortSignal()?.throwIfAborted();
-    state.params.replyOptions?.operatorAuthority?.assertCurrent();
-  };
-  // Delivery uses the current parent fields after gather's runtime preparation.
-  // A session without a parent cannot need the ACP child-delivery restriction.
-  const suppressAcpChildUserDelivery = sessionStoreEntry.sessionKey
-    ? await withAcpSessionEntryRead(
-        {
-          cfg,
-          agentId: sessionStoreEntry.agentId,
-          sessionKey: sessionStoreEntry.sessionKey,
-          assertCurrent: assertPreparationCurrent,
-        },
-        (session) =>
-          isParentOwnedBackgroundAcpSession(
-            session?.entry ? { ...session.entry, acp: session.acp } : undefined,
-          ),
-        {
-          includeMetadata: (entry) =>
-            Boolean(
-              normalizeOptionalString(entry?.spawnedBy) ||
-              normalizeOptionalString(entry?.parentSessionKey),
+  const assertPreparationCurrent = () => state.getPreDispatchAbortSignal()?.throwIfAborted();
+  const suppressAcpChildUserDelivery =
+    sessionStoreEntry.sessionKey && sessionStoreEntry.sessionKey !== boundAcpDispatchSessionKey
+      ? await withAcpSessionEntryRead(
+          {
+            cfg,
+            agentId: sessionStoreEntry.agentId,
+            sessionKey: sessionStoreEntry.sessionKey,
+            assertCurrent: assertPreparationCurrent,
+          },
+          (session) =>
+            isParentOwnedBackgroundAcpSession(
+              session?.entry ? { ...session.entry, acp: session.acp } : undefined,
             ),
-        },
-      )
-    : false;
+          {
+            includeMetadata: (entry) =>
+              Boolean(
+                normalizeOptionalString(entry?.spawnedBy) ||
+                normalizeOptionalString(entry?.parentSessionKey),
+              ),
+          },
+        )
+      : false;
   assertPreparationCurrent();
   const effectiveExplicitDeliverRoute =
     ctx.ExplicitDeliverRoute === true || replyRoute.inheritedExternalRoute === true;
-  const resolveRouting = (isRoutableChannel: (channel: string | undefined) => boolean) =>
-    resolveReplyRoutingDecision({
-      provider: ctx.Provider,
-      surface: ctx.Surface,
-      explicitDeliverRoute: effectiveExplicitDeliverRoute,
-      originatingChannel: replyRoute.channel,
-      originatingTo: replyRoute.to,
-      suppressDirectUserDelivery: suppressAcpChildUserDelivery,
-      isRoutableChannel,
-    });
+  const resolveRouting = (isRoutableChannel: (channel: string | undefined) => boolean) => {
+    const originatingChannel = normalizeMessageChannel(replyRoute.channel);
+    const providerChannel = normalizeMessageChannel(ctx.Provider);
+    const surfaceChannel = normalizeMessageChannel(ctx.Surface);
+    const resolvedSurface = providerChannel ?? surfaceChannel;
+    const internalWebchatTurn =
+      resolvedSurface === INTERNAL_MESSAGE_CHANNEL &&
+      (surfaceChannel === INTERNAL_MESSAGE_CHANNEL || !surfaceChannel) &&
+      !effectiveExplicitDeliverRoute;
+    const routeToOriginating = Boolean(
+      !suppressAcpChildUserDelivery &&
+      !internalWebchatTurn &&
+      isRoutableChannel(originatingChannel) &&
+      replyRoute.to &&
+      originatingChannel !== resolvedSurface,
+    );
+    return {
+      originatingChannel,
+      currentSurface: resolvedSurface,
+      isInternalWebchatTurn: internalWebchatTurn,
+      shouldRouteToOriginating: routeToOriginating,
+      shouldSuppressTyping:
+        suppressAcpChildUserDelivery ||
+        routeToOriginating ||
+        originatingChannel === INTERNAL_MESSAGE_CHANNEL,
+    };
+  };
   const {
     currentSurface: normalizedCurrentSurface,
     isInternalWebchatTurn,
     shouldRouteToOriginating: hasRouteReplyCandidate,
   } = resolveRouting(Boolean);
-  const routeReplyRuntime =
-    hasRouteReplyCandidate && !state.replyOperationRunState.heartbeat
-      ? await loadRouteReplyRuntime()
-      : undefined;
+  const routeReplyRuntime = hasRouteReplyCandidate ? await loadRouteReplyRuntime() : undefined;
   const {
     originatingChannel: routeReplyChannel,
     currentSurface,
@@ -94,8 +118,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     shouldSuppressTyping,
   } = resolveRouting(routeReplyRuntime?.isRoutableChannel ?? (() => false));
   const routeReplyTo = replyRoute.to;
-  // Durable intent identifies an outbound write; it never authorizes a new
-  // destination or bypasses private-webchat and parent-owned-session fences.
   const canRouteDurableBlockReply = Boolean(
     !suppressAcpChildUserDelivery &&
     !isInternalWebchatTurn &&
@@ -103,11 +125,9 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     routeReplyTo &&
     routeReplyChannel === normalizedCurrentSurface,
   );
-  // Heartbeat's custom dispatcher routes the reply, but synthesis still needs its destination.
-  const deliveryChannel =
-    shouldRouteToOriginating || state.replyOperationRunState.heartbeat
-      ? (routeReplyChannel ?? currentSurface)
-      : currentSurface;
+  const deliveryChannel = shouldRouteToOriginating
+    ? (routeReplyChannel ?? currentSurface)
+    : currentSurface;
   const { preparedTtsPreferences, getDispatchReplyOperation } = state;
   const maybeApplyTtsWithFinalizationLease = async (
     payload: ReplyPayload,
@@ -121,8 +141,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       accountId: replyRoute.accountId,
     };
     const replyOperation = getDispatchReplyOperation();
-    // Provider fallbacks can outlive the default lease, but remain bounded by
-    // the same hard no-progress ceiling used for stale run takeover.
     const finishFinalizationWork = replyOperation
       ? beginReplyOperationFinalizationWork(replyOperation, RUN_STALE_TAKEOVER_MS)
       : undefined;
@@ -157,17 +175,16 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       normalizeReplyMediaPaths = createReplyMediaPathNormalizer({
         cfg,
         agentId: state.sessionAgentId,
-        sessionKey: state.acpDispatchSessionKey,
+        sessionKey: resolveRuntimePolicySessionKey({
+          agentId: state.sessionAgentId,
+          cfg,
+          ctx,
+          sessionKey: state.acpDispatchSessionKey,
+        }),
         workspaceDir: state.workspaceDir,
         messageProvider: deliveryChannel,
         accountId: replyContextAccountId,
-        groupId,
-        groupChannel: ctx.GroupChannel,
-        groupSpace: ctx.GroupSpace,
-        requesterSenderId: ctx.SenderId,
-        requesterSenderName: ctx.SenderName,
-        requesterSenderUsername: ctx.SenderUsername,
-        requesterSenderE164: ctx.SenderE164,
+        requesterOrigin: captureInboundRequesterOrigin(ctx),
       });
     }
     return await normalizeReplyMediaPaths(payload);
@@ -201,9 +218,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       return null;
     }
     markInboundDedupeReplayUnsafe();
-    // Outbound session.key must match the session key used by the agent
-    // runtime that produced this payload, so agent_end and message delivery
-    // hooks expose the same canonical key for native command redirects.
     const agentRuntimeSessionKey =
       options?.sessionKey ??
       (ctx.CommandSource === "native"
@@ -241,8 +255,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       operation.kind === "prepared"
         ? await runtime.routePreparedReply({ ...routeParams, plan: operation.plan })
         : await runtime.routeReply({ ...routeParams, payload });
-    // Routed sends settle here: the transport result is the settlement. This is
-    // the single routed choke point, so every routed lane feeds the turn ledger.
     turnLedger.recordRoutedDelivery(options?.kind ?? "final", payload, result);
     if (result.delivered && !result.ambiguous) {
       state.getDispatchReplyOperation()?.watchdog.progress("finalization", "reply:routed_delivery");
@@ -255,8 +267,9 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     options?: Parameters<typeof routeReplyOperationToOriginating>[1],
   ) => routeReplyOperationToOriginating({ kind: "raw", payload }, options);
 
-  const isRoutedReplyDelivered = (result: { delivered: boolean; ambiguous?: boolean }) =>
-    result.delivered && result.ambiguous !== true;
+  const isRoutedReplyDelivered = (
+    result: Parameters<typeof resolveRoutedReplyDeliveryOutcome>[0],
+  ) => resolveRoutedReplyDeliveryOutcome(result) === "delivered";
 
   const sendReplyOperationAsync = async (
     operation: ReplyDispatchOperation,
@@ -300,8 +313,6 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
     mode: "additive" | "terminal",
     transcriptOwner?: PluginBindingTranscriptOwner,
   ): Promise<boolean> => {
-    // Metadata is delivery-specific. Keep it off the plugin-owned payload so a
-    // reused reply object cannot carry a stale transcript owner into a later turn.
     const bindingPayload = setReplyPayloadMetadata(
       copyReplyPayloadMetadata(payload, { ...payload }),
       {

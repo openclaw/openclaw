@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { parseModelCatalogRef } from "./model-catalog-refs.js";
 import {
   normalizeGooglePreviewModelId,
+  normalizeHostedGoogleModelId,
   normalizeTogetherModelId,
 } from "./provider-model-id-normalize.js";
 
@@ -37,16 +38,19 @@ export function collectManifestModelIdNormalizationPolicies(
   return policies;
 }
 
-/** Replace the process-local manifest normalization policy snapshot. */
 export function setCurrentManifestModelIdNormalizationPolicies(
   policies: ReadonlyMap<string, ManifestModelIdNormalizationProvider> | undefined,
 ): void {
   currentManifestModelIdNormalizationPolicies = policies;
 }
 
-/** Join a provider prefix and model id with exactly one slash. */
 function formatPrefixedModelId(prefix: string, modelId: string): string {
   return `${prefix.replace(/\/+$/u, "")}/${modelId.replace(/^\/+/u, "")}`;
+}
+
+function resolveModelAlias(aliases: Record<string, string> | undefined, model: string): string {
+  const key = normalizeLowercaseStringOrEmpty(model);
+  return aliases && Object.hasOwn(aliases, key) ? (aliases[key] ?? model) : model;
 }
 
 export function stripSelfProviderModelPrefix(provider: string, model: string): string {
@@ -82,7 +86,7 @@ export function normalizeProviderModelIdWithPolicies(params: {
     }
   }
 
-  modelId = policy.aliases?.[normalizeLowercaseStringOrEmpty(modelId)] ?? modelId;
+  modelId = resolveModelAlias(policy.aliases, modelId);
 
   if (!modelId.includes("/")) {
     for (const rule of policy.prefixWhenBareAfterAliasStartsWith ?? []) {
@@ -112,7 +116,6 @@ export function normalizeBuiltInProviderModelId(provider: string, model: string)
     return trimmed && !trimmed.includes("/") ? `${normalizedProvider}/${trimmed}` : model;
   }
   if (normalizedProvider === "anthropic") {
-    // Mirror the Anthropic manifest aliases for callers that skip manifest normalization.
     const anthropicAliases: Record<string, string> = {
       fable: "claude-fable-5-1",
       "fable-5": "claude-fable-5",
@@ -121,22 +124,26 @@ export function normalizeBuiltInProviderModelId(provider: string, model: string)
       haiku: "claude-haiku-5-5",
       "haiku-5.5": "claude-haiku-5-5",
       "haiku-5-5": "claude-haiku-5-5",
+      "opus-5.6": "claude-opus-5-6",
+      "opus-5-6": "claude-opus-5-6",
       "opus-5.5": "claude-opus-5-5",
       "opus-5-5": "claude-opus-5-5",
       "opus-5": "claude-opus-5",
-      opus: "claude-opus-5-5",
+      opus: "claude-opus-5-6",
       "opus-4.8": "claude-opus-4-8",
       "opus-4.7": "claude-opus-4-7",
       "opus-4.6": "claude-opus-4-6",
       "mythos-5": "claude-mythos-5",
+      "sonnet-5.6": "claude-sonnet-5-6",
+      "sonnet-5-6": "claude-sonnet-5-6",
       "sonnet-5.5": "claude-sonnet-5-5",
       "sonnet-5-5": "claude-sonnet-5-5",
       "sonnet-5": "claude-sonnet-5",
-      sonnet: "claude-sonnet-5-5",
+      sonnet: "claude-sonnet-5-6",
       "sonnet-4.6": "claude-sonnet-4-6",
     };
     const providerModel = stripSelfProviderModelPrefix(normalizedProvider, model);
-    return anthropicAliases[normalizeLowercaseStringOrEmpty(providerModel)] ?? providerModel;
+    return resolveModelAlias(anthropicAliases, providerModel);
   }
   if (normalizedProvider === "vercel-ai-gateway") {
     const vercelAliases: Record<string, string> = {
@@ -145,7 +152,7 @@ export function normalizeBuiltInProviderModelId(provider: string, model: string)
       sonnet: "claude-sonnet-4-6",
       "sonnet-4.6": "claude-sonnet-4-6",
     };
-    const aliased = vercelAliases[normalizeLowercaseStringOrEmpty(model)] ?? model;
+    const aliased = resolveModelAlias(vercelAliases, model);
     return normalizeLowercaseStringOrEmpty(aliased).startsWith("claude-")
       ? `anthropic/${aliased}`
       : aliased;
@@ -164,7 +171,7 @@ export function normalizeBuiltInProviderModelId(provider: string, model: string)
       "grok-4-fast-reasoning": "grok-4-fast",
       "grok-4-1-fast-reasoning": "grok-4-1-fast",
     };
-    return xaiAliases[normalizeLowercaseStringOrEmpty(model)] ?? model;
+    return resolveModelAlias(xaiAliases, model);
   }
   if (normalizedProvider === "together") {
     return normalizeTogetherModelId(model);
@@ -190,7 +197,6 @@ export function normalizeStaticProviderModelIdWithPolicies(
   return normalizeBuiltInProviderModelId(normalizedProvider, manifestModelId);
 }
 
-/** Normalize a configured provider/model catalog reference using current policies. */
 export function normalizeConfiguredProviderCatalogModelId(
   provider: string,
   model: string,
@@ -200,16 +206,15 @@ export function normalizeConfiguredProviderCatalogModelId(
   return normalizeConfiguredProviderCatalogModelRef(providerModel);
 }
 
-/** Normalize embedded Google model aliases inside provider/model catalog refs. */
 export function normalizeConfiguredProviderCatalogModelRef(providerModel: string): string {
   if (providerModel.startsWith("google/")) {
-    return normalizeGooglePreviewModelId(providerModel);
+    return normalizeHostedGoogleModelId(providerModel);
   }
   const parsed = parseModelCatalogRef(providerModel);
   if (!parsed?.modelId.startsWith("google/")) {
     return providerModel;
   }
-  const normalizedModelId = normalizeGooglePreviewModelId(parsed.modelId);
+  const normalizedModelId = normalizeHostedGoogleModelId(parsed.modelId);
   return normalizedModelId === parsed.modelId
     ? providerModel
     : `${parsed.provider}/${normalizedModelId}`;

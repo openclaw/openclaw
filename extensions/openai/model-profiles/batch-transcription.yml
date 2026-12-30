@@ -1,0 +1,21 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: openai-batch-transcription
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/extensions/openai/audio-transcription.ts#L86
+      revision: 28093c2ab78246e82ffa5c3c2423e07d158fc16b
+extends: openclaw/base
+appliesTo:
+  providers: [openai]
+  runtimes: [embedded]
+  tasks: [transcription]
+  classes: ["openclaw:openai-batch-transcription"]
+spec:
+  common:
+    behavior:
+      transcription:
+        mode: batch
+        prompt:
+          text: "Transcribe the recording verbatim. Return only the transcript, or an empty string if there is no speech."

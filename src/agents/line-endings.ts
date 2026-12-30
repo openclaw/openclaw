@@ -8,7 +8,6 @@ export function normalizeToLF(text: string): string {
 }
 
 export function normalizeNewFileLineEndings(filePath: string, content: string): string {
-  // CMD can misparse labels in LF-only batch files, regardless of the writer's OS.
   return /\.(?:cmd|bat)$/i.test(filePath) ? normalizeToLF(content).replace(/\n/g, "\r\n") : content;
 }
 

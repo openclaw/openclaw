@@ -1,8 +1,6 @@
 import { resolveDebugProxySettings, type DebugProxySettings } from "./env.js";
 import type { CaptureProtocol } from "./types.js";
 
-// Debug-proxy coverage records which transport seams are fully captured versus
-// merely routed through a proxy, so operators know where packet evidence is weak.
 export type DebugProxyCoverageStatus = "captured" | "proxy-only" | "uncovered";
 
 export type DebugProxyCoverageEntry = {
@@ -79,7 +77,7 @@ const DEBUG_PROXY_COVERAGE_ENTRIES: readonly DebugProxyCoverageEntry[] = [
   {
     id: "openai-tts",
     label: "OpenAI text-to-speech",
-    modulePath: "extensions/openai/tts.ts",
+    modulePath: "extensions/openai/speech-provider.ts",
     protocols: ["https"],
     status: "captured",
     notes:
@@ -117,20 +115,17 @@ const DEBUG_PROXY_COVERAGE_ENTRIES: readonly DebugProxyCoverageEntry[] = [
 let warnedCoverageSessionKey: string | null = null;
 
 export function buildDebugProxyCoverageReport() {
-  // Return copies because callers may render/sort/filter entries for CLI output.
-  const entries: DebugProxyCoverageEntry[] = [];
   const counts = { captured: 0, "proxy-only": 0, uncovered: 0 };
   for (const entry of DEBUG_PROXY_COVERAGE_ENTRIES) {
-    entries.push({ ...entry, protocols: [...entry.protocols] });
     counts[entry.status] += 1;
   }
   const summary = {
-    total: entries.length,
+    total: DEBUG_PROXY_COVERAGE_ENTRIES.length,
     captured: counts.captured,
     proxyOnly: counts["proxy-only"],
     uncovered: counts.uncovered,
   };
-  return { summary, entries };
+  return { summary, entries: DEBUG_PROXY_COVERAGE_ENTRIES };
 }
 
 export function maybeWarnAboutDebugProxyCoverage(
@@ -141,8 +136,6 @@ export function maybeWarnAboutDebugProxyCoverage(
     return;
   }
   const sessionKey = `${settings.sessionId}:${settings.proxyUrl ?? ""}`;
-  // Warn once per capture session/proxy URL; the gaps are static enough that
-  // repeating them during a run only adds noise.
   if (warnedCoverageSessionKey === sessionKey) {
     return;
   }

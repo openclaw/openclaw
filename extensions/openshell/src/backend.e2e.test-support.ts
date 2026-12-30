@@ -19,9 +19,6 @@ export function buildOpenShellPolicyYaml(params: {
   hostIp?: string;
 }): string {
   const hostIp = params.hostIp?.trim();
-  // An explicit override keeps its shipped single-/32 policy; only the default
-  // uses NVIDIA's host_gateway_alias.rs ranges across managed Docker bridges.
-  // Upstream's 172.0.0.0/8 intentionally extends beyond RFC1918.
   const allowedIps = hostIp
     ? [`${hostIp}/32`]
     : ["10.0.0.0/8", "172.0.0.0/8", "192.168.0.0/16", "fc00::/7"];
@@ -101,28 +98,41 @@ export async function cleanupOpenShellWorkspace(params: {
     runCommand({ command, env, args, timeoutMs });
   const runSandbox = (args: string[]) => run(["--workspace", workspace, "sandbox", ...args]);
   const ownedNames = new Set(sandboxNames);
-  const inventoryLimit = String(ownedNames.size + 1);
+  const inventoryPageSize = String(ownedNames.size + 1);
   const listNames = async () => {
-    const result = await runSandbox(["list", "--limit", inventoryLimit, "--output", "json"]);
-    remainingMs();
-    const sandboxes = z
-      .array(z.object({ name: z.string().min(1) }))
-      .parse(JSON.parse(result.stdout));
-    const names = sandboxes.map((sandbox) => sandbox.name);
-    // This isolated workspace contains only the fixture's owned sandboxes. An extra
-    // row or unexpected name must fail, never masquerade as a complete inventory.
-    if (new Set(names).size !== names.length || names.some((name) => !ownedNames.has(name))) {
-      throw new Error("Unexpected sandbox inventory in OpenShell fixture workspace");
-    }
-    return names;
+    const names = new Set<string>();
+    let pageToken = "";
+    do {
+      const result = await runSandbox([
+        "list",
+        "--page-size",
+        inventoryPageSize,
+        ...(pageToken ? ["--page-token", pageToken] : []),
+        "--output",
+        "json",
+      ]);
+      remainingMs();
+      const page = z
+        .object({
+          sandboxes: z.array(z.object({ name: z.string().min(1) })),
+          next_page_token: z.string(),
+        })
+        .parse(JSON.parse(result.stdout));
+      for (const { name } of page.sandboxes) {
+        if (names.has(name) || !ownedNames.has(name)) {
+          throw new Error("Unexpected sandbox inventory in OpenShell fixture workspace");
+        }
+        names.add(name);
+      }
+      pageToken = page.next_page_token;
+    } while (pageToken);
+    return [...names];
   };
   const presentNames = await listNames();
   const failures: unknown[] = [];
   for (const sandboxName of [...ownedNames].filter((name) => presentNames.includes(name))) {
     try {
       await runSandbox(["delete", sandboxName]);
-      // OpenShell v0.0.109 acknowledges deletion before its controller removes the
-      // durable row. Observe absence before deleting the workspace; never retry errors.
       while (failures.length === 0 && (await listNames()).includes(sandboxName)) {
         await delay(Math.min(250, remainingMs()));
       }
@@ -208,8 +218,6 @@ while not root.joinpath("ready").exists():
         raise RuntimeError("waiting command did not start")
     time.sleep(0.05)
 root.joinpath("command-release").write_text("command-release")`;
-  // A process that waits for the next turn's write must not retain the runtime lease.
-  // Observe rejection immediately, but join it in finally even if the writer fails.
   const waiting = exec(params.backend, `python3 -c '${waitingScript}'`);
   const settled = Promise.allSettled([waiting]);
   try {
@@ -242,7 +250,6 @@ export async function stressBackend(params: {
   const waves = 8;
   const concurrency = 8;
   for (let wave = 0; wave < waves; wave++) {
-    // Keep all writes under one directory so mirror upload cost stays independent of task count.
     const results = await Promise.allSettled(
       Array.from({ length: concurrency }, async (_, slot) => {
         const id = `${wave}-${slot}`;
@@ -300,7 +307,6 @@ export async function stressBackend(params: {
       Buffer.from(`${wave}-1`),
     );
   }
-  // Read the remote tree without exec preparation: a fresh mirror upload could hide divergence.
   const inventory = await backends[0]!.runShellCommand({
     script: `python3 -c 'import json,pathlib,sys; root=pathlib.Path(sys.argv[1]); print(json.dumps({str(p.relative_to(root)):p.read_text() for p in root.rglob("*") if p.is_file()}))' "$1"`,
     args: [`${backends[0]!.workdir}/stress`],

@@ -3,11 +3,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
 import JSZip from "jszip";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEmptyCostUsageTotals } from "../infra/session-cost-usage-totals.js";
 import type { CostUsageSummary } from "../infra/session-cost-usage.js";
+import { resetLogger } from "../logging/logger.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
+import { createStatusWithSecretListener } from "./daemon-cli/status-secret-listener.test-support.js";
+import * as statusGather from "./daemon-cli/status.gather.js";
 import { registerGatewayCli } from "./gateway-cli.js";
 
 type DiscoveredBeacon = Awaited<
@@ -30,10 +35,15 @@ const mocks = await vi.hoisted(async () => {
 });
 
 const { runtimeLogs, runtimeErrors, defaultRuntime } = mocks;
+const work = vi.hoisted(() => ({ signal: undefined as AbortSignal | undefined }));
+vi.mock("../shared/async-work-scope.js", async (importActual) => ({
+  ...(await importActual<typeof import("../shared/async-work-scope.js")>()),
+  getAsyncWorkSignal: () => work.signal,
+}));
 
 vi.mock(
   new URL("../../gateway/call.ts", new URL("./gateway-cli/call.ts", import.meta.url)).href,
-  () => ({
+  async () => ({
     buildGatewayConnectionDetails: () => ({
       message: "Gateway mode: local\nGateway target: ws://127.0.0.1:18789",
       url: "ws://127.0.0.1:18789",
@@ -48,6 +58,9 @@ vi.mock(
     formatGatewayClientRequestErrorJson: (error: unknown) =>
       formatGatewayClientRequestErrorJson(error),
     formatGatewayTransportErrorJson: (error: unknown) => formatGatewayTransportErrorJson(error),
+    isGatewayClientRequestError: (
+      await vi.importActual<typeof import("../gateway/call.js")>("../gateway/call.js")
+    ).isGatewayClientRequestError,
     isGatewayCredentialsRequiredError: () => false,
     randomIdempotencyKey: () => "rk_test",
   }),
@@ -115,8 +128,7 @@ async function expectGatewayExit(args: string[]) {
 }
 
 function expectGatewayCall(expected: Record<string, unknown>) {
-  expect(callGateway).toHaveBeenCalledOnce();
-  expect(callGateway.mock.calls[0]?.[0]).toEqual(expect.objectContaining(expected));
+  expect(callGateway).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(expected));
 }
 
 async function expectJsonValidationFailure(args: string[], message: unknown) {
@@ -131,9 +143,12 @@ async function expectJsonValidationFailure(args: string[], message: unknown) {
 
 describe("gateway-cli coverage", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  afterEach(resetLogger);
 
   beforeEach(() => {
+    resetLogger();
     gatewayProgram = createGatewayProgram();
+    work.signal = undefined;
     callGateway.mockReset();
     callGateway.mockImplementation(defaultCallGateway);
     runtimeLogs.length = 0;
@@ -150,13 +165,6 @@ describe("gateway-cli coverage", () => {
     }
   });
 
-  it("registers call/health commands and routes to callGateway", async () => {
-    await runGatewayCommand(["call", "health", "--params", '{"x":1}', "--json"]);
-
-    expect(callGateway).toHaveBeenCalledTimes(1);
-    expect(runtimeLogs.join("\n")).toContain('"ok": true');
-  });
-
   it("renders gateway request failures without the client error class in human mode", async () => {
     const error = Object.assign(new Error("invalid audit.activity.list params"), {
       name: "GatewayClientRequestError",
@@ -170,31 +178,37 @@ describe("gateway-cli coverage", () => {
     expect(runtimeErrors.join("\n")).not.toContain("GatewayClientRequestError");
   });
 
-  it("registers gateway probe and routes to gatewayStatusCommand", async () => {
-    gatewayStatusCommand.mockClear();
+  it.each([false, true])("requests administrator scope only with --admin: %s", async (admin) => {
+    const params = { key: "agent:main:cloud", agentId: "main", profileId: "aws" };
 
-    await runGatewayCommand(["probe", "--json"]);
-
-    expect(gatewayStatusCommand).toHaveBeenCalledTimes(1);
-  });
-
-  it("registers gateway stability and routes to diagnostics RPC", async () => {
-    await runGatewayCommand(["stability", "--limit", "5", "--type", "payload.large", "--json"]);
+    await runGatewayCommand([
+      "call",
+      "sessions.dispatch",
+      "--params",
+      JSON.stringify(params),
+      ...(admin ? ["--admin"] : []),
+      "--json",
+    ]);
 
     expectGatewayCall({
-      method: "diagnostics.stability",
-      localPortOverride: undefined,
-      params: { limit: 5, type: "payload.large" },
+      method: "sessions.dispatch",
+      params,
+      scopes: admin ? ["operator.admin"] : undefined,
     });
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith({ ok: true });
   });
 
-  it("scopes usage-cost to a specific agent via --agent", async () => {
-    await runGatewayCommand(["usage-cost", "--agent", "alpha", "--days", "7", "--json"]);
-
-    expectGatewayCall({ method: "usage.cost", params: { days: 7, agentId: "alpha" } });
+  it.each([
+    [["usage-cost"], "usage.cost", { days: 30 }],
+    [["stability", "--limit", "5"], "diagnostics.stability", { limit: 5 }],
+  ])("prints no gateway %j reply that lands after Ctrl+C", async (args, method, params) => {
+    work.signal = AbortSignal.abort();
+    await runGatewayCommand([...args, "--json"]);
+    expectGatewayCall({ method, params });
+    expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
   });
 
-  it("prints the provider/model breakdown for missing costs", async () => {
+  it("scopes usage-cost to an agent and prints its missing-cost breakdown", async () => {
     callGateway.mockResolvedValue({
       updatedAt: 1,
       days: 7,
@@ -209,19 +223,126 @@ describe("gateway-cli coverage", () => {
           "openai-codex/gpt-5.5": 2,
         },
       },
-      cacheStatus: {
-        status: "fresh",
-        cachedFiles: 1,
-        pendingFiles: 0,
-        staleFiles: 0,
-      },
+      cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 },
     });
 
-    await runGatewayCommand(["usage-cost", "--days", "7"]);
+    await runGatewayCommand(["usage-cost", "--agent", "alpha", "--days", "7"]);
 
+    expectGatewayCall({ method: "usage.cost", params: { days: 7, agentId: "alpha" } });
+    expect(runtimeLogs.join("\n")).toContain("Total: Unpriced · 12 tokens");
     expect(runtimeLogs.join("\n")).toContain(
       "Missing cost: 12 (openai/gpt-5.6-sol 10, openai-codex/gpt-5.5 2)",
     );
+  });
+
+  const usageTotals = {
+    ...createEmptyCostUsageTotals(),
+    totalTokens: 3000,
+    totalCost: 0.15,
+    missingCostEntries: 1,
+    missingCostByModel: { "openai/gpt-5.6-sol": 1 },
+  };
+  const deadlineSummary = {
+    updatedAt: 1,
+    days: 7,
+    daily: [
+      { date: "2026-08-31", ...usageTotals },
+      { date: "2026-09-01", ...usageTotals },
+    ],
+    totals: usageTotals,
+    cacheStatus: { status: "refreshing", cachedFiles: 1, pendingFiles: 1, staleFiles: 0 },
+    partial: { reason: "time-budget", message: "Usage request ran out of time." },
+  };
+  const deadlineError = (partialSummary: unknown, code = "UNAVAILABLE") =>
+    new GatewayClientRequestError({
+      code,
+      message: "Usage request exceeded its 15-second budget.",
+      details: { partialSummary },
+    });
+
+  it.each([deadlineSummary, { ...deadlineSummary, daily: [] }])(
+    "prints retained totals with the Gateway error when usage-cost reaches the deadline",
+    async (summary) => {
+      callGateway.mockRejectedValue(deadlineError(summary));
+
+      await expectGatewayExit(["usage-cost", "--days", "7"]);
+
+      const output = runtimeLogs.join("\n");
+      expect(output).toContain("Total: ≥ $0.15 (partial) · 3.0k tokens");
+      expect(output).toContain("Partial: Usage request ran out of time.");
+      expect(runtimeErrors).toEqual([
+        "Gateway usage cost failed: Usage request exceeded its 15-second budget.",
+      ]);
+    },
+  );
+
+  it("keeps the Gateway error JSON when usage-cost reaches the deadline", async () => {
+    const { formatGatewayClientRequestErrorJson: format } =
+      await vi.importActual<typeof import("../gateway/call.js")>("../gateway/call.js");
+    formatGatewayClientRequestErrorJson.mockImplementation(format);
+    callGateway.mockRejectedValue(deadlineError(deadlineSummary));
+
+    await expectGatewayExit(["usage-cost", "--days", "7", "--json"]);
+
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith({
+      ok: false,
+      error: {
+        type: "gateway_request_error",
+        code: "UNAVAILABLE",
+        message: "Usage request exceeded its 15-second budget.",
+        details: { partialSummary: deadlineSummary },
+        retryable: false,
+      },
+    });
+    expect(runtimeLogs).toHaveLength(1);
+    expect(runtimeErrors).toHaveLength(0);
+  });
+
+  const invalidTotals: Array<[string, unknown]> = [
+    ["empty totals", {}],
+    ["null totals", null],
+    ["a null cost", { ...usageTotals, totalCost: null }],
+    ["a NaN cost", { ...usageTotals, totalCost: Number.NaN }],
+    ["a string token count", { ...usageTotals, totalTokens: "3000" }],
+    ["no missing cost count", { ...usageTotals, missingCostEntries: undefined }],
+    ["a string model count", { ...usageTotals, missingCostByModel: { "openai/gpt-5.6-sol": "1" } }],
+  ];
+  it.each<[string, unknown, string?]>([
+    ["no summary", undefined],
+    ["a string summary", "totals"],
+    ["empty objects", { totals: {}, partial: {}, daily: [] }],
+    ["another error code", deadlineSummary, "INVALID_REQUEST"],
+    ["no deadline marker", { ...deadlineSummary, partial: undefined }],
+    [
+      "another partial reason",
+      { ...deadlineSummary, partial: { reason: "aggregate-boundary", message: "Partial." } },
+    ],
+    ["no partial message", { ...deadlineSummary, partial: { reason: "time-budget" } }],
+    ["no cache status", { ...deadlineSummary, cacheStatus: undefined }],
+    [
+      "a fresh cache status",
+      { ...deadlineSummary, cacheStatus: { ...deadlineSummary.cacheStatus, status: "fresh" } },
+    ],
+    ["no daily rows field", { ...deadlineSummary, daily: undefined }],
+    ["a null daily row", { ...deadlineSummary, daily: [null, ...deadlineSummary.daily] }],
+    ["a daily row without a date", { ...deadlineSummary, daily: [usageTotals] }],
+    ...invalidTotals.flatMap(([name, totals]): Array<[string, unknown]> => [
+      [name, { ...deadlineSummary, totals }],
+      [
+        `${name} in an earlier daily row`,
+        {
+          ...deadlineSummary,
+          daily: [{ date: "2026-08-30", ...(totals as object | null) }, ...deadlineSummary.daily],
+        },
+      ],
+    ]),
+  ])("reports the Gateway error for deadline details with %s", async (_name, summary, code) => {
+    const error = deadlineError(summary, code);
+    callGateway.mockRejectedValue(error);
+
+    await expectGatewayExit(["usage-cost", "--days", "7"]);
+    expect(runtimeLogs).toHaveLength(0);
+    expect(runtimeErrors.join("\n")).toContain("Usage request exceeded its 15-second budget.");
   });
 
   it("preserves the first unavailable partial usage-cost result", async () => {
@@ -231,7 +352,6 @@ describe("gateway-cli coverage", () => {
       totalTokens: 100,
       totalCost: 0.1,
       inputCost: 0.1,
-      usageReport: { state: "unavailable" },
     };
     const summary: CostUsageSummary = {
       updatedAt: 1,
@@ -250,7 +370,7 @@ describe("gateway-cli coverage", () => {
       timeoutMs: 10_000,
     });
     const output = runtimeLogs.join("\n");
-    const figures = "unavailable (known subtotal: $0.10 · 100 tokens)";
+    const figures = "$0.10 · 100 tokens";
     expect(output).toContain(`Latest day: 2026-09-01 · ${figures}`);
     expect(output).toContain(
       `Usage totals may be incomplete (partial). Run this command again later.\nTotal: ${figures}`,
@@ -261,6 +381,14 @@ describe("gateway-cli coverage", () => {
     {
       args: ["usage-cost", "--agent", "alpha", "--all-agents"],
       message: "Use --agent or --all-agents, not both",
+    },
+    {
+      args: ["usage-cost", "--agent", "  "],
+      message: expect.stringContaining("--agent must not be blank"),
+    },
+    {
+      args: ["usage-cost", "--agent=", "--all-agents"],
+      message: expect.stringContaining("--agent must not be blank"),
     },
     { args: ["usage-cost", "--days", "7d"], message: expect.stringContaining("Invalid --days") },
     { args: ["health", "--timeout", "abc"], message: expect.stringContaining("Invalid --timeout") },
@@ -332,8 +460,27 @@ describe("gateway-cli coverage", () => {
     },
   );
 
+  it.each([8, 9, 11])("reports omitted types for a stability summary of %i types", async (size) => {
+    const byType = Object.fromEntries(Array.from({ length: size }, (_, i) => [`event.${i}`, 1]));
+    callGateway.mockResolvedValue({
+      count: size,
+      capacity: 500,
+      dropped: 0,
+      events: [],
+      summary: { byType },
+    });
+    await runGatewayCommand(["stability"]);
+    const types = runtimeLogs.find((line) => line.includes("Types:"));
+    expect(types?.match(/event\.\d+=1/g)).toHaveLength(8);
+    expect(types).not.toContain("event.8=1");
+    if (size > 8) {
+      expect(types).toContain(`+${size - 8} more`);
+    } else {
+      expect(types).not.toContain("more");
+    }
+  });
+
   it("prints the latest stability bundle without calling Gateway", async () => {
-    callGateway.mockClear();
     const tempDir = tempDirs.make("openclaw-gateway-cli-bundle-");
     const bundleDir = path.join(tempDir, "logs", "stability");
     const bundlePath = path.join(
@@ -398,7 +545,7 @@ describe("gateway-cli coverage", () => {
           },
         ],
         summary: {
-          byType: {}, // Selection rebuilds the summary from events.
+          byType: {},
         },
       },
     };
@@ -433,34 +580,85 @@ describe("gateway-cli coverage", () => {
   });
 
   it.each([
-    {
-      name: "gateway diagnostics",
-      args: ["diagnostics", "export"],
-      timeoutMs: 3000,
-    },
-    {
-      name: "offline stability",
-      args: ["--port", "19097", "stability", "--bundle", "latest", "--export"],
-      timeoutMs: 10_000,
-    },
-  ])("writes $name export with a service-owned health snapshot", async ({ args, timeoutMs }) => {
-    callGateway.mockClear();
-    const tempDir = tempDirs.make("openclaw-gateway-cli-support-");
-    const outputPath = path.join(tempDir, "diagnostics.zip");
-    await withEnvAsync(
-      { OPENCLAW_STATE_DIR: tempDir, OPENCLAW_TEST_FILE_LOG: undefined },
-      async () => {
-        await runGatewayCommand([...args, "--output", outputPath, "--json"]);
-      },
-    );
+    ["diagnostics export", 3000, true],
+    ["--port 19097 stability --bundle latest --export", 10_000, true],
+    ["diagnostics export", 3000, false],
+    ["--port 19097 stability --bundle latest --export", 10_000, false],
+  ] as const)(
+    "writes %s export with service-owned snapshots (timeout=%i, JSON=%s)",
+    async (command, timeoutMs, json) => {
+      callGateway.mockResolvedValue({ ok: true, source: "serving-gateway" });
+      const gatherSpy = vi
+        .spyOn(statusGather, "gatherDaemonStatus")
+        .mockResolvedValue(createStatusWithSecretListener());
+      onTestFinished(() => gatherSpy.mockRestore());
+      const tempDir = tempDirs.make("openclaw-gateway-cli-support-");
+      const windows = process.platform === "win32";
+      const directory = windows ? "Café\u202e-safe" : "Café\u202e\nline\rreturn\ttab";
+      const outputPath = path.join(tempDir, directory, "diagnostics.zip");
+      fs.mkdirSync(path.dirname(outputPath));
+      await withEnvAsync(
+        { OPENCLAW_STATE_DIR: tempDir, OPENCLAW_TEST_FILE_LOG: undefined },
+        async () => {
+          await runGatewayCommand([
+            ...command.split(" "),
+            "--output",
+            outputPath,
+            ...(json ? ["--json"] : []),
+          ]);
+        },
+      );
 
-    expectGatewayCall({ method: "health", timeoutMs, localPortOverride: undefined });
-    expect(fs.existsSync(outputPath)).toBe(true);
-    const output = runtimeLogs.join("\n");
-    expect(output).toContain('"path"');
-    expect(output).toContain("diagnostics.zip");
-    expect(output).toContain('"payloadFree": true');
-  });
+      for (const method of ["health", "diagnostics.capabilities"]) {
+        expect(callGateway).toHaveBeenCalledWith(
+          expect.objectContaining({
+            method,
+            timeoutMs,
+            localPortOverride: undefined,
+            sharedStateMode: "read-only",
+          }),
+        );
+      }
+      const zip = await JSZip.loadAsync(fs.readFileSync(outputPath));
+      const entries = await Promise.all(
+        Object.values(zip.files)
+          .filter((entry) => !entry.dir)
+          .map((entry) => entry.async("string")),
+      );
+      expect(entries.join("\n")).toContain("server --password ***");
+      expect(entries.join("\n")).not.toMatch(/fixture-(?:head|tail)/u);
+      const capabilities = zip.file("runtime/gateway-capabilities.json");
+      if (!capabilities) {
+        throw new Error("Diagnostics export is missing Gateway capabilities");
+      }
+      expect(JSON.parse(await capabilities.async("string"))).toMatchObject({
+        status: "ok",
+        data: { source: "serving-gateway" },
+      });
+      const output = runtimeLogs.join("\n");
+      expect(output).toContain("diagnostics.zip");
+      if (json) {
+        expect(JSON.parse(output)).toMatchObject({
+          path: outputPath,
+          manifest: { privacy: { payloadFree: true } },
+        });
+      } else {
+        const displayedPath = path.join(
+          tempDir,
+          windows ? "Café-safe" : "Café\\nline\\rreturn\\ttab",
+          "diagnostics.zip",
+        );
+        expect(runtimeLogs).toEqual([
+          "Diagnostics export",
+          `Path: ${displayedPath}`,
+          expect.stringMatching(/^Size: /),
+          expect.stringMatching(/^Files: \d+$/),
+          "Privacy: payload-free stability, sanitized logs/status/health/config",
+        ]);
+        expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("gateway diagnostics export redacts namespaced paths in the ZIP across repeated exports", async () => {
     const stateDir = tempDirs.make("openclaw-gateway-redaction-");
@@ -489,10 +687,7 @@ describe("gateway-cli coverage", () => {
       ["\\\\?\\UNC\\server\\share\\config.json", "\\\\?\\UNC\\server\\share\\config.json"],
       ["\\\\.\\pipe\\openclaw-gateway", "\\\\.\\pipe\\openclaw-gateway"],
     ] as const;
-    fs.writeFileSync(
-      configPath,
-      JSON.stringify({ logging: { file: logPath }, plugins: { enabled: false } }),
-    );
+    writeFixtureJsonSync(configPath, { logging: { file: logPath }, plugins: { enabled: false } });
     fs.writeFileSync(logPath, cases.map(([msg]) => JSON.stringify({ msg })).join("\n") + "\n");
     const expected = cases.map(([, msg]) => JSON.stringify({ msg })).join("\n") + "\n";
 
@@ -506,7 +701,7 @@ describe("gateway-cli coverage", () => {
         OPENCLAW_TEST_FILE_LOG: "1",
       },
       async () => {
-        // A relative namespace suffix must not acquire the current home prefix.
+        resetLogger();
         const cwd = vi.spyOn(process, "cwd").mockReturnValue(userProfile);
         try {
           for (const filename of ["first.zip", "second.zip"]) {
@@ -514,7 +709,32 @@ describe("gateway-cli coverage", () => {
             await runGatewayCommand(["diagnostics", "export", "--output", outputPath, "--json"]);
             const zip = await JSZip.loadAsync(fs.readFileSync(outputPath));
             const logs = await zip.file("logs/openclaw-sanitized.jsonl")?.async("string");
-            expect(logs).toBe(expected);
+            const diagnostics = JSON.parse(
+              (await zip.file("diagnostics.json")?.async("string")) ?? "{}",
+            ).logs;
+            let logContext: string | undefined;
+            if (logs !== expected) {
+              logContext = JSON.stringify({
+                iteration: filename === "first.zip" ? 1 : 2,
+                selectedConfiguredFile:
+                  diagnostics?.file === `$OPENCLAW_STATE_DIR${path.sep}input.log`,
+                lineCount:
+                  typeof diagnostics?.lineCount === "number" ? diagnostics.lineCount : null,
+                size: typeof diagnostics?.size === "number" ? diagnostics.size : null,
+                cursor: typeof diagnostics?.cursor === "number" ? diagnostics.cursor : null,
+                status:
+                  typeof diagnostics?.file !== "string"
+                    ? "missing-metadata"
+                    : diagnostics.file === "unavailable"
+                      ? "failed"
+                      : "included",
+              });
+            }
+            expect(
+              diagnostics?.file === `$OPENCLAW_STATE_DIR${path.sep}input.log`,
+              logContext,
+            ).toBe(true);
+            expect(logs, logContext).toBe(expected);
             if (logs === undefined) {
               throw new Error("Diagnostics export is missing sanitized logs");
             }
@@ -527,73 +747,58 @@ describe("gateway-cli coverage", () => {
           }
         } finally {
           cwd.mockRestore();
+          resetLogger();
         }
       },
     );
   });
 
   it("rejects an explicitly empty gateway diagnostics export --log-bytes", async () => {
-    const flag = "--log-bytes";
-    callGateway.mockClear();
     const tempDir = tempDirs.make("openclaw-gateway-cli-empty-");
     const outputPath = path.join(tempDir, "diagnostics.zip");
     await withEnvAsync(
       { OPENCLAW_STATE_DIR: tempDir, OPENCLAW_TEST_FILE_LOG: undefined },
       async () => {
-        await expectGatewayExit([
-          "diagnostics",
-          "export",
-          flag,
-          "",
-          "--output",
-          outputPath,
-          "--json",
-        ]);
+        await expectJsonValidationFailure(
+          ["diagnostics", "export", "--log-bytes", "", "--output", outputPath],
+          "--log-bytes must be a positive integer.",
+        );
       },
     );
 
-    expect(defaultRuntime.writeJson).toHaveBeenCalledWith({
-      ok: false,
-      error: { type: "cli_error", message: `${flag} must be a positive integer.` },
-    });
-    expect(runtimeErrors).toHaveLength(0);
-    expect(callGateway).not.toHaveBeenCalled();
     expect(fs.existsSync(outputPath)).toBe(false);
   });
 
-  it.each([
-    {
-      name: "prefers the resolved service address over TXT hints",
-      beacon: {
+  it.each<[DiscoveredBeacon, string | null]>([
+    [
+      {
         instanceName: "Studio gateway",
         host: "studio.openclaw.internal",
         port: 18789,
         lanHost: "untrusted.example.test",
         tailnetDns: "untrusted.tailnet.test",
         gatewayPort: 12345,
-      } satisfies DiscoveredBeacon,
-      wsUrl: "ws://studio.openclaw.internal:18789",
-    },
-    {
-      name: "uses the secure scheme advertised by a TLS gateway",
-      beacon: {
+      },
+      "ws://studio.openclaw.internal:18789",
+    ],
+    [
+      {
         instanceName: "Secure gateway",
         host: "secure.openclaw.internal",
         port: 18789,
         gatewayTls: true,
-      } satisfies DiscoveredBeacon,
-      wsUrl: "wss://secure.openclaw.internal:18789",
-    },
-    {
-      name: "does not construct a URL from unresolved TXT hints",
-      beacon: {
+      },
+      "wss://secure.openclaw.internal:18789",
+    ],
+    [
+      {
         instanceName: "Unresolved gateway",
         lanHost: "unresolved.openclaw.internal",
         gatewayPort: 18789,
-      } satisfies DiscoveredBeacon,
-      wsUrl: null,
-    },
-  ])("gateway discovery JSON $name", async ({ beacon, wsUrl }) => {
+      },
+      null,
+    ],
+  ])("derives the Gateway discovery URL from the resolved beacon %j", async (beacon, wsUrl) => {
     discoverGatewayBeacons.mockResolvedValueOnce([beacon]);
 
     await runGatewayCommand(["discover", "--json"]);

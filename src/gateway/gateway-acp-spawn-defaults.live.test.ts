@@ -1,9 +1,5 @@
-/**
- * Live tests for default ACP spawn settings used by gateway sessions.
- */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
@@ -13,7 +9,7 @@ import { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { isLiveTestEnabled, readLiveTestConfig } from "../agents/live-test-helpers.js";
 import { spawnAcpDirect } from "../agents/subagents/spawn/acp-spawn.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -23,6 +19,7 @@ import { clearPluginLoaderCache } from "../plugins/loader.test-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { setTestEnvValue } from "../test-utils/env.js";
 import { sleep } from "../utils.js";
+import { waitForGatewayPort } from "./gateway-port.test-support.js";
 import { restoreLiveEnv, snapshotLiveEnv, type LiveEnvSnapshot } from "./live-env-test-helpers.js";
 import { startGatewayServer } from "./server.js";
 
@@ -151,35 +148,6 @@ async function prepareCodexHomeForLiveSpawnDefaultsTest(tempRoot: string): Promi
     : `${planReasoningLine}\n${nextConfig}`;
   await fs.writeFile(targetConfigPath, nextConfig, "utf8");
   process.env.CODEX_HOME = codexHome;
-}
-
-async function waitForGatewayPort(params: {
-  host: string;
-  port: number;
-  timeoutMs?: number;
-}): Promise<void> {
-  const timeoutMs = params.timeoutMs ?? CONNECT_TIMEOUT_MS;
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < timeoutMs) {
-    const connected = await new Promise<boolean>((resolve) => {
-      const socket = net.createConnection({ host: params.host, port: params.port });
-      const finish = (ok: boolean) => {
-        socket.removeAllListeners();
-        socket.destroy();
-        resolve(ok);
-      };
-      socket.once("connect", () => finish(true));
-      socket.once("error", () => finish(false));
-      socket.setTimeout(1_000, () => finish(false));
-    });
-    if (connected) {
-      return;
-    }
-    await sleep(250);
-  }
-
-  throw new Error(`timed out waiting for gateway port ${params.host}:${String(params.port)}`);
 }
 
 async function getFreeGatewayPort(): Promise<number> {
@@ -360,7 +328,6 @@ async function runCodexThinkingControlProof(params: {
       expect.objectContaining({ currentValue: expectedReasoningEffort }),
     );
   } else {
-    // Codex ACP has no disabled effort value. `off` means leave its model default untouched.
     expect(reasoningEffortOption?.currentValue).toBe(baselineReasoningEffort);
   }
   console.info(`[live-acp-spawn-defaults] codex reasoning_effort=${params.thinking} confirmed`);
@@ -487,7 +454,6 @@ describeLive("gateway live (ACP spawn defaults)", () => {
         includePrimaryOnlyAcpAgent: true,
       });
       await fs.writeFile(tempConfigPath, `${JSON.stringify(cfg, null, 2)}\n`);
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
@@ -571,7 +537,6 @@ describeLive("gateway live (ACP spawn defaults)", () => {
               })
               .catch(() => {});
           }
-          clearConfigCache();
           clearRuntimeConfigSnapshot();
           await server?.close();
         } finally {

@@ -2,6 +2,7 @@ import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { listDirectoryTreeStrict } from "openclaw/plugin-sdk/file-access-runtime";
 import { describe, expect, it } from "vitest";
 import { relayTestKey } from "../../chrome-extension/relay-key.test-support.js";
 import {
@@ -88,7 +89,6 @@ function nativeArgs(
   );
 }
 
-// POSIX launcher/CLI proof. The Windows PE/ACL/registry lane needs a real Windows host.
 describe.skipIf(process.platform === "win32")("native host registration", () => {
   it("does not inspect or migrate configuration before rejecting a malformed native request", async () => {
     const original = "{ deliberately invalid config";
@@ -115,7 +115,9 @@ describe.skipIf(process.platform === "win32")("native host registration", () => 
         type: "stdio",
         allowed_origins: [origin],
       });
-      const before = (await fs.readdir(value.homeDir, { recursive: true })).toSorted();
+      const before = (await listDirectoryTreeStrict(value.homeDir))
+        .map((walkEntry) => walkEntry.relativePath)
+        .toSorted();
       const request = {
         v: 1,
         op,
@@ -133,12 +135,15 @@ describe.skipIf(process.platform === "win32")("native host registration", () => 
       const refusal = { v: 1, ok: false, code: "origin_forbidden" };
       expect(nativeResponse(denied)).toEqual(refusal);
       expect(denied.stdout).toHaveLength(4 + Buffer.byteLength(JSON.stringify(refusal)));
-      // An admitted origin cannot bypass a changed/unsafe manifest or launcher.
       args[args.length - 1] = origin;
       await fs.chmod(launcher, 0o777);
       const unsafe = invoke();
       expect(nativeResponse(unsafe)).toEqual({ v: 1, ok: false, code: "manifest_invalid" });
-      expect((await fs.readdir(value.homeDir, { recursive: true })).toSorted()).toEqual(before);
+      expect(
+        (await listDirectoryTreeStrict(value.homeDir))
+          .map((walkEntry) => walkEntry.relativePath)
+          .toSorted(),
+      ).toEqual(before);
       expect(await fs.readFile(value.config, "utf8")).toBe("{ invalid config");
     },
   );
@@ -214,7 +219,6 @@ describe.skipIf(process.platform === "win32")("native host registration", () => 
         "--browser-profile",
         "e2e",
       );
-      // Documented ordinary repair must retain the canonical setup's saved profile.
       await install();
       const savedManifest = await fs.readFile(registration.manifestPath);
       const savedLauncher = await fs.readFile(manifest.path);

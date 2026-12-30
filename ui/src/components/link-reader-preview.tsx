@@ -1,43 +1,33 @@
-import { parseCanonicalIpAddress } from "@openclaw/net-policy/ip";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import {
+  isGatewayRestartUnavailableError,
+  isGatewaySuspendUnavailableError,
+} from "../../../packages/gateway-protocol/src/restart-unavailable.ts";
+import {
   LINK_READER_BADGE_TONES,
   type ControlUiLinkReaderPreview,
 } from "../../../src/shared/control-ui-link-reader.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../lib/external-link.ts";
-import { formatRelativeTimestamp } from "../lib/format.ts";
 import { takeGraphemes } from "../lib/graphemes.ts";
+import { formatRelativeTimestamp } from "../lib/reactive/format.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { formatGitHubItemReference, parseGitHubLinkTarget } from "./github-link-target.ts";
-import { createPreviewRenderer } from "./link-reader-preview-root.ts";
-import { linkReaderAuthorHref, linkReaderResponseMatchesTarget } from "./link-reader-response.ts";
+import { linkReaderErrorMessage } from "./link-reader-error.ts";
+import { createPreviewRenderer } from "./link-reader-preview-root.tsx";
+import {
+  linkReaderAuthorHref,
+  linkReaderResponseMatchesTarget,
+  safePreviewImage,
+} from "./link-reader-response.ts";
 import { linkReaderTargetKey, type LinkReaderTarget } from "./link-reader-target.ts";
+import { createHovercardControlRef } from "./portaled-hovercard-focus.ts";
 import { BrandIcon, Icon } from "./solid/icon.tsx";
 export type LinkPreview = LinkReaderTarget & ControlUiLinkReaderPreview;
-
-function safePreviewImage(value: string | undefined): string | undefined {
-  if (!value) {
-    return undefined;
-  }
-  if (/^data:image\/(?:gif|jpeg|png|webp);base64,/u.test(value)) {
-    return value;
-  }
-  const url = URL.parse(value);
-  const host = url?.hostname.replace(/\.+$/u, "") ?? "";
-  return url?.protocol === "https:" &&
-    !url.username &&
-    !url.password &&
-    url.origin !== window.location.origin &&
-    host.includes(".") &&
-    !/(?:^|\.)(?:localhost|local|internal|localdomain)$/u.test(host) &&
-    !parseCanonicalIpAddress(host)
-    ? url.href
-    : undefined;
-}
 
 function parsePreviewResponse(
   target: LinkReaderTarget,
@@ -81,7 +71,6 @@ function parsePreviewResponse(
         ? value.coAuthorCount
         : undefined,
     createdAt: readNonBlankString(value.createdAt),
-    updatedAt: readNonBlankString(value.updatedAt),
     imageUrl: safePreviewImage(readNonBlankString(value.imageUrl)),
     metadata: Array.isArray(value.metadata)
       ? value.metadata.flatMap((entry) =>
@@ -110,7 +99,6 @@ export function cachedReaderPreview(
     : undefined;
 }
 
-/** Detail headers share facts, but retain the preview's deliberately compact metric projection. */
 export function cacheEntryFromDocument(
   target: LinkReaderTarget,
   detail: ControlUiLinkReaderPreview,
@@ -134,7 +122,6 @@ export function cacheEntryFromDocument(
   };
 }
 
-/** Preserve last-known facts on refresh failure, but never promote them to fresh cache data. */
 export async function requestReaderPreview(
   scope: {
     client: GatewayBrowserClient | null;
@@ -168,20 +155,6 @@ export async function requestReaderPreview(
     }
     return { ...cached.preview, stale: true };
   }
-  if (preview.stale && isCurrent()) {
-    // One awaited refresh joins the server's stale-while-revalidate work; no polling.
-    try {
-      preview = parsePreviewResponse(
-        target,
-        await client.request(method, { ...params, refresh: true }, { signal }),
-      );
-    } catch (error) {
-      if (signal.aborted) {
-        throw error;
-      }
-    }
-  }
-  // A reader-first entry owns newer header facts, not the plugin's compact projection.
   const header = cached?.enrichment ? cached.preview : undefined;
   return header
     ? {
@@ -272,6 +245,7 @@ function CardLink(props: {
 }) {
   return (
     <a
+      ref={createHovercardControlRef()}
       class={props.class}
       href={props.href}
       target={EXTERNAL_LINK_TARGET}
@@ -283,48 +257,70 @@ function CardLink(props: {
   );
 }
 
-const renderLoadingContent = createPreviewRenderer(() => {
-  const rows = [
-    ["header", ["badge", "subtitle", "time"]],
-    ["title", ["title"]],
-    ["footer", ["author", "metadata"]],
-  ] as const;
-  return (
-    <div class="link-reader-hovercard__skeleton" aria-hidden="true">
-      <For each={rows}>
-        {(row) => (
-          <div class={"link-reader-hovercard__" + row[0]}>
-            <For each={row[1]}>
-              {(part) => (
-                <span class={["skeleton", `link-reader-hovercard__placeholder--${part}`]} />
-              )}
-            </For>
-          </div>
-        )}
-      </For>
-    </div>
-  );
-});
+const renderLoadingContent = createPreviewRenderer(
+  () => {
+    const rows = [
+      ["header", ["badge", "subtitle", "time"]],
+      ["title", ["title"]],
+      ["footer", ["author", "metadata"]],
+    ] as const;
+    return (
+      <div class="link-reader-hovercard__skeleton" aria-hidden="true">
+        <For each={rows}>
+          {(row) => (
+            <div class={["link-reader-hovercard__" + row[0]]}>
+              <For each={row[1]}>
+                {(part) => (
+                  <span class={["skeleton", `link-reader-hovercard__placeholder--${part}`]} />
+                )}
+              </For>
+            </div>
+          )}
+        </For>
+      </div>
+    );
+  },
+  () => t("linkReader.loadingPreview"),
+);
 
 export function renderLoading(card: HTMLDivElement, afterCommit: () => void): void {
   card.dataset.loading = "true";
   card.removeAttribute("data-state");
   card.removeAttribute("data-cached");
-  card.setAttribute("aria-label", t("linkReader.loadingPreview"));
   renderLoadingContent(card, undefined, afterCommit);
 }
 
-function ErrorNotice(props: { message: string }) {
+function ErrorNotice(props: { message: () => string }) {
   return (
     <p class="link-reader-hovercard__error" role="status">
-      {props.message}
+      {props.message()}
     </p>
   );
 }
 
-const renderErrorContent = createPreviewRenderer<{ target: LinkReaderTarget; message: string }>(
+function unavailableNote(target: LinkReaderTarget, error: unknown) {
+  if (target.reader.pluginId !== "github") {
+    return "";
+  }
+  if (
+    error instanceof GatewayRequestError &&
+    error.gatewayCode === "UNAVAILABLE" &&
+    (isGatewaySuspendUnavailableError(error) ||
+      isGatewayRestartUnavailableError(error) ||
+      (isRecord(error.details) && error.details.reason === "github-identity"))
+  ) {
+    return "";
+  }
+  return t("linkReader.previewNotAvailable");
+}
+
+const renderErrorContent = createPreviewRenderer<{
+  target: LinkReaderTarget;
+  error: unknown;
+}>(
   (props) => {
     const target = () => props.value.target;
+    const note = () => unavailableNote(target(), props.value.error);
     const item = () => parseGitHubLinkTarget(target().href);
     const sourceLabel = () => {
       const current = item();
@@ -336,12 +332,14 @@ const renderErrorContent = createPreviewRenderer<{ target: LinkReaderTarget; mes
     };
     return (
       <>
-        <div class="link-reader-hovercard__error-header">
-          <span class="link-reader-hovercard__error-source">
+        <div
+          class={note() ? "link-reader-hovercard__header" : "link-reader-hovercard__error-header"}
+        >
+          <span class="link-reader-hovercard__error-source" role={note() ? "status" : undefined}>
             <Show when={item()}>
               <BrandIcon name="github" />
             </Show>
-            <span>{sourceLabel()}</span>
+            <span>{note() || sourceLabel()}</span>
           </span>
           <CardLink class="link-reader-hovercard__error-open" href={target().href}>
             {t("linkReader.openExternal", { provider: target().reader.label })}
@@ -350,111 +348,116 @@ const renderErrorContent = createPreviewRenderer<{ target: LinkReaderTarget; mes
             </span>
           </CardLink>
         </div>
-        <div class="link-reader-hovercard__error-body">
-          <div class="link-reader-hovercard__title">{t("linkReader.previewUnavailable")}</div>
-          <ErrorNotice message={props.value.message} />
-        </div>
+        <Show when={!note()}>
+          <div class="link-reader-hovercard__error-body">
+            <div class="link-reader-hovercard__title">{t("linkReader.previewUnavailable")}</div>
+            <ErrorNotice message={() => linkReaderErrorMessage(props.value.error)} />
+          </div>
+        </Show>
       </>
     );
   },
+  ({ target, error }) => unavailableNote(target, error) || t("linkReader.previewUnavailable"),
 );
 
 export function renderPreviewError(
   card: HTMLDivElement,
   target: LinkReaderTarget,
-  message: string,
+  error: unknown,
   afterCommit: () => void,
 ): void {
   card.dataset.loading = "false";
   card.removeAttribute("data-cached");
   card.removeAttribute("data-state");
-  card.setAttribute("aria-label", t("linkReader.previewUnavailable"));
-  renderErrorContent(card, { target, message }, afterCommit);
+  renderErrorContent(card, { target, error }, afterCommit);
 }
 
 const renderPreviewContent = createPreviewRenderer<{
   preview: LinkPreview;
   seeded: boolean;
-  error?: string;
-}>((props) => {
-  const preview = () => props.value.preview;
-  const timestamp = () => preview().updatedAt ?? preview().createdAt;
-  const authorHref = () => linkReaderAuthorHref(preview().authorUrl, preview().href);
-  const author = () => (
-    <>
-      <Avatar imageUrl={preview().imageUrl} />
-      <Show when={preview().author}>
-        <span class="link-reader-hovercard__author-name">{preview().author}</span>
-      </Show>
-    </>
-  );
-  return (
-    <>
-      <div class="link-reader-hovercard__header">
-        <Show when={preview().badge}>
-          {(badge) => (
-            <span class="link-reader-hovercard__state" data-tone={badge().tone}>
-              <span class="link-reader-hovercard__state-dot" aria-hidden="true" />
-              {badge().label}
-            </span>
-          )}
+  error?: () => string;
+}>(
+  (props) => {
+    const preview = () => props.value.preview;
+    const timestamp = () => preview().badge?.timestamp ?? preview().createdAt;
+    const authorHref = () => linkReaderAuthorHref(preview().authorUrl, preview().href);
+    const author = () => (
+      <>
+        <Avatar imageUrl={preview().imageUrl} />
+        <Show when={preview().author}>
+          <span class="link-reader-hovercard__author-name">{preview().author}</span>
         </Show>
-        <CardLink class="link-reader-hovercard__subtitle" href={preview().href}>
-          {preview().subtitle ?? preview().reader.label}
-        </CardLink>
-        <Show
-          when={props.value.seeded}
-          fallback={
-            <Show when={timestamp()}>
-              {(value) => (
-                <time class="link-reader-hovercard__time" datetime={value()}>
-                  {formatRelativeTimestamp(Date.parse(value()))}
-                </time>
-              )}
-            </Show>
-          }
-        >
-          <span class="link-reader-hovercard__time">{t("linkReader.cachedPreview")}</span>
-        </Show>
-      </div>
-      <CardLink class="link-reader-hovercard__title" href={preview().href}>
-        {preview().title}
-      </CardLink>
-      <div class="link-reader-hovercard__footer">
-        <Show when={preview().author || preview().imageUrl}>
-          <Show
-            when={authorHref()}
-            fallback={<span class="link-reader-hovercard__author">{author()}</span>}
-          >
-            {(href) => (
-              <CardLink class="link-reader-hovercard__author" href={href()} external>
-                {author()}
-              </CardLink>
-            )}
-          </Show>
-        </Show>
-        <CoAuthors preview={preview()} />
-        <span class="link-reader-hovercard__metadata">
-          <For each={preview().metadata}>
-            {(entry) => (
-              <span class="link-reader-hovercard__metric" data-tone={entry.tone}>
-                {entry.label ? entry.label + ": " : ""}
-                {entry.value}
+      </>
+    );
+    return (
+      <>
+        <div class="link-reader-hovercard__header">
+          <Show when={preview().badge}>
+            {(badge) => (
+              <span class="link-reader-hovercard__state" data-tone={badge().tone}>
+                <span class="link-reader-hovercard__state-dot" aria-hidden="true" />
+                {badge().label}
               </span>
             )}
-          </For>
-        </span>
-      </div>
-      <Show when={props.value.error}>{(error) => <ErrorNotice message={error()} />}</Show>
-    </>
-  );
-});
+          </Show>
+          <CardLink class="link-reader-hovercard__subtitle" href={preview().href}>
+            {preview().subtitle ?? preview().reader.label}
+          </CardLink>
+          <Show
+            when={props.value.seeded}
+            fallback={
+              <Show when={timestamp()}>
+                {(value) => (
+                  <time class="link-reader-hovercard__time" datetime={value()}>
+                    {formatRelativeTimestamp(Date.parse(value()))}
+                  </time>
+                )}
+              </Show>
+            }
+          >
+            <span class="link-reader-hovercard__time">{t("linkReader.cachedPreview")}</span>
+          </Show>
+        </div>
+        <CardLink class="link-reader-hovercard__title" href={preview().href}>
+          {preview().title}
+        </CardLink>
+        <div class="link-reader-hovercard__footer">
+          <Show when={preview().author || preview().imageUrl}>
+            <Show
+              when={authorHref()}
+              fallback={<span class="link-reader-hovercard__author">{author()}</span>}
+            >
+              {(href) => (
+                <CardLink class="link-reader-hovercard__author" href={href()} external>
+                  {author()}
+                </CardLink>
+              )}
+            </Show>
+          </Show>
+          <CoAuthors preview={preview()} />
+          <span class="link-reader-hovercard__metadata">
+            <For each={preview().metadata}>
+              {(entry) => (
+                <span class="link-reader-hovercard__metric" data-tone={entry.tone}>
+                  {entry.label ? entry.label + ": " : ""}
+                  {entry.value}
+                </span>
+              )}
+            </For>
+          </span>
+        </div>
+        <Show when={props.value.error}>{(error) => <ErrorNotice message={error()} />}</Show>
+      </>
+    );
+  },
+  ({ preview }) => t("linkReader.previewAriaLabel", { title: preview.title }),
+);
 
 export function renderPreview(
   card: HTMLDivElement,
   preview: LinkPreview,
   seeded: boolean,
-  error: string | undefined,
+  error: (() => string) | undefined,
   afterCommit: () => void,
 ): void {
   card.dataset.loading = "false";
@@ -462,7 +465,6 @@ export function renderPreview(
   card.dataset.cached = String(cached);
   card.dataset.state = preview.badge?.tone ?? "neutral";
   renderPreviewContent(card, { preview, seeded: cached, error }, afterCommit);
-  card.setAttribute("aria-label", t("linkReader.previewAriaLabel", { title: preview.title }));
 }
 
 export type CacheEntry = {
@@ -480,7 +482,6 @@ export type PreviewContext = {
   succeeded: boolean;
 };
 
-// Page-memory only. Providers share success, never credentials or persisted state.
 const previewContexts = new WeakMap<GatewayBrowserClient, Map<string, PreviewContext>>();
 
 export function previewContextFor(

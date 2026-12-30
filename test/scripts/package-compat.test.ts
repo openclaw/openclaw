@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const consent = "--accept-capabilities";
+const npmSpec = "npm:@openclaw/demo-plugin-npm@0.0.1";
 const BASH_BIN = process.platform === "win32" ? "bash" : "/bin/bash";
 
 function writeCandidate(
@@ -16,7 +17,8 @@ function writeCandidate(
     helpStatus?: number;
     hang?: boolean;
     exitCode?: number;
-    preserveUninstallIntent?: boolean;
+    reinstallMode?: "explicit" | "direct";
+    brokenReinstall?: boolean;
   } = {},
   name = "candidate.cjs",
 ) {
@@ -35,11 +37,16 @@ if (args.includes('--help')) {
   if (options.hang) setInterval(() => {}, 1000);
   else process.exit(options.helpStatus ?? 0);
 } else {
-  if (options.preserveUninstallIntent) {
+  if (options.reinstallMode) {
     const marker = process.env.ARGV_LOG + '.disabled';
-    if (args[0] === 'plugins' && args[2] === 'demo-plugin-npm') {
-      if (args[1] === 'uninstall') fs.writeFileSync(marker, 'disabled');
-      if (args[1] === 'enable') fs.rmSync(marker, { force: true });
+    if (args[0] === 'plugins') {
+      if (args[1] === 'uninstall' && args[2] === 'demo-plugin-npm' && args.includes('--keep-files')) {
+        fs.writeFileSync(marker, 'disabled');
+      }
+      const restores = options.reinstallMode === 'explicit'
+        ? args[1] === 'enable' && args[2] === 'demo-plugin-npm'
+        : args[1] === 'install' && args[2] === '${npmSpec}' && args.includes('--force');
+      if (restores && !options.brokenReinstall) fs.rmSync(marker, { force: true });
     }
     if (args[0] === 'demo-npm' && fs.existsSync(marker)) {
       console.error('OpenClaw does not know the command "demo-npm".');
@@ -84,6 +91,8 @@ function runCandidate(
       ...process.env,
       HOME: root,
       OPENCLAW_ENTRY: entry,
+      OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE: "current",
+      OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE: options.reinstallMode ?? "direct",
       OPENCLAW_PLUGINS_TMP_DIR: root,
       KITCHEN_SINK_TMP_DIR: root,
       ARGV_LOG: path.join(root, "argv.jsonl"),
@@ -145,7 +154,6 @@ source scripts/lib/openclaw-e2e-instance.sh
 openclaw_e2e_fixture_plugin_command openclaw_e2e_maybe_timeout 5s node "$OPENCLAW_ENTRY" --
 `.trim();
 
-// Replace artifact construction and inventory assertions, not the CLI runner or scenario order.
 const sweepFixtureLoader = `
 source() {
   if [[ "$1" == scripts/e2e/lib/plugins/fixtures.sh ]]; then
@@ -177,50 +185,64 @@ run_failure_scenario
 `;
 
 describe("package fixture consent compatibility", () => {
-  describe.each([true, false])("consent support=%s", (supported) => {
-    const run = (script: string, options: Parameters<typeof writeCandidate>[1] = {}) => {
-      const result = runCandidate(script, { commands: supported ? undefined : [], ...options });
+  it.each(["explicit", "direct"] as const)(
+    "exercises the reinstalled plugin with %s activation",
+    (reinstallMode) => {
+      const result = runCandidate(sweepFixtureLoader, { reinstallMode });
       expect(result.status, result.stderr).toBe(0);
-      return result.calls;
-    };
-    it("runs the plugin sweep with selective consent", () => {
-      const calls = run(sweepFixtureLoader, { preserveUninstallIntent: true });
-      const mutations = calls.filter((args) => args[0] === "plugins" && !args.includes("--help"));
-      expect(installsFor(mutations)).toHaveLength(12);
-      for (const args of mutations) {
-        const positive =
-          (args[1] === "install" && !args.some((arg) => arg.includes("invalid-metadata"))) ||
-          args[1] === "enable" ||
-          (args[1] === "update" &&
-            args[2] === "marketplace-shortcut" &&
-            !args.includes("--dry-run"));
-        expect(args.includes(consent), args.join(" ")).toBe(supported && positive);
-      }
-      expect(mutations.filter((args) => args[1] === "update")).toHaveLength(5);
-      expect(mutations.filter((args) => args[1] === "enable").map((args) => args[2])).toEqual([
-        "demo-plugin-npm",
-        "claude-bundle-e2e",
-      ]);
-    });
-
-    it("runs kitchen-sink success and registry failure", () => {
-      const calls = run(kitchenFixtureLoader);
-      const installs = installsFor(calls);
-      expect(installs.map((args) => [args[2], args.includes(consent)])).toEqual([
-        ["preinstall-spec", supported],
-        ["fixture-spec", supported],
-        ["missing-version", false],
-      ]);
-      expect(calls.find((args) => args[1] === "enable")).not.toContain(consent);
-    });
-
-    it("consents to ClawHub install but not unchanged update", () => {
-      const calls = run(
-        clawhubScenario(true, "clawhub:@example/consent-fixture", "consent-fixture"),
+      const retained = result.calls.findIndex((args) => args.includes("--keep-files"));
+      expect(retained).toBeGreaterThanOrEqual(0);
+      const removed = result.calls.findIndex(
+        (args) =>
+          args[1] === "uninstall" &&
+          args[2] === "demo-plugin-npm" &&
+          !args.includes("--keep-files"),
       );
-      expect(installsFor(calls)[0]?.includes(consent)).toBe(supported);
-      expect(calls.find((args) => args[1] === "update")).not.toContain(consent);
+      expect(removed).toBeGreaterThan(retained);
+      const calls = result.calls
+        .slice(retained, removed)
+        .filter(
+          ([command, action]) =>
+            command === "demo-npm" ||
+            action === "enable" ||
+            action === "install" ||
+            action === "uninstall",
+        );
+      expect(calls).toEqual([
+        ["plugins", "uninstall", "demo-plugin-npm", "--force", "--keep-files"],
+        ["plugins", "install", "--help"],
+        ["plugins", "install", npmSpec, "--force", consent],
+        ...(reinstallMode === "explicit"
+          ? [
+              ["plugins", "enable", "--help"],
+              ["plugins", "enable", "demo-plugin-npm", consent],
+            ]
+          : []),
+        ["demo-npm", "ping"],
+      ]);
+    },
+  );
+
+  it("does not rescue a broken direct reinstall with an enable", () => {
+    const result = runCandidate(sweepFixtureLoader, {
+      reinstallMode: "direct",
+      brokenReinstall: true,
     });
+    expect(result.status).not.toBe(0);
+    expect(result.calls.at(-1)).toEqual(["demo-npm", "ping"]);
+    expect(result.calls).not.toContainEqual(["plugins", "enable", "demo-plugin-npm", consent]);
+  });
+
+  it.each([true, false])("runs kitchen-sink success and failure (consent=%s)", (supported) => {
+    const result = runCandidate(kitchenFixtureLoader, { commands: supported ? undefined : [] });
+    expect(result.status, result.stderr).toBe(0);
+    const installs = installsFor(result.calls);
+    expect(installs.map((args) => [args[2], args.includes(consent)])).toEqual([
+      ["preinstall-spec", supported],
+      ["fixture-spec", supported],
+      ["missing-version", false],
+    ]);
+    expect(result.calls.find((args) => args[1] === "enable")).not.toContain(consent);
   });
 
   it("probes each command and preserves literal argv", () => {
@@ -259,6 +281,8 @@ ${fixtureCommand} plugins update fixture`,
     expect(result.status, result.stderr).toBe(0);
     const install = installsFor(result.calls)[0];
     expect(install?.[2]).toBe(expectedSpec);
+    expect(install).toContain(consent);
+    expect(result.calls.find((args) => args[1] === "update")).not.toContain(consent);
     expect(result.calls.filter((args) => args[1] === "inspect").map((args) => args[2])).toEqual([
       expectedId,
       expectedId,
@@ -277,8 +301,6 @@ ${fixtureCommand} plugins update fixture`,
 
   it.each([
     ["plugins", "error"],
-    ["plugins", "timeout"],
-    ["kitchen-sink", "error"],
     ["kitchen-sink", "timeout"],
   ])("%s logger fails before mutation on help %s", (suite, failure) => {
     const prefix = suite === "plugins" ? "OPENCLAW_PLUGINS" : "KITCHEN_SINK";

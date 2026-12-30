@@ -68,7 +68,6 @@ function ensureProfileForEmailWithInitialName(
       ? toUserProfile(requireResolvedUserProfileMetadataById(database, alias.profile_id))
       : undefined;
   };
-  // Keep alias and merge-head reads coherent without taking writer admission.
   const found = runSqliteReadSnapshotSync(reader, () => selectExistingProfile(reader));
   if (found) {
     return found;
@@ -90,7 +89,6 @@ function ensureProfileForEmailWithInitialName(
   );
 }
 
-/** Resolves an email alias or atomically creates its first durable profile. */
 export function ensureProfileForEmail(
   email: string,
   options: UserProfileMutationOptions & { expectedGitHubAccountId?: number } = {},
@@ -217,7 +215,6 @@ function adoptDisplayNameIfEmpty(
   );
 }
 
-/** Shared-secret devices resolve one local owner without inventing an email identity. */
 export function ensureGatewayOwnerProfile(
   initialDisplayName: string | null,
   options: UserProfileMutationOptions = {},
@@ -225,14 +222,9 @@ export function ensureGatewayOwnerProfile(
   const displayName = normalizeInitialDisplayName(initialDisplayName);
   ensureUserProfilesSchema(options);
   const { db: reader } = openOpenClawStateDatabase(options);
-  const found = runSqliteReadSnapshotSync(reader, () => {
-    const { existing, identified } = readGatewayOwnerProfileForEnsure(reader);
-    return existing && identified && (!displayName || existing.display_name?.trim())
-      ? existing
-      : undefined;
-  });
-  if (found) {
-    return toUserProfile(found);
+  const { existing, identified } = readGatewayOwnerProfileForEnsure(reader);
+  if (existing && identified && (!displayName || existing.display_name?.trim())) {
+    return toUserProfile(existing);
   }
   return runUserProfileWriteTransaction(
     ({ db }) => toUserProfile(ensureGatewayOwnerProfileRow(db, displayName, options.mutation)),
@@ -241,7 +233,6 @@ export function ensureGatewayOwnerProfile(
   );
 }
 
-/** Resolves a verified Tailscale login and adopts its display name into an empty field. */
 export function ensureProfileForTailscaleIdentity(
   identity: TailscaleProfileIdentity,
   options: UserProfileMutationOptions = {},

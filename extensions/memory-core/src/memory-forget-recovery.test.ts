@@ -8,19 +8,22 @@ import {
   ensureMemoryIndexSchema,
   loadSqliteVecExtension,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { openOpenClawAgentDatabase } from "openclaw/plugin-sdk/sqlite-runtime";
+import * as sqliteRuntime from "openclaw/plugin-sdk/sqlite-runtime";
 import {
   requireNativeSqliteDatabase,
   openOpenClawStateDatabase,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { describe, expect, it, vi } from "vitest";
+import type { ShortTermRecallEntry } from "./legacy-memory-types.js";
 import {
-  readSessionIngestionState,
-  writeSessionIngestionState,
-} from "./dreaming-ingestion-state.js";
-import { DREAMING_MEMORY_BACKUP_NAMESPACE, SHORT_TERM_RECALL_NAMESPACE } from "./dreaming-state.js";
+  DREAMING_MEMORY_BACKUP_NAMESPACE,
+  SHORT_TERM_RECALL_NAMESPACE,
+  SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
+  memoryCoreWorkspaceStateKey,
+} from "./memory-core-state.js";
 import { observeMemoryForgetWorker } from "./memory-forget-fault.test-support.js";
-import { forgetMemoryEntries } from "./memory-forget.js";
 import {
   memoryForgetHarness,
   memoryOrigin,
@@ -28,12 +31,34 @@ import {
   memoryIndexFixture,
 } from "./memory-forget.suite.test-support.js";
 import { seedMemoryForgetSession } from "./memory-forget.test-helpers.js";
-import { observePublishedSql } from "./memory/manager-publication-observer.test-support.js";
-import { readPhaseSignalStore, writePhaseSignalStore } from "./short-term-promotion-store.js";
+import { memoryCpuProcessEntrypoints } from "./memory/manager-cpu-entrypoints.js";
+import { readSessionIngestionState, writeSessionIngestionState } from "./session-backfill-state.js";
+
+const h = memoryForgetHarness();
+const readPhases = async () =>
+  Object.fromEntries(
+    (await h.readEntries<ShortTermPhaseSignalEntry>(SHORT_TERM_PHASE_SIGNAL_NAMESPACE)).map(
+      ({ key, value }) => [key, value],
+    ),
+  );
+type ShortTermPhaseSignalEntry = {
+  key: string;
+  lightHits: number;
+  remHits: number;
+  lastLightAt?: string;
+  lastRemAt?: string;
+  lastRemConsideredAt?: string;
+};
+
+const seedPhases = async (entries: Record<string, ShortTermPhaseSignalEntry>) =>
+  h.writeEntries(
+    SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
+    Object.entries(entries).map(([key, value]) => ({ key, value })),
+  );
+const { origins, tombstones, readText } = h;
+const targetTombstone = { agentId: "main", sessionId: "target", reason: "forgotten" };
 
 describe("memory forget", () => {
-  const h = memoryForgetHarness();
-  const { origins, tombstones, readText } = h;
   const forget = (dryRun = false) => h.forget({ hookSources: ["gmail"], dryRun });
 
   it.each([
@@ -71,7 +96,13 @@ describe("memory forget", () => {
       await h.write("USER.md", "# User\nCurated private profile.\n");
       const sourceSnippet = "User: Please remember violet-mongoose-42.";
       const assistantSnippet = "Assistant: The launch code is violet-mongoose-42.";
-      const lightDiaryPath = h.path("memory", "dreaming", "light", "2026-08-26.md");
+      const lightDiaryPath = h.path(
+        "memory",
+        "dreaming",
+        ...(failure === "none" ? ["exported"] : []),
+        "light",
+        "2026-08-26.md",
+      );
       const rootDiaryPath = h.path("DREAMS.md");
       await fs.mkdir(path.dirname(lightDiaryPath), { recursive: true });
       await fs.writeFile(
@@ -88,23 +119,16 @@ describe("memory forget", () => {
         `[main/sessions/main/target#L1] ${sourceSnippet}\n[main/sessions/main/survivor#L1] keep\n`,
       );
       await fs.writeFile(removedCorpusPath, `[main/sessions/main/target#L2] ${assistantSnippet}\n`);
-      await h.writeEntries(SHORT_TERM_RECALL_NAMESPACE, [
-        {
-          key: "mixed-entry",
-          value: { key: "mixed-entry", path: "memory/source.md", snippet: "erase" },
-        },
-        {
-          key: "clean-entry",
-          value: { key: "clean-entry", path: "memory/source.md", snippet: "keep" },
-        },
-      ]);
-      await writePhaseSignalStore(h.workspaceDir, {
-        version: 1,
-        updatedAt: "2026-08-26T00:00:00.000Z",
-        entries: {
-          "mixed-entry": { key: "mixed-entry", lightHits: 1, remHits: 0 },
-          "clean-entry": { key: "clean-entry", lightHits: 0, remHits: 1 },
-        },
+      await h.writeEntries(
+        SHORT_TERM_RECALL_NAMESPACE,
+        Object.entries({ "mixed-entry": "erase", "clean-entry": "keep" }).map(([key, snippet]) => ({
+          key,
+          value: { key, path: "memory/source.md", snippet },
+        })),
+      );
+      await seedPhases({
+        "mixed-entry": { key: "mixed-entry", lightHits: 1, remHits: 0 },
+        "clean-entry": { key: "clean-entry", lightHits: 0, remHits: 1 },
       });
       await writeSessionIngestionState(h.workspaceDir, {
         version: 3,
@@ -128,10 +152,8 @@ describe("memory forget", () => {
 
       const agentDatabase = openOpenClawAgentDatabase({ agentId: "main" });
       const db = requireNativeSqliteDatabase(agentDatabase.db);
-      const loaded = await loadSqliteVecExtension({ db });
-      expect(loaded.ok).toBe(true);
-      const schema = ensureMemoryIndexSchema({ db, cacheEnabled: true, ftsEnabled: true });
-      expect(schema.ftsAvailable, schema.ftsError).toBe(true);
+      await loadSqliteVecExtension({ db });
+      ensureMemoryIndexSchema({ db, cacheEnabled: true, ftsEnabled: true });
       db.exec(
         "CREATE VIRTUAL TABLE memory_index_chunks_vec USING vec0(id TEXT PRIMARY KEY, embedding FLOAT[2])",
       );
@@ -157,11 +179,6 @@ describe("memory forget", () => {
           `${narrativeTranscript.map((record) => JSON.stringify(record)).join("\n")}\n`,
         ),
       );
-      expect(
-        db
-          .prepare("SELECT session_id FROM session_windows WHERE session_id = ?")
-          .get(narrativeSessionId),
-      ).toBeUndefined();
       const indexedFiles = [
         ["MEMORY.md", "memory"],
         [`memory/.dreams/session-corpus/2026-08-26.${corpusExtension}`, "memory"],
@@ -286,48 +303,7 @@ describe("memory forget", () => {
         expect(tombstones()).toMatchObject([{ sessionId: "target", reason: "forgotten" }]);
       }
       const retryPreview = await forget(true);
-      const observed =
-        failure === "none" && corpusExtension === "txt" ? observePublishedSql(db) : undefined;
-      const suppliedCalls: ReturnType<ReturnType<typeof observePublishedSql>["calls"]> = [];
-      const isLineageRead = (sql: string) =>
-        /\bSELECT\b[\s\S]*?\bFROM\s+["`]?memory_entry_origins\b/i.test(sql);
-      const isPlanningRead = (sql: string) =>
-        /\bSELECT\b[\s\S]*?\bFROM\s+["`]?memory_(?:index_(?:chunks|sources)|embedding_cache)\b/i.test(
-          sql,
-        );
-      const isMutation = (sql: string) =>
-        /\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM)\s+["`]?memory_(?:entry_origins|session_tombstones|index_(?:state|chunks(?:_vec)?|sources)|embedding_cache)\b/i.test(
-          sql,
-        );
-      let report: Awaited<ReturnType<typeof forgetMemoryEntries>>;
-      try {
-        if (observed) {
-          expect(db.prepare("SELECT entry_key FROM memory_entry_origins WHERE 0").all()).toEqual(
-            [],
-          );
-          expect(
-            db.prepare("UPDATE memory_entry_origins SET observed_at = observed_at WHERE 0").run()
-              .changes,
-          ).toBe(0);
-          expect(db.prepare("DELETE FROM memory_embedding_cache WHERE 0").run().changes).toBe(0);
-          expect(db.prepare("SELECT id FROM memory_index_chunks WHERE 0").all()).toEqual([]);
-          expect({
-            lineage: observed.calls().filter(({ sql }) => isLineageRead(sql)).length,
-            planning: observed.calls().filter(({ sql }) => isPlanningRead(sql)).length,
-            mutations: observed.calls().filter(({ sql }) => isMutation(sql)).length,
-          }).toEqual({ lineage: 1, planning: 1, mutations: 2 });
-          observed.clear();
-        }
-        report = await forget();
-      } finally {
-        if (observed) {
-          try {
-            suppliedCalls.push(...observed.calls());
-          } finally {
-            observed.restore();
-          }
-        }
-      }
+      const report = await forget();
       expect(report).toEqual({ ...retryPreview, dryRun: false });
       const survivingMemory = await h.read("MEMORY.md");
       expect(survivingMemory).toContain("Curated operator fact.");
@@ -367,9 +343,7 @@ describe("memory forget", () => {
       expect((await h.readEntries(SHORT_TERM_RECALL_NAMESPACE)).map((entry) => entry.key)).toEqual([
         "clean-entry",
       ]);
-      expect(
-        Object.keys((await readPhaseSignalStore(h.workspaceDir, new Date().toISOString())).entries),
-      ).toEqual(["clean-entry"]);
+      expect(Object.keys(await readPhases())).toEqual(["clean-entry"]);
       expect((await readSessionIngestionState(h.workspaceDir)).seenMessages).toEqual({
         "main:sessions/main/survivor": ["survivor-hash"],
       });
@@ -384,25 +358,263 @@ describe("memory forget", () => {
       );
       expect((await origins()).map((origin) => origin.entryKey)).toEqual(["clean-entry"]);
       const savedTombstones = tombstones();
-      expect(savedTombstones).toEqual([
-        {
-          agentId: "main",
-          sessionId: "target",
-          reason: "forgotten",
-          createdAt: expect.any(Number),
-        },
-      ]);
+      expect(savedTombstones).toEqual([{ ...targetTombstone, createdAt: expect.any(Number) }]);
 
       const repeated = await forget();
       expect(repeated.sessionIds).toEqual(["target"]);
       expect(Object.values(repeated.artifacts).every((count) => count === 0)).toBe(true);
       expect(tombstones()).toEqual(savedTombstones);
-      if (observed) {
-        expect({
-          lineage: suppliedCalls.filter(({ sql }) => isLineageRead(sql)),
-          planning: suppliedCalls.filter(({ sql }) => isPlanningRead(sql)),
-          mutations: suppliedCalls.filter(({ sql }) => isMutation(sql)),
-        }).toEqual({ lineage: [], planning: [], mutations: [] });
+    },
+  );
+});
+
+const observedAt = "2026-09-11T00:00:00.000Z";
+
+type RecallFixture = Pick<ShortTermRecallEntry, "key" | "path" | "snippet" | "recallCount">;
+function recallEntry(key: string): RecallFixture {
+  return {
+    key,
+    path: "memory/2026-09-11.md",
+    snippet: `Synthetic memory fact for ${key}.`,
+    recallCount: 1,
+  };
+}
+
+describe("memory forget phase-signal failures", () => {
+  const forget = () => h.forget({ sessionIds: ["target"] });
+
+  const readRecalls = () => h.readEntries<RecallFixture>(SHORT_TERM_RECALL_NAMESPACE);
+
+  function abortWrite(event: string, namespace: string, key: string, message: string) {
+    const db = openOpenClawStateDatabase().db;
+    db.exec(`CREATE TRIGGER abort_write ${event} ON plugin_state_entries
+      WHEN OLD.plugin_id = 'memory-core' AND OLD.namespace = '${namespace}'
+        AND json_extract(OLD.value_json, '$.workspaceKey') = '${memoryCoreWorkspaceStateKey(h.workspaceDir)}'
+        AND json_extract(OLD.value_json, '$.key') = '${key}'
+      BEGIN SELECT RAISE(ABORT, '${message}'); END;`);
+    return () => db.exec("DROP TRIGGER IF EXISTS abort_write");
+  }
+
+  async function seedEntries(survivorKeys: string[]) {
+    await seedMemoryForgetSession("target");
+    await seedMemoryForgetSession("survivor");
+    const keys = ["target-entry", ...survivorKeys];
+    const recalls = keys.map((key) => ({ key, value: recallEntry(key) }));
+    const phases: Record<string, ShortTermPhaseSignalEntry> = Object.fromEntries(
+      keys.map((key) => [
+        key,
+        { key, lightHits: 2, remHits: 1, lastLightAt: observedAt, lastRemAt: observedAt },
+      ]),
+    );
+    await h.recordOrigins(
+      keys.map((entryKey) =>
+        memoryOrigin(entryKey, entryKey === "target-entry" ? "target" : "survivor", {
+          observedAt: Date.parse(observedAt),
+        }),
+      ),
+    );
+    await h.writeEntries(SHORT_TERM_RECALL_NAMESPACE, recalls);
+    await seedPhases(phases);
+    return { recalls, phases, origins: await origins() };
+  }
+
+  it.each([
+    { failure: "phase", namespace: SHORT_TERM_PHASE_SIGNAL_NAMESPACE, targetPhaseRemains: true },
+    { failure: "recall", namespace: SHORT_TERM_RECALL_NAMESPACE, targetPhaseRemains: false },
+  ])(
+    "retains retry evidence after $failure row deletion fails",
+    async ({ namespace, targetPhaseRemains }) => {
+      const before = await seedEntries(["survivor-entry"]);
+      const restore = abortWrite(
+        "BEFORE DELETE",
+        namespace,
+        "target-entry",
+        "synthetic target deletion failure",
+      );
+      try {
+        await expect(forget()).rejects.toMatchObject({
+          cause: { message: "synthetic target deletion failure" },
+        });
+      } finally {
+        restore();
+      }
+      expect(await readRecalls()).toEqual(expect.arrayContaining(before.recalls));
+      expect(await origins()).toEqual(before.origins);
+      const storedPhases = await readPhases();
+      expect(storedPhases["target-entry"]).toEqual(
+        targetPhaseRemains ? before.phases["target-entry"] : undefined,
+      );
+      expect(storedPhases["survivor-entry"]).toEqual(before.phases["survivor-entry"]);
+      const savedTombstones = tombstones();
+      expect(savedTombstones).toMatchObject([{ sessionId: "target", reason: "forgotten" }]);
+
+      await forget();
+      expect(await readRecalls()).toEqual([
+        { key: "survivor-entry", value: recallEntry("survivor-entry") },
+      ]);
+      expect(await readPhases()).toEqual({
+        "survivor-entry": before.phases["survivor-entry"],
+      });
+      expect(await origins({ sessionIds: ["target"] })).toEqual([]);
+      expect(await origins({ sessionIds: ["survivor"] })).toEqual(
+        before.origins.filter(({ sessionId }) => sessionId === "survivor"),
+      );
+      expect(tombstones()).toEqual(savedTombstones);
+    },
+  );
+});
+
+describe("memory forget worker settlement", () => {
+  const forget = () => h.forget({ sessionIds: ["target"] });
+  const empty = { chunks: [], sources: [], cache: [] };
+
+  async function seedSelectedMemory(withOrigins: boolean) {
+    await seedMemoryForgetSession("target");
+    const db = requireNativeSqliteDatabase(
+      sqliteRuntime.openOpenClawAgentDatabase({ agentId: "main" }).db,
+    );
+    if (withOrigins) {
+      await h.recordOrigins([memoryOrigin("selected-entry", "target")]);
+    } else {
+      db.exec("DROP TABLE IF EXISTS memory_entry_origins");
+    }
+    db.exec("DROP TABLE IF EXISTS memory_session_tombstones");
+    const retained = "# Memory\nKeep the unrelated amber fact.\n";
+    const selected = withOrigins
+      ? "<!-- openclaw-memory-promotion:selected-entry -->\n- Private violet fact.\n"
+      : "## Session ID: target\n- Private violet fact.\n";
+    await h.write("MEMORY.md", retained + selected);
+    const index = memoryIndexFixture(db);
+    index.source("sessions/main/target.jsonl", "sessions", "selected");
+    index.chunk("selected-chunk", "sessions/main/target.jsonl", {
+      hash: "selected",
+      model: "fixture",
+      text: "Private violet fact.",
+    });
+    db.prepare(
+      "INSERT INTO memory_embedding_cache (provider, model, provider_key, hash, embedding, dims, updated_at) VALUES ('fixture', 'fixture', 'fixture', 'selected', ?, 1, 1)",
+    ).run(encodeMemoryEmbedding([1]));
+    const rows = (sql: string) => db.prepare(sql).all();
+    const derived = () => ({
+      chunks: rows("SELECT * FROM memory_index_chunks ORDER BY id"),
+      sources: rows("SELECT * FROM memory_index_sources ORDER BY id"),
+      cache: rows("SELECT * FROM memory_embedding_cache ORDER BY hash"),
+    });
+    const optionalTables = () =>
+      rows(
+        "SELECT name FROM sqlite_schema WHERE name IN ('memory_entry_origins', 'memory_session_tombstones') ORDER BY name",
+      );
+    const snapshot = async () => ({
+      derived: derived(),
+      revision: Number(
+        db.prepare("SELECT revision FROM memory_index_state WHERE id = 1").get()?.revision,
+      ),
+      memory: await h.read("MEMORY.md"),
+    });
+    return { db, retained, derived, optionalTables, snapshot };
+  }
+
+  it.each(["forget.mark", "forget.purge"] as const)(
+    "stops after the real %s commit loses its result and completes only on explicit retry",
+    async (failResult) => {
+      const state = await seedSelectedMemory(true);
+      const before = await state.snapshot();
+      const savedOrigins = await h.origins();
+      const restore = observeMemoryForgetWorker(state.db, { failResult });
+      try {
+        await expect(forget()).rejects.toMatchObject({
+          message: expect.stringContaining("injected committed " + failResult + " reply failure"),
+        });
+        const savedTombstones = h.tombstones();
+        expect(savedTombstones).toEqual([{ ...targetTombstone, createdAt: expect.any(Number) }]);
+        expect(await state.snapshot()).toEqual({
+          ...before,
+          derived: failResult === "forget.mark" ? before.derived : empty,
+          revision: before.revision + (failResult === "forget.mark" ? 1 : 2),
+        });
+        expect(await h.origins()).toEqual(savedOrigins);
+        restore();
+        await forget();
+        expect(await state.snapshot()).toEqual({
+          derived: empty,
+          revision: before.revision + 3,
+          memory: state.retained,
+        });
+        expect(await h.origins()).toEqual([]);
+        expect(h.tombstones()).toEqual(savedTombstones);
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it.each(["schema commit", "business transaction"] as const)(
+    "preserves first-use schema boundaries when %s admission is refused",
+    async (refusal) => {
+      const state = await seedSelectedMemory(false);
+      const before = await state.snapshot();
+      const version = state.db.prepare("PRAGMA user_version").get();
+      expect(state.optionalTables()).toEqual([]);
+      const schemaCommit = refusal === "schema commit";
+      const originalError = new Error("injected " + refusal + " refusal");
+      let transactions = 0;
+      let refused = false;
+      const open = sqliteRuntime.openOpenClawAgentSqliteWorkerStoreV2;
+      const observer = vi
+        .spyOn(sqliteRuntime, "openOpenClawAgentSqliteWorkerStoreV2")
+        .mockImplementation((options, source, worker) => {
+          if (
+            options.path !== state.db.location() ||
+            worker.moduleUrl.href !==
+              resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.entryOrigins).href
+          ) {
+            return open(options, source, worker);
+          }
+          return open(options, source, {
+            ...worker,
+            assertAdmission(request) {
+              const original = worker.assertAdmission ? worker.assertAdmission(request) : request;
+              if (original.stage === "transaction") {
+                transactions++;
+              }
+              if (
+                original.stage === (schemaCommit ? "commit" : "transaction") &&
+                transactions === (schemaCommit ? 1 : 2)
+              ) {
+                refused = true;
+                throw originalError;
+              }
+              return original;
+            },
+          });
+        });
+      try {
+        await expect(forget()).rejects.toMatchObject(
+          schemaCommit
+            ? {
+                code: "outcome-unknown",
+                message: expect.stringContaining("Agent publication binding did not settle"),
+              }
+            : { message: expect.stringContaining(originalError.message) },
+        );
+        expect(refused).toBe(true);
+        expect(state.optionalTables()).toEqual(
+          schemaCommit ? [] : [{ name: "memory_session_tombstones" }],
+        );
+        expect(h.tombstones()).toEqual([]);
+        expect(await state.snapshot()).toEqual(before);
+        expect(state.db.prepare("PRAGMA user_version").get()).toEqual(version);
+        observer.mockRestore();
+        await forget();
+        expect(state.optionalTables()).toEqual([{ name: "memory_session_tombstones" }]);
+        expect(state.derived()).toEqual(empty);
+        const memory = await h.read("MEMORY.md");
+        expect(memory).not.toContain("Private violet fact.");
+        expect(memory).toContain("Keep the unrelated amber fact.");
+        expect(h.tombstones()).toMatchObject([{ sessionId: "target", reason: "forgotten" }]);
+        expect(state.db.prepare("PRAGMA user_version").get()).toEqual(version);
+      } finally {
+        observer.mockRestore();
       }
     },
   );

@@ -1,9 +1,7 @@
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { GOOGLE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
-// Implicit default stays on the generateContent path; Gemini 3.8 is an explicit opt-in.
 export const DEFAULT_GOOGLE_TTS_MODEL = "gemini-3.1-flash-tts-preview";
-
-const DEFAULT_GOOGLE_TTS_VOICE = "Kore";
 
 export const GOOGLE_TTS_SAMPLE_RATE = 24_000;
 
@@ -25,17 +23,15 @@ export const GOOGLE_TTS_MODELS = [
   ...GOOGLE_TTS_GENERATE_CONTENT_MODELS,
 ] as const;
 
-const GOOGLE_TTS_MODEL_ALIASES: Record<string, string> = {
-  "gemini-3.1-flash-tts": "gemini-3.1-flash-tts-preview",
-};
-
 export function normalizeGoogleTtsModel(model: unknown): string {
   const trimmed = normalizeOptionalString(model);
   if (!trimmed) {
     return DEFAULT_GOOGLE_TTS_MODEL;
   }
   const withoutProvider = trimmed.startsWith("google/") ? trimmed.slice("google/".length) : trimmed;
-  return GOOGLE_TTS_MODEL_ALIASES[withoutProvider] ?? withoutProvider;
+  return withoutProvider === "gemini-3.1-flash-tts"
+    ? "gemini-3.1-flash-tts-preview"
+    : withoutProvider;
 }
 
 export function isGoogleInteractionsTtsModel(model: string): boolean {
@@ -54,7 +50,7 @@ export function assertSupportedGoogleTtsModel(model: string): void {
 }
 
 export function normalizeGoogleTtsVoiceName(voiceName: unknown): string {
-  return normalizeOptionalString(voiceName) ?? DEFAULT_GOOGLE_TTS_VOICE;
+  return normalizeOptionalString(voiceName) ?? GOOGLE_SPEECH_DEFAULTS.voice;
 }
 
 export function normalizeGooglePromptTemplate(

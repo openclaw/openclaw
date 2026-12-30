@@ -1,8 +1,8 @@
-// Persistent operator approval store tests cover terminal CAS, expiry, replay, and recovery.
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { buildApprovalResolutionRef } from "../infra/approval-resolution-ref.js";
+import * as approvalResolutionRef from "../infra/approval-resolution-ref.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -10,6 +10,7 @@ import {
 } from "../infra/kysely-sync.js";
 import { withSqliteWriteAdmissionService } from "../infra/sqlite-transaction.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
+import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -19,6 +20,7 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import {
   consumeOperatorApprovalAllowOnce,
   forceDenyOperatorApproval,
@@ -32,6 +34,8 @@ import {
   recoverOperatorApprovalsOnStartup,
   resolveOperatorApproval,
 } from "./operator-approval-store.js";
+import { decodeOperatorApprovalRow } from "./operator-approval-store.rows.js";
+import { createOperatorApproval as approval } from "./operator-approval-store.test-support.js";
 import { operatorApprovalOperations } from "./operator-approval-store.worker.js";
 
 type OperatorApprovalDatabase = Pick<OpenClawStateKyselyDatabase, "operator_approvals">;
@@ -61,57 +65,6 @@ function getSuiteDatabaseOptions(): OpenClawStateDatabaseOptions {
   return (suiteDatabaseOptions ??= createDatabaseOptions());
 }
 
-function approval(id: string, overrides: Partial<NewOperatorApproval> = {}): NewOperatorApproval {
-  const kind = overrides.kind ?? overrides.presentation?.kind ?? "exec";
-  const presentation: NewOperatorApproval["presentation"] =
-    overrides.presentation ??
-    (kind === "exec"
-      ? {
-          kind: "exec" as const,
-          commandText: `echo ${id}`,
-          commandPreview: `echo ${id}`,
-          warningText: null,
-          host: "gateway",
-          nodeId: null,
-          agentId: "main",
-          allowedDecisions: ["allow-once", "allow-always", "deny"],
-        }
-      : {
-          kind: "plugin" as const,
-          title: "Approve plugin action",
-          description: `Allow the plugin action for ${id}.`,
-          severity: "warning" as const,
-          pluginId: "test-plugin",
-          toolName: "test-tool",
-          agentId: "main",
-          allowedDecisions: ["allow-once", "allow-always", "deny"],
-        });
-  return {
-    id,
-    kind,
-    presentation,
-    requester: {
-      deviceId: "request-device",
-      clientId: "request-client",
-      deviceTokenAuth: true,
-    },
-    reviewerDeviceIds: ["reviewer-b", "reviewer-a", "reviewer-b"],
-    source: {
-      agentId: "main",
-      sessionKey: "agent:main:child",
-      sessionId: "session-1",
-      runId: "run-1",
-      toolCallId: "tool-call-1",
-      toolName: "exec",
-    },
-    audienceSessionKeys: ["agent:main:child", "agent:main:parent"],
-    runtimeEpoch: "runtime-a",
-    createdAtMs: 1_000,
-    expiresAtMs: 10_000,
-    ...overrides,
-  };
-}
-
 function rawApprovalRow(options: OpenClawStateDatabaseOptions, id: string) {
   const database = openOpenClawStateDatabase(options);
   const stateDb = getNodeSqliteKysely<OperatorApprovalDatabase>(database.db);
@@ -122,11 +75,27 @@ function rawApprovalRow(options: OpenClawStateDatabaseOptions, id: string) {
 }
 
 describe("operator approval store", () => {
-  beforeEach(() => {
+  it("validates decoded resolution references by exact identity without a second shape check", async () => {
+    const databaseOptions = getSuiteDatabaseOptions();
+    await insertOperatorApproval({ approval: approval("exact-reference"), databaseOptions });
+    const row = rawApprovalRow(databaseOptions, "exact-reference")!;
+    const shapeChecks = vi.spyOn(approvalResolutionRef, "isApprovalResolutionRef");
+    try {
+      expect(decodeOperatorApprovalRow(row)?.id).toBe("exact-reference");
+      for (const resolutionRef of ["", "!".repeat(43), "a".repeat(43), row.resolution_ref + "a"]) {
+        expect(decodeOperatorApprovalRow({ ...row, resolution_ref: resolutionRef })).toBeNull();
+      }
+      expect(shapeChecks).not.toHaveBeenCalled();
+    } finally {
+      shapeChecks.mockRestore();
+    }
+  });
+
+  beforeEach(async () => {
     if (!suiteDatabaseOptions) {
       return;
     }
-    // Completed cases leave workers reusable; only their approval rows are isolated.
+    await closeOpenClawStateDatabaseAsync();
     runOpenClawStateWriteTransaction((database) => {
       const stateDb = getNodeSqliteKysely<OperatorApprovalDatabase>(database.db);
       executeSqliteQuerySync(database.db, stateDb.deleteFrom("operator_approvals"));
@@ -163,13 +132,9 @@ describe("operator approval store", () => {
       ["plugin-new", 3_000],
     ] as const) {
       expect(
-        await resolveOperatorApproval({
-          id,
-          decision: "deny",
-          resolver: { kind: "device", id: "reviewer-device" },
-          nowMs,
-          databaseOptions,
-        }),
+        await resolveOperatorApproval(
+          deviceDecision(id, "deny", "reviewer-device", nowMs, databaseOptions),
+        ),
       ).toMatchObject({ outcome: "resolved" });
     }
 
@@ -217,14 +182,32 @@ describe("operator approval store", () => {
     ).toEqual(["plugin-new"]);
   });
 
-  it("filters an audience before applying the replay limit", async () => {
+  it.each([
+    {
+      name: "filters an audience before applying the replay limit",
+      unrelatedPrefix: "unrelated",
+      unrelatedBindings: { audienceSessionKeys: ["agent:main:other"] },
+      targetId: "target-after-first-page",
+      targetBindings: { audienceSessionKeys: ["agent:main:target"] },
+      selection: { audienceSessionKey: "agent:main:target" },
+    },
+    {
+      name: "filters reviewers before the replay limit",
+      unrelatedPrefix: "unrelated-reviewer",
+      unrelatedBindings: { reviewerDeviceIds: ["unrelated-device"] },
+      targetId: "authorized-after-first-page",
+      targetBindings: { reviewerDeviceIds: ["authorized-device"] },
+      selection: { reviewerDeviceId: "authorized-device" },
+    },
+  ])("$name", async (scenario) => {
+    const { unrelatedPrefix, unrelatedBindings, targetId, targetBindings, selection } = scenario;
     const databaseOptions = getSuiteDatabaseOptions();
     for (let index = 0; index < 256; index += 1) {
-      const id = `unrelated-${String(index).padStart(3, "0")}`;
+      const id = `${unrelatedPrefix}-${String(index).padStart(3, "0")}`;
       expect(
         await insertOperatorApproval({
           approval: approval(id, {
-            audienceSessionKeys: ["agent:main:other"],
+            ...unrelatedBindings,
             createdAtMs: 1_000 + index,
           }),
           databaseOptions,
@@ -233,8 +216,8 @@ describe("operator approval store", () => {
     }
     expect(
       await insertOperatorApproval({
-        approval: approval("target-after-first-page", {
-          audienceSessionKeys: ["agent:main:target"],
+        approval: approval(targetId, {
+          ...targetBindings,
           createdAtMs: 2_000,
         }),
         databaseOptions,
@@ -243,46 +226,45 @@ describe("operator approval store", () => {
 
     expect(
       await listPendingOperatorApprovals({
-        audienceSessionKey: "agent:main:target",
+        ...selection,
         limit: 1,
         nowMs: 3_000,
         databaseOptions,
       }),
-    ).toMatchObject([{ id: "target-after-first-page" }]);
+    ).toMatchObject([{ id: targetId }]);
   });
 
-  it("filters reviewers before the replay limit", async () => {
+  it("maintains ordered session pages from committed receipts until the database closes", async () => {
     const databaseOptions = getSuiteDatabaseOptions();
-    for (let index = 0; index < 256; index += 1) {
-      const id = `unrelated-reviewer-${String(index).padStart(3, "0")}`;
-      expect(
-        await insertOperatorApproval({
-          approval: approval(id, {
-            reviewerDeviceIds: ["unrelated-device"],
-            createdAtMs: 1_000 + index,
-          }),
-          databaseOptions,
-        }),
-      ).toMatchObject({ outcome: "inserted" });
-    }
-    expect(
+    const selection = { audienceSessionKey: "agent:main:target", nowMs: 2_000, databaseOptions };
+    await listPendingOperatorApprovals(selection);
+    using reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+    for (const id of ["😀", "\uE000", "a"]) {
       await insertOperatorApproval({
-        approval: approval("authorized-after-first-page", {
-          reviewerDeviceIds: ["authorized-device"],
-          createdAtMs: 2_000,
-        }),
+        approval: approval(id, { audienceSessionKeys: [selection.audienceSessionKey] }),
         databaseOptions,
-      }),
-    ).toMatchObject({ outcome: "inserted" });
-
+      });
+    }
+    await insertOperatorApproval({
+      approval: approval("unrelated", { audienceSessionKeys: ["agent:main:other"] }),
+      databaseOptions,
+    });
     expect(
-      await listPendingOperatorApprovals({
-        reviewerDeviceId: "authorized-device",
-        limit: 1,
-        nowMs: 3_000,
-        databaseOptions,
-      }),
-    ).toMatchObject([{ id: "authorized-after-first-page" }]);
+      (await listPendingOperatorApprovals({ ...selection, limit: 2 })).map((row) => row.id),
+    ).toEqual(["a", "\uE000"]);
+    await forceDenyOperatorApproval({
+      id: "a",
+      reason: "no-route",
+      resolver: { kind: "system", id: null },
+      nowMs: 2_000,
+      databaseOptions,
+    });
+    const expected = ["\uE000", "😀"];
+    expect((await listPendingOperatorApprovals(selection)).map((row) => row.id)).toEqual(expected);
+    expect(reads).not.toHaveBeenCalled();
+    await closeOpenClawStateDatabaseAsync();
+    expect((await listPendingOperatorApprovals(selection)).map((row) => row.id)).toEqual(expected);
+    expect(reads).toHaveBeenCalled();
   });
 
   it.each([
@@ -321,7 +303,6 @@ describe("operator approval store", () => {
         nowMs: 2_000,
         databaseOptions,
       });
-      // A later decision must not overtake the list's corrupt-row repair.
       const denying = forceDenyOperatorApproval({
         id: "b-match",
         reason: "no-route",
@@ -360,8 +341,6 @@ describe("operator approval store", () => {
     const database = openOpenClawStateDatabase(databaseOptions);
     const writer = new DatabaseSync(database.path);
     using clock = vi.spyOn(Date, "now").mockReturnValue(createdAtMs);
-    // Run the real worker transaction locally so its clock is controlled; transport authority
-    // is covered separately by the worker integration tests.
     using _ = vi
       .spyOn(workerAdmission, "requestSqliteWorkerOperationAdmission")
       .mockImplementation(() => {});
@@ -370,7 +349,6 @@ describe("operator approval store", () => {
       .mockImplementation(() => {});
     const releaseWriter = vi.fn(() => {
       writer.exec("COMMIT");
-      // Retain the getter's exact-deadline boundary after the real lock wait.
       clock.mockReturnValue(expiresAtMs);
     });
     try {
@@ -490,13 +468,9 @@ describe("operator approval store", () => {
       expect(result).toMatchObject({ record: { id: "first-wins", status: "pending" } });
     }
 
-    const winnerPending = resolveOperatorApproval({
-      id: "first-wins",
-      decision: "allow-once",
-      resolver: { kind: "device", id: "winner-device" },
-      nowMs: 2_000,
-      databaseOptions,
-    });
+    const winnerPending = resolveOperatorApproval(
+      deviceDecision("first-wins", "allow-once", "winner-device", 2_000, databaseOptions),
+    );
     const sameRetryPending = resolveOperatorApproval({
       id: "first-wins",
       decision: "allow-once",
@@ -557,20 +531,12 @@ describe("operator approval store", () => {
       databaseOptions,
     });
 
-    const deadlineResult = await resolveOperatorApproval({
-      id: "deadline",
-      decision: "allow-always",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2_000,
-      databaseOptions,
-    });
-    const lateResult = await resolveOperatorApproval({
-      id: "deadline",
-      decision: "allow-always",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2_001,
-      databaseOptions,
-    });
+    const deadlineResult = await resolveOperatorApproval(
+      deviceDecision("deadline", "allow-always", "reviewer", 2_000, databaseOptions),
+    );
+    const lateResult = await resolveOperatorApproval(
+      deviceDecision("deadline", "allow-always", "reviewer", 2_001, databaseOptions),
+    );
 
     expect(deadlineResult).toMatchObject({
       outcome: "expired",
@@ -823,24 +789,14 @@ describe("operator approval store", () => {
     const databaseOptions = createDatabaseOptions();
     await insertOperatorApproval({ approval: approval("forged-allowed"), databaseOptions });
     await insertOperatorApproval({ approval: approval("forged-denied"), databaseOptions });
-    await resolveOperatorApproval({
-      id: "forged-allowed",
-      decision: "allow-once",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2_000,
-      databaseOptions,
-    });
-    await resolveOperatorApproval({
-      id: "forged-denied",
-      decision: "deny",
-      resolver: { kind: "device", id: "reviewer" },
-      nowMs: 2_000,
-      databaseOptions,
-    });
+    await resolveOperatorApproval(
+      deviceDecision("forged-allowed", "allow-once", "reviewer", 2_000, databaseOptions),
+    );
+    await resolveOperatorApproval(
+      deviceDecision("forged-denied", "deny", "reviewer", 2_000, databaseOptions),
+    );
     const database = openOpenClawStateDatabase(databaseOptions);
     const stateDb = getNodeSqliteKysely<OperatorApprovalDatabase>(database.db);
-    // Simulate external corruption that bypassed SQLite CHECK constraints; the
-    // decoder must independently reject these approval-granting tuples.
     database.db.exec("PRAGMA ignore_check_constraints = ON");
     executeSqliteQuerySync(
       database.db,

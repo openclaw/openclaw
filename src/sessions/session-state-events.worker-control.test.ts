@@ -21,6 +21,7 @@ const edge = vi.hoisted(() => {
       databasePath: "/synthetic/state.sqlite",
       coordinationKey: "captured-shared-state",
       identity: { key: "file:1:1", canonicalPath: "/synthetic/state.sqlite" },
+      isCurrent: () => true,
       assertCurrent: vi.fn(),
     },
   } satisfies OpenClawStateWorkerContext;
@@ -53,7 +54,12 @@ const edge = vi.hoisted(() => {
 });
 
 vi.mock("node:sqlite", () => edge.forbid("DatabaseSync"));
-vi.mock("node:worker_threads", () => ({ isMainThread: true, threadId: 0, Worker: edge.forbidden }));
+vi.mock("node:worker_threads", () => ({
+  isMainThread: true,
+  threadId: 0,
+  workerData: null,
+  Worker: edge.forbidden,
+}));
 vi.mock("node:child_process", () =>
   edge.forbid("spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"),
 );
@@ -64,7 +70,6 @@ vi.mock("../infra/sqlite-worker-operation-admission.js", () => ({
 vi.mock("../infra/node-sqlite.js", () =>
   edge.forbid("requireNodeSqlite", "openNodeSqliteDatabase"),
 );
-// Schema owners create query caches at import time; keep factories real and SQL calls forbidden.
 vi.mock("../infra/kysely-sync.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/kysely-sync.js")>()),
   ...edge.forbid(
@@ -73,7 +78,6 @@ vi.mock("../infra/kysely-sync.js", async (importOriginal) => ({
     "executeSqliteQueryTakeFirstSync",
   ),
 }));
-// Keep config loading from publishing metadata readers that capture this fixture's native mocks.
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => ({}) }));
 vi.mock("../config/sessions/session-accessor.js", () => ({ loadSessionEntryReadOnly: vi.fn() }));
 // mock-isolation: Host-control warnings are captured without installing process log transports.
@@ -149,7 +153,6 @@ function recordSibling() {
 beforeEach(() => {
   vi.clearAllMocks();
   edge.phases.length = 0;
-  // Supply the accepted store without loading runtime config or native ownership metadata.
   publishSystemEventStoreResolver(() => watcherStorePath);
   edge.capture.mockImplementation(() => edge.context);
   edge.execute.mockImplementation(async (command) => {

@@ -1,12 +1,11 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
 import { createMattermostIngressMonitor } from "./monitor-ingress.js";
 
 type MattermostIngressQueue = NonNullable<
@@ -18,13 +17,29 @@ const adopt: MattermostIngressDispatch = async (_post, _payload, lifecycle) => {
   await lifecycle.onAdopted();
 };
 
-function postedEvent(postId = "post-1", event: "posted" | "post_edited" = "posted"): string {
+function interceptAdmission(
+  queue: MattermostIngressQueue,
+  intercept: <T>(write: () => Promise<T>) => Promise<T>,
+) {
+  const enqueue = queue.enqueue.bind(queue);
+  queue.enqueue = (...args) => intercept(() => enqueue(...args));
+  const enqueueAndClaim = queue.enqueueAndClaim?.bind(queue);
+  if (enqueueAndClaim) {
+    queue.enqueueAndClaim = (...args) => intercept(() => enqueueAndClaim(...args));
+  }
+}
+
+function postedEvent(
+  postId = "post-1",
+  event: "posted" | "post_edited" = "posted",
+  channelId = "channel-1",
+): string {
   return JSON.stringify({
     event,
     data: {
       post: JSON.stringify({
         id: postId,
-        channel_id: "channel-1",
+        channel_id: channelId,
         user_id: "user-1",
         message: "hello",
       }),
@@ -89,14 +104,13 @@ async function expectDeadLetter(ingressQueue: MattermostIngressQueue, id: string
 
 function failEnqueues(count: number) {
   const failures = { remaining: count };
-  const enqueue = queue.enqueue.bind(queue);
-  queue.enqueue = async (...args) => {
+  interceptAdmission(queue, async (write) => {
     if (failures.remaining > 0) {
       failures.remaining--;
       throw new Error("sqlite busy");
     }
-    return enqueue(...args);
-  };
+    return await write();
+  });
   return failures;
 }
 beforeEach(async () => {
@@ -107,10 +121,26 @@ beforeEach(async () => {
   defaultDispatch = vi.fn<MattermostIngressDispatch>();
 });
 afterEach(async () => {
-  await Promise.all([...monitors].map((monitor) => monitor.stop()));
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-  await fs.rm(stateDir, { recursive: true, force: true });
+  const stopped = await Promise.allSettled([...monitors].map((monitor) => monitor.stop()));
+  monitors.clear();
+  const errors = stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  try {
+    // Queue shutdown does not join the database resources that own this directory.
+    await sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+      path.join(stateDir, "state", "openclaw.sqlite"),
+    );
+    await fs.rm(stateDir, { recursive: true, force: true });
+  } catch (error) {
+    errors.push(error);
+  } finally {
+    vi.restoreAllMocks();
+  }
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Mattermost ingress fixture cleanup failed.");
+  }
 });
 
 it("visibly rejects an authorless event without disconnecting subsequent ingress", async () => {
@@ -128,6 +158,55 @@ it("visibly rejects an authorless event without disconnecting subsequent ingress
   await vi.waitFor(() => expect(defaultDispatch).toHaveBeenCalledTimes(1));
 });
 
+it("dispatches same-channel steering while preserving a deferred follow-up claim", async () => {
+  const active = createDeferred<void>();
+  const finish = createDeferred<void>();
+  const deferred = createDeferred<() => void | Promise<void>>();
+  const otherChannel = createDeferred<void>();
+  const dispatched: string[] = [];
+  const monitor = startMonitor(queue, async (post, _payload, lifecycle) => {
+    dispatched.push(post.id);
+    if (post.id === "01-active") {
+      await lifecycle.onAdopted();
+      active.resolve();
+      await finish.promise;
+    } else if (post.id === "02-follow-up") {
+      lifecycle.onDeferred();
+      deferred.resolve(lifecycle.onAdopted);
+      return { kind: "deferred" };
+    } else {
+      await lifecycle.onAdopted();
+      if (post.id === "04-other-channel") {
+        otherChannel.resolve();
+      }
+    }
+    return undefined;
+  });
+  let adoptFollowup: (() => void | Promise<void>) | undefined;
+  try {
+    await monitor.receive(postedEvent("01-active"));
+    await active.promise;
+    await monitor.receive(postedEvent("02-follow-up"));
+    adoptFollowup = await deferred.promise;
+    const claims = await queue.listClaims();
+    expect(claims).toEqual([expect.objectContaining({ id: "02-follow-up" })]);
+
+    await monitor.receive(postedEvent("03-steer"));
+    await monitor.receive(postedEvent("04-other-channel", "posted", "channel-2"));
+    await otherChannel.promise;
+    expect(dispatched).toEqual(["01-active", "02-follow-up", "03-steer", "04-other-channel"]);
+    expect(await queue.listClaims()).toEqual(claims);
+
+    await adoptFollowup();
+    adoptFollowup = undefined;
+    expect(await queue.listClaims()).toEqual([]);
+  } finally {
+    finish.resolve();
+    await adoptFollowup?.();
+    await monitor.stop();
+  }
+});
+
 it("settles only the restarted account and recovers its durable row exactly once", async () => {
   const queueA = createQueue(stateDir, "account-a");
   const queueB = createQueue(stateDir, "account-b");
@@ -140,13 +219,12 @@ it("settles only the restarted account and recovers its durable row exactly once
   const monitorBBeforeRestart = startMonitor(queueB, dispatchBBeforeRestart, "account-b");
   const admissionStored = createDeferred<void>();
   const releaseAdmission = createDeferred<void>();
-  const enqueueB = queueB.enqueue.bind(queueB);
-  queueB.enqueue = async (...args) => {
-    const result = await enqueueB(...args);
+  interceptAdmission(queueB, async (write) => {
+    const result = await write();
     admissionStored.resolve();
     await releaseAdmission.promise;
     return result;
-  };
+  });
   let admittingB: Promise<void> | undefined;
   let stoppingB: Promise<void> | undefined;
 
@@ -173,7 +251,6 @@ it("settles only the restarted account and recovers its durable row exactly once
     });
     await Promise.resolve();
 
-    // Stop must wait for B's append without taking A's live claim.
     expect(stopSettled).toBe(false);
     expect(await queueA.listClaims()).toEqual(claimsABefore);
     expect(dispatchA).toHaveBeenCalledTimes(1);
@@ -227,8 +304,6 @@ it("preserves same-channel arrival order across an append retry backoff", async 
     dispatched.push(post.id);
     await lifecycle.onAdopted();
   });
-  // A's first append fails into backoff; B arrives concurrently. The
-  // admission chain must hold B until A commits, or lane order inverts.
   const admitA = ingress.receive(postedEvent("post-A"));
   const admitB = ingress.receive(postedEvent("post-B"));
   await Promise.all([admitA, admitB]);
@@ -321,3 +396,28 @@ it.each([
     expect(defaultDispatch).toHaveBeenCalledTimes(1);
   },
 );
+
+describe("Mattermost ingress fixture cleanup", () => {
+  const observeFixture = useIngressFixtureCleanup();
+
+  async function receiveBeforeCleanup(fail: boolean) {
+    const observation = observeFixture(stateDir);
+    const ingress = startMonitor(queue, async (_post, _payload, lifecycle) => {
+      await lifecycle.onAdopted();
+    });
+    const stop = ingress.stop;
+    vi.spyOn(ingress, "stop").mockImplementation(async () => {
+      await stop();
+      observation.stopped();
+    });
+    await ingress.receive(postedEvent("owned-cleanup"));
+    await ingress.waitForIdle();
+    await observation.finish(
+      fail ? new Error("deliberate ingress fixture test failure") : undefined,
+    );
+  }
+
+  it("closes its database before removing a successful fixture", () => receiveBeforeCleanup(false));
+  it.fails("closes its database before removing a failed fixture", () =>
+    receiveBeforeCleanup(true));
+});

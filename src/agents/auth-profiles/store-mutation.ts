@@ -2,11 +2,16 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   prepareAuthProfileAuthorizationWrite,
+  continuesAuthProfileAuthorization,
   copyAuthProfileAuthorizationIntent,
   copyAuthProfileAuthorizationInheritance,
 } from "./authorization-lifetime.js";
 import { isLegacyOAuthRef } from "./legacy-oauth-ref.js";
-import { buildPersistedAuthProfileSecretsStore } from "./persisted.js";
+import { resolveOAuthRenewal } from "./oauth-shared.js";
+import {
+  buildPersistedAuthProfileSecretsStore,
+  mergePersistedAuthProfileState,
+} from "./persisted.js";
 import { runtimeAuthMetadataState } from "./runtime-snapshot-owner.js";
 import { buildPersistedAuthProfileState, coerceAuthProfileState } from "./state.js";
 import type { AuthProfileState, AuthProfileStore } from "./types.js";
@@ -49,8 +54,6 @@ function preserveLegacyOAuthRefsOnSave(params: {
     if (hasChangedInlineOAuthTokenMaterial({ credential, existingCredential })) {
       continue;
     }
-    // Preserve legacy oauthRef ownership when current save data did not replace
-    // inline OAuth material; otherwise older credential references would be lost.
     nextProfiles ??= { ...params.payload.profiles };
     copyAuthProfileAuthorizationInheritance(params.payload.profiles, nextProfiles);
     nextProfiles[profileId] = {
@@ -62,7 +65,6 @@ function preserveLegacyOAuthRefsOnSave(params: {
   return nextProfiles ? { ...params.payload, profiles: nextProfiles } : params.payload;
 }
 
-/** Classify authoritative save inputs before their transaction publishes derived state. */
 export function prepareAuthProfileStoreMutation(params: {
   existingRaw: unknown;
   existingState: unknown;
@@ -70,6 +72,13 @@ export function prepareAuthProfileStoreMutation(params: {
   selectionProfiles: AuthProfileStore["profiles"];
 }) {
   const { existingRaw, existingState, store, selectionProfiles } = params;
+  const existingProfiles =
+    isRecord(existingRaw) && isRecord(existingRaw.profiles) ? existingRaw.profiles : {};
+  const continuedProfileIds = new Set(
+    Object.entries(store.profiles).flatMap(([profileId, credential]) =>
+      continuesAuthProfileAuthorization(existingProfiles[profileId], credential) ? [profileId] : [],
+    ),
+  );
   const payload = prepareAuthProfileAuthorizationWrite(
     existingRaw,
     preserveLegacyOAuthRefsOnSave({
@@ -77,8 +86,6 @@ export function prepareAuthProfileStoreMutation(params: {
       existingRaw,
     }),
   );
-  const existingProfiles =
-    isRecord(existingRaw) && isRecord(existingRaw.profiles) ? existingRaw.profiles : {};
   const changedProfileIds = [
     ...new Set([...Object.keys(existingProfiles), ...Object.keys(payload.profiles)]),
   ].filter(
@@ -88,25 +95,36 @@ export function prepareAuthProfileStoreMutation(params: {
     (profileId) =>
       Object.hasOwn(existingProfiles, profileId) !== Object.hasOwn(payload.profiles, profileId),
   );
-  const { statePayload, stateChanged, selectionChanged } = prepareAuthProfileStateMutation({
-    existingState,
-    store,
-    selectionProfiles,
-  });
+  const { statePayload, stateChanged, selectionChanged, availabilityOnly } =
+    prepareAuthProfileStateMutation({
+      existingState,
+      store,
+      selectionProfiles,
+    });
+  const credentialsChanged = !isDeepStrictEqual(existingRaw, payload);
+  const existingStore =
+    credentialsChanged &&
+    (!stateChanged || availabilityOnly) &&
+    changedProfileIds.every((profileId) => continuedProfileIds.has(profileId))
+      ? mergePersistedAuthProfileState(existingRaw, () => null)
+      : null;
+  const oauthRenewal =
+    existingStore && resolveOAuthRenewal(existingStore.profiles, payload.profiles);
   return {
     payload,
     statePayload,
     publication: {
       profileIds: changedProfileIds,
       profileSetChanged,
-      credentialsChanged: !isDeepStrictEqual(existingRaw, payload),
+      credentialsChanged,
+      availabilityOnly: !credentialsChanged && availabilityOnly,
       stateChanged,
       selectionChanged,
+      ...(oauthRenewal ? { oauthRenewal } : {}),
     },
   };
 }
 
-/** Classify state-only writes without changing credential ownership. */
 export function prepareAuthProfileStateMutation(params: {
   existingState: unknown;
   store: AuthProfileStore;
@@ -125,5 +143,7 @@ export function prepareAuthProfileStateMutation(params: {
     });
   const selectionChanged =
     stateChanged && !isDeepStrictEqual(metadata(previousState), metadata(statePayload));
-  return { statePayload, stateChanged, selectionChanged };
+  const availabilityOnly =
+    stateChanged && isDeepStrictEqual(previousState?.order, statePayload?.order);
+  return { statePayload, stateChanged, selectionChanged, availabilityOnly };
 }

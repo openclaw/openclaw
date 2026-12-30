@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { expressionBuilder } from "kysely";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -13,7 +14,7 @@ import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { isSessionStoreTopologyChange, sessionChanges } from "../sessions/session-row-changes.js";
-import { hasClawDeletionOwnership } from "./agent-deletion-journal-authority.worker.js";
+import { hasTemplateDeletionOwnership } from "./agent-deletion-journal-authority.worker.js";
 import { hasPreJournalStateSchema } from "./agent-deletion-journal-history.js";
 import { readAgentDeletionRecoveryHolds } from "./agent-deletion-journal-recovery.kernel.js";
 import {
@@ -27,9 +28,11 @@ import type {
   AgentDeletionJournalDisposition,
   AgentDeletionJournalPurpose,
   AgentDeletionJournalStatus,
+  HeldAgentDatabase,
   RetainedAgentDeletion,
 } from "./agent-deletion-journal.types.js";
 import {
+  isAgentDatabaseRegistryChangedError,
   isOpenClawAgentDatabaseRegistryChange,
   prepareOpenClawAgentDatabaseRegistrySnapshotRead,
 } from "./openclaw-agent-db-registry-listing.js";
@@ -39,10 +42,24 @@ import {
   executeExistingOpenClawStateRead,
   withExistingOpenClawStateDatabaseReadOnly,
 } from "./openclaw-state-db-readonly.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 import { resolveDatabasePath, resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { prepareOpenClawStateReadSource } from "./openclaw-state-worker-context.js";
+
+class AgentDatabaseDeletionSnapshotChangedError extends Error {
+  constructor() {
+    super("Agent database deletion snapshot changed during consumption.");
+    this.name = "AgentDatabaseDeletionSnapshotChangedError";
+  }
+}
+
+export function isAgentDatabaseDeletionSnapshotChangedError(error: unknown): boolean {
+  return (
+    error instanceof AgentDatabaseDeletionSnapshotChangedError ||
+    isAgentDatabaseRegistryChangedError(error)
+  );
+}
 
 export async function readAgentDeletionRecoveryHoldsInWorker(
   options: OpenClawStateDatabaseOptions = {},
@@ -68,7 +85,6 @@ export async function readAgentDeletionJournalForCreation(
   return reply?.journal;
 }
 
-/** Completed cleanup still retains a deletion tombstone. */
 export function readAgentDeletionJournalStatusInDatabase(
   database: EngineConnection,
   agentId: string,
@@ -114,11 +130,11 @@ export function parseAgentDeletionDatabasePaths(value: string): string[] {
   throw new Error("Invalid agent deletion database path journal.");
 }
 
-/** Read existing deletion history without initializing or repairing the journal. */
 export function readRetainedAgentDeletionsFromDatabase(
   database: EngineConnection,
   statePath: string,
   purpose: AgentDeletionJournalPurpose = "maintenance",
+  deletedAgents?: AgentDatabaseDeletionWorkerSnapshot["deletedAgents"],
 ): AgentDeletionJournalDisposition {
   let entries: RetainedAgentDeletion[] = [];
   let missing = false;
@@ -126,20 +142,40 @@ export function readRetainedAgentDeletionsFromDatabase(
   try {
     missing = !tableExists(database, "agent_deletion_journal");
     if (!missing) {
+      const eb = expressionBuilder<Pick<DB, "agent_deletion_journal">, "agent_deletion_journal">();
+      const retained = eb.and([eb("cleanup_completed", "=", 1), eb("delete_files", "=", 0)]);
+      const included =
+        purpose !== "runtime" ? eb.or([retained, eb("cleanup_completed", "=", 0)]) : retained;
       entries = executeSqliteQuerySync(
         database,
         getNodeSqliteKysely<Pick<DB, "agent_deletion_journal">>(database)
           .selectFrom("agent_deletion_journal")
-          .selectAll()
-          .where((eb) => {
-            const retained = eb.and([eb("cleanup_completed", "=", 1), eb("delete_files", "=", 0)]);
-            // Pending stores leave runtime discovery as soon as deletion commits.
-            return purpose !== "runtime"
-              ? eb.or([retained, eb("cleanup_completed", "=", 0)])
-              : retained;
-          })
+          .select(["agent_id", "cleanup_completed"])
+          .select(
+            tableHasColumn(database, "agent_deletion_journal", "phase")
+              ? "phase"
+              : eb.lit(null).as("phase"),
+          )
+          .select([
+            eb.case().when(included).then(eb.ref("agent_dir")).else(null).end().as("agent_dir"),
+            eb
+              .case()
+              .when(included)
+              .then(eb.ref("database_paths_json"))
+              .else("[]")
+              .end()
+              .as("database_paths_json"),
+          ])
+          .$if(!deletedAgents, (query) => query.where(included))
           .orderBy("agent_id", "asc"),
-      ).rows.map((row) => {
+      ).rows.flatMap((row) => {
+        deletedAgents?.push({
+          agentId: row.agent_id,
+          status: row.cleanup_completed === 1 ? "complete" : "pending",
+        });
+        if (row.agent_dir === null) {
+          return [];
+        }
         let databasePaths: string[] = [];
         try {
           databasePaths = parseAgentDeletionDatabasePaths(row.database_paths_json);
@@ -147,7 +183,6 @@ export function readRetainedAgentDeletionsFromDatabase(
           if (purpose === "maintenance") {
             unreadableReason ??= formatErrorMessage(error);
           }
-          // Unreadable path details cannot erase this row's known deleted identity.
         }
         const entry: RetainedAgentDeletion = {
           agentId: row.agent_id,
@@ -158,9 +193,9 @@ export function readRetainedAgentDeletionsFromDatabase(
         if (
           row.cleanup_completed === 0 &&
           row.phase == null &&
-          hasClawDeletionOwnership({ db: database }, row.agent_id)
+          hasTemplateDeletionOwnership({ db: database }, row.agent_id)
         ) {
-          entry.manualClawRemoval = true;
+          entry.manualTemplateRemoval = true;
         }
         return entry;
       });
@@ -171,10 +206,16 @@ export function readRetainedAgentDeletionsFromDatabase(
     }
     unreadableReason = formatErrorMessage(error);
   }
-  const held =
-    purpose === "maintenance" && tableExists(database, "migration_sources")
-      ? readAgentDeletionRecoveryHolds({ db: database, path: statePath })
-      : [];
+  let held: HeldAgentDatabase[] = [];
+  try {
+    if (tableExists(database, "migration_sources")) {
+      held = readAgentDeletionRecoveryHolds({ db: database, path: statePath });
+    }
+  } catch (error) {
+    if (purpose === "maintenance" || isSqliteCorruptionError(error)) {
+      throw error;
+    }
+  }
   if (missing && held.length === 0 && hasPreJournalStateSchema(database)) {
     return { status: "empty" };
   }
@@ -191,7 +232,6 @@ export function readRetainedAgentDeletionsFromDatabase(
   return entries.length || held.length ? { status: "present", entries, held } : { status: "empty" };
 }
 
-/** Read journal and registered-owner facts from one shared-state generation. */
 export function readAgentDatabaseDeletionSnapshot(
   env: NodeJS.ProcessEnv,
   purpose: AgentDeletionJournalPurpose = "maintenance",
@@ -215,10 +255,10 @@ type PreparedAgentDatabaseDeletionSnapshot = {
   assertCurrent: () => void;
 };
 
-/** Repeated discovery reads keep their original source custody and observe current committed facts. */
 export function prepareAgentDatabaseDeletionSnapshotRead(
   inputOptions: OpenClawStateDatabaseOptions = {},
   purpose: AgentDeletionJournalPurpose = "maintenance",
+  signal?: AbortSignal,
 ): {
   read(): Promise<PreparedAgentDatabaseDeletionSnapshot>;
   readWithCurrentAdmission(): Promise<PreparedAgentDatabaseDeletionSnapshot>;
@@ -239,6 +279,7 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
   const context = source.workerContext();
   const readSnapshot = async (readContext: typeof context) => {
     const assertReadCurrent = () => {
+      signal?.throwIfAborted();
       readContext.maintenanceScope?.assertAdmission();
       readContext.admission.assertCurrent();
     };
@@ -246,7 +287,7 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
     const reply = await executeExistingOpenClawStateRead(
       options,
       { type: "agentDatabaseDeletion.snapshot", purpose },
-      { context: readContext, current: true },
+      { context: readContext, current: true, signal },
     );
     assertReadCurrent();
     if (purpose === "runtime-discovery" && reply) {
@@ -279,7 +320,6 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
           if (changed) {
             continue;
           }
-          // Writer promotion can renew an existing registration without changing discovery facts.
           const registry = prepareOpenClawAgentDatabaseRegistrySnapshotRead(
             options,
             (mutation) =>
@@ -294,12 +334,10 @@ export function prepareAgentDatabaseDeletionSnapshotRead(
               ),
           );
           assertRegistryCurrent = registry.assertCurrent;
-          // Host commits publish before worker replies; consume before yielding again.
-          // Once invoked, the operation is never replayed, including its later failures.
           return await consume(snapshot, () => {
             assertCurrent();
             if (changed) {
-              throw new Error("Agent database deletion snapshot changed during consumption.");
+              throw new AgentDatabaseDeletionSnapshotChangedError();
             }
             assertRegistryCurrent?.();
           });

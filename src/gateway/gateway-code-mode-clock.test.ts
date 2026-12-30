@@ -6,7 +6,7 @@ import {
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { setTestEnvValue } from "../test-utils/env.js";
@@ -42,7 +42,9 @@ it(
         tempHome,
         ".openclaw",
         "test-device-identities",
-        `${GATEWAY_CLIENT_NAMES.TEST}-${GATEWAY_CLIENT_MODES.TEST}-${process.platform}-none-operator.sqlite`,
+        `${GATEWAY_CLIENT_NAMES.TEST}-${GATEWAY_CLIENT_MODES.TEST}-${process.platform}-none-operator`,
+        "client",
+        "credentials.sqlite",
       ),
     });
     const token = nextGatewayId("code-mode-clock-token");
@@ -186,7 +188,6 @@ it(
       await fs.writeFile(configPath, JSON.stringify(cfg, null, 2) + "\n", "utf8");
       setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
       const { port } = portClaim;
       const server = await startClaimedGateway(portClaim, () =>
@@ -289,10 +290,7 @@ it(
           type: "function_call_output",
           output: expect.any(String),
         });
-        const result = JSON.parse(String((output as { output?: unknown }).output)) as {
-          status?: unknown;
-        };
-        expect(result.status).toBe("completed");
+        expect((output as { output?: unknown }).output).toBe("CODE_MODE_APPROVAL_OK");
       } finally {
         await disconnectGatewayClient(client);
         await server.close({ reason: "Code Mode clock rollback proof complete" });

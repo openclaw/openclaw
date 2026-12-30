@@ -2,6 +2,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
@@ -33,9 +34,10 @@ import {
   resolveGatewayLockPaths,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
+import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
-import { readRemoteModelCatalog } from "../model-catalog/remote-store.js";
+import { readRemoteModelCatalog } from "../model-catalog/remote-store.test-support.js";
 import {
   readChannelPairingStateSnapshot,
   writeChannelPairingStateSnapshot,
@@ -50,6 +52,7 @@ import { acquireTestPortBlock, type TestPortClaim } from "../test-utils/port-cla
 import { writeAdminStateOwnerObservationPreload } from "./admin-state-owner.observation.test-support.js";
 import { adminStateOwnerFixtureEntrypoint } from "./cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
+import { stateOwnerEnv } from "./cli-process-fixture.test-support.js";
 
 const roots = useAutoCleanupTempDirTracker(afterAll);
 const entrypoint = resolveRuntimeWorkerArgv(
@@ -89,6 +92,12 @@ const operations = [
   approvalWrite("approvals-set", ["set", "--stdin"]),
   approvalWrite("allowlist-add", ["allowlist", "add", pattern]),
   approvalWrite("allowlist-remove", ["allowlist", "remove", pattern]),
+  {
+    kind: "native-commit",
+    method: "exec.approvals.native.commit",
+    capability: GATEWAY_SERVER_CAPS.EXEC_APPROVALS_NATIVE_COMMIT,
+    args: ["approvals", "native", "--stdin", "--json"],
+  },
 ] as const;
 type Scenario = "live" | "offline" | "missing-capability" | "refused" | "lost-reply";
 
@@ -109,8 +118,19 @@ describe("administrative CLI state owner routing", () => {
     runCliProcessChild({ nodeArgs: [...entrypoint, ...args], env, input });
   const readObservation = async () =>
     JSON.parse(await fs.readFile(path.join(root, "control", "sql-observation.json"), "utf8"));
-  const acquireOwner = () =>
-    acquireGatewayLock({ env, port: claim.port, allowInTests: true, timeoutMs: 0 });
+  let stateOwner: ReturnType<typeof captureGatewayStateOwner>;
+  const acquireOwner = async () => {
+    const lock = await acquireGatewayLock({
+      env,
+      port: claim.port,
+      allowInTests: true,
+      timeoutMs: 0,
+    });
+    stateOwner = lock
+      ? captureGatewayStateOwner(path.join(lock.stateDir, "state", "openclaw.sqlite"))
+      : undefined;
+    return lock;
+  };
   const releaseOwner = async () => {
     await closeOpenClawStateDatabaseAsync();
     await owner?.release();
@@ -159,24 +179,15 @@ describe("administrative CLI state owner routing", () => {
   beforeAll(async () => {
     root = roots.make("openclaw-admin-owner-");
     claim = await acquireTestPortBlock({ offsets: [0, 1] });
-    env = {
-      PATH: process.env.PATH,
-      SystemRoot: process.env.SystemRoot,
-      HOME: root,
-      USERPROFILE: root,
-      OPENCLAW_HOME: root,
-      OPENCLAW_STATE_DIR: path.join(root, "state"),
-      OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
+    env = stateOwnerEnv(root, {
       OPENCLAW_GATEWAY_TOKEN: token,
-      OPENCLAW_NO_RESPAWN: "1",
-      OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-      NODE_DISABLE_COMPILE_CACHE: "1",
-    };
+    });
     const preloadPath = await writeAdminStateOwnerObservationPreload(
       root,
       resolveGatewayLockPaths(env).ownerLockPath,
     );
     Object.assign(env, sqliteWorkerPreloadEnv(preloadPath));
+    env.OPENCLAW_TEST_SQLITE_WORKER_PRELOAD ??= pathToFileURL(preloadPath).href;
     const cfg = {
       gateway: {
         mode: "local" as const,
@@ -197,6 +208,7 @@ describe("administrative CLI state owner routing", () => {
       ...channelPairingHandlers,
       ...execApprovalsHandlers,
       ...createSecretsHandlers({
+        getSecretsStoreOwnerId: () => stateOwner?.currentOwnerId(),
         reloadSecrets,
         storeWriteService: createSecretStoreWriteService({ reloadSecrets }),
         resolveSecrets: async () => ({ assignments: [], diagnostics: [], inactiveRefPaths: [] }),
@@ -303,7 +315,11 @@ describe("administrative CLI state owner routing", () => {
   it.each(
     operations.flatMap((operation) => {
       const scenarios: Scenario[] = ["live", "offline", "missing-capability"];
-      if (["pairing-list", "pairing-approve", "approvals-set"].includes(operation.kind)) {
+      if (
+        ["pairing-list", "pairing-approve", "approvals-set", "native-commit"].includes(
+          operation.kind,
+        )
+      ) {
         scenarios.push("refused", "lost-reply");
       }
       return scenarios.map((mode) => Object.assign({}, operation, { mode }));
@@ -328,15 +344,34 @@ describe("administrative CLI state owner routing", () => {
         file: {
           version: 1,
           agents: {
-            "*": { allowlist: operation.kind === "allowlist-remove" ? [{ pattern }] : [] },
+            "*": {
+              allowlist: ["allowlist-remove", "native-commit"].includes(operation.kind)
+                ? [{ pattern }]
+                : [],
+            },
           },
         },
       },
     });
     const { result, succeeded } = await runOwned(
       operation.args,
-      // Default CLI saves have always normalized legacy string allowlist entries.
-      JSON.stringify({ version: 1, agents: { "*": { allowlist: [pattern] } } }),
+      JSON.stringify(
+        operation.kind === "native-commit"
+          ? {
+              operation: "commit",
+              agentId: "main",
+              command: "native fixture",
+              uses: [{ match: { pattern }, resolvedPath: pattern }],
+              grants: [],
+              authorization: {
+                source: "current-policy",
+                security: "full",
+                ask: "off",
+                allowlistSatisfied: true,
+              },
+            }
+          : { version: 1, agents: { "*": { allowlist: [pattern] } } },
+      ),
     );
     const prefix = operation.method === "exec.approvals.set" ? ["exec.approvals.get"] : [];
     expect(methods).toEqual(
@@ -367,6 +402,18 @@ describe("administrative CLI state owner routing", () => {
       }
       if (succeeded && operation.kind === "pairing-approve") {
         expect(result.stdout).toContain(`Approved ${channel} sender sender.`);
+      }
+    } else if (operation.kind === "native-commit") {
+      const allowlist = readExecApprovalsSnapshot().file.agents?.["*"]?.allowlist;
+      expect(allowlist).toMatchObject([
+        {
+          pattern,
+          ...(applied ? { lastUsedCommand: "native fixture", lastResolvedPath: pattern } : {}),
+        },
+      ]);
+      expect(allowlist?.[0]?.lastUsedAt !== undefined).toBe(applied);
+      if (succeeded) {
+        expect(JSON.parse(result.stdout)).toEqual({ authorized: true });
       }
     } else {
       const expected =

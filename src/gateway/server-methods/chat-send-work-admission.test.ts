@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import {
   createQueueSettings,
   createQueueTestRun,
@@ -9,122 +10,130 @@ import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
   retainGatewayRootWorkAdmissionContinuation,
   tryBeginGatewayRootWorkAdmission,
 } from "../../process/gateway-work-admission.js";
-import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
 import {
-  retireSessionControllerInput,
-  type SessionControllerInput,
-} from "../../sessions/session-controller.mailbox.js";
-import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+  issueProviderReviewAcknowledgment,
+  recordSessionProviderReview,
+  retireProviderReviewAcknowledgment,
+} from "../../sessions/provider-review.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
+import { retireSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
+import {
+  AgentDatabaseAdmissionError,
+  createAgentDatabaseInspectionRefusal,
+} from "../../state/agent-database-admission.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   captureGatewayDeviceRevocation,
   retainGatewayDeviceRevocation,
 } from "../device-revocation.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import * as restartRecovery from "./chat-restart-recovery.js";
+import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
+import { admitChatSend } from "./chat-send-admission.js";
 import { prepareChatAdmission } from "./chat-send-admission.test-support.js";
 import {
   assertChatSendExclusiveAdmission,
+  assertChatSendWorkAdmissionCurrent,
   createChatSendWorkAdmission,
 } from "./chat-send-work-admission.js";
 import { registerRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 
+const failure = (message: string, fields: Record<string, unknown>) =>
+  Object.assign(new Error(message), fields);
+const inspectionFailure = (pending: boolean) =>
+  new AgentDatabaseAdmissionError(
+    createAgentDatabaseInspectionRefusal({
+      agentId: "main",
+      paths: ["/isolated/main.sqlite"],
+      reason: pending ? "Inspection pending." : "Inspection refused.",
+      pending,
+    }),
+  );
+function reportAdmissionError(error: unknown) {
+  const respond = vi.fn();
+  const terminal = vi.fn();
+  respondChatSendAdmissionError(error, respond, terminal);
+  return { respond, terminal };
+}
+
+it.each([
+  inspectionFailure(true),
+  inspectionFailure(false),
+  new SessionMutationAuthorizationChangedError({ code: "FORBIDDEN", message: "Access changed." }),
+  new Error("Unclassified admission failure"),
+  failure("Not a canonical worker outcome", { code: "outcome-unknown" }),
+])("keeps non-storage admission failures RPC-only: %s", (error) => {
+  const { respond, terminal } = reportAdmissionError(error);
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    false,
+    undefined,
+    expect.objectContaining({
+      code: error instanceof AgentDatabaseAdmissionError ? "UNAVAILABLE" : "INVALID_REQUEST",
+    }),
+  );
+  expect(terminal).not.toHaveBeenCalled();
+});
+
+it.each([
+  failure("database or disk is full", { errcode: 13 }),
+  failure("No space left on device", { code: "ENOSPC" }),
+  failure("disk I/O error", { code: "SQLITE_IOERR" }),
+  new SqliteWorkerError("Persistence outcome is unknown", "outcome-unknown"),
+  new AggregateError([new SqliteWorkerError("Persistence outcome is unknown", "outcome-unknown")]),
+])("publishes storage and unknown-outcome admission failures: %s", (error) => {
+  const { respond, terminal } = reportAdmissionError(error);
+  expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, expect.anything());
+  expect(terminal).toHaveBeenCalledOnce();
+});
+
+it("gives actionable terminal reconciliation guidance without exposing its cause", () => {
+  const error = Object.assign(
+    new SqliteWorkerError(
+      "Session actor requires reconciliation before another command",
+      "outcome-unknown",
+    ),
+    { cause: failure("write failed", { code: "SQLITE_FULL" }) },
+  );
+  const { respond, terminal } = reportAdmissionError(error);
+  expect(terminal).toHaveBeenCalledOnce();
+  const message: unknown = terminal.mock.calls[0]?.[0];
+  expect(message).toMatch(/check.*history.*before trying again/i);
+  expect(message).not.toMatch(/Session actor|SQLite|SQLITE_|outcome-unknown|write failed/);
+  expect(respond.mock.calls[0]?.[2].message).toBe(message);
+  expect(respond.mock.calls[0]?.[2].retryable).not.toBe(true);
+});
+
 describe("retained chat work admission", () => {
   afterEach(resetGatewayWorkAdmission);
-  it.each(["retained", "replaced", "released"] as const)(
-    "keeps terminal settlement custody after cancellation cleanup with a %s admission",
-    async (change) => {
-      const release = vi.fn();
-      const resume = createDeferred();
-      const key = "agent:main:terminal";
-      const storePath = "/isolated/terminal.sqlite";
-      const identity = {
-        runId: "terminal-run",
-        sessionId: "terminal-session",
-        sessionKey: key,
-        agentId: "main",
-        storeScope: storePath,
-      };
-      const registration = registerRpcSourceForTest(identity);
-      const sourceRef = expectDefined(registration.entry, "terminal source registration");
-      let active = true;
-      let guard: (() => void) | undefined;
-      const terminal = vi
-        .spyOn(restartRecovery, "terminalizeRestartSafeChatAdmission")
-        .mockImplementation(async (params) => {
-          guard = params.assertCurrent;
-          await resume.promise;
-          params.assertCurrent();
-          return true;
-        });
-      const work = createChatSendWorkAdmission({
-        admission: { release },
-        logGateway: { warn: vi.fn() },
-        terminal: {
-          target: {
-            keyFormat: "agent-qualified",
-            agentId: "main",
-            canonicalKey: key,
-            requestedKey: key,
-            storeKey: key,
-            storeKeys: [key],
-            storePath,
-            readSource: { agentId: "main", path: storePath, databaseIdentity: "original-source" },
-          },
-          storePath,
-          sourceRef,
-          admittedSessionId: identity.sessionId,
-          runId: identity.runId,
-          lifecycleRevision: "original-lifecycle",
-          isActive: () => active,
-          currentRegistration: () => getRpcSource(identity.runId),
-        },
-      });
-      const settling = work.settleTerminal({ startedAt: 1, status: "killed", retryable: false });
-      const observed = settling.then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error }),
-      );
-      try {
-        expect(guard).toBeTypeOf("function");
-        work.release();
-        registration.cleanup();
-        expect(getRpcSource(identity.runId)).toBeUndefined();
-        guard?.();
-        expect(release).not.toHaveBeenCalled();
-        if (change === "replaced") {
-          const replacement = registerRpcSourceForTest(identity);
-          expect(replacement.entry).not.toBe(sourceRef);
-        } else if (change === "released") {
-          active = false;
-        }
-        resume.resolve();
-        expect(await observed).toEqual(
-          change === "retained"
-            ? { value: true }
-            : {
-                error: expect.objectContaining({
-                  message: "Chat terminal settlement no longer owns its admission",
-                }),
-              },
-        );
-        expect(release).toHaveBeenCalledOnce();
-        expect(guard).toThrow("Chat settlement admission was released");
-      } finally {
-        resume.resolve();
-        await observed;
-        work.release();
-        terminal.mockRestore();
-      }
-    },
-  );
+
+  it("preserves the reset cancellation when admission ends before dispatch", () => {
+    const { controller, entry } = registerRpcSourceForTest({
+      runId: "reset-before-dispatch",
+      sessionId: "reset-session",
+      sessionKey: "agent:main:reset-before-dispatch",
+    });
+    const reset = createAgentRunDirectAbortError("reset");
+    controller.abort(reset);
+    expect(() =>
+      assertChatSendWorkAdmissionCurrent({
+        retainedWork: { isActive: () => true },
+        admission: { isActive: () => false },
+        lifecycleGeneration: getAgentEventLifecycleGeneration(),
+        controller,
+        sourceRef: entry,
+      }),
+    ).toThrow(reset);
+  });
+
   it.each([
     { deferred: false, failCleanup: false },
     { deferred: false, failCleanup: true },
@@ -201,7 +210,7 @@ describe("retained chat work admission", () => {
 });
 
 it.each(["active", "queued"] as const)(
-  "keeps Goal admission scoped to its physical store with %s work",
+  "refuses provider-review admission without a terminal for %s work",
   (kind) =>
     withOpenClawTestState({ label: "exclusive-store-scope" }, async () => {
       const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
@@ -209,19 +218,47 @@ it.each(["active", "queued"] as const)(
       const sessionKey = "agent:main:exclusive-store-scope";
       const sessionId = "same-incarnation";
       replaceSessionEntrySync({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
-      const { request, session } = await prepareChatAdmission({
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      const prepared = await prepareChatAdmission({
         client: null,
-        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        context,
         params: {
           sessionKey,
           message: "Complete the synthetic goal",
           idempotencyKey: "exclusive-store-goal",
-          intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
         },
       });
-      expect(request.goalOperation?.action).toBe("start");
-      const operations: ReplyOperation[] = [];
-      const inputs: SessionControllerInput[] = [];
+      const { request, session } = prepared;
+      const target = {
+        agentId: "main",
+        sessionKey,
+        sessionId,
+        storePath: session.storePath,
+        lifecycleRevision: session.entry?.lifecycleRevision,
+      };
+      const providerReview = await recordSessionProviderReview({
+        target,
+        refusal: {
+          runId: "failed-run",
+          provider: "openai",
+          model: "gpt-5.6-sol",
+          runtimeId: "openclaw",
+          api: "openai-chatgpt-responses",
+          review: {
+            explanation: "Review the operation.",
+            continuation: { message: "Continue" },
+          },
+        },
+        assertCurrent: () => {},
+      });
+      const acknowledgment = await issueProviderReviewAcknowledgment({
+        target,
+        reviewId: providerReview.id,
+        nextRunId: session.clientRunId,
+        assertCurrent: () => {},
+      });
+      request.providerReviewAcknowledgment = acknowledgment;
+      const occupied: Array<{ release: () => void; settled: Promise<unknown> }> = [];
       const occupy = (storePath: string) => {
         if (kind === "active") {
           const operation = createReplyOperation({
@@ -230,7 +267,10 @@ it.each(["active", "queued"] as const)(
             resetTriggered: false,
             target: captureSessionTarget({ storeScope: storePath, sessionKey, agentId: "main" }),
           });
-          operations.push(operation);
+          occupied.push({
+            release: () => operation.complete(),
+            settled: operation.ownerSettlement,
+          });
           return;
         }
         const source = createQueueTestRun({ prompt: "Waiting input" });
@@ -244,26 +284,33 @@ it.each(["active", "queued"] as const)(
         expect(
           enqueueFollowupRun(sessionKey, source, createQueueSettings(), "none", undefined, false),
         ).toBe(true);
-        inputs.push(expectDefined(source.controllerInput, "queued source"));
+        const input = expectDefined(source.controllerInput, "queued source");
+        occupied.push({
+          release: () => retireSessionControllerInput(input),
+          settled: input.settlement.promise,
+        });
       };
       try {
         occupy(`${session.storePath}.foreign`);
         expect(() => assertChatSendExclusiveAdmission(request, session)).not.toThrow();
         occupy(session.storePath);
-        expect(() => assertChatSendExclusiveAdmission(request, session)).toThrow(
-          "goal-session-busy",
+        const respond = vi.fn();
+        await expect(admitChatSend({ ...prepared, respond })).resolves.toEqual({ ok: false });
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("active work"),
+          }),
         );
+        expect(context.broadcast).not.toHaveBeenCalled();
       } finally {
-        for (const input of inputs) {
-          retireSessionControllerInput(input);
+        retireProviderReviewAcknowledgment(acknowledgment);
+        for (const work of occupied) {
+          work.release();
         }
-        for (const operation of operations) {
-          operation.complete();
-        }
-        await Promise.all([
-          ...inputs.map((input) => input.settlement.promise),
-          ...operations.map((operation) => operation.ownerSettlement),
-        ]);
+        await Promise.all(occupied.map((work) => work.settled));
         session.releaseSessionStorage?.();
       }
     }),

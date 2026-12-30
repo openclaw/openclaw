@@ -1,3 +1,4 @@
+import path from "node:path";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   adoptImmutableInstall,
@@ -5,7 +6,9 @@ import {
   prepareImmutableUpdate,
 } from "../../infra/update-immutable-install.js";
 import { defaultRuntime } from "../../runtime.js";
+import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
+import { quoteCliArg } from "../quote-cli-arg.js";
 import { parseUpdateTimeoutMs, resolveUpdateRoot, type UpdateCommandOptions } from "./shared.js";
 
 const PREPARATION_ONLY =
@@ -82,7 +85,6 @@ export async function refuseImmutableUpdateActivation(
   }
 }
 
-/** Dispatch before the mutable updater admits state, retains runtime, or inspects services. */
 export async function tryRunImmutableUpdateCommand(opts: UpdateCommandOptions): Promise<boolean> {
   const root = opts.sourceUpdate?.root ?? (await resolveUpdateRoot());
   const installation = await inspectImmutableInstall(root).catch((error: unknown) =>
@@ -94,6 +96,19 @@ export async function tryRunImmutableUpdateCommand(opts: UpdateCommandOptions): 
     }
     return false;
   }
+  if (!opts.dryRun && (await hasReleaseUpdateOwner())) {
+    const command = [
+      process.execPath,
+      path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+      "update",
+    ]
+      .map(quoteCliArg)
+      .join(" ");
+    return reportImmutableFailure(
+      `The resident launcher owns this state directory; immutable activation cannot replace it. To update the selected release, run: ${command}`,
+      opts.json,
+    );
+  }
   let result: Awaited<ReturnType<typeof prepareImmutableUpdate>>;
   const reportedWarnings = new Set<string>();
   const onWarning = (warning: string) => {
@@ -101,6 +116,7 @@ export async function tryRunImmutableUpdateCommand(opts: UpdateCommandOptions): 
     defaultRuntime.error(`Warning: ${warning}`);
   };
   let drainTimeoutMs: number | undefined;
+  let timeoutMs: number | undefined;
   try {
     drainTimeoutMs = parseUpdateTimeoutMs(opts.drainTimeout, "--drain-timeout");
     if (
@@ -115,11 +131,12 @@ export async function tryRunImmutableUpdateCommand(opts: UpdateCommandOptions): 
         "Immutable updates support official main or --sha only. Use openclaw update recover --root <installation-root> for retained activation recovery; channel switching and package overrides are unsupported.",
       );
     }
+    timeoutMs = parseUpdateTimeoutMs(opts.timeout);
     result = await prepareImmutableUpdate({
       root,
       sha: opts.sha,
       dryRun: opts.dryRun,
-      timeoutMs: parseUpdateTimeoutMs(opts.timeout),
+      timeoutMs,
       onWarning,
     });
   } catch (error) {
@@ -154,7 +171,7 @@ export async function tryRunImmutableUpdateCommand(opts: UpdateCommandOptions): 
       activation = await activateImmutableUpdate({
         root: installation.root,
         expectedPrepared,
-        timeoutMs: parseUpdateTimeoutMs(opts.timeout),
+        timeoutMs,
         drainTimeoutMs,
         onReceipt: collectReceipt(receipts, opts),
       });

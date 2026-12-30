@@ -3,11 +3,13 @@ import type {
   SessionEntry,
   SessionEntryBase,
 } from "../../agents/sessions/session-manager-types.js";
+import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import {
   isIndexedSessionEntry,
   parseOpaqueLeafEntry,
   parseParentLinkedOpaqueEntry,
 } from "./session-entry-codec.js";
+import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { SessionTranscriptTreeNode } from "./transcript-tree.js";
 
 export type SessionNavigationEntry = Pick<SessionEntryBase, "id" | "parentId"> & {
@@ -20,7 +22,25 @@ export type SessionNavigationEntry = Pick<SessionEntryBase, "id" | "parentId"> &
 
 type SessionParentEntry = Pick<SessionEntryBase, "id" | "parentId">;
 
-/** Physical replay traversal stops on unknown rows; budget exhaustion retains the current ID. */
+export function hasCompleteSessionTranscriptNavigation(
+  events: readonly unknown[],
+  version: SessionTranscriptContextVersion | undefined,
+  bounded:
+    | Pick<SessionTranscriptBoundedActiveContext, "activeLeafEntryId" | "completeActivePath">
+    | undefined,
+): boolean {
+  if (!bounded) {
+    return version?.rawSeq === events.length - 1;
+  }
+  const tail = events.at(-1);
+  return (
+    bounded.completeActivePath === true &&
+    isRecord(tail) &&
+    typeof tail.id === "string" &&
+    tail.id === bounded.activeLeafEntryId
+  );
+}
+
 export function* walkSessionCurrentTurn(
   initialParentId: string | null,
   ancestorLimit: number,
@@ -37,7 +57,7 @@ export function* walkSessionCurrentTurn(
   return parentId;
 }
 
-function resolveSessionCanonicalParentId(
+export function resolveSessionCanonicalParentId(
   parentId: string | null,
   byId: ReadonlyMap<string, SessionParentEntry>,
   opaqueParentsById: ReadonlyMap<string, string | null>,
@@ -54,7 +74,6 @@ function resolveSessionCanonicalParentId(
   return currentId;
 }
 
-/** Opaque keep markers retain the same canonical ancestry as session replay. */
 export function resolveOpaqueSessionFirstKeptEntryId(params: {
   firstKeptEntryId: string;
   parentId: string | null;
@@ -101,18 +120,24 @@ export function resolveOpaqueSessionFirstKeptEntryId(params: {
   return params.fallbackParentId ?? undefined;
 }
 
-/** Normalize selected branch boundaries before choosing or hydrating model context. */
 export function normalizeSessionContextEntryBoundaries<T>(
   entries: readonly T[],
   navigation: readonly SessionTranscriptTreeNode<unknown>[],
 ): T[] {
+  const keptIds = new Set<string>();
+  for (const entry of entries) {
+    if (
+      isRecord(entry) &&
+      (entry.type === "compaction" || entry.type === "reset") &&
+      typeof entry.firstKeptEntryId === "string"
+    ) {
+      keptIds.add(entry.firstKeptEntryId);
+    }
+  }
+  // Only an opaque target can need a new parent. Missing targets stay unchanged.
   if (
-    !entries.some(
-      (entry) =>
-        isRecord(entry) &&
-        (entry.type === "compaction" || entry.type === "reset") &&
-        typeof entry.firstKeptEntryId === "string",
-    )
+    keptIds.size === 0 ||
+    !navigation.some((node) => keptIds.has(node.id) && !isIndexedSessionEntry(node.entry))
   ) {
     return entries.slice();
   }
@@ -148,7 +173,6 @@ export function normalizeSessionContextEntryBoundaries<T>(
   });
 }
 
-/** One navigation owner for runtime sessions and streaming transcript operations. */
 export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   protected byId = new Map<string, T>();
   protected opaqueParentsById = new Map<string, string | null>();
@@ -177,7 +201,6 @@ export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   }
 
   protected finishNavigation(): void {
-    // These are scan-local facts; retained managers only need the finished maps.
     this.latestResetId = undefined;
     this.resetDescendantIds.clear();
   }
@@ -325,21 +348,35 @@ export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   }
 
   getBranch(fromId?: string): T[] {
-    const path: T[] = [];
-    const seen = new Set<string>();
-    let currentId = fromId ?? this.leafId;
-    while (currentId && !seen.has(currentId)) {
-      seen.add(currentId);
-      const current = this.byId.get(currentId);
-      if (current) {
-        const normalizedCurrent = this.normalizeEntryParent(current);
-        path.push(normalizedCurrent);
-        currentId = normalizedCurrent.parentId;
-      } else {
-        currentId = this.opaqueParentsById.get(currentId) ?? null;
-      }
-    }
-    path.reverse();
-    return path;
+    return this.projectBranch(fromId, (entry) => entry);
   }
+
+  protected projectBranch<R>(fromId: string | undefined, select: (entry: T) => R | undefined): R[] {
+    return readSessionEntryBranch(fromId ?? this.leafId, (id) => {
+      const entry = this.byId.get(id);
+      const normalized = entry ? this.normalizeEntryParent(entry) : undefined;
+      return {
+        entry: normalized && select(normalized),
+        parentId: normalized ? normalized.parentId : (this.opaqueParentsById.get(id) ?? null),
+      };
+    });
+  }
+}
+
+export function readSessionEntryBranch<T>(
+  fromId: string | null,
+  read: (id: string) => { entry?: T; parentId: string | null },
+): T[] {
+  const path: T[] = [];
+  const seen = new Set<string>();
+  let currentId = fromId;
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
+    const { entry, parentId } = read(currentId);
+    if (entry !== undefined) {
+      path.push(entry);
+    }
+    currentId = parentId;
+  }
+  return path.toReversed();
 }

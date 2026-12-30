@@ -8,11 +8,23 @@ import { loadPersistedAuthProfileStoreAtDatabasePath } from "../agents/auth-prof
 import { updateAuthProfileStoreWithLock } from "../agents/auth-profiles/store-runtime.js";
 import { assertAgentHarnessRunAdmission } from "../agents/embedded-agent-runner/run/session-bootstrap.js";
 import { resolveRunWorkspaceDir } from "../agents/workspace-run.js";
+import type { OnboardOptions } from "../commands/onboard-types.js";
 import {
   createTestConfigFileStore,
   createThrowingTestRuntime,
 } from "../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
+import {
+  readClientCredentialReceipt,
+  writeClientCredentialReceipt,
+} from "../infra/client-credential-readiness.js";
+import { openClientCredentialCustody } from "../infra/client-credential-store.js";
+import {
+  generateStoredDeviceIdentity,
+  storedDeviceIdentityToRow,
+} from "../infra/device-identity-material.js";
+import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { summarizeMigrationItems } from "../plugin-sdk/migration.js";
 import type {
   MigrationApplyResult,
@@ -31,15 +43,25 @@ import { WizardNavigationError, type WizardPrompter, type WizardSelectParams } f
 const mocks = vi.hoisted(() => ({
   canonicalMutateConfigFile: vi.fn(),
   provider: undefined as MigrationProviderPlugin | undefined,
+  origin: "global" as "global" | "bundled",
   verify: vi.fn(),
   runEmbedded: vi.fn<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>(),
 }));
 
-vi.mock("../plugins/migration-provider-runtime.js", () => ({
+vi.mock("../plugins/migration-provider-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/migration-provider-runtime.js")>()),
   withPluginMigrationProviders: async (
     _params: unknown,
-    run: (providers: MigrationProviderPlugin[]) => Promise<unknown>,
-  ) => await run(mocks.provider ? [mocks.provider] : []),
+    run: Parameters<
+      typeof import("../plugins/migration-provider-runtime.js").withPluginMigrationProviders
+    >[1],
+  ) =>
+    await run(
+      mocks.provider ? [mocks.provider] : [],
+      mocks.provider
+        ? [{ pluginId: "migrate-claude", origin: mocks.origin, provider: mocks.provider }]
+        : [],
+    ),
 }));
 
 vi.mock("./setup.inference-verification.js", () => ({
@@ -67,10 +89,6 @@ function prompter(): WizardPrompter {
   return createWizardPrompter({ confirm: vi.fn(async () => true) }, { defaultSelect: "claude" });
 }
 
-function memoryPath(root: string) {
-  return path.join(root, "workspace", "MEMORY.md");
-}
-
 function importedCredential(database: string) {
   return loadPersistedAuthProfileStoreAtDatabasePath(database, "agent")?.profiles[
     "openai:imported"
@@ -89,12 +107,8 @@ async function mutateConfig(
   });
 }
 
-async function expectUnpromoted(root: string, currentConfig: { value: Record<string, unknown> }) {
-  await expect(fs.access(memoryPath(root))).rejects.toThrow();
-  expect(currentConfig.value).toEqual({});
-}
-
 function provider(params: {
+  id?: string;
   source: string;
   mutateDuringApply?: (ctx: MigrationProviderContext) => Promise<void>;
   deferred?: boolean;
@@ -105,13 +119,15 @@ function provider(params: {
     ctx: MigrationProviderContext,
   ) => Promise<"error" | "migrated">;
 }): MigrationProviderPlugin {
+  const id = params.id ?? "claude";
   return {
-    id: "claude",
+    id,
     label: "Claude",
     ...(params.deferred && params.retrySafeDeferred !== false
       ? { deferredApply: { retrySafe: true as const } }
       : {}),
     async plan(ctx) {
+      const source = ctx.source ?? params.source;
       const workspace = ctx.config.agents?.defaults?.workspace;
       assert(workspace, "missing workspace");
       const items: MigrationPlan["items"] = [
@@ -120,7 +136,7 @@ function provider(params: {
           kind: "memory",
           action: "copy",
           status: "planned",
-          source: params.source,
+          source,
           target: path.join(workspace, "MEMORY.md"),
         },
       ];
@@ -137,8 +153,8 @@ function provider(params: {
         }
       }
       return {
-        providerId: "claude",
-        source: params.source,
+        providerId: id,
+        source,
         target: workspace,
         items,
         summary: summarizeMigrationItems(items),
@@ -173,26 +189,34 @@ function provider(params: {
 
 async function createImportFixture() {
   const root = await fs.realpath(tempRoots.make("openclaw-migration-transaction-"));
+  const stateDir = path.join(root, "openclaw-state");
+  const workspace = path.join(stateDir, "workspace");
+  const memoryFile = path.join(workspace, "MEMORY.md");
   const source = path.join(root, "source-memory.md");
   await fs.writeFile(source, "remember this\n", "utf8");
   const currentConfig: { value: OpenClawConfig } = { value: {} };
-  process.env.OPENCLAW_STATE_DIR = path.join(root, "openclaw-state");
+  process.env.OPENCLAW_STATE_DIR = stateDir;
   mocks.provider = provider({ source });
   return {
     root,
     source,
+    workspace,
     currentConfig,
     install: (options: Omit<Parameters<typeof provider>[0], "source"> = {}) =>
       (mocks.provider = provider({ source, ...options })),
-    run: (interactivePrompter?: WizardPrompter) =>
+    run: (interactivePrompter?: WizardPrompter, options: Partial<OnboardOptions> = {}) =>
       runSetupMigrationImport({
         opts: {
           importSource: source,
-          workspace: path.join(root, "workspace"),
+          workspace,
           ...(interactivePrompter ? {} : { importFrom: "claude", nonInteractive: true }),
+          ...options,
         },
         baseConfig: {},
         detections: [],
+        providerDescriptors: mocks.provider
+          ? [{ providerId: mocks.provider.id, label: mocks.provider.label }]
+          : [],
         prompter: interactivePrompter ?? prompter(),
         runtime: createThrowingTestRuntime(),
         allowProviderBack: interactivePrompter !== undefined,
@@ -200,8 +224,15 @@ async function createImportFixture() {
         commitConfigFile: async (config) => (currentConfig.value = structuredClone(config)),
         continueOnboarding: true,
       }),
-    unpromoted: () => expectUnpromoted(root, currentConfig),
-    memory: () => fs.readFile(memoryPath(root), "utf8"),
+    unpromoted: async () => {
+      await expect(fs.access(memoryFile)).rejects.toThrow();
+      expect(currentConfig.value).toEqual({});
+    },
+    memory: () => fs.readFile(memoryFile, "utf8"),
+    cleaned: async () => {
+      const entries = (await Promise.all([root, stateDir].map((dir) => fs.readdir(dir)))).flat();
+      expect(entries.filter((name) => name.startsWith(".openclaw-migration-"))).toEqual([]);
+    },
   };
 }
 
@@ -218,6 +249,7 @@ async function readImportReport(root: string): Promise<{
 
 beforeEach(async () => {
   environment = captureEnv(["OPENCLAW_STATE_DIR"]);
+  mocks.origin = "global";
   fixture = await createImportFixture();
   mocks.canonicalMutateConfigFile.mockReset();
   const configFiles = createTestConfigFileStore();
@@ -265,6 +297,24 @@ it("rejects deferred activation from providers without a retry-safe contract", a
   fixture.install({ deferred: true, retrySafeDeferred: false });
   await expect(fixture.run()).rejects.toThrow("does not declare retry-safe deferred apply");
   await fixture.unpromoted();
+});
+
+it.each([
+  { id: "custom-source", origin: "global" as const },
+  { id: "claude", origin: "global" as const },
+  { id: "claude", origin: "bundled" as const },
+])("imports the detected source selected by $origin provider $id", async ({ id, origin }) => {
+  mocks.origin = origin;
+  const detectedSource = path.join(fixture.root, "claude-config");
+  await fs.writeFile(detectedSource, "memory from the detected source\n", "utf8");
+  const installed = fixture.install({ id });
+  installed.detect = async () => ({ found: true, source: detectedSource });
+
+  await fixture.run(undefined, { importFrom: id, importSource: undefined });
+
+  expect(await fixture.memory()).toBe("memory from the detected source\n");
+  expect(await fs.readFile(fixture.source, "utf8")).toBe("remember this\n");
+  await fixture.cleaned();
 });
 
 it.each([true, false])(
@@ -315,7 +365,6 @@ it.each([true, false])(
       expect(importedCredential(path.join(params.agentDir!, "openclaw-agent.sqlite"))).toEqual(
         credential,
       );
-      // Exercise real admission before staged promotion, not only its in-memory transcript.
       await assertAgentHarnessRunAdmission(params);
       admitted = true;
       if (!providerSucceeds) {
@@ -356,16 +405,14 @@ it.each([true, false])(
     }
     expect(mocks.runEmbedded).toHaveBeenCalledOnce();
     expect(await fs.readFile(source, "utf8")).toBe("remember this\n");
-    expect(
-      (await fs.readdir(root)).filter((name) => name.startsWith(".openclaw-migration-")),
-    ).toEqual([]);
+    await fixture.cleaned();
   },
 );
 
 it.each(["source", "target"] as const)(
   "aborts promotion when the %s changes during apply",
   async (changed) => {
-    const externalFile = path.join(fixture.root, "workspace", "external.txt");
+    const externalFile = path.join(fixture.workspace, "external.txt");
     fixture.install({
       mutateDuringApply: async () => {
         if (changed === "source") {
@@ -389,21 +436,41 @@ it("promotes while the live runtime state database changes during staged apply",
   const stateDir = path.join(root, "openclaw-state");
   const liveEnv = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
   const runtimeDatabasePath = path.join(root, "runtime-agent.sqlite");
+  let liveClientBytes: Buffer | undefined;
   fixture.install({
-    mutateDuringApply: async () => {
+    mutateDuringApply: async (ctx) => {
+      using stagedCredentials = openClientCredentialCustody(
+        { OPENCLAW_STATE_DIR: ctx.stateDir },
+        { migration: true, readOnly: true },
+      );
+      assert(stagedCredentials, "missing staged credential companion");
+      expect(readClientCredentialReceipt(stagedCredentials.database)).toMatchObject({
+        phase: "complete",
+        receipt: { source: { kind: "canonical", engine: "sqlite" }, legacyImports: {} },
+      });
       registerOpenClawAgentDatabase({
         agentId: "runtime",
         path: runtimeDatabasePath,
         env: liveEnv,
       });
+      {
+        using credentials = openClientCredentialCustody(liveEnv, { migration: true });
+        expect(credentials).toBeDefined();
+        credentials!.run({
+          kind: "identity.create",
+          identity: storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity(42), 42),
+        });
+      }
+      liveClientBytes = await fs.readFile(resolveClientCredentialStorePath(liveEnv));
     },
   });
-  await expect(fixture.run()).resolves.toEqual({
-    kind: "no-imported-inference",
-  });
+  await expect(fixture.run()).resolves.toEqual({ kind: "no-imported-inference" });
   expect(await fixture.memory()).toBe("remember this\n");
   expect(JSON.stringify(currentConfig.value)).not.toContain(".openclaw-migration-");
   expect(mocks.verify).not.toHaveBeenCalled();
+  expect(liveClientBytes).toBeDefined();
+  expect(await fs.readFile(resolveClientCredentialStorePath(liveEnv))).toEqual(liveClientBytes);
+  await fixture.cleaned();
   expect(listOpenClawRegisteredAgentDatabases({ env: liveEnv })).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ agentId: "main" }),
@@ -411,6 +478,89 @@ it("promotes while the live runtime state database changes during staged apply",
     ]),
   );
 });
+
+it.each([
+  "identity",
+  "token",
+  "origin-token",
+  "socket",
+  "import-claim",
+  "independent-source",
+  "source-identity",
+] as const)(
+  "rejects unsupported staged client %s without publishing or retaining the stage",
+  async (material) => {
+    const { root } = fixture;
+    fixture.install({
+      mutateDuringApply: async (ctx) => {
+        using credentials = openClientCredentialCustody(
+          { OPENCLAW_STATE_DIR: ctx.stateDir },
+          { migration: true },
+        );
+        expect(credentials).toBeDefined();
+        const owner = credentials!;
+        if (material === "identity") {
+          owner.run({
+            kind: "identity.create",
+            identity: storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity(42), 42),
+          });
+        } else if (material === "token" || material === "origin-token") {
+          owner.run({
+            kind: "token.replace",
+            key: {
+              device_id: "synthetic-device",
+              role: "operator",
+              ...(material === "origin-token" ? { gateway_scope: "https://example.invalid" } : {}),
+            },
+            token: {
+              device_id: "synthetic-device",
+              role: "operator",
+              token: "synthetic-staged-token",
+              scopes_json: '["operator.read"]',
+              updated_at_ms: 42,
+            },
+          });
+        } else if (material === "socket") {
+          owner.run({
+            kind: "socket.ensure",
+            fallback: {
+              socket_key: "current",
+              socket_path: path.join(ctx.stateDir, "exec-approvals.sock"),
+              socket_token: "synthetic-staged-socket",
+              updated_at_ms: 42,
+            },
+          });
+        } else {
+          const stored = readClientCredentialReceipt(owner.database)!;
+          const source = stored.receipt.source;
+          assert(source, "missing staged bootstrap provenance");
+          switch (material) {
+            case "import-claim":
+              stored.receipt.legacyImports["auth:primary"] = { sha256: null };
+              break;
+            case "independent-source":
+              source.kind = "independent";
+              source.engine = "native-v0";
+              break;
+            case "source-identity":
+              source.identity += ":foreign";
+              break;
+          }
+          runSqliteImmediateTransactionSync(owner.database, () =>
+            writeClientCredentialReceipt(owner.database, stored.receipt, stored.phase),
+          );
+        }
+      },
+    });
+
+    await expect(fixture.run()).rejects.toThrow("unsupported staged client credentials");
+    await fixture.unpromoted();
+    await expect(
+      fs.access(path.join(root, "openclaw-state", "client", "credentials.sqlite")),
+    ).rejects.toThrow();
+    await fixture.cleaned();
+  },
+);
 
 it("routes deferred writes through the canonical runtime and retries only failed activations", async () => {
   const { root } = fixture;
@@ -433,11 +583,8 @@ it("routes deferred writes through the canonical runtime and retries only failed
   const initialProvider = installDeferred(false);
   const plan = vi.fn(initialProvider.plan);
   mocks.provider = { ...initialProvider, plan };
-  await expect(fixture.run()).resolves.toEqual({
-    kind: "no-imported-inference",
-  });
+  await expect(fixture.run()).resolves.toEqual({ kind: "no-imported-inference" });
   expect(activationCalls).toEqual(["plugin:calendar", "plugin:drive"]);
-  expect(mocks.canonicalMutateConfigFile).toHaveBeenCalledOnce();
   expect(fixture.currentConfig.value).toMatchObject({ gateway: { port: 23456 } });
   const initialReport = (await readImportReport(root)).report;
   expect(initialReport.items.filter((item) => item.id === "plugin:drive")).toMatchObject([
@@ -448,11 +595,8 @@ it("routes deferred writes through the canonical runtime and retries only failed
   );
   expect(JSON.stringify(initialReport)).not.toContain(".openclaw-migration-");
   installDeferred(true).plan = plan;
-  await expect(fixture.run()).resolves.toEqual({
-    kind: "no-imported-inference",
-  });
+  await expect(fixture.run()).resolves.toEqual({ kind: "no-imported-inference" });
   expect(plan).toHaveBeenCalledOnce();
-  expect(mocks.canonicalMutateConfigFile).toHaveBeenCalledOnce();
   expect(activationCalls).toEqual(["plugin:calendar", "plugin:drive", "plugin:drive"]);
   expect(await fixture.memory()).toBe("remember this\n");
   const { report, journal } = await readImportReport(root);

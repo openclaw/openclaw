@@ -10,6 +10,9 @@ import {
 import { collectTooltipNameText, isTooltipTriggerElement } from "./tooltip-content.ts";
 import { resolveTransientContainer } from "./transient-container.ts";
 
+const DESCRIBABLE_SELECTOR =
+  'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
 function titleNamesElement(element: Element) {
   if (
     element.hasAttribute("aria-label") ||
@@ -32,7 +35,6 @@ function titleNamesElement(element: Element) {
   return true;
 }
 
-/** `title` remains a declarative hint source; only the shared Tooltip renders it. */
 export function installTitleTooltips(ownerDocument: Document) {
   let tooltip: HTMLElementTagNameMap["openclaw-tooltip"] | null = null;
   let active: {
@@ -70,8 +72,6 @@ export function installTitleTooltips(ownerDocument: Document) {
     }
   };
 
-  // Preview eligibility owns the hint before its lazy runtime or request settles.
-  // Title suppression and accessible naming still use the normal restoration lifecycle.
   const ownsPreview = (link: HTMLAnchorElement | null | undefined) =>
     Boolean(link && ownsHoverPreview(link));
   const dialogExpanded = () =>
@@ -95,7 +95,6 @@ export function installTitleTooltips(ownerDocument: Document) {
       restore();
       return;
     }
-    // Reparenting changes eligibility even when mutation targets are ancestors.
     if (ownsPreview(active.link)) {
       active.previewOwned = true;
       if (tooltip) {
@@ -115,8 +114,6 @@ export function installTitleTooltips(ownerDocument: Document) {
       active.title = active.anchor.getAttribute("title");
       if (active.title !== null) {
         active.anchor.setAttribute("title", "");
-        // Drop only our synchronous suppression write; a real empty title must
-        // still clear a disabled reason or a completed action's previous hint.
         observer.takeRecords();
       }
     }
@@ -129,11 +126,8 @@ export function installTitleTooltips(ownerDocument: Document) {
       active.anchor.setAttribute("aria-label", active.label);
     }
     if (tooltip) {
-      // Rich file-path content also yields to the trigger's expanded dialog.
       tooltip.disabled = dialogExpanded();
       if (!active.filePath) {
-        // Updates refresh an open hint, never reopen a dismissed action. Reentry
-        // or keyboard focus supplies new intent after an empty title clears it.
         tooltip.content = content();
       }
     }
@@ -166,14 +160,11 @@ export function installTitleTooltips(ownerDocument: Document) {
     if ("pointerType" in event && event.pointerType === "touch") {
       return;
     }
-    // Rich content stays under the shared tooltip lifecycle, not title discovery.
     if (active?.filePath && event.composedPath().includes(tooltip!)) {
       return;
     }
     const elements = event.composedPath().filter(isTooltipTriggerElement);
     const link = anchorFromNavigationEvent(event);
-    // Iframe titles name browsing contexts, not hints. Explicit wrappers already
-    // own their trigger; adapting those again would create competing popups.
     const explicit = elements.some((element) => element.localName === "openclaw-tooltip");
     let anchor: HTMLElement | SVGElement | undefined;
     for (const element of elements) {
@@ -195,11 +186,22 @@ export function installTitleTooltips(ownerDocument: Document) {
         event.detail === "focus")
         ? "focus"
         : "pointer";
+    const control =
+      elements.find((element) => element.matches(DESCRIBABLE_SELECTOR)) ??
+      elements.find((element) => element instanceof HTMLLabelElement)?.control;
+    const descriptionTarget = () => (control?.isConnected ? control : (anchor ?? null));
     const previewOwned = ownsPreview(link);
     if (anchor === active?.anchor && previewOwned === active?.previewOwned) {
       if (active) {
         active.link = link;
         active[input] = true;
+        if (
+          tooltip &&
+          (input === "focus" || (!active.focus && control)) &&
+          tooltip.descriptionTarget?.() !== descriptionTarget()
+        ) {
+          tooltip.descriptionTarget = descriptionTarget;
+        }
         if (link && !active.anchor.contains(link)) {
           observer.observe(link, { attributes: true, attributeFilter: ["href"] });
         }
@@ -227,7 +229,6 @@ export function installTitleTooltips(ownerDocument: Document) {
       focus: input === "focus",
     };
     if (title !== null) {
-      // An empty title blocks browser inheritance without exposing the next ancestor.
       anchor.setAttribute("title", "");
     }
     if (label !== null) {
@@ -263,6 +264,7 @@ export function installTitleTooltips(ownerDocument: Document) {
     if (!explicit && tooltipContent) {
       tooltip ??= ownerDocument.createElement("openclaw-tooltip");
       tooltip.disabled = dialogExpanded();
+      tooltip.descriptionTarget = descriptionTarget;
       if (active.filePath) {
         const current = active;
         const path = active.filePath;
@@ -271,7 +273,6 @@ export function installTitleTooltips(ownerDocument: Document) {
         slot.className = "markdown-file-tooltip";
         slot.textContent = path;
         tooltip.append(slot);
-        // Inline ownership preserves native Tab order without moving the file link.
         anchor.after(tooltip);
         tooltip.previewForAnchor(anchor, "", input);
         void import("./markdown-file-tooltip.ts")
@@ -283,7 +284,7 @@ export function installTitleTooltips(ownerDocument: Document) {
           .catch((error: unknown) => {
             if (active === current) {
               restore();
-              showToast({ message: formatUiError(error) });
+              showToast({ severity: "error", message: formatUiError(error) });
             }
           });
         return;

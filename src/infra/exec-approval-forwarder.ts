@@ -48,8 +48,6 @@ import type {
   SystemAgentApprovalResolved,
 } from "./system-agent-approvals.js";
 
-// Approval forwarding mirrors foreground approvals into chat targets, then sends
-// resolution/expiry notices to the same targets.
 const log = createSubsystemLogger("gateway/exec-approvals");
 
 type ForwardTarget = ExecApprovalForwardTarget & { source: "session" | "target" };
@@ -76,16 +74,11 @@ type ApprovalRenderContext = {
 type ApprovalStrategy<TRequest, TResolved> = {
   kind: ChannelApprovalKind;
   config: (cfg: OpenClawConfig) => ExecApprovalForwardingConfig | undefined;
-  /** Omitted when the durable terminal publication owns expiry; no local timer runs. */
   buildExpiredText?: (request: TRequest) => string;
   buildPendingPayload: (
     params: ApprovalRenderContext & { request: TRequest; nowMs: number },
   ) => ReplyPayload;
   buildResolvedPayload: (params: ApprovalRenderContext & { resolved: TResolved }) => ReplyPayload;
-  /**
-   * Answer only the live messaging chat that made the request: no saved session
-   * route, and no terminal notice without this forwarder's own pending entry.
-   */
   liveOriginOnly?: boolean;
 };
 
@@ -100,7 +93,6 @@ export type ExecApprovalForwarder = {
 };
 
 type ExecApprovalForwarderDeps = {
-  /** The owning Gateway's coordinator, where its channel accounts register native handlers. */
   getNativeApprovalRouteCoordinator?: () => ApprovalNativeRouteCoordinator | undefined;
 };
 
@@ -137,8 +129,6 @@ function restoreApprovalRequestForSuppression(params: {
   if (!params.request) {
     return undefined;
   }
-  // The resolved snapshot retains its original payload; reconstruct only its
-  // owner so a cache-miss notice cannot route through an exec-shaped placeholder.
   const restored = {
     id: params.id,
     request: params.request,
@@ -154,55 +144,6 @@ function restoreApprovalRequestForSuppression(params: {
   } catch {
     return undefined;
   }
-}
-
-async function shouldSkipForwardingFallback(params: {
-  approvalKind: ChannelApprovalKind;
-  target: ExecApprovalForwardTarget;
-  cfg: OpenClawConfig;
-  routeRequest: ApprovalRouteRequest;
-  approvalRequest?: ApprovalRequestInput;
-  nativeRouteCoordinator: ApprovalNativeRouteCoordinator | undefined;
-}): Promise<boolean> {
-  const channel = normalizeMessageChannel(params.target.channel) ?? params.target.channel;
-  if (!channel) {
-    return false;
-  }
-  // Channel adapters can suppress generic fallback delivery when they already
-  // own native approval UX for the same target.
-  const plugin = getLoadedChannelPlugin(channel);
-  if (
-    params.approvalKind === "plugin" &&
-    !canChannelEnforcePluginReviewerPolicy(params.cfg, channel, plugin?.approvalCapability)
-  ) {
-    return true;
-  }
-  const adapter = resolveChannelApprovalAdapter(plugin);
-  const fallbackInput = {
-    cfg: params.cfg,
-    approvalKind: params.approvalKind,
-    target: params.target,
-    request: params.approvalRequest ?? buildSyntheticApprovalRequest(params.routeRequest),
-  };
-  if (adapter?.delivery?.shouldBlockForwardingFallback?.(fallbackInput)) {
-    return true;
-  }
-  const delivery = adapter?.delivery;
-  const suppress = delivery?.shouldSuppressForwardingFallbackAsync
-    ? await delivery.shouldSuppressForwardingFallbackAsync(fallbackInput)
-    : (delivery?.shouldSuppressForwardingFallback?.(fallbackInput) ?? false);
-  if (!suppress || !plugin) {
-    return false;
-  }
-  // Suppression hands the chat to the native handler, so it holds only while the handler
-  // for the destination account runs; a target without one is delivered by the default.
-  return hasActiveNativeApprovalRoute(params.nativeRouteCoordinator, {
-    channel,
-    accountId:
-      normalizeOptionalString(params.target.accountId) ??
-      resolveChannelDefaultAccountId({ plugin, cfg: params.cfg }),
-    approvalKind: params.approvalKind,
-  });
 }
 
 function normalizeTurnSourceChannel(value?: string | null): string | undefined {
@@ -243,37 +184,6 @@ function extractApprovalRouteRequest(
   };
 }
 
-function defaultResolveSessionTarget(params: {
-  cfg: OpenClawConfig;
-  request: ExecApprovalRequest;
-}): Promise<ExecApprovalForwardTarget | null> {
-  return import("./exec-approval-forwarder.runtime.js").then(
-    async ({ resolveExecApprovalSessionTargetAsync }) => {
-      const resolvedTarget = await resolveExecApprovalSessionTargetAsync({
-        cfg: params.cfg,
-        request: params.request,
-        turnSourceChannel: normalizeTurnSourceChannel(params.request.request.turnSourceChannel),
-        turnSourceTo: normalizeOptionalString(params.request.request.turnSourceTo),
-        turnSourceAccountId: normalizeOptionalString(params.request.request.turnSourceAccountId),
-        turnSourceThreadId: params.request.request.turnSourceThreadId ?? undefined,
-      });
-      if (!resolvedTarget?.channel || !resolvedTarget.to) {
-        return null;
-      }
-      const channel = resolvedTarget.channel;
-      if (!isDeliverableMessageChannel(channel)) {
-        return null;
-      }
-      return {
-        channel,
-        to: resolvedTarget.to,
-        accountId: resolvedTarget.accountId,
-        threadId: resolvedTarget.threadId,
-      };
-    },
-  );
-}
-
 async function deliverToTargets(params: {
   cfg: OpenClawConfig;
   targets: ForwardTarget[];
@@ -309,50 +219,6 @@ async function deliverToTargets(params: {
     }
   });
   await Promise.allSettled(deliveries);
-}
-
-async function resolveForwardTargets(params: {
-  cfg: OpenClawConfig;
-  config?: ExecApprovalForwardingConfig;
-  approvalKind: ChannelApprovalKind;
-  routeRequest: ApprovalRouteRequest;
-}): Promise<ForwardTarget[]> {
-  const mode = params.config?.mode ?? "session";
-  const targets: ForwardTarget[] = [];
-  const seen = new Set<string>();
-
-  if (mode === "session" || mode === "both") {
-    const sessionRouteRequest = {
-      ...params.routeRequest,
-      turnSourceChannel: normalizeForwardingTurnSourceChannel(
-        params.routeRequest.turnSourceChannel,
-        params.approvalKind,
-      ),
-    };
-    const sessionTarget = await defaultResolveSessionTarget({
-      cfg: params.cfg,
-      request: buildSyntheticApprovalRequest(sessionRouteRequest),
-    });
-    if (sessionTarget) {
-      const key = buildTargetKey(sessionTarget);
-      seen.add(key);
-      targets.push({ ...sessionTarget, source: "session" });
-    }
-  }
-
-  if (mode === "targets" || mode === "both") {
-    const explicitTargets = params.config?.targets ?? [];
-    for (const target of explicitTargets) {
-      const key = buildTargetKey(target);
-      if (seen.has(key)) {
-        continue;
-      }
-      seen.add(key);
-      targets.push({ ...target, source: "target" });
-    }
-  }
-
-  return targets;
 }
 
 function createApprovalHandlers<
@@ -397,25 +263,113 @@ function createApprovalHandlers<
         return [];
       }
     }
-    const targets = await resolveForwardTargets({
-      ...paramsForRoute,
-      approvalKind: params.strategy.kind,
-    });
-    const nativeRouteCoordinator = params.getNativeApprovalRouteCoordinator();
-    const selected = await Promise.all(
-      targets.map(
-        async (target) =>
-          !(await shouldSkipForwardingFallback({
-            approvalKind: params.strategy.kind,
-            target,
+    const mode = paramsForRoute.config?.mode ?? "session";
+    const targets: ForwardTarget[] = [];
+    const seen = new Set<string>();
+
+    if (mode === "session" || mode === "both") {
+      const sessionRouteRequest = {
+        ...paramsForRoute.routeRequest,
+        turnSourceChannel: normalizeForwardingTurnSourceChannel(
+          paramsForRoute.routeRequest.turnSourceChannel,
+          params.strategy.kind,
+        ),
+      };
+      const sessionRequest = buildSyntheticApprovalRequest(sessionRouteRequest);
+      const sessionTarget = await import("./exec-approval-forwarder.runtime.js").then(
+        async ({ resolveExecApprovalSessionTargetAsync }) => {
+          const resolvedTarget = await resolveExecApprovalSessionTargetAsync({
             cfg: paramsForRoute.cfg,
-            routeRequest: paramsForRoute.routeRequest,
-            approvalRequest: paramsForRoute.approvalRequest,
-            nativeRouteCoordinator,
-          })),
-      ),
+            request: sessionRequest,
+            turnSourceChannel: normalizeTurnSourceChannel(sessionRequest.request.turnSourceChannel),
+            turnSourceTo: normalizeOptionalString(sessionRequest.request.turnSourceTo),
+            turnSourceAccountId: normalizeOptionalString(
+              sessionRequest.request.turnSourceAccountId,
+            ),
+            turnSourceThreadId: sessionRequest.request.turnSourceThreadId ?? undefined,
+          });
+          if (!resolvedTarget?.channel || !resolvedTarget.to) {
+            return null;
+          }
+          const channel = resolvedTarget.channel;
+          if (!isDeliverableMessageChannel(channel)) {
+            return null;
+          }
+          return {
+            channel,
+            to: resolvedTarget.to,
+            accountId: resolvedTarget.accountId,
+            threadId: resolvedTarget.threadId,
+          };
+        },
+      );
+      if (sessionTarget) {
+        const key = buildTargetKey(sessionTarget);
+        seen.add(key);
+        targets.push({ ...sessionTarget, source: "session" });
+      }
+    }
+
+    if (mode === "targets" || mode === "both") {
+      const explicitTargets = paramsForRoute.config?.targets ?? [];
+      for (const target of explicitTargets) {
+        const key = buildTargetKey(target);
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        targets.push({ ...target, source: "target" });
+      }
+    }
+
+    const nativeRouteCoordinator = params.getNativeApprovalRouteCoordinator();
+    const suppressed = await Promise.all(
+      targets.map(async (target) => {
+        const approvalKind = params.strategy.kind;
+        const channel = normalizeMessageChannel(target.channel) ?? target.channel;
+        if (!channel) {
+          return false;
+        }
+        const plugin = getLoadedChannelPlugin(channel);
+        if (
+          approvalKind === "plugin" &&
+          !canChannelEnforcePluginReviewerPolicy(
+            paramsForRoute.cfg,
+            channel,
+            plugin?.approvalCapability,
+          )
+        ) {
+          return true;
+        }
+        const adapter = resolveChannelApprovalAdapter(plugin);
+        const fallbackInput = {
+          cfg: paramsForRoute.cfg,
+          approvalKind,
+          target,
+          request:
+            paramsForRoute.approvalRequest ??
+            buildSyntheticApprovalRequest(paramsForRoute.routeRequest),
+        };
+        if (adapter?.delivery?.shouldBlockForwardingFallback?.(fallbackInput)) {
+          return true;
+        }
+        const delivery = adapter?.delivery;
+        const suppress = delivery?.shouldSuppressForwardingFallbackAsync
+          ? await delivery.shouldSuppressForwardingFallbackAsync(fallbackInput)
+          : (delivery?.shouldSuppressForwardingFallback?.(fallbackInput) ?? false);
+        if (!suppress || !plugin) {
+          return false;
+        }
+        return hasActiveNativeApprovalRoute(nativeRouteCoordinator, {
+          channel,
+          accountId:
+            normalizeOptionalString(target.accountId) ??
+            resolveChannelDefaultAccountId({ plugin, cfg: paramsForRoute.cfg }),
+          approvalKind,
+        });
+      }),
     );
-    return targets.filter((_, index) => selected[index]);
+    return targets.filter((_, index) => !suppressed[index]);
   };
 
   const deliverResolved = async (resolved: TResolved, entry?: PendingApproval): Promise<void> => {
@@ -455,7 +409,6 @@ function createApprovalHandlers<
     const config = params.strategy.config(cfg);
     const requestId = request.id;
     const routeRequest = extractApprovalRouteRequest(request.request) ?? {};
-    // Register before route lookup so a fast resolution cannot overtake and resurrect delivery.
     const pendingEntry = pending.begin(requestId, { routeRequest, targets: [] });
     let filteredTargets: ForwardTarget[];
     try {
@@ -538,8 +491,6 @@ function createApprovalHandlers<
       await settled.terminal(settled.entry);
       return;
     }
-    // Only this forwarder's own entry proves the chat was asked; without it the
-    // request went to a native card or had no live chat to answer.
     if (!params.strategy.liveOriginOnly) {
       await deliverResolved(resolved);
     }
@@ -553,7 +504,6 @@ function createApprovalHandlers<
     stop: () => {
       if (!stopPromise) {
         stopped = true;
-        // Stop future expiry, but retain a genuine terminal queued behind an active delivery.
         pending.stopExpiryTimers();
         stopPromise = work.drain().then(() => pending.clear());
       }
@@ -578,16 +528,11 @@ const pluginApprovalStrategy = {
   buildResolvedPayload: buildForwardedPluginResolvedPayload,
 } satisfies ApprovalStrategy<PluginApprovalRequest, PluginApprovalResolved>;
 
-// A delegated OpenClaw change blocks the requesting tool until someone decides,
-// so the requesting messaging chat always gets a reply path. A native card for
-// the same target suppresses this text through the shared fallback check.
 const SYSTEM_AGENT_FORWARDING: ExecApprovalForwardingConfig = { enabled: true, mode: "session" };
 
 const systemAgentApprovalStrategy = {
   kind: "system-agent",
   config: () => SYSTEM_AGENT_FORWARDING,
-  // No local expiry timer: an approved change may still be applying at the
-  // deadline, so only the Gateway's recorded expiry reports a lapse.
   buildPendingPayload: buildForwardedSystemAgentPendingPayload,
   buildResolvedPayload: buildForwardedSystemAgentResolvedPayload,
   liveOriginOnly: true,

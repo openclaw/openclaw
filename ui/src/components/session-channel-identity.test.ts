@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
+import { resolveSessionChannelDetails } from "../lib/session-channel-details.ts";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
@@ -120,6 +121,14 @@ it.each([
   [{ key: "agent:main:constructor:direct:42" }, { channelLabel: "Constructor", kind: "direct" }],
   [
     {
+      key: "agent:main:main:thread:12345:678",
+      channel: "telegram",
+      origin: { provider: "telegram", label: "Alex id:12345", threadId: 678 },
+    },
+    { channelLabel: "Telegram", kind: "topic", topicId: "678", conversation: "Alex" },
+  ],
+  [
+    {
       key: "agent:main:whatsapp:direct:15555550123",
       channel: "telegram",
       chatType: "group",
@@ -130,16 +139,28 @@ it.each([
     { ...whatsappDirect, address: "+15555550123", conversation: undefined, account: undefined },
   ],
 ] satisfies [Partial<GatewaySessionRow>, Expected][])("projects %j", (row, expected) => {
-  expect(projectSidebarSession(row).channelPresentation).toMatchObject(expected);
+  const source = projectSidebarSession(row).channelPresentation;
+  expect(source).toBeDefined();
+  expect(resolveSessionChannelDetails(source!)).toMatchObject(expected);
 });
 
-it("does not label a dashboard session as channel-linked because of its last delivery route", () => {
-  expect(
-    projectSidebarSession({
-      key: "agent:main:dashboard:chat",
-      channel: "whatsapp",
-      chatType: "direct",
-      origin: { provider: "whatsapp", from: "+15555550123" },
-    }).channelPresentation,
-  ).toBeUndefined();
+it("keeps private details out of the sidebar and bound to each same-key projection", () => {
+  const project = (subject: string) =>
+    projectSidebarSession(
+      linked("custom", "group", "team", undefined, { subject, accountId: "work" }),
+    ).channelPresentation!;
+  const first = project("Planning");
+  const updated = project("Review");
+  const identity = { channel: "custom", channelLabel: "Custom" };
+  expect(first).toEqual(identity);
+  expect(updated).toEqual(identity);
+  expect(resolveSessionChannelDetails(updated)).toMatchObject({
+    conversation: "Review",
+    account: "work",
+  });
+  expect(resolveSessionChannelDetails(first)).toMatchObject({
+    conversation: "Planning",
+    account: "work",
+  });
+  expect(first).toEqual(identity);
 });

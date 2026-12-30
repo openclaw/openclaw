@@ -16,16 +16,21 @@ import {
   attachRuntimePromptMediaFacts,
   readRuntimePromptMediaFacts,
 } from "../media/media-facts.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../sessions/user-turn-transcript-runtime-context.js";
-import {
-  createUserTurnTranscriptRecorder,
-  type PersistedUserTurnMessage,
-} from "../sessions/user-turn-transcript.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { expectCollected } from "../test-utils/retention.js";
+import {
+  attachSteeringRuntimeContext,
+  getSteeringRuntimeContext,
+} from "./embedded-agent-runner/run/runtime-context-prompt.js";
 import { flushPendingToolResultsAfterIdle } from "./embedded-agent-runner/wait-for-idle-before-flush.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
+import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
 
@@ -42,12 +47,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function assistantToolCall(id: string, name = "n", stopReason?: "toolUse"): AgentMessage {
-  return {
-    role: "assistant",
+function assistantToolCall(id: string, name = "n", stopReason?: "toolUse") {
+  return makeAgentAssistantMessage({
     content: [{ type: "toolCall", id, name, arguments: {} }],
     ...(stopReason ? { stopReason } : {}),
-  } as AgentMessage;
+  });
 }
 
 function appender(sm: ReturnType<typeof guardSessionManager>) {
@@ -126,6 +130,34 @@ describe("guardSessionManager integration", () => {
     ]);
   });
 
+  it("releases history guard entries, turn callbacks and cleanup frames while the session manager stays live", async () => {
+    async function finishTurn() {
+      const onUserMessagePersisted = () => {};
+      const { sm } = createGuard({ contextWindowTokens: 16_000, onUserMessagePersisted });
+      await sm.appendMessageAsync(makeUserMessage("Synthetic retained history", 1));
+      const history = sm.getBranch().map((entry) => new WeakRef(entry));
+      expect(sm.getHistoryGuardPressure({ maxBytes: 1_000_000, maxEvents: 100 })).toEqual({
+        shouldCompact: false,
+        historyDropped: false,
+      });
+      sm.clearTranscriptRunCallbacks?.();
+      const release = () => sm[sessionManagerReleaseTranscript]();
+      release();
+      return {
+        sm,
+        history,
+        callback: new WeakRef(onUserMessagePersisted),
+        caller: new WeakRef(release),
+      };
+    }
+
+    const { sm, history, callback, caller } = await finishTurn();
+    await expectCollected(...history, callback, caller);
+    expect(() => sm.getBranch()).toThrow(
+      "Session transcript view was released when its turn ended",
+    );
+  });
+
   it("rebinds and retires user persistence callbacks without clearing a newer attempt", async () => {
     installWriteHook((event) => {
       const { message } = event as { message: AgentMessage };
@@ -142,12 +174,19 @@ describe("guardSessionManager integration", () => {
     const current = callbacks();
     const { sm } = createGuard({ runId: "reused-run", ...previous });
     const clearPrevious = sm.clearTranscriptRunCallbacks;
-    guardSessionManager(sm, { runId: "reused-run", ...current });
+    const setPreviousPersistence = sm.setNextUserMessagePersistence;
+    guardSessionManager(sm, {
+      runId: "reused-run",
+      suppressNextUserMessagePersistence: true,
+      ...current,
+    });
     clearPrevious?.();
+    setPreviousPersistence?.("normal");
 
-    await sm.appendMessageAsync(makeUserMessage("persisted", 1));
-    sm.setNextUserMessagePersistence?.("suppress");
     await sm.appendMessageAsync(makeUserMessage("suppressed", 2));
+    sm.setNextUserMessagePersistence?.("suppress");
+    await sm.appendMessageAsync(makeUserMessage("suppressed by current setter", 5));
+    await sm.appendMessageAsync(makeUserMessage("persisted", 1));
     await sm.appendMessageAsync(makeUserMessage("blocked", 3));
     sm.clearTranscriptRunCallbacks?.();
     await sm.appendMessageAsync(makeUserMessage("after cleanup", 4));
@@ -155,9 +194,9 @@ describe("guardSessionManager integration", () => {
     for (const callback of Object.values(previous)) {
       expect(callback).not.toHaveBeenCalled();
     }
-    expect(current.onUserMessagePreparingForPersistence).toHaveBeenCalledTimes(3);
+    expect(current.onUserMessagePreparingForPersistence).toHaveBeenCalledTimes(4);
     expect(current.onUserMessagePersisted).toHaveBeenCalledOnce();
-    expect(current.onUserMessagePersistenceSuppressed).toHaveBeenCalledOnce();
+    expect(current.onUserMessagePersistenceSuppressed).toHaveBeenCalledTimes(2);
     expect(current.onUserMessageBlocked).toHaveBeenCalledOnce();
     expect(current.onMessagePersisted).toHaveBeenCalledOnce();
     expect(getMessages(sm)).toEqual([
@@ -168,13 +207,11 @@ describe("guardSessionManager integration", () => {
 
   it("keeps accepted writes bound to their run while the manager is rebound", async () => {
     const manager = SessionManager.inMemory();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const append = manager.appendMessageWithTranscriptAnchorAsync.bind(manager);
     vi.spyOn(manager, "appendMessageWithTranscriptAnchorAsync").mockImplementationOnce(
       async (...args) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return append(...args);
       },
     );
@@ -192,7 +229,7 @@ describe("guardSessionManager integration", () => {
       ...previous,
     });
     const pending = sm.appendMessageAsync(makeAgentAssistantMessage({ content: text("previous") }));
-    await entered.promise;
+    await gate.entered;
     const queued = sm.appendMessageAsync(makeUserMessage("queued previous turn", 2));
     const queuedAssistant = sm.appendMessageAsync(
       makeAgentAssistantMessage({ content: text("queued previous reply") }),
@@ -203,7 +240,7 @@ describe("guardSessionManager integration", () => {
       preparedUserTurnMessage: makeUserMessage("prepared current turn", 3),
       ...current,
     });
-    release.resolve();
+    gate.release();
     await Promise.all([pending, queued, queuedAssistant]);
 
     expect(getMessages(sm)).toMatchObject([
@@ -266,16 +303,23 @@ describe("guardSessionManager integration", () => {
     );
   });
 
-  it("keeps a retired prompt's persistence-mode setter bound to its own run", async () => {
-    const { sm } = createGuard();
-    const previousSetPersistence = sm.setNextUserMessagePersistence;
-    guardSessionManager(sm, { suppressNextUserMessagePersistence: true });
-    previousSetPersistence?.("normal");
+  it("publishes a suppressed user envelope without rewriting the steering carrier", () => {
+    const runtimeMessage = makeUserMessage("steered turn", 2);
+    attachSteeringRuntimeContext(runtimeMessage, { text: "queued steer context" });
+    const carrier = getSteeringRuntimeContext(runtimeMessage);
+    const onUserMessagePersistenceSuppressed = vi.fn();
+    const { sm, appendMessage } = createGuard({
+      preparedUserTurnMessage: { ...runtimeMessage },
+      suppressNextUserMessagePersistence: true,
+      onUserMessagePersistenceSuppressed,
+    });
 
-    await sm.appendMessageAsync(makeUserMessage("already persisted current turn", 1));
-    await sm.appendMessageAsync(makeUserMessage("next current turn", 2));
+    appendMessage(runtimeMessage);
 
-    expect(getMessages(sm)).toEqual([makeUserMessage("next current turn", 2)]);
+    expect(sm.getEntries()).toEqual([]);
+    expect(carrier).toBeDefined();
+    expect(getSteeringRuntimeContext(runtimeMessage)).toBe(carrier);
+    expect(onUserMessagePersistenceSuppressed).toHaveBeenCalledOnce();
   });
 
   it("keeps synthetic-result cleanup private after retiring callbacks", async () => {
@@ -285,12 +329,7 @@ describe("guardSessionManager integration", () => {
       privateCompletion: true,
       onMessagePersisted,
     });
-    await sm.appendMessageAsync(
-      makeAgentAssistantMessage({
-        content: [{ type: "toolCall", id: "unfinished", name: "n", arguments: {} }],
-        stopReason: "toolUse",
-      }),
-    );
+    await sm.appendMessageAsync(assistantToolCall("unfinished", "n", "toolUse"));
     sm.clearTranscriptRunCallbacks?.();
     await sm.flushPendingToolResultsAsync?.();
 
@@ -324,8 +363,6 @@ describe("guardSessionManager integration", () => {
           ? { role, content: "redacted", timestamp: 2, __openclaw: { hookOwned: true } }
           : makeAgentAssistantMessage({ content: text("rewritten") });
       installWriteHook(() => ({ message: replacement }));
-      // Generic harness hooks only constrain sender provenance; runtime preparation
-      // separately protects operational fields, not editable reply/media display.
       expect(runAgentHarnessBeforeMessageWriteHook({ message: prepared })).toEqual(replacement);
       const { sm, appendMessage } = createGuard({ preparedUserTurnMessage: prepared });
       appendMessage(makeUserMessage("runtime", 3));

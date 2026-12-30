@@ -4,12 +4,19 @@ import {
   snapshotPluginRecoverySourceResolver,
   type PluginRecoverySourceResolverSnapshot,
 } from "./plugin-generation-source-lookup.js";
+import { isPluginSourcePreparationOperation } from "./plugin-instance-error.js";
 import {
   isOwnedPluginNativeRecovery,
   restorePluginNativeRecovery,
   snapshotPluginNativeRecovery,
   type PluginNativeRecoverySnapshot,
 } from "./plugin-native-admission.js";
+import { snapshotPluginNativeRootLease } from "./plugin-native-root-lease.js";
+
+export type GenerationNativeRootTransport = {
+  exportRoot(root: PluginNativeRecoverySnapshot["roots"][number]): number;
+  importRoot(id: number): PluginNativeRecoverySnapshot["roots"][number];
+};
 
 export type GenerationWireValue =
   | { kind: "value"; value: unknown }
@@ -27,9 +34,9 @@ export type GenerationWireValue =
   | { kind: "array" | "set"; id: number; entries: GenerationWireValue[] }
   | { kind: "map"; id: number; entries: [GenerationWireValue, GenerationWireValue][] }
   | { kind: "url"; id: number; value: string }
+  | { kind: "native-root"; id: number; rootId: number }
   | { kind: "native"; id: number; snapshot: GenerationWireValue };
 
-/** Internal owner-to-owner codec. Stateful functions remain in their producing isolate. */
 export class GenerationCodec {
   private next = 0;
   private readonly handles = new Map<number, object>();
@@ -48,9 +55,7 @@ export class GenerationCodec {
       sourceCapture: boolean,
       disposal: boolean,
     ) => unknown,
-    private readonly retainNativeRoot: (
-      root: PluginNativeRecoverySnapshot["roots"][number],
-    ) => void,
+    private readonly nativeRoots: GenerationNativeRootTransport,
   ) {}
 
   retainResource(resource: object): void {
@@ -59,7 +64,6 @@ export class GenerationCodec {
     }
   }
 
-  /** Successful owner disposal releases callbacks, including nested capture state. */
   releaseResource(resource: object): void {
     for (const id of this.resources.get(resource) ?? []) {
       const owners = this.owners.get(id)!;
@@ -81,6 +85,11 @@ export class GenerationCodec {
     return released;
   }
 
+  isSourcePreparationCall(handle: number): boolean {
+    const operation = this.handles.get(handle);
+    return typeof operation === "function" && isPluginSourcePreparationOperation(operation);
+  }
+
   releaseReceivedHandles(handles: readonly number[]): void {
     for (const id of handles) {
       const value = this.received.get(id);
@@ -96,7 +105,6 @@ export class GenerationCodec {
     return values.map((value) => this.encode(value, seen));
   }
 
-  /** Method replies share their producer's lifetime; returned resources own themselves. */
   encodeResult(value: unknown, handle: number): GenerationWireValue {
     const owners = this.owners.get(handle);
     if (!owners || owners.unowned) {
@@ -150,6 +158,12 @@ export class GenerationCodec {
     }
     this.retainHandle(id, owner);
     seen.set(value, id);
+    const nativeRoot = snapshotPluginNativeRootLease(value);
+    if (nativeRoot) {
+      const rootId = this.nativeRoots.exportRoot(nativeRoot.root);
+      nativeRoot.release();
+      return { kind: "native-root", id, rootId };
+    }
     if (typeof value === "function") {
       if (sourceResolver) {
         return {
@@ -168,7 +182,6 @@ export class GenerationCodec {
     }
     if (native) {
       const snapshot = snapshotPluginNativeRecovery(value);
-      snapshot.roots.forEach(this.retainNativeRoot);
       return { kind: "native", id, snapshot: this.encode(snapshot, seen, undefined, owner) };
     }
     if (value instanceof URL) {
@@ -287,8 +300,9 @@ export class GenerationCodec {
       );
     } else if (value.kind === "url") {
       result = new URL(value.value);
+    } else if (value.kind === "native-root") {
+      result = this.nativeRoots.importRoot(value.rootId);
     } else if (value.kind === "native") {
-      // Both endpoints use this codec and the native admission owner's descriptor.
       result = restorePluginNativeRecovery(
         // SAFETY: the internal native encoder emits snapshotPluginNativeRecovery's descriptor.
         this.decode(value.snapshot, message) as PluginNativeRecoverySnapshot,
@@ -330,8 +344,6 @@ export class GenerationCodec {
         if (typeof dispose === "function" && typeof disposeAsync === "function") {
           let disposed = false;
           let disposing: Promise<void> | undefined;
-          // Native leases consume custody before cleanup completes. A failed retry
-          // could otherwise no-op and hide the original cleanup failure.
           let nativeFailure: Error | undefined;
           const failNativeCleanup = (error: unknown): never => {
             nativeFailure = error instanceof Error ? error : new Error(String(error));

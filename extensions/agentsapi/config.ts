@@ -4,7 +4,7 @@ import type { AgentToolParam, EnvironmentParam } from "openai/resources/beta/age
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { z } from "zod";
 
-export const DEFAULT_NATIVE_TOOLS = [
+const DEFAULT_NATIVE_TOOLS = [
   { type: "web_search", mode: "live" },
   { type: "programmatic_tool_calling", enabled: true },
 ] satisfies AgentToolParam[];
@@ -37,7 +37,12 @@ export const agentsApiConfigSchema = z.strictObject({
     })
     .optional(),
   environment: z.enum(["openai_hosted", "self_hosted"]).default("openai_hosted"),
-  executorController: z.string().trim().min(1).optional(),
+  executorController: z
+    .never({
+      error:
+        "Agents API executorController is no longer supported. Retire controlled sessions with the previous OpenClaw version and original controller plugin, then remove executorController and configure an external executor lifecycle owner before upgrading.",
+    })
+    .optional(),
   openai_host: z
     .strictObject({
       network: z
@@ -96,7 +101,6 @@ export function resolveAgentsApiEnvironment(
       };
 }
 
-/** Immutable native configuration must match before resuming a retained binding. */
 export function requireAgentsApiSessionFingerprint({
   existingFingerprint,
   model,
@@ -114,12 +118,9 @@ export function requireAgentsApiSessionFingerprint({
 }): string {
   const identity = [
     model,
-    // Preserve existing hosted identities only when no network policy is configured.
     ...(environment.type === "self_hosted" || environment.network != null ? [environment] : []),
     ...(mcpTools.length ? [mcpTools] : []),
-    // Legacy bindings have no restriction marker; never assume their tools are disabled.
     ...(!webSearchEnabled ? [{ webSearch: false }] : []),
-    // Default forwarding keeps the exact legacy identity, including when explicitly enabled.
     ...(!forwarding.gatewayTools || !forwarding.mcpServers ? [{ forwarding }] : []),
   ];
   const fingerprint = createHash("sha256").update(JSON.stringify(identity)).digest("hex");

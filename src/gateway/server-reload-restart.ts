@@ -4,10 +4,13 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "../infra/restart-budget.js";
 import {
   deferGatewayRestartUntilIdle,
+  type GatewayRestartEmitter,
   type RestartDeferralHandle,
   setGatewayRestartPolicy,
+  shouldDeferConfigRestart,
 } from "../infra/restart.js";
-import { createAppliedConfigHashPublisher } from "./applied-config-hash-publisher.js";
+import { runOutsidePluginInvocationScope } from "../plugins/plugin-instance-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import type { GatewayReloadPlan } from "./config-reload.js";
 import type { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import type {
@@ -22,13 +25,11 @@ type GatewayRestartOperation = {
   state: GatewayRestartTransactionState;
 };
 
-type GatewayRestartCoordinatorParams = Pick<
-  GatewayReloadHandlerParams,
-  "scheduler" | "assertRestartReady" | "logReload" | "requestRecoveryRestart"
->;
-
 type GatewayRestartCoordinatorOptions = {
-  params: GatewayRestartCoordinatorParams;
+  params: Pick<
+    GatewayReloadHandlerParams,
+    "scheduler" | "assertRestartReady" | "logReload" | "requestRecoveryRestart"
+  >;
   reloadSignal: AbortSignal;
   restartRecoveryAvailable: boolean;
   hasAcceptedRestart?: () => boolean;
@@ -41,18 +42,34 @@ class GatewayRestartTransaction {
   private stopped = false;
   private restartDeferral: RestartDeferralHandle | null = null;
   private operation: GatewayRestartOperation | undefined;
+  private deferredHash: string | null = null;
 
-  readonly appliedConfigHashPublisher = createAppliedConfigHashPublisher({
-    hasPendingRestart: () =>
-      !this.stopped &&
-      (this.operation?.kind === "request" || this.options.hasAcceptedRestart?.() === true),
-    publish: setRuntimeConfigAppliedHash,
-  });
+  readonly hasOutstandingGatewayRestart = () =>
+    !this.stopped &&
+    (this.operation?.kind === "request" || this.options.hasAcceptedRestart?.() === true);
+
+  readonly publishAppliedConfigHash = (hash: string) => {
+    if (this.hasOutstandingGatewayRestart()) {
+      this.deferredHash = hash;
+      return;
+    }
+    this.deferredHash = null;
+    setRuntimeConfigAppliedHash(hash);
+  };
+
+  readonly publishDeferredAppliedConfigHash = () => {
+    if (this.deferredHash !== null) {
+      this.publishAppliedConfigHash(this.deferredHash);
+    }
+  };
 
   constructor(private readonly options: GatewayRestartCoordinatorOptions) {}
 
   readonly isStopped = () => this.stopped;
-  acceptConfig() {
+  acceptConfig(restoredConfig?: OpenClawConfig) {
+    if (restoredConfig) {
+      setGatewayRestartPolicy({ allowExternal: isRestartEnabled(restoredConfig) });
+    }
     if (this.operation?.state !== "rejected") {
       return { retireRejectedRestart: false };
     }
@@ -140,14 +157,28 @@ class GatewayRestartTransaction {
       return false;
     }
     const requestRecoveryRestart = params.requestRecoveryRestart;
+    const emitRestart: GatewayRestartEmitter = (...args) => {
+      const result = requestRecoveryRestart(...args);
+      if (result.status === "failed") {
+        params.logReload.warn(
+          "gateway restart recovery emission failed; reapply the config or restart the Gateway manually",
+        );
+      } else if (result.status === "coalesced") {
+        params.logReload.info("gateway restart already scheduled; skipping duplicate signal");
+      }
+      return result;
+    };
     let emissionPrepared = true;
     let preparing = false;
     const prepareForEmit = async () => {
       try {
         await params.assertRestartReady?.(nextConfig);
-        const preparedConfig = options?.prepareRuntimeConfig
-          ? await options.prepareRuntimeConfig()
-          : nextConfig;
+        let preparedConfig = nextConfig;
+        if (options?.prepareRuntimeConfig) {
+          preparedConfig = await runOutsidePluginRuntimeGenerationScope(() =>
+            runOutsidePluginInvocationScope(() => options.prepareRuntimeConfig!()),
+          );
+        }
         if (!this.isCurrentRequest(operation)) {
           return false;
         }
@@ -163,7 +194,12 @@ class GatewayRestartTransaction {
 
     const active = this.options.getActiveCounts();
 
-    if (active.totalActive > 0 || options?.prepareRuntimeConfig || params.assertRestartReady) {
+    if (
+      active.totalActive > 0 ||
+      options?.prepareRuntimeConfig ||
+      params.assertRestartReady ||
+      shouldDeferConfigRestart()
+    ) {
       if (active.totalActive > 0) {
         const initialDetails = this.options.formatActiveDetails(active);
         params.logReload.warn(
@@ -173,14 +209,11 @@ class GatewayRestartTransaction {
         params.logReload.warn(`config change requires gateway restart (${reasons}) — preparing`);
       }
 
-      // Timeout and failed checks leave a live deferral owned by this request.
       this.restartDeferral = deferGatewayRestartUntilIdle({
         getPendingCount: () => this.options.getActiveCounts().totalActive,
         maxWaitMs: resolveGatewayRestartDeferralTimeoutMs(undefined),
         timeoutIntent: { force: true, reason: "config reload forced restart" },
         reason: restartReason,
-        // Preparation can wait for the plugin lifecycle lease, whose holders need
-        // root admission; the deferral runs it before taking the signal fence.
         prepareEmission: async () => {
           preparing = true;
           try {
@@ -202,13 +235,10 @@ class GatewayRestartTransaction {
               );
               return { status: "failed" };
             }
-            const emitResult = requestRecoveryRestart(resolvedReason, intent);
+            const emitResult = emitRestart(resolvedReason, intent);
             if (emitResult.status === "failed") {
               operation.state = "rejected";
-              params.logReload.warn(
-                "gateway restart recovery emission failed; reapply the config or restart the Gateway manually",
-              );
-            } else {
+            } else if (emitResult.status === "emitted" && !intent?.force) {
               params.logReload.info("all operations and replies completed; restarting gateway now");
             }
             return emitResult;
@@ -224,7 +254,6 @@ class GatewayRestartTransaction {
             );
           },
           onTimeout: (_pending, elapsedMs) => {
-            // Keep the handle until preparation settles or the request is cancelled.
             params.logReload.warn(
               `restart timeout after ${elapsedMs}ms with ${this.options.formatDeferredWorkStatus("still active")}; forcing restart`,
             );
@@ -240,18 +269,8 @@ class GatewayRestartTransaction {
       return true;
     }
     params.logReload.warn(`config change requires gateway restart (${reasons})`);
-    // The managed reloader owns independent root admission until onRestart
-    // returns. Extend that fence across signal delivery until the run loop
-    // atomically promotes it to one-way restart drain.
-    const emitResult = requestRecoveryRestart(restartReason);
-    if (emitResult.status === "failed") {
-      params.logReload.warn(
-        "gateway restart recovery emission failed; reapply the config or restart the Gateway manually",
-      );
+    if (emitRestart(restartReason).status === "failed") {
       return false;
-    }
-    if (emitResult.status === "coalesced") {
-      params.logReload.info("gateway restart already scheduled; skipping duplicate signal");
     }
     setGatewayRestartPolicy({ allowExternal: isRestartEnabled(nextConfig) });
     return true;
@@ -262,7 +281,9 @@ export function createGatewayRestartCoordinator(options: GatewayRestartCoordinat
   const transaction = new GatewayRestartTransaction(options);
   return {
     acceptRestartConfig: transaction.acceptConfig.bind(transaction),
-    ...transaction.appliedConfigHashPublisher,
+    hasOutstandingGatewayRestart: transaction.hasOutstandingGatewayRestart,
+    publishAppliedConfigHash: transaction.publishAppliedConfigHash,
+    publishDeferredAppliedConfigHash: transaction.publishDeferredAppliedConfigHash,
     beginGatewayRestartLifecycle: transaction.beginLifecycle.bind(transaction),
     pauseGatewayRestartForConfigCandidate: transaction.pauseForConfigCandidate.bind(transaction),
     requestGatewayRestart: transaction.request.bind(transaction),

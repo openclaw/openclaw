@@ -1,4 +1,3 @@
-// Memory Core plugin module implements memory tool manager mock behavior.
 import type {
   MemoryReadResult,
   MemorySearchDeadlineControlOptions,
@@ -41,6 +40,7 @@ let getManagerImpl:
   | ((params: MemoryManagerParams) => Promise<{
       manager?: unknown;
       error?: string;
+      code?: string;
       debug?: MemoryManagerDebug;
     }>)
   | undefined;

@@ -5,15 +5,19 @@ import {
   type WorkboardExecution,
 } from "@openclaw/workboard-contract";
 import {
+  jsonPathValue,
   runEngineStoreReadSnapshot,
   type DatabaseEngineInput,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
+  assertTransactionUsable,
   executeSqliteQueryTakeFirstSync,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   runSqliteImmediateTransactionSync,
+  type SqliteWorkerTransactionOptions,
+  type SynchronousSqliteCallback,
   sqliteStringSet,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { definedFields } from "../record-fields.js";
@@ -27,17 +31,25 @@ import type {
   WorkboardCardStatsAggregate,
   WorkboardKeyedStore,
   WorkboardOwnerClaimResult,
+  WorkboardOwnerSlot,
   WorkboardPersistence,
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
 import {
+  readLifecycleCandidateIds,
+  readLifecycleEventCandidateIds,
+} from "./sqlite-store-lifecycle-reads.js";
+import {
   blobToBase64,
+  findCardIdsByPrefix,
   jsonValue,
   loadCardChildRows,
   numberValue,
   parseJson,
   readAttachment,
   readCard,
+  readCardAutomation,
+  readCardStatus,
   requiredNumber,
   requiredString,
   stringValue,
@@ -48,6 +60,7 @@ import { createWorkboardDatabase, type WorkboardSqlConnection } from "./sqlite-s
 import { readSessionLinkedCardIds } from "./sqlite-store-session-links.js";
 import { WorkboardSqliteSessionsBoardStore } from "./sqlite-store-sessions-board.js";
 import { bindNull, insertCard, prepareWorkboardUpsert } from "./sqlite-store-write.js";
+import { compareCards } from "./store-card-helpers.js";
 import {
   MAX_WORKER_CONTEXT_PARENTS,
   MAX_WORKER_CONTEXT_RECENT_CARDS,
@@ -61,10 +74,11 @@ type SyncStore<T> = {
 export type WorkboardSqliteKernel = {
   [K in keyof WorkboardPersistence]: SyncStore<WorkboardPersistence[K]>;
 } & {
+  assertSettled(this: void): void;
   close(this: void): void;
-  withWriteTransaction<T>(
-    operation: () => T,
-    options?: Parameters<typeof runSqliteImmediateTransactionSync>[2],
+  withWriteTransaction<T, CommitResult = void>(
+    operation: SynchronousSqliteCallback<T>,
+    options?: SqliteWorkerTransactionOptions<CommitResult>,
   ): T;
 };
 
@@ -94,13 +108,9 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 
   registerIfAbsent(key: string, value: PersistedWorkboardCard): boolean {
-    return runSqliteImmediateTransactionSync(this.db, () => {
-      if (this.db.prepare("SELECT 1 FROM workboard_cards WHERE id = ?").get(key)) {
-        return false;
-      }
-      insertCard(this.db, value.card);
-      return true;
-    });
+    return runSqliteImmediateTransactionSync(this.db, () =>
+      insertCard(this.db, value.card, { mode: "absent", key }),
+    );
   }
 
   registerIfUpdatedAt(
@@ -108,21 +118,58 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     value: PersistedWorkboardCard,
     expectedUpdatedAt: number,
   ): boolean {
-    return runSqliteImmediateTransactionSync(this.db, () => {
-      if (!this.matchesUpdatedAt(key, expectedUpdatedAt)) {
-        return false;
+    return runSqliteImmediateTransactionSync(this.db, () =>
+      insertCard(this.db, value.card, { mode: "updated", key, updatedAt: expectedUpdatedAt }),
+    );
+  }
+
+  private *activeSlotOwners(now: number, excludeId?: string) {
+    let candidates = getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+      .selectFrom("workboard_cards")
+      .select(["status", "agent_id", "claim_json", "execution_id", "execution_status"])
+      .where((eb) => eb.or([eb("archived_at", "is", null), eb("archived_at", "=", 0)]))
+      .where((eb) =>
+        eb.or([
+          eb("status", "=", "running"),
+          eb.and([eb("execution_id", "!=", ""), eb("execution_status", "=", "running")]),
+          eb.and([eb("claim_json", "is not", null), eb("status", "!=", "done")]),
+        ]),
+      );
+    if (excludeId !== undefined) {
+      candidates = candidates.where("id", "!=", excludeId);
+    }
+    for (const row of iterateSqliteQuerySync(this.db, candidates)) {
+      const card = {
+        status: readCardStatus(row),
+        agentId: stringValue(row, "agent_id"),
+        // SAFETY: insertCard serializes WorkboardMetadata.claim; this keeps readMetadata's optional JSON boundary.
+        metadata: { claim: parseJson(row.claim_json) as WorkboardMetadata["claim"] },
+        execution: stringValue(row, "execution_id")
+          ? {
+              // SAFETY: insertCard persists WorkboardExecution.status; this keeps readExecution's required-string boundary.
+              status: requiredString(row, "execution_status") as WorkboardExecution["status"],
+            }
+          : undefined,
+      };
+      if (workboardCardConsumesOwnerSlot(card, now)) {
+        yield workboardCardSlotOwner(card);
       }
-      insertCard(this.db, value.card);
-      return true;
-    });
+    }
+  }
+
+  countActiveByOwner(now: number): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const owner of this.activeSlotOwners(now)) {
+      counts.set(owner, (counts.get(owner) ?? 0) + 1);
+    }
+    return counts;
   }
 
   claimIfOwnerAvailable(
     key: string,
     value: PersistedWorkboardCard,
     expectedUpdatedAt: number,
-    ownerId: string,
-    now: number,
+    { ownerId, now, limit }: WorkboardOwnerSlot,
   ): WorkboardOwnerClaimResult {
     return runSqliteImmediateTransactionSync(this.db, () => {
       const query = getNodeSqliteKysely<WorkboardCardDatabase>(this.db);
@@ -137,35 +184,9 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       if (!current) {
         return "conflict";
       }
-      // Child records cannot occupy an owner slot. Keep lease and owner decisions
-      // with the shared policy, after SQLite excludes archived and inactive cards.
-      const candidates = query
-        .selectFrom("workboard_cards")
-        .select(["status", "agent_id", "claim_json", "execution_id", "execution_status"])
-        .where("id", "!=", key)
-        .where((eb) => eb.or([eb("archived_at", "is", null), eb("archived_at", "=", 0)]))
-        .where((eb) =>
-          eb.or([
-            eb("status", "=", "running"),
-            eb.and([eb("execution_id", "!=", ""), eb("execution_status", "=", "running")]),
-            eb.and([eb("claim_json", "is not", null), eb("status", "!=", "done")]),
-          ]),
-        );
-      for (const row of iterateSqliteQuerySync(this.db, candidates)) {
-        const card = {
-          // SAFETY: insertCard persists WorkboardCard.status; this keeps readCard's required-string boundary.
-          status: requiredString(row, "status") as WorkboardCard["status"],
-          agentId: stringValue(row, "agent_id"),
-          // SAFETY: insertCard serializes WorkboardMetadata.claim; this keeps readMetadata's optional JSON boundary.
-          metadata: { claim: parseJson(row.claim_json) as WorkboardMetadata["claim"] },
-          execution: stringValue(row, "execution_id")
-            ? {
-                // SAFETY: insertCard persists WorkboardExecution.status; this keeps readExecution's required-string boundary.
-                status: requiredString(row, "execution_status") as WorkboardExecution["status"],
-              }
-            : undefined,
-        };
-        if (workboardCardConsumesOwnerSlot(card, now) && workboardCardSlotOwner(card) === ownerId) {
+      let ownerActive = 0;
+      for (const owner of this.activeSlotOwners(now, key)) {
+        if (owner === ownerId && ++ownerActive >= limit) {
           return "owner_busy";
         }
       }
@@ -241,7 +262,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
               .where("agent_id", "=", scope.agentId)
               .where("status", "=", "done")
               .where("id", "!=", scope.cardId)
-              // Match the stable updated-time sort after the normal card order.
               .orderBy("updated_at", "desc")
               .orderBy("position", "asc")
               .orderBy("created_at", "asc")
@@ -255,9 +275,11 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 
   entries(scope?: WorkboardCardReadScope): Array<{ key: string; value: PersistedWorkboardCard }> {
-    // Keep lightweight selection and full hydration in one consistent snapshot.
-    return scope?.kind === "worker-context" ||
+    return scope?.kind === "idempotency" ||
+      scope?.kind === "worker-context" ||
       scope?.kind === "session-links" ||
+      scope?.kind === "lifecycle" ||
+      scope?.kind === "lifecycle-event" ||
       (scope?.kind === "page" && scope.sessionKey !== undefined)
       ? runEngineStoreReadSnapshot(this.db, () => this.readEntries(scope))
       : this.readEntries(scope);
@@ -306,10 +328,32 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         .orderBy("created_at", "asc")
         .orderBy("id", "asc")
         .limit(scope.limit);
+    } else if (scope?.kind === "idempotency") {
+      query = query.where("board_id", "=", scope.boardId).where((eb) => {
+        const raw = eb.ref("automation_json");
+        const escaped = eb(raw, "!=", eb.fn("replace", [raw, eb.val("\\u"), eb.val("")]));
+        if (
+          [scope.key, scope.tenant ?? ""].some(
+            (value) => !value.isWellFormed() || value.includes("\0"),
+          )
+        ) {
+          return escaped;
+        }
+        const native = eb.case().when(escaped).then(null).else(raw).end();
+        const field = (path: string) => jsonPathValue(this.db, native, eb.val(path));
+        return eb.or([
+          escaped,
+          eb.and([
+            eb(field("$.idempotencyKey"), "=", scope.key),
+            scope.tenant === undefined
+              ? eb(field("$.tenant"), "is", null)
+              : eb(field("$.tenant"), "=", scope.tenant),
+          ]),
+        ]);
+      });
     } else if (scope?.kind === "board") {
       query = query.where("board_id", "=", scope.boardId);
     } else if (scope?.kind === "session") {
-      // Empty direct keys decode as absent; execution keys require an execution record.
       query = query.where((eb) =>
         eb.or([
           eb("session_key", "=", scope.sessionKey),
@@ -326,6 +370,18 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         return [];
       }
       query = query.where("id", "in", sqliteStringSet(ids));
+    } else if (scope?.kind === "lifecycle") {
+      const ids = readLifecycleCandidateIds(this.db, scope.boardId);
+      if (ids.length === 0) {
+        return [];
+      }
+      query = query.where("id", "in", sqliteStringSet(ids));
+    } else if (scope?.kind === "lifecycle-event") {
+      const ids = readLifecycleEventCandidateIds(this.db, scope);
+      if (ids.length === 0) {
+        return [];
+      }
+      query = query.where("id", "in", sqliteStringSet(ids));
     } else if (scope?.kind === "worker-context") {
       const ids = this.workerContextCardIds(scope);
       if (ids.length === 0) {
@@ -333,11 +389,19 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       }
       query = query.where("id", "in", sqliteStringSet(ids));
     }
-    const rows = Array.from(iterateSqliteQuerySync(this.db, query));
+    const rows: Row[] = [];
+    for (const row of iterateSqliteQuerySync(this.db, query)) {
+      if (scope?.kind === "idempotency") {
+        const automation = readCardAutomation(row);
+        if (automation?.idempotencyKey !== scope.key || automation.tenant !== scope.tenant) {
+          continue;
+        }
+      }
+      rows.push(row);
+    }
     if (scope !== undefined && rows.length === 0) {
       return [];
     }
-    // One query per child table for the selected cards instead of one per table per card.
     const preloaded = loadCardChildRows(
       this.db,
       scope === undefined ? undefined : rows.map((row) => requiredString(row, "id")),
@@ -346,6 +410,66 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       key: requiredString(row, "id"),
       value: { version: 1, card: readCard(this.db, row, preloaded) },
     }));
+  }
+
+  maxPosition(boardId: string, status: WorkboardCard["status"]): number {
+    const row = executeSqliteQueryTakeFirstSync(
+      this.db,
+      getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+        .selectFrom("workboard_cards")
+        .select((eb) => eb.fn.max("position").as("position"))
+        .where("board_id", "=", boardId)
+        .where("status", "=", status),
+    );
+    return row ? (numberValue(row, "position") ?? 0) : 0;
+  }
+
+  dependsOn(cardId: string, targetParentId: string): boolean {
+    const query = getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
+      .withRecursive("ancestors(id)", (db) =>
+        db
+          .selectFrom("workboard_cards")
+          .select("id")
+          .where("id", "=", cardId)
+          .union(
+            db
+              .selectFrom("workboard_card_links as link")
+              .innerJoin("ancestors", "ancestors.id", "link.card_id")
+              .select("link.target_card_id as id")
+              .where("link.type", "=", "parent")
+              .where("link.target_card_id", "!=", ""),
+          ),
+      )
+      .selectFrom("ancestors")
+      .select("id")
+      .where("id", "=", targetParentId)
+      .limit(1);
+    return executeSqliteQueryTakeFirstSync(this.db, query) !== undefined;
+  }
+
+  listReferencingCardIds(targetCardId: string): string[] {
+    const db = getNodeSqliteKysely<WorkboardCardDatabase>(this.db);
+    const sources = db
+      .selectFrom("workboard_card_links")
+      .select("card_id")
+      .where("target_card_id", "=", targetCardId);
+    const query = db
+      .selectFrom("workboard_cards")
+      .select(["id", "status", "position", "created_at"])
+      .where("id", "in", sources)
+      .orderBy("id");
+    return Array.from(iterateSqliteQuerySync(this.db, query), (row) => ({
+      id: requiredString(row, "id"),
+      status: readCardStatus(row),
+      position: requiredNumber(row, "position"),
+      createdAt: requiredNumber(row, "created_at"),
+    }))
+      .toSorted(compareCards)
+      .map((card) => card.id);
+  }
+
+  findCardIdsByPrefix(prefix: string): string[] {
+    return findCardIdsByPrefix(this.db, prefix);
   }
 
   listCardStatuses(ids: readonly string[]): Array<{ id: string; status: string }> {
@@ -380,8 +504,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       .all();
     return rows.map((row) => ({
       boardId: requiredString(row, "board_id"),
-      // SAFETY: insertCard persists the WorkboardCard status unchanged.
-      status: requiredString(row, "status") as WorkboardCard["status"],
+      status: readCardStatus(row),
       total: requiredNumber(row, "total"),
       archived: requiredNumber(row, "archived"),
       updatedAt: requiredNumber(row, "updated_at"),
@@ -427,8 +550,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       query = query.where("board_id", "=", boardId);
     }
     return Array.from(iterateSqliteQuerySync(this.db, query), (row) => ({
-      // SAFETY: insertCard persists the normalized WorkboardCard status unchanged.
-      status: requiredString(row, "status") as WorkboardCard["status"],
+      status: readCardStatus(row),
       agentId: stringValue(row, "agent_id"),
       total: requiredNumber(row, "total"),
       archived: requiredNumber(row, "archived"),
@@ -538,7 +660,6 @@ class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<Persist
           throw new Error("board kind cannot be changed after creation.");
         }
       }
-      // Existing session specs are changed only by sessionsBoard.update, never an appearance upsert.
       write();
     });
   }
@@ -703,7 +824,6 @@ class WorkboardSqliteAttachmentStore implements SyncStore<
   }
 
   entries(): Array<{ key: string; value: PersistedWorkboardAttachment }> {
-    // Decode each BLOB before advancing so the list never retains a second full raw payload copy.
     return keyedEntries(
       iterateSqliteQuerySync(
         this.db,
@@ -727,6 +847,15 @@ export function createWorkboardSqliteKernel(
     sessionsBoard: new WorkboardSqliteSessionsBoardStore(db, boards),
     subscriptions: new WorkboardSqliteSubscriptionStore(db),
     attachments: new WorkboardSqliteAttachmentStore(db),
+    assertSettled() {
+      assertTransactionUsable(db);
+      if (!db.isOpen) {
+        throw new Error("Workboard database is closed");
+      }
+      if (db.isTransaction) {
+        throw new Error("Workboard database left an unsettled transaction");
+      }
+    },
     close,
     withWriteTransaction: (operation, options) =>
       runSqliteImmediateTransactionSync(db, operation, options),

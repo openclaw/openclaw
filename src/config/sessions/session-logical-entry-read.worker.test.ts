@@ -7,7 +7,6 @@ import {
   observeParentSqlite,
   sqliteMethods,
 } from "../../../test/helpers/sqlite-parent-observer.js";
-import { resolveHeartbeatSession } from "../../infra/heartbeat-runner-session.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -54,51 +53,36 @@ function storedScope(storePath: string, scope: Partial<SessionAccessScope> = {})
   return { agentId: "ops", env: state.env, storePath, sessionKey: "global", ...scope };
 }
 
-function holdExecution(
-  stage: "before-open" | "reply",
-  shouldHold: (execution: OpenClawAgentDatabaseExecution) => boolean = () => true,
-  once = stage === "reply",
-) {
+function holdExecution(shouldHold: (execution: OpenClawAgentDatabaseExecution) => boolean) {
   const gate = {
     entered: createDeferredCore(),
     release: createDeferredCore(),
-    armed: stage !== "reply",
+    armed: true,
     restore: () => intercept.mockRestore(),
   };
   const hold = async (execution: OpenClawAgentDatabaseExecution) => {
     if (gate.armed && shouldHold(execution)) {
-      gate.armed = !once;
+      gate.armed = false;
       gate.entered.resolve();
       await gate.release.promise;
     }
   };
-  const capture = executionOwner.captureOpenClawAgentDatabaseExecution;
+  const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
   const intercept = vi
-    .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecution")
-    .mockImplementation((...args) => {
-      const execution = capture(...args);
-      const overrides: Partial<OpenClawAgentDatabaseExecution> = {};
-      if (stage === "before-open") {
-        overrides.prepare = async (source) => {
-          await hold(execution);
-          await execution.prepare(source);
-        };
-      } else if (stage === "reply") {
-        overrides.runExisting = (source, operation, options) =>
-          execution.runExisting(
-            source,
-            async (worker) => {
-              const execute: typeof worker.execute = async (command, requestOptions) => {
-                const result = await worker.execute(command, requestOptions);
-                await hold(execution);
-                return result;
-              };
-              return operation({ execute });
-            },
-            options,
-          );
-      }
-      return { ...execution, ...overrides };
+    .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
+    .mockImplementation(async (...args) => {
+      const execution = await capture(...args);
+      const prepare: OpenClawAgentDatabaseExecution["prepare"] = async (source) => {
+        await hold(execution);
+        await execution.prepare(source);
+      };
+      return {
+        ...execution,
+        prepare,
+        get fileIdentity() {
+          return execution.fileIdentity;
+        },
+      };
     });
   return gate;
 }
@@ -120,63 +104,47 @@ async function readFirstSession(
   }
 }
 
-it("shares cold database admission with an immediate heartbeat", async () => {
-  const agentId = "heartbeat-admission";
+it("shares cold database admission across logical session reads", async () => {
+  const agentId = "session-admission";
   const scope = storedScope(state.sessionsDir(agentId) + "/sessions.json", {
     agentId,
     sessionKey: `agent:${agentId}:hook`,
   });
-  const gate = holdExecution("before-open", (execution) => execution.agentId === agentId, true);
+  const gate = holdExecution((execution) => execution.agentId === agentId);
   const first = readSessionEntryInWorker(scope);
-  let heartbeat: Promise<Awaited<ReturnType<typeof resolveHeartbeatSession>>> | undefined;
+  let second: ReturnType<typeof readSessionEntryInWorker> | undefined;
   try {
     await awaitGateBeforeSettlement(gate.entered.promise, first, "Hook admission was not held");
-    heartbeat = Promise.resolve(
-      resolveHeartbeatSession(
-        { session: { store: scope.storePath } },
-        agentId,
-        undefined,
-        undefined,
-        state.env,
-      ),
-    );
-    void heartbeat.catch(() => {});
+    second = readSessionEntryInWorker({ ...scope, sessionKey: `agent:${agentId}:main` });
+    void second.catch(() => {});
     gate.release.resolve();
     await expect(first).resolves.toBeUndefined();
-    await expect(heartbeat).resolves.toMatchObject({ entry: undefined });
+    await expect(second).resolves.toBeUndefined();
   } finally {
     gate.release.resolve();
-    await Promise.allSettled([first, heartbeat]);
+    await Promise.allSettled([first, second]);
     gate.restore();
   }
 });
 
-it("preserves heartbeat entries and SQLite creation without materializing the JSON locator", async () => {
+it("preserves legacy entry metadata and SQLite creation without materializing the JSON locator", async () => {
   for (const reader of ["native", "worker"] as const) {
-    const agentId = `heartbeat-${reader}`;
+    const agentId = `session-${reader}`;
     const scope = storedScope(state.sessionsDir(agentId) + "/sessions.json", {
       agentId,
       sessionKey: `agent:${agentId}:main`,
     });
     const databasePath = resolveOpenClawAgentSqlitePath(scope);
-    const cfg = { session: { store: scope.storePath } };
-    const expected = {
-      sessionKey: scope.sessionKey,
-      storePath: scope.storePath,
-      suppressOriginatingContext: false,
-    };
     expect(fs.existsSync(databasePath)).toBe(false);
     if (reader === "native") {
       expect(loadSessionEntry(scope)).toBeUndefined();
     } else {
-      await expect(
-        resolveHeartbeatSession(cfg, agentId, undefined, undefined, state.env),
-      ).resolves.toEqual({ ...expected, entry: undefined });
+      await expect(readSessionEntryInWorker(scope)).resolves.toBeUndefined();
     }
     expect(fs.existsSync(databasePath)).toBe(true);
     expect(fs.existsSync(scope.storePath)).toBe(false);
     const entry = {
-      sessionId: `heartbeat-${reader}-session`,
+      sessionId: `session-${reader}-session`,
       updatedAt: 123,
       lastChannel: "telegram",
       lastTo: "group:operations",
@@ -186,9 +154,7 @@ it("preserves heartbeat entries and SQLite creation without materializing the JS
     replaceSessionEntrySync(scope, entry);
     const native = loadSessionEntry(scope);
     expect(native).toMatchObject(entry);
-    await expect(
-      resolveHeartbeatSession(cfg, agentId, undefined, undefined, state.env),
-    ).resolves.toEqual({ ...expected, entry: native });
+    await expect(readSessionEntryInWorker(scope)).resolves.toEqual(native);
     expect(fs.existsSync(scope.storePath)).toBe(false);
   }
 });
@@ -373,13 +339,12 @@ it.for([
     const writerEntered = createDeferredCore();
     const releaseWriter = createDeferredCore();
     let priorWriter: Promise<void> | undefined;
-    const capture = executionOwner.captureOpenClawAgentDatabaseExecution;
+    const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
     const intercept = vi
-      .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecution")
-      .mockImplementationOnce((...args) => {
+      .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
+      .mockImplementationOnce(async (...args) => {
         intercept.mockRestore();
-        const execution = capture(...args);
-        // Discovery must finish its cold admission before a writer can hold the read queue.
+        const execution = await capture(...args);
         priorWriter = runOpenClawAgentWorkerWrite(target, async () => {
           writerEntered.resolve();
           await releaseWriter.promise;

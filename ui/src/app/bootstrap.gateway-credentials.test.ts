@@ -5,12 +5,21 @@ import { webcrypto } from "node:crypto";
 import type { ConnectParams } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
+import {
+  CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+  CONTROL_UI_BOOTSTRAP_CONFIG_PATH,
+} from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { MockWebSocket, wsInstances } from "../api/gateway-socket.test-support.ts";
+import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import { fetchControlUiResource } from "./browser-http.ts";
-import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
+import {
+  captureGatewayClients,
+  createGatewayStoreTestStore,
+  GATEWAY_STORE_TEST_HELLO,
+} from "./gateway-store.test-support.ts";
 import * as gatewayStore from "./gateway-store.ts";
 import { loadSettings, loadUiPreferences, patchSettings, persistSessionToken } from "./settings.ts";
 import * as staleChunkReload from "./stale-chunk-reload.ts";
@@ -37,14 +46,17 @@ function mockBrowserHandoff() {
     Response.json({ bootstrapToken: "owner-bootstrap", bootstrapProfile: "owner" }),
   );
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
-    input === "/control-ui-config.json"
-      ? Promise.resolve(new Response(null, { status: 401 }))
-      : fetchMock(input, init),
+    new URL(input instanceof Request ? input.url : input, window.location.href).pathname ===
+    "/.well-known/openclaw/browser-bootstrap"
+      ? fetchMock(input, init)
+      : Promise.resolve(
+          init?.method === "HEAD" ? Response.json({}) : new Response(null, { status: 401 }),
+        ),
   );
   return fetchMock;
 }
 function rejectAuth(store: ReturnType<typeof useGateway>, code: string) {
-  store.current().opts.onClose?.({
+  store.current().testOptions.onClose?.({
     code: 4008,
     reason: "connect failed",
     willRetry: false,
@@ -67,6 +79,162 @@ afterEach(() => {
   window.history.replaceState({}, "", originalUrl);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it.each(["start", "connect", "plugins"])(
+  "retires the %s config response when the application stops",
+  async (entry) => {
+    window.history.replaceState({}, "", "/focus/terminal");
+    const store = useGateway();
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ basePath: "" }));
+    vi.stubGlobal("fetch", fetchMock);
+    runtime = bootstrapApplication();
+    if (entry !== "start") {
+      await runtime.start();
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10 * 60_000);
+    }
+    const previous = runtime.context.config.current;
+    const response = createDeferred<Response>();
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(async () => (await response.promise).clone());
+    const refresh = vi.spyOn(runtime.context.config, "refresh");
+    if (entry === "start") {
+      await runtime.start();
+    } else {
+      store.current().testOptions.onHello?.({
+        ...GATEWAY_STORE_TEST_HELLO,
+        auth: { role: "operator", scopes: ["operator.read"] },
+        ...(entry === "plugins" ? { features: { methods: ["plugins.controlUi.list"] } } : {}),
+      });
+    }
+    expect(refresh).toHaveBeenCalledTimes(entry === "plugins" ? 2 : 1);
+    const requests = refresh.mock.results.map((request) => {
+      if (request.type !== "return") {
+        throw new Error("expected a pending config refresh");
+      }
+      return request.value;
+    });
+    const signal = fetchMock.mock.calls.at(-1)?.[1]?.signal;
+
+    runtime.stop();
+    response.resolve(Response.json({ basePath: "", serverVersion: "retired-runtime" }));
+    await Promise.all(requests);
+
+    expect(runtime.context.config.current).toBe(previous);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(signal?.aborted).toBe(true);
+  },
+);
+
+describe("startup config requests", () => {
+  afterEach(() => document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE));
+
+  it.each([
+    { embedded: false, rejectBootstrap: false },
+    { embedded: true, rejectBootstrap: false },
+    { embedded: false, rejectBootstrap: true },
+    { embedded: true, rejectBootstrap: true },
+  ])(
+    "waits for a device credential on bootstrap (embedded: $embedded, terminal rejection then manual retry: $rejectBootstrap)",
+    async ({ embedded, rejectBootstrap }) => {
+      window.history.replaceState({}, "", "/focus/terminal#bootstrapToken=fixture-bootstrap");
+      if (embedded) {
+        document.documentElement.setAttribute(
+          CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE,
+          JSON.stringify({ basePath: "", serverVersion: "embedded" }),
+        );
+      }
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        Response.json({ basePath: "", serverVersion: "connected" }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const hello = {
+        ...GATEWAY_STORE_TEST_HELLO,
+        auth: { role: "operator", scopes: ["operator.read"], deviceToken: "fixture-device" },
+      };
+      const connections: GatewayBrowserClientOptions[] = [];
+      captureGatewayClients((client, options) => {
+        vi.spyOn(client, "start").mockImplementation(() => {});
+        vi.spyOn(client, "request").mockRejectedValue(new Error("unexpected gateway request"));
+        connections.push(options);
+      });
+      await startDocument();
+      expect(fetchMock).not.toHaveBeenCalled();
+      const { gateway, config } = runtime!.context;
+      const initial = connections[0]!;
+      expect(initial.bootstrapToken).toBe("fixture-bootstrap");
+      expect(config.current.serverVersion).toBe(embedded ? "embedded" : null);
+      if (rejectBootstrap) {
+        initial.onClose?.({
+          code: 4008,
+          reason: "connect failed",
+          willRetry: false,
+          error: {
+            code: "INVALID_REQUEST",
+            message: "bootstrap token invalid",
+            details: { code: ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID },
+          },
+        });
+        expect(gateway.snapshot).toMatchObject({
+          phase: "stopped",
+          lastErrorCode: ConnectErrorDetailCodes.AUTH_BOOTSTRAP_TOKEN_INVALID,
+        });
+        expect(gateway.connection.bootstrapToken).toBe("");
+        expect(config.current.serverVersion).toBe(embedded ? "embedded" : null);
+        expect(connections).toHaveLength(1);
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        gateway.connect({
+          gatewayUrl: gateway.connection.gatewayUrl,
+          token: "fixture-retry",
+          password: "",
+        });
+        expect(connections[1]!.token).toBe("fixture-retry");
+        expect(connections[1]!.bootstrapToken).toBeUndefined();
+        initial.onHello?.(hello);
+        expect(gateway.snapshot.phase).toBe("connecting");
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+      connections.at(-1)!.onHello?.(hello);
+      await expect.poll(() => config.current.serverVersion).toBe("connected");
+      expect(gateway.snapshot.phase).toBe("connected");
+      expect(connections).toHaveLength(rejectBootstrap ? 2 : 1);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock.mock.calls[0]![0]).toBe(CONTROL_UI_BOOTSTRAP_CONFIG_PATH);
+      expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("Authorization")).toBe(
+        "Bearer fixture-device",
+      );
+      gateway.connect();
+      connections.at(-1)!.onHello?.(hello);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[1]![0]).toBe(CONTROL_UI_BOOTSTRAP_CONFIG_PATH);
+    },
+  );
+
+  it.each([
+    ["ordinary", "", null],
+    ["token", "token=fixture-token&bootstrapToken=fixture-bootstrap", "Bearer fixture-token"],
+    ["pending", "gatewayUrl=wss://other.example&bootstrapToken=fixture-bootstrap", null],
+    ["remote", "bootstrapToken=fixture-bootstrap", null],
+  ] as const)(
+    "keeps the initial config request for %s startup",
+    async (kind, fragment, authorization) => {
+      if (kind === "remote") {
+        patchSettings({ gatewayUrl: "wss://other.example" });
+      }
+      window.history.replaceState({}, "", `/focus/terminal#${fragment}`);
+      vi.stubGlobal("WebSocket", MockWebSocket);
+      const fetchMock = vi.fn<typeof fetch>(async () => Response.json({ basePath: "" }));
+      vi.stubGlobal("fetch", fetchMock);
+      await startDocument();
+      expect(runtime!.pendingGatewayConnection !== null).toBe(kind === "pending");
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(fetchMock.mock.calls[0]![0]).toBe(CONTROL_UI_BOOTSTRAP_CONFIG_PATH);
+      expect(
+        new Headers(fetchMock.mock.calls[0]![1]?.headers).get("X-OpenClaw-Gateway-Authorization"),
+      ).toBe(authorization);
+    },
+  );
 });
 
 describe("pending Gateway credentials", () => {
@@ -96,8 +264,10 @@ describe("pending Gateway credentials", () => {
         .toBe(1);
       const [url, probeInit] = fetchMock.mock.calls.find(([, init]) => init?.method === "HEAD")!;
       expect(url).toBe("https://gateway.example/control-ui-config.json");
-      expect(probeInit?.redirect).toBe("manual");
-      expect(new Headers(probeInit?.headers).get("Authorization")).toBe(authorization);
+      expect(probeInit?.redirect).toBe(authorization ? "error" : "manual");
+      const headers = new Headers(probeInit?.headers);
+      expect(headers.get("Authorization")).toBeNull();
+      expect(headers.get("X-OpenClaw-Gateway-Authorization")).toBe(authorization);
     },
   );
 
@@ -169,7 +339,7 @@ describe("pending Gateway credentials", () => {
         ok: false,
         error: {
           code: "UNAVAILABLE",
-          message: "protocol mismatch: Control UI updated; reload this page to continue",
+          message: "protocol mismatch: OpenClaw updated; reload this page to continue",
           details: {
             code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH,
             gatewayBuildId: "replacement-build",
@@ -179,7 +349,6 @@ describe("pending Gateway credentials", () => {
       });
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
 
-      // Another tab's selection persists without retargeting this mounted connection.
       patchSettings({ gatewayUrl: remoteGatewayUrl });
       expect(loadUiPreferences().gatewayUrl).toBe(remoteGatewayUrl);
       expect(runtime!.context.gateway.connection.gatewayUrl).toBe(originalGatewayUrl);
@@ -237,7 +406,7 @@ describe("pending Gateway credentials", () => {
 
       if (retryUnavailable) {
         const revision = store.gateway.connectionRevision;
-        store.current().opts.onClose?.({
+        store.current().testOptions.onClose?.({
           code: 4008,
           reason: "connect failed",
           error: { code: "UNAVAILABLE", message: "Gateway temporarily unavailable" },
@@ -268,7 +437,7 @@ describe("pending Gateway credentials", () => {
           redirect: "error",
         }),
       );
-      expect(store.current().opts.bootstrapProfile).toBe("owner");
+      expect(store.current().testOptions.bootstrapProfile).toBe("owner");
       expect(window.location.href).toBe(initialUrl);
     },
   );
@@ -368,7 +537,7 @@ describe("pending Gateway credentials", () => {
     });
 
     try {
-      client.opts.onHello?.({
+      client.testOptions.onHello?.({
         type: "hello-ok",
         protocol: 1,
         auth: { role: "operator", scopes: ["operator.admin"], deviceToken: "fixture-device-token" },

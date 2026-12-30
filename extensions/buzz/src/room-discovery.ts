@@ -3,7 +3,6 @@ import { isNewerBuzzRevision } from "./event-order.js";
 import { connectAuthenticatedBuzzRelaySession, parseBuzzAuthTag } from "./relay-auth.js";
 import { queryBuzzRelaySnapshot } from "./relay-subscription.js";
 import { BUZZ_ROOM_MEMBERSHIP_KIND, parseBuzzRoomMembershipEvent } from "./room-membership.js";
-import { BUZZ_CHANNEL_ID_PATTERN } from "./target.js";
 import { decodeBuzzPrivateKey, resolveBuzzPublicKey } from "./types.js";
 
 const METADATA_KIND = 39000;
@@ -67,7 +66,7 @@ export async function discoverBuzzRoomsOnRelay(params: {
         .map((event) => parseBuzzRoomMembershipEvent(event, params.relayPublicKey))
         .filter((membership) => membership?.roles.get(params.publicKey) === "bot")
         .map((membership) => membership?.roomId)
-        .filter((roomId): roomId is string => Boolean(roomId?.match(BUZZ_CHANNEL_ID_PATTERN))),
+        .filter((roomId): roomId is string => Boolean(roomId)),
     ),
   ].toSorted();
   if (roomIds.length === 0) {
@@ -132,10 +131,10 @@ export async function discoverBuzzRooms(params: {
   const secretKey = decodeBuzzPrivateKey(params.privateKey);
   const publicKey = resolveBuzzPublicKey(params.privateKey);
   const timeoutMs = params.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
-  // One abort budget covers connect, NIP-42 auth, membership, and metadata.
-  // Status callers must not wait for a fresh timeout at every relay phase.
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const signal = params.signal ? AbortSignal.any([params.signal, timeoutSignal]) : timeoutSignal;
+  const discoveryTimeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = params.signal
+    ? AbortSignal.any([params.signal, discoveryTimeoutSignal])
+    : discoveryTimeoutSignal;
   const { relay, relayPublicKey } = await connectAuthenticatedBuzzRelaySession({
     relayUrl: params.relayUrl,
     secretKey,
@@ -144,8 +143,6 @@ export async function discoverBuzzRooms(params: {
   });
 
   try {
-    // Buzz's relay publishes authenticated kind-39002 membership lists for room
-    // discovery. Require the explicit Bot role before setup or probes accept a room.
     return await discoverBuzzRoomsOnRelay({
       relay,
       relayPublicKey,

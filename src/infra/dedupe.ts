@@ -1,31 +1,38 @@
-// Provides small process-local dedupe caches.
 import { resolveNonNegativeIntegerOption } from "../../packages/normalization-core/src/number-coercion.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { pruneMapToMaxSize } from "./map-size.js";
 
-/** Small in-memory TTL/LRU-style cache for replay and duplicate suppression. */
+export function rememberBoundedKey(keys: Set<string>, key: string, maxSize: number): boolean {
+  if (keys.has(key)) {
+    return false;
+  }
+  if (keys.size >= maxSize) {
+    const oldest = keys.values().next().value;
+    if (oldest !== undefined) {
+      keys.delete(oldest);
+    }
+  }
+  keys.add(key);
+  return true;
+}
+
 export type DedupeCache = {
-  /** Returns true for a recent duplicate; records the key and optional owner when absent. */
   check: (key: string | undefined | null, now?: number, ownerToken?: object) => boolean;
-  /** Returns true for a recent duplicate without refreshing or recording the key. */
   peek: (key: string | undefined | null, now?: number) => boolean;
   delete: (key: string | undefined | null, ownerToken?: object) => void;
   clear: () => void;
   size: () => number;
 };
 
-/** Dedupe cache bounds; ttlMs <= 0 disables expiry, maxSize <= 0 disables storage. */
 export type DedupeCacheOptions = {
   ttlMs: number;
   maxSize: number;
 };
 
-/** Creates a bounded in-memory dedupe cache with optional TTL expiry. */
 export function createDedupeCache(options: DedupeCacheOptions): DedupeCache {
   const ttlMs = resolveNonNegativeIntegerOption(options.ttlMs, 0);
   const maxSize = resolveNonNegativeIntegerOption(options.maxSize, 0);
   const cache = new Map<string, { ownerToken?: object; recordedAt: number }>();
-  // Removals may leave an earlier bound, which only causes an extra expiry scan.
   let oldestRecordedAt = Number.POSITIVE_INFINITY;
   let newestRecordedAt = Number.NEGATIVE_INFINITY;
   let timestampsOrdered = true;
@@ -63,7 +70,6 @@ export function createDedupeCache(options: DedupeCacheOptions): DedupeCache {
       return false;
     }
     if (touchOnRead) {
-      // Keep the original claim owner while refreshing TTL and LRU recency.
       existing.recordedAt = now;
       cache.delete(key);
       cache.set(key, existing);
@@ -82,7 +88,6 @@ export function createDedupeCache(options: DedupeCacheOptions): DedupeCache {
           oldestRecordedAt = checkedAt;
         }
         if (timestampsOrdered) {
-          // Touches move entries to the end; backward or NaN clocks need a full scan.
           timestampsOrdered = checkedAt >= newestRecordedAt;
           newestRecordedAt = checkedAt;
         }
@@ -119,7 +124,6 @@ export function createDedupeCache(options: DedupeCacheOptions): DedupeCache {
   };
 }
 
-/** Resolves a process-global dedupe cache for hot paths that can load this module twice. */
 export function resolveGlobalDedupeCache(key: symbol, options: DedupeCacheOptions): DedupeCache {
   return resolveGlobalSingleton(key, () => createDedupeCache(options));
 }

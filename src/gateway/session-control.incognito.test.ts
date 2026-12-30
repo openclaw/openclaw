@@ -1,9 +1,11 @@
-import "../test-utils/prepare-compiled-subprocesses.js";
 import assert from "node:assert/strict";
+import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import "../test-utils/prepare-compiled-subprocesses.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -11,15 +13,21 @@ import {
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
-import { withSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
+import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import * as sessionMetadataWrites from "../config/sessions/session-metadata-write.async.js";
 import { prepareSessionSourceAuthority } from "../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../test-utils/gateway-scheduler-clock.js";
+import { chatRpc } from "./server-methods/chat-rpc-fixture.test-support.js";
 import * as chatSend from "./server-methods/chat-send-handler.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
 import { withSessionMutationCommitGuard } from "./server-methods/session-mutation-guards.js";
@@ -36,16 +44,41 @@ import type {
   RespondFn,
   SessionMutationAuthorization,
 } from "./server-methods/types.js";
-import { defaultSessionCompanionContextReader } from "./session-companion-context.js";
 import { sessionCompanionHandlers } from "./session-companion-rpc.js";
+import {
+  companionRuntimeConfig,
+  observeCompanionCleanup,
+  publishCompanionRuntime,
+} from "./session-companion-runtime.test-support.js";
 import { createSessionCompanion } from "./session-companion.js";
 import { resolveSessionMutationAuthorization } from "./session-sharing.js";
 import { sharingPolicyClient } from "./session-sharing.test-utils.js";
+const runLoop = vi.hoisted(() =>
+  vi.fn<
+    (typeof import("../agents/embedded-agent-runner/run-loop.js"))["runPreparedEmbeddedLoop"]
+  >(),
+);
+// mock-isolation: Retain native companion/session preparation; stop before provider I/O.
+vi.mock("../agents/embedded-agent-runner/run-loop.js", () => ({
+  runPreparedEmbeddedLoop: runLoop,
+}));
 
-const dirs = useAutoCleanupTempDirTracker(afterAll);
+const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterAll(async () => {
+    try {
+      await flushPendingSessionsChangedEvents();
+      memorySessionActorOwners.closeDatabase(location);
+      await closeOpenClawAgentDatabasesAsync();
+      await closeOpenClawStateDatabaseAsync();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    cleanup();
+  }),
+);
 const authority = { assertCurrent() {}, authorize() {} };
 const lifetime = { assertCurrent() {}, assertReadable() {} };
-const cfg = { agents: { entries: { main: {} } } };
+let cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
 const result = (response: Awaited<ReturnType<typeof invoke>>, ...args: unknown[]) =>
   expect(response).toHaveBeenCalledWith(...args);
 const calls = (response: Awaited<ReturnType<typeof invoke>>, ...args: unknown[]) =>
@@ -84,12 +117,6 @@ beforeEach(() => {
 afterEach(() => {
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
-});
-afterAll(async () => {
-  await flushPendingSessionsChangedEvents();
-  memorySessionActorOwners.closeDatabase(location);
-  await closeOpenClawAgentDatabasesAsync();
-  vi.unstubAllEnvs();
 });
 
 async function seed(
@@ -147,7 +174,7 @@ function requests(
 const read = (sessionKey: string) =>
   memorySessionActorOwners.read(location)?.readSession(sessionKey, authority)?.entry;
 
-it("returns the unbound memory Goal receipt on retry and serves suggestion mutations without host SQL", async () => {
+it("returns the unchanged memory Goal on retry and serves suggestion mutations without host SQL", async () => {
   const sessionKey = "agent:main:dashboard:incognito-controls";
   const sessionId = "controls";
   const suggest = requests(sessionSuggestionHandlers, "session.suggestions", { sessionKey });
@@ -188,7 +215,7 @@ it("returns the unbound memory Goal receipt on retry and serves suggestion mutat
       ok({ goal: expect.objectContaining({ objective: "After" }) }),
     );
     const replay = await invoke(sessionGoalHandlers, "sessions.goal.update", request);
-    result(replay, true, { ...(first.mock.calls[0]![1] as object), replayed: true }, undefined);
+    result(replay, true, first.mock.calls[0]![1], undefined);
     expect(read(sessionKey)).toMatchObject({
       label: "Keep this label",
       goal: { objective: "After", status: "paused" },
@@ -256,34 +283,39 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
     label: "Before",
   });
   let pause = false;
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const resume = createDeferredCore();
-  const run = vi.fn(
-    async (
-      request: Parameters<NonNullable<Parameters<typeof createSessionCompanion>[0]["run"]>>[0],
-    ) => {
-      expect(JSON.stringify(request.messages)).toContain("Original private context");
-      if (pause) {
-        entered.resolve();
-        await resume.promise;
-      }
-      request.assertSourceCurrent?.();
-      await patchSessionEntryCore(
-        destination,
-        () => ({ label: pause ? "Unexpected write" : "After" }),
-        { workerGuard: { source: request.assertSourceCurrent } },
-      );
-      return "Answer";
-    },
-  );
+  const originalConfig = cfg;
+  const originalConfigPath = process.env.OPENCLAW_CONFIG_PATH;
+  cfg = companionRuntimeConfig(cfg, path.join(env.OPENCLAW_STATE_DIR!, "workspace"));
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(env.OPENCLAW_STATE_DIR!, "openclaw.json"));
+  await publishCompanionRuntime(cfg, process.env.OPENCLAW_CONFIG_PATH);
+  const settleCleanup = observeCompanionCleanup();
+  runLoop.mockReset().mockImplementation(async (_refresh, { runParams }) => {
+    // The fork runs on a detached copy of the source transcript.
+    expect(JSON.stringify(runParams.sessionManager?.buildSessionContext().messages)).toContain(
+      "Original private context",
+    );
+    const assertSourceCurrent = runParams.preparedRunAdmission?.assertSourceCurrent;
+    assert(assertSourceCurrent, "Expected the real prepared source assertion");
+    // History and search tools read only this session, acting as the asking operator.
+    expect(runParams.sessionReadScopeKey).toBe(sessionKey);
+    expect(runParams.preparedRunAdmission?.readOperatorAuthority?.()).toBeDefined();
+    if (pause) {
+      entered.resolve();
+      await resume.promise;
+    }
+    assertSourceCurrent();
+    await patchSessionEntryCore(
+      destination,
+      () => ({ label: pause ? "Unexpected write" : "After" }),
+      { workerGuard: { source: assertSourceCurrent } },
+    );
+    return { payloads: [{ text: "Answer" }], meta: { durationMs: 1 } };
+  });
   const companion = createSessionCompanion({
-    scheduler: createTestGatewayScheduler(),
+    scheduler: createTestGatewayScheduler(createGatewaySchedulerClock(10).clock),
     getConfig: () => cfg,
-    contextReader: defaultSessionCompanionContextReader,
-    sessionObserver: { getCompanionSnapshotAsync: async () => ({ agentId: "main", notes: [] }) },
-    resolveUtilityModelRef: () => "test/model",
-    run,
-    now: () => 10,
   });
   context.sessionCompanion = companion;
   try {
@@ -292,11 +324,7 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
     pause = true;
     const pending = ask("ask", { question: "Again" });
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Side chat returned before model execution",
-      );
+      await entered.waitBefore(pending, "Side chat returned before model execution");
       memorySessionActorOwners.closeSession(location, sessionKey);
       client.invalidated = true;
     } finally {
@@ -308,6 +336,11 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
   } finally {
     resume.resolve();
     companion.dispose();
+    await settleCleanup();
+    runLoop.mockReset();
+    await resetPreparedModelRuntimeSnapshotsForTest();
+    cfg = originalConfig;
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", originalConfigPath);
     context.sessionCompanion = undefined;
     client.invalidated = false;
   }
@@ -425,6 +458,31 @@ it("restores a refused unbound memory task suggestion and retains accepted chat 
     }
     memorySessionActorOwners.closeSession(location, sessionKey);
     expect(() => acceptedAuthority!.assertCurrent()).toThrow();
+    expect(host.queries).toEqual([]);
+  } finally {
+    host.restore();
+  }
+});
+
+it("refuses retained-input dismissal for an unbound memory session at the registered RPC", async () => {
+  const sessionKey = "agent:main:dashboard:incognito-dismiss";
+  await seed(sessionKey, { sessionId: "dismiss" });
+  await initializeSessionReadContext(context);
+  const host = observeHostDataSql();
+  try {
+    expect(
+      await chatRpc(context, client, "chat.pendingInputs.dismiss", {
+        sessionKey,
+        agentId: "main",
+        sessionId: "dismiss",
+        inputIds: ["retained-input"],
+      }),
+    ).toEqual(
+      refused({
+        code: "FORBIDDEN",
+        message: expect.stringContaining("non-incognito sessionKey"),
+      }),
+    );
     expect(host.queries).toEqual([]);
   } finally {
     host.restore();

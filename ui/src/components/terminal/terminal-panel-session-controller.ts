@@ -1,40 +1,41 @@
 import { t } from "../../i18n/index.ts";
+import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
-import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { takePreparedCatalogTerminal } from "../../lib/sessions/catalog-terminal-start.ts";
 import {
   TerminalConnection,
-  TerminalOpenTimeoutError,
-  TerminalOpenUnusableSessionError,
   type TerminalGatewayClient,
   type TerminalOpenResult,
   type TerminalSessionInfo,
 } from "./terminal-connection.ts";
 import { disposeTerminalController } from "./terminal-controller-lifecycle.ts";
-import { terminalOpenErrorText } from "./terminal-panel-chrome.ts";
 import {
   adoptTerminalPanelSession,
   bootTerminalPanelSession,
   captureTerminalDeliveryError,
+  createTerminalSessionBootOperations,
 } from "./terminal-panel-session-boot.ts";
 import { TerminalPanelSessionRecovery } from "./terminal-panel-session-recovery.ts";
-import { focusTerminalSession } from "./terminal-panel-session-rendering.ts";
 import {
-  resolveTerminalPanelOwnerSessionKey,
-  type TerminalOperation,
-  type TerminalPanelError,
-  type TerminalPanelOpenAction,
-  type TerminalPanelSessionHost,
-  type TerminalPanelSessionState,
-  type TerminalPanelSessionTab,
-  type TerminalRestoreBatch,
+  focusTerminalSession,
+  repaintTerminalSession,
+} from "./terminal-panel-session-rendering.ts";
+import type {
+  TerminalOperation,
+  TerminalPanelError,
+  TerminalPanelSessionHost,
+  TerminalPanelSessionState,
+  TerminalPanelSessionTab,
+  TerminalRestoreBatch,
+  TerminalSessionListOptions,
+  TerminalStagedInput,
 } from "./terminal-panel-session-types.ts";
 import { createTerminalIntentQueue, terminalIntentQueue } from "./terminal-pending-actions.ts";
 import type { TerminalIntentHost } from "./terminal-pending-actions.ts";
 import { createTerminalTabReadiness } from "./terminal-tab-readiness.ts";
 import { TerminalTaskQueue } from "./terminal-task-queue.ts";
 
-/** Owns gateway PTY sessions and the Ghostty controllers bound to them. */
+registerTerminalEnglish();
+
 export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   const state: TerminalPanelSessionState = {
     tabs: [],
@@ -129,11 +130,15 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     sessionId: string,
     agentOwned: boolean,
     cancelIntent: () => void,
+    stagedInput?: TerminalStagedInput,
   ): Promise<boolean> {
     const existing = state.tabs.find(
       (tab) => tab.gatewaySessionId === sessionId && tab.status !== "exited",
     );
     if (existing) {
+      if (stagedInput) {
+        existing.stagedInput = stagedInput;
+      }
       api.switchTo(existing.id);
       return true;
     }
@@ -143,7 +148,13 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     }
     updateState({ booting: true, error: null });
     try {
-      const attached = await attachSession(sessionId, operation, agentOwned);
+      const attached = await attachSession(
+        sessionId,
+        operation,
+        agentOwned,
+        undefined,
+        stagedInput,
+      );
       if (attached && state.activeId) {
         api.switchTo(state.activeId);
       }
@@ -178,8 +189,6 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       disposeTerminalController(boot.tab.controller, boot.tab.host);
       throw new Error("terminal operation cancelled");
     }
-    // Replay and close can precede adoption; associate the placeholder privately,
-    // without making an unadopted gatewaySessionId usable by input or resize.
     options.restore?.batch.pending.set(options.restore.sessionId, boot.tab);
     boot.tab.cancelPendingIntent = operation.cancelIntent;
     const activeId = restore?.input.interacted ? (state.activeId ?? boot.tab.id) : boot.tab.id;
@@ -207,149 +216,40 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   }
 
   function removeTab(tab: TerminalPanelSessionTab): void {
+    const wasActive = state.activeId === tab.id;
     disposeTab(tab);
     const tabs = state.tabs.filter((entry) => entry.id !== tab.id);
     updateState({
       tabs,
-      activeId: state.activeId === tab.id ? (tabs.at(-1)?.id ?? null) : state.activeId,
+      activeId: wasActive ? (tabs.at(-1)?.id ?? null) : state.activeId,
     });
-  }
-
-  async function openSessionNow(
-    catalog: CatalogSessionKey | undefined,
-    agentId: string | null,
-    cancelIntent: () => void,
-  ): Promise<boolean> {
-    const operation = captureTerminalOperation(cancelIntent);
-    if (!operation) {
-      return false;
-    }
-    updateState({ booting: true, error: null });
-    const action: TerminalPanelOpenAction = catalog
-      ? { kind: "catalog", agentId, catalog }
-      : { kind: "open", agentId };
-    // Freeze the selection for this tab; later agent changes affect only new tabs.
-    const ownerSessionKey = resolveTerminalPanelOwnerSessionKey(host.inputs.sessionKey, catalog);
-    // Tracked outside the try so the catch can dispose a tab whose open failed.
-    let createdTab: TerminalPanelSessionTab | undefined;
-    try {
-      const boot = await bootTab(operation, { awaitFirstOutput: Boolean(catalog) });
-      createdTab = boot.tab;
-      boot.tab.pendingOpen = action;
-      const result = await boot.connection.open(
-        {
-          agentId: agentId ?? undefined,
-          ...(ownerSessionKey ? { sessionKey: ownerSessionKey } : {}),
-          cols: boot.cols,
-          rows: boot.rows,
-          ...(catalog ? { catalog } : {}),
-        },
-        boot.sink,
-      );
-      if (!isTerminalOperationCurrent(operation) || boot.tab.cancelled) {
-        const cancelledByUser = boot.tab.cancelled === "close";
-        // The tab's close button was clicked while the open RPC was in flight.
-        // The server session is live and its sink registered; close it now or
-        // it survives invisibly (eating the session cap) until disconnect.
-        void boot.connection.close(result.sessionId);
-        discardCancelledTab(boot.tab);
-        return cancelledByUser;
-      }
-      adoptSession(boot.tab, result, ownerSessionKey !== undefined);
-      boot.tab.controller.terminal.focus();
-      return true;
-    } catch (error) {
-      // A failed open (e.g. terminal disabled or a sandboxed agent is refused)
-      // must not leave a phantom "live" tab with no server session. Drop it but
-      // keep the panel open so the error stays visible.
-      if (createdTab && !createdTab.gatewaySessionId && state.tabs.includes(createdTab)) {
-        removeTab(createdTab);
-      }
-      if (!isTerminalOperationCurrent(operation)) {
-        return false;
-      }
-      if (createdTab?.cancelled !== "close") {
-        api.setError(
-          terminalOpenErrorText(error),
-          error instanceof TerminalOpenTimeoutError ||
-            error instanceof TerminalOpenUnusableSessionError
-            ? action
-            : undefined,
-        );
-      }
-      return true;
-    } finally {
-      if (isTerminalOperationCurrent(operation)) {
-        updateState({ booting: false });
-      }
-    }
-  }
-
-  async function attachSession(
-    sessionId: string,
-    operation: TerminalOperation,
-    agentOwned = false,
-    restore?: TerminalRestoreBatch,
-  ): Promise<boolean> {
-    let createdTab: TerminalPanelSessionTab | undefined;
-    let createdConnection: TerminalConnection | undefined;
-    const prepared = host.inputs.page
-      ? takePreparedCatalogTerminal(sessionId, operation.client)
-      : null;
-    try {
-      if (prepared) {
-        ownedConnection?.dispose();
-        ownedConnection = prepared.connection;
-      }
-      const boot = await bootTab(operation, {
-        awaitFirstOutput: prepared !== null,
-        restore: restore && { batch: restore, sessionId },
+    const replacement = tabs.at(-1);
+    if (wasActive && replacement) {
+      void host.updateComplete.then(() => {
+        if (state.activeId === replacement.id) {
+          repaintTerminalSession(replacement);
+        }
       });
-      createdTab = boot.tab;
-      createdConnection = boot.connection;
-      if (prepared) {
-        prepared.bind(boot.sink);
-      }
-      const result = prepared?.result ?? (await boot.connection.attach(sessionId, boot.sink));
-      if (!isTerminalOperationCurrent(operation, restore) || boot.tab.cancelled) {
-        // A user close is deliberate; lifecycle cancellation leaves the existing
-        // server session available for the next reconnect to reattach.
-        if (boot.tab.cancelled === "close") {
-          void boot.connection.close(result.sessionId);
-        }
-        discardCancelledTab(boot.tab);
-        return false;
-      }
-      adoptSession(boot.tab, result, agentOwned);
-      return true;
-    } catch (error) {
-      // Claiming cancels the handoff expiry; failed boot or binding must close
-      // this newly started PTY even if the page lifecycle was also cancelled.
-      if (prepared) {
-        void prepared.connection.close(prepared.result.sessionId);
-      }
-      if (!isTerminalOperationCurrent(operation, restore, createdTab)) {
-        return false;
-      }
-      // Failed reads cannot turn transport or authorization errors into authoritative exits.
-      const sessions =
-        restore && createdConnection ? await createdConnection.list().catch(() => null) : null;
-      if (!isTerminalOperationCurrent(operation, restore, createdTab)) {
-        return false;
-      }
-      if (createdTab && !createdTab.gatewaySessionId && state.tabs.includes(createdTab)) {
-        if (sessions && !sessions.some((session) => session.sessionId === sessionId)) {
-          recovery.markExited(createdTab, sessionId);
-        } else {
-          removeTab(createdTab);
-        }
-      }
-      if (!restore) {
-        api.setError(`${t("terminal.attachFailed")}: ${formatUiError(error)}`);
-      }
-      return false;
     }
   }
+
+  const { openSessionNow, attachSession } = createTerminalSessionBootOperations({
+    host,
+    state,
+    captureTerminalOperation,
+    isTerminalOperationCurrent,
+    updateState,
+    bootTab,
+    adoptSession,
+    discardCancelledTab,
+    removeTab,
+    setError: (text, retryAction) => api.setError(text, retryAction),
+    replaceConnection: (connection) => {
+      ownedConnection?.dispose();
+      ownedConnection = connection;
+    },
+    markExited: (tab, sessionId) => recovery.markExited(tab, sessionId),
+  });
 
   function discardCancelledTab(tab: TerminalPanelSessionTab): void {
     if (state.tabs.includes(tab)) {
@@ -370,8 +270,6 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     tab.exitReason = info.reason;
     tab.exitCode = info.exitCode;
     tab.exitSignal = info.signal;
-    // A clean PTY exit (logout, exit, or EOF) uses the same teardown as the tab
-    // close action. Keep abnormal exits and panel errors available for inspection.
     if (
       info.reason === "process_exit" &&
       info.exitCode === 0 &&
@@ -389,16 +287,11 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     if (info.error?.trim()) {
       api.setError(formatUiExternalText(info.error));
     }
-    // The connection drops its own sink on exit delivery, so no release() here —
-    // the session id may not be recorded yet when an early exit is replayed.
     updateState({ tabs: [...state.tabs] });
     recovery.persist();
   }
 
   function closeEmptyPanel(): void {
-    // Fullscreen documents (mobile WebViews) have no toggle to reopen a closed
-    // panel, so closing the last tab keeps the panel with an empty tab strip
-    // (the "+" button stays reachable) instead of leaving a dead blank page.
     if (state.tabs.length === 0 && !host.inputs.fullscreen && !ownedIntentQueue.hasActions) {
       host.closeTerminalPanel();
     }
@@ -462,21 +355,11 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     updateState({ booting: false });
     host.terminalPanelUploadController.dispose();
     for (const tab of state.tabs) {
-      // No terminal.close here: this teardown runs for disconnects,
-      // availability loss, and element removal — exactly the sessions the
-      // persisted-id reattach flow recovers afterwards. Deliberate closes go
-      // through closeTab(); sessions nobody reattaches are bounded by the
-      // server's detach reaper.
-      // The cancelled flag covers a tab whose open RPC is still in flight; its
-      // continuation closes the fresh session instead of adopting the
-      // disposed terminal.
       tab.cancelled = "lifecycle";
       disposeTab(tab);
     }
     updateState({ tabs: [], activeId: null });
     host.resetTerminalSessionPicker();
-    // Drop the gateway subscription with the tabs so the listener never outlives
-    // the connection (disconnect/disable/element-removal all route through here).
     ownedConnection?.dispose();
     ownedConnection = null;
   }
@@ -558,6 +441,10 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
         void resumeTransport();
         return;
       }
+      if (action.kind === "restore") {
+        void api.restoreSessions();
+        return;
+      }
       void ownedIntentQueue.queue(action);
     },
     connectHost(): void {
@@ -574,14 +461,12 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       ownedActiveConnected = host.inputs.gatewayConnected;
       ownedHadClient = host.inputs.client !== null;
       ownedHadAvailable = host.inputs.available;
-      // Latest mount executes: on a session route the side-panel terminal takes
-      // the queue over from the shell instance still held for the bottom dock.
       api.activateHost();
-      // Read after binding: the queue reloads its persisted record for the first
-      // panel in a document, so an earlier read would miss a carried-over intent.
       updateState({ booting: ownedIntentQueue.hasActions });
+      if (state.booting) {
+        host.resetTerminalSessionPicker();
+      }
     },
-    /** A retained standalone dock can become the destination without remounting. */
     activateHost(): void {
       ownedIntentQueue.bindHost(ownedIntentHost);
     },
@@ -593,8 +478,6 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
         return false;
       }
       state.tabs = ownedIntentQueue.queueHandoff(state, ownedActiveClient);
-      // Retire the source's views, not its PTYs: a retained shell must not replay
-      // stale tabs or selection when a later docking cycle makes it visible again.
       disposeAllTabs();
       return true;
     },
@@ -607,8 +490,6 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     scheduleLifecycleSync(): void {
       const token = ++ownedLifecycleSyncToken;
       const generation = ownedLifecycleGeneration;
-      // State teardown during the render commit can schedule a nested update.
-      // Defer it; token + generation reject superseded connection epochs.
       queueMicrotask(() => {
         if (
           token !== ownedLifecycleSyncToken ||
@@ -632,17 +513,21 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     get waitingForRefresh(): boolean {
       return ownedIntentQueue.waitingForRefresh;
     },
-    async listSessions(): Promise<TerminalSessionInfo[] | null> {
+    async listSessions(
+      options: TerminalSessionListOptions = {},
+    ): Promise<TerminalSessionInfo[] | null> {
       const operation = captureTerminalOperation();
       if (!operation) {
         return null;
       }
-      api.setError(null);
+      if (!options.preserveError) {
+        api.setError(null);
+      }
       try {
         const sessions = await connectionFor(operation).list();
         return isTerminalOperationCurrent(operation) ? sessions : null;
       } catch (error) {
-        if (isTerminalOperationCurrent(operation)) {
+        if (isTerminalOperationCurrent(operation) && (!options.preserveError || !state.error)) {
           throw error;
         }
         return null;
@@ -656,7 +541,6 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     },
     closeTab(tabId: string): void {
       const tab = state.tabs.find((entry) => entry.id === tabId);
-      // A live PTY stays recoverable until its close can reach the Gateway.
       if (!tab || (!host.inputs.gatewayConnected && tab.status !== "exited")) {
         return;
       }
@@ -672,10 +556,10 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       recovery.persist();
       closeEmptyPanel();
     },
-    switchTo(tabId: string): void {
+    switchTo(tabId: string, focus = true): void {
       updateState({ activeId: tabId });
       const tab = state.tabs.find((entry) => entry.id === tabId);
-      void focusTerminalSession(tab, host.updateComplete);
+      void focusTerminalSession(tab, host.updateComplete, focus);
     },
   };
 
@@ -694,7 +578,7 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     discard: (tab) => discardCancelledTab(tab),
     exited: (tab) => handleExit(tab.id, { reason: "disconnected", exitCode: null }),
     setBooting: (booting) => updateState({ booting }),
-    setError: (text) => api.setError(text),
+    setError: (text, retryAction) => api.setError(text, retryAction),
   });
 
   let refreshError: TerminalPanelError | null = null;
@@ -706,18 +590,24 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       host.inputs.client === ownedActiveClient &&
       host.inputs.available &&
       host.inputs.gatewayConnected &&
-      // Closed lazy shells must not consume work without a rendered viewport.
       host.terminalPanelOpen &&
       host.isConnected,
-    attach: (sessionId, agentOwned, cancel) => attachSessionNow(sessionId, agentOwned, cancel),
+    attach: (sessionId, agentOwned, cancel, stagedInput) => {
+      host.resetTerminalSessionPicker();
+      return attachSessionNow(sessionId, agentOwned, cancel, stagedInput);
+    },
     client: () => ownedActiveClient,
     showError: (text) => api.setError(text),
     present: (tab) => {
+      host.resetTerminalSessionPicker();
       tab.id = `tab-${++ownedTabSequence}`;
       updateState({ tabs: [...state.tabs, tab], booting: false });
       api.switchTo(tab.id);
     },
-    open: (catalog, agentId, cancel) => openSessionNow(catalog, agentId, cancel),
+    open: (catalog, agentId, cancel) => {
+      host.resetTerminalSessionPicker();
+      return openSessionNow(catalog, agentId, cancel);
+    },
     reattach: (cancel) => recovery.reattach(cancel),
     cancelledRestoreCompleted: () => {
       if (!state.error) {
@@ -736,7 +626,6 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     hasTabs: () => state.tabs.length > 0,
     publish: () => host.publish(),
     setBooting: (booting) => updateState({ booting }),
-    timeoutMs: () => host.inputs.catalogReadyTimeoutMs,
     showTimeout: () => {
       refreshError = api.setError(t("terminal.refreshRequired"));
     },
@@ -748,7 +637,6 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
     },
   };
   const ownedReadiness = createTerminalTabReadiness<TerminalPanelSessionTab>({
-    timeoutMs: () => host.inputs.catalogReadyTimeoutMs,
     isCurrent: (tab) => state.tabs.includes(tab),
     onReady: (tab) => {
       delete tab.pendingOpen;

@@ -2,7 +2,6 @@ import type { GroupToolPolicyConfig } from "../../config/types.tools.js";
 
 let warned = false;
 
-/** Compatibility applies only to the original external request, including its queue wait. */
 export function resolveLegacyConversationToolPolicy<T extends GroupToolPolicyConfig>(
   policy: T | undefined,
 ): T | undefined {

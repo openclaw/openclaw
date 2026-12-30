@@ -56,12 +56,7 @@ function isAbortLikeReceiveError(err: unknown): boolean {
   }
   const name = "name" in err && typeof err.name === "string" ? err.name : "";
   const message = "message" in err && typeof err.message === "string" ? err.message : "";
-  return (
-    name === "AbortError" ||
-    message === "Premature close" ||
-    message.includes("The operation was aborted") ||
-    message.includes("aborted")
-  );
+  return name === "AbortError" || message === "Premature close" || message.includes("aborted");
 }
 
 function isOpusDecodeInvalidPacketError(err: unknown): boolean {
@@ -102,10 +97,8 @@ export function analyzeVoiceReceiveError(err: unknown) {
   };
 }
 
-export function noteVoiceDecryptFailure(
-  state: VoiceReceiveRecoveryState,
-  now: number = Date.now(),
-) {
+export function noteVoiceDecryptFailure(state: VoiceReceiveRecoveryState) {
+  const now = Date.now();
   if (now - state.lastDecryptFailureAt > DECRYPT_FAILURE_WINDOW_MS) {
     state.decryptFailureCount = 0;
   }
@@ -150,14 +143,12 @@ export function recoverDaveZeroTransition(params: {
   }
 
   try {
-    // The upstream DAVE recovery guard treats transition zero as falsy.
     daveSession.recoverFromInvalidTransition(0);
     return "recovered";
   } catch {
     onWarn(
       `discord voice: failed to recover DAVE transition 0 guild=${target.guildId} channel=${target.channelId}`,
     );
-    // Upstream marks the session reinitializing before gateway/native work can fail.
     return isDaveReinitializing(daveSession) ? "failed" : "not-attempted";
   }
 }
@@ -168,7 +159,7 @@ export function enableDaveReceivePassthrough(params: {
   reason: string;
   expirySeconds: number;
   onWarn: (message: string) => void;
-}): boolean {
+}): void {
   const { target, sdk, reason, expirySeconds, onWarn } = params;
   const networkingState = target.connection.state.networking?.state;
   if (
@@ -177,19 +168,17 @@ export function enableDaveReceivePassthrough(params: {
     (networkingState.code !== sdk.NetworkingStatusCode.Ready &&
       networkingState.code !== sdk.NetworkingStatusCode.Resuming)
   ) {
-    return false;
+    return;
   }
   const daveSession = networkingState.dave?.session;
   if (!daveSession) {
-    return false;
+    return;
   }
   try {
     daveSession.setPassthroughMode(true, expirySeconds);
-    return true;
   } catch {
     onWarn(
       `discord voice: failed to enable DAVE passthrough guild=${target.guildId} channel=${target.channelId} reason=${reason}`,
     );
-    return false;
   }
 }

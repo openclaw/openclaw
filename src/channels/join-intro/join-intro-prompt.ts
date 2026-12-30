@@ -1,19 +1,13 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+
 export type ChannelJoinedRoomContext = {
-  /** Human room name, e.g. "#deploys" or "Design Team". */
   title?: string;
-  /** Room purpose/topic/description, when the platform has one. */
   purpose?: string;
-  /** Pinned or announcement text, when cheaply available. */
   pinned?: string;
-  /** Recent messages oldest-first. Empty/omitted when unreadable. */
   recentMessages?: Array<{ sender?: string; text: string }>;
-  /** Set when the platform structurally cannot read pre-join history. */
   historyUnavailable?: boolean;
 };
 
-// Roughly 3K snapshot tokens. Characterizing a room needs enough traffic to see recurring
-// topics, and this turn runs once per room lifetime rather than on every message, so the
-// budget buys grounding quality instead of recurring context cost.
 const CHANNEL_JOIN_INTRO_MAX_SNAPSHOT_CHARS = 12_000;
 
 function formatChannelJoinRoomSnapshot(params: {
@@ -38,7 +32,7 @@ function formatChannelJoinRoomSnapshot(params: {
     roomFacts.push("Earlier room messages cannot be read on this platform.");
   }
 
-  const metadata = roomFacts.join("\n").slice(0, CHANNEL_JOIN_INTRO_MAX_SNAPSHOT_CHARS);
+  const metadata = truncateUtf16Safe(roomFacts.join("\n"), CHANNEL_JOIN_INTRO_MAX_SNAPSHOT_CHARS);
   const messageHeader = "\nRecent room messages:\n";
   let remaining = CHANNEL_JOIN_INTRO_MAX_SNAPSHOT_CHARS - metadata.length - messageHeader.length;
   const recentMessages = (context.recentMessages ?? []).flatMap((message) => {
@@ -52,7 +46,7 @@ function formatChannelJoinRoomSnapshot(params: {
     }
     if (line.length > remaining) {
       if (retained === 0) {
-        return `${metadata}${messageHeader}${line.slice(0, remaining)}`;
+        return `${metadata}${messageHeader}${truncateUtf16Safe(line, remaining)}`;
       }
       break;
     }

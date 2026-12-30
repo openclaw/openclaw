@@ -46,13 +46,10 @@ type CodexPluginsManagementRuntime = {
   workspaceDir: () => Promise<string>;
   list: CodexPluginMarketplaceListRequest;
   install: (params: v2.PluginInstallParams) => Promise<v2.PluginInstallResponse>;
-  refresh?: (workspaceDir: string) => Promise<{ diagnostics: { message: string }[] }>;
-  withContext?: <T>(run: (context: CodexPluginCommandContext) => Promise<T>) => Promise<T>;
+  refresh: (workspaceDir: string) => Promise<{ diagnostics: { message: string }[] }>;
+  withContext: <T>(run: (context: CodexPluginCommandContext) => Promise<T>) => Promise<T>;
 };
 
-// Plugin lifecycle changes (enable/disable) write to openclaw.json
-// synchronously. The next message rotates the native thread onto the new
-// policy; a conversation reset or full gateway restart is not needed.
 const POLICY_REFRESH_HINT = "Takes effect on your next message.";
 const AVAILABLE_USAGE =
   "Usage: /codex plugins available [query] [--page <positive integer>]. Search text must be at most 100 characters; use -- before literal query text that contains options.";
@@ -61,7 +58,7 @@ export async function handleCodexPluginsSubcommand(
   input: PluginCommandContext,
   rest: string[],
   io: CodexPluginsManagementIO,
-  runtime?: CodexPluginsManagementRuntime,
+  runtime: CodexPluginsManagementRuntime,
 ): Promise<PluginCommandResult> {
   const ctx = { ...input, gatewayClientScopes: input.gatewayClientScopes?.slice() };
   const [verb = "list", ...args] = rest;
@@ -113,9 +110,6 @@ export async function handleCodexPluginsSubcommand(
     if (query.length > 100) {
       return { text: AVAILABLE_USAGE };
     }
-    if (!runtime) {
-      return { text: "Codex plugin discovery is unavailable for this command." };
-    }
     try {
       const discovered = await discoverCodexMarketplacePlugins({
         request: runtime.list,
@@ -146,11 +140,6 @@ export async function handleCodexPluginsSubcommand(
     if (!canMutateCodexHost(ctx)) {
       return {
         text: "Only an owner or operator.admin gateway client can run /codex plugins status.",
-      };
-    }
-    if (!runtime?.withContext) {
-      return {
-        text: "Codex plugin status is unavailable. Check the configured Codex app-server, then run this command again.",
       };
     }
     return await runtime.withContext(async (context) => {
@@ -184,9 +173,6 @@ export async function handleCodexPluginsSubcommand(
       return {
         text: "Only an owner or operator.admin gateway client can run /codex plugins install.",
       };
-    }
-    if (!runtime) {
-      return { text: "Codex plugin installation is unavailable for this command." };
     }
     return await installCodexPlugin(args[0], io, runtime, ctx);
   }
@@ -433,9 +419,6 @@ async function installCodexPlugin(
     };
   }
 
-  // Local marketplace roots are authenticated Codex catalog output, not model
-  // input. Curated, bundled, and user-configured roots may live outside the
-  // workspace; Codex validates the exact source against its managed policy.
   let result: v2.PluginInstallResponse | undefined;
   if (!alreadyInstalled) {
     const requestParams = plugin.marketplacePath
@@ -497,41 +480,34 @@ async function installCodexPlugin(
     };
   }
 
-  let refreshWarning = "";
-  if (runtime.refresh) {
-    try {
-      const refreshed = await runtime.refresh(workspaceDir);
-      refreshWarning = refreshed.diagnostics
-        .map((diagnostic) => ` ${formatCodexDisplayText(diagnostic.message)}`)
-        .join("");
-    } catch (error) {
-      refreshWarning = ` Runtime refresh requires a new conversation: ${formatCodexDisplayText(coerceErrorMessage(error))}`;
-    }
+  let refreshWarning: string;
+  try {
+    const refreshed = await runtime.refresh(workspaceDir);
+    refreshWarning = refreshed.diagnostics
+      .map((diagnostic) => ` ${formatCodexDisplayText(diagnostic.message)}`)
+      .join("");
+  } catch (error) {
+    refreshWarning = ` Runtime refresh requires a new conversation: ${formatCodexDisplayText(coerceErrorMessage(error))}`;
   }
 
   const appsNeedingAuth = result?.appsNeedingAuth ?? [];
   if (appsNeedingAuth.length > 0) {
     let appLinks: v2.AppSummary[] = [];
-    if (runtime.withContext) {
-      try {
-        appLinks = await runtime.withContext(async (context) => {
-          const configured = resolveConfiguredPluginKey(context.current.plugins ?? {}, requestedId);
-          if (configured.status !== "matched") {
-            return [];
-          }
-          const readiness = await readCodexPluginReadiness({
-            context,
-            current: context.current,
-            configKey: configured.configKey,
-          });
-          const pendingIds = new Set(appsNeedingAuth.map((app) => app.id));
-          return codexPluginAppPageLinks(readiness).filter((app) => pendingIds.has(app.id));
+    try {
+      appLinks = await runtime.withContext(async (context) => {
+        const configured = resolveConfiguredPluginKey(context.current.plugins ?? {}, requestedId);
+        if (configured.status !== "matched") {
+          return [];
+        }
+        const readiness = await readCodexPluginReadiness({
+          context,
+          current: context.current,
+          configKey: configured.configKey,
         });
-      } catch {
-        // Installation already completed. A changed account or unavailable status
-        // must not undo local intent or present setup links from the old scope.
-      }
-    }
+        const pendingIds = new Set(appsNeedingAuth.map((app) => app.id));
+        return codexPluginAppPageLinks(readiness).filter((app) => pendingIds.has(app.id));
+      });
+    } catch {}
     const authRequirement =
       appsNeedingAuth.length === 1
         ? "1 app still requires"

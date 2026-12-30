@@ -14,7 +14,7 @@ scenario:
     - Final answer attributes delegated work clearly.
   docsRefs:
     - docs/tools/subagents.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/system-prompt.ts
     - extensions/qa-lab/src/report.ts
@@ -27,7 +27,7 @@ scenario:
 
 flow:
   steps:
-    - name: delegates a bounded task and reports the child's result
+    - name: starts the requester
       actions:
         - call: reset
         # A transport reset does not remove previous sessions or their children.
@@ -44,6 +44,8 @@ flow:
                 expr: config.prompt
               timeoutMs:
                 expr: liveTurnTimeoutMs(env, 90000)
+    - name: observes an accepted child run
+      actions:
         - call: waitForCondition
           saveAs: child
           args:
@@ -52,16 +54,18 @@ flow:
                 expr: |-
                   (async () => {
                     const activity = await readSessionToolActivity(env, sessionKey, { allowEmpty: true });
-                    const spawn = activity.find((call) => call.toolName === 'sessions_spawn' && call.completed);
+                    const spawn = activity.find((call) => call.toolName === 'sessions_spawn' && call.completed && call.successful);
                     if (!spawn) { return undefined; }
                     const child = extractQaToolPayload(spawn.result);
-                    if (!spawn.successful || child?.status !== 'accepted' || !child.runId || !child.childSessionKey) {
+                    if (child?.status !== 'accepted' || !child.runId || !child.childSessionKey) {
                       throw new Error('sessions_spawn did not return an accepted child run');
                     }
                     return child;
                   })()
             - expr: liveTurnTimeoutMs(env, 45000)
             - 250
+    - name: observes the accepted child's terminal reply
+      actions:
         # agent.wait retains the terminal reply even if normal cleanup retires the child.
         - call: waitForAgentRun
           saveAs: completion
@@ -75,6 +79,8 @@ flow:
               completion.yielded !== true && Number.isFinite(completion.endedAt) &&
               completion.terminalReply?.disposition === 'visible' && completion.terminalReply.text.trim()
             message: expected the accepted child to finish with a visible terminal reply
+    - name: observes the child's result in the requester's reply
+      actions:
         # This tests yielded settlement. A result carried only in private runtime context
         # cannot establish the delivery below; do not substitute matching public text alone.
         - call: waitForAgentHistory

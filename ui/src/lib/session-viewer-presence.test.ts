@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../api/gateway.ts";
+import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import { pendingSetRequests, watchedGateway } from "./gateway-stores.test-support.ts";
 import { sessionViewerPresenceForGateway } from "./session-viewer-presence.ts";
 
@@ -76,6 +77,36 @@ afterEach(async () => {
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
 });
 
+it("delays the initial viewer set until the pending foreground reply finishes", async () => {
+  const { gateway, request, store, owner } = createGatewayHarness();
+  const client = gateway.snapshot.client!;
+  const coordinator = createConnectionBootstrapCoordinator();
+  let turn: string | undefined = "turn";
+  coordinator.setForegroundRoute("agent:main:main");
+  coordinator.setForegroundPane(owner, {
+    sessionKey: "agent:main:main",
+    client,
+    ready: true,
+    replyRunId: () => turn,
+  });
+  coordinator.prioritizeReconnect(client);
+  store.watch(owner, ["agent:main:main"]);
+  await flushSync();
+  expect(request).not.toHaveBeenCalled();
+  turn = undefined;
+  coordinator.reconcileReply(owner);
+  await flushSync();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith(
+    SESSION_VIEWERS_SET_METHOD,
+    { sessionKeys: ["agent:main:main"] },
+    expect.anything(),
+  );
+  store.unwatch(owner);
+  coordinator.reset();
+  await flushSync();
+});
+
 it("retires lost acknowledgments and retries the final clear before detaching", async () => {
   vi.useFakeTimers();
   const harness = createPendingGatewayHarness();
@@ -111,6 +142,40 @@ it("retires lost acknowledgments and retries the final clear before detaching", 
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each([false, true])(
+  "coalesces same-turn viewer redeclarations with acknowledged=%s",
+  async (acknowledged) => {
+    const harness = createPendingGatewayHarness();
+    const { store, owner } = harness;
+    store.watch(owner, ["agent:main:visible"]);
+    await flushSync();
+    if (acknowledged) {
+      harness.acknowledge(0);
+      await flushSync();
+    }
+
+    store.unwatch(owner);
+    store.watch(owner, ["agent:main:visible"]);
+    await flushSync();
+    expect(harness.request).toHaveBeenCalledOnce();
+    expect(harness.retired).toEqual([]);
+
+    if (!acknowledged) {
+      harness.acknowledge(0);
+    }
+    store.unwatch(owner);
+    await flushSync();
+    expect(harness.request).toHaveBeenCalledTimes(2);
+    expectDeclaration(harness, []);
+    expect(harness.unsubscribe).not.toHaveBeenCalled();
+
+    harness.acknowledge(1);
+    await flushSync();
+    expect(harness.unsubscribe).toHaveBeenCalledOnce();
+    expect(harness.pending.hasPending).toBe(false);
+  },
+);
+
 it.each(["membership", "hello", "client", "unavailable"] as const)(
   "retires a pending declaration on %s without reviving stale retries",
   async (change) => {
@@ -121,7 +186,6 @@ it.each(["membership", "hello", "client", "unavailable"] as const)(
     await flushSync();
     const firstSignal = harness.request.mock.calls[0]?.[2]?.signal;
 
-    // Same-signature snapshots and visibility events must keep this attempt.
     harness.setSnapshot({ ...harness.gateway.snapshot });
     document.dispatchEvent(new Event("visibilitychange"));
     await flushSync();
@@ -153,6 +217,7 @@ it.each(["membership", "hello", "client", "unavailable"] as const)(
     expect(harness.request).toHaveBeenCalledTimes(change === "unavailable" ? 1 : 2);
     expect(harness.pending.hasPending).toBe(false);
     store.unwatch(owner);
+    await flushSync();
     if (change !== "unavailable") {
       harness.acknowledge(2);
     }

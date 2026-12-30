@@ -5,7 +5,8 @@ import { closeAuthProfileReadPool } from "../agents/auth-profiles/sqlite.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
 import type { HealthFinding } from "../flows/health-checks.js";
-import { prepareSqliteReadOnlyLocationSync } from "../infra/sqlite-snapshot-source.js";
+import { applyProcessEnvKeys } from "../infra/process-env.js";
+import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import {
   resolvePluginInstallRoots,
   withPluginInstallRoots,
@@ -36,7 +37,6 @@ export class DoctorLintStateSnapshotError extends Error {
   }
 }
 
-/** One mutable inspection image belongs to the report, separate from its immutable read view. */
 export async function withReadOnlyPluginStateSnapshot<T>(
   sourceEnv: NodeJS.ProcessEnv,
   run: (inspect: DoctorLintPluginStateRunner) => Promise<T>,
@@ -62,7 +62,6 @@ export async function withReadOnlyPluginStateSnapshot<T>(
   try {
     await prepared?.close();
   } catch (error) {
-    // Report disposal must preserve any detector error already in flight.
     throw new DoctorLintStateSnapshotError(
       outcome.ok
         ? error
@@ -90,12 +89,15 @@ async function prepareReadOnlyPluginStateSnapshot(
   const installRoots = resolvePluginInstallRoots(sourceEnv);
   let cleanup: () => Promise<boolean>;
   let privateRoot: string;
-  let prepared: ReturnType<typeof prepareSqliteReadOnlyLocationSync> | undefined;
+  let prepared: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
   try {
     if (fs.existsSync(sourceDatabasePath)) {
       prepared =
         (await forkActiveOpenClawStateDatabaseReadSnapshot({ env: sourceEnv })) ??
-        prepareSqliteReadOnlyLocationSync(sourceDatabasePath);
+        (await prepareSqliteReadOnlyLocation(sourceDatabasePath, {
+          preserveSourceArtifacts: true,
+          shared: false,
+        }));
       privateRoot = path.dirname(prepared.location);
       cleanup = prepared.cleanupAsync;
     } else {
@@ -113,7 +115,6 @@ async function prepareReadOnlyPluginStateSnapshot(
     throw new DoctorLintStateSnapshotError(error);
   }
   const privateStateDir = path.join(privateRoot, "openclaw-state");
-  // Only this owned copy is mutable; source-bound checks keep the enclosing read scope.
   const inspection = artifactPreservingReads.getStore();
   if (inspection) {
     inspection.privateRoots.add(privateStateDir);
@@ -129,8 +130,6 @@ async function prepareReadOnlyPluginStateSnapshot(
   };
   const close = () =>
     withDoctorLintStateEnv(privateEnv, async () => {
-      // Independent owners must both retire, even if one close fails. Retain
-      // the snapshot on any failure, without losing an earlier detector error.
       const retirementErrors: unknown[] = [];
       try {
         closeAuthProfileReadPool({ kind: "root", rootPath: privateStateDir });
@@ -153,8 +152,6 @@ async function prepareReadOnlyPluginStateSnapshot(
         if (!cleanupWarnings) {
           throw new Error(message);
         }
-        // Only disposal of private bytes is advisory. Preserve the detector's outcome;
-        // filtering its later error would lose real findings hidden by cleanup failure.
         recordSnapshotCleanupWarning(cleanupWarnings);
       }
     });
@@ -209,25 +206,25 @@ export function recordSnapshotCleanupWarning(warnings: HealthFinding[]): void {
 export async function withDoctorLintStateEnv<T>(
   env: NodeJS.ProcessEnv,
   run: () => Promise<T>,
+  selectorMode: "resolved" | "captured" = "resolved",
 ): Promise<T> {
   const stateDir = resolveStateDir(env);
-  const overrides = {
-    OPENCLAW_CONFIG_PATH: resolveConfigPath(env, stateDir),
-    OPENCLAW_STATE_DIR: stateDir,
-  };
-  const previous = Object.keys(overrides).map((key) => [key, process.env[key]] as const);
-  // Doctor checks run serially. Scope ambient auth/global-store owners together,
-  // restoring the enclosing private view even when a detector throws.
-  Object.assign(process.env, overrides);
+  const overrides =
+    selectorMode === "captured"
+      ? {
+          OPENCLAW_CONFIG_PATH: env.OPENCLAW_CONFIG_PATH,
+          OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR,
+        }
+      : {
+          OPENCLAW_CONFIG_PATH: resolveConfigPath(env, stateDir),
+          OPENCLAW_STATE_DIR: stateDir,
+        };
+  const keys = Object.keys(overrides);
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  applyProcessEnvKeys(keys, overrides);
   try {
     return await run();
   } finally {
-    for (const [key, value] of previous) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
+    applyProcessEnvKeys(keys, previous);
   }
 }

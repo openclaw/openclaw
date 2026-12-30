@@ -15,6 +15,7 @@ import {
 } from "../../config/sessions/session-entry-read-runtime.js";
 import { sessionEntryCommitGuardOptions } from "../../config/sessions/session-source-authority.js";
 import type { SessionAcpMeta, SessionEntry } from "../../config/sessions/types.js";
+import { copyMutableSessionEntry } from "../../plugin-sdk/session-store-runtime-internal.js";
 import {
   isSessionControllerWorkActive,
   runSessionMutation,
@@ -36,8 +37,6 @@ export async function createRuntimeSessionEntry(
     { sessionKey: params.key, agentId: params.agentId },
     { assertCurrent: creationOwner.assertCurrent, authorize: creationOwner.assertCurrent },
   );
-  // Session creation stays behind the canonical Gateway lifecycle boundary while
-  // keeping that heavier runtime out of plugin discovery and cold startup.
   const [
     { createGatewaySession },
     { resolveGatewaySessionStoreTargetInWorker },
@@ -127,8 +126,6 @@ export async function createRuntimeSessionEntry(
       scope: target.storePath,
       identities,
       prepare: async () => {
-        // Activate the mutation fence before checking admission state. New work
-        // then queues, while pre-existing work makes creation fail without interruption.
         if (isSessionControllerWorkActive(target.storePath, identities)) {
           throw new Error(
             `Session "${target.canonicalKey}" is still active; retry creation later.`,
@@ -217,7 +214,6 @@ export async function createRuntimeSessionEntry(
               } else {
                 creationOwner.assertCurrent();
               }
-              // This synchronous guard also runs immediately before external policy injection.
               const current = memory ? memory.read(captured.key) : initializationEntry;
               if (!memory && !initializationReceipt?.isCurrent()) {
                 throw new Error(`Session initialization owner changed: ${captured.key}`);
@@ -386,8 +382,6 @@ export async function createRuntimeSessionEntry(
               throw new Error(result.error.message);
             }
             if (result.postCommit.status === "failed") {
-              // Plugin initialization owns guarded rollback and recovery. Do not
-              // finalize an initializationPending row whose callback failed.
               throw result.postCommit.error;
             }
             created = result;
@@ -432,14 +426,13 @@ export async function createRuntimeSessionEntry(
               );
             }
             finalEntry = finalized;
-            // Readiness COMMIT seals creation authority, even if its publication throws.
             initialization?.close();
           }
           return {
             key: created.key,
             agentId: created.agentId,
             sessionId: finalEntry.sessionId,
-            entry: finalEntry,
+            entry: copyMutableSessionEntry(finalEntry),
           };
         } catch (error) {
           if (!callbackContext) {
@@ -458,8 +451,6 @@ export async function createRuntimeSessionEntry(
             throw error;
           }
           try {
-            // Delete only the untouched row created for this callback. A concurrent
-            // claimant changes the snapshot and must survive failed initialization.
             let expectedEntry = rollbackExpectedEntry ?? callbackContext.entry;
             if (acpInitial && !rollbackExpectedEntry) {
               const currentEntry = await readSessionEntryReadOnlyInWorker({
@@ -483,8 +474,6 @@ export async function createRuntimeSessionEntry(
                 storeKeys: [callbackContext.key],
               },
             };
-            // Locked rows require owner-specific rollback capabilities. Unlocked
-            // initializers stay on the ordinary guarded lifecycle deletion path.
             const rollback = async () =>
               expectedEntry.modelSelectionLocked === true
                 ? expectedEntry.agentHarnessId

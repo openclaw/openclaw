@@ -2,6 +2,12 @@ import type { ManagedServiceManagerBoundaryOptions } from "./update-managed-serv
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 export type ManagedServiceBoundaryOptions = ManagedServiceManagerBoundaryOptions & {
+  updaterStopped?: "native" | "legacy";
+  interruptedUpdate?: "before" | "prepared" | "exchanging" | "publishing" | "after" | "risk";
+  olderMark?: true;
+  finalizeFailure?: true;
+  candidateWorker?: "killed" | "exits";
+  finalizerTimeout?: true;
   trigger?: "cli" | "api" | "campaign";
   origin?: UpdateRunRecord["origin"];
   controlDisconnect?: "transferred" | "unarmed" | "dead-parent";
@@ -22,6 +28,7 @@ export type ManagedServiceBoundaryOptions = ManagedServiceManagerBoundaryOptions
   cancelDuringValidation?: boolean;
   systemScope?: true;
   cancelAtActivation?: "requester" | "inspection";
+  replaceLaunchdLeaseAfterInspection?: true;
   runnerFallback?: boolean;
   selectedDriver?: "2026.9.3";
   revokeWhileValidating?: boolean;

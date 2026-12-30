@@ -72,11 +72,14 @@ Confirm voice + speaker before long output.
 When the user asks for a "voice" reply (e.g., "crazy scientist voice", "explain in voice"), generate audio and send it:
 
 ```bash
-# Generate audio file
-sag -v Clawd -o /tmp/voice-reply.mp3 "Your message here"
+dir=$(mktemp -d) || exit 1
+sag -v Clawd -o "$dir/reply.mp3" "Your message here" && test -s "$dir/reply.mp3"
+```
 
-# Then include in reply:
-# MEDIA:/tmp/voice-reply.mp3
+Only after generation succeeds, attach that request’s file to the reply.
+
+```text
+MEDIA:<actual generated path>
 ```
 
 Voice character tips:

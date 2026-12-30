@@ -23,8 +23,6 @@ export function isSafeToCopyOAuthRoutingScope(
   if (existing.provider !== "github-copilot") {
     return true;
   }
-  // Credential identity uses shipped policy even when plugin runtime is disabled.
-  // Never select a replacement policy from an environment-controlled plugin root.
   let surface: GithubCopilotOAuthSurface;
   try {
     surface = loadBundledPluginPublicSurfaceModuleSyncCore<GithubCopilotOAuthSurface>({
@@ -51,7 +49,6 @@ export function hasOidcRegistration(credential: OAuthIdentity): boolean {
   return credential.issuer !== undefined && credential.clientId !== undefined;
 }
 
-/** Identity evidence includes OIDC registration, even when its subject is unavailable. */
 export function hasOAuthIdentity(credential: OAuthIdentity): boolean {
   return (
     hasOidcRegistration(credential) ||
@@ -60,11 +57,6 @@ export function hasOAuthIdentity(credential: OAuthIdentity): boolean {
   );
 }
 
-/**
- * One-sided copy gate for both directions:
- * - mirror: sub-agent refresh -> main-agent store
- * - adopt: main-agent store -> sub-agent store
- */
 export function isSafeToCopyOAuthIdentity(
   existing: OAuthIdentity,
   incoming: OAuthIdentity,
@@ -82,8 +74,6 @@ export function isSafeToCopyOAuthIdentity(
   const aAcct = normalizeOptionalString(existing.accountId);
   const bAcct = normalizeOptionalString(incoming.accountId);
   if (hasOidcRegistration(existing) || hasOidcRegistration(incoming)) {
-    // The provider binds accountId to its verified registration identity before
-    // persistence. Older unbound credentials must reconnect, never fall back to email.
     return (
       existing.issuer === incoming.issuer &&
       existing.clientId === incoming.clientId &&
@@ -109,48 +99,36 @@ export function isSafeToCopyOAuthIdentity(
   return true;
 }
 
-type OAuthMirrorDecisionReason =
-  | "no-existing-credential"
-  | "incoming-fresher"
-  | "non-oauth-existing-credential"
-  | "provider-mismatch"
+type OAuthMirrorDecision =
+  | "mirror"
+  | "keep"
   | "identity-mismatch-or-regression"
   | "incoming-not-fresher";
 
-type OAuthMirrorDecision =
-  | {
-      shouldMirror: true;
-      reason: Extract<OAuthMirrorDecisionReason, "no-existing-credential" | "incoming-fresher">;
-    }
-  | {
-      shouldMirror: false;
-      reason: Exclude<OAuthMirrorDecisionReason, "no-existing-credential" | "incoming-fresher">;
-    };
-
-export function shouldMirrorRefreshedOAuthCredential(params: {
+export function resolveOAuthMirrorDecision(params: {
   existing: AuthProfileCredential | undefined;
   refreshed: OAuthCredential;
 }): OAuthMirrorDecision {
   const { existing, refreshed } = params;
   if (!existing) {
-    return { shouldMirror: true, reason: "no-existing-credential" };
+    return "mirror";
   }
   if (existing.type !== "oauth") {
-    return { shouldMirror: false, reason: "non-oauth-existing-credential" };
+    return "keep";
   }
   if (existing.provider !== refreshed.provider) {
-    return { shouldMirror: false, reason: "provider-mismatch" };
+    return "keep";
   }
   if (!isSafeToCopyOAuthIdentity(existing, refreshed)) {
-    return { shouldMirror: false, reason: "identity-mismatch-or-regression" };
+    return "identity-mismatch-or-regression";
   }
   const refreshedExpires = asDateTimestampMs(refreshed.expires);
   if (refreshedExpires === undefined) {
-    return { shouldMirror: false, reason: "incoming-not-fresher" };
+    return "incoming-not-fresher";
   }
   const existingExpires = asDateTimestampMs(existing.expires);
   if (existingExpires !== undefined && existingExpires >= refreshedExpires) {
-    return { shouldMirror: false, reason: "incoming-not-fresher" };
+    return "incoming-not-fresher";
   }
-  return { shouldMirror: true, reason: "incoming-fresher" };
+  return "mirror";
 }

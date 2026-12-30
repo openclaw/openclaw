@@ -7,7 +7,7 @@ import {
   compiledMacNativeFixtures,
   runMacFixtureTool,
 } from "./mac-native-fixtures.test-support.js";
-import type { MacScriptFixture } from "./mac-script-fixture.test-support.js";
+import type { createMacScriptTest, MacScriptFixture } from "./mac-script-fixture.test-support.js";
 
 export const sourceCommit = "a".repeat(40);
 export const peekabooCommit = "b".repeat(40);
@@ -22,9 +22,39 @@ const entitlements = "<plist><dict/></plist>\n";
 export const runtimeRoot = "Contents/Resources/runtime";
 export const runtimeDist = "lib/node_modules/openclaw/dist";
 export const addon = "lib/node_modules/native [fixture]/addon.node";
-// Universal file output repeats the path; names must not choose the binary format.
 export const library = "lib/node_modules/native [fixture]/library ERROR COFF.dylib";
 const systemPath = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+export function expectExit<T extends { status: number | null; stderr: string }>(
+  result: T,
+  status: number | null = 0,
+) {
+  expect(result.status, result.stderr).toBe(status);
+  return result;
+}
+
+export function createMacCases<Fixture>(
+  register: ReturnType<typeof createMacScriptTest>["concurrent"],
+  prepare: (mac: MacScriptFixture) => Fixture | Promise<Fixture>,
+) {
+  const run = (
+    mac: MacScriptFixture,
+    body: (fixture: Fixture, mac: MacScriptFixture) => Promise<void>,
+  ) => mac.lifetime.run(async () => body(await prepare(mac), mac));
+  function testCase(
+    name: string,
+    body: (fixture: Fixture, mac: MacScriptFixture) => Promise<void>,
+  ) {
+    return register(name, ({ mac }) => run(mac, body));
+  }
+  testCase.for =
+    <Row>(rows: readonly Row[]) =>
+    (name: string, body: (row: Row, fixture: Fixture, mac: MacScriptFixture) => Promise<void>) =>
+      register.for(rows)(name, (row, { mac }) =>
+        run(mac, (fixture, owner) => body(row, fixture, owner)),
+      );
+  return testCase;
+}
 
 function digest(contents: string | Buffer) {
   return createHash("sha256").update(contents).digest("hex");
@@ -297,7 +327,6 @@ plutil() {
   };
   const verifyProgram = async (program: string, fault: string) => {
     const script = readFileSync(installer, "utf8");
-    // Retain actual owners and cleanup, but exclude every operational entrypoint.
     await chmod(installer, 0o755);
     await write(
       installer,
@@ -317,7 +346,6 @@ ${program}`,
   };
   const runProgram = async (name: string, body: string, fault = "") => {
     const file = path.join(home, `${name}.bash`);
-    // BASH_ENV is read for a script file, not for -c on system Bash.
     await write(file, `set -euo pipefail\n${body}`);
     return run([file, app], fault);
   };

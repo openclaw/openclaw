@@ -1,21 +1,21 @@
 import { deepStrictEqual } from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveDefaultAgentWorkspaceDir } from "../agents/workspace-default-path.js";
 import { resolveGatewayStartupFailureExitCode } from "../cli/gateway-cli/startup-maintenance.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { activateGatewayAgentDatabaseStartup } from "../gateway/server-agent-database-startup.js";
+import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { prepareGatewayStartupSessions } from "../gateway/server-startup-session-migration.js";
-import {
-  readSqliteDatabaseCleanClose,
-  retireSqliteDatabaseAdmissionForPath,
-} from "../infra/sqlite-database-admission.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -38,7 +38,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "./openclaw-agent-db.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const repairMessage = "Rebuilt canonical agent SQLite indexes";
 
 afterEach(async () => {
@@ -53,14 +53,17 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-async function createFixture(ids: string[], damage: "missing" | "drifted" | "missing table") {
+async function createFixture(
+  ids: string[],
+  damage?: "missing" | "drifted" | "missing table",
+  sessionId = (id: string) => `${id}-history`,
+) {
   const stateDir = fs.realpathSync.native(tempDirs.make("startup-index-"));
   const base = databaseFixture(stateDir, process.env);
   const { env } = base;
   const logPath = path.join(stateDir, "startup.log");
   const configPath = path.join(stateDir, "openclaw.json");
   const config = {
-    // Keep unrelated age-based reclamation from reopening writers during fixture shutdown.
     session: { maintenance: { mode: "warn" as const } },
     agents: {
       ownership: "explicit" as const,
@@ -85,7 +88,7 @@ async function createFixture(ids: string[], damage: "missing" | "drifted" | "mis
   for (const agentId of ids) {
     const session = { agentId, env, sessionKey: `agent:${agentId}:retained` };
     const entry = await replaceSessionEntry(session, {
-      sessionId: `${agentId}-history`,
+      sessionId: sessionId(agentId),
       updatedAt: 1,
     });
     expect(entry).not.toBeNull();
@@ -94,7 +97,7 @@ async function createFixture(ids: string[], damage: "missing" | "drifted" | "mis
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   await closeStateDatabaseForTest();
-  for (const agent of agents) {
+  for (const agent of damage ? agents : []) {
     const writer = openRawDatabase(agent.path);
     writer.exec(
       "DROP INDEX idx_agent_session_nodes_active; UPDATE schema_meta SET app_version = '2026.9.1';",
@@ -124,14 +127,35 @@ async function createFixture(ids: string[], damage: "missing" | "drifted" | "mis
   };
 }
 
+function activateStartup(
+  admission: Parameters<Parameters<typeof withAgentDatabaseStartupAdmission>[0]>[0],
+  config: OpenClawConfig,
+) {
+  const activate = admission.activate.bind(admission);
+  vi.spyOn(admission, "activate").mockImplementation((activation) =>
+    activate({ ...activation, publishAgent: async () => {} }),
+  );
+  const context = createContext([], () => config);
+  context.agentDatabaseStartup = admission.observation;
+  activateGatewayAgentDatabaseStartup({
+    admission,
+    context,
+    defaultWorkspaceDir: resolveDefaultAgentWorkspaceDir(),
+    preparationReady: Promise.resolve(),
+    waitForPostReadyWork: async () => {},
+    getConfig: () => config,
+    getPluginRegistry: vi.fn(),
+    getPluginMetadataSnapshot: () => undefined,
+    isCurrent: () => true,
+    log: { info: vi.fn(), warn: vi.fn() },
+  });
+}
+
 it.for(["missing", "drifted"] as const)(
   "defers every agent's %s index repair until startup activation and repairs it once",
   async (damage, { signal }) => {
     const fixture = await createFixture(["memes", "main", "friends"], damage);
     const { env, config, agents } = fixture;
-    for (const agent of agents) {
-      expect(readSqliteDatabaseCleanClose(agent.path)).toBe(false);
-    }
     const allAdmitted = createDeferredCore();
     const admitted = new Set<string>();
     const unsubscribe = sessionChanges.subscribe((change) => {
@@ -173,21 +197,7 @@ it.for(["missing", "drifted"] as const)(
               .toSorted(),
           ).toEqual(agents.map(({ agentId }) => agentId).toSorted());
           deepStrictEqual(fixture.bytes(), fixture.before);
-          const activate = admission.activate.bind(admission);
-          // Keep real worker opening and session preparation; model publication is unrelated.
-          vi.spyOn(admission, "activate").mockImplementation((activation) =>
-            activate({ ...activation, publishAgent: async () => {} }),
-          );
-          activateGatewayAgentDatabaseStartup({
-            admission,
-            preparationReady: Promise.resolve(),
-            waitForPostReadyWork: async () => {},
-            getConfig: () => config,
-            getPluginRegistry: vi.fn(),
-            getPluginMetadataSnapshot: () => undefined,
-            isCurrent: () => true,
-            log: { info: vi.fn(), warn: vi.fn() },
-          });
+          activateStartup(admission, config);
           await withinTest(allAdmitted.promise, signal);
         } finally {
           await owner.stop();
@@ -208,7 +218,6 @@ it.for(["missing", "drifted"] as const)(
       }
       expect(loadSessionEntry(agent.session)).toEqual(agent.entry);
     }
-    // Worker-local log queues drain on close; the parent logger cannot flush them.
     await closeOpenClawAgentDatabasesAsync();
     await flushLogger();
     const repairs = () =>

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readAgentStorePathsFromConfig } from "../config/agent-store-source.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
 import { resolveOpenClawAgentDatabaseDiscoveryPaths } from "./openclaw-agent-db-discovery-paths.js";
 import {
@@ -11,18 +11,15 @@ import {
 
 export type StateDatabaseInitialization = {
   kind: "fresh" | "existing" | "unavailable";
-  /** No history outside the shared file; its catalog must still prove native bootstrap. */
   nativeBootstrapEligible?: true;
 };
 
-/** Capture deletion-history evidence before a native open can create the shared database. */
 export function prepareStateDatabaseInitialization(
   pathname: string,
   env: NodeJS.ProcessEnv,
   initializationAgentPaths: readonly string[] = [],
 ): StateDatabaseInitialization {
   try {
-    // Lease admission leaves the quarantine store even for unconfigured external agents.
     if (
       resolveSqliteDatabaseFilePaths(resolveQuarantineStorePath(env)).some((file) =>
         fs.lstatSync(file, { throwIfNoEntry: false }),
@@ -43,9 +40,7 @@ export function prepareStateDatabaseInitialization(
     try {
       entries = fs.readdirSync(agentsDir, { withFileTypes: true });
     } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
+      ignoreMissingPath(error);
     }
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) {
@@ -69,7 +64,6 @@ export function prepareStateDatabaseInitialization(
     for (const candidate of candidates) {
       const family = resolveSqliteDatabaseFilePaths(candidate);
       const main = fs.lstatSync(candidate, { throwIfNoEntry: false });
-      // Empty regular placeholders have no history; sidecars can still contain committed data.
       if (
         (main && (!main.isFile() || main.size > 0)) ||
         family.slice(1).some((file) => fs.lstatSync(file, { throwIfNoEntry: false }))

@@ -1,8 +1,13 @@
 import { snapshotOwners } from "./plugin-native-admission-state.js";
-import type { createPluginNativeCaptureRoot } from "./plugin-source-capture-directory.js";
+import type { PluginNativeCaptureRoot } from "./plugin-native-root.types.js";
 
-/** A transferred root holds independent custody until its receiving owner releases it. */
-export function retainPluginNativeRoot(root: ReturnType<typeof createPluginNativeCaptureRoot>) {
+const leases = new WeakMap<object, { root: PluginNativeCaptureRoot; release(): void }>();
+
+export function snapshotPluginNativeRootLease(value: object) {
+  return leases.get(value);
+}
+
+export function retainPluginNativeRoot(root: PluginNativeCaptureRoot) {
   const owner = {};
   const owners = snapshotOwners.get(root)!;
   owners.add(owner);
@@ -15,7 +20,7 @@ export function retainPluginNativeRoot(root: ReturnType<typeof createPluginNativ
     owners.delete(owner);
     return owners.size === 0;
   };
-  return {
+  const lease = {
     directory: root.directory,
     commit: () => root.commit(),
     dispose: () => {
@@ -29,4 +34,6 @@ export function retainPluginNativeRoot(root: ReturnType<typeof createPluginNativ
       }
     },
   };
+  leases.set(lease, { root: leases.get(root)?.root ?? root, release: lease.dispose });
+  return lease;
 }

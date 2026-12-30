@@ -1,5 +1,5 @@
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
-import { record } from "./protocol.js";
+import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { SubscriptionBinding } from "./state.js";
 
 type PreparedEventSource = Awaited<
@@ -19,7 +19,6 @@ function isAuthorityRetired(error: unknown): boolean {
   return record(error)?.code === "MCP_AUTHORIZATION_RETIRED";
 }
 
-/** Holds no credential state: observations and lifetime identity belong to native credential owners. */
 export class McpEventsSourceAuthority {
   constructor(
     private readonly prepareSource: NonNullable<

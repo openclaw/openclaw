@@ -1,5 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { createMemo, createSignal, onSettled } from "solid-js";
 import type { SessionAgentStatus } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { compactApprovalCommand } from "../app/approval-presentation.ts";
@@ -17,10 +17,10 @@ import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { projectGateway, projectOverlays } from "../lib/reactive/application.ts";
 import { projectAgents } from "../lib/reactive/domain-capabilities.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
-import { projectSource } from "../lib/reactive/projection.ts";
+import { projectOwner } from "../lib/reactive/projection.ts";
+import { createSessionSnoozeWake } from "../lib/reactive/session-snooze-wake.ts";
 import { activeSessionAgentStatus, sessionRowAttention } from "../lib/session-attention.ts";
 import { uiConversationMatches } from "../lib/sessions/session-key.ts";
-import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
 import {
   summarizeSidebarSessionAttention,
   type SidebarSessionAttention,
@@ -33,36 +33,34 @@ type SessionAttentionResolver = (
 
 export type SessionAttention = ReturnType<typeof createSessionAttention>;
 
-/** Question records outlive a view root; subscriptions and display deadlines do not. */
 export function createSessionAttention(
   context: ApplicationContext,
   questions: ReturnType<typeof createQuestionPromptState>,
   host: HTMLElement,
   presented: () => boolean,
+  onSnoozeWake?: () => void,
 ) {
   const gateway = projectGateway(context.gateway);
   const overlays = projectOverlays(context.overlays);
   const agents = projectAgents(context.agents);
   const hello = createMemo(() => gateway.read().snapshot.hello);
   const agentsList = createMemo(() => agents.read().agentsList);
-  const prompts = projectSource(questions, {
-    read: (state) => state.revision,
-    subscribe: (state, notify) => state.subscribe(notify),
-    equality: "revision",
-  });
+  const prompts = projectOwner(questions, (state) => state.revision);
   const [clock, setClock] = createSignal(0);
   const presentationClock = createParkedProjection(clock, presented);
   let resolverMemo = new SidebarProjectionMemo<SessionAttentionResolver>();
   let agentStatusExpiryTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let agentStatusExpiryAt = Infinity;
-  let snoozeWakeTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-  let snoozeWakeAt: number | null = null;
   const invalidateDeadline = () => {
     if (host.isConnected) {
       resolverMemo = new SidebarProjectionMemo<SessionAttentionResolver>();
       setClock((revision) => revision + 1);
     }
   };
+  const wake = createSessionSnoozeWake(() => {
+    onSnoozeWake?.();
+    invalidateDeadline();
+  });
   onSettled(() => {
     let client: ApplicationContext["gateway"]["snapshot"]["client"] | undefined;
     const synchronize = () => {
@@ -103,11 +101,9 @@ export function createSessionAttention(
       stopGateway();
       stopEvents();
       disposeQuestionPromptState(questions);
+      globalThis.clearTimeout(agentStatusExpiryTimer);
+      wake([]);
     };
-  });
-  onCleanup(() => {
-    globalThis.clearTimeout(agentStatusExpiryTimer);
-    globalThis.clearTimeout(snoozeWakeTimer);
   });
 
   function resolveSessionAgentStatus(
@@ -117,7 +113,6 @@ export function createSessionAttention(
     if (status && host.isConnected && status.expiresAt < agentStatusExpiryAt) {
       globalThis.clearTimeout(agentStatusExpiryTimer);
       agentStatusExpiryAt = status.expiresAt;
-      // Gateway owns expiry; this timer retires an otherwise-idle display at its timestamp.
       agentStatusExpiryTimer = globalThis.setTimeout(
         () => {
           agentStatusExpiryAt = Infinity;
@@ -132,21 +127,7 @@ export function createSessionAttention(
   function scheduleSessionSnoozeWake(
     rows: Iterable<Pick<GatewaySessionRow, "snoozedUntil">>,
   ): void {
-    const wakeAt = host.isConnected ? nextSessionSnoozeWakeAt(rows, Date.now()) : null;
-    if (wakeAt === snoozeWakeAt) {
-      return;
-    }
-    globalThis.clearTimeout(snoozeWakeTimer);
-    snoozeWakeAt = wakeAt;
-    if (wakeAt !== null) {
-      snoozeWakeTimer = globalThis.setTimeout(
-        () => {
-          snoozeWakeAt = null;
-          invalidateDeadline();
-        },
-        Math.min(2_147_483_647, Math.max(0, wakeAt - Date.now() + 1)),
-      );
-    }
+    wake(host.isConnected ? rows : []);
   }
 
   function readResolver(): SessionAttentionResolver {

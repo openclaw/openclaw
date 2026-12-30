@@ -4,7 +4,6 @@ import { withArtifactPreservingStateReads } from "../../state/artifact-preservin
 import type { DatabasePortPluginOwners } from "./port-descriptor.js";
 import { requireDatabasePortProvider } from "./port-provider.js";
 
-/** Offline operations retain the selected plugin's source/build family for owner callbacks. */
 export async function loadDatabasePortDescriptor(
   id: string,
   config: OpenClawConfig = {},

@@ -1,4 +1,3 @@
-// Bundled capability metadata inventory lists capability metadata used by plugin contracts.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,9 +14,6 @@ import {
 } from "../../manifest.js";
 import { resolveLoaderPackageRoot } from "../../sdk-alias.js";
 import { normalizeContractStringValues } from "../shared.js";
-
-// Build/test inventory only.
-// Runtime code should prefer manifest/runtime registry queries instead of these snapshots.
 
 export type BundledPluginContractSnapshot = {
   pluginId: string;
@@ -122,17 +118,17 @@ function normalizeSetupProviderEnvVars(setup: PluginManifest["setup"]): Record<s
   );
 }
 
-function buildBundledPluginContractSnapshot(
-  manifest: BundledCapabilityManifest,
+export function buildBundledPluginContractSnapshot(
+  manifest: Pick<PluginManifest, "id" | "cliBackends" | "providers" | "contracts">,
+  ids: (values: readonly string[] | undefined) => string[],
+  providerEnvVars: Record<string, string[]>,
 ): BundledPluginContractSnapshot {
-  const ids = (values: readonly string[] | undefined) =>
-    normalizeContractStringValues(values, (value) => value.trim());
   const contracts = manifest.contracts;
   return {
     pluginId: manifest.id,
     cliBackendIds: ids(manifest.cliBackends),
     providerIds: ids(manifest.providers),
-    providerEnvVars: normalizeSetupProviderEnvVars(manifest.setup),
+    providerEnvVars,
     workerProviderIds: ids(contracts?.workerProviders),
     storageProviderIds: ids(contracts?.storageProviders),
     embeddingProviderIds: ids(contracts?.embeddingProviders),
@@ -160,6 +156,12 @@ function hasBundledPluginContractSnapshotCapabilities(
 }
 
 export const BUNDLED_PLUGIN_CONTRACT_SNAPSHOTS: readonly BundledPluginContractSnapshot[] =
-  BUNDLED_CAPABILITY_MANIFESTS.map(buildBundledPluginContractSnapshot)
+  BUNDLED_CAPABILITY_MANIFESTS.map((manifest) =>
+    buildBundledPluginContractSnapshot(
+      manifest,
+      (values) => normalizeContractStringValues(values, (value) => value.trim()),
+      normalizeSetupProviderEnvVars(manifest.setup),
+    ),
+  )
     .filter(hasBundledPluginContractSnapshotCapabilities)
     .toSorted((left, right) => left.pluginId.localeCompare(right.pluginId));

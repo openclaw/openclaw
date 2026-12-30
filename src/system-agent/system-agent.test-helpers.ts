@@ -4,7 +4,6 @@ import * as authStore from "../agents/auth-profiles/store-runtime.js";
 import * as cliAuthEpoch from "../agents/cli-auth-epoch.js";
 import { resolveCliBackendConfig } from "../agents/cli-backends.js";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
-// OpenClaw test helpers build runtime environments for rescue tests.
 import {
   fingerprintAuthProfileOwnerShape,
   fingerprintOpaqueRuntimeOwner,
@@ -29,12 +28,49 @@ import {
 } from "../plugins/plugin-metadata-snapshot.js";
 import * as pluginArtifactIdentity from "../plugins/plugin-runtime-artifact-identity.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
-import { resolveSystemAgentConfiguredRouteFromConfig } from "./inference-route.js";
+import {
+  resolveSystemAgentConfiguredRouteFromConfig,
+  type SystemAgentConfigSnapshot,
+} from "./inference-route.js";
 import { createSystemAgentVerifiedInferenceBinding } from "./verified-inference.js";
-import { mockPluginRegistry, pluginRecord } from "./verified-inference.test-support.js";
+import {
+  mockPluginRegistry,
+  pluginRecord,
+  profileAuth,
+  requireFingerprint,
+} from "./verified-inference.test-support.js";
+
+export async function createSystemAgentSelectedProfileTestBinding(
+  config: OpenClawConfig,
+  profileId: string,
+  agentHarnessId?: string,
+) {
+  const configuredRoute = await resolveSystemAgentConfiguredRouteFromConfig(config);
+  if (!configuredRoute) {
+    throw new Error("missing test route");
+  }
+  const resolvedAuth = profileAuth(profileId, "test-key");
+  vi.spyOn(authStore, "loadAuthProfileStoreForRuntimeAsync").mockResolvedValue({
+    version: 1,
+    profiles: {
+      [profileId]: { type: "api_key", provider: configuredRoute.provider, key: "test-key" },
+    },
+  });
+  vi.spyOn(modelAuth, "resolveApiKeyForProviderCore").mockResolvedValue(resolvedAuth);
+  return createSystemAgentVerifiedInferenceBinding({
+    configuredRoute,
+    executionRoute: { ...configuredRoute, authProfileId: profileId },
+    auth: {
+      authProfileId: profileId,
+      authFingerprint: requireFingerprint(fingerprintResolvedProviderAuth(resolvedAuth)),
+      ...(agentHarnessId ? { agentHarnessId } : {}),
+      modelId: configuredRoute.model,
+      modelApi: "openai-responses",
+    },
+  });
+}
 
 export type SystemAgentPluginMetadataTestSnapshot = {
-  /** Rebind one prepared inventory to the exact authored config under test. */
   bind: (
     params: Parameters<typeof resolvePluginMetadataSnapshot>[0],
   ) => ReturnType<typeof resolvePluginMetadataSnapshot>;
@@ -45,7 +81,6 @@ export type SystemAgentPluginMetadataTestSnapshot = {
   run: <T>(run: () => T, config?: OpenClawConfig) => T;
 };
 
-/** Install the contract-level selectable CLI backend used by core system-agent tests. */
 export function installSystemAgentClaudeCliBackendTestFixture(): () => void {
   cliBackendsTesting.setDepsForTest({
     resolveRuntimeCliBackends: () => [
@@ -74,7 +109,6 @@ export function installSystemAgentClaudeCliBackendTestFixture(): () => void {
   return () => cliBackendsTesting.resetDepsForTest();
 }
 
-/** Prepare one inventory; each test operation owns its scoped config and environment. */
 export function createSystemAgentPluginMetadataTestSnapshot(
   config: OpenClawConfig = {},
 ): SystemAgentPluginMetadataTestSnapshot {
@@ -148,8 +182,10 @@ export function expectSystemAgentAuditRecord(
   expectTestRecordFields(requireTestRecord(auditRecord.details, "audit details"), detailFields);
 }
 
-/** Build exact, revalidatable proof for a test config without reading host credentials. */
-export async function createSystemAgentVerifiedInferenceTestFixture(config: OpenClawConfig) {
+export async function createSystemAgentVerifiedInferenceTestFixture(
+  config: OpenClawConfig,
+  snapshot?: SystemAgentConfigSnapshot,
+) {
   const routeAgentId = resolveAmbientOwnerAgentId(config);
   const selection = resolveSimpleCompletionSelectionForAgent({
     cfg: config,
@@ -178,7 +214,12 @@ export async function createSystemAgentVerifiedInferenceTestFixture(config: Open
     profiles:
       selectedProfileId && selectedCredential ? { [selectedProfileId]: selectedCredential } : {},
   });
-  const configuredRoute = await resolveSystemAgentConfiguredRouteFromConfig(config);
+  const configuredRoute = await resolveSystemAgentConfiguredRouteFromConfig(
+    config,
+    undefined,
+    {},
+    snapshot,
+  );
   if (!configuredRoute) {
     throw new Error("missing test route");
   }

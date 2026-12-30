@@ -8,20 +8,17 @@ import type {
   WorkboardStatus,
 } from "@openclaw/workboard-contract";
 import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
-import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { definedFields } from "../record-fields.js";
 import type { PersistedWorkboardCard } from "./persistence-types.js";
 import { normalizeAutomationPatch, normalizeCardAutomation } from "./store-automation.js";
 import { WorkboardBoardStore } from "./store-boards.js";
 import {
   assertCanMutateClaimedCard,
-  cardBoardId,
   cardParentIds,
   cardSessionKey,
   isActiveDependencyTarget,
   isDependencyPromotableStatus,
-  lifecycleStatusSourceUpdatedAtFromPatch,
-  shouldSkipPersistedLifecycleStatusUpdate,
   syncExecutionAttemptMetadata,
   updateEvent,
   appendEvent,
@@ -58,7 +55,9 @@ import {
   trimMetadataToBudget,
 } from "./store-normalizers.js";
 import { readCards } from "./store-read.js";
+import { resolveLifecycleStatusWrite, settleManualStatusTransition } from "./store-status-write.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
+import { normalizeWithoutVerifications, withStoredVerifications } from "./store-verification.js";
 
 export class WorkboardCoreStore extends WorkboardBoardStore {
   private lastNotificationSequence = 0;
@@ -200,6 +199,26 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     return entry?.card;
   }
 
+  async requireCardByIdOrPrefix(id: string): Promise<WorkboardCard> {
+    const exact = await this.get(id);
+    if (exact) {
+      return exact;
+    }
+    const prefix = id.trim();
+    if (!prefix) {
+      throw new Error(`card not found: ${id}`);
+    }
+    const [match, other] = await this.store.findCardIdsByPrefix(prefix);
+    if (other !== undefined) {
+      throw new Error(`Ambiguous card id prefix: ${prefix} (at least 2 matches)`);
+    }
+    const card = match === undefined ? undefined : (await this.store.lookup(match))?.card;
+    if (!card) {
+      throw new Error(`card not found: ${id}`);
+    }
+    return card;
+  }
+
   protected async requireCard(id: string): Promise<WorkboardCard> {
     const card = await this.get(id);
     if (!card) {
@@ -212,29 +231,27 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     cardId: string,
   ): Promise<NonNullable<WorkboardDeleteResult["referenceUpdates"]>> {
     const referenceUpdates: NonNullable<WorkboardDeleteResult["referenceUpdates"]> = [];
-    for (const card of await this.list()) {
-      if (!card.metadata?.links?.some((link) => link.targetCardId === cardId)) {
+    for (const id of await this.store.listReferencingCardIds(cardId)) {
+      const current = await this.requireCard(id);
+      const links = current.metadata?.links;
+      if (!links?.some((link) => link.targetCardId === cardId)) {
         continue;
       }
-      let previousUpdatedAt = card.updatedAt;
-      const result = await this.updateLatestCard(card.id, (current) => {
-        const links = current.metadata?.links;
-        if (!links?.some((link) => link.targetCardId === cardId)) {
-          return undefined;
-        }
-        previousUpdatedAt = current.updatedAt;
-        return {
+      const updated = await this.updateCard(
+        current,
+        {
           metadata: {
             ...current.metadata,
             links: links.filter((link) => link.targetCardId !== cardId),
           },
-        };
-      });
-      if (result.updated) {
+        },
+        { expectedUpdatedAt: current.updatedAt },
+      );
+      if (updated.updatedAt !== current.updatedAt) {
         referenceUpdates.push({
-          id: card.id,
-          previousUpdatedAt,
-          updatedAt: result.card.updatedAt,
+          id,
+          previousUpdatedAt: current.updatedAt,
+          updatedAt: updated.updatedAt,
         });
       }
     }
@@ -256,7 +273,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
   ): Promise<WorkboardCard> {
     const now = Date.now();
     const requestedStatus = normalizeStatus(input.status, "todo");
-    const cards = await this.list();
     const parents = normalizeStringList(input.parents, "parents", 120);
     const automation = normalizeCardAutomation(input);
     const heldBySchedule =
@@ -269,28 +285,26 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       heldByDependencies = true;
     }
     if (automation?.idempotencyKey) {
-      const existing = cards.find(
-        (card) =>
-          card.metadata?.automation?.idempotencyKey === automation.idempotencyKey &&
-          card.metadata?.automation?.tenant === automation.tenant &&
-          cardBoardId(card) === (automation.boardId ?? "default"),
-      );
+      const [existing] = await readCards(this.store, {
+        kind: "idempotency",
+        boardId: automation.boardId ?? "default",
+        key: automation.idempotencyKey,
+        tenant: automation.tenant,
+      });
       if (existing) {
         return existing;
       }
     }
-    const cardsById = new Map(cards.map((card) => [card.id, card]));
-    const parentCards = parents.map((parentId) => {
-      const parent = cardsById.get(parentId);
-      if (!parent) {
-        throw new Error(`card not found: ${parentId}`);
-      }
+    const resolvedParentIds = new Set<string>();
+    for (const parentId of parents) {
+      const parent = await this.requireCardByIdOrPrefix(parentId);
       assertCanMutateClaimedCard(parent, scope);
-      return parent;
-    });
+      resolvedParentIds.add(parent.id);
+    }
+    const [onlyParentId] = resolvedParentIds;
     const childAutomation =
-      parents.length === 1
-        ? { ...automation, createdByCardId: automation?.createdByCardId ?? parents[0] }
+      resolvedParentIds.size === 1
+        ? { ...automation, createdByCardId: automation?.createdByCardId ?? onlyParentId }
         : automation;
     const normalizedPosition = resolveNonNegativeIntegerOption(input.position, Number.NaN);
     const notes = normalizeNotes(input.notes);
@@ -329,12 +343,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const boardId = syncedMetadata.automation?.boardId ?? "default";
     const position = Number.isFinite(normalizedPosition)
       ? normalizedPosition
-      : Math.max(
-          0,
-          ...cards
-            .filter((card) => card.status === status && cardBoardId(card) === boardId)
-            .map((card) => card.position),
-        ) + POSITION_STEP;
+      : Math.max(0, await this.store.maxPosition(boardId, status)) + POSITION_STEP;
     let card: WorkboardCard = {
       id: options.cardId ?? randomUUID(),
       title: normalizeTitle(input.title),
@@ -376,8 +385,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     } else {
       await this.store.register(card.id, { version: 1, card });
     }
-    for (const parent of parentCards) {
-      card = await this.linkCardsDirect(parent.id, card.id, now, {
+    for (const parentId of resolvedParentIds) {
+      card = await this.linkCardsDirect(parentId, card.id, now, {
         allowStatusOnlyActiveChild: true,
         scope,
       });
@@ -415,8 +424,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         .update("openclaw.workboard.session-capture.v1\0")
         .update(sessionKey)
         .digest();
-      // RFC 9562 version 8 keeps the documented UUID-shaped card id while the
-      // existing primary key becomes the cross-process session identity.
       digest.writeUInt8((digest.readUInt8(6) & 0x0f) | 0x80, 6);
       digest.writeUInt8((digest.readUInt8(8) & 0x3f) | 0x80, 8);
       const hex = digest.toString("hex", 0, 16);
@@ -458,31 +465,11 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     ) {
       throw new WorkboardCardConflictError(existing);
     }
-    const lifecycleStatusSourceUpdatedAt = lifecycleStatusSourceUpdatedAtFromPatch(patch.metadata);
-    const existingLifecycleStatusSourceUpdatedAt =
-      existing.metadata?.lifecycleStatusSourceUpdatedAt;
-    const hasFreshLifecycleStatusSource =
-      lifecycleStatusSourceUpdatedAt !== undefined &&
-      lifecycleStatusSourceUpdatedAt !== existingLifecycleStatusSourceUpdatedAt;
-    let effectivePatch = patch;
-    if (
-      patch.status !== undefined &&
-      lifecycleStatusSourceUpdatedAt !== undefined &&
-      shouldSkipPersistedLifecycleStatusUpdate(existing, lifecycleStatusSourceUpdatedAt)
-    ) {
-      // Ignore stale lifecycle status writes, but still accept any non-status updates in the patch.
-      effectivePatch = { ...patch, status: undefined };
-      if (isRecord(patch.metadata)) {
-        const { lifecycleStatusSourceUpdatedAt: _ignored, ...rest } = patch.metadata;
-        effectivePatch.metadata = Object.keys(rest).length > 0 ? rest : undefined;
-      }
-      const hasSemanticPatch = Object.entries(effectivePatch).some(
-        ([key, value]) => key !== "status" && key !== "metadata" && value !== undefined,
-      );
-      if (!hasSemanticPatch && effectivePatch.metadata === undefined) {
-        return existing;
-      }
+    const statusWrite = resolveLifecycleStatusWrite(existing, patch);
+    if (!statusWrite) {
+      return existing;
     }
+    const { effectivePatch, hasFreshLifecycleStatusSource } = statusWrite;
     const status = normalizeStatus(effectivePatch.status, existing.status);
     const now = Math.max(Date.now(), existing.updatedAt + 1);
     const startedAt =
@@ -501,22 +488,23 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       effectivePatch.sessionKey === undefined
         ? existing.sessionKey
         : normalizeOptionalString(effectivePatch.sessionKey);
-    const execution =
+    let execution =
       effectivePatch.execution === undefined
         ? effectivePatch.sessionKey === undefined
           ? existing.execution
           : syncExecutionSessionKey(existing.execution, sessionKey)
         : normalizeExecution(effectivePatch.execution);
-    let metadata = normalizeMetadata(effectivePatch.metadata, existing.metadata, {
-      automationLaunch: options.automationLaunch,
-      allowDependencyLinks: options.allowMetadataDependencyLinks !== false,
-      preserveProofId: options.preserveProofId,
-      preserveNotificationId: options.preserveNotificationId,
-    });
+    let metadata = normalizeWithoutVerifications(effectivePatch.metadata, existing, options);
     if (status !== existing.status && !hasFreshLifecycleStatusSource) {
-      // Status patches often spread existing metadata. Only a newly supplied
-      // lifecycle source is provenance; copied markers must not survive a manual transition.
-      metadata = { ...metadata, lifecycleStatusSourceUpdatedAt: undefined };
+      ({ execution, metadata } = settleManualStatusTransition({
+        existing,
+        status,
+        execution,
+        metadata,
+        now,
+        nextNotificationSequence: () => this.nextNotificationSequence(now),
+        preserveProofId: options.preserveProofId,
+      }));
     }
     const automationPatch: Record<string, unknown> = {};
     for (const key of [
@@ -580,8 +568,9 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       ...(startedAt ? { startedAt } : {}),
       ...(completedAt ? { completedAt } : {}),
     });
-    next.metadata = trimMetadataToBudget(
+    next.metadata = withStoredVerifications(
       syncExecutionAttemptMetadata(next.metadata ?? {}, execution, now),
+      existing,
       options,
     );
     next.events = appendEvent(
@@ -612,8 +601,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         next.id,
         nextEntry,
         expectedUpdatedAt,
-        options.ownerSlot.ownerId,
-        options.ownerSlot.now,
+        options.ownerSlot,
       );
       if (result === "owner_busy") {
         throw new Error(`Owner ${options.ownerSlot.ownerId} already has active Workboard work.`);
@@ -678,7 +666,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         }
         return { deleted: false };
       }
-      for (const entry of await this.subscriptionStore.entries()) {
+      for (const entry of await this.subscriptionStore.entries({ cardId })) {
         if (entry.value.subscription.cardId === cardId) {
           await this.subscriptionStore.delete(entry.key);
         }
@@ -777,7 +765,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     if (isActiveDependencyTarget(child, { allowStatusOnly: options.allowStatusOnlyActiveChild })) {
       throw new Error("active child cards cannot gain parent dependencies.");
     }
-    if (await this.dependsOn(parent.id, child.id)) {
+    if (await this.store.dependsOn(parent.id, child.id)) {
       throw new Error("dependency link would create a cycle.");
     }
     const linkTo = (card: WorkboardCard, targetCardId: string, type: "parent" | "child") => {
@@ -831,23 +819,6 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     return parentsDone ? "ready" : "todo";
   }
 
-  private async dependsOn(cardId: string, targetParentId: string): Promise<boolean> {
-    const cards = new Map((await this.list()).map((entry) => [entry.id, entry]));
-    const seen = new Set<string>();
-    const visit = (id: string): boolean => {
-      if (id === targetParentId) {
-        return true;
-      }
-      if (seen.has(id)) {
-        return false;
-      }
-      seen.add(id);
-      const card = cards.get(id);
-      return Boolean(card && cardParentIds(card).some(visit));
-    };
-    return visit(cardId);
-  }
-
   protected async recordOrchestrationCandidate(
     card: WorkboardCard,
     now: number,
@@ -896,4 +867,3 @@ export class WorkboardCardConflictError extends Error {
     this.name = "WorkboardCardConflictError";
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

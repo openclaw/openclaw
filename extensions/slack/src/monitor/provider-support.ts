@@ -9,8 +9,7 @@ import { formatSlackError } from "../errors.js";
 import type { SlackChannelResolution } from "../resolve-channels.js";
 import type { SlackUserResolution } from "../resolve-users.js";
 import type { SlackIdentityHealth } from "./enterprise-install.js";
-import { waitForSlackSocketDisconnect } from "./reconnect-policy.js";
-import { installSlackSocketModeEnvelopeGuard } from "./socket-mode-envelope.js";
+import { nextSlackAuthFailureState, waitForSlackSocketDisconnect } from "./reconnect-policy.js";
 
 type SlackAppConstructor = typeof import("@slack/bolt").App;
 type SlackHttpReceiverConstructor = typeof import("@slack/bolt").HTTPReceiver;
@@ -30,8 +29,6 @@ const SLACK_SOCKET_PONG_TIMEOUT_WARNING_PREFIX = "A pong wasn't received from th
 const SLACK_SOCKET_PING_TIMEOUT_WARNING_PREFIX = "A ping wasn't received from the server";
 const SLACK_SOCKET_LOG_LEVEL_IGNORED_WARNING_RE =
   /^The logLevel given to .+ was ignored as you also gave logger$/;
-// Socket Mode subscribes to undici's process-wide ping/pong diagnostics channels and warns on
-// every frame from a WebSocket built by another undici copy, such as core's.
 const SLACK_SOCKET_FOREIGN_DIAGNOSTICS_WARNING_RE =
   /^Received unexpected (?:ping|pong) diagnostics message format$/;
 
@@ -67,12 +64,35 @@ function installSlackNativeReconnectFailureObserver(
   receiver: InstanceType<SlackSocketModeReceiverConstructor>,
 ) {
   const client = receiver.client;
+  const start: typeof client.start = Reflect.get(client, "start");
+  const receiverStart: typeof receiver.start = Reflect.get(receiver, "start");
+  let receiverStarting = false;
+  Reflect.set(receiver, "start", function startReceiver(this: typeof receiver) {
+    receiverStarting = true;
+    try {
+      return receiverStart.call(this);
+    } finally {
+      receiverStarting = false;
+    }
+  });
+  Reflect.set(client, "start", function startSocket(this: typeof client) {
+    const attempt = start.call(this);
+    if (receiverStarting) {
+      return attempt;
+    }
+    return attempt.catch((error: unknown) => {
+      if (!Reflect.get(this, "shuttingDown")) {
+        this.emit(OPENCLAW_SLACK_SOCKET_START_FAILED_EVENT, error);
+      }
+    });
+  });
   Reflect.set(
     client,
     "delayReconnectAttempt",
     function patchedDelayReconnectAttempt(
       this: typeof client,
       callback: (this: typeof client) => Promise<unknown>,
+      signal?: AbortSignal,
     ) {
       const failureCount = Number(Reflect.get(this, "numOfConsecutiveReconnectionFailures") ?? 0);
       const nextFailureCount = failureCount + 1;
@@ -82,31 +102,28 @@ function installSlackNativeReconnectFailureObserver(
         (Number.isFinite(pingTimeoutMs) && pingTimeoutMs >= 0
           ? pingTimeoutMs
           : OPENCLAW_SLACK_CLIENT_PING_TIMEOUT_MS) * nextFailureCount;
-      const logger = Reflect.get(this, "logger") as { debug?: (message: string) => void };
-      logger?.debug?.(
-        `Before trying to reconnect, this client will wait for ${delayMs} milliseconds`,
-      );
       return new Promise((resolve, reject) => {
-        const reconnectTimer = setTimeout(() => {
-          Reflect.set(this, "reconnectionTimer", undefined);
-          if (Reflect.get(this, "shuttingDown")) {
-            logger?.debug?.("Client shutting down, will not attempt reconnect.");
+        const cancel = () => {
+          clearTimeout(Reflect.get(this, "reconnectionTimer"));
+          if (signal || callback === Reflect.get(this, "start")) {
             resolve(undefined);
-            return;
+          } else {
+            reject(new Error("Slack Socket Mode stopped during reconnect"));
           }
-          logger?.debug?.("Continuing with reconnect...");
+        };
+        if (Reflect.get(this, "shuttingDown")) {
+          cancel();
+          return;
+        }
+        this.once("disconnecting", cancel);
+        const reconnectTimer = setTimeout(() => {
+          this.off("disconnecting", cancel);
+          Reflect.set(this, "reconnectionTimer", undefined);
           this.emit("reconnecting");
           callback.call(this).then(resolve, (error: unknown) => {
-            if (callback === Reflect.get(this, "start")) {
-              this.emit(OPENCLAW_SLACK_SOCKET_START_FAILED_EVENT, error);
-              resolve(undefined);
-              return;
-            }
             reject(toErrorObject(error, "Non-Error rejection"));
           });
         }, delayMs);
-        // SocketModeClient.disconnect() clears this field. Keep the patched
-        // scheduler on the SDK's lifecycle so a stopped app cannot reconnect.
         Reflect.set(this, "reconnectionTimer", reconnectTimer);
       });
     },
@@ -184,7 +201,24 @@ export function publishSlackConnectedStatus(
   );
 }
 
-export function publishSlackBlockedStatus(
+export function trackSlackAuthFailure(
+  failure: unknown,
+  phase: string,
+  setStatus: ((next: Record<string, unknown>) => void) | undefined,
+  logError: (message: string) => void,
+  state: { consecutiveInvalidAuth: number },
+): void {
+  const auth = nextSlackAuthFailureState(failure, state.consecutiveInvalidAuth);
+  state.consecutiveInvalidAuth = auth.consecutiveInvalidAuth;
+  if (auth.decision !== "terminal") {
+    return;
+  }
+  publishSlackBlockedStatus(setStatus, failure);
+  logError(`slack ${phase} (${formatSlackError(failure)})`);
+  throw failure instanceof Error ? failure : new Error(formatSlackError(failure));
+}
+
+function publishSlackBlockedStatus(
   setStatus: ((next: Record<string, unknown>) => void) | undefined,
   error: unknown,
 ) {
@@ -201,11 +235,11 @@ export function publishSlackBlockedStatus(
 export function publishSlackDisconnectedStatus(
   setStatus?: (next: Record<string, unknown>) => void,
   error?: unknown,
+  at = Date.now(),
 ) {
   if (!setStatus) {
     return;
   }
-  const at = Date.now();
   const message = error ? formatSlackError(error) : undefined;
   setStatus({
     connected: false,
@@ -336,20 +370,50 @@ export function createSlackBoltApp(params: {
   let socketClient: InstanceType<SlackSocketModeReceiverConstructor>["client"] | undefined;
   if (params.slackMode === "socket") {
     const socketReceiver = new params.interop.SocketModeReceiver(socketModeReceiverOptions);
-    socketClient = socketReceiver.client;
-    // Slack's declarations hide the private acknowledgement sender's signature.
-    // Validate and bind the SDK method before constructing the receive guard.
-    const send: unknown = Reflect.get(socketClient, "send");
+    const client = socketReceiver.client;
+    socketClient = client;
+    const send: unknown = Reflect.get(client, "send");
     if (typeof send !== "function") {
       throw new Error("Slack Socket Mode client requires the SDK acknowledgement sender.");
     }
-    installSlackSocketModeEnvelopeGuard(
-      socketClient,
-      async (envelopeId) => {
-        await send.call(socketClient, envelopeId);
-      },
-      socketModeLogger,
-    );
+    const acknowledge = async (envelopeId: string, socket: unknown) => {
+      await send.call(client, envelopeId, undefined, socket);
+    };
+    const dispatchers = client.listeners("ws_message");
+    for (const dispatch of dispatchers) {
+      client.off("ws_message", dispatch);
+    }
+    client.on("ws_message", (data: string | ArrayBuffer, isBinary: boolean, socket: unknown) => {
+      if (!isBinary) {
+        let envelope: Record<string, unknown> | undefined;
+        try {
+          envelope = asRecord(
+            JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)),
+          );
+        } catch {}
+        const payload = asRecord(envelope?.payload);
+        const event = asRecord(payload?.event);
+        if (envelope?.type === "events_api" && !normalizeOptionalString(event?.type)) {
+          socketModeLogger.warn(
+            payload?.type === "app_rate_limited"
+              ? "Slack Events API delivery is rate limited; acknowledging the control notification."
+              : "Ignoring a Slack Events API envelope without an event type.",
+          );
+          const envelopeId = normalizeOptionalString(envelope.envelope_id);
+          if (envelopeId) {
+            void acknowledge(envelopeId, socket).catch(() => {
+              socketModeLogger.warn(
+                "Could not acknowledge the event-less Slack envelope; Slack may retry.",
+              );
+            });
+          }
+          return;
+        }
+      }
+      for (const dispatch of dispatchers) {
+        dispatch.call(client, data, isBinary, socket);
+      }
+    });
     installSlackNativeReconnectFailureObserver(socketReceiver);
     receiver = socketReceiver;
   } else if (params.slackMode === "http") {
@@ -366,9 +430,6 @@ export function createSlackBoltApp(params: {
     token: params.token,
     clientOptions: params.clientOptions,
     ignoreSelf: false,
-    // Bolt eagerly starts an auth.test promise in the constructor when token
-    // verification is enabled. Invalid tokens can reject before any listener
-    // consumes that promise, tripping OpenClaw's fatal unhandled-rejection path.
     tokenVerificationEnabled: false,
     receiver: appReceiver,
   });
@@ -403,7 +464,7 @@ export async function startSlackSocketAndWaitForDisconnect(params: {
     return value;
   });
   try {
-    await Promise.resolve(params.app.start());
+    await params.app.start();
     if (params.abortSignal?.aborted) {
       return null;
     }
@@ -433,11 +494,7 @@ function isMissingSocketStartErrorDetail(err: unknown): boolean {
   );
 }
 
-export async function gracefulStopSlackApp(app: { stop: () => unknown }, socketClient?: object) {
-  if (socketClient) {
-    // Fence ping-timeout reconnects before Bolt begins asynchronous shutdown (#56508).
-    Reflect.set(socketClient, "shuttingDown", true);
-  }
+export async function gracefulStopSlackApp(app: { stop: () => unknown }) {
   await Promise.resolve(app.stop()).catch(() => undefined);
 }
 
@@ -450,12 +507,8 @@ function formatSlackResolvedLabel(params: {
   const extras = params.extra?.filter(Boolean) ?? [];
   const display = params.name ?? params.id;
   if (params.input === params.id && !params.name && extras.length === 0) {
-    // An id that resolved to itself with no display name says nothing; omit it
-    // so startup summaries only list lookups that translated something. Bare
-    // names that resolved to an id stay logged even when name === input.
     return null;
   }
-  // Show the raw id only when neither the input nor the display already is it.
   const details = [
     ...(params.input === params.id || display === params.id ? [] : [`id:${params.id}`]),
     ...extras,

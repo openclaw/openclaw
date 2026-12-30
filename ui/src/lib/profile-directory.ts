@@ -11,7 +11,6 @@ import type { IdentityAvatarInput } from "./identity-avatar.ts";
 
 const directories = new WeakMap<ApplicationGateway, ProfileDirectory>();
 
-/** The authorized people directory is shared by avatars, person cards, and assignment menus. */
 export function profileDirectory(gateway: ApplicationGateway): ProfileDirectory {
   let directory = directories.get(gateway);
   if (!directory) {
@@ -21,11 +20,8 @@ export function profileDirectory(gateway: ApplicationGateway): ProfileDirectory 
   return directory;
 }
 
-/** Uploads and email-backed Gravatar both resolve through the versioned profile route. */
 export function profileAvatarUrl(profile: UserProfile | undefined): string | undefined {
-  return profile?.hasAvatar || profile?.emails.length
-    ? buildControlUiUserAvatarPath(profile.id, profile.updatedAt)
-    : undefined;
+  return profile ? buildControlUiUserAvatarPath(profile.id, profile.updatedAt) : undefined;
 }
 
 class ProfileDirectory {
@@ -105,11 +101,13 @@ class ProfileDirectory {
     const self = this.gateway.snapshot.selfUser;
     return {
       ...identity,
-      // Published presence/upload URLs can be newer than the cached directory.
       profileAvatarUrl:
         identity.profileAvatarUrl?.trim() ||
         (self?.identity?.id === identity.identity.id ? self.avatarUrl : undefined) ||
-        profileAvatarUrl(this.get(identity.identity.id)),
+        profileAvatarUrl(this.get(identity.identity.id)) ||
+        (!hasOperatorReadAccess(this.gateway.snapshot.hello?.auth ?? null)
+          ? buildControlUiUserAvatarPath(identity.identity.id)
+          : undefined),
     };
   }
 

@@ -1,8 +1,11 @@
 import {
   WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
+  WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
   type WorkerAdmissionHandshake,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
+import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import type { WorkerProfile, WorkerSshEndpoint } from "../../plugins/types.js";
 import type { WorkerDispatchEnvironmentService } from "./placement-dispatch-failure.js";
 import type { createWorkerPlacementDispatchService } from "./placement-dispatch.js";
@@ -31,6 +34,8 @@ export type DispatchStage =
 
 export const BUNDLE_HASH = "a".repeat(64);
 export const MANIFEST_REF = `sha256:${"b".repeat(64)}`;
+export const PLACEMENT_CREATED_AT_MS = 1_000;
+
 export const REQUEST: WorkerDispatchRequest = {
   sessionId: "session-1",
   sessionKey: "agent:main:session-1",
@@ -54,7 +59,7 @@ export async function seedProvisioningPlacement(
   });
 }
 
-export async function seedSyncingPlacement(
+async function seedSyncingPlacement(
   store: PlacementStore,
   environmentId: string,
   executionMode: WorkerDispatchRequest["executionMode"] = REQUEST.executionMode,
@@ -109,7 +114,7 @@ export async function seedActivePlacement(
 
 export function createDispatchEnvironmentFixtures(generation = 1) {
   const environmentId = deriveEnvironmentIntent(
-    `session-dispatch:${REQUEST.sessionId}:${generation}`,
+    `session-dispatch:${REQUEST.sessionId}:${PLACEMENT_CREATED_AT_MS}:${generation}`,
   ).environmentId;
   const profileSnapshot: WorkerProfile = { settings: { region: "test" } };
   const bootstrapReceipt: WorkerAdmissionHandshake = {
@@ -118,6 +123,9 @@ export function createDispatchEnvironmentFixtures(generation = 1) {
     protocolFeatures: [
       WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
       WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
+      WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
+      WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
+      WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
     ],
   };
   const sshEndpoint: WorkerSshEndpoint = {
@@ -133,6 +141,8 @@ export function createDispatchEnvironmentFixtures(generation = 1) {
     profileId: "development",
     profileSnapshot,
     provisionOperationId: `provision:${environmentId}`,
+    resourceReceipt: null,
+    retention: null,
     nodeSetupId: null,
     nodeDeviceId: null,
     sharedHost: false,

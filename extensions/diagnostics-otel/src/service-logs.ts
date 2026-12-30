@@ -14,15 +14,18 @@ import {
   securitySeverityText,
   writeStdoutDiagnosticLogRecord,
 } from "./service-attributes.js";
-import {
-  LOG_RECORD_EXPORT_FAILURE_REPORT_INTERVAL_MS,
-  MAX_OTEL_LOG_BODY_CHARS,
-} from "./service-constants.js";
 import { normalizeOtelLogString } from "./service-content-normalization.js";
-import { observeOtlpExporterHealth, type ExporterHealthUpdate } from "./service-exporter-health.js";
+import {
+  OTLP_HEALTH_LOG_PREFIX,
+  observeOtlpExporterHealth,
+  type ExporterHealthUpdate,
+} from "./service-exporter-health.js";
 import { errorCategory, formatError } from "./service-exporter.js";
 import { contextForTraceContext, normalizedTrustedTraceContext } from "./service-trace-context.js";
 import type { OtelHttpAgentFactory, OtelHttpAgentOptions, OtelLogger } from "./service-types.js";
+
+const MAX_OTEL_LOG_BODY_CHARS = 4 * 1024;
+const LOG_RECORD_EXPORT_FAILURE_REPORT_INTERVAL_MS = 60_000;
 
 const LOG_SEVERITY_MAP: Record<string, SeverityNumber> = {
   TRACE: 1 as SeverityNumber,
@@ -76,7 +79,7 @@ export function createDiagnosticsLogExporter(params: {
         ...(headers ? { headers } : {}),
         ...(logHttpAgentOptions ? { httpAgentOptions: logHttpAgentOptions } : {}),
       }),
-      { emitExporterEvent, signal: "logs" },
+      { emitExporterEvent, signal: "logs", logger, url: logUrl },
     );
     const logProcessor = new BatchLogRecordProcessor({
       exporter: logExporter,
@@ -161,7 +164,7 @@ export function createDiagnosticsLogExporter(params: {
         body,
         severityText,
         severityNumber: LOG_SEVERITY_MAP[severityText] ?? (9 as SeverityNumber),
-        attributes: redactOtelAttributes(attributes),
+        attributes: redactOtelAttributes(attributes, evt.type === "log.record" && !captureContent),
         timestamp: evt.ts,
       };
       const logContext = contextForTraceContext(traceContext);
@@ -171,6 +174,13 @@ export function createDiagnosticsLogExporter(params: {
       for (const transport of activeTransports) {
         try {
           if (transport === "otlp-http-protobuf") {
+            if (
+              evt.type === "log.record" &&
+              evt.attributes?.subsystem === "plugins" &&
+              evt.message.startsWith(OTLP_HEALTH_LOG_PREFIX)
+            ) {
+              continue;
+            }
             otelLogger?.emit(logRecord);
           } else {
             writeStdoutDiagnosticLogRecord({

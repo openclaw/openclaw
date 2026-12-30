@@ -1,7 +1,5 @@
-// Bundled-discovery compatibility is machine-owned upgrade state.
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
-import { isStateDatabaseReadAdmissionInvalidatedError } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   getActiveOpenClawStateDatabaseReadSnapshot,
   getActiveOpenClawStateDatabaseReadSnapshotAsync,
@@ -14,11 +12,11 @@ import {
   resolveActivePluginInstallRoots,
 } from "./install-root-context.js";
 import {
+  assertPluginCacheCurrent,
   getPluginCache,
   getPluginCacheRetirementSignal,
   getProcessPluginCache,
   preparePluginCacheFact,
-  PluginCacheFactInvalidatedError,
 } from "./plugin-cache.js";
 import { registerPluginMetadataProcessMemoLifecycleClear } from "./plugin-metadata-lifecycle.js";
 import { readPluginMetadataStateRow } from "./plugin-metadata-state-worker.js";
@@ -27,24 +25,6 @@ type BundledDiscoveryMode = "compat" | "allowlist" | undefined;
 
 function parseBundledDiscoveryMode(value: unknown): BundledDiscoveryMode {
   return value === "compat" || value === "allowlist" ? value : undefined;
-}
-
-function readBundledDiscoveryFact<T>(read: () => T): T {
-  try {
-    return read();
-  } catch (error) {
-    return throwBundledDiscoveryReadError(error);
-  }
-}
-
-function throwBundledDiscoveryReadError(error: unknown): never {
-  if (isStateDatabaseReadAdmissionInvalidatedError(error)) {
-    throw new PluginCacheFactInvalidatedError(
-      "Plugin discovery read admission changed during preparation; retry the operation.",
-      { cause: error },
-    );
-  }
-  throw error;
 }
 
 function resolveBundledDiscoveryOptions(
@@ -66,17 +46,14 @@ export function readBundledDiscoveryMode(
   behavior: { artifactPreservingReadOnly?: boolean } = {},
 ): "compat" | "allowlist" | undefined {
   const resolvedOptions = resolveBundledDiscoveryOptions(options);
-  const value = readBundledDiscoveryFact(() =>
-    readConfigMachineState<unknown>("plugins.bundledDiscovery", resolvedOptions, behavior),
+  const value = readConfigMachineState<unknown>(
+    "plugins.bundledDiscovery",
+    resolvedOptions,
+    behavior,
   );
   return parseBundledDiscoveryMode(value);
 }
 
-// Single-slot process memo keyed by the resolved state-database path: the mode
-// is machine-owned upgrade state that only changes through doctor/restart, and
-// per-plugin activation must not open SQLite once per decision. The key keeps
-// interleaved isolated scopes (agent execution, doctor lint) from inheriting
-// another root's cached mode; the reads honor the active install-root context.
 const discoveryState = resolveGlobalSingleton<{
   memoized?: { key: string; value: BundledDiscoveryMode };
   snapshotModes: WeakMap<object, { value: BundledDiscoveryMode }>;
@@ -95,11 +72,6 @@ function resolveBundledDiscoveryMemoKey(env: NodeJS.ProcessEnv): string {
   return resolveOpenClawStateSqlitePath(scopedEnv);
 }
 
-/**
- * Callers loading a registry with an explicit env pass it so the mode comes
- * from that env's state root; omitting it reads the process root. Pinned
- * install roots win over both, matching readBundledDiscoveryMode.
- */
 export function readBundledDiscoveryModeMemoized(
   env: NodeJS.ProcessEnv = process.env,
   behavior: { artifactPreservingReadOnly?: boolean } = {},
@@ -108,12 +80,9 @@ export function readBundledDiscoveryModeMemoized(
   const options = env === process.env ? {} : { env };
   const snapshot =
     behavior.artifactPreservingReadOnly || isArtifactPreservingStateRead()
-      ? readBundledDiscoveryFact(() =>
-          getActiveOpenClawStateDatabaseReadSnapshot(resolveBundledDiscoveryOptions(options)),
-        )
+      ? getActiveOpenClawStateDatabaseReadSnapshot(resolveBundledDiscoveryOptions(options))
       : undefined;
   if (snapshot || behavior.artifactPreservingReadOnly) {
-    // Reuse policy only for these private bytes; it must never replace the live memo.
     const prepared = snapshot && discoveryState.snapshotModes.get(snapshot);
     if (prepared) {
       return prepared.value;
@@ -129,13 +98,13 @@ export function readBundledDiscoveryModeMemoized(
     const owner = getPluginCache();
     const prepared = owner.preparedBundledDiscoveryModes.get(key);
     if (prepared && "value" in prepared) {
-      getPluginCacheRetirementSignal(owner).throwIfAborted();
+      assertPluginCacheCurrent(getPluginCacheRetirementSignal(owner));
       discoveryState.memoized = { key, value: prepared.value.value };
     } else {
       discoveryState.memoized = {
         key,
         value: readPreparedValue
-          ? parseBundledDiscoveryMode(readBundledDiscoveryFact(() => readPreparedValue(key)))
+          ? parseBundledDiscoveryMode(readPreparedValue(key))
           : readBundledDiscoveryMode(env === process.env ? {} : { env }),
       };
     }
@@ -143,7 +112,6 @@ export function readBundledDiscoveryModeMemoized(
   return discoveryState.memoized.value;
 }
 
-/** Prepare the same machine-owned fact for synchronous metadata derivation. */
 export async function prepareBundledDiscoveryMode(
   env: NodeJS.ProcessEnv = process.env,
   readPreparedRow?: (databasePath: string) => Promise<{ value_json: string } | undefined>,
@@ -152,13 +120,10 @@ export async function prepareBundledDiscoveryMode(
   const key = resolveBundledDiscoveryMemoKey(env);
   const options = resolveBundledDiscoveryOptions({ env });
   const snapshot = isArtifactPreservingStateRead()
-    ? await getActiveOpenClawStateDatabaseReadSnapshotAsync(options).catch(
-        throwBundledDiscoveryReadError,
-      )
+    ? await getActiveOpenClawStateDatabaseReadSnapshotAsync(options)
     : undefined;
   if (snapshot) {
     const existing = discoveryState.snapshotModes.get(snapshot);
-    // The read worker retains these snapshot bytes; derivation consumes its result locally.
     let value = existing?.value;
     if (!existing) {
       const row = readPreparedRow
@@ -168,8 +133,6 @@ export async function prepareBundledDiscoveryMode(
     }
     const activate = () => {
       discoveryState.snapshotModes.set(snapshot, { value });
-      // Startup adopts this operation cache after releasing its private snapshot.
-      // Private inspection must not replace an already live process fact.
       if (owner.kind === "operation") {
         owner.preparedBundledDiscoveryModes.set(key, { value: { value, generation: owner } });
       }
@@ -191,24 +154,16 @@ export async function prepareBundledDiscoveryMode(
           );
       value = parseBundledDiscoveryMode(row ? JSON.parse(row.value_json) : undefined);
     }
-    // Keep the SDK-reachable fact shape without a separate invalidation generation.
     return { value, generation: owner };
   });
   const activate = () => {
     prepared.assertCurrent();
-    // Another root may use the single-slot memo while preparation awaits its row.
-    // Reuse this operation's captured fact for the following synchronous derivation.
     discoveryState.memoized = { key, value: prepared.value.value };
   };
   activate();
   return activate;
 }
 
-/**
- * Clears the memo after a machine-state write so same-process readers observe
- * the new mode. Without this, doctor's migration could cache the pre-migration
- * absent mode and rebuild plugin indexes against stale strict-gate decisions.
- */
 export function clearBundledDiscoveryModeMemo(): void {
   discoveryState.memoized = undefined;
   discoveryState.snapshotModes = new WeakMap();

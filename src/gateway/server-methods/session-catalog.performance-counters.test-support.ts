@@ -70,10 +70,8 @@ const empty = () => ({
   fileOpenCalls: 0,
   ownershipFileOpenCalls: 0,
   nativeRpcCalls: 0,
-  nativeThreadListCalls: 0,
 });
 
-/** Call-through instrumentation records counts only, never SQLite or RPC result objects. */
 export function createCatalogIoCounters() {
   let counts = empty();
   let ownershipFile: Pick<fsSync.BigIntStats, "dev" | "ino"> | undefined;
@@ -88,7 +86,6 @@ export function createCatalogIoCounters() {
       const current = fsSync.fstatSync(fd, { bigint: true });
       return current.dev === ownershipFile.dev && current.ino === ownershipFile.ino;
     } catch {
-      // Instrumentation must leave descriptor errors to the original operation.
       return false;
     }
   };
@@ -155,16 +152,14 @@ export function createCatalogIoCounters() {
   return {
     snapshot,
     observeOwnershipFile(pathname: string) {
-      // Classify the acquired lease's physical file, independently of bundled module identities.
       ownershipFile = fsSync.statSync(pathname, { bigint: true });
     },
     catalogPersisted: catalogPersistence.promise,
-    nativeRequest(method: string) {
+    nativeRequest(_method: string) {
       if (!workerCounter.enabled) {
         return;
       }
       counts.nativeRpcCalls++;
-      counts.nativeThreadListCalls += Number(method === "thread/list");
     },
     begin() {
       counts = empty();

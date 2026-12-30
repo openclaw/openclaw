@@ -1,26 +1,26 @@
 import { vi } from "vitest";
-import type { runSubagentAnnounceFlow } from "../../agents/subagents/announce/subagent-announce.js";
-import type { maybeWakeRequesterAfterAllChildrenSettled } from "../../agents/subagents/announce/subagent-announce.requester-settle-wake.js";
+import type * as Announce from "../../agents/subagents/announce/subagent-announce.js";
+import type * as Wake from "../../agents/subagents/announce/subagent-announce.requester-settle-wake.js";
+import type * as StateStore from "../../state/openclaw-state-worker-store.js";
 import type { callGateway } from "../call.js";
 
 const subagentRegistryMocks = vi.hoisted(() => ({
   registryCallGateway: vi.fn<typeof callGateway>().mockResolvedValue({ status: "pending" }),
-  registryAnnounce: vi.fn<typeof runSubagentAnnounceFlow>(),
-  registryWake: vi.fn<typeof maybeWakeRequesterAfterAllChildrenSettled>(),
+  registryAnnounce: vi.fn<typeof Announce.runSubagentAnnounceFlow>(),
+  registryWake: vi.fn<typeof Wake.maybeWakeRequesterAfterAllChildrenSettled>(),
   registryWrite: vi.fn<() => void>(),
   pendingWakeRoots: new Set<Promise<void>>(),
 }));
 
 export { subagentRegistryMocks };
 
-vi.mock("../server-recovery-runtime-context.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../server-recovery-runtime-context.js")>()),
+vi.mock("../server-lifecycle-runtime-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server-lifecycle-runtime-context.js")>()),
   bindGatewayLifecycleRequest: () => subagentRegistryMocks.registryCallGateway,
 }));
 
 vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../state/openclaw-state-worker-store.js")>();
+  const actual = await importOriginal<typeof StateStore>();
   return {
     ...actual,
     runOpenClawStateWorkerOperation: (
@@ -43,8 +43,7 @@ vi.mock("../../state/openclaw-state-worker-store.js", async (importOriginal) => 
 });
 
 vi.mock("../../agents/subagents/announce/subagent-announce.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../../agents/subagents/announce/subagent-announce.js")>();
+  const actual = await importOriginal<typeof Announce>();
   return {
     ...actual,
     runSubagentAnnounceFlow: (...args: Parameters<typeof actual.runSubagentAnnounceFlow>) =>
@@ -57,10 +56,7 @@ vi.mock("../../agents/subagents/announce/subagent-announce.js", async (importOri
 vi.mock(
   "../../agents/subagents/announce/subagent-announce.requester-settle-wake.js",
   async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import("../../agents/subagents/announce/subagent-announce.requester-settle-wake.js")
-      >();
+    const actual = await importOriginal<typeof Wake>();
     const { captureGatewayRootWorkReleaseObserver } =
       await import("../../process/gateway-work-admission.js");
     return {
@@ -68,7 +64,6 @@ vi.mock(
       maybeWakeRequesterAfterAllChildrenSettled: (
         ...args: Parameters<typeof actual.maybeWakeRequesterAfterAllChildrenSettled>
       ) => {
-        // Cleanup publication precedes this detached wake's worker reads and final release.
         const observeRelease = captureGatewayRootWorkReleaseObserver();
         if (observeRelease) {
           const released = new Promise<void>((resolve) => {
@@ -85,7 +80,6 @@ vi.mock(
   },
 );
 
-// Handler fixtures own no browser sessions or standalone plugin runtime.
 vi.mock("../../browser-lifecycle-cleanup.js", () => ({
   cleanupBrowserSessionsForLifecycleEnd: async () => {},
 }));

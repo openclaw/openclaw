@@ -1,4 +1,3 @@
-// Elevenlabs tests cover elevenlabs plugin behavior.
 import {
   registerProviderPlugin,
   requireRegisteredProvider,
@@ -11,7 +10,6 @@ import {
 import { isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
 import { describe, expect, it } from "vitest";
 import plugin from "./index.js";
-import { elevenLabsMediaUnderstandingProvider } from "./media-understanding-provider.js";
 
 const ELEVENLABS_KEY = process.env.ELEVENLABS_API_KEY ?? "";
 const LIVE = isLiveTestEnabled(["ELEVENLABS_LIVE_TEST"]);
@@ -43,6 +41,8 @@ describeLive("elevenlabs plugin live", () => {
   }, 60_000);
 
   it("transcribes synthesized speech through the media provider", async () => {
+    const { mediaProviders } = await registerElevenLabsPlugin();
+    const provider = requireRegisteredProvider(mediaProviders, "elevenlabs");
     const phrase = "Testing OpenClaw ElevenLabs speech to text integration OK.";
     const audio = await synthesizeElevenLabsLiveSpeech({
       text: phrase,
@@ -51,7 +51,7 @@ describeLive("elevenlabs plugin live", () => {
       timeoutMs: 30_000,
     });
 
-    const transcript = await elevenLabsMediaUnderstandingProvider.transcribeAudio?.({
+    const transcript = await provider.transcribeAudio?.({
       buffer: audio,
       fileName: "elevenlabs-live.mp3",
       mime: "audio/mpeg",

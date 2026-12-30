@@ -42,6 +42,8 @@ import {
   preserveCodexNativeSubagentSubmissions,
   readCurrentCodexAppServerBinding,
   prepareCurrentCodexAppServerBindingRead,
+  prepareCodexNativeSubagentBindingGuard,
+  prepareCodexBindingGuard,
   readCurrentCodexAppServerBindingAsync,
   readCurrentCodexAppServerBindings,
   readCurrentCodexNativeSubagentSubmissions,
@@ -126,7 +128,6 @@ type CodexAppServerBindingMutation =
 
 export type CodexSessionGenerationRetirementResult = "applied" | "absent" | "conflict";
 
-/** Attempt cleanup may only clear the physical owner captured before its awaited work. */
 export async function clearCodexBindingForClient(
   store: CodexAppServerBindingStore,
   identity: CodexAppServerBindingIdentity,
@@ -149,24 +150,30 @@ function bindingLeaseLostError(key: string, cause?: unknown): Error {
 }
 
 export type CodexAppServerBindingStore = {
-  /** Durable ownership rows kept separate from replaceable session bindings. */
   managedThreads?: CodexManagedThreadStore;
-  /** Final synchronous effect guard; prepare ordinary reads through readAsync. */
   read(identity: CodexAppServerBindingIdentity): CodexAppServerThreadBinding | undefined;
   readAsync(
     identity: CodexAppServerBindingIdentity,
   ): Promise<CodexAppServerThreadBinding | undefined>;
-  /** Retain current committed binding facts for a synchronous effect guard. */
   prepareRead(
     identity: CodexAppServerBindingIdentity,
   ): ReturnType<typeof prepareCurrentCodexAppServerBindingRead>;
-  /** Fresh worker-backed acquisition with row-ordered binding validation. */
+  prepareNativeSubagentGuard(
+    identity: CodexAppServerBindingIdentity,
+    owner: CodexNativeSubagentHistoryOwner,
+  ): ReturnType<typeof prepareCodexNativeSubagentBindingGuard>;
+  prepareGuard(
+    identity: CodexAppServerBindingIdentity,
+    assertBinding: (binding: CodexAppServerThreadBinding | undefined) => void,
+  ): ReturnType<typeof prepareCodexBindingGuard>;
   readMany: (
     identities: readonly CodexAppServerBindingIdentity[],
   ) => AsyncGenerator<CodexAppServerThreadBinding | undefined, undefined, void>;
   readNativeSubagentAssignments?(
     identity: CodexAppServerBindingIdentity,
     owner: CodexNativeSubagentHistoryOwner,
+    childThreadId?: string,
+    onAcknowledged?: (entry: CodexNativeSubagentPendingAssignment) => void,
   ): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
   readNativeSubagentSubmissions(
     identity: CodexAppServerBindingIdentity,
@@ -216,13 +223,10 @@ export type CodexAppServerBindingStore = {
 type CodexSessionGenerationReclaimParams = {
   identity: Extract<CodexAppServerBindingIdentity, { kind: "session" }>;
   config?: OpenClawConfig;
-  storePath?: string;
   assertCurrent?: () => void;
   bindingStore: CodexAppServerBindingStore;
-  reclaimStale?: boolean;
 };
 
-/** Builds the terminal coordination error used when a newer OpenClaw session owns the binding. */
 export function createCodexSessionGenerationSupersededError(
   sessionId: string,
 ): AgentHarnessSessionSupersededError {
@@ -231,7 +235,6 @@ export function createCodexSessionGenerationSupersededError(
   );
 }
 
-/** Lets the authoritative OpenClaw session generation claim a stale stable binding row. */
 export async function reclaimCurrentCodexSessionGeneration(
   params: CodexSessionGenerationReclaimParams,
 ): Promise<boolean> {
@@ -243,7 +246,6 @@ export async function reclaimCurrentCodexSessionGeneration(
   });
 }
 
-/** Resolve continuity before selecting native queues, catalogs, or connections. */
 export async function resolveCodexSessionBinding(params: {
   bindingStore: CodexAppServerBindingStore;
   identity: CodexAppServerBindingIdentity;
@@ -277,14 +279,12 @@ export async function resolveCodexSessionBinding(params: {
   });
 }
 
-/** Creates the single binding facade owned by the Codex plugin runtime. */
 export function createCodexAppServerBindingStore(
   state: CodexBindingStateStore,
 ): CodexAppServerBindingStore {
   const lifecycle = createNativeSessionBindingLifecycleV2<StoredCodexAppServerBinding>(
     {
       lookup: (key) => state.asyncReads.lookup(key),
-      // Only custom legacy adapters use this; canonical worker stores publish pinned lease facts.
       assertLeaseCurrent: (key, token) => {
         const raw = state.lookup(key);
         const current = readStoredCodexAppServerBinding(raw);
@@ -385,8 +385,6 @@ export function createCodexAppServerBindingStore(
           if (!ownsStoredSessionGeneration(identity, current)) {
             return { result: "conflict" as const };
           }
-          // Retirement is idempotent, but reset cannot clear a same-id deletion fence.
-          // Only the authoritative session-store reclaim path can prove an in-place reset.
           if (current.state === "cleared" && current.retired === true) {
             return { result: mode === "retire" ? ("applied" as const) : ("conflict" as const) };
           }
@@ -413,26 +411,47 @@ export function createCodexAppServerBindingStore(
     read: (identity) => readCurrentCodexAppServerBinding(state, identity),
     readAsync: (identity) => readCurrentCodexAppServerBindingAsync(state.asyncReads, identity),
     prepareRead: (identity) => prepareCurrentCodexAppServerBindingRead(state, identity),
+    prepareNativeSubagentGuard: (identity, owner) =>
+      prepareCodexNativeSubagentBindingGuard(state, identity, owner),
+    prepareGuard: (identity, assertBinding) =>
+      prepareCodexBindingGuard(state, identity, assertBinding),
     readMany: (identities) => readCurrentCodexAppServerBindings(state.asyncReads, identities),
-    readNativeSubagentAssignments: (identity, owner) =>
-      readCurrentNativePendingAssignments(state.asyncReads, identity, owner),
+    readNativeSubagentAssignments: (...args) =>
+      readCurrentNativePendingAssignments(state.asyncReads, ...args),
     readNativeSubagentSubmissions: (identity, owner) =>
       readCurrentCodexNativeSubagentSubmissions(state.asyncReads, identity, owner),
 
     async hasOtherThreadOwner(threadId, currentIdentity) {
       const currentKey = currentIdentity ? bindingStoreKey(currentIdentity) : undefined;
-      return (await state.asyncReads.entries()).some(({ key, value }) => {
-        const stored = readStoredCodexAppServerBinding(value);
-        if (!stored) {
-          throw new Error(`Invalid Codex app-server binding row: ${key}`);
+      const limit = 2;
+      let after: string | undefined;
+      for (;;) {
+        const matches = await state.asyncReads.entriesInKeyRange({
+          keyStartInclusive: after ?? "conversation:",
+          keyEndExclusive: "session;",
+          exclusiveStart: after !== undefined,
+          limit,
+          valueFilter: { path: "$.binding.threadId", equals: threadId },
+        });
+        for (const { key, value } of matches) {
+          const stored = readStoredCodexAppServerBinding(value);
+          if (!stored) {
+            throw new Error(`Invalid Codex app-server binding row: ${key}`);
+          }
+          if (
+            stored.state === "active" &&
+            (key !== currentKey ||
+              (currentIdentity?.kind === "session" &&
+                stored.sessionId !== currentIdentity.sessionId.trim()))
+          ) {
+            return true;
+          }
         }
-        const isCurrentOwner =
-          currentIdentity !== undefined &&
-          key === currentKey &&
-          (currentIdentity.kind === "conversation" ||
-            stored.sessionId === currentIdentity.sessionId.trim());
-        return stored.state === "active" && stored.binding.threadId === threadId && !isCurrentOwner;
-      });
+        if (matches.length < limit) {
+          return false;
+        }
+        after = matches.at(-1)?.key;
+      }
     },
 
     async prepareSessionGenerationReclaim(identity) {
@@ -463,8 +482,6 @@ export function createCodexAppServerBindingStore(
     async mutate(identity, mutation, assertCurrent, authority) {
       return await lifecycle.withMutation(async () => {
         const key = bindingStoreKey(identity);
-        // A retained legacy sidecar may be revisited by doctor after runtime
-        // clear. Keep provenance so migration cannot resurrect its stale thread.
         const retainLegacyClear =
           mutation.kind === "clear" && key.startsWith("conversation:legacy-");
         return await lifecycle.transact(
@@ -498,11 +515,8 @@ export function createCodexAppServerBindingStore(
                     result: current.state !== "cleared" || current.retired !== true,
                   };
                 }
-                // The authoritative session-store check proves this same-id fence
-                // belongs to the previous in-place lifecycle, not live work.
               } else if (
                 current.sessionId !== mutation.expectedPreviousSessionId ||
-                // Only explicit supervision adoption can transfer private user-home ownership.
                 (current.state === "active" && current.binding.connectionScope === "supervision")
               ) {
                 return { result: false };
@@ -533,8 +547,6 @@ export function createCodexAppServerBindingStore(
               mutation.binding.connectionScope !== "supervision" &&
               mutation.binding.threadId !== mutation.expectedThreadId;
             if (
-              // Recheck the physical owner on every CAS retry. Explicit undefined
-              // pins an absent legacy client ID; lifecycle operations omit the field.
               ((mutation.kind === "patch" || mutation.kind === "clear") &&
                 Object.hasOwn(mutation, "clientId") &&
                 mutation.clientId !== active?.binding.clientId) ||
@@ -612,6 +624,10 @@ export function createCodexAppServerBindingStore(
                 state: "active",
                 binding,
                 ...(nativeSubagentAssignments !== undefined ? { nativeSubagentAssignments } : {}),
+                ...(nativeSubagentAssignments !== undefined &&
+                active?.nativeSubagentAcknowledgements !== undefined
+                  ? { nativeSubagentAcknowledgements: active.nativeSubagentAcknowledgements }
+                  : {}),
                 ...(nativeSubagentSubmissions !== undefined ? { nativeSubagentSubmissions } : {}),
                 ...storedSessionGeneration(identity, current),
                 ...preserveNativeTaskImport(current),
@@ -619,10 +635,6 @@ export function createCodexAppServerBindingStore(
               },
             };
           },
-          // Plain clears may expire immediately: a stale generation that re-sets
-          // the key afterwards is fenced by ownsStoredSessionGeneration on read
-          // and displaced via reclaim-generation; durable stable-key fences come
-          // from retireSessionGeneration, not runtime clears.
           (next) =>
             mutation.kind === "clear" &&
             next.nativeSubagentTaskImport === undefined &&
@@ -644,8 +656,6 @@ export function createCodexAppServerBindingStore(
         if (!expectedSessionId) {
           throw new Error("Codex session generation adoption requires the previous session id");
         }
-        // The host may commit first and restart before this fence moves. Only its
-        // recorded predecessor can transfer; a delayed admission cannot move it back.
         return await lifecycle.transact(
           key,
           (current) => {
@@ -661,6 +671,7 @@ export function createCodexAppServerBindingStore(
             const {
               nativeSubagentSubmissions,
               nativeSubagentAssignments: _assignments,
+              nativeSubagentAcknowledgements: _acknowledgements,
               ...bindingOwner
             } = current;
             const adoptedSubmissions =

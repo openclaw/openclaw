@@ -1,47 +1,34 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
-import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import type { ModelCatalogProvider } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { compareOpenClawVersions } from "../config/version.js";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { freezeJsonSnapshot } from "../shared/immutable-data.js";
+import { AsyncContext } from "../shared/async-context.js";
+import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { VERSION } from "../version.js";
 import { bundledCatalogGeneratedAt } from "./bundled-catalog-stamp.js";
 import {
   parseRemoteModelCatalogWireBundle,
   projectRemoteModelCatalog,
-  type RemoteModelCatalogPrice,
-  type RemoteModelCatalogUpstreamPrice,
   type RemoteModelCatalogWireBundle,
 } from "./remote-bundle.js";
 import {
   isRemoteCatalogSourceActive,
   isRemoteModelCatalogRefreshEnabled,
 } from "./remote-config.js";
+import type { ActiveRemoteModelCatalog } from "./remote-overlay.types.js";
+import {
+  publishRemoteModelCatalogStartupPublication,
+  readRemoteModelCatalogStartupPublication,
+} from "./remote-startup-snapshot.js";
 import { readRemoteModelCatalogAsync } from "./remote-store.js";
 
 export type RemoteCatalogPublicationResult = "published" | "unchanged" | "superseded";
+export type { ActiveRemoteModelCatalog } from "./remote-overlay.types.js";
 
-type RemoteModelCatalogOverlay = Readonly<Record<string, ModelCatalogProvider>>;
-type RemoteModelCatalogMetadata = {
-  sourceUrl: string;
-  generatedAt: number;
-};
-export type ActiveRemoteModelCatalog = RemoteModelCatalogMetadata & {
-  revision: string;
-  providers: RemoteModelCatalogOverlay;
-  recommendations: Readonly<Record<string, readonly string[]>>;
-  pricing: Readonly<Record<string, RemoteModelCatalogPrice>>;
-  upstreamPricing: Readonly<Record<string, RemoteModelCatalogUpstreamPrice>>;
-};
-
-const STARTUP_SNAPSHOT_KEY = "openclaw.remoteModelCatalogStartupSnapshot";
-const remoteCatalogScope = resolveGlobalSingleton(
+const remoteCatalogScope = new AsyncContext<{ catalog: ActiveRemoteModelCatalog | null }>(
   Symbol.for("openclaw.remoteModelCatalogScope"),
-  () => new AsyncLocalStorage<{ catalog: ActiveRemoteModelCatalog | null }>(),
 );
 
 function isCompatible(bundle: RemoteModelCatalogWireBundle): boolean {
@@ -69,13 +56,11 @@ function selectCompatibleRemoteModelCatalog(
       catalog.recommendedModels ?? [],
     ]),
   );
-  // Bundled rows and prices supersede older downloads, but do not contain the
-  // hosted recommendations. Rank only currently served rows against those IDs.
   const overlay =
     bundle.generatedAt > bundledGeneratedAt
       ? projectRemoteModelCatalog(bundle)
       : { providers: {}, pricing: {}, upstreamPricing: {} };
-  return freezeJsonSnapshot({
+  return freezeTrustedJsonSnapshot({
     sourceUrl: stored.source_url,
     generatedAt: bundle.generatedAt,
     revision: createHash("sha256").update(stored.bundle_json).digest("hex"),
@@ -84,37 +69,27 @@ function selectCompatibleRemoteModelCatalog(
   });
 }
 
-function inheritedRemoteModelCatalogStartupSnapshot() {
-  // SAFETY: This module alone sets the key to a record containing a validated snapshot or null.
-  return getEnvironmentData(STARTUP_SNAPSHOT_KEY) as
-    | { catalog: ActiveRemoteModelCatalog | null }
-    | undefined;
-}
-
 function publishRemoteModelCatalogStartupSnapshot(
   snapshot: ActiveRemoteModelCatalog | null,
 ): ActiveRemoteModelCatalog | null {
-  const inherited = inheritedRemoteModelCatalogStartupSnapshot();
+  const inherited = readRemoteModelCatalogStartupPublication();
   if (inherited !== undefined) {
-    return inherited.catalog;
+    return inherited;
   }
-  // Downloads are inert; workers inherit only the host's accepted rows/pricing pair.
-  setEnvironmentData(STARTUP_SNAPSHOT_KEY, { catalog: snapshot });
+  publishRemoteModelCatalogStartupPublication(snapshot);
   return snapshot;
 }
 
-/** Read the already-published startup pair without loading persistent state. */
 export function captureRemoteModelCatalogStartupSnapshot(): ActiveRemoteModelCatalog | null {
-  return inheritedRemoteModelCatalogStartupSnapshot()?.catalog ?? null;
+  return readRemoteModelCatalogStartupPublication() ?? null;
 }
 
-/** Prepare the same first-winner startup pair without host-thread SQLite reads. */
 export async function prepareRemoteModelCatalogStartupSnapshot(
   options: { env?: NodeJS.ProcessEnv } = {},
 ): Promise<ActiveRemoteModelCatalog | null> {
-  const inherited = inheritedRemoteModelCatalogStartupSnapshot();
+  const inherited = readRemoteModelCatalogStartupPublication();
   if (inherited !== undefined) {
-    return inherited.catalog;
+    return inherited;
   }
   const bundledGeneratedAt = bundledCatalogGeneratedAt();
   if (bundledGeneratedAt === undefined) {
@@ -130,12 +105,10 @@ export async function prepareRemoteModelCatalogStartupSnapshot(
   } catch {
     snapshot = null;
   }
-  // Optional read/parse failures are absence; retired work cannot publish that absence.
   context.admission.assertCurrent();
   return publishRemoteModelCatalogStartupSnapshot(snapshot);
 }
 
-/** Capture the accepted pair, including absence, for a build, worker task, or run. */
 export function captureRemoteModelCatalogSnapshot(): ActiveRemoteModelCatalog | null {
   const scoped = remoteCatalogScope.getStore();
   return scoped === undefined ? captureRemoteModelCatalogStartupSnapshot() : scoped.catalog;
@@ -148,15 +121,13 @@ export function withRemoteModelCatalogSnapshot<T>(
   return remoteCatalogScope.run({ catalog }, run);
 }
 
-/** Detached admissions select the current pair, not their caller's retained pair. */
 export function runOutsideRemoteModelCatalogSnapshot<T>(run: () => T): T {
   return remoteCatalogScope.exit(run);
 }
 
-/** Preparation does not change the pair visible to current readers. */
-export async function readRemoteModelCatalogUpdate(
+async function readStoredRemoteModelCatalog(
   config: OpenClawConfig,
-): Promise<ActiveRemoteModelCatalog | undefined> {
+): Promise<{ snapshot: ActiveRemoteModelCatalog; bundledGeneratedAt: number } | undefined> {
   if (!isRemoteModelCatalogRefreshEnabled(config)) {
     return undefined;
   }
@@ -170,14 +141,29 @@ export async function readRemoteModelCatalogUpdate(
     bundledGeneratedAt,
   );
   context.admission.assertCurrent();
-  return snapshot &&
-    snapshot.generatedAt > bundledGeneratedAt &&
-    isRemoteCatalogSourceActive(config, snapshot.sourceUrl)
-    ? snapshot
+  return snapshot && isRemoteCatalogSourceActive(config, snapshot.sourceUrl)
+    ? { snapshot, bundledGeneratedAt }
     : undefined;
 }
 
-/** The prepared catalog owner commits this pair in the same turn as its rows. */
+export async function readRemoteModelCatalogUpdate(
+  config: OpenClawConfig,
+): Promise<ActiveRemoteModelCatalog | undefined> {
+  const stored = await readStoredRemoteModelCatalog(config);
+  return stored && stored.snapshot.generatedAt > stored.bundledGeneratedAt
+    ? stored.snapshot
+    : undefined;
+}
+
+export async function readRemoteModelCatalogProviderRecommendations(
+  config: OpenClawConfig,
+  provider: string,
+): Promise<readonly string[] | undefined> {
+  return (await readStoredRemoteModelCatalog(config))?.snapshot.recommendations[
+    normalizeProviderId(provider)
+  ];
+}
+
 export function publishRemoteModelCatalogSnapshot(
   catalog: ActiveRemoteModelCatalog,
   previous: ActiveRemoteModelCatalog | null,
@@ -185,7 +171,7 @@ export function publishRemoteModelCatalogSnapshot(
   if (captureRemoteModelCatalogStartupSnapshot() !== previous) {
     return false;
   }
-  setEnvironmentData(STARTUP_SNAPSHOT_KEY, { catalog });
+  publishRemoteModelCatalogStartupPublication(catalog);
   return true;
 }
 

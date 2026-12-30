@@ -1,11 +1,9 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { parseGitHubItemTarget, type GitHubItemTarget } from "./targets.js";
+import { parseGitHubTarget, type GitHubTarget } from "./targets.js";
 
-/** Host-prepared read identity; the plugin never discovers or selects managed credentials. */
 export type ControlUiGitHubPreviewIdentity = {
   token: string | undefined;
   cacheScope: string;
-  /** Host service/env credentials may retry a stale HTTP 401 anonymously. */
   optionalAuth?: true;
   stale?: true;
   signal?: AbortSignal;
@@ -13,23 +11,15 @@ export type ControlUiGitHubPreviewIdentity = {
   assertSelected: () => void;
 };
 
-// Shipped controlUi.githubPreview payload. The compatibility RPC retains these
-// provider-specific fields; new readers consume generic passive documents.
-/**
- * One co-author resolved from a `Co-authored-by` trailer. Only trailers using
- * GitHub's `<id>+<login>@users.noreply.github.com` form resolve, because the id
- * yields both the login and the avatar without a per-person API lookup.
- */
 type ControlUiGitHubPreviewCoAuthor = {
   login: string;
   avatarDataUrl?: string;
 };
 
-export type ControlUiGitHubPreview = GitHubItemTarget & {
+export type ControlUiGitHubPreview = GitHubTarget & {
   stale?: boolean;
   additions?: number;
   avatarDataUrl?: string;
-  /** Bounded to the faces the card renders; `coAuthorCount` carries the true total. */
   coAuthors?: ControlUiGitHubPreviewCoAuthor[];
   coAuthorCount?: number;
   changedFiles?: number;
@@ -46,9 +36,8 @@ export type ControlUiGitHubPreview = GitHubItemTarget & {
   updatedAt: string;
 };
 
-/** Validate the untyped dispatch payload before projecting it into a generic reader. */
 export function isControlUiGitHubPreview(value: unknown): value is ControlUiGitHubPreview {
-  if (!isRecord(value) || !parseGitHubItemTarget(value)) {
+  if (!isRecord(value) || !parseGitHubTarget(value)) {
     return false;
   }
   return (

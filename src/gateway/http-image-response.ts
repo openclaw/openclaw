@@ -1,20 +1,15 @@
-// Shared validation and response policy for authenticated Gateway image routes.
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
-import { fileTypeFromBuffer } from "file-type";
 import { isSelfContainedSvg } from "../../packages/gateway-protocol/src/svg-image.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
 
-/** Authenticated UI images are deliberately small, bounded presentation assets. */
 export const HTTP_IMAGE_MAX_BYTES = 512 * 1024;
-/** Vector images are markup the renderer must parse, so they get a tighter cap. */
 export const HTTP_SVG_MAX_BYTES = 64 * 1024;
 const SVG_MIME_TYPE = "image/svg+xml";
 const ICO_MIME_TYPE = "image/x-icon";
 
-/** Image types accepted by the authenticated Control UI image routes. */
 const ALLOWED_HTTP_IMAGE_MIME_TYPES = new Set([
   "image/avif",
   "image/gif",
@@ -33,7 +28,6 @@ export function resolveHttpImageMimeType(value: string | undefined): string | un
   return contentType && ALLOWED_HTTP_IMAGE_MIME_TYPES.has(contentType) ? contentType : undefined;
 }
 
-/** Hash final, validated response bytes once when their cached representation is created. */
 export function createHttpImageRepresentation(body: Buffer, contentType: string) {
   return {
     body,
@@ -42,7 +36,6 @@ export function createHttpImageRepresentation(body: Buffer, contentType: string)
   };
 }
 
-/** Sniffs and validates bytes before they become a browser image response. */
 export async function resolveHttpImageRepresentation(
   sourceName: string,
   body: Buffer,
@@ -57,6 +50,7 @@ export async function resolveHttpImageRepresentation(
         ? SVG_MIME_TYPE
         : undefined;
   } else {
+    const { fileTypeFromBuffer } = await import("file-type");
     contentType = resolveHttpImageMimeType((await fileTypeFromBuffer(body))?.mime);
   }
   if (!contentType) {
@@ -65,7 +59,6 @@ export async function resolveHttpImageRepresentation(
   return createHttpImageRepresentation(body, contentType);
 }
 
-/** Prevent image documents from executing scripts or making cross-origin requests. */
 export function applyHttpImageContentSecurityPolicy(res: ServerResponse): void {
   res.setHeader(
     "content-security-policy",
@@ -73,7 +66,6 @@ export function applyHttpImageContentSecurityPolicy(res: ServerResponse): void {
   );
 }
 
-/** Writes the shared private-cache and document-sandbox policy for image bytes. */
 export function sendHttpImageResponse(params: {
   req: IncomingMessage;
   res: ServerResponse;

@@ -1,4 +1,5 @@
 import { fetchAssistantIdentity } from "../../app/assistant-identity.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { isUiSelectedGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import { resolveAgentIdForSession } from "./chat-avatar.ts";
 import { retireChatModelSelectionOwnership } from "./chat-session.ts";
@@ -10,26 +11,21 @@ export async function loadPageAssistantIdentity(state: ChatPageHost) {
   }
   const client = state.client;
   const sessionKey = state.sessionKey.trim();
-  const agentId = resolveAgentIdForSession({
-    sessionKey,
-    assistantAgentId: state.assistantAgentId,
-    agentsList: state.agentsList,
-    hello: state.hello,
-  });
-  if (!agentId) {
+  const agentId = resolveAgentIdForSession(state);
+  const requestVersion = ++state.assistantIdentityRequestVersion;
+  const current = () =>
+    state.client === client &&
+    state.connected &&
+    state.assistantIdentityRequestVersion === requestVersion &&
+    state.sessionKey.trim() === sessionKey &&
+    resolveAgentIdForSession(state) === agentId;
+  const reply = pendingReconnectReply(client);
+  if (reply && (!(await reply) || !current())) {
     return;
   }
-  const requestVersion = ++state.assistantIdentityRequestVersion;
   try {
     const identity = await fetchAssistantIdentity(client, agentId);
-    if (
-      state.client !== client ||
-      !state.connected ||
-      state.assistantIdentityRequestVersion !== requestVersion ||
-      state.sessionKey.trim() !== sessionKey ||
-      resolveAgentIdForSession(state) !== agentId ||
-      !identity
-    ) {
+    if (!identity || !current()) {
       return;
     }
     if (
@@ -43,7 +39,5 @@ export async function loadPageAssistantIdentity(state: ChatPageHost) {
     state.assistantAvatarStatus = identity.avatarStatus ?? null;
     state.assistantAvatarReason = identity.avatarReason ?? null;
     state.assistantAgentId = identity.agentId ?? null;
-  } catch {
-    // Keep the last known identity when the Gateway cannot answer.
-  }
+  } catch {}
 }

@@ -1,22 +1,55 @@
-// Validation helpers for cron delivery targets before jobs enter runtime dispatch.
-/** Returns whether a delivery plan names a concrete channel, recipient, thread, or account. */
+import { resolveCronDeliverySessionKey } from "./session-target.js";
+import type { CronDelivery, CronDeliveryPlan, CronStoredJob } from "./types.js";
+
 export function hasExplicitCronDeliveryTarget(plan: {
+  target?: "owner";
   channel?: string;
   to?: string;
   threadId?: string | number;
   accountId?: string;
 }): boolean {
   return Boolean(
-    (plan.channel && plan.channel !== "last") || plan.to || plan.threadId != null || plan.accountId,
+    plan.target ||
+    (plan.channel && plan.channel !== "last") ||
+    plan.to ||
+    plan.threadId != null ||
+    plan.accountId,
   );
 }
+
+export function shouldResolveCronChatTarget(delivery: CronDelivery): boolean {
+  return (
+    delivery.mode !== "webhook" &&
+    (delivery.mode !== "none" || hasExplicitCronDeliveryTarget(delivery))
+  );
+}
+
+export function cronChatTarget(
+  job: Pick<CronStoredJob, "sessionTarget" | "sessionKey" | "sourceConversation" | "payload">,
+  plan: CronDeliveryPlan,
+) {
+  return {
+    ...plan,
+    sessionTarget: job.payload.kind === "agentTurn" ? job.sessionTarget : undefined,
+    sourceConversation: plan.mode === "announce" ? job.sourceConversation : undefined,
+    sessionKey: resolveCronDeliverySessionKey(job),
+  };
+}
+
+export type CronDeliveryChannelRead = {
+  target: { agentId: string; route: ReturnType<typeof cronChatTarget> };
+  resolution?: { ok: boolean; channel?: string };
+};
 
 function assertNonBlankStringField(field: string, value: unknown) {
   if (value === undefined || value === null) {
     return;
   }
   if (typeof value !== "string" || !value.trim()) {
-    throw new Error(`${field} must be a non-empty string`);
+    const objectField = field.slice(0, field.lastIndexOf("."));
+    throw new Error(
+      `${field} must be a non-empty string; omit ${objectField} if unused, or supply a valid target. No changes were saved. Retry with corrected arguments; do not report success unless the retry succeeds. If you cannot retry, tell the user the reminder was not saved.`,
+    );
   }
 }
 

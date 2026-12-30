@@ -9,6 +9,10 @@ import {
   notifyNativeModelSourceWaiters,
 } from "./native-subagent-model-source.js";
 import type {
+  ChildState,
+  KnownChild,
+  NativeSubagentsReadRequest,
+  NativeSubagentsSnapshot,
   NativeModelBinding,
   NativeModelSource,
   NativePendingChild,
@@ -17,6 +21,7 @@ import type {
   ParentRegistrationHandle,
   ParentState,
 } from "./native-subagent-monitor-types.js";
+import { matchesNativeAssignmentLifecycle } from "./native-subagent-pending-assignments.js";
 import type { CodexNativeSubagentSubmissionOwner } from "./native-subagent-submission-owner.js";
 import { isJsonObject, type CodexServerNotification } from "./protocol.js";
 
@@ -24,6 +29,7 @@ export type NativeParentRegistration = Pick<
   ParentState,
   | "parentThreadId"
   | "requesterSessionKey"
+  | "requesterStorePath"
   | "completionScope"
   | "historyOwner"
   | "submissionStore"
@@ -34,13 +40,14 @@ export type NativeParentRegistration = Pick<
     ParentOwner,
     | "requesterTurnRunId"
     | "requestCustody"
+    | "cancelChildProcesses"
     | "claimDirectChild"
     | "rejectPendingDirectChild"
     | "onDirectChildAccepted"
     | "configurationQualification"
     | "isTurnYielded"
+    | "captureNativeWaitDecisions"
   > & {
-    /** Explicit undefined records System; omission leaves model custody unknown. */
     modelSource?: NativeModelSource;
     assertCurrent?: () => void;
     assertCurrentAsync?: () => Promise<void>;
@@ -55,7 +62,10 @@ type ParentDependencies = {
   assertAdmissionCurrent?: (params: NativeParentRegistration) => void;
   runtime: Pick<NativeSubagentMonitorRuntime, "captureAgentHarnessCompletionCustody">;
   assignments: Pick<CodexNativeSubagentAssignmentInventory, "restore" | "drain">;
-  submissions: Pick<CodexNativeSubagentSubmissionOwner, "restore" | "bind" | "drain">;
+  submissions: Pick<
+    CodexNativeSubagentSubmissionOwner,
+    "restore" | "bind" | "drain" | "observeHookAcknowledgement" | "settleWrites"
+  >;
   closes: Pick<CodexNativeSubagentCloseOwner, "bind" | "prune" | "settlements">;
   deliverDetached: (state: ParentState) => void;
   drainAdmissions: (state: ParentState, owner: ParentOwner, turnId: string) => void;
@@ -65,25 +75,44 @@ type ParentDependencies = {
   interruptModelExecution?: (threadId: string, turnId: string) => void;
 };
 
-export function canNativeParentConsumeCompletion(state: ParentState, turnId?: string): boolean {
+export function nativeParentCompletionOwner(
+  state: ParentState,
+  turnId?: string,
+): ParentOwner | undefined {
   if (
     !turnId ||
     !state.turnIds.has(turnId) ||
     state.completedModelTurnsBeforeBinding?.has(turnId)
   ) {
-    return false;
+    return undefined;
   }
   const owners = [...state.owners.values()];
   const bound = owners.find((owner) => owner.turnId === turnId);
   const candidates = bound ? [bound] : owners.filter((owner) => !owner.turnId);
   const owner = candidates.length === 1 ? candidates[0] : undefined;
-  // Native input queues without starting a turn. Keep unconsumed completions
-  // pending for detached delivery when the foreground owner can no longer run.
-  return Boolean(
-    owner &&
+  return owner &&
     !owner.modelExecutionSettled &&
     !owner.modelExecutionCancelled &&
-    !owner.isTurnYielded?.(),
+    !owner.isTurnYielded?.()
+    ? owner
+    : undefined;
+}
+
+const normalReceiptTerminals = new WeakMap<ParentOwner, string>();
+
+export function isCapturedNativeReceiptCurrent(
+  state: ParentState,
+  turnId: string,
+  owner: ParentOwner,
+): boolean {
+  return (
+    nativeParentCompletionOwner(state, turnId) === owner ||
+    (normalReceiptTerminals.get(owner) === turnId &&
+      owner.turnId === turnId &&
+      state.turnIds.has(turnId) &&
+      [...state.owners.values()].includes(owner) &&
+      !owner.modelExecutionCancelled &&
+      !owner.isTurnYielded?.())
   );
 }
 
@@ -99,6 +128,15 @@ export function observeNativeParentTurn(
   if (notification.method === "turn/started") {
     state.turnIds.add(turnId);
   } else if (notification.method === "turn/completed") {
+    const receiptOwner = nativeParentCompletionOwner(state, turnId);
+    if (
+      receiptOwner &&
+      isJsonObject(params?.turn) &&
+      params.turn.status === "completed" &&
+      !params.turn.error
+    ) {
+      normalReceiptTerminals.set(receiptOwner, turnId);
+    }
     for (const owner of state.owners.values()) {
       if (owner.turnId === turnId) {
         owner.modelExecutionSettled = true;
@@ -111,7 +149,6 @@ export function observeNativeParentTurn(
   }
 }
 
-/** Registers one foreground admission without owning later admissions to the same thread. */
 export async function registerNativeSubagentParent(
   input: NativeParentRegistration,
   dependencies: ParentDependencies,
@@ -154,6 +191,7 @@ export async function registerNativeSubagentParent(
   const registrationSettled = createDeferred<void>();
   let owner: ParentOwner = {
     requestCustody: params.requestCustody,
+    cancelChildProcesses: params.cancelChildProcesses,
     requesterAgentId: params.agentId,
     requesterSessionKey: params.requesterSessionKey,
     requesterTurnRunId: params.requesterTurnRunId,
@@ -167,6 +205,7 @@ export async function registerNativeSubagentParent(
     rejectPendingDirectChild: params.rejectPendingDirectChild,
     onDirectChildAccepted: params.onDirectChildAccepted,
     isTurnYielded: params.isTurnYielded,
+    captureNativeWaitDecisions: params.captureNativeWaitDecisions,
   };
   (state.pendingRegistrations ??= new Set()).add(owner);
   let rootModelBinding: NativeModelBinding | undefined;
@@ -174,7 +213,6 @@ export async function registerNativeSubagentParent(
   let interruptedTurnId: string | undefined;
   const cancelUnqualifiedRoot = () => {
     owner.modelExecutionCancelled = true;
-    // Disposal releases guards without turning client closure into explicit cancellation.
     if (dependencies.isClosed()) {
       return;
     }
@@ -236,6 +274,7 @@ export async function registerNativeSubagentParent(
       throw new Error("Codex parent registration was cancelled before admission");
     }
     dependencies.assertAdmissionCurrent?.(params);
+    state.requesterStorePath ??= params.requesterStorePath;
     state.completionScope ??= params.completionScope;
     state.historyOwner ??= params.historyOwner;
     state.submissionStore ??= params.submissionStore;
@@ -261,11 +300,27 @@ export async function registerNativeSubagentParent(
   }
   const ready = dependencies.submissions
     .restore(state, owner)
-    .then(() => dependencies.assignments.restore(state, owner));
+    .then(() => dependencies.submissions.drain(registeredState))
+    .then(() => dependencies.assignments.restore(state, owner))
+    .then(() => dependencies.assignments.drain(registeredState));
   let registered = true;
   let settlement: Promise<void> | undefined;
   return {
     ready,
+    observeSubmissionAcknowledgement: async (receipt, assertCurrent) => {
+      assertCurrent();
+      if (!registered || !isCurrent() || registeredState.owners.get(ownerKey) !== owner) {
+        throw new Error("Codex native submission parent registration is no longer current");
+      }
+      if (receipt.senderThreadId && receipt.senderThreadId !== parentThreadId) {
+        return;
+      }
+      if (owner.turnId && owner.turnId !== receipt.parentTurnId) {
+        throw new Error("Codex native submission parent registration is no longer current");
+      }
+      dependencies.submissions.observeHookAcknowledgement(registeredState, receipt, owner);
+      await dependencies.submissions.settleWrites(registeredState);
+    },
     bindTurn: (turnIdInput, mapping) => {
       const turnId = turnIdInput.trim();
       if (!turnId || dependencies.states.get(parentThreadId) !== registeredState) {
@@ -346,7 +401,7 @@ export async function registerNativeSubagentParent(
         }
         if (current.owners.size === 0) {
           current.turnIds.clear();
-          current.deliveryReceipts = new CodexNativeSubagentDeliveryReceipts();
+          current.deliveryReceipts = current.deliveryReceipts.retainUnresolved();
         }
         if (![...current.owners.values()].some((candidate) => !candidate.turnId)) {
           current.completedModelTurnsBeforeBinding = undefined;
@@ -358,7 +413,6 @@ export async function registerNativeSubagentParent(
       notifyNativeModelSourceWaiters(registeredState);
       dependencies.prune(registeredState);
       settlement = (async () => {
-        // A confirmed close can enqueue writes after unregister starts.
         await Promise.allSettled([ready, ...dependencies.closes.settlements(registeredState)]);
         await Promise.allSettled([dependencies.submissions.drain(registeredState)]);
         await Promise.allSettled([dependencies.assignments.drain(registeredState)]);
@@ -370,4 +424,109 @@ export async function registerNativeSubagentParent(
       return settlement;
     },
   };
+}
+
+export function readNativeSubagentObservations(
+  request: NativeSubagentsReadRequest,
+  dependencies: {
+    states: ReadonlyMap<string, ParentState>;
+    children: ReadonlyMap<string, ChildState>;
+    knownChildren: ReadonlyMap<string, KnownChild>;
+    isCurrent(state: ParentState): boolean;
+  },
+): NativeSubagentsSnapshot {
+  request.assertCurrent();
+  const matches = (state: ParentState) =>
+    dependencies.isCurrent(state) &&
+    !state.preparing &&
+    state.agentId === request.agentId &&
+    state.requesterSessionKey === request.sessionKey &&
+    state.requesterStorePath === request.storePath &&
+    state.historyOwner?.sessionId === request.sessionId &&
+    state.historyOwner.lifecycleRevision === request.lifecycleRevision &&
+    matchesNativeAssignmentLifecycle(state.historyOwner, request.historyOwner);
+  const source = dependencies.states.get(request.parentThreadId);
+  if (!source || !matches(source)) {
+    return undefined;
+  }
+  const parents = new Set([...dependencies.states.values()].filter(matches));
+  const children: NonNullable<NativeSubagentsSnapshot>["children"] = [];
+  let truncated = false;
+  for (const [id, known] of dependencies.knownChildren) {
+    if (!parents.has(known.parent)) {
+      continue;
+    }
+    const current = dependencies.children.get(known.assignment.runId);
+    const turnId = known.turnId ?? known.assignment.nativeTurnId;
+    const state =
+      (current?.nativeTurnId === turnId ? current?.nativeTurnState : undefined) ??
+      (turnId ? known.observedTurns.get(turnId)?.state : undefined);
+    if (!state) {
+      continue;
+    }
+    if (children.length === 128) {
+      truncated = true;
+      break;
+    }
+    const agentPath = [...known.agentPaths].find((candidate) => candidate !== id);
+    children.push({
+      id,
+      label: (agentPath ?? id).slice(0, 256),
+      status: state === "active" ? "running" : state,
+    });
+  }
+  request.assertCurrent();
+  return { coverage: "live", children, truncated };
+}
+
+export function listNativePendingChildren(
+  parents: readonly ParentState[],
+  children: ReadonlyMap<string, ChildState>,
+  knownChildren: ReadonlyMap<string, KnownChild>,
+): NativePendingChild[] {
+  const parentThreadIds = new Set(
+    parents
+      .filter((state) => state.requesterSessionKey && state.completionScope)
+      .map((state) => state.parentThreadId),
+  );
+  const pending: NativePendingChild[] = [];
+  for (const child of children.values()) {
+    if (
+      !parentThreadIds.has(child.parentThreadId) ||
+      child.settledWithoutCompletion ||
+      child.completionDelivery?.isConsumed() ||
+      (child.terminal && !child.pendingCompletion)
+    ) {
+      continue;
+    }
+    const label = [...(knownChildren.get(child.childThreadId)?.agentPaths ?? [])].find(
+      (path) => path !== child.childThreadId,
+    );
+    pending.push({
+      runId: child.runId,
+      childSessionKey: child.runId,
+      ...(label ? { label } : {}),
+      state: child.terminal ? "completing" : "running",
+      wakeArmed: false,
+    });
+  }
+  return pending;
+}
+
+export function listNativeRequesterParents(
+  states: ReadonlyMap<string, ParentState>,
+  source: ParentState,
+): ParentState[] {
+  return [...states.values()].filter(
+    (state) =>
+      state === source ||
+      Boolean(
+        source.requesterSessionKey &&
+        state.requesterSessionKey === source.requesterSessionKey &&
+        state.agentId === source.agentId &&
+        source.historyOwner &&
+        state.historyOwner &&
+        matchesNativeAssignmentLifecycle(source.historyOwner, state.historyOwner),
+      ),
+  );
 }

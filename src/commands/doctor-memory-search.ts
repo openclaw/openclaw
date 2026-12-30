@@ -11,15 +11,16 @@ import {
   hasAuthProfileStoreSourceForProvider,
   isConfiguredAwsSdkAuthProfileForProvider,
 } from "../agents/auth-profiles.js";
-import { resolveMemorySearchConfig } from "../agents/memory-search.js";
+import { isMemorySearchEnabled, resolveMemorySearchConfig } from "../agents/memory-search.js";
 import {
   resolveApiKeyForProviderCore,
   resolveEnvApiKey,
   resolveUsableCustomProviderApiKey,
 } from "../agents/model-auth.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
 import { getMemoryEmbeddingCommandSecretTargetIds } from "../cli/command-secret-targets.js";
+import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSecretRef } from "../config/types.secrets.js";
 import type { HealthCheckContext, HealthFinding } from "../flows/health-checks.js";
@@ -27,22 +28,30 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveRememberAcrossConversations } from "../memory-host-sdk/host/config-utils.js";
 import { hasConfiguredMemorySecretInput } from "../memory-host-sdk/secret.js";
 import { getMissingLocalMemoryEmbeddingProviderMessage } from "../plugin-sdk/memory-core-bundled-runtime.js";
+import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import {
   OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
   OPENAI_COMPATIBLE_MODEL_APIS,
 } from "../plugins/embedding-provider-config.js";
-import { resolveManifestOwnerBasePolicyBlock } from "../plugins/manifest-owner-policy.js";
+import { isInstalledPluginEnabled } from "../plugins/installed-plugin-index.js";
+import {
+  isActivatedManifestOwner,
+  resolveManifestOwnerBasePolicyBlock,
+} from "../plugins/manifest-owner-policy.js";
 import {
   getActiveMemoryProviderCore,
   resolveActiveMemoryBackendConfig,
 } from "../plugins/memory-runtime.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
+import { createPluginManifestIdNormalizer } from "../plugins/plugin-manifest-id-normalizer.js";
+import { loadPluginRegistrySnapshot } from "../plugins/plugin-registry-snapshot.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
 import {
   listProviderPolicyOwners,
-  loadProviderPolicyArtifacts,
+  loadProviderPolicyArtifactsAsync,
 } from "../plugins/provider-public-artifacts.js";
-import { defaultSlotIdForKey } from "../plugins/slots.js";
+import { defaultSlotIdForKey, hasKind } from "../plugins/slots.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 import { resolveUserPath } from "../utils.js";
 import type { probeGatewayMemoryStatus } from "./doctor-gateway-health.js";
@@ -118,19 +127,48 @@ function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
   return entry.enabled === true || entry.config !== undefined;
 }
 
-function resolveActiveMemoryConversationRecallSupport(cfg: OpenClawConfig) {
+export function usesWorkspaceMemorySystem(
+  cfg: OpenClawConfig,
+  agentId: string,
+  workspaceDir: string,
+  env?: NodeJS.ProcessEnv,
+): boolean {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const memorySlot = plugins.slots.memory;
+  if (memorySlot === null || !isMemorySearchEnabled(cfg, agentId)) {
+    return false;
+  }
+  if (!memorySlot || memorySlot === defaultSlotIdForKey("memory")) {
+    return true;
+  }
+  const registry = loadPluginManifestRegistryForPluginRegistry({
+    config: cfg,
+    workspaceDir,
+    env,
+    includeDisabled: true,
+  });
+  const plugin = registry.plugins.find((entry) => entry.id === memorySlot);
+  if (!plugin || !hasKind(plugin.kind, "memory")) {
+    return true;
+  }
+  const normalizedConfig = normalizePluginsConfigWithResolverCore(
+    cfg.plugins,
+    createPluginManifestIdNormalizer(registry),
+  );
+  return !isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: cfg });
+}
+
+function resolveActiveMemoryConversationRecallSupport(
+  cfg: OpenClawConfig,
+  activeMemoryEnabled: boolean,
+) {
   const plugins = normalizePluginsConfig(cfg.plugins);
   const entry = plugins.entries["active-memory"];
   const pluginConfig = isRecord(entry?.config) ? entry.config : undefined;
   const rawConfig = cfg.plugins?.entries?.["active-memory"]?.config;
   const config = isRecord(rawConfig) ? rawConfig : undefined;
   return {
-    available:
-      plugins.enabled &&
-      !plugins.deny.includes("active-memory") &&
-      (plugins.allow.length === 0 || plugins.allow.includes("active-memory")) &&
-      entry?.enabled !== false &&
-      pluginConfig?.enabled !== false,
+    available: activeMemoryEnabled && pluginConfig?.enabled !== false,
     providerSupported: plugins.slots.memory === defaultSlotIdForKey("memory"),
     memorySearchAllowed:
       !Array.isArray(config?.toolsAllow) ||
@@ -139,6 +177,33 @@ function resolveActiveMemoryConversationRecallSupport(cfg: OpenClawConfig) {
           typeof toolName === "string" && toolName.trim().toLowerCase() === "memory_search",
       ),
   };
+}
+
+function describeActiveMemoryEnablementSteps(cfg: OpenClawConfig): string {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const entry = plugins.entries["active-memory"];
+  const pluginConfig = isRecord(entry?.config) ? entry.config : undefined;
+  const steps: string[] = [];
+  if (!plugins.enabled) {
+    steps.push("set plugins.enabled=true");
+  }
+  if (plugins.deny.includes("active-memory")) {
+    steps.push("remove active-memory from plugins.deny");
+  }
+  if (plugins.allow.length > 0 && !plugins.allow.includes("active-memory")) {
+    steps.push("add active-memory to plugins.allow");
+  }
+  if (entry?.enabled !== true) {
+    steps.push("set plugins.entries.active-memory.enabled=true");
+  }
+  if (pluginConfig?.enabled === false) {
+    steps.push("set plugins.entries.active-memory.config.enabled=true");
+  }
+  if (steps.length === 0) {
+    return "Enable the Active Memory plugin";
+  }
+  const sentence = steps.join(", ");
+  return sentence.charAt(0).toUpperCase() + sentence.slice(1);
 }
 
 type MemorySearchHealthPath =
@@ -158,15 +223,19 @@ type MemorySearchHealthReporter = (
 function inspectRememberAcrossConversationsHealth(params: {
   cfg: OpenClawConfig;
   agentId: string;
+  activeMemoryEnabled: boolean;
   report: MemorySearchHealthReporter;
 }): boolean {
   if (!resolveRememberAcrossConversations(params.cfg, params.agentId)) {
     return false;
   }
-  const conversationRecallSupport = resolveActiveMemoryConversationRecallSupport(params.cfg);
+  const conversationRecallSupport = resolveActiveMemoryConversationRecallSupport(
+    params.cfg,
+    params.activeMemoryEnabled,
+  );
   if (!conversationRecallSupport.available) {
     params.report(
-      `Remember across conversations is effectively enabled for agent "${params.agentId}", but the Active Memory plugin is disabled. Enable the plugin or set memory.search.rememberAcrossConversations to false.`,
+      `Remember across conversations is effectively enabled for agent "${params.agentId}", but the Active Memory plugin is disabled. ${describeActiveMemoryEnablementSteps(params.cfg)}, or set memory.search.rememberAcrossConversations to false.`,
     );
   } else if (!conversationRecallSupport.providerSupported) {
     params.report(
@@ -194,6 +263,15 @@ export async function noteMemorySearchHealth(
   cfg: OpenClawConfig,
   opts?: MemorySearchHealthOptions,
 ): Promise<void> {
+  if (
+    cfg.agents?.defaults?.workspaceFileMode ||
+    Object.values(cfg.agents?.entries ?? {}).some((agent) => agent.workspaceFileMode)
+  ) {
+    note(
+      "Bundled memory no longer uses workspaceFileMode. New session imports are private (0600). Existing files keep their permissions.",
+      "Memory file permissions",
+    );
+  }
   await inspectMemorySearchHealth(cfg, opts ?? {}, ({ text }) => note(text, "Memory search"));
 }
 
@@ -220,12 +298,21 @@ export async function collectMemorySearchHealthFindings(
 }
 
 async function inspectMemorySearchHealth(
-  cfg: OpenClawConfig,
+  sourceConfig: OpenClawConfig,
   opts: MemorySearchHealthOptions,
   emit: (diagnostic: { text: string; finding: HealthFinding | null }) => void,
 ): Promise<void> {
+  const cfg = captureRuntimeConfig(sourceConfig);
   const scopes = resolveMemoryDoctorAgentScopes(cfg);
   const defaultAgentId = tryResolveDefaultAgentId(cfg);
+  const activeMemoryEnabled =
+    scopes.some(({ agentId }) => resolveRememberAcrossConversations(cfg, agentId)) &&
+    isInstalledPluginEnabled(
+      loadPluginRegistrySnapshot({ config: cfg, env: opts.env }),
+      "active-memory",
+      cfg,
+      opts.env,
+    );
   const labelAgents = scopes.length > 1;
   for (const scope of scopes) {
     if (opts.includeWorkspaceMemoryHealth !== false) {
@@ -249,7 +336,6 @@ async function inspectMemorySearchHealth(
         .trim();
       emit({
         text,
-        // Labeled disabled-agent notes have historically remained lint warnings.
         finding:
           informational || (disabled && !labelAgents)
             ? null
@@ -265,6 +351,7 @@ async function inspectMemorySearchHealth(
     await inspectMemorySearchHealthForAgent(
       cfg,
       scope,
+      activeMemoryEnabled,
       {
         ...opts,
         gatewayMemoryProbe:
@@ -280,6 +367,7 @@ async function inspectMemorySearchHealth(
 async function inspectMemorySearchHealthForAgent(
   cfg: OpenClawConfig,
   scope: MemoryDoctorAgentScope,
+  activeMemoryEnabled: boolean,
   opts: MemorySearchHealthOptions,
   report: MemorySearchHealthReporter,
 ): Promise<void> {
@@ -290,6 +378,7 @@ async function inspectMemorySearchHealthForAgent(
     const recallEnabled = inspectRememberAcrossConversationsHealth({
       cfg,
       agentId,
+      activeMemoryEnabled,
       report,
     });
     report(
@@ -317,8 +406,6 @@ async function inspectMemorySearchHealthForAgent(
     );
     return;
   }
-  // Resolve the owner only where Memory Core's checks need it, so these early
-  // returns never load the slot plugin.
   const backendConfig = resolveActiveMemoryBackendConfig({ cfg, agentId });
   if (backendConfig?.backend === "provider-runtime") {
     let memoryProvider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
@@ -371,6 +458,7 @@ async function inspectMemorySearchHealthForAgent(
   inspectRememberAcrossConversationsHealth({
     cfg,
     agentId,
+    activeMemoryEnabled,
     report,
   });
   const hasRemoteApiKey = hasConfiguredMemorySecretInput(resolved.remote?.apiKey);
@@ -432,7 +520,7 @@ async function inspectMemorySearchHealthForAgent(
       .filter(({ policyBlock }) => !policyBlock)
       .map(({ owner }) => owner);
     const policyArtifacts =
-      eligibleOwners.length > 0 ? loadProviderPolicyArtifacts(eligibleOwners) : null;
+      eligibleOwners.length > 0 ? await loadProviderPolicyArtifactsAsync(eligibleOwners) : null;
     const selectedPolicy = policyArtifacts
       ? { owner: policyArtifacts.owner, policyBlock: null }
       : ownerPolicies.find(({ policyBlock }) => policyBlock);
@@ -449,7 +537,7 @@ async function inspectMemorySearchHealthForAgent(
     const setupFix = setup?.fixHint?.trim();
     const updateFix =
       !ownerPolicyBlock && !inspectSetup
-        ? `Fix: Update the installed plugin: ${formatCliCommand(`openclaw plugins update ${installedOwner.id}`)}`
+        ? `Fix: Update the installed plugin. ${formatOfflinePluginUpdateHint([installedOwner.id], { env })}`
         : null;
     const policyBlock = ownerPolicyBlock
       ? resolveLocalProviderPolicyBlockGuidance(ownerPolicyBlock, installedOwner.id)
@@ -529,7 +617,6 @@ async function inspectMemorySearchHealthForAgent(
     if (opts?.gatewayMemoryProbe?.checked && opts.gatewayMemoryProbe.ready) {
       return;
     }
-    // Shallow probes are intentionally skipped; transport timeouts still warrant a warning.
     if (opts?.gatewayMemoryProbe?.skipped) {
       return;
     }
@@ -578,10 +665,10 @@ async function inspectMemorySearchHealthForAgent(
       "",
       "Fix (pick one):",
       `- Set ${envVar} in your environment`,
-      `- Configure credentials: ${formatCliCommand("openclaw configure --section model")}`,
-      `- For keyword-only recall without a key, set memory.search.provider to "none" for this agent (including any agent override), then run ${formatCliCommand(`openclaw memory index --force --agent ${agentId}`)}`,
+      `- Configure credentials: ${formatRecoveryCommand("openclaw configure --section model", opts.env)}`,
+      `- For keyword-only recall without a key, set memory.search.provider to "none" for this agent (including any agent override), then run ${formatRecoveryCommand(`openclaw memory index --force --agent ${agentId}`, opts.env)}`,
       "",
-      `Then rerun: ${formatCliCommand("openclaw doctor")}`,
+      `Then rerun: ${formatRecoveryCommand("openclaw doctor", opts.env)}`,
     ].join("\n"),
   );
 }
@@ -591,9 +678,6 @@ function hasLocalEmbeddings(local: { modelPath?: string }): boolean {
   if (!modelPath) {
     return false;
   }
-  // Remote/downloadable models (hf: or http:) aren't pre-resolved on disk,
-  // so we can't confirm availability without a network call. Treat as
-  // potentially available — the user configured it intentionally.
   if (/^(hf:|https?:)/i.test(modelPath)) {
     return true;
   }

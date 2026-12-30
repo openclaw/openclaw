@@ -1,3 +1,5 @@
+import { createChangeListeners } from "../../../src/shared/listeners.js";
+
 type McpAppUnmountTarget = Element & {
   restartAfterTeardown(): void;
   teardown(): Promise<void>;
@@ -6,7 +8,6 @@ type McpAppUnmountKey = string | readonly string[];
 
 const registeredTargets = new Set<McpAppUnmountTarget>();
 
-/** Each mounted App owns its registration until its rendering owner disposes. */
 export function registerMcpAppUnmountTarget(target: McpAppUnmountTarget): () => void {
   registeredTargets.add(target);
   return () => {
@@ -14,23 +15,19 @@ export function registerMcpAppUnmountTarget(target: McpAppUnmountTarget): () => 
   };
 }
 
-function findMcpAppUnmountTargets(roots: Iterable<ParentNode>): McpAppUnmountTarget[] {
+export function findMcpAppUnmountTargets(roots: Iterable<ParentNode>): McpAppUnmountTarget[] {
   const leavingRoots = [...roots];
   return [...registeredTargets].filter((target) =>
     leavingRoots.some((root) => root.contains(target)),
   );
 }
 
-/** Keeps rendered DOM and owner state together until one coalesced MCP teardown completes. */
-export function createMcpAppUnmountGate<Value = unknown>(
-  invalidate?: () => void,
-  afterCommit?: () => Promise<void>,
-) {
+export function createMcpAppUnmountGate<Value = unknown>(invalidate?: () => void) {
   let renderedKey: McpAppUnmountKey | null = null;
   let renderedValue: Value;
   let pending = false;
   let restartTargets: McpAppUnmountTarget[] | null = null;
-  const listeners = new Set<() => void>();
+  const listeners = createChangeListeners();
 
   function apply(key: McpAppUnmountKey, renderValue: () => Value): Value {
     renderedValue = renderValue();
@@ -50,7 +47,6 @@ export function createMcpAppUnmountGate<Value = unknown>(
     const restarting = restartTargets;
     if (restarting) {
       restartTargets = null;
-      // Restart only torn-down views that survived the owning renderer's commit.
       const restart = () => {
         for (const target of restarting) {
           if (target.isConnected) {
@@ -60,16 +56,21 @@ export function createMcpAppUnmountGate<Value = unknown>(
       };
       if (options.afterCommit) {
         options.afterCommit(restart);
-      } else if (afterCommit) {
-        void afterCommit().then(restart);
       } else {
         queueMicrotask(restart);
       }
     }
-    if (renderedKey === key && options.retainRenderedValue) {
+    const sameKey =
+      renderedKey === key ||
+      (renderedKey !== null &&
+        typeof renderedKey !== "string" &&
+        typeof key !== "string" &&
+        renderedKey.length === key.length &&
+        renderedKey.every((part, index) => part === key[index]));
+    if (sameKey && options.retainRenderedValue) {
       return renderedValue;
     }
-    if (restarting || renderedKey === null || renderedKey === key) {
+    if (restarting || renderedKey === null || sameKey) {
       return apply(key, renderValue);
     }
 
@@ -83,19 +84,14 @@ export function createMcpAppUnmountGate<Value = unknown>(
       pending = false;
       restartTargets = targets;
       invalidate?.();
-      for (const listener of listeners) {
-        listener();
-      }
+      listeners.publish();
     });
     return renderedValue;
   }
 
   return {
     render,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
+    subscribe: listeners.subscribe,
     get retiring() {
       return pending || restartTargets !== null;
     },

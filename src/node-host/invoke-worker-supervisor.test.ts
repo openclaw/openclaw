@@ -375,7 +375,6 @@ setInterval(() => {}, 1000);
       });
       let pid: number | undefined;
       try {
-        // The durable PID write protects readiness when exit overtakes receipt delivery.
         const settled = running.then(
           () => expect(fs.existsSync(pidPath)).toBe(true),
           (error: unknown) => {
@@ -397,9 +396,7 @@ setInterval(() => {}, 1000);
           if (pid) {
             process.kill(pid, "SIGKILL");
           }
-        } catch {
-          // The expected path already reaped the launcher.
-        }
+        } catch {}
         await running;
       }
     },
@@ -507,7 +504,6 @@ setInterval(() => {}, 1000);
     expect(retainBundles).toHaveBeenCalledWith({
       gatewayNamespace: input.gatewayNamespace,
       bundleHashes: ["a".repeat(64)],
-      acknowledgedGeneration: 3,
     });
     expect(inspectBundle).toHaveBeenCalledWith({
       gatewayNamespace: input.gatewayNamespace,

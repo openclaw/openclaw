@@ -4,6 +4,10 @@ import {
   validateAgentParams,
   validateAgentWaitParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  type ChatAbortDiagnosticReason,
+  readAgentRunAbortCause,
+} from "../../agents/run-termination.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { removedPluginCapabilityDescriptor } from "../../plugins/removed-capability-error.js";
 import {
@@ -57,7 +61,6 @@ function throwEnvelopeRejection(method: string, error: ErrorShape): never {
   }) as never;
 }
 
-/** Typed, frame-free access to agent turns owned by the running Gateway instance. */
 export function createInternalAgentTurnFacade(
   options: InternalAgentTurnFacadeOptions,
 ): InternalAgentTurnFacade {
@@ -94,8 +97,9 @@ export function createInternalAgentTurnFacade(
         client: options.client,
         context,
         methodRegistry,
+        controllerInput: dispatchOptions.controllerInput,
+        assertPreparationCurrent: dispatchOptions.assertAdmissionCurrent,
       });
-      // Turn admission owns its own authority; this pre-dispatch check transfers no custody.
       authorization.sessionMutationAuthorization?.release?.();
       authorization.sessionAccessAuthority?.release();
       throwIfGatewayDispatchAborted(method, dispatchOptions.signal);
@@ -115,11 +119,28 @@ export function createInternalAgentTurnFacade(
       let finalResult: Deferred<GatewayMethodDispatchResponse> | undefined;
       let postAcceptanceError: Error | undefined;
       let privateSourceSettlement: Promise<void> | undefined;
-      // Acceptance publishes the abort owner before this callback runs. Retain that exact
-      // entry so a late deadline cannot cancel a same-run-id successor.
       let acceptedAbortOwner: { entry: RpcSourceRef; runId: string } | undefined;
       let emittedAbortOwner: { entry: RpcSourceRef; runId: string } | undefined;
       let startOwnerPublished = false;
+      let sourceIdentityLost = false;
+      const isSourceIdentityCurrent = (owner: RpcSourceRef) => {
+        try {
+          options.assertContextCurrent?.();
+          const identity = getRpcSourceIdentity(owner);
+          sourceIdentityLost ||=
+            options.getContext() !== context ||
+            !isRpcSourceRegistered(owner) ||
+            owner.input.protocolRunId !== expectedRunId ||
+            getAgentEventLifecycleGeneration() !== lifecycleGeneration ||
+            getRpcSourceLifecycleGeneration(owner) !== lifecycleGeneration ||
+            (expectedAgentId !== undefined && identity.agentId !== expectedAgentId) ||
+            (!isRpcSourceExecuting(owner) && identity.sessionId !== expectedSessionId) ||
+            identity.sessionKey !== expectedSessionKey;
+        } catch {
+          sourceIdentityLost = true;
+        }
+        return !sourceIdentityLost;
+      };
       const publishStartOwner = (runId: string, owner: RpcSourceRef) => {
         const identity = getRpcSourceIdentity(owner);
         if (
@@ -136,32 +157,18 @@ export function createInternalAgentTurnFacade(
         }
         startOwnerPublished = true;
         const observe = () => {
-          try {
-            options.assertContextCurrent?.();
-          } catch {
+          if (!isSourceIdentityCurrent(owner)) {
             return undefined;
           }
           const executionStarted = isRpcSourceExecuting(owner);
-          if (
-            !isRpcSourceRegistered(owner) ||
-            getAgentEventLifecycleGeneration() !== lifecycleGeneration ||
-            getRpcSourceLifecycleGeneration(owner) !== lifecycleGeneration ||
-            (expectedAgentId !== undefined &&
-              getRpcSourceIdentity(owner).agentId !== expectedAgentId) ||
-            // Execution owns later session adoption; preparation binds the requested identity.
-            (!executionStarted && getRpcSourceIdentity(owner).sessionId !== expectedSessionId) ||
-            getRpcSourceIdentity(owner).sessionKey !== expectedSessionKey ||
-            owner.input.abortSignal.aborted ||
-            owner.input.retirementRequested === true
-          ) {
+          if (owner.input.abortSignal.aborted || owner.input.retirementRequested === true) {
             return undefined;
           }
-          // The start watch is complete; attempt policy may itself read this owner.
           const watchdog = executionStarted ? undefined : owner.input.claim?.operation?.watchdog;
           const snapshot = watchdog?.snapshot();
           const decision = snapshot?.current ? watchdog?.decide() : undefined;
           const deadlineAtMs = decision
-            ? decision.action === "observe" || decision.action === "warn"
+            ? decision.action === "observe"
               ? Math.min(
                   snapshot?.executionDeadlineAtMs ?? Infinity,
                   decision.deadlineAtMs ?? Infinity,
@@ -186,29 +193,33 @@ export function createInternalAgentTurnFacade(
         };
         dispatchOptions.onStartOwner({
           observe,
-          // Captured registration, not a later run-id lookup, owns cancellation.
           abort: () =>
             observe()?.executionStarted === false &&
             abortChatRunById(context, {
               runId,
               expectedEntry: owner,
-              sessionKey: getRpcSourceIdentity(owner).sessionKey,
               stopReason: "timeout",
+              diagnosticReason: "timeout",
             }).aborted,
         });
       };
-      let pendingCancelReason: "rpc" | "timeout" | undefined;
-      const cancelAcceptedRun = (reason: "rpc" | "timeout") => {
-        pendingCancelReason ??= reason;
+      let pendingCancel:
+        | { stopReason: "rpc" | "timeout"; cause: ChatAbortDiagnosticReason }
+        | undefined;
+      const cancelAcceptedRun = (
+        stopReason: "rpc" | "timeout",
+        cause: ChatAbortDiagnosticReason,
+      ) => {
+        pendingCancel ??= { stopReason, cause };
         const owner = acceptedAbortOwner;
         if (!owner || !isRpcSourceRegistered(owner.entry)) {
           return;
         }
         abortChatRunById(context, {
           runId: owner.runId,
-          sessionKey: getRpcSourceIdentity(owner.entry).sessionKey,
           expectedEntry: owner.entry,
-          stopReason: pendingCancelReason,
+          stopReason: pendingCancel.stopReason,
+          diagnosticReason: pendingCancel.cause,
         });
       };
       const io: AgentTurnIo = {
@@ -240,8 +251,8 @@ export function createInternalAgentTurnFacade(
                   : undefined;
             if (acceptedRunId && acceptedEntry) {
               acceptedAbortOwner = { entry: acceptedEntry, runId: acceptedRunId };
-              if (pendingCancelReason) {
-                cancelAcceptedRun(pendingCancelReason);
+              if (pendingCancel) {
+                cancelAcceptedRun(pendingCancel.stopReason, pendingCancel.cause);
               }
               if (meta?.cached === true) {
                 publishStartOwner(acceptedRunId, acceptedEntry);
@@ -269,7 +280,9 @@ export function createInternalAgentTurnFacade(
       };
       const operation = context.trackExecution(async () => {
         preparationOwnedByExecution = true;
+        let releaseExecutionSource: (() => void) | undefined;
         try {
+          releaseExecutionSource = dispatchOptions.executionSource?.retain?.();
           return await runWithGatewayRequestEnvelope(
             method,
             options.client,
@@ -309,15 +322,32 @@ export function createInternalAgentTurnFacade(
                 { context, isWebchatConnect },
                 options.assertContextCurrent,
               ).startTurn({
+                admissionSignal: dispatchOptions.signal,
                 controllerInput: dispatchOptions.controllerInput,
                 preflight,
                 principal,
                 io,
                 onRunObserved,
                 assertAdmissionCurrent: dispatchOptions.assertAdmissionCurrent,
+                assertCancellationCurrent: dispatchOptions.assertCancellationCurrent
+                  ? () => {
+                      const owner = emittedAbortOwner?.entry;
+                      if (
+                        !owner ||
+                        emittedAbortOwner?.runId !== expectedRunId ||
+                        !owner.input.abortSignal.aborted ||
+                        !isSourceIdentityCurrent(owner)
+                      ) {
+                        throw new Error("Canceled agent request no longer owns its RPC source");
+                      }
+                      dispatchOptions.assertCancellationCurrent?.();
+                    }
+                  : undefined,
+                executionSource: dispatchOptions.executionSource,
                 privateCompletion: dispatchOptions.privateCompletion,
                 replyExpectation: dispatchOptions.replyExpectation,
                 settleWakeReplay: dispatchOptions.settleWakeReplay,
+                subagentCompletions: dispatchOptions.subagentCompletions,
               });
             },
             {
@@ -328,6 +358,7 @@ export function createInternalAgentTurnFacade(
             },
           );
         } finally {
+          releaseExecutionSource?.();
           entry?.release();
         }
       });
@@ -367,8 +398,6 @@ export function createInternalAgentTurnFacade(
         method,
         dispatchOptions.privateCompletion
           ? response.then(async (result) => {
-              // Replay alone does not release source custody. Join this exact
-              // dispatch, including refusal cleanup, before permitting retry.
               await privateSourceSettlement;
               options.assertContextCurrent?.();
               return result;
@@ -379,12 +408,14 @@ export function createInternalAgentTurnFacade(
         dispatchOptions.cancelOnDeadline || dispatchOptions.onSignalAbort
           ? async () => {
               if (dispatchOptions.cancelOnDeadline) {
-                cancelAcceptedRun("rpc");
+                cancelAcceptedRun("rpc", readAgentRunAbortCause(dispatchOptions.signal?.reason));
               }
               await dispatchOptions.onSignalAbort?.();
             }
           : undefined,
-        dispatchOptions.cancelOnDeadline ? () => cancelAcceptedRun("timeout") : undefined,
+        dispatchOptions.cancelOnDeadline
+          ? () => cancelAcceptedRun("timeout", "timeout")
+          : undefined,
       );
     } finally {
       if (!preparationOwnedByExecution) {
@@ -456,7 +487,7 @@ export function createInternalAgentTurnFacade(
               options.client,
               async () => {
                 retainRoot?.();
-                const { createAgentTurnService } = await import("./agent-turn-service.js");
+                const { prepareExactAgentTurnWait } = await import("./agent-wait.js");
                 if (prepareDispatchCurrent) {
                   await prepareDispatchCurrent();
                 }
@@ -464,10 +495,19 @@ export function createInternalAgentTurnFacade(
                 entry?.assertOpen();
                 options.assertContextCurrent?.();
                 entry?.release();
-                const observation = await createAgentTurnService({
-                  context,
-                  isWebchatConnect,
-                }).waitForTurn(params);
+                const prepared = prepareExactAgentTurnWait(context, params);
+                const pluginId = options.client.internal?.pluginRuntimeOwnerId;
+                if (!pluginId) {
+                  return (await prepared.wait()).result;
+                }
+                const observation = await prepared.wait(async (id, generation) => {
+                  const { createAgentWaitReadAccess } = await import("../server-methods/agent.js");
+                  return createAgentWaitReadAccess(
+                    context,
+                    options.client,
+                    pluginId,
+                  ).readRestartError(id, generation);
+                });
                 return observation.result;
               },
               {

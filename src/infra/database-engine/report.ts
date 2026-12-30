@@ -3,7 +3,6 @@ import { listDatabaseEngineStores, selectDatabaseEngine } from "./registry.js";
 
 type Config = Parameters<typeof selectDatabaseEngine>[1];
 
-/** Configured choices only: this report does not claim a store has been opened. */
 export function describeDatabaseEngineSelection(
   config: Config,
   stores?: readonly Pick<DatabaseStoreDiagnostic, "family" | "configured">[],
@@ -33,13 +32,10 @@ export function formatDatabaseEngineSelection(
   stores?: readonly Pick<DatabaseStoreDiagnostic, "family" | "configured">[],
 ): string {
   const families = describeDatabaseEngineSelection(config, stores);
-  const choices = families
+  return families
     .map(
       (family) =>
         `${family.id}: default=${family.default}, override=${family.fixedLocal ? "fixed local" : (family.override ?? "inherit")}, effective=${family.effective}`,
     )
     .join("; ");
-  return families.some((family) => family.effective === "postgres")
-    ? `${choices}; PostgreSQL is experimental`
-    : choices;
 }

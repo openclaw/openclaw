@@ -8,16 +8,19 @@ const MAX_BYTES = 16 * 1024 * 1024;
 export type PublicSessionRepresentation = {
   readonly body: string | Buffer;
   readonly etag: string;
+  readonly expiresAt?: number;
   isCurrent(): boolean;
 };
 
+export type PublicSessionRepresentationKind = "transcript" | "card";
+
 type Entry = {
   sessionKey: string;
+  kind: PublicSessionRepresentationKind;
   bytes: number;
   representation?: PublicSessionRepresentation;
 };
 
-/** The route owns this bounded derived cache; publication authority is never cached here. */
 export function createPublicSessionRepresentationCache() {
   const entries = new Map<string, Entry>();
   let bytes = 0;
@@ -25,17 +28,24 @@ export function createPublicSessionRepresentationCache() {
     bytes -= entry.bytes;
     entries.delete(key);
   };
-  const invalidate = (sessionKey?: string) => {
+  const invalidate = (sessionKey?: string, runtimeOnly = false) => {
     for (const [key, entry] of entries) {
-      if (!sessionKey || entry.sessionKey === sessionKey) {
+      if (
+        (!sessionKey || entry.sessionKey === sessionKey) &&
+        (!runtimeOnly || entry.kind === "card")
+      ) {
         remove(key, entry);
       }
     }
   };
   const stop = [
-    sessionChanges.subscribe((change) =>
-      invalidate("sessionKey" in change ? change.sessionKey : undefined),
-    ),
+    sessionChanges.subscribe((change) => {
+      const runtimeOnly =
+        change.scope === "runtime" ||
+        change.scope === "agent-runs" ||
+        change.scope === "subagent-runs";
+      invalidate("sessionKey" in change ? change.sessionKey : undefined, runtimeOnly);
+    }),
     onInternalSessionTranscriptUpdate((update) =>
       invalidate(update.target?.sessionKey ?? update.sessionKey),
     ),
@@ -46,13 +56,18 @@ export function createPublicSessionRepresentationCache() {
       if (!entry) {
         return undefined;
       }
+      const expiresAt = entry.representation?.expiresAt;
+      if (expiresAt !== undefined && expiresAt <= Date.now()) {
+        remove(key, entry);
+        return undefined;
+      }
       if (entry.representation) {
         entries.delete(key);
         entries.set(key, entry);
       }
       return entry.representation;
     },
-    begin(key: string, sessionKey: string) {
+    begin(key: string, sessionKey: string, kind: PublicSessionRepresentationKind) {
       const previous = entries.get(key);
       if (previous) {
         remove(key, previous);
@@ -66,18 +81,23 @@ export function createPublicSessionRepresentationCache() {
       }
       const entry: Entry = {
         sessionKey,
+        kind,
         bytes: 0,
       };
       entries.set(key, entry);
       const isCurrent = () => entries.get(key) === entry;
       return {
         isCurrent,
-        complete(body: string | Buffer): PublicSessionRepresentation | undefined {
+        complete(
+          body: string | Buffer,
+          maxAgeMs?: number,
+        ): PublicSessionRepresentation | undefined {
           if (!isCurrent()) {
             return undefined;
           }
           const representation: PublicSessionRepresentation = {
             body,
+            expiresAt: maxAgeMs === undefined ? undefined : Date.now() + maxAgeMs,
             etag: `"${createHash("sha256").update(body).digest("base64url")}"`,
             isCurrent,
           };
@@ -86,7 +106,6 @@ export function createPublicSessionRepresentationCache() {
             remove(key, entry);
             return representation;
           }
-          // Completion, not build admission, makes this representation most recently used.
           entries.delete(key);
           entries.set(key, entry);
           for (const [oldestKey, oldest] of entries) {

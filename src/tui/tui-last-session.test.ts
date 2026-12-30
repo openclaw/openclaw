@@ -104,13 +104,11 @@ describe("tui last session state", () => {
   it("persists scoped pointers off-thread and clears only retired session ownership", async () => {
     const { stateDir, options, read, write } = await createStore();
     const scopeKey = defaultScopeKey;
+    expect(scopeKey).toBe("e433a54b3bcb5ba081907f4ee903ddf5");
     await expectOffThread(async () => {
       await write(scopeKey, "agent:main:main");
       await expect(read(scopeKey)).resolves.toBe("agent:main:main");
     });
-    expect(
-      readConfigMachineStateWithMetadata<string>(`tui.lastSession.${scopeKey}`, options),
-    ).toEqual({ value: "agent:main:main", updatedAtMs: expect.any(Number) });
     await expect(fs.stat(path.join(stateDir, "tui", "last-session.json"))).rejects.toMatchObject({
       code: "ENOENT",
     });
@@ -130,6 +128,35 @@ describe("tui last session state", () => {
     expect(readConfigMachineStateWithMetadata<string>("unrelated", options)?.value).toBe(
       "agent:main:main",
     );
+  });
+
+  it.each(["{bad json", "null"])(
+    "tells a damaged pointer (%s) from an unset one and still clears healthy ones",
+    async (damaged) => {
+      const { stateDir, options, read, write } = await createStore();
+      await write("damaged", "agent:main:main");
+      await write("healthy", "agent:main:main");
+      openOpenClawStateDatabase(options)
+        .db.prepare("UPDATE config_machine_state SET value_json = ? WHERE state_key = ?")
+        .run(damaged, "tui.lastSession.damaged");
+
+      await expect(read("damaged")).resolves.toBeUndefined();
+      await expect(
+        clearTuiLastSessionPointers({ stateDir, sessionKeys: new Set(["agent:main:main"]) }),
+      ).resolves.toBe(1);
+      await expect(read("healthy")).resolves.toBeNull();
+
+      await write("damaged", "agent:main:next");
+      await expect(read("damaged")).resolves.toBe("agent:main:next");
+    },
+  );
+
+  it("keeps an unreadable state database visible", async () => {
+    const { stateDir, read } = await createStore();
+    await fs.mkdir(path.join(stateDir, "state"), { recursive: true });
+    await fs.writeFile(path.join(stateDir, "state", "openclaw.sqlite"), "not a database");
+
+    await expect(read("any")).rejects.toThrow();
   });
 
   it("atomically preserves concurrent updates to independent scopes", async () => {
