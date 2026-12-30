@@ -383,8 +383,13 @@
 }
 
 .openclaw-id-devices__footer openclaw-modal-actions {
-  flex: 1 1 auto;
   align-self: center;
+}
+
+@media (max-width: 640px) {
+  .openclaw-id-devices__footer openclaw-modal-actions {
+    flex: auto;
+  }
 }
 
 .openclaw-id-devices__revoke,

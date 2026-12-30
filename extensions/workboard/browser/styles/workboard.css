@@ -1604,6 +1604,16 @@ button.workboard-heading__scope-name:hover {
   gap: 8px;
 }
 
+@media (min-width: 641px) {
+  :is(.workboard-draft, .workboard-bulk-dialog) > .workboard-modal__actions {
+    width: 100%;
+
+    & > .btn {
+      flex-grow: 0;
+    }
+  }
+}
+
 .workboard-draft > .workboard-modal__actions {
   padding-top: 12px;
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
