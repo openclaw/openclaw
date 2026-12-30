@@ -87,6 +87,7 @@ struct OpenClawChatComposer: View {
     let userAccent: Color?
     let composerChrome: OpenClawChatView.ComposerChrome
     let isComposerEnabled: Bool
+    var allowsOfflineDraft = false
     let isAttachmentInputEnabled: Bool
     let messagePlaceholder: String?
     var compactMessagePlaceholder: String?
@@ -327,11 +328,11 @@ struct OpenClawChatComposer: View {
                     .addDroppedImages(providers) != nil
             }
             .onChange(of: self.focusRequest) { _, _ in self.isFocused = true }
+            .onChange(of: self.canEditDraft) { _, canEdit in
+                if !canEdit { self.isFocused = false }
+            }
             .onChange(of: self.isComposerEnabled) { _, isEnabled in
-                if !isEnabled {
-                    self.isFocused = false
-                    self.setSlashPanelPresented(false)
-                }
+                if !isEnabled { self.setSlashPanelPresented(false) }
             }
             .onChange(of: self.isAttachmentInputEnabled) { _, isEnabled in
                 if !isEnabled {
@@ -923,7 +924,7 @@ struct OpenClawChatComposer: View {
                 },
                 provisionalText: self.dictationProvisionalText,
                 focusRequested: self.isFocused,
-                isEnabled: self.isComposerEnabled,
+                isEnabled: self.canEditDraft,
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
                 minHeight: self.composerChrome == .clean ? 0 : self.textMinHeight,
                 maxHeight: self.textMaxHeight,
@@ -1626,6 +1627,10 @@ extension OpenClawChatComposer {
 
     private var editorOverlayAlignment: Alignment {
         self.composerChrome == .clean ? .leading : .topLeading
+    }
+
+    var canEditDraft: Bool {
+        self.isComposerEnabled || self.allowsOfflineDraft
     }
 
     var canSendMessage: Bool {
