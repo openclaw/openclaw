@@ -29,6 +29,11 @@ export type MeasuredRequestContext = {
   turnId?: string;
 };
 
+export type PromptCacheRequestOptions = {
+  extendsRequest?: MeasuredRequestContext;
+  modelSwitchView?: boolean;
+};
+
 export type PromptCacheRequestObservation = {
   requestIndex: number;
   messageCount: number;
@@ -64,7 +69,7 @@ export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObserva
 export function createPromptCacheRequestObserver(
   params: Omit<
     Parameters<typeof beginPromptCacheObservation>[0],
-    "provider" | "modelId" | "modelApi" | "systemPrompt" | "tools" | "messages"
+    "provider" | "modelId" | "modelApi" | "systemPrompt" | "tools" | "messages" | "modelSwitchView"
   > & {
     getSystemPromptSeries?: () => SystemPromptSeriesStatus | undefined;
     prepareHistoryPressure?: boolean;
@@ -84,6 +89,7 @@ export function createPromptCacheRequestObserver(
       model: Pick<Parameters<StreamFn>[0], "provider" | "id" | "api">,
       context: Pick<Parameters<StreamFn>[1], "systemPrompt" | "tools" | "messages">,
       signal?: AbortSignal,
+      options?: PromptCacheRequestOptions,
     ) => {
       const summary = checkpointSummaryRequest.getStore();
       const last = context.messages.at(-1);
@@ -105,6 +111,7 @@ export function createPromptCacheRequestObserver(
           systemPrompt: context.systemPrompt ?? "",
           tools: collectPromptCacheTools(context.tools ?? []),
           messages: history,
+          modelSwitchView: options?.modelSwitchView,
         }),
         requestIndex,
         messageCount: context.messages.length,

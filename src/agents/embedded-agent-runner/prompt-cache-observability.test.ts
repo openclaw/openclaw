@@ -392,6 +392,54 @@ describe("prompt cache observability", () => {
     expect(beginOpenAIObservation(retained).previousCacheRead).toBeNull();
   });
 
+  it("accepts the opening switch view only for its request and keeps detecting unexpected changes", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+    const sessionId = scopedKey("switch-view");
+    const model = { provider: "openai", id: "gpt-5.4", api: "openai-responses" as const };
+    const create = (promptCacheKey: string) =>
+      createPromptCacheRequestObserver(
+        { sessionId, promptCacheKey, streamStrategy: "test" },
+        () => {},
+      );
+    const a = create("route-a");
+    const b = create("route-b");
+    const prompt = (content: string, systemPrompt = "stable") => ({
+      systemPrompt,
+      messages: [{ role: "user" as const, content, timestamp: 1 }],
+    });
+    const initial = await a.onModelRequest(model, prompt("original"), undefined, {
+      modelSwitchView: true,
+    });
+    expect(initial.changes ?? []).toEqual([]);
+    const same = await a.onModelRequest(model, prompt("original"), undefined, {
+      modelSwitchView: true,
+    });
+    expect(same.prefixUnchanged).toBe(true);
+    expect(same.changes ?? []).toEqual([]);
+    await b.onModelRequest(model, prompt("original"));
+    const view = prompt("[OpenClaw context handoff] earlier turns omitted");
+    const changed = await a.onModelRequest(model, view, undefined, { modelSwitchView: true });
+    expect(changed.prefixUnchanged).toBe(false);
+    expect(changed.changes?.map(({ code }) => code)).toEqual(["pruning"]);
+    expect((await a.onModelRequest(model, view)).prefixUnchanged).toBe(true);
+    await expect(b.onModelRequest(model, view)).rejects.toThrow("historyRewrite(");
+    await expect(a.onModelRequest(model, prompt("unrelated edit"))).rejects.toThrow(
+      "historyRewrite(",
+    );
+    await expect(
+      a.onModelRequest(model, prompt("handoff", "unexpected system edit"), undefined, {
+        modelSwitchView: true,
+      }),
+    ).rejects.toThrow("systemPrompt(");
+  });
+
+  it("still rejects unexpected tool changes while opening a switch view", () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
+    const { begin } = observation("switch-view-tools");
+    begin({ messages: [{ role: "user", content: "old", timestamp: 1 }] });
+    expect(() => begin({ tools: [], messages: [], modelSwitchView: true })).toThrow("tools(");
+  });
+
   it("enforces only the immediate prefix change after an unmeasured rebuild", () => {
     vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "1");
     const identity = { sessionId: scopedKey("rebuild-unmeasured") };

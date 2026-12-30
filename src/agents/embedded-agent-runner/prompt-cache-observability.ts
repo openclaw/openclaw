@@ -256,6 +256,8 @@ export function beginPromptCacheObservation(
     systemPrompt: string;
     tools: readonly PromptCacheToolSnapshot[];
     messages: readonly Message[];
+    /** A new switch view may replace the history of a previously used route. */
+    modelSwitchView?: boolean;
     turn?: string;
   },
 ) {
@@ -357,12 +359,15 @@ export function beginPromptCacheObservation(
   const divergence = previous
     ? previous.history.findIndex((message, index) => message !== history[index])
     : -1;
-  const violation =
+  const rewrite =
     previous && divergence >= 0 && !restarted && !declaredRewrite
       ? findHistoryRewrite(previous, history, divergence)
       : undefined;
-  if (violation) {
-    changes.push(violation);
+  const violation = params.modelSwitchView ? undefined : rewrite;
+  if (rewrite) {
+    changes.push(
+      violation ?? { code: "pruning", detail: "model switch changed the provider history view" },
+    );
   }
   const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
   const prefixRejections = [

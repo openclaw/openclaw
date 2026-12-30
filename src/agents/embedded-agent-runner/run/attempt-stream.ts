@@ -29,7 +29,7 @@ import { log } from "../logger.js";
 import {
   createPromptCacheRequestObserver,
   shouldWarnPromptCacheDrop,
-  type MeasuredRequestContext,
+  type PromptCacheRequestOptions,
 } from "../prompt-cache-request-observer.js";
 import { checkpointSummaryRequest, getProviderPromptState } from "../provider-prompt-state.js";
 import { readReservedMcpNames } from "../session-prompt-state.js";
@@ -495,12 +495,12 @@ export function installEmbeddedAttemptStreamGuards(
       context: Parameters<StreamFn>[1],
       signal?: AbortSignal,
       fixedTokenPressure?: FixedRequestTokenPressure,
-      extendsRequest?: MeasuredRequestContext,
+      observation?: PromptCacheRequestOptions,
     ) => {
       const previous = cacheObserver.getContextUsage();
       const measurePrepWait = modelCallSequence.value < firstModelCallNumber;
       const cacheStartedAt = measurePrepWait ? Date.now() : undefined;
-      const request = await cacheObserver.onModelRequest(model, context, signal);
+      const request = await cacheObserver.onModelRequest(model, context, signal, observation);
       if (cacheStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
       }
@@ -533,7 +533,7 @@ export function installEmbeddedAttemptStreamGuards(
         return usable ?? `no-usable-reply-from:${from}`;
       };
       const anchor =
-        extendsRequest ??
+        observation?.extendsRequest ??
         (adjacent && request.prefixUnchanged ? previous : undefined) ??
         (request.requestIndex === 1 ? findStartAnchor() : undefined);
       const previousRequest = typeof anchor === "string" ? undefined : anchor;

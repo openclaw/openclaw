@@ -106,6 +106,40 @@ function toolResult(
 }
 
 describe("submitEmbeddedAttemptPrompt", () => {
+  it.each(["switch", "idle", "none"])(
+    "only marks the first foreground request of a new model view (%s)",
+    async (kind) => {
+      const { activeSession } = createSession();
+      activeSession.agent.streamFn = () =>
+        createAssistantResultStream(createAssistant(testModel, "ok"));
+      const views: boolean[] = [];
+      await submitEmbeddedAttemptPrompt({
+        ...createBaseInput(),
+        activeSession,
+        contextHandoff:
+          kind === "none"
+            ? undefined
+            : {
+                runId: "handoff-test",
+                record: { omitted: 8, ...(kind === "idle" && { idle: true as const }) },
+              },
+        onModelRequest: (_model, _context, _signal, _pressure, request) => {
+          views.push(Boolean(request?.modelSwitchView));
+          return undefined;
+        },
+        promptActiveSession: async (_prompt, options) => {
+          options?.preflightResult?.(true);
+          activeSession.isCompacting = true;
+          await dispatchSession(activeSession);
+          activeSession.isCompacting = false;
+          await dispatchSession(activeSession);
+          await dispatchSession(activeSession);
+        },
+      });
+      expect(views).toEqual([kind === "switch", false]);
+    },
+  );
+
   it("records the first request's preparation waits before invoking the stream", async () => {
     const { session } = await createTestSession({ sessionManager: SessionManager.inMemory() });
     const waits: string[] = [];
