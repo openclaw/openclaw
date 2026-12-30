@@ -40,15 +40,6 @@ export type ChatHistoryPageKernelOptions = {
   readMessageSequence?: (message: unknown) => number | undefined;
 };
 
-function chatHistoryPageSource({ displaySource, readWindow }: ReadRecentSessionMessagesResult) {
-  if (!displaySource) {
-    return undefined;
-  }
-  const reset = readWindow?.latestResetRawSeq;
-  const source = createTranscriptDisplaySource([displaySource]);
-  return reset == null ? source : `${source}.${reset}`;
-}
-
 function resolveChatHistoryActiveLeafEntryId(
   readPage: ReadRecentSessionMessagesResult,
 ): string | null {
@@ -104,17 +95,21 @@ export async function readChatHistoryPageKernel(
     const direction = pageCursor?.direction;
     const readPage = await readChatHistoryAnchorPage(options.readers, readScope, {
       messageId,
+      historical: pageCursor?.historical,
       maxMessages: max + (direction === "older" ? 2 : direction === "newer" ? 1 : 0),
       direction,
       allowResetArchiveFallback: true,
       readOnly: options.readOnly,
     });
-    const source = chatHistoryPageSource(readPage);
+    const source = readPage.displaySource
+      ? createTranscriptDisplaySource([readPage.displaySource])
+      : undefined;
     if (
       pageCursor &&
       (!readPage.found ||
         readPage.windowReset ||
-        source?.split(".")[0] !== pageCursor.source.split(".")[0])
+        source !== pageCursor.source ||
+        (pageCursor.historical && !readPage.historical))
     ) {
       return { messages: [], windowReset: true };
     }
@@ -202,6 +197,7 @@ export async function readChatHistoryPageKernel(
         readScope,
         readers: options.readers,
         displaySource: readPage.displaySource,
+        historical: readPage.historical,
         maxBytes: maxHistoryBytes,
         readOnly: options.readOnly,
         sessionStartedAt: entry?.sessionStartedAt,
@@ -230,11 +226,13 @@ export async function readChatHistoryPageKernel(
             anchor: {
               sessionId,
               source,
+              ...(readPage.historical ? { historical: true } : {}),
               direction,
               hasOlder: direction === "newer" || (oldestSeq !== undefined && oldestSeq > 1),
               hasNewer: direction === "older" || readPage.offset > 0,
               oldestMessageId: readChatHistoryMessageId(cursorMessages[0]),
               oldestSeq,
+              resetSeq: readPage.readWindow?.latestResetRawSeq ?? undefined,
               newestMessageId: readChatHistoryMessageId(cursorMessages.at(-1)),
             },
           }
@@ -264,7 +262,9 @@ export async function readChatHistoryPageKernel(
   const activeLeafEntryId = includeActiveLeaf
     ? resolveChatHistoryActiveLeafEntryId(readPage)
     : null;
-  const source = chatHistoryPageSource(readPage);
+  const source = readPage.displaySource
+    ? createTranscriptDisplaySource([readPage.displaySource])
+    : undefined;
   const silentReply =
     params.includeSilentReply && activeLeafEntryId
       ? readChatHistorySilentReply(incrementalTail)
@@ -289,6 +289,7 @@ export async function readChatHistoryPageKernel(
           anchor: {
             sessionId,
             source,
+            resetSeq: readPage.readWindow?.latestResetRawSeq ?? undefined,
             hasOlder: incrementalTail.hasOlder,
             hasNewer: (currentOffset ?? 0) > 0,
             oldestMessageId: incrementalTail.oldestMessageId,

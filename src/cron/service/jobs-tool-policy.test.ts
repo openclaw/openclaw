@@ -1,14 +1,14 @@
 import { expect, it } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
-import { createTestCronOperatorSource } from "../execution-context.test-support.js";
+import { participationAllowsTool } from "../../agents/participation-ceiling.js";
+import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { resolveCronRunToolsAllow } from "../tools-allow.js";
 import type { CronStoredJob, CronToolsAllowExecTarget } from "../types.js";
 import {
+  applyCronSaver,
   cronJobMessageActionAuthorityInputsEqual,
   reconcileCronChannelRequesterAuthority,
-  reconcileCronOperatorSource,
   reconcileToolsAllowAuthority,
 } from "./jobs-tool-policy.js";
 
@@ -18,6 +18,22 @@ function toolJob(toolsAllow: readonly string[] | undefined): CronStoredJob {
     payload: { kind: "script", script: "return {}", toolsAllow: toolsAllow?.slice() },
   };
 }
+
+it.each([
+  ["command", { kind: "command", argv: ["true"] }, true],
+  ["plugin command", { kind: "agentTurn", message: PLUGIN_COMMAND_SCHEDULE_MESSAGE }, false],
+  ["reminder", { kind: "systemEvent", text: "Stretch" }, false],
+] as const)("keeps the sender only where a saved command starts: %s", (_name, payload, kept) => {
+  const job = { ...toolJob(undefined), payload: structuredClone(payload) } as CronStoredJob;
+  const channelRequester = {
+    version: 1,
+    channel: "telegram",
+    accountId: "default",
+    senderId: "42",
+  } as const;
+  applyCronSaver({ job, saver: { profileId: "gateway-owner", channelRequester } });
+  expect(job.toolsAllowProvenance?.channelRequester).toEqual(kept ? channelRequester : undefined);
+});
 
 it.each(["operator", "owned", "external-content", "unknown", "external"])(
   "preserves only existing operator admission during reconciliation: %s",
@@ -132,47 +148,124 @@ it("uses its owner's tools instead of a stale automatic tool snapshot", () => {
   expect(resolveCronRunToolsAllow(job)).toEqual(["*"]);
 });
 
-it.each([false, true])(
-  "does not drop a mandatory source on an incompatible edit (participant=%s)",
-  (participant) => {
-    const key = "agent:main:invited";
-    const source = createTestCronOperatorSource(key);
-    if (participant) {
-      source.source.snapshot = createParticipationTestAuthority({
-        kind: "send",
-        profileId: "profile-1",
-        sessionKey: key,
-      }).recoverySnapshot!;
-    }
-    const previousJob = { ...toolJob(["read"]), operatorSource: source };
+const lineage = { v: 2, clawId: "claw", generation: "g1" } as const;
+const throughOpenClawId = {
+  profileId: "alice",
+  accessSource: { kind: "openclaw-id" as const, lineage },
+};
+
+it.each([
+  ["a person", { profileId: "alice" }, { kind: "gateway" }],
+  ["an OpenClaw ID", throughOpenClawId, { kind: "openclaw-id", lineage }],
+  ["nobody known", undefined, { kind: "gateway", unsigned: true }],
+] as const)("records how a new automation was signed in: %s", (_name, saver, expected) => {
+  const job = toolJob(["read"]);
+  applyCronSaver({ job, saver: saver && structuredClone(saver) });
+  expect(job.accessSource).toEqual(expected);
+});
+
+it("changes an older automation's sign-in record only for a new owner or a sign-in", () => {
+  const previousJob: CronStoredJob = { ...toolJob(["read"]), ownerProfileId: "alice" };
+  const edited = (
+    saver: Parameters<typeof applyCronSaver>[0]["saver"],
+    ownerProfileId = "alice",
+  ) => {
     const job: CronStoredJob = {
-      ...previousJob,
-      payload: { kind: "systemEvent", text: "changed execution" },
+      ...structuredClone(previousJob),
+      ownerProfileId,
+      payload: { kind: "script", script: "return { edited: true }", toolsAllow: ["read"] },
     };
-    const reconcile = () =>
-      reconcileCronOperatorSource({ job, previousJob, defaultAgentId: "main" });
-    if (participant) {
-      expect(reconcile).toThrow(/participant/i);
-    } else {
-      reconcile();
-      expect(job.operatorSource).toBeUndefined();
-    }
-  },
-);
-
-it("keeps a stale approval as it is when the automation is only paused", () => {
-  const stale = createTestCronOperatorSource("agent:main:owner");
-  const previousJob: CronStoredJob = {
-    ...toolJob(["read"]),
-    payload: { kind: "agentTurn", message: "work", toolsAllow: ["read"] },
-    enabled: true,
-    operatorSource: stale,
+    applyCronSaver({ job, previousJob, saver });
+    return job.accessSource;
   };
-  const paused: CronStoredJob = { ...previousJob, enabled: false };
-  reconcileCronOperatorSource({ job: paused, previousJob, defaultAgentId: "main" });
-  expect(paused.operatorSource).toEqual(stale);
+  expect(edited({ profileId: "alice", unsigned: true })).toBeUndefined();
+  expect(edited({ profileId: "alice" })).toEqual({ kind: "gateway" });
+  expect(edited(structuredClone(throughOpenClawId))).toEqual({ kind: "openclaw-id", lineage });
+  expect(edited({ profileId: "bob" }, "bob")).toEqual({ kind: "gateway" });
+});
 
-  const resumed: CronStoredJob = { ...paused, enabled: true };
-  reconcileCronOperatorSource({ job: resumed, previousJob: paused, defaultAgentId: "main" });
-  expect(resumed.operatorSource).toBeUndefined();
+it("records whether the last change to the task came with a sign-in", () => {
+  const save = (unsigned: boolean, previousJob?: CronStoredJob, edit = "return 1") => {
+    const job: CronStoredJob = {
+      ...structuredClone(previousJob ?? toolJob(["read"])),
+      payload: { kind: "script", script: edit, toolsAllow: ["read"] },
+    };
+    applyCronSaver({ job, previousJob, saver: { profileId: "alice", unsigned } });
+    return job;
+  };
+  const signed = save(false);
+  const unsigned = save(true);
+  expect(signed.accessSource).toEqual({ kind: "gateway" });
+  expect(unsigned.accessSource).toEqual({ kind: "gateway", unsigned: true });
+  expect(save(true, signed).accessSource).toEqual({ kind: "gateway" });
+  expect(save(true, signed, "return 2").accessSource).toEqual({ kind: "gateway", unsigned: true });
+  expect(save(false, unsigned, "return 2").accessSource).toEqual({ kind: "gateway" });
+
+  const unattributed = toolJob(["read"]);
+  applyCronSaver({ job: unattributed, saver: undefined });
+  expect(unattributed.accessSource).toEqual({ kind: "gateway", unsigned: true });
+  const handedOver: CronStoredJob = { ...structuredClone(signed), ownerProfileId: "bob" };
+  applyCronSaver({ job: handedOver, previousJob: signed, saver: { profileId: "alice" } });
+  expect(handedOver.accessSource).toEqual({ kind: "gateway", unsigned: true });
+  const accepted = structuredClone(handedOver);
+  applyCronSaver({ job: accepted, previousJob: handedOver, saver: { profileId: "bob" } });
+  expect(accepted.accessSource).toEqual({ kind: "gateway" });
+
+  const { accessSource: _accessSource, ...older } = signed;
+  expect(save(true, older, "return 2").accessSource).toBeUndefined();
+  expect(save(false, older, "return 2").accessSource).toEqual({ kind: "gateway" });
+});
+
+it("keeps a guest's automation within the invitation it was saved under", () => {
+  const invitation = (
+    tools: string[],
+    sessionKey = "agent:main:invited",
+  ): NonNullable<CronStoredJob["guestLimit"]> => ({
+    kind: "send",
+    profileId: "guest",
+    sessionKey,
+    tools,
+    permission: "read-only",
+    source: {
+      agentId: "main",
+      sessionId: "session",
+      lifecycleRevision: null,
+      creatorProfileId: "alice",
+      root: "/workspace",
+    },
+  });
+  const allowed = (limit: CronStoredJob["guestLimit"]) =>
+    limit && ["read", "exec", "write"].filter((tool) => participationAllowsTool(limit, tool));
+  const created = toolJob(["read"]);
+  applyCronSaver({
+    job: created,
+    saver: { profileId: "guest", guestLimit: invitation(["read", "exec"]) },
+  });
+  expect(created).toMatchObject({
+    ownerProfileId: "guest",
+    guestLimit: { sessionKey: "agent:main:invited", tools: ["read", "exec"] },
+  });
+
+  const edited = (
+    saver: Parameters<typeof applyCronSaver>[0]["saver"],
+    change: Partial<CronStoredJob> = {
+      payload: { kind: "script", script: "return { edited: true }", toolsAllow: ["read"] },
+    },
+  ) => {
+    const job: CronStoredJob = { ...structuredClone(created), ...change };
+    applyCronSaver({ job, previousJob: created, saver });
+    return job.guestLimit;
+  };
+  expect(allowed(edited({ profileId: "guest", guestLimit: invitation(["read"]) }))).toEqual([
+    "read",
+  ]);
+  expect(
+    allowed(edited({ profileId: "guest", guestLimit: invitation(["read", "exec", "write"]) })),
+  ).toEqual(["read", "exec"]);
+  expect(
+    edited({ profileId: "guest", guestLimit: invitation(["write"], "agent:main:other") }),
+  ).toEqual(created.guestLimit);
+  expect(edited(undefined)).toEqual(created.guestLimit);
+  expect(edited({ profileId: "guest" }, { description: "Renamed" })).toEqual(created.guestLimit);
+  expect(edited({ profileId: "alice" }, { ownerProfileId: "alice" })).toBeUndefined();
 });

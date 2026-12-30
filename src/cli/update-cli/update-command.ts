@@ -1,4 +1,6 @@
+import { positiveSecondsToSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
+import { withStateMaintenanceWait } from "../../infra/gateway-state-owner-cold-admission.js";
 import { prepareGitReleaseLayout } from "../../infra/git-release-paths.js";
 import type { PackageActivationRuntime } from "../../infra/package-update-activation-runtime.types.js";
 import { tryProcessCwd } from "../../infra/safe-cwd.js";
@@ -13,6 +15,7 @@ import { selectInstalledNodeVersion } from "../../node-host/installed-version-se
 import { resolveDebugProxySettings } from "../../proxy-capture/env.js";
 import { withDeferredDebugProxyCapture } from "../../proxy-capture/runtime-deferral.js";
 import { defaultRuntime } from "../../runtime.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../../state/openclaw-state-db-contract.js";
 import { tryRunSystemServicePackageUpdate } from "../../update/cli.js";
 import { VERSION } from "../../version.js";
 import type { createUpdateProgress } from "./progress.js";
@@ -68,7 +71,13 @@ export async function updateCommand(
       await preparePostgresPoolForUpdate("openclaw update repair");
       const { withRetainedUpdateRuntime } = await import("../../infra/update-retained-runtime.js");
       return await withRetainedUpdateRuntime(import.meta.url, (retainRuntime) =>
-        updateCommandWithRuntime(inputOpts, retainRuntime, executorOptions),
+        withStateMaintenanceWait(
+          () => updateCommandWithRuntime(inputOpts, retainRuntime, executorOptions),
+          Math.min(
+            OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            positiveSecondsToSafeMilliseconds(inputOpts.timeout?.trim()) ?? Infinity,
+          ),
+        ),
       );
     }),
   );

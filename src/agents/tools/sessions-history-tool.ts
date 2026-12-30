@@ -211,7 +211,11 @@ function sameHistorySource(page: HistoryPage, cursor: string) {
   const expected = decodeChatHistoryPageCursor(cursor);
   const current = decodeChatHistoryPageCursor(page.newerCursor ?? page.olderCursor);
   return (
-    !page.windowReset && expected?.direction === "older" && current?.source === expected.source
+    !page.windowReset &&
+    expected?.direction === "older" &&
+    current?.source === expected.source &&
+    current.historical === expected.historical &&
+    current.resetSeq === expected.resetSeq
   );
 }
 

@@ -191,7 +191,7 @@ export async function readChatHistoryAnchorPage(
 ) {
   const page = await readers.readSessionMessagesAroundIdWithStatsAsync(scope, {
     ...options,
-    captureReadWindow: true,
+    captureReadWindow: Boolean(options.direction),
   });
   if (
     !options.direction ||
@@ -208,6 +208,7 @@ export async function readChatHistoryAnchorPage(
   const next = await readers.readSessionMessagesAroundIdWithStatsAsync(scope, {
     ...options,
     excludeAnchor: true,
+    historical: page.historical,
     expectedReadWindow: page.readWindow,
   });
   if (!next.found || next.windowReset || next.displaySource !== page.displaySource) {
@@ -226,6 +227,7 @@ export async function readChatHistoryAnchorPage(
 async function readAdjacentChatHistoryMessages(params: {
   direction: "older" | "newer";
   anchorId: string;
+  historical?: true;
   limit: number;
   readScope: SessionTranscriptReadScope;
   readers: SessionTranscriptPageReader;
@@ -235,6 +237,7 @@ async function readAdjacentChatHistoryMessages(params: {
 }): Promise<unknown[]> {
   const page = await readChatHistoryAnchorPage(params.readers, params.readScope, {
     messageId: params.anchorId,
+    historical: params.historical,
     maxMessages: params.limit + 1,
     direction: params.direction,
     expectedReadWindow: params.expectedReadWindow,
@@ -299,6 +302,7 @@ type ChatHistoryRecoveryContext = {
 };
 
 export async function readChatHistoryRecoveryContext(params: {
+  historical?: true;
   messages: unknown[];
   assistantErrorPending: boolean;
   hasOlder: boolean;

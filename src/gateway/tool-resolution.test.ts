@@ -27,6 +27,7 @@ import * as inProcessGateway from "../agents/tools/in-process-gateway.js";
 import * as spawnTools from "../agents/tools/sessions-spawn-tool.js";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   claimAgentRunApprovalAuthority,
@@ -330,6 +331,160 @@ it("adds the message tool for Telegram room delivery", async () => {
     restoreActivePluginRegistrySnapshot(registry);
   }
 });
+
+it.each<{
+  name: string;
+  tools?: OpenClawConfig["tools"];
+  child?: Partial<SessionEntry>;
+  verified?: boolean;
+  expected: string[];
+  inherited: string[];
+}>([
+  {
+    name: "a captured allowlist without message",
+    child: { inheritedToolAllow: ["read", "sessions_history", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_history", "sessions_spawn"],
+    inherited: ["read", "sessions_history", "sessions_spawn"],
+  },
+  {
+    name: "a captured allowlist with message",
+    child: { inheritedToolAllow: ["message", "read", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_spawn"],
+    inherited: ["message", "read", "sessions_spawn"],
+  },
+  {
+    name: "an operator allowlist without message",
+    tools: { allow: ["read", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+  {
+    name: "a profile without message",
+    tools: { profile: "coding", allow: ["message", "read", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+  {
+    name: "a profile with message added",
+    tools: { profile: "minimal", alsoAllow: ["message", "read", "sessions_spawn"] },
+    child: { inheritedToolAllow: ["message", "read", "sessions_spawn"] },
+    expected: ["message", "read", "sessions_spawn"],
+    inherited: ["message", "read", "sessions_spawn"],
+  },
+  {
+    name: "a captured message deny",
+    child: { inheritedToolAllow: ["read", "sessions_spawn"], inheritedToolDeny: ["message"] },
+    expected: ["read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+  {
+    name: "an operator message deny",
+    tools: { allow: ["read", "sessions_spawn"], deny: ["message"] },
+    expected: ["read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+  {
+    name: "an unverified completion",
+    tools: { allow: ["read", "sessions_spawn"] },
+    verified: false,
+    expected: ["read", "sessions_spawn"],
+    inherited: ["read", "sessions_spawn"],
+  },
+])(
+  "limits a direct-chat completion with $name to its requester's tools and same-chat replies",
+  async ({ tools, child, verified = true, expected, inherited }) => {
+    const registry = captureActivePluginRegistrySnapshot();
+    onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
+    const sendText = vi.fn(async () => ({ channel: "telegram" as const, messageId: "sent-1" }));
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "telegram" }),
+            outbound: { deliveryMode: "direct", sendText },
+            messaging: { targetResolver: { looksLikeId: () => true } },
+          },
+        },
+      ]),
+    );
+    const storePath = path.join(tempDirs.make("openclaw-completion-reply-"), "sessions.json");
+    const cfg: OpenClawConfig = {
+      session: { store: storePath },
+      plugins: { enabled: false },
+      channels: { telegram: { enabled: true } },
+      tools,
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:telegram:direct:1001";
+    const childSessionKey = "agent:main:subagent:checked-child";
+    replaceSessionEntrySync({ storePath, sessionKey }, { sessionId: "requester", updatedAt: 1 });
+    replaceSessionEntrySync(
+      { storePath, sessionKey: childSessionKey },
+      {
+        sessionId: "checked-child",
+        updatedAt: 1,
+        spawnedBy: sessionKey,
+        spawnDepth: 1,
+        subagentRole: "leaf",
+        subagentControlScope: "none",
+        inheritedToolPolicyVersion: 1,
+        ...child,
+      },
+    );
+    using spawn = vi.spyOn(spawnTools, "createSessionsSpawnTool");
+    const admission = prepareSystemAgentRunAdmission(cfg, randomUUID(), "main", "completion-reply");
+    onTestFinished(() => admission.close());
+    const result = await resolveTools({
+      cfg,
+      admittedRunContext: await admission.admit("embedded"),
+      sessionKey,
+      sessionId: "requester",
+      senderIsOwner: true,
+      messageProvider: "telegram",
+      agentTo: "1001",
+      currentChannelId: "1001",
+      modelProvider: "claude-cli",
+      modelId: "opus",
+      sourceReplyDeliveryMode: "message_tool_only",
+      mediatedToolNames: ["read"],
+      inputProvenance: {
+        kind: "inter_session",
+        sourceSessionKey: childSessionKey,
+        sourceTool: "subagent_announce",
+      },
+      trustedInternalHandoff: verified
+        ? {
+            kind: "subagent-completion",
+            sourceSessionKey: childSessionKey,
+            sourceSessionId: "checked-child",
+            targetSessionKey: sessionKey,
+            targetSessionId: "requester",
+            provider: "claude-cli",
+            model: "opus",
+          }
+        : undefined,
+    });
+    const callable = result.tools.filter(isAgentToolExecutionAvailable).map(({ name }) => name);
+    expect(callable.toSorted()).toEqual(expected);
+    expect(spawn.mock.lastCall?.[0]?.inheritedToolAllowlist?.toSorted()).toEqual(inherited);
+
+    if (!expected.includes("message")) {
+      return;
+    }
+    const message = result.tools.find((tool) => tool.name === "message");
+    assert(message);
+    await expect(
+      message.execute("other-chat", { action: "send", target: "2002", message: "Checked." }),
+    ).rejects.toThrow("Completion source replies cannot target another");
+    expect(sendText).not.toHaveBeenCalled();
+    await message.execute("same-chat", { action: "send", message: "Checked." });
+    expect(sendText).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ to: "1001", text: "Checked." }),
+    );
+  },
+);
 
 it("rejects collector mode after gateway policy removes its reader", async () => {
   const result = await resolveTools({

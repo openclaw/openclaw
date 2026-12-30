@@ -115,6 +115,19 @@ it.each(["edit", "reset"])("discards Knowledge pages after a transcript %s", asy
   });
 });
 
+it("rejects a same-length idle reset even when it retains the last read message", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const { key, manager, append, read, work } = await openScribeSession(state.workspaceDir);
+    const kept = await append(3);
+    await append(4);
+    expect(await read(0, 2)).toMatchObject({ nextOffset: 2, totalMessages: 4 });
+    await manager.appendResetBoundaryAsync("idle", kept.entryId);
+    await append(5);
+    expect(await read(2, 2)).toMatchObject({ windowReset: true, messages: [] });
+    expect(() => work.publicationWindow(key, 4)).toThrow("No complete read");
+  });
+});
+
 it("reads each stored turn once through appends, split answers and silent replies", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { key, manager, append, read, work } = await openScribeSession(state.workspaceDir);
