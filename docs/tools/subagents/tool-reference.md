@@ -324,6 +324,8 @@ status, debugging, and cancellation. It has no wait action. To wait in this turn
 [`agents_wait`](/tools/swarm) with the returned `runId` values in `ids`.
 
 List entries include `runId`, child `sessionKey`, status, outcome, and delivery status.
+A settled [private parent completion](/tools/subagents/announce#private-parent-completion)
+reports `consumed_privately` or `delivered`; the linked section explains the difference.
 A yielded child stays `waiting` until its continuation. A child waiting on an external
 message also reports `pausedForMs`.
 

@@ -18,6 +18,7 @@ import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { executeSessionForkOperation } from "./session-fork-domain.js";
+import { readSessionForkPlan } from "./session-fork-plan.js";
 import { prepareMessageCutLocalWorkspace } from "./session-message-cut-local-workspace.js";
 import type {
   SessionMessageCutCandidate,
@@ -27,6 +28,7 @@ import type {
 } from "./session-message-cut.types.js";
 import { runSessionNativeBindingWorkerOperation } from "./session-native-binding.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { newTranscriptStorage } from "./transcript-storage-policy.js";
 
 export async function mutateSessionHistoryInWorker(
   params: SessionMessageCutMutationParams,
@@ -197,6 +199,15 @@ export async function mutateSessionHistoryInWorker(
       onCommitted: createSessionIdentityResultPublisher(resolved),
     };
     if (intent.mode === "fork") {
+      const sharedPath =
+        newTranscriptStorage() === "v2"
+          ? (
+              await readSessionForkPlan(database, {
+                message: { sessionId: preparedEntry.sessionId, entryId: intent.entryId },
+              })
+            ).message
+          : undefined;
+      assertHeld();
       return runSessionEntryWorkerOperation<SessionMessageCutCandidate, SessionMessageCutResult>({
         ...operation,
         run: (worker, commit) =>
@@ -207,6 +218,7 @@ export async function mutateSessionHistoryInWorker(
                 agentId: resolved.agentId,
                 intent: { ...preparedIntent, mode: "fork" },
                 sourceRepositoryWorkspaceId: preconditions?.sourceRepositoryWorkspaceId,
+                sharedPath,
               },
             }),
           ),

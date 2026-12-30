@@ -616,6 +616,49 @@ it.each(["process", "descendant", "deadline"] as const)(
   },
 );
 
+it.each(["threshold", "deadline", "smaller charge", "rejoin"] as const)(
+  "backs off only for a possible reclaim retry after EAGAIN (%s)",
+  async (change) => {
+    vi.useFakeTimers();
+    await initializeGatewayExecCgroup("/state");
+    const directory = getAgentExecCgroup("backoff")!;
+    const current = `${directory}/memory.current`;
+    const events = `${directory}/cgroup.events`;
+    fixture.files[events] = "populated 0\n";
+    fixture.files[`${directory}/cgroup.procs`] = "";
+    fixture.files[current] = String(8 * MiB);
+    const writes: string[] = [];
+    fixture.write.mockImplementation((file, value) => {
+      expect(file).toBe(`${directory}/memory.reclaim`);
+      writes.push(value);
+      if (writes.length === 1) {
+        fixture.files[current] = String(change === "threshold" ? MiB : 4 * MiB);
+        if (change === "deadline") {
+          vi.advanceTimersByTime(250);
+        } else if (change === "smaller charge" || change === "rejoin") {
+          setTimeout(() => {
+            fixture.files[current] = String(2 * MiB);
+            if (change === "rejoin") {
+              fixture.files[events] = "populated 1\n";
+            }
+          }, 25);
+        }
+        throw Object.assign(new Error("short reclaim"), { code: "EAGAIN" });
+      }
+      fixture.files[current] = "0";
+    });
+    const start = Date.now();
+    const cleanup = reclaimAgentExecCgroup(directory);
+    await vi.runAllTimersAsync();
+    await cleanup;
+    expect(writes).toEqual(
+      change === "smaller charge" ? [String(8 * MiB), String(2 * MiB)] : [String(8 * MiB)],
+    );
+    expect(fixture.remove).toHaveBeenCalledTimes(change === "rejoin" ? 0 : 1);
+    expect(Date.now() - start).toBe(change === "deadline" ? 250 : change === "threshold" ? 0 : 50);
+  },
+);
+
 it("serializes reclamation across completed sessions", async () => {
   vi.useFakeTimers();
   await initializeGatewayExecCgroup("/state");
@@ -639,12 +682,14 @@ it("serializes reclamation across completed sessions", async () => {
     }
     fixture.files[file.replace("memory.reclaim", "memory.current")] = "0";
   });
+  const start = Date.now();
   const cleanups = directories.map(reclaimAgentExecCgroup);
   await entered.promise;
   expect(writes).toEqual([`${directories[0]}/memory.reclaim`]);
   release.resolve();
   await vi.runAllTimersAsync();
   await Promise.all(cleanups);
+  expect(Date.now() - start).toBe(0);
   expect(writes).toEqual(directories.map((directory) => `${directory}/memory.reclaim`));
   expect(fixture.remove.mock.calls).toEqual(directories.map((directory) => [directory]));
 });

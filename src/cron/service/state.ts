@@ -183,6 +183,7 @@ export type CronServiceDeps = {
       createIfMissing?: true;
       assertAcceptanceCurrent?: () => void;
       jobId?: string;
+      replyExpectation?: "allow-silence";
     },
   ) => void | Promise<{ ok: true } | { ok: false; error: string; deliveryUnknown?: true }>;
   postScriptNotice?: (
