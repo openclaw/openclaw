@@ -1,4 +1,3 @@
-// Outbound entrypoints must use their supplied config, not discover it at runtime.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +28,6 @@ function extractOutboundBlock(source: string, file: string): string {
   const start = source.indexOf("{", key);
   expect(start, file).toBeGreaterThanOrEqual(0);
   let depth = 0;
-  // Consume comments and quoted strings whole so their braces do not affect depth.
   const tokens =
     /\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|`(?:\\[\s\S]|[^`\\])*`|[{}]/g;
   for (const token of source.slice(start).matchAll(tokens)) {

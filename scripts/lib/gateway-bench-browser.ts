@@ -130,7 +130,6 @@ export async function startGatewayBrowserProbe(params: {
         frame.event !== "connect.challenge" &&
         typeof frame.seq === "number"
       ) {
-        // Match the protocol client's socket-local outer event sequence contract.
         if (socket.lastSeq !== null && frame.seq > socket.lastSeq + 1) {
           recordConnection({
             socketId: socket.id,
@@ -226,7 +225,6 @@ export async function startGatewayBrowserProbe(params: {
     const startedAt = performance.now();
     await page.goto(`http://127.0.0.1:${params.port}/new`);
     await page.locator(".new-session-page__composer textarea").waitFor();
-    // Expand the normal recent-session section before load can move idle targets below its cap.
     for (let shown = 10; shown < params.visibleSessions; shown += 10) {
       const more = page.locator('openclaw-app-sidebar button[aria-label="Show more"]').first();
       if (!(await more.count())) {
@@ -265,7 +263,6 @@ export async function startGatewayBrowserProbe(params: {
           activeLoadAtStart,
           activeLoadAtFinish: isActive(),
           ...timing,
-          // Freeze each window; later replies belong to the next click's inherited records.
           requests: observedRequests.map((request) => ({
             socketId: request.socketId,
             method: request.method,
@@ -309,7 +306,6 @@ async function measureSessionClick(
   let armed = false;
   try {
     await row.waitFor({ state: "visible", timeout: timeoutMs });
-    // The browser click event owns the clock, excluding Playwright actionability and transport.
     await page.evaluate(
       ({ target: expected, timeoutMs: budgetMs }) => {
         let resolve!: (timing: ClickTiming) => void;
@@ -406,8 +402,6 @@ async function measureSessionClick(
             if (composer && !composer.disabled && composer.getBoundingClientRect().height > 0) {
               composerReadyMs ??= performance.now() - startedAt;
             }
-            // The pane's ready getter includes failed loads. Its rendered error
-            // precedes the transcript; pending-input errors below it are separate.
             if (historyError && pane.transcriptReady === true && pane.transcriptLoading === false) {
               finish(`History load failed: ${historyError}`);
               return;

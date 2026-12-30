@@ -8,8 +8,6 @@ export const WORKSPACE_SEED_RETENTION = {
 
 type SeedEntry = { name: string; mtimeMs: number };
 
-// Project preparation runs before installation; keep its source independent of
-// the host transform and use the same artifact for node-owned pruning.
 export const WORKSPACE_SEED_RETENTION_JS = String.raw`
 function selectWorkspaceSeedsToPrune(entries, policy, now, preserveKey) {
   const newest = entries

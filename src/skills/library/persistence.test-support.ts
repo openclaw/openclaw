@@ -85,7 +85,6 @@ export type PersistenceReply =
       available: string[];
     };
 
-/** IPC owns readiness; close is installed before any signal, and every child is reaped in finally. */
 export async function withPersistenceChild(
   root: string,
   command: PersistenceCommand,
@@ -203,7 +202,6 @@ export function persistenceRevisionDir(
   return path.join(root, "skill-library", pin.skillId, "revisions", pin.revision);
 }
 
-/** Independent bytes/manifest oracle: never asks the service to verify its own write. */
 export async function assertPersistenceBundle(
   root: string,
   pin: SkillLibrarySelection,

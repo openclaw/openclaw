@@ -346,7 +346,6 @@ describe("deliverReplies identity passthrough", () => {
         },
       ],
     });
-    // Preview materialization must not consume the media caption or add it to the chart message.
     params.replies[0]?.resolvePreview();
     const result = await deliverReplies(params);
     expect(sendMock).toHaveBeenCalledTimes(2);
@@ -447,6 +446,16 @@ describe("deliverSlackSlashReplies chunking", () => {
     const messages = slashMessages(2);
     expectPlainChunks(messages, 40_000, tableText(caption));
     expect(messages.every((message) => message.mrkdwn === false)).toBe(true);
+  });
+  it("honors a smaller text limit for rejected native tables on the Web API", async () => {
+    rejectNativeBlocks();
+    const caption = "c".repeat(1100);
+    const textLimit = 1000;
+    await deliverSlash([blockReply([nativeTable(caption)])], {
+      textLimit,
+      responseBudget: { respond, remaining: () => undefined },
+    });
+    expectPlainChunks(slashMessages(3, 1), textLimit, tableText(caption));
   });
   it("keeps 4k native fallback chunks for uncapped Web API delivery", async () => {
     rejectNativeBlocks();

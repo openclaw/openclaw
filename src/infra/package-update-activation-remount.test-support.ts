@@ -15,7 +15,6 @@ import { createPackageIntegrityReader } from "./package-update-integrity.js";
 import { legacyPackageFingerprint } from "./package-update-legacy.test-support.js";
 import { createPublicationOwner } from "./package-update-publication-owner.js";
 
-/** Synthetic device remount after a lost acknowledgement or real completed publication. */
 export async function prepareRemountedPublication(
   fixture: ReturnType<typeof createPackageActivationLifetimeFixture>,
   root: string,

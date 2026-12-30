@@ -7,7 +7,6 @@ import {
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "./kysely-sync.js";
-// Shared SQLite storage for bounded diagnostic audit records.
 import type { EngineConnection } from "./sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "./sqlite-number.js";
 
@@ -198,7 +197,6 @@ function createAuditRecordInsert(database: EngineConnection) {
 
 const auditRecordInsert = createSqliteQueryCache(createAuditRecordInsert);
 
-/** Connection-bound operations; mutation callers retain the complete transaction. */
 export function createSqliteAuditRecordKernel<T>(
   database: EngineConnection,
   options: { scope: string; maxEntries: number },
@@ -233,7 +231,6 @@ export function createSqliteAuditRecordKernel<T>(
           conflict.columns(["scope", "event_key"]).doUpdateSet({
             payload_json: record.payload_json,
             created_at: record.created_at,
-            // Updates retain their sequence because reordering keyed state changes retention age.
           }),
         ),
     );
@@ -257,7 +254,6 @@ export function createSqliteAuditRecordKernel<T>(
         ...record,
         sequence: state.nextSequence,
       });
-      // Keep the just-addressed key while pruning the oldest rows in this scope.
       prune(state.count + inserted, record.event_key);
     },
     upsert: upsertPreparedRecord,

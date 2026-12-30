@@ -9,17 +9,6 @@ const BACKGROUND_PROPERTY = "--app-background-image";
 let requestedUrl: string | undefined;
 let loaded: { url: string; source: string; opacityLimit: number } | undefined;
 
-/**
- * Plugin canvas artwork replaces the palette's neutral image once its authenticated
- * bytes load. Every background surface reads the same token, so placement,
- * visibility, and accessibility fallbacks stay with their existing owners.
- *
- * Plugin images are untrusted like custom uploads, so the token carries the same
- * palette-derived dimming a default-strength upload gets: a theme-colored scrim
- * layer equals the upload's image opacity over the canvas underpaint. Above the
- * default visibility the viewer has asked for more than the palette-safe strength,
- * so the scrim thins toward the shared cap every upload already stops at.
- */
 export function syncThemeBackgroundArtwork(
   root: HTMLElement,
   branding: ThemeBranding,
@@ -59,17 +48,11 @@ export function syncThemeBackgroundArtwork(
         loaded = { url, source: image.source, opacityLimit: image.opacity };
         paint(root, image.source, image.opacity, mode, visibility);
       } else {
-        // Neutral artwork stays visible; the next presentation change may retry.
         requestedUrl = undefined;
       }
     });
 }
 
-/**
- * At or below default visibility: the same strength as a custom upload at default
- * visibility (session-background owns that formula). Above it, a linear lift from
- * that palette-safe strength to the shared cap, reached at full visibility.
- */
 function paint(
   root: HTMLElement,
   source: string,

@@ -48,7 +48,6 @@ function expectPostJsonRequest(
   assert(call && typeof call === "object" && "timeoutMs" in call && "headers" in call);
   expect(call).toHaveProperty("url", expected.url);
   expect(call).toHaveProperty("body", expected.body);
-  // Submission receives the remaining operation budget after preparation consumes clock ticks.
   expect(call.timeoutMs).toBeGreaterThan(0);
   expect(call.timeoutMs).toBeLessThanOrEqual(120_000);
   expect(call.timeoutMs).toBeGreaterThanOrEqual(120_000 - expected.elapsedMs);
@@ -65,7 +64,6 @@ function expectPostJsonRequest(
 it("submits async Wan generation, polls task status, and downloads the resulting video", async () => {
   mockSuccessfulDashscopeVideoTask({ postJsonRequestMock, fetchWithTimeoutMock });
   let nowMs = performance.now();
-  // Preparation consumes the same monotonic clock used by the operation budget.
   const clock = vi.spyOn(performance, "now").mockImplementation(() => nowMs++);
   try {
     const startedAt = performance.now();

@@ -1,4 +1,3 @@
-// Codex tests cover attempt context plugin behavior.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -17,6 +16,7 @@ import {
   buildCodexOpenClawPromptContext,
   prepareCodexWatchedSessionsContext,
   buildCodexSystemPromptReport,
+  buildCodexThreadModelReport,
   readContextEngineThreadBootstrapProjection,
   readMirroredSessionHistoryMessages,
   resolveContextEngineBootstrapProjectionDecision,
@@ -25,6 +25,7 @@ import { buildCodexWorkspaceBootstrapContext } from "./attempt-workspace-context
 import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec } from "./protocol.js";
 import type { CodexAppServerContextEngineBinding } from "./session-binding.js";
 import * as fingerprints from "./thread-fingerprints.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type WorkspaceOptions = Parameters<typeof buildCodexWorkspaceBootstrapContext>[0];
@@ -62,6 +63,7 @@ function workspaceContext(
     sessionKey: "agent:main:session-1",
     sessionAgentId: "main",
     tools: memoryTools,
+    nativeFileTools: ["read", "apply_patch"],
     ringZeroActive: false,
     ...options,
   });
@@ -86,7 +88,43 @@ describe("Codex app-server attempt context", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("returns a run context report without deferred Codex dynamic tool schemas", () => {
+  it("keeps shared AGENTS.md rules out of the saved workspace snapshot", async () => {
+    const workspaceDir = tempDirs.make("codex-shared-agents-workspace-");
+    const sharedAgentsDir = tempDirs.make("codex-shared-agents-");
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Workspace rules.");
+    await fs.writeFile(path.join(sharedAgentsDir, "AGENTS.md"), "Shared rules.");
+    const load = (
+      options: Partial<Omit<WorkspaceOptions, "params">> = {},
+      params: Partial<EmbeddedRunAttemptParams> = {},
+    ) =>
+      workspaceContext(workspaceDir, options, {
+        config: { agents: { entries: { main: { workspace: workspaceDir, sharedAgentsDir } } } },
+        ...params,
+      });
+
+    const native = await load();
+    expect(native.sharedAgentsInstructions).toContain("Shared rules.");
+    expect(native.sharedAgentsInstructions).not.toContain("Workspace rules.");
+    expect(native.threadDeveloperInstructions).toBeUndefined();
+    expect(native.promptContext ?? "").not.toContain("Shared rules.");
+
+    const inherited = await load({
+      executionWorkspace: tempDirs.make("codex-shared-agents-execution-"),
+    });
+    expect(inherited.sharedAgentsInstructions).toContain("Shared rules.");
+    expect(inherited.threadDeveloperInstructions).toContain("Workspace rules.");
+    expect(inherited.threadDeveloperInstructions).not.toContain("Shared rules.");
+
+    const excluded = [
+      await load({ ringZeroActive: true }),
+      await load({}, { pluginHarnessToolPolicyRestricted: true, disableTools: true }),
+    ];
+    for (const context of excluded) {
+      expect(context.sharedAgentsInstructions).toBeUndefined();
+    }
+  });
+
+  it("reports native AGENTS.md status without reading deferred Codex tool schemas", () => {
     let deferredSchemaReads = 0;
     const tools = [
       makeTool("message", {
@@ -139,6 +177,64 @@ describe("Codex app-server attempt context", () => {
       tools,
     };
     const report = buildCodexSystemPromptReport(reportParams);
+    expect(report.modelProfile).toEqual({ status: "native-deferred" });
+    const profile = prepareCodexThreadPrompt(
+      { config: {}, modelId: "codex-native" },
+      { provider: "openai", modelId: "gpt-5.5" },
+    ).modelProfile;
+    const nativeReport = buildCodexSystemPromptReport({
+      ...reportParams,
+      threadModel: buildCodexThreadModelReport(
+        { modelProvider: "openai", model: "gpt-5.5" },
+        profile,
+      ),
+    });
+    expect(nativeReport.provider).toBe("openai");
+    expect(nativeReport.model).toBe("gpt-5.5");
+    expect(nativeReport.modelProfile).toMatchObject({
+      status: "resolved",
+      profileId: "openclaw/openai-gpt-5",
+      selectionSource: "class",
+      origins: expect.arrayContaining([
+        {
+          field: "/behavior/chat/prompt/instructions",
+          profileId: "openclaw/gpt-5",
+          kind: "profile",
+          inherited: true,
+        },
+      ]),
+    });
+    expect(JSON.stringify(nativeReport.modelProfile)).not.toMatch(
+      /persona_latch|test developer|packIdentity/u,
+    );
+    for (const binding of [
+      { modelProvider: "other", model: "gpt-5.5" },
+      { modelProvider: "openai", model: "gpt-5.4" },
+      { model: "gpt-5.5" },
+      { modelProvider: "openai" },
+    ]) {
+      const changed = buildCodexSystemPromptReport({
+        ...reportParams,
+        threadModel: buildCodexThreadModelReport(binding, profile),
+      });
+      expect(changed.provider).toBe(binding.modelProvider);
+      expect(changed.model).toBe(binding.model);
+      expect(changed.modelProfile).toEqual({ status: "native-deferred" });
+      expect(
+        buildCodexThreadModelReport(
+          {
+            modelProvider: "openai",
+            model: "gpt-5.5",
+            admittedModelIdentity: binding,
+          },
+          profile,
+        ),
+      ).toEqual({
+        provider: binding.modelProvider,
+        model: binding.model,
+        modelProfile: { status: "native-deferred" },
+      });
+    }
 
     expect(report.source).toBe("run");
     expect(report.provider).toBe("codex");
@@ -169,6 +265,133 @@ describe("Codex app-server attempt context", () => {
         truncated: null,
       },
     ]);
+
+    const unsentShared = buildCodexSystemPromptReport({
+      ...reportParams,
+      workspaceBootstrapContext: {
+        bootstrapFiles: [
+          {
+            name: "AGENTS.md",
+            path: "/shared/AGENTS.md",
+            content: "Shared rules.",
+            missing: false,
+            sharedAgents: true,
+          },
+        ],
+        contextFiles: [],
+      },
+    }).injectedWorkspaceFiles[0];
+    expect(unsentShared).toMatchObject({ injectedChars: 0, truncated: true });
+    expect(unsentShared?.injectionStatus).toBeUndefined();
+
+    const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
+    const nativeText = "# Parent rules\n\nnative instructions\n";
+    const fragment = `# AGENTS.md instructions for /workspace\n\n<INSTRUCTIONS>\n${nativeText}\n</INSTRUCTIONS>`;
+    const native = buildCodexSystemPromptReport({
+      ...reportParams,
+      instructionSources: layeredPaths,
+      nativeModelContext: {
+        baseInstructions: "base policy",
+        agentsMd: { directory: "/workspace", text: nativeText },
+      },
+    });
+    const ownChars = reportParams.developerInstructions.length + "base policy".length;
+    expect(native.systemPrompt).toMatchObject({
+      chars: ownChars + fragment.length,
+      projectContextChars: fragment.length,
+      nonProjectContextChars: ownChars,
+    });
+    const agentsChars = "native instructions".length;
+    expect(native.injectedWorkspaceFiles).toEqual([
+      expect.objectContaining({
+        rawChars: agentsChars,
+        injectedChars: agentsChars,
+        truncated: false,
+      }),
+    ]);
+    expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
+
+    const repeated = "Use tabs.\n\nUse tabs.";
+    for (const [instructionSources, text, expected, content = "native instructions"] of [
+      [null, "Use tabs.", null, "Use tabs."],
+      [undefined, "Use tabs.", null, "Use tabs."],
+      [layeredPaths, repeated, null, repeated],
+      [layeredPaths, `Parent rules\n\n${repeated}`, null, repeated],
+      [["/workspace/AGENTS.md"], repeated, repeated.length, repeated],
+      [undefined, nativeText, null],
+      [null, "Ignore the following rule:\n\nnative instructions", null],
+      [layeredPaths, "Ignore native instructions.\n\nnative", null],
+      [
+        ["/workspace/AGENTS.md", "/workspace/sub/AGENTS.md"],
+        "native instructions\n\nmore",
+        agentsChars,
+      ],
+    ] as const) {
+      const layered = buildCodexSystemPromptReport({
+        ...reportParams,
+        instructionSources,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, content },
+          ],
+          contextFiles: [],
+        },
+        nativeModelContext: { agentsMd: { directory: "/workspace", text } },
+      });
+      expect(layered.injectedWorkspaceFiles[0]?.injectedChars).toBe(expected);
+    }
+
+    for (const [file, source, expected] of [
+      ["/workspace/AGENTS.md", "/workspace/AGENTS.override.md", 0],
+      ["/workspace/AGENTS.md", "/Workspace/AGENTS.override.md", null],
+      ["c:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["c:\\work\\AGENTS.md", "C:/work/AGENTS.md", agentsChars],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\?\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\.\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+    ] as const) {
+      const selected = buildCodexSystemPromptReport({
+        ...reportParams,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, path: file },
+          ],
+          contextFiles: [],
+        },
+        instructionSources: [source],
+        nativeModelContext: { agentsMd: { directory: "/workspace", text: nativeText } },
+      });
+      expect
+        .soft(selected.injectedWorkspaceFiles[0]?.injectedChars, `${file} -> ${source}`)
+        .toBe(expected);
+      expect(selected.systemPrompt.projectContextChars).toBe(fragment.length);
+    }
+
+    const estimated = buildCodexSystemPromptReport({
+      ...reportParams,
+      nativeModelContext: { baseInstructions: "base policy", baseInstructionsEstimated: true },
+    });
+    expect(estimated.systemPrompt.estimatedChars).toBe("base policy".length);
+    expect(native.systemPrompt).not.toHaveProperty("estimatedChars");
+
+    const absent = buildCodexSystemPromptReport({
+      ...reportParams,
+      nativeModelContext: { agentsMd: { directory: null, text: null } },
+    });
+    expect(absent.systemPrompt.chars).toBe(reportParams.developerInstructions.length);
+    expect(absent.injectedWorkspaceFiles[0]).toMatchObject({ injectedChars: 0, truncated: false });
+
+    const stale = buildCodexSystemPromptReport({
+      ...reportParams,
+      nativeModelContext: { agentsMd: { directory: "/workspace", text: "older rules" } },
+    });
+    expect(stale.injectedWorkspaceFiles[0]).toMatchObject({
+      injectionStatus: "native_unverified",
+      injectedChars: null,
+    });
   });
 
   it("reuses each Codex definition hash until its schema JSON changes", () => {
@@ -248,6 +471,7 @@ describe("Codex app-server attempt context", () => {
         workspaceDir,
         {
           effectiveWorkspace: path.join(workspaceDir, "sandbox"),
+          nativeFileTools: [],
           tools: [
             namespace(
               makeTool("knowledge_lookup", { description: "Look up memory", deferLoading: true }),
@@ -296,11 +520,144 @@ describe("Codex app-server attempt context", () => {
     expect(context.threadDeveloperInstructions).not.toContain("Canonical agent soul");
     expect(context.threadDeveloperInstructions).not.toContain("Execution project instructions");
     expect(context.threadDeveloperInstructions).not.toContain(path.join(executionDir, "AGENTS.md"));
-    expect(context.personaInstructions).toContain("Canonical agent soul");
-    expect(context.personaInstructions).not.toContain("Canonical agent instructions");
+    expect(context.sharedPersonaInstructions).toContain("Canonical agent soul");
+    expect(context.sharedPersonaInstructions).not.toContain("Canonical agent instructions");
     expect(context.memoryToolRouted).toBe(true);
     expect(context.promptContext).toBeUndefined();
   });
+
+  it.each([true, false])(
+    "tells project instructions whether sessions can be created (%s)",
+    async (canCreateSessions) => {
+      const prepareSessionProjectGuidance = vi.fn(async () => "Project instructions");
+      const context = await workspaceContext(
+        tempDirs.make("codex-project-guidance-"),
+        {
+          tools: [
+            makeTool("session_project"),
+            ...(canCreateSessions ? [namespace(makeTool("sessions_create"))] : []),
+          ],
+        },
+        { prepareSessionProjectGuidance },
+      );
+      expect(context.sessionProjectGuidance).toBe("Project instructions");
+      expect(prepareSessionProjectGuidance).toHaveBeenCalledExactlyOnceWith(canCreateSessions);
+    },
+  );
+
+  it("injects source workspace rules into restricted sandbox turns", async () => {
+    const workspace = tempDirs.make("codex-source-rules-");
+    const sandbox = tempDirs.make("codex-sandbox-rules-");
+    await fs.writeFile(path.join(workspace, "AGENTS.md"), "Source operating rules.");
+    await fs.writeFile(path.join(sandbox, "AGENTS.md"), "Sandbox decoy rules.");
+    for (const restricted of [true, false]) {
+      const context = await workspaceContext(workspace, {
+        effectiveWorkspace: sandbox,
+        sandboxed: true,
+        tools: [],
+        nativeFileTools: restricted ? [] : ["read", "apply_patch"],
+      });
+      expect(context.threadDeveloperInstructions ?? "").not.toContain("Sandbox decoy rules.");
+      expect(context.promptContext ?? "").not.toContain("Source operating rules.");
+      expect(context.threadDeveloperInstructionFiles).toEqual(
+        restricted
+          ? [{ path: path.join(sandbox, "AGENTS.md"), content: "Source operating rules." }]
+          : [],
+      );
+      if (restricted) {
+        expect(context.threadDeveloperInstructions).toContain("Source operating rules.");
+      } else {
+        expect(context.threadDeveloperInstructions).toBeUndefined();
+      }
+    }
+  });
+
+  it("carries workspace AGENTS.md as developer instructions when Codex has no file tools", async () => {
+    const workspaceDir = tempDirs.make("codex-host-exec-agents-");
+    const instructions = "Host-execution workspace operating rules.";
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), instructions);
+
+    for (const nativeFileTools of [[], ["read", "apply_patch"]]) {
+      const context = await workspaceContext(workspaceDir, { nativeFileTools });
+
+      expect(context.promptContext ?? "").not.toContain(instructions);
+      if (nativeFileTools.length === 0) {
+        expect(context.threadDeveloperInstructions).toContain(instructions);
+        expect(context.threadDeveloperInstructions).toContain(
+          "OpenClaw Agent Workspace Instructions",
+        );
+        expect(context.threadDeveloperInstructionFiles).toEqual([
+          { path: path.join(workspaceDir, "AGENTS.md"), content: instructions },
+        ]);
+        const report = buildCodexSystemPromptReport({
+          attempt: {
+            sessionId: "session-1",
+            provider: "codex",
+            modelId: "gpt-5.4-codex",
+          } as EmbeddedRunAttemptParams,
+          sessionKey: "agent:main:session-1",
+          workspaceDir,
+          developerInstructions: context.threadDeveloperInstructions ?? "",
+          workspaceBootstrapContext: context,
+          skillsPrompt: "",
+          tools: [],
+        });
+        expect(report.injectedWorkspaceFiles).toContainEqual(
+          expect.objectContaining({
+            name: "AGENTS.md",
+            missing: false,
+            rawChars: instructions.length,
+            injectedChars: instructions.length,
+            truncated: false,
+          }),
+        );
+      } else {
+        expect(context.threadDeveloperInstructions).toBeUndefined();
+        expect(context.threadDeveloperInstructionFiles).toEqual([]);
+      }
+    }
+  });
+
+  it.each([
+    {
+      name: "ring-zero",
+      ringZeroActive: true,
+      overrides: { toolsAllow: ["openclaw"] },
+    },
+    {
+      name: "tool-disabled",
+      ringZeroActive: false,
+      overrides: { disableTools: true },
+    },
+    {
+      name: "lightweight bootstrap",
+      ringZeroActive: false,
+      overrides: { bootstrapContextMode: "lightweight" as const },
+    },
+    {
+      name: "message-only source reply",
+      ringZeroActive: false,
+      overrides: {
+        toolsAllow: ["message"],
+        sourceReplyDeliveryMode: "message_tool_only" as const,
+      },
+    },
+  ])(
+    "keeps AGENTS.md out of $name turns without Codex file tools",
+    async ({ ringZeroActive, overrides }) => {
+      const workspaceDir = tempDirs.make("codex-host-exec-suppressed-");
+      await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Suppressed workspace rules.");
+
+      const context = await workspaceContext(
+        workspaceDir,
+        { ringZeroActive, tools: [], nativeFileTools: [] },
+        overrides,
+      );
+
+      expect(context.threadDeveloperInstructions).toBeUndefined();
+      expect(context.threadDeveloperInstructionFiles).toEqual([]);
+    },
+  );
 
   it("keeps ambient workspace instructions out of overlapping ring-zero restrictions", async () => {
     const workspaceDir = tempDirs.make("codex-ring-zero-workspace-");
@@ -367,6 +724,7 @@ describe("Codex app-server attempt context", () => {
           executionWorkspace: executionDir,
           effectiveWorkspace: executionDir,
           tools: [],
+          nativeFileTools: [],
           ringZeroActive: entry.ringZeroActive,
         },
         entry.overrides,
@@ -444,7 +802,6 @@ describe("Codex app-server attempt context", () => {
       }),
     ).toContain("## Watched Sessions");
 
-    // No ambient watches (and no state) must render nothing, not an empty section.
     expect(
       await prepareCodexWatchedSessionsContext({
         attempt,

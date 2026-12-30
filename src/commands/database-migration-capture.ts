@@ -9,14 +9,13 @@ import { readConfigFileSnapshotForWrite } from "../config/io.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import { resolveBackupConfigCapture } from "../infra/backup-config-capture.js";
-import { createBackupArchive } from "../infra/backup-create.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readClientCredentialFileIdentity } from "../infra/client-credential-receipt.js";
 import { rebindRehearsalClientCredentials } from "../infra/client-credential-restore.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
 import { hasActiveGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
 import { createUpdateDatabaseBackup } from "../infra/update-database-backup.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -25,6 +24,7 @@ import { withArtifactPreservingStateReads } from "../state/artifact-preserving-s
 import { backupRestoreCommand } from "./backup-restore.js";
 import { canonicalizePathForContainment } from "./backup-shared.js";
 import { prepareBackupArchive } from "./backup-verify.js";
+import { createDatabaseMigrationFilesystemBackup } from "./database-migration-filesystem-backup.js";
 import { withGatewayMigrationQuiescence } from "./database-migration-quiescence.js";
 import { assertDoctorSqliteMaintenancePathsNotAliased } from "./doctor-sqlite-maintenance-lock.js";
 
@@ -63,7 +63,6 @@ const manifestSchema = z.strictObject({
       expiresAtMs: z.number().int().positive(),
     })
     .optional(),
-  // This is a captured shared/local-pair witness, never a new owner's authority.
   sourceSharedFile: z
     .strictObject({
       path: absolute,
@@ -121,7 +120,6 @@ async function privateArtifact(root: string, entry: z.infer<typeof artifact>): P
   return file;
 }
 
-/** Capture exact SQLite state under offline custody or an existing host-held suspension. */
 export async function createDatabaseMigrationCapture(options: {
   baseArchive?: string;
   output: string;
@@ -235,13 +233,12 @@ export async function createDatabaseMigrationCapture(options: {
     });
     await revalidate();
     if (!preparedBase) {
-      // The SQLite-only exact owner has admitted every physical store before
-      // ordinary archive traversal. Both images share this same suspension.
-      await createBackupArchive({
+      await createDatabaseMigrationFilesystemBackup({
         output: base,
-        verify: true,
+        stateDir,
+        config: configuration.snapshot.config,
+        env,
         signal,
-        preserveSourceArtifacts: true,
       });
       await revalidate();
     }
@@ -256,7 +253,6 @@ export async function createDatabaseMigrationCapture(options: {
         size: value.size,
       };
     };
-    // These images and hashes are already verified and synced by the capture owner.
     const databases = backup.databases.map((database) => ({
       sourcePath: database.path,
       file: path.relative(root, database.snapshotPath),
@@ -357,14 +353,11 @@ export async function createDatabaseMigrationCapture(options: {
         return capture(scope);
       },
     });
-  // Config and registry discovery also use the existing read owner. Keep those
-  // descriptive reads on private copies, including the source WAL index.
   return options.externallyQuiesced
     ? withArtifactPreservingStateReads(run, { agentDatabases: true })
     : run();
 }
 
-/** Restore a full base plus exact native images only into a new private staging tree. */
 export async function restoreDatabaseMigrationCapture(
   runtime: RuntimeEnv,
   options: { capture: string; target: string; manifestSha256: string },
@@ -376,7 +369,6 @@ export async function restoreDatabaseMigrationCapture(
   }
   const manifest = manifestSchema.parse(JSON.parse(contents));
   assertLogicalPaths(manifest);
-  // Complete artifact admission before creating the destination.
   const base = await privateArtifact(root, manifest.baseArchive);
   const sources = await Promise.all(
     [...manifest.databases, ...manifest.configs].map(async (entry) => ({
@@ -470,7 +462,6 @@ export async function restoreDatabaseMigrationCapture(
       },
     };
   } catch (error) {
-    // Nothing outside this newly extracted staging tree has been published.
     await fs.rm(result.targetPath, { recursive: true, force: true });
     throw error;
   }

@@ -21,7 +21,6 @@ export type SecretEgressProxyWorkerHandle = Awaited<
   ReturnType<typeof startSecretEgressProxyWorker>
 >;
 
-/** The Gateway exchanges grants and health only; all network bytes stay in this Worker. */
 export async function startSecretEgressProxyWorker(params: {
   caDir: string;
   allowedHosts?: readonly string[];
@@ -45,7 +44,6 @@ export async function startSecretEgressProxyWorker(params: {
     stderr: true,
   });
   decryptionKey.fill(0);
-  // Only the typed audit protocol may reach Gateway logs.
   worker.stdout.resume();
   worker.stderr.resume();
   const ready = createDeferredCore<SecretEgressWorkerReady>();
@@ -117,6 +115,7 @@ export async function startSecretEgressProxyWorker(params: {
   return {
     caCertPath: address.caCertPath,
     proxyOrigin: address.proxyOrigin,
+    restrictsTraffic: params.allowedHosts !== undefined,
     registerProcess: async (
       bindings: readonly SecretEgressSentinelBinding[] = [],
     ): Promise<SecretEgressProcessGrant> => {
@@ -132,7 +131,6 @@ export async function startSecretEgressProxyWorker(params: {
       return {
         env: reply.env,
         revoke: () => {
-          // Fence egress synchronously, even while the Worker is busy before cleanup delivery.
           if (Atomics.exchange(grantAuthority, 0, 1) === 0 && !failure && !stopping) {
             worker.postMessage({ kind: "revoke", id } satisfies SecretEgressWorkerCommand, []);
           }
@@ -157,7 +155,6 @@ export async function startSecretEgressProxyWorker(params: {
             await request({ kind: "stop", id: ++nextId });
           }
         } finally {
-          // Certificate issuance and native thread exit precede CA directory removal.
           await exited.promise;
         }
       })());

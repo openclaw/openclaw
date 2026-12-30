@@ -23,12 +23,9 @@ function resolveManagedProxyUrl(env: NodeJS.ProcessEnv = process.env): string | 
   if (env.OPENCLAW_PROXY_ACTIVE !== "1") {
     return undefined;
   }
-  // Child processes inherit only env, so recover the managed proxy URL from
-  // HTTPS proxy settings when the active in-process registration is absent.
   return normalizeProxyUrl(resolveEnvHttpProxyUrl("https", env));
 }
 
-/** Resolves managed proxy TLS trust only when the target proxy is OpenClaw's active proxy. */
 export function resolveActiveManagedProxyTlsOptions(
   params?: ResolveActiveManagedProxyTlsOptionsParams,
 ): ManagedProxyTlsOptions | undefined {
@@ -51,7 +48,6 @@ export function resolveActiveManagedProxyTlsOptions(
   try {
     return loadManagedProxyTlsOptionsSync(proxyCaFile);
   } catch {
-    // Missing inherited CA files should not break non-managed or caller-owned proxies.
     return undefined;
   }
 }

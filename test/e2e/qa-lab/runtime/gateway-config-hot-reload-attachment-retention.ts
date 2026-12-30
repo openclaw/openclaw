@@ -1,4 +1,3 @@
-// The initial/hourly maintenance owner needs its own real-time QA budget.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -37,7 +36,6 @@ async function runProof(repoRoot: string, appendLog: (text: string) => void) {
       mock = await startQaMockOpenAiServer();
       gateway = await owner.start({
         repoRoot,
-        initializeCurrentRuntimeState: true,
         useRepoCli: true,
         command: {
           executablePath: process.execPath,

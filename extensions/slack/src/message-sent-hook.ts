@@ -13,7 +13,6 @@ type EmitSlackMessageSentHookParams = Pick<
   Parameters<typeof buildCanonicalSentMessageHookContext>[0],
   "to" | "content" | "success" | "error" | "messageId" | "isGroup" | "groupId"
 > & {
-  /** Optional canonical session key. When set, the internal `message:sent` hook fires too. */
   sessionKeyForInternalHooks?: string;
   accountId?: string | null;
 };

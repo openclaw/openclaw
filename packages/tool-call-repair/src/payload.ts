@@ -24,22 +24,17 @@ import {
   utf8ByteLengthWithinLimit,
 } from "./grammar.js";
 
-/** Parsed standalone plain-text tool call block with source offsets for repair. */
 export type PlainTextToolCallBlock = {
   arguments: Record<string, unknown>;
-  /** Exclusive end offset of the parsed block. */
   end: number;
-  /** Tool name parsed from bracket, Harmony, or XML-ish syntax. */
   name: string;
   raw: string;
-  /** Inclusive start offset of the parsed block. */
   start: number;
 };
 
 const DEFAULT_MAX_PLAIN_TEXT_TOOL_PAYLOAD_BYTES = 256_000;
 const MAX_PLAIN_TEXT_TOOL_NAME_CHARS = 120;
 const HARMONY_CHANNELS = ["commentary", "analysis", "final"] as const;
-// Case folding only admits candidates; the canonical Harmony scanner retains its case rules.
 const PLAIN_TEXT_TOOL_CALL_CANDIDATE_RE =
   /(?:^|[\r\n])[^\S\r\n]*(?:\[(?:tool:)?[A-Za-z0-9_-]+\]\s*(?:\{|<parameter=)|(?:<\|channel\|>)?(?:commentary|analysis|final)[ \t]+to=|<function=)/i;
 
@@ -233,7 +228,6 @@ function scanHarmonyOpening(text: string, start: number): PlainTextJsonToolCallO
   return { kind: "complete", cursor, value };
 }
 
-/** Uncapped structural scan shared by parsing, stripping, and stream buffering. */
 export function scanPlainTextJsonToolCall(
   text: string,
   start = 0,
@@ -288,7 +282,6 @@ export function scanPlainTextJsonToolCall(
     : { ...value, payload, kind: "complete", end: json.end };
 }
 
-/** Classifies one JSON/XML call candidate and provides monotonic scan progress. */
 export function scanPlainTextToolCall(
   text: string,
   start = 0,
@@ -502,7 +495,6 @@ export function parseStandalonePlainTextToolCallBlocks(
   return blocks.length > 0 ? blocks : null;
 }
 
-/** Removes full-line standalone plain-text tool-call blocks from user-visible text. */
 export function stripPlainTextToolCallBlocks(
   text: string,
   options: { resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver } = {},
@@ -513,7 +505,6 @@ export function stripPlainTextToolCallBlocks(
   return projectPlainTextToolCallBlocks(text, options).text;
 }
 
-/** Admit bracket JSON without activating on ordinary braces; previews also need header prefixes. */
 export function createPlainTextToolCallBraceProbe(
   includePrefixes = false,
 ): (delta: string) => boolean {
@@ -534,7 +525,6 @@ export function createPlainTextToolCallBraceProbe(
         if (/\s/u.test(char)) {
           continue;
         }
-        // The canonical header parser owns names, limits, and required line breaks.
         const opening = char === "{" ? scanBracketOpening(awaitingPayload + char, 0) : undefined;
         awaitingPayload = "";
         if (opening?.kind === "complete") {
@@ -572,7 +562,6 @@ export function createPlainTextToolCallBraceProbe(
   };
 }
 
-/** Call-grammar settlement; callers also retain any mutable Markdown ownership. */
 export function projectPlainTextToolCallBlocks(
   text: string,
   options: {
@@ -630,8 +619,6 @@ export function projectPlainTextToolCallBlocks(
     }
     const scan = scanPlainTextToolCall(text, blockStart);
     if (scan.kind === "invalid") {
-      // The scanner owns everything before `at` as one malformed candidate. Honor that
-      // progress so nested line starts inside its payload are not rescanned quadratically.
       index = Math.max(index + 1, scan.next);
       continue;
     }
@@ -641,7 +628,6 @@ export function projectPlainTextToolCallBlocks(
     pending ||= scan.kind === "prefix" || !scan.settled;
     let blockEnd = scan.kind === "complete" ? scan.end : scan.completeEnd;
     if (blockEnd === undefined) {
-      // A trailing candidate may still become a hidden call; the caller must not publish it.
       return pendingResult();
     }
     result += text.slice(cursor, index);
@@ -681,7 +667,6 @@ export function projectPlainTextToolCallBlocks(
     index = cursor;
   }
   result += text.slice(cursor);
-  // Keep a terminal CR until a possible LF settles newline consumption.
   if (!pending && text.endsWith("\n") && text.length <= (options.settleBefore ?? text.length)) {
     retainStart = text.length;
     retainedOutputStart = result.length;

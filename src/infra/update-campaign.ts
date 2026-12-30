@@ -1,4 +1,3 @@
-// Coordinates the process-local idle/countdown window before an automatic update.
 import { randomUUID } from "node:crypto";
 import type { UpdateScheduleState } from "../../packages/gateway-protocol/src/index.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -31,23 +30,19 @@ type UpdateCampaignAnnouncement = {
     forced: boolean;
     target: UpdateCampaignTarget;
   }) => Promise<"handoff" | "applied" | "failed">;
+  canStart?: () => boolean;
   onChange: (campaign: UpdateCampaignState | undefined) => void;
 };
 
-function sameTarget(a: UpdateCampaignTarget, b: UpdateCampaignTarget): boolean {
+// A newer package release replaces an open campaign (it may be an owed-plugin retry). A Git
+// campaign locks the commit it opened with; newer upstream commits wait for the next campaign.
+function keepsCampaign(a: UpdateCampaignTarget, b: UpdateCampaignTarget): boolean {
   if (a.kind === "package" && b.kind === "package") {
     return a.version === b.version;
   }
-  return (
-    a.kind === "git" &&
-    b.kind === "git" &&
-    a.upstreamRef === b.upstreamRef &&
-    a.upstreamSha === b.upstreamSha &&
-    a.commitsBehind === b.commitsBehind
-  );
+  return a.kind === "git" && b.kind === "git" && a.upstreamRef === b.upstreamRef;
 }
 
-/** Owns the single in-memory automatic-update campaign for this process. */
 export class UpdateCampaignController {
   private campaign: UpdateCampaignState | undefined;
   private target: UpdateCampaignTarget | undefined;
@@ -66,22 +61,8 @@ export class UpdateCampaignController {
     if (this.campaign?.state === "applying") {
       return false;
     }
-    if (this.target && !sameTarget(this.target, target)) {
+    if (this.target && !keepsCampaign(this.target, target)) {
       this.clear();
-    }
-    return true;
-  }
-
-  /** Rearm an existing Git announcement using its owner-held apply policy. */
-  refreshGitTarget(target: Extract<UpdateCampaignTarget, { kind: "git" }>): boolean {
-    if (this.campaign?.state === "applying") {
-      return false;
-    }
-    const announcement = this.announcement;
-    if (announcement?.target.kind === "git") {
-      this.announce({ ...announcement, target });
-    } else {
-      this.reconcileTarget(target);
     }
     return true;
   }
@@ -90,9 +71,13 @@ export class UpdateCampaignController {
     if (!this.reconcileTarget(announcement.target)) {
       return;
     }
-    if (this.target && this.campaign && sameTarget(this.target, announcement.target)) {
-      this.announcement = announcement;
+    if (this.target && this.campaign) {
+      this.announcement = { ...announcement, target: this.target };
       this.reconcile();
+      return;
+    }
+
+    if (announcement.canStart?.() === false) {
       return;
     }
 
@@ -137,8 +122,6 @@ export class UpdateCampaignController {
   }
 
   reconcileRun(run: UpdateRunRecord | undefined): void {
-    // A managed handoff may finish without restarting this process. Only its
-    // durable terminal result can release the originating applying campaign.
     if (
       this.campaign?.state === "applying" &&
       run?.origin?.campaignId === this.campaign.id &&
@@ -215,9 +198,7 @@ export class UpdateCampaignController {
         idle = createGatewayActiveWorkSnapshot(announcement.inspect, {
           ignoreTerminalSessions: true,
         }).idle;
-      } catch {
-        // Inspection failure must not erase the hard deadline or force an unsafe early apply.
-      }
+      } catch {}
       if (!idle) {
         this.scheduleNext();
         return;
@@ -273,7 +254,6 @@ export class UpdateCampaignController {
       updatedAtMs: now,
     });
     if (runApply) {
-      // An apply can settle after clear/new announce; only its originating campaign may be cleared.
       const clearIfCurrent = () => {
         if (this.campaign?.id === campaign.id) {
           this.clear();

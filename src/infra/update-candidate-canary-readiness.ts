@@ -45,7 +45,6 @@ export function observeUpdateCandidateStartup(params: SupportRedactionContext) {
   };
 }
 
-/** Poll candidate control-plane endpoints under the existing managed loopback policy. */
 export async function waitForUpdateCandidateReadiness(
   params: SupportRedactionContext & {
     port: number;
@@ -65,14 +64,12 @@ export async function waitForUpdateCandidateReadiness(
   const deadline = new AbortController();
   const waitStarted = Date.now();
   const stallBudgetMs = Math.max(1, params.workDeadline - waitStarted);
-  // Progress buys time on slow hardware, but cannot keep a broken candidate alive forever.
   const hardDeadline = waitStarted + 4 * stallBudgetMs;
   let workDeadline = params.workDeadline;
   const milestones = new Set<string>();
   let lastProgress: { milestone: string; completedAt: number } | undefined;
   let deadlineFailure: Error | undefined;
   let warned = false;
-  // No warning means no async work to fence; each check may snapshot shared state.
   let warningPending: Promise<void> | undefined;
   const recordProgress = (milestone: string, completedAt: number) => {
     if (milestones.has(milestone)) {
@@ -92,6 +89,7 @@ export async function waitForUpdateCandidateReadiness(
       recordProgress(milestone, completedAt);
     }
     if (!warned && Date.now() >= params.workDeadline && Date.now() < workDeadline) {
+      params.assertCurrent?.();
       warned = true;
       warningPending = Promise.resolve(
         params.onWarning(
@@ -125,12 +123,16 @@ export async function waitForUpdateCandidateReadiness(
     params.processExitSignal,
     ...(params.signal ? [params.signal] : []),
   ]);
-  const assertRunning = () => {
+  let nextAuthorityCheckAt = 0;
+  const assertRunning = (acceptReady = false) => {
     if (deadlineFailure !== undefined) {
       throw deadlineFailure;
     }
     params.signal?.throwIfAborted();
-    params.assertCurrent?.();
+    if (acceptReady || Date.now() >= nextAuthorityCheckAt) {
+      params.assertCurrent?.();
+      nextAuthorityCheckAt = Date.now() + 1_000;
+    }
     if (params.hasExited()) {
       throw new Error(params.getExitReason() ?? "The updated Gateway exited before it was ready");
     }
@@ -205,14 +207,13 @@ export async function waitForUpdateCandidateReadiness(
             assertRunning();
           }
           if (ready && Date.now() < workDeadline) {
+            assertRunning(true);
             params.capture(
               `${endpoint}: ${endpoint === "startupz" ? "started" : "ready"} (${Date.now() - params.started}ms)`,
             );
-            // A probe proves startup, but only producer milestones renew its allowance.
             lastProgress = { milestone: endpoint, completedAt: Date.now() };
             break;
           }
-          // Keep the last observed cause when the common deadline aborts a later poll.
           if (!deadline.signal.aborted || !failure) {
             const detail = redactSupportDiagnosticLine(outcome, params);
             const nextStep = "Check Gateway logs and proxy.loopbackMode; rerun openclaw update.";

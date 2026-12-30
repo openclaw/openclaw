@@ -3,11 +3,8 @@ import type { WorkerEnvironmentStartStatus } from "../../../../packages/gateway-
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
-import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 
 registerChatComposerEnglish();
-
-registerNewSessionRuntimeEnglish();
 
 export type { ChatRunStartupPhase } from "../../../../packages/gateway-protocol/src/index.js";
 
@@ -16,15 +13,29 @@ export type ChatRunStartupState =
       state: "status";
       runId: string;
       phase: ChatRunStartupPhase;
-      waitReason?: "response" | "slot";
+      waitReason?: "response" | "slot" | "device";
+      fallbackModel?: string;
+      fallbackCause?: { route: string; reason: string };
       seq?: number;
     }
-  | { state: "status"; runId: string; phase: "answer" | "finishing"; seq?: number }
+  | {
+      state: "status";
+      runId: string;
+      phase: "answer" | "finishing";
+      waitReason?: never;
+      fallbackModel?: never;
+      fallbackCause?: never;
+      seq?: number;
+    }
   | {
       state: "status";
       runId: string;
       phase: "retrying" | "fallback";
+      waitReason?: never;
+      fallbackModel?: string;
+      fallbackCause?: { route: string; reason: string };
       retryAt?: number;
+      offline?: true;
       seq: number;
     }
   | { state: "activity"; runId: string; seq?: number };
@@ -35,7 +46,6 @@ export function isChatRunRecoveryStatus(status: ChatRunStartupState | null | und
   return status?.state === "status" && (status.phase === "retrying" || status.phase === "fallback");
 }
 
-/** Live status and history retain the same agent sequence; chat deltas have a separate counter. */
 export function reconcileChatRunStartup(
   host: { chatRunId?: string | null; chatRunStartup?: ChatRunStartupState | null },
   next: ChatRunStartupState,
@@ -45,51 +55,57 @@ export function reconcileChatRunStartup(
   }
   const current = host.chatRunStartup;
   if (current?.runId === next.runId) {
+    const nextIsStatus = next.state === "status";
+    const currentIsStatus = current.state === "status";
     const isModelWaitTransition =
-      next.state === "status" &&
+      nextIsStatus &&
       (next.phase === "waiting_for_model" ||
         (next.phase === "starting_model" &&
-          current.state === "status" &&
+          currentIsStatus &&
           current.phase === "waiting_for_model"));
-    // Finishing settles one attempt, not the run. Only newer agent activity can resume it.
     if (
-      current.state === "status" &&
-      current.phase === "finishing" &&
-      (next.seq === undefined || (current.seq !== undefined && next.seq <= current.seq))
-    ) {
-      return;
-    }
-    if (
-      current.state === "status" &&
-      current.phase === "answer" &&
+      currentIsStatus &&
       next.seq === undefined &&
-      !(next.state === "status" && next.phase === "finishing")
+      (current.phase === "finishing" ||
+        (current.phase === "answer" && (!nextIsStatus || next.phase !== "finishing")))
     ) {
       return;
     }
     if (
-      (next.state === "status" &&
+      (nextIsStatus &&
         next.phase !== "finishing" &&
         next.phase !== "answer" &&
         !isModelWaitTransition &&
         !isChatRunRecoveryStatus(next) &&
-        (current.state === "activity" ||
-          (current.state === "status" && current.phase === "answer"))) ||
-      (current.state === "status" &&
+        (!currentIsStatus || current.phase === "answer")) ||
+      (currentIsStatus &&
         current.phase === "starting_model" &&
-        next.state === "status" &&
+        nextIsStatus &&
         isChatRunStartupPhase(next.phase) &&
         next.phase !== "starting_model" &&
         next.phase !== "waiting_for_model") ||
       (current.seq !== undefined &&
         (next.seq === undefined
-          ? next.state === "status" && next.phase !== "answer" && next.phase !== "finishing"
-          : next.seq <= current.seq))
+          ? nextIsStatus && next.phase !== "answer" && next.phase !== "finishing"
+          : next.seq < current.seq ||
+            (next.seq === current.seq &&
+              (next.state !== "status" || next.waitReason !== "device"))))
     ) {
       return;
     }
-    // Chat deltas use a different sequence; retain the agent sequence so an
-    // older reconnect snapshot cannot resurrect an already-cleared retry.
+    if (
+      currentIsStatus &&
+      (current.fallbackModel || current.fallbackCause) &&
+      nextIsStatus &&
+      (next.phase === "waiting_for_model" || next.phase === "starting_model")
+    ) {
+      host.chatRunStartup = {
+        ...next,
+        fallbackModel: current.fallbackModel,
+        fallbackCause: current.fallbackCause,
+      };
+      return;
+    }
     if (next.seq === undefined && current.seq !== undefined) {
       host.chatRunStartup = { ...next, seq: current.seq };
       return;
@@ -121,6 +137,9 @@ export function chatStartupStatusLabel(
   placement: ApplicationPlacementStartupStatus | null | undefined,
   environmentStartStatus: WorkerEnvironmentStartStatus | undefined = placement?.startStatus,
 ): string | undefined {
+  if (run?.waitReason === "device") {
+    return t("chat.startupStatus.waitingForDevice");
+  }
   const startStatus = environmentStartStatus;
   if (
     startStatus &&
@@ -129,6 +148,9 @@ export function chatStartupStatusLabel(
   ) {
     if (startStatus.phase === "saving") {
       return t("chat.startupStatus.savingSnapshot");
+    }
+    if (startStatus.startupPhase) {
+      return t(`chat.startupStatus.${startStatus.startupPhase}`);
     }
     if (startStatus.mode === "snapshot") {
       return t("chat.startupStatus.startingFromSnapshot");
@@ -145,7 +167,7 @@ export function chatStartupStatusLabel(
       return undefined;
     }
     if (run.phase === "retrying") {
-      return t("chat.recovery.retrying");
+      return t(run.offline ? "chat.recovery.offline" : "chat.recovery.retrying");
     }
     if (run.phase === "fallback") {
       return t("chat.recovery.tryingFallback");
@@ -164,7 +186,6 @@ export function chatStartupStatusLabel(
     case "starting":
       return t("newSession.starting");
     default:
-      // Ordinary send latency uses the same working indicator as an active turn.
       return undefined;
   }
 }

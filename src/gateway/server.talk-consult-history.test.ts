@@ -14,12 +14,17 @@ import {
 import { createDeferred } from "../../test/helpers/promise.js";
 import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
 import { buildChatMarkdown } from "../../ui/src/pages/chat/export.ts";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
 import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import {
+  deleteWorkspaceState,
+  prepareWorkspaceStateDeletion,
+} from "../agents/workspace-state-store.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   listSessionEntriesReadOnly,
@@ -37,6 +42,7 @@ import { captureSessionControllerSettlement } from "../sessions/session-controll
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   resolveOpenClawAgentSqlitePath,
@@ -105,7 +111,7 @@ let publicationErrors: unknown[] = [];
 let requestExecution: Awaited<ReturnType<typeof observeGatewayRunExecution>>;
 let lifecycleWrites: ReturnType<typeof createPreparedLifecycleWriteTracker>;
 let lifecyclePersistence: MockInstance<typeof lifecycleState.prepareGatewaySessionLifecycleEvent>;
-let expectedRevokedWriters: Map<string, () => boolean>;
+let reportParityFailure: (() => void) | undefined;
 
 beforeAll(async () => {
   harness = await createGatewaySuiteHarness();
@@ -114,39 +120,28 @@ afterAll(async () => {
   await harness.close();
 });
 beforeEach(async () => {
+  reportParityFailure = undefined;
   requestExecution = await observeGatewayRunExecution();
   lifecycleWrites = createPreparedLifecycleWriteTracker();
-  expectedRevokedWriters = new Map();
   const prepareLifecycle = lifecycleState.prepareGatewaySessionLifecycleEvent;
   lifecyclePersistence = vi
     .spyOn(lifecycleState, "prepareGatewaySessionLifecycleEvent")
     .mockImplementation((params) => {
       const persist = prepareLifecycle(params);
-      return lifecycleWrites.track(async () => {
-        try {
-          await persist();
-        } catch (error) {
-          const isCurrent = params.event.runId
-            ? expectedRevokedWriters.get(params.event.runId)
-            : undefined;
-          if (!isCurrent || isCurrent()) {
-            throw error;
-          }
-          expect(error).toBeInstanceOf(Error);
-          expect(error).toHaveProperty("message", "Terminal write owner changed before commit");
-        }
-      });
+      return lifecycleWrites.track(persist);
     });
   agentId = "main";
   sessionKey = canonicalKey = "agent:main:main";
   sessionId = randomUUID();
-  // Voice transcripts use the canonical agent store, not a custom chat-store locator.
   storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
   testState.sessionStorePath = storePath;
   await writeSessionStore({
     entries: { main: { sessionId, updatedAt: Date.now(), status: "done" } },
   });
   await prepareGatewayReplyRuntimeForTest({ force: true });
+  await deleteWorkspaceState(
+    await prepareWorkspaceStateDeletion(resolveAgentWorkspaceDir(getRuntimeConfig(), "main")),
+  );
   context = createDirectChatContext({ getRuntimeConfig });
   const rowProjection = await createSessionRowProjection({
     cfg: getRuntimeConfig(),
@@ -160,7 +155,6 @@ beforeEach(async () => {
     connect: gatewayConnect(["operator.read", "operator.write", "operator.admin"]),
     authenticatedUserProfile: gatewayProfile(profile.id),
   };
-  // Admission, the recorder, and publication stay real; only model execution is held.
   gatewayReplyMock.mockImplementation(getReplyFromConfig);
   dispatchInboundMessageMock.mockReset();
   runEmbeddedAgent.mockReset();
@@ -198,7 +192,6 @@ beforeEach(async () => {
       return;
     }
     publications.push(
-      // Match production subscription ownership: committed broadcasts outlive the producer.
       runOutsideAsyncWorkScope(() => runWithRetainedGatewayRootWork(() => publish(update))).catch(
         (error: unknown) => void publicationErrors.push(error),
       ),
@@ -211,7 +204,10 @@ beforeEach(async () => {
     transcriptCapable: true,
   });
 });
-afterEach(async () => {
+afterEach(async ({ task }) => {
+  if (task.result?.state === "fail") {
+    reportParityFailure?.();
+  }
   releaseModel.resolve();
   try {
     try {
@@ -220,7 +216,6 @@ afterEach(async () => {
         await rpc("talk.client.close", { sessionKey, voiceSessionId });
       }
     } finally {
-      // The suite server can retain preparation after the direct request releases its session.
       await requestExecution.waitForCompletion();
       try {
         await lifecycleWrites.drain();
@@ -241,7 +236,6 @@ afterEach(async () => {
       testState.sessionStorePath = undefined;
       gatewayReplyMock.mockReset();
       runEmbeddedAgent.mockReset();
-      clearConfigCache();
     }
   }
 });
@@ -324,8 +318,6 @@ async function waitForDispatchEnd() {
     scope: storePath,
     identities: [canonicalKey, sessionId],
   });
-  // Controller settlement does not join the producer's remaining terminal writes.
-  // Settle them before the next parity cell revokes its source or replaces its row.
   await requestExecution.waitForCompletion();
   await lifecycleWrites.drain();
   expect(rpcSourceTesting.size).toBe(0);
@@ -495,7 +487,7 @@ it("preserves an actual human stop command", async () => {
   expect(runEmbeddedAgent).toHaveBeenCalledOnce();
 });
 
-it("keeps read-only Talk operator consult scaffolding out of chat and later context but in the raw archive", async () => {
+it("keeps read-only Talk operator consult scaffolding out of chat but in model history and the raw archive", async () => {
   client.connect.scopes = ["operator.read", "operator.talk"];
   const completeModel = heldModel();
   let modelReply = consultAnswer;
@@ -570,7 +562,6 @@ it("keeps read-only Talk operator consult scaffolding out of chat and later cont
 
   releaseModel.resolve();
   await waitForDispatchEnd();
-  // The browser persists the provider's final spoken answer through this same RPC.
   await rpc("talk.client.transcript", spokenTranscript("assistant"));
   await drainPublications();
   expectVisibleSpeechOnly(liveMessages(), "live session.message", true);
@@ -597,9 +588,9 @@ it("keeps read-only Talk operator consult scaffolding out of chat and later cont
   expect.soft(generated[0]).toMatchObject({
     role: "user",
     display: false,
-    excludeFromContext: true,
     provenance: { kind: "internal_system" },
   });
+  expect(generated[0]).not.toHaveProperty("excludeFromContext");
   const metadata = asOptionalRecord(generated[0]?.["__openclaw"]);
   expect.soft(metadata?.senderIdentity).toBeUndefined();
   expect.soft(metadata?.senderIsOwner).not.toBe(true);
@@ -607,12 +598,11 @@ it("keeps read-only Talk operator consult scaffolding out of chat and later cont
     .soft(listSessionParticipantsReadOnly(scope()).get(sessionKey) ?? [])
     .toEqual(participantsBeforeConsult);
 
-  // Reopen only this fixture's transcript database after dispatch/publication have drained.
   await reopenTranscript();
   expectVisibleSpeechOnly(await historyMessages(), "reopened chat.history", true);
   for (const manager of [SessionManager.open(scope()), SessionManager.openModelContext(scope())]) {
     const messages = manager.buildSessionContext().messages;
-    expectNoGeneratedInput(messages, "reopened model context");
+    expect(generatedInputs(messages).map(extractText)).toEqual([extractText(generated[0])]);
     expect(messages.map(extractText)).toEqual(
       expect.arrayContaining([spoken, answer, consultCommentary, consultToolResult, consultAnswer]),
     );
@@ -653,6 +643,7 @@ it.each(["before-final", "after-final"] as const)(
   async (ordering) => {
     const callId = expectDefined(voiceSessionId, "direct voice session");
     const directAnswer = "DIRECT_FINAL_134003: The requested note contains both labels.";
+    const replyTimestamp = Date.now() + 60_000.935;
     const finalCommitted = createDeferred();
     const releaseResult = createDeferred();
     const completeModel = heldModel();
@@ -661,7 +652,10 @@ it.each(["before-final", "after-final"] as const)(
       await recorder.persistApproved();
       const result = await completeModel(params);
       params.abortSignal?.throwIfAborted();
-      transcriptManager(params).appendMessage(assistantMessage(directAnswer));
+      transcriptManager(params).appendMessage({
+        ...assistantMessage(directAnswer),
+        timestamp: replyTimestamp,
+      });
       finalCommitted.resolve();
       await releaseResult.promise;
       return { ...result, payloads: [{ text: directAnswer }] };
@@ -697,7 +691,8 @@ it.each(["before-final", "after-final"] as const)(
       await expect(runner.runArgs(args)).rejects.toThrow("voice session is closed");
       releaseModel.resolve();
       releaseResult.resolve();
-      await expect(directRun).resolves.toEqual({ text: directAnswer });
+      await expect.soft(directRun).resolves.toEqual({ text: directAnswer });
+      await waitForDispatchEnd();
       expect(runEmbeddedAgent).toHaveBeenCalledOnce();
       await drainPublications();
       expectNoGeneratedInput(liveMessages(), "direct live publication");
@@ -708,13 +703,26 @@ it.each(["before-final", "after-final"] as const)(
       expect(generated[0]).toMatchObject({
         role: "user",
         display: false,
-        excludeFromContext: true,
       });
+      expect(generated[0]).not.toHaveProperty("excludeFromContext");
       expect(
         storedMessages.filter((message) => message.role === "assistant").map(extractText),
       ).toEqual([directAnswer]);
       const history = await historyMessages();
       await reopenTranscript();
+      const activity = withOpenClawAgentDatabaseReadOnly(
+        ({ db }) =>
+          db
+            .prepare(
+              "SELECT last_activity_at, typeof(last_activity_at) AS storage_type FROM session_nodes WHERE current_session_id = ?",
+            )
+            .get(sessionId),
+        toDatabaseOptions(resolveSqliteTranscriptReadScope(scope())),
+      );
+      expect.soft(activity).toEqual({
+        found: true,
+        value: { last_activity_at: Math.trunc(replyTimestamp), storage_type: "integer" },
+      });
       for (const [view, messages] of [
         ["chat.history", history],
         ["reopened chat.history", await historyMessages()],
@@ -723,7 +731,7 @@ it.each(["before-final", "after-final"] as const)(
         expectNoGeneratedInput(messages, `closed direct call ${view}`);
       }
       const modelContext = SessionManager.openModelContext(scope()).buildSessionContext().messages;
-      expectNoGeneratedInput(modelContext, "closed direct call model context");
+      expect(generatedInputs(modelContext).map(extractText)).toEqual([extractText(generated[0])]);
       expect(modelContext.map(extractText)).toContain(directAnswer);
     } finally {
       releaseModel.resolve();
@@ -759,7 +767,6 @@ it.each([
   },
 );
 
-// Fixed model action through the real text and both Talk admission paths.
 it("dispatches permitted native actions once per logical request across text and Talk", async () => {
   const { runTalkNativeActionParity } = await import("./server.talk-native-action.test-support.js");
   await runTalkNativeActionParity(parityFixture());
@@ -771,16 +778,17 @@ it("preserves the original operator source through chat-backed capability adapta
   await runTalkOperatorSourceParity(parityFixture());
 });
 
-// The isolated native cell uses Linux executables; protocol/policy siblings remain portable.
 it.runIf(process.platform === "linux").each([false, true])(
-  "keeps host-authenticated node approval cancellation (public callback: %s)",
+  "keeps admitted node approvals through device revocation and honors Stop (public callback: %s)",
   async (publicOnly) => {
     const { runTalkNodePermissionParity } =
       await import("./server.talk-permission-parity.test-support.js");
     await runTalkNodePermissionParity({
       ...parityFixture(),
       publicOnly,
-      expectRevokedWriter: (runId, isCurrent) => expectedRevokedWriters.set(runId, isCurrent),
+      setFailureReporter: (report) => {
+        reportParityFailure = report;
+      },
     });
   },
 );

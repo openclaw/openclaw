@@ -1,16 +1,19 @@
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { extractMessagingToolSourceReplyPayload } from "../../agents/embedded-agent-messaging-extraction.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { createOpenClawToolsAsync } from "../../agents/openclaw-tools.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { resolveCronSourceDeliveryPlan } from "../../cron/isolated-agent/source-delivery-plan.js";
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
   getExecuteAgentTurnForTest,
+  makeTestSessionStorePath,
   runFallbackCandidate,
   setupAgentRunnerExecutionTestState,
   useProductionEmbeddedRunExecutionParamsForTest,
@@ -45,6 +48,18 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
       followupRun.originatingChannel = "webchat";
       followupRun.originatingTo = sessionKey;
       followupRun.originatingChatType = "direct";
+      setRuntimeConfigSnapshot(followupRun.run.config);
+      await replaceSessionEntry(
+        { agentId: followupRun.run.agentId, sessionKey },
+        {
+          sessionId: followupRun.run.sessionId,
+          updatedAt: 1,
+          ...deriveSessionMetaPatch({
+            sessionKey,
+            ctx: { Provider: "webchat", GatewayClientCaps: [] },
+          }),
+        },
+      );
       let sourceReply:
         | Awaited<
             ReturnType<Awaited<ReturnType<typeof createOpenClawToolsAsync>>[number]["execute"]>
@@ -52,7 +67,6 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
         | undefined;
       let sendError: unknown;
       runAgent.mockImplementationOnce(async (runParams: RunEmbeddedAgentInternalParams) => {
-        // Exercise the actual runner policy and tool factory while the run owns delivery.
         const message = (
           await createOpenClawToolsAsync({
             config: runParams.config,
@@ -100,6 +114,7 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
       const executeAgentTurn = await getExecuteAgentTurnForTest();
       const result = await executeAgentTurn(params);
       expect(result.kind).toBe("success");
+      expect(runAgent.mock.calls[0]?.[0]).not.toHaveProperty("messageToolFinalByDefault");
       if (!scheduled) {
         expect(sendError).toBeUndefined();
         expect(sourceReply?.details).toMatchObject({
@@ -116,6 +131,36 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
       }
     },
   );
+  it("carries the cron finality default into scheduled session turns", async () => {
+    const sessionKey = "agent:main:telegram:direct:user-1";
+    const { followupRun, runAgent } = await prepareRuntime(runtime, sessionKey);
+    const target = { channel: "telegram", to: "user-1" } as const;
+    followupRun.originatingChannel = target.channel;
+    followupRun.originatingTo = target.to;
+    followupRun.run.scheduledAutomation = {
+      ...TEST_SCHEDULED_TURN,
+      job: makeCronJob({ sessionTarget: `session:${sessionKey}`, wakeMode: "now" }),
+      sourceDelivery: resolveCronSourceDeliveryPlan({
+        deliveryPlan: { mode: "announce", source: "delivery", requested: true },
+        resolvedDelivery: target,
+      }),
+    };
+    runAgent.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    const params = createMinimalRunAgentTurnParams({
+      followupRun,
+      sessionCtx: { Provider: target.channel, To: target.to, SessionKey: sessionKey },
+    });
+    params.sessionKey = sessionKey;
+    const execute = await getExecuteAgentTurnForTest();
+    expect((await execute(params)).kind).toBe("success");
+    expect(runAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageProvider: target.channel,
+        messageToolFinalByDefault: false,
+      }),
+    );
+  });
+
   it("retains revoked source authority at runtime admission", async () => {
     const sessionKey = "agent:main:dashboard:source-authority";
     const { followupRun, runAgent } = await prepareRuntime(runtime, sessionKey);
@@ -130,8 +175,6 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
       } catch (error) {
         sourceFailure = error;
       }
-      // CLI is already admitted by its candidate owner; embedded admission is
-      // deferred to the runner. Both must retain the original live authority.
       if (!isCli) {
         try {
           await params.preparedRunAdmission!.admit(runtime, "source-test-runtime");
@@ -143,7 +186,7 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
     });
     const execute = await getExecuteAgentTurnForTest();
     const params = createMinimalRunAgentTurnParams({ followupRun, opts: {} });
-    params.storePath = path.join(followupRun.run.workspaceDir, "sessions.json");
+    params.storePath = makeTestSessionStorePath();
     params.sessionKey = sessionKey;
     const target = {
       agentId: followupRun.run.agentId,

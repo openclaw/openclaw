@@ -1,6 +1,3 @@
-/**
- * Auth-profile forwarding shared by normal and narrow CLI-backed agent runs.
- */
 import type { CliSessionBinding } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -29,10 +26,6 @@ export function cliBackendAcceptsAuthProfileForwarding(params: {
   return backend?.id === GOOGLE_GEMINI_CLI_PROVIDER_ID || backend?.id === CLAUDE_CLI_PROVIDER_ID;
 }
 
-/**
- * Preserve the session account unless the user selects another or it was removed.
- * A user-locked profile must fail closed rather than run as another user.
- */
 export function selectCliExecutionAuthProfile(params: {
   cliExecutionProvider: string;
   authProfileProvider: string;
@@ -45,7 +38,10 @@ export function selectCliExecutionAuthProfile(params: {
   sessionBinding?: CliSessionBinding;
   readinessMode?: "execution" | "read-only";
   metadataSnapshot?: PluginMetadataSnapshot;
-}): { profileId: string; provider: string } | undefined {
+}):
+  | { kind: "stored"; profileId: string; provider: string }
+  | { kind: "native"; profileId: string }
+  | undefined {
   const { store } = params;
   const selectedAuthProfileId = params.selected?.authProfileId?.trim();
   const hasExplicitSelection =
@@ -66,7 +62,7 @@ export function selectCliExecutionAuthProfile(params: {
       : undefined;
   const nativeProfileId = retainedProfileId ?? selectedAuthProfileId;
   if (nativeProfileId && nativeAuthProfileIds?.includes(nativeProfileId)) {
-    return undefined;
+    return { kind: "native", profileId: nativeProfileId };
   }
   const canonicalProvider = resolveCliRuntimeCanonicalProvider({
     runtime: params.cliExecutionProvider,
@@ -89,7 +85,7 @@ export function selectCliExecutionAuthProfile(params: {
       );
     }
     if (acceptsCredential(credential, true)) {
-      return { profileId: retainedProfileId, provider: credential.provider };
+      return { kind: "stored", profileId: retainedProfileId, provider: credential.provider };
     }
     throw new CliExecutionAuthProfileError(
       `CLI backend "${params.cliExecutionProvider}" cannot use auth profile "${retainedProfileId}" owned by "${credential.provider}".`,
@@ -121,7 +117,7 @@ export function selectCliExecutionAuthProfile(params: {
         acceptsCredential(credential, false) &&
         !nativeAuthProfileIds?.includes(profileId)
       ) {
-        return { profileId, provider: credential.provider };
+        return { kind: "stored", profileId, provider: credential.provider };
       }
     }
     if (order.hasExplicitOrder) {
@@ -131,12 +127,12 @@ export function selectCliExecutionAuthProfile(params: {
   return undefined;
 }
 
-export async function resolveCliExecutionAuthProfileId(
-  params: Omit<Parameters<typeof selectCliExecutionAuthProfile>[0], "store" | "readinessMode"> & {
+export async function readCliExecutionAuthSelection(
+  params: Omit<Parameters<typeof selectCliExecutionAuthProfile>[0], "store"> & {
     agentDir: string;
     loadAuthProfileStoreForRuntimeAsync?: typeof loadAuthProfileStoreForRuntimeAsync;
   },
-): Promise<string | undefined> {
+) {
   const loadStore =
     params.loadAuthProfileStoreForRuntimeAsync ??
     (await import("./auth-profiles/store-runtime.js")).loadAuthProfileStoreForRuntimeAsync;
@@ -150,5 +146,18 @@ export async function resolveCliExecutionAuthProfileId(
         ? selected
         : (params.sessionBinding?.authProfileId?.trim() ?? selected),
   });
-  return selectCliExecutionAuthProfile({ ...params, store })?.profileId;
+  return { selection: selectCliExecutionAuthProfile({ ...params, store }), store };
+}
+
+export async function resolveCliExecutionAuthSelection(
+  params: Parameters<typeof readCliExecutionAuthSelection>[0],
+) {
+  return (await readCliExecutionAuthSelection(params)).selection;
+}
+
+export async function resolveCliExecutionAuthProfileId(
+  params: Parameters<typeof resolveCliExecutionAuthSelection>[0],
+): Promise<string | undefined> {
+  const selection = await resolveCliExecutionAuthSelection(params);
+  return selection?.kind === "stored" ? selection.profileId : undefined;
 }

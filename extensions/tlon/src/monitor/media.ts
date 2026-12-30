@@ -5,7 +5,6 @@ const MAX_IMAGES_PER_MESSAGE = 8;
 
 type TlonInboundMedia = { path: string; contentType: string };
 
-/** Keeps Tlon's shipped path-duplicating prompt bytes paired with ordered facts. */
 export function buildTlonInboundMediaPrompt(messageText: string, media: TlonInboundMedia[]) {
   if (media.length === 0) {
     return { body: messageText, media };
@@ -19,12 +18,15 @@ export function buildTlonInboundMediaPrompt(messageText: string, media: TlonInbo
   return { body: `${mediaLines}\n${messageText}`, media };
 }
 
-export async function downloadMessageImages(content: unknown, maxBytes?: number) {
+export async function downloadMessageImages(
+  content: unknown,
+  maxBytes?: number,
+  abortSignal?: AbortSignal,
+) {
   const images: string[] = [];
   const attachments: TlonInboundMedia[] = [];
   let unavailableCount = 0;
 
-  // Retain the number omitted by the download cap for the unavailable-media notice.
   if (Array.isArray(content)) {
     for (const verse of content) {
       if (verse?.block?.image?.src) {
@@ -51,7 +53,7 @@ export async function downloadMessageImages(content: unknown, maxBytes?: number)
         maxBytes: Math.min(maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES),
         ...TLON_MEDIA_FETCH_TIMEOUTS,
         ssrfPolicy: undefined,
-        requestInit: { method: "GET" },
+        requestInit: { method: "GET", ...(abortSignal ? { signal: abortSignal } : {}) },
       });
       attachments.push({
         path: saved.path,

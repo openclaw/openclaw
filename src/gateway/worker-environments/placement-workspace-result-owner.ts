@@ -1,5 +1,6 @@
 import type { DB as StateDatabase } from "../../state/openclaw-state-db.generated.js";
 import { requireRepositoryWorkspaceDiskAuthority } from "../../state/session-repository-workspaces.authority.js";
+import type { WorkerPlacementMoveIntent } from "./placement-move-intent.types.js";
 import {
   isCurrentPlacementTurnClaim,
   placementTurnOwner,
@@ -12,8 +13,6 @@ function matchesWorkspaceResultGeneration(
   placement: WorkerSessionPlacementRecord,
   generation: number,
 ): boolean {
-  // Reclaim reserves after drain; ordinary turns reserve before it. Both exact
-  // durable result generations remain recoverable without restoring live authority.
   return (
     (placement.state === "active" || placement.state === "draining") &&
     (placement.generation === generation ||
@@ -34,8 +33,6 @@ export function isCurrentWorkerWorkspacePendingResultOwner(
     return false;
   }
   if (placement.turnClaim) {
-    // Reclaim claims after drain; worker turns claim before it. The exact live
-    // claim owns either generation shape without weakening claimless recovery.
     return isCurrentPlacementTurnClaim(placement, {
       sessionId: pending.sessionId,
       claimId: pending.claimId,
@@ -45,6 +42,28 @@ export function isCurrentWorkerWorkspacePendingResultOwner(
     });
   }
   return matchesWorkspaceResultGeneration(placement, pending.placementGeneration);
+}
+
+export function isRepositoryDiskGatewayMoveResult(
+  placement: WorkerSessionPlacementRecord | undefined,
+  pending: WorkerWorkspacePendingResult | undefined,
+  move: WorkerPlacementMoveIntent | undefined,
+): boolean {
+  return Boolean(
+    placement?.state === "draining" &&
+    pending?.repositoryWorkspaceId &&
+    pending.repositoryDiskAuthority?.environmentId === placement.environmentId &&
+    pending.placementGeneration === placement.generation &&
+    pending.claimId === pending.runId &&
+    pending.claimId.startsWith("reclaim-") &&
+    isCurrentWorkerWorkspacePendingResultOwner(placement, pending) &&
+    move?.sessionId === placement.sessionId &&
+    move.target.kind === "gateway" &&
+    !move.abandonSource &&
+    move.source.environmentId === placement.environmentId &&
+    move.source.ownerEpoch === placement.activeOwnerEpoch &&
+    move.source.generation + 1 === placement.generation,
+  );
 }
 
 export function isWorkerWorkspaceResultReconciling(
@@ -73,7 +92,6 @@ export function matchesWorkspaceResultClaim(
     pending.claimId === claim.claimId &&
     pending.runId === claim.runId &&
     (isCurrentPlacementTurnClaim(placement, claim) ||
-      // Restart revokes local authority; only the exact durable result may finish.
       (matchesWorkspaceResultGeneration(placement, claim.placementGeneration) &&
         placement.turnClaim === null &&
         recoveryOwner?.kind === "local" &&

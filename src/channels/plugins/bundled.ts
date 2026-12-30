@@ -7,6 +7,7 @@ import type {
   BundledEntryModuleLoadOptions,
 } from "../../plugin-sdk/channel-entry-contract.types.js";
 import {
+  findBundledChannelPluginMetadata,
   listBundledChannelPluginMetadata,
   resolveBundledChannelGeneratedPath,
   type BundledChannelPluginMetadata,
@@ -150,9 +151,6 @@ function resolveGeneratedBundledChannelModulePath(params: {
     return generatedPath;
   }
 
-  // Persisted registries can preserve a valid source-only bundled channel root while the
-  // active mixed checkout prefers dist/extensions for other plugins. Resolve that authoritative
-  // root directly, but keep the fallback inside the active package and plugin boundaries.
   const packageRoot = pluginCacheRealpathSync(params.rootScope.packageRoot, true);
   const pluginRoot = pluginCacheRealpathSync(params.metadata.rootDir, true);
   if (!packageRoot || !pluginRoot || !isPathInside(packageRoot, pluginRoot)) {
@@ -166,7 +164,6 @@ function resolveGeneratedBundledChannelModulePath(params: {
   return realCandidate && isPathInside(pluginRoot, realCandidate) ? realCandidate : null;
 }
 
-// Module loaders can wrap missing-dependency errors in a cause chain.
 function findMissingModuleCodeInChain(error: unknown): string | undefined {
   const seen = new Set<unknown>();
   let current: unknown = error;
@@ -262,9 +259,10 @@ function resolveBundledChannelMetadata(
   id: ChannelId,
   rootScope: BundledChannelRootScope,
 ): BundledChannelPluginMetadata | undefined {
-  return listBundledChannelMetadata(rootScope).findLast(
-    (metadata) => metadata.manifest.id === id || metadata.manifest.channels?.includes(id),
-  );
+  return findBundledChannelPluginMetadata(id, {
+    rootDir: rootScope.packageRoot,
+    scanDir: rootScope.pluginsDir,
+  });
 }
 
 function rememberBundledChannelArtifact<TKind extends BundledChannelArtifactKind>(
@@ -419,8 +417,11 @@ export function getBundledChannelPlugin(id: ChannelId): ChannelPlugin | undefine
   return getBundledChannelArtifactForRoot("plugin", id, rootScope);
 }
 
-export function getBundledChannelSecrets(id: ChannelId): ChannelPlugin["secrets"] | undefined {
-  const rootScope = resolveBundledChannelRootScope();
+export function getBundledChannelSecrets(
+  id: ChannelId,
+  env: NodeJS.ProcessEnv = process.env,
+): ChannelPlugin["secrets"] | undefined {
+  const rootScope = resolveBundledChannelRootScope(env);
   return getBundledChannelArtifactForRoot("secrets", id, rootScope);
 }
 

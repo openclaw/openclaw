@@ -10,9 +10,11 @@ import {
   formatCompletionReloadCommand,
   resolveCompletionCachePath,
 } from "../cli/completion-runtime.js";
+import { applyCliProfileEnv } from "../cli/profile.js";
 import { createDoctorPrompterFixture as makePrompter } from "../flows/doctor-health-context.test-support.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import {
+  checkShellCompletionRepairPending,
   checkShellCompletionStatus,
   doctorShellCompletion,
   ensureCompletionCacheExists,
@@ -23,6 +25,7 @@ import {
 
 const originalEnv = captureEnv([
   "HOME",
+  "OPENCLAW_CONFIG_PATH",
   "OPENCLAW_STATE_DIR",
   "SHELL",
   "XDG_CONFIG_HOME",
@@ -32,7 +35,13 @@ const originalEnv = captureEnv([
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const originalVersions = process.versions;
 
+beforeEach(() => {
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   originalEnv.restore();
   Object.defineProperty(process, "versions", { value: originalVersions });
   vi.restoreAllMocks();
@@ -132,6 +141,33 @@ describe("doctorShellCompletion", () => {
   });
 
   it.each([
+    [undefined, undefined, "openclaw"],
+    ["work", undefined, "openclaw --profile work"],
+    ["default", undefined, "openclaw --profile default"],
+    ["dev", undefined, "openclaw --profile dev"],
+    [undefined, "demo", "openclaw --container demo"],
+  ])("scopes completion repairs (profile=%s, container=%s)", async (profile, container, cli) => {
+    const { profilePath } = await setupBashHome();
+    vi.stubEnv("OPENCLAW_PROFILE", profile === "default" ? "work" : profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", container);
+    if (profile === "default") {
+      applyCliProfileEnv({ profile });
+    }
+    const cache = resolveCompletionCachePath("bash", "openclaw");
+    await fs.writeFile(profilePath, `source "${cache}"`);
+    const status = await checkShellCompletionStatus();
+    const [missing] = shellCompletionStatusToHealthFindings(status);
+    const [slow] = shellCompletionStatusToHealthFindings({ ...status, usesSlowPattern: true });
+    expect(missing?.fixHint).toContain(`${cli} completion --write-state`);
+    expect(missing?.fixHint).toContain(`${cli} doctor --fix`);
+    expect(slow?.fixHint).toContain(`${cli} doctor --fix`);
+
+    spawnSyncMock.mockReturnValueOnce({ status: 1 });
+    await doctorShellCompletion(makePrompter(true, true));
+    expectCompletionNote(`${cli} completion --write-state`);
+  });
+
+  it.each([
     ["full", undefined, "node"],
     ["core-only", "1", "bun"],
   ] as const)(
@@ -171,6 +207,24 @@ describe("doctorShellCompletion", () => {
     expectCompletionNote(command);
     expectCompletionNote("session only");
     expectCompletionNote(failedPath);
+  });
+
+  it("reports pending work exactly where the repair would write", async () => {
+    await setupBashHome();
+    await expect(checkShellCompletionRepairPending({ nonInteractive: true })).resolves.toBe("none");
+    await doctorShellCompletion(makePrompter(true, false), { nonInteractive: true });
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+    expect(installCompletionMock).not.toHaveBeenCalled();
+    await expect(checkShellCompletionRepairPending({ nonInteractive: false })).resolves.toBe(
+      "work",
+    );
+
+    const { profilePath } = await setupBashHome(true);
+    const slowProfile = await fs.readFile(profilePath, "utf8");
+    await expect(checkShellCompletionRepairPending({ nonInteractive: true })).resolves.toBe("work");
+    expect(await fs.readFile(profilePath, "utf8")).toBe(slowProfile);
+    await doctorShellCompletion(makePrompter(true, false), { nonInteractive: true });
+    expect(installCompletionMock).toHaveBeenCalledTimes(1);
   });
 
   it("re-throws non-permission errors from installCompletion", async () => {

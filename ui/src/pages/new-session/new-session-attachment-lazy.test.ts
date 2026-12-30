@@ -40,7 +40,7 @@ async function pasteAttachment(page: NewSessionElement, text: string) {
   const textarea = await enterMessage(page, "Review the attachment");
   const paste = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(paste, "clipboardData", {
-    value: { items: [], getData: () => text },
+    value: { items: [], files: [], getData: () => text },
   });
   textarea.dispatchEvent(paste);
   expect(paste.defaultPrevented).toBe(true);
@@ -67,7 +67,6 @@ afterEach(async () => {
 
 it("keeps the draft usable through a cold preview retry and retires it before the import settles", async () => {
   const isStaleChunkImportError = staleChunkReload.isStaleChunkImportError;
-  // Vitest wraps rejected mock imports; browsers deliver the original import error.
   vi.spyOn(staleChunkReload, "isStaleChunkImportError").mockImplementation((error) =>
     isStaleChunkImportError(
       error instanceof Error && error.cause instanceof Error ? error.cause : error,

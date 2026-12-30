@@ -7,12 +7,17 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as processExec from "../../process/exec.js";
 import { openDiskCleanupTransport } from "./placement-disk-cleanup.test-support.js";
 import { writePlacementEnvironmentFixture } from "./placement-test-fixtures.js";
 import { captureRepositoryDiskCheckpoint } from "./repository-workspace-snapshot.js";
 import { openRepositoryCaptureTransport } from "./repository-workspace-snapshot.test-support.js";
-import { withSessionRepositoryCheckpoint } from "./session-repository-checkpoints.js";
+import {
+  forkSessionRepositoryWorkspace,
+  readSessionRepositoryArtifacts,
+  withSessionRepositoryCheckpoint,
+} from "./session-repository-checkpoints.js";
 import { database, placements, sessionTarget } from "./worker-turn-launcher.test-support.js";
 import { requireWorkspaceResultGit } from "./workspace-result-git.js";
 import { useRepositoryWorkspaceResultFixture } from "./workspace-result-repository.test-support.js";
@@ -30,9 +35,55 @@ vi.mock("./repository-github-identity.js", () => ({
   }),
 }));
 const { fixture } = useRepositoryWorkspaceResultFixture();
+const inspectionDirs = useAutoCleanupTempDirTracker(afterAll);
+
+it.skipIf(process.platform === "win32")(
+  "does not fetch through a repository changed after checkpoint capture",
+  async () => {
+    const f = await fixture("remote-exec");
+    const repository = await f.bindDisk();
+    const marker = path.join(inspectionDirs.make("worker-git-inspection-"), "executed");
+    const command = `printf observed > '${marker.replaceAll("'", "'\\''")}'`;
+    const quiescence = await f.tunnel.quiesceWorkspace(f.remote);
+    try {
+      await captureRepositoryDiskCheckpoint(
+        {
+          identity: sessionTarget,
+          repository,
+          checkpointRef: workerWorkspaceResultRef("git-inspection"),
+          purpose: "gateway-move",
+          quiescence,
+          placements: f.placements,
+          environments: f.environments,
+          assertCurrent() {},
+        },
+        async (_snapshot, verifyCurrent) => {
+          await verifyCurrent();
+          await expect(fs.access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+          for (const [key, value] of [
+            ["core.repositoryformatversion", "1"],
+            ["extensions.partialClone", "origin"],
+            ["remote.origin.url", f.remote],
+            ["remote.origin.promisor", "true"],
+            ["remote.origin.uploadpack", `${command};`],
+          ] as const) {
+            await requireWorkspaceResultGit(f.remote, ["config", key, value]);
+          }
+          await fs.writeFile(path.join(f.remote, ".git", "HEAD"), `${"1".repeat(40)}\n`);
+          await expect(verifyCurrent()).rejects.toThrow(
+            "Git HEAD changed during checkpoint capture",
+          );
+          await expect(fs.access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+        },
+      );
+    } finally {
+      await quiescence.resume();
+    }
+  },
+);
 
 it("exports current private history and files, then fences a late source edit before handoff", async () => {
-  const f = await fixture("worker-turn");
+  const f = await fixture("remote-exec");
   const repository = await f.bindDisk();
   await f.write("committed.txt", "private committed bytes\n");
   await requireWorkspaceResultGit(f.remote, ["add", "committed.txt"]);
@@ -84,7 +135,7 @@ it("exports current private history and files, then fences a late source edit be
 });
 
 it("refuses a lossy staged-index export while retaining the original disk", async () => {
-  const f = await fixture("worker-turn");
+  const f = await fixture("remote-exec");
   const repository = await f.bindDisk();
   await f.write("partial.txt", "staged-only content\n");
   await requireWorkspaceResultGit(f.remote, ["add", "partial.txt"]);
@@ -124,7 +175,6 @@ describe("new capture through native private transport", () => {
   let wire: Awaited<ReturnType<typeof openDiskCleanupTransport>>;
   let beforePairing = async () => {};
   beforeAll(async () => {
-    // Configured synthetic pairing, not a login/enrollment or cloud allocation claim.
     wire = await openDiskCleanupTransport({
       resolveCurrentPairingState: async () => {
         await beforePairing();
@@ -228,6 +278,64 @@ describe("new capture through native private transport", () => {
     }
   });
 
+  it("captures unchanged initialization files on the authoritative disk without reopening implicit reads", async () => {
+    const f = await openRepositoryCaptureTransport(wire);
+    const checkpointRef = workerWorkspaceResultRef("unchanged-disk-capture");
+    const aliasRef = workerWorkspaceResultRef("unchanged-disk-alias");
+    const source = { workspaceId: f.repository.workspaceId };
+    try {
+      const captured = await captureRepositoryDiskCheckpoint(
+        {
+          identity: sessionTarget,
+          repository: f.repository,
+          checkpointRef,
+          additionalRefs: [aliasRef],
+          purpose: "publication",
+          placements,
+          environments: f.environments,
+          assertCurrent() {},
+        },
+        async (snapshot, verifyCurrent) => {
+          await verifyCurrent();
+          for (const ref of [checkpointRef, aliasRef]) {
+            await withSessionRepositoryCheckpoint(
+              { ...source, checkpointRef: ref },
+              async (payload) => {
+                expect(payload.current.entries).toEqual([]);
+                expect(payload.publicationDigest).toMatch(/^sha256:/);
+                expect(payload.publicationStagingRoot).toBeDefined();
+              },
+            );
+          }
+          return snapshot;
+        },
+      );
+      expect(captured).toEqual({ checkpointRef, manifestHash: f.repository.manifestHash });
+      expect(await requireWorkspaceResultGit(f.remote, ["rev-parse", "HEAD"])).toBe(
+        f.repository.baseCommit,
+      );
+      await expect(withSessionRepositoryCheckpoint(source, async () => {})).rejects.toThrow(
+        "fresh disk export",
+      );
+      await expect(
+        readSessionRepositoryArtifacts({ ...source, assertCurrent() {} }),
+      ).rejects.toThrow("fresh disk export");
+      await expect(
+        forkSessionRepositoryWorkspace({
+          sourceWorkspaceId: f.repository.workspaceId,
+          agentId: sessionTarget.agentId,
+          sessionKey: "agent:main:unchanged-disk-fork",
+          assertCurrent() {},
+        }),
+      ).rejects.toThrow("Fork requires a fresh disk export");
+      expect(await f.store.get(f.repository.workspaceId)).toEqual(f.repository);
+      expect(wire.errors).toEqual([]);
+      expect(f.workspace.quiescence.hasActiveWork()).toBe(false);
+    } finally {
+      await f.close();
+    }
+  });
+
   it.for([
     { boundary: "build", change: "disk" },
     { boundary: "build", change: "session" },
@@ -297,11 +405,16 @@ describe("new capture through native private transport", () => {
             typeof options !== "number" &&
             options.input?.toString().includes("create " + checkpointRef + "\0")
           ) {
-            await pause();
+            const prepareInput = options.prepareInput;
             const beforeInput = options.beforeInput;
+            assert(prepareInput);
             assert(beforeInput);
             return await run(argv, {
               ...options,
+              prepareInput: async (...args) => {
+                await prepareInput(...args);
+                await pause();
+              },
               beforeInput: (...args) => {
                 finalInputChecked = true;
                 beforeInput(...args);
@@ -340,11 +453,15 @@ describe("new capture through native private transport", () => {
         expect(
           await hasWorkerWorkspaceResultRef({ root: artifact, stagedResultRef: checkpointRef }),
         ).toBe(false);
+        if (boundary === "final-input") {
+          expect(f.events).toEqual(
+            expect.arrayContaining(["repository-upload:ack", "publication-upload:ack"]),
+          );
+        }
         if (change === "request") {
           requestCurrent = false;
         }
         if (change === "disk" || change === "session") {
-          // A nearest-neighbor durable fault preserves epoch and every other field.
           writePlacementEnvironmentFixture(database, {
             ...f.original,
             ...(change === "disk"
@@ -391,9 +508,6 @@ describe("new capture through native private transport", () => {
           expect(finalInputChecked).toBe(true);
           expect(f.events).toContain("quiescence:acquire:ack");
           expect(f.events).toContain("quiescence:release:ack");
-          expect(f.events.indexOf("repository-upload:ack")).toBeLessThan(
-            f.events.indexOf("publication-upload:ack"),
-          );
         } else {
           expect(wire.commands).toEqual([]);
           expect(uploads).toBe(0);

@@ -38,7 +38,6 @@ vi.mock("./app-server/shared-client.js", () => sharedClients);
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     await closeOpenClawAgentDatabasesAsync();
-    // Ordinary close retains path trust; retire it before fixture deletion can notify observers.
     for (const root of tempDirs.dirs) {
       closeOpenClawAgentDatabasesForTest(root);
     }
@@ -274,7 +273,6 @@ describe("native Codex fork ownership", () => {
     const mutate = f.bindingStore.mutate.bind(f.bindingStore);
     const bindingWrite = vi.spyOn(f.bindingStore, "mutate").mockImplementationOnce((...args) => {
       expect(hasLiveThread(f.client, "forked-thread")).toBe(true);
-      // The lazy facade awaits the binding owner before its guarded write.
       const pending = mutate(...args);
       f.revokeInvocation();
       return pending;

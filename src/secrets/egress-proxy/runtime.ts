@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveStateDir } from "../../config/paths.js";
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
+import { registerProcessExitCleanup } from "../../infra/process-exit-cleanup.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   startSecretEgressProxyWorker,
@@ -16,9 +17,7 @@ function removeProxyDirBestEffort(proxyDir: string): void {
   try {
     fs.rmSync(proxyDir, { recursive: true, force: true });
     fs.rmdirSync(path.dirname(proxyDir));
-  } catch {
-    // The Gateway-owned CA is already unusable after token and socket teardown.
-  }
+  } catch {}
 }
 
 function removeStaleProxyDirs(parentDir: string): void {
@@ -29,7 +28,6 @@ function removeStaleProxyDirs(parentDir: string): void {
   }
 }
 
-/** Starts the process-local proxy and registers it as the current Gateway owner. */
 export async function startGatewaySecretEgressProxy(params: {
   allowedHosts?: readonly string[];
   bypassHosts?: readonly string[];
@@ -72,13 +70,14 @@ export async function startGatewaySecretEgressProxy(params: {
       },
     });
     const ownedProxy = proxy;
-    const cleanupOnProcessExit = () => removeProxyDirBestEffort(proxyDir);
-    process.once("exit", cleanupOnProcessExit);
+    const unregisterExitCleanup = registerProcessExitCleanup(() =>
+      removeProxyDirBestEffort(proxyDir),
+    );
     const ownedHandle: SecretEgressProxyWorkerHandle = {
       ...ownedProxy,
       stop: async () => {
         clearSecretEgressProxy(ownedHandle);
-        process.off("exit", cleanupOnProcessExit);
+        unregisterExitCleanup();
         try {
           await ownedProxy.stop();
         } finally {

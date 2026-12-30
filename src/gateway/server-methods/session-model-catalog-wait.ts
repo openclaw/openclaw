@@ -30,7 +30,6 @@ export function createSessionModelCatalogWait(
       if (signal.aborted) {
         stop();
       }
-      // Leave response headroom below the Gateway client's request budget.
       deadline ??= performance.now() + (DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS * 2) / 3;
       const remaining = deadline - performance.now();
       if (remaining <= 0) {

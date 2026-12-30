@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
-import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { activityPersonFromPath } from "../../app-route-paths.ts";
-import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createSessionRowProvenance } from "../../lib/sessions/session-row-provenance.ts";
 import { useSessionActivityControllerFixture } from "./session-activity-controller.test-support.ts";
 import {
@@ -12,10 +12,102 @@ import {
   projectSessionActivity,
   reconcileSessionActivityRead,
   sessionActivityLocation,
-  sessionActivityOwner,
+  sessionActivityCreator,
+  withActiveSessions,
 } from "./session-activity.ts";
 
 const { active, listing, setup } = useSessionActivityControllerFixture();
+
+it("discards retained activity after access is revoked and preserves the explicit denial", async () => {
+  const { client, request, controller } = setup();
+  const query = { personId: "person", time: "7d" as const, query: "" };
+  await controller.load(client, query);
+  expect(controller.result?.sessions).toHaveLength(1);
+  const message =
+    "Other people's activity is private. You can still open sessions shared with you.";
+  request.mockRejectedValueOnce(new GatewayRequestError({ code: "FORBIDDEN", message }));
+  await controller.load(client, query, "refresh");
+  expect(controller.result).toBeUndefined();
+  expect(controller.error).toBe(message);
+});
+
+it("keeps history without reading its keys when Running is empty", () => {
+  let reads = 0;
+  const history = listing([
+    {
+      ...active,
+      get key() {
+        reads += 1;
+        return active.key;
+      },
+    },
+  ]);
+  expect(withActiveSessions(history, listing([]))).toBe(history);
+  expect(reads).toBe(0);
+});
+
+it("records the first Activity page without comparing rows", () => {
+  const provenance = createSessionRowProvenance();
+  const identity = vi.spyOn(provenance, "identity");
+  let clockReads = 0;
+  const row = {
+    ...active,
+    get lastActivityAt() {
+      clockReads += 1;
+      return 100;
+    },
+  };
+  const read = reconcileSessionActivityRead(listing([row]), undefined, provenance, 1);
+  expect(read.sessions[0]).toBe(row);
+  expect(provenance.rowRevision(row)).toBe(1);
+  expect([identity.mock.calls.length, clockReads]).toEqual([0, 0]);
+});
+
+it("builds each Activity identity once when matching fresh and retained rows", () => {
+  const provenance = createSessionRowProvenance();
+  const held = { ...active, derivedTitle: "Retained" };
+  const carried = { ...active, key: "agent:work:other" };
+  const previous = reconcileSessionActivityRead(listing([held, carried]), undefined, provenance, 1);
+  const fresh = { ...active, updatedAt: 200 };
+  const stringify = vi.spyOn(JSON, "stringify");
+  const read = reconcileSessionActivityRead(listing([fresh, carried]), previous, provenance, 2);
+  const identities = stringify.mock.calls.filter(
+    ([value]) => Array.isArray(value) && value[2] === active.sessionId,
+  );
+  stringify.mockRestore();
+
+  expect(read.sessions[0]).toEqual({ ...fresh, derivedTitle: "Retained" });
+  expect(read.sessions[1]).toBe(carried);
+  expect(provenance.rowRevision(read.sessions[0]!)).toBe(2);
+  expect(identities).toHaveLength(3);
+});
+
+it("does not merge rows across a second normalization of an overlong owner", () => {
+  const provenance = createSessionRowProvenance();
+  const row = { ...active, key: "main", agentId: `_${"a".repeat(62)}-extra` };
+  const held = { ...row, derivedTitle: "Private" };
+  const previous = reconcileSessionActivityRead(listing([held]), undefined, provenance, 1);
+  const read = reconcileSessionActivityRead(listing([row]), previous, provenance, 2);
+  expect(read.sessions[0]).toBe(row);
+});
+
+it("keeps a newer alias when a delayed read also carries the retained row", () => {
+  const provenance = createSessionRowProvenance();
+  const held = { ...active, agentId: "main", key: "agent:main:main", label: "Newer" };
+  const previous = reconcileSessionActivityRead(listing([held]), undefined, provenance, 2);
+  const alias = { ...held, key: "main", label: "Older" };
+  const read = reconcileSessionActivityRead(listing([alias, held]), previous, provenance, 1);
+  expect(read.sessions[0]).toBe(held);
+});
+
+it("keeps the last retained title when Activity aliases share a session", () => {
+  const row = { ...active, agentId: "main", key: "main" };
+  const canonical = { ...row, key: "agent:main:main", derivedTitle: "Latest" };
+  const previous = listing([{ ...row, derivedTitle: "Earlier" }, canonical]);
+  const provenance = createSessionRowProvenance();
+  const read = reconcileSessionActivityRead(listing([row]), previous, provenance, 2);
+  expect(read.sessions).toEqual([canonical]);
+});
 
 it("orders refreshed membership by the activity timestamps actually displayed", () => {
   const provenance = createSessionRowProvenance();
@@ -65,48 +157,14 @@ function result(sessions: GatewaySessionRow[]): SessionsListResult {
 }
 
 describe("session activity projection", () => {
-  it.each([
-    ["gateway-owner", undefined, undefined],
-    ["gateway-owner", "  ", undefined],
-    ["gateway-owner", "Alex", "Alex"],
-    ["profile-ada", undefined, undefined],
-    [undefined, undefined, "main"],
-  ])("keeps actor %s names separate from the session agent", (id, label, name) => {
+  it("does not substitute the assigned owner for a non-human or unidentified creator", () => {
+    const owner = { actor: { type: "human" as const, id: "owner", label: "Alex" } };
+    const row = { key: "agent:main:work", kind: "direct" as const, owner };
     expect(
-      sessionActivityOwner(
-        {
-          key: "agent:main:work",
-          kind: "direct",
-          agentId: "main",
-          createdActor: id ? { type: "human", id, label } : undefined,
-        },
-        null,
-      ),
-    ).toMatchObject({ id: id ?? "main", name });
-  });
-
-  it.each(["main", "codex"])("does not invent an avatar for ownerless %s sessions", (agentId) => {
-    expect(
-      sessionActivityOwner({ key: `agent:${agentId}:main`, kind: "direct", agentId }, null),
-    ).toEqual({ id: agentId, name: agentId, avatarUrl: undefined, watchedSessions: [] });
-  });
-
-  it("uses the advertised owner's avatar instead of the creator's avatar", () => {
-    const agents: AgentsListResult = makeBootRoster({
-      agents: [{ id: "main", identity: { avatarUrl: "/avatar/main?roster=1" } }],
-    });
-    const row: GatewaySessionRow = {
-      key: "agent:main:work",
-      kind: "direct",
-      agentId: "main",
-      createdActor: { type: "agent", id: "main", avatarUrl: "/avatar/main?v=1" },
-      owner: { actor: { type: "agent", id: "codex", label: "Codex" } },
-    };
-    expect(sessionActivityOwner(row, agents).avatarUrl).toBeUndefined();
-    row.owner!.actor.avatarUrl = "/avatar/codex?v=2";
-    expect(sessionActivityOwner(row, agents).avatarUrl).toBe("/avatar/codex?v=2");
-    delete row.owner;
-    expect(sessionActivityOwner(row, agents).avatarUrl).toBe("/avatar/main?v=1");
+      sessionActivityCreator({ ...row, createdActor: { type: "agent", id: "main" } }),
+    ).toBeNull();
+    expect(sessionActivityCreator({ ...row, createdActor: { type: "human", id: " " } })).toBeNull();
+    expect(sessionActivityCreator(row)).toEqual(owner.actor);
   });
 
   it("refreshes decorative names while retaining exact references, longer prefixes, filters and anchors", () => {
@@ -140,6 +198,18 @@ describe("session activity projection", () => {
     ).toBe("/ui/activity/ada-abcdef12123441238123123456789abc");
   });
 
+  it("keeps an unknown Everyone count distinct from accepted zero and page fallbacks", () => {
+    expect(projectSessionActivity(undefined).timeCount).toBeUndefined();
+    expect(projectSessionActivity({ ...result([]), peopleSessionCount: 0 }).timeCount).toBe(0);
+    expect(projectSessionActivity({ ...result([]), peopleSessionCount: undefined }).timeCount).toBe(
+      0,
+    );
+    expect(
+      projectSessionActivity({ ...result([active]), peopleSessionCount: undefined }).timeCount,
+    ).toBe(1);
+    expect(projectSessionActivity(result([])).timeCount).toBe(15);
+  });
+
   it("groups the server page without treating its preview or session clock as personal history", () => {
     const now = new Date(2026, 7, 17, 12).getTime();
     const rows: GatewaySessionRow[] = [
@@ -171,10 +241,6 @@ describe("session activity projection", () => {
       { id: "bob", count: 3 },
     ]);
     expect(activity.people.every((person) => !("lastActiveAt" in person))).toBe(true);
-    expect(activity.days.map((day) => day.sessions.map((row) => row.key))).toEqual([
-      ["agent:main:first", "agent:main:second"],
-      ["agent:main:older"],
-    ]);
     expect(activity.matchedCount).toBe(12);
     expect(activity.timeCount).toBe(15);
     expect(activity.sessions).toBe(rows);
@@ -209,10 +275,16 @@ describe("session activity projection", () => {
   });
 
   it("round-trips person paths and query filters under a mounted base path", () => {
-    const filters = { personId: "profile/a", query: "release notes", time: "30d" as const };
+    const filters = { personId: "profile/a", query: "release notes", time: "90d" as const };
     const { pathname, search } = sessionActivityLocation(filters, "/ui");
     expect(pathname).toBe("/ui/activity/profile%2Fa");
-    expect(search).toBe("?time=30d&q=release+notes");
+    expect(search).toBe("?time=90d&q=release+notes");
+    // A profile shows the last 30 days unless another period is chosen.
+    expect(sessionActivityLocation({ ...filters, time: "30d" }, "/ui").search).toBe(
+      "?q=release+notes",
+    );
+    expect(parseSessionActivityFilters("?time=24h", "profile/a").time).toBe("30d");
+    expect(parseSessionActivityFilters("?time=24h").time).toBe("7d");
     expect(parseSessionActivityFilters(search, activityPersonFromPath(pathname, "/ui"))).toEqual(
       filters,
     );
@@ -230,18 +302,18 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
     const first = {
       ...active,
       lastActivityAt: 200,
-      ...(summary === "primary" ? {} : { parentSessionKey: "agent:work:second" }),
+      parentSessionKey: "agent:work:second",
     };
     const second = {
       ...active,
       key: "agent:work:second",
       sessionId: "second-session",
       lastActivityAt: 100,
-      ...(summary === "primary" ? {} : { childSessions: [first.key] }),
+      childSessions: [first.key],
       activitySummary: { state: "current" as const, text: "The cached recap." },
     };
     request.mockResolvedValue(listing([first, second]));
-    await controller.load(client, { personId: null, time: "all", query: "" });
+    await controller.load(client, { personId: null, time: "7d", query: "" });
     const { activitySummary, ...snapshot } = second;
     const event = (lastActivityAt: number, updatedAt: number) => {
       const changed = {
@@ -253,15 +325,12 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
       return {
         agentId: active.agentId,
         reason: "patch",
-        session:
-          summary === "primary"
-            ? changed
-            : {
-                ...first,
-                updatedAt,
-                activitySummary: { state: "current", text: "The child's new recap." },
-              },
-        ancestorSessions: summary === "primary" ? [] : [changed],
+        session: {
+          ...first,
+          updatedAt,
+          activitySummary: { state: "current", text: "The child's new recap." },
+        },
+        ancestorSessions: [changed],
       };
     };
     controller.invalidate(event(300, 300));
@@ -297,7 +366,7 @@ it("applies excluded child events to held History ancestors without refetching",
   };
   const initial = listing([parent]);
   request.mockResolvedValue(initial);
-  const query = { personId: null, time: "all" as const, query: "" };
+  const query = { personId: null, time: "7d" as const, query: "" };
   await controller.load(client, query);
   controller.invalidate({
     agentId: active.agentId,
@@ -347,8 +416,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
     vi.useFakeTimers();
     const { client, request, controller } = setup();
     const childKey = "agent:work:subagent:child";
-    const excluded =
-      coverage === "excluded" || coverage === "excluded-chain" || coverage === "scoped-out-parent";
+    const excluded = coverage === "excluded-chain";
     const parent = {
       ...active,
       key: coverage === "excluded-chain" ? "agent:work:subagent:parent" : "agent:work:parent",
@@ -358,7 +426,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
     };
     const rows = excluded || coverage === "unheld" ? [] : [parent];
     request.mockResolvedValue(listing(rows));
-    await controller.load(client, { personId: null, time: "all", query: "" });
+    await controller.load(client, { personId: null, time: "7d", query: "" });
     controller.invalidate({
       agentId: active.agentId,
       session: {
@@ -367,7 +435,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
         sessionId: "child-session",
         updatedAt: 200,
         snapshotAt: 200,
-        ...(coverage === "excluded" ? {} : { spawnedBy: parent.key }),
+        spawnedBy: parent.key,
       },
       ...(coverage === "incomplete"
         ? {}

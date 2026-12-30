@@ -46,7 +46,6 @@ function contrast(front: RenderedColor, back: RenderedColor) {
 async function inkContrast(composer: Locator, targets: Record<string, Locator>) {
   const raw: Record<string, string> = {
     surface: await composer.evaluate((element) => {
-      // The action row sits on the composer surface token, not the host's box.
       const probe = document.createElement("span");
       probe.style.color = "var(--chat-composer-surface)";
       element.append(probe);
@@ -57,7 +56,6 @@ async function inkContrast(composer: Locator, targets: Record<string, Locator>) 
   };
   for (const [name, target] of Object.entries(targets)) {
     raw[name] = await target.evaluate((element, text) => {
-      // Labels are measured as text; icon buttons by the glyph they draw.
       const glyph = text || element instanceof SVGElement ? element : element.querySelector("svg");
       return getComputedStyle(glyph ?? element).color;
     }, name.startsWith("label"));
@@ -83,6 +81,14 @@ suite.define(() => {
           ],
           methodResponses: {
             "config.get": configResponse({ theme: "claw", themeMode: "dark" }, "claw-dark"),
+            "talk.catalog": {
+              modes: [],
+              transports: [],
+              brains: [],
+              speech: { providers: [] },
+              transcription: { providers: [] },
+              realtime: { ready: false, providers: [] },
+            },
           },
         });
         await page.goto(`${suite.server.baseUrl}chat`);
@@ -129,11 +135,9 @@ suite.define(() => {
             labelEffort: composer.locator(".chat-controls__effort-trigger"),
             attach: composer.locator(".agent-chat__input-btn--attach"),
             permission: composer.locator(".chat-controls__permission-icon"),
-            microphone: composer.getByRole("button", { name: "Start voice input", exact: true }),
+            microphone: composer.getByRole("button", { name: "Dictation", exact: true }),
             disabled: send,
           });
-          // Labels are text; glyphs are non-text controls. Every resting control must
-          // read clearly above the disabled Send beside it, in light and dark alike.
           for (const label of ["label", "labelEffort"] as const) {
             expect(ink[label], `${id}: ${label}`).toBeGreaterThanOrEqual(4.5);
           }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as processExec from "../process/exec.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   discoverGatewayBeacons,
   type GatewayBonjourBeacon,
@@ -46,10 +47,7 @@ describe("bonjour-discovery", () => {
     vi.stubEnv("OPENCLAW_WIDE_AREA_DOMAIN", "");
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it("discovers beacons on darwin across local + wide-area domains", async () => {
     const studioInstance = "Peter’s Mac Studio Gateway";
@@ -86,6 +84,75 @@ describe("bonjour-discovery", () => {
         ),
       ),
     ).toEqual(new Set([1234]));
+  });
+
+  it.each([
+    {
+      name: "removal before browse completion",
+      events: [
+        "12:00:00.000 Add 2 3 local. _openclaw-gw._tcp. Retired Gateway",
+        "12:00:00.001 Rmv 0 3 local. _openclaw-gw._tcp. Retired Gateway",
+        "12:00:00.002 Add 2 3 local. _openclaw-gw._tcp. Active Gateway",
+      ],
+      expected: ["Active Gateway"],
+    },
+    {
+      name: "removal followed by re-addition",
+      events: [
+        "Add 2 3 local. _openclaw-gw._tcp. Repeated Gateway",
+        "Rmv 0 3 local. _openclaw-gw._tcp. Repeated Gateway",
+        "Add 2 3 local. _openclaw-gw._tcp. Repeated Gateway",
+      ],
+      expected: ["Repeated Gateway"],
+    },
+    {
+      name: "removal on only one interface",
+      events: [
+        "Add 2 3 local. _openclaw-gw._tcp. Shared Gateway",
+        "Add 2 3 local. _openclaw-gw._tcp. Office Gateway",
+        "Add 2 5 local. _openclaw-gw._tcp. Shared Gateway",
+        "Rmv 0 3 local. _openclaw-gw._tcp. Shared Gateway",
+      ],
+      expected: ["Shared Gateway", "Office Gateway"],
+    },
+    {
+      name: "removal on another domain",
+      events: [
+        "Add 2 3 local. _openclaw-gw._tcp. Shared Gateway",
+        "Rmv 0 3 other.example. _openclaw-gw._tcp. Shared Gateway",
+      ],
+      expected: ["Shared Gateway"],
+    },
+    {
+      name: "removal using a decoded instance name",
+      events: [
+        "Add 2 3 local. _openclaw-gw._tcp. Lab\\226\\128\\153s\\032Gateway",
+        "Rmv 0 3 local. _openclaw-gw._tcp. Lab’s Gateway",
+      ],
+      expected: [],
+    },
+    {
+      name: "removal-only event with Add in the instance name",
+      events: ["Rmv 0 3 local. _openclaw-gw._tcp. Address Gateway"],
+      expected: [],
+    },
+  ])("resolves only active Darwin instances after $name", async ({ events, expected }) => {
+    const resolved: string[] = [];
+    mockCommands("darwin", (argv) => {
+      if (argv[0] === "dns-sd" && argv[1] === "-B") {
+        return events.join("\n");
+      }
+      if (argv[0] === "dns-sd" && argv[1] === "-L") {
+        const instance = argv[2] ?? "";
+        resolved.push(instance);
+        return `${instance}._openclaw-gw._tcp. can be reached at gateway.local:18789`;
+      }
+      throw new Error(`unexpected argv: ${argv.join(" ")}`);
+    });
+
+    const beacons = await discoverGatewayBeacons();
+    expect(resolved).toEqual(expected);
+    expect(beacons.map((beacon) => beacon.instanceName)).toEqual(expected);
   });
 
   it.each(["txtvers=1 ", ""])("decodes native TXT records with prefix %j once", async (prefix) => {

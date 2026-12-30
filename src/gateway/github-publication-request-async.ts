@@ -43,7 +43,6 @@ async function insert(input: GitHubPublicationInsert, source: GitHubPublicationS
   }
 }
 
-/** Receipt and lifecycle binding share the source-fenced destination transaction. */
 export async function insertGitHubPublicationRequestAsync(
   input: SharedGitHubPublicationInsert,
   source: GitHubPublicationSourceCapability,
