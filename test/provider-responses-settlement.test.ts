@@ -108,6 +108,46 @@ function outputText(text: string) {
   return { type: "output_text", text, annotations: [] };
 }
 
+function responseItem(boundary: "added" | "done", item: unknown, output_index = 0) {
+  return { type: `response.output_item.${boundary}`, output_index, item };
+}
+
+function responseText(
+  boundary: "delta" | "done",
+  item_id: string,
+  value: unknown,
+  content_index = 0,
+  output_index = 0,
+) {
+  return {
+    type: `response.output_text.${boundary}`,
+    output_index,
+    item_id,
+    content_index,
+    ...(boundary === "delta" ? { delta: value } : { text: value }),
+  };
+}
+
+function responsePart(item_id: string, part: unknown, content_index = 0, output_index = 0) {
+  return { type: "response.content_part.added", output_index, item_id, content_index, part };
+}
+
+function completedResponse(output: unknown[]) {
+  return { type: "response.completed", response: { id: "resp", status: "completed", output } };
+}
+
+function observeStream(
+  source: StreamFn,
+  model: Parameters<StreamFn>[0],
+  runId: string,
+  callId = runId,
+) {
+  return wrapStreamFnWithDiagnosticModelCallEvents(source, callContext(model, runId, callId))(
+    model,
+    { messages: [] },
+  );
+}
+
 function emptyResponse() {
   return makeAssistantMessageFixture({ content: [], stopReason: "stop", errorMessage: undefined });
 }
@@ -131,11 +171,13 @@ async function observeResponses(
     options = request;
     return source;
   };
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+  const stream = await observeStream(
     output ? wrapStreamFnTextTransforms({ streamFn: produce, output }) : produce,
-    callContext(model, runId, callId),
+    model,
+    runId,
+    callId,
   );
-  const stream = await invoke(model, { messages: [] });
   return {
     model,
     source,
@@ -195,10 +237,11 @@ function observeText(
   output?: Parameters<typeof wrapStreamFnTextTransforms>[0]["output"],
 ) {
   const streamFn = () => source;
-  return wrapStreamFnWithDiagnosticModelCallEvents(
+  return observeStream(
     output ? wrapStreamFnTextTransforms({ streamFn, output }) : streamFn,
-    callContext(model, runId),
-  )(model, { messages: [] });
+    model,
+    runId,
+  );
 }
 
 async function nextTextDelta(stream: AsyncIterable<AssistantMessageEvent>, missing: string) {
@@ -992,11 +1035,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
                         : '{"q":"final"}',
         };
         now = start + 20;
-        yield {
-          type: "response.output_item.added",
-          output_index: 0,
-          item: { ...tool, arguments: opening },
-        };
+        yield responseItem("added", { ...tool, arguments: opening });
         const revision = (args: string) => ({
           type: "response.function_call_arguments.done",
           output_index: 0,
@@ -1077,19 +1116,9 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         }
         if (!noLive) {
           now = start + 60;
-          yield {
-            type: "response.output_item.added",
-            output_index: 1,
-            item: item("text", "live", ""),
-          };
-          yield {
-            type: "response.output_text.delta",
-            output_index: 1,
-            content_index: 0,
-            item_id: "live",
-            delta: "ready",
-          };
-          yield { type: "response.output_item.done", output_index: 1, item: streamed };
+          yield responseItem("added", item("text", "live", ""), 1);
+          yield responseText("delta", "live", "ready", 0, 1);
+          yield responseItem("done", streamed, 1);
         }
         if (toolCase.mode === "preview after live") {
           now = start + 80;
@@ -1106,41 +1135,20 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         }
         if (toolCase.boundary === "item") {
           now = start + 90;
-          yield { type: "response.output_item.done", output_index: 0, item: completed };
+          yield responseItem("done", completed);
         }
         now = start + 100;
-        yield {
-          type: "response.completed",
-          response: {
-            id: "resp",
-            status: "completed",
-            output: noLive ? [completed] : [completed, streamed],
-          },
-        };
+        yield completedResponse(noLive ? [completed] : [completed, streamed]);
         return;
       }
       now = start + 20;
-      yield {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: item("text", "hidden", ""),
-      };
+      yield responseItem("added", item("text", "hidden", ""));
       now = start + 30;
-      yield {
-        type: "response.output_text.delta",
-        output_index: 0,
-        item_id: "hidden",
-        content_index: 0,
-        delta: "draft",
-      };
-      yield { type: "response.output_item.done", output_index: 0, item: hidden };
+      yield responseText("delta", "hidden", "draft");
+      yield responseItem("done", hidden);
       for (const index of [1, 2]) {
         now = start + (index === 1 || tied ? 60 : 80);
-        yield {
-          type: "response.output_item.added",
-          output_index: index,
-          item: index === seedIndex ? seeded : item(live, "live", ""),
-        };
+        yield responseItem("added", index === seedIndex ? seeded : item(live, "live", ""), index);
         if (index === liveIndex) {
           yield {
             type:
@@ -1157,13 +1165,10 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         }
       }
       now = start + 90;
-      yield { type: "response.output_item.done", output_index: seedIndex, item: seeded };
-      yield { type: "response.output_item.done", output_index: liveIndex, item: streamed };
+      yield responseItem("done", seeded, seedIndex);
+      yield responseItem("done", streamed, liveIndex);
       now = start + 100;
-      yield {
-        type: "response.completed",
-        response: { id: "resp", status: "completed", output: finished },
-      };
+      yield completedResponse(finished);
     }
     const source = createAssistantMessageEventStream();
     const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
@@ -1179,11 +1184,13 @@ it.each([...crossSlotOrders, ...toolSettlement])(
       source.end(message);
       return source;
     };
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+    const stream = await observeStream(
       wrapStreamFnTextTransforms({ streamFn: produce, output: toolCase ? [] : [erase] }),
-      callContext(model, "slots", "model-call"),
+      model,
+      "slots",
+      "model-call",
     );
-    const stream = await invoke(model, { messages: [] });
     const accepted = [];
     const previews = [];
     for await (const event of stream) {
@@ -1334,33 +1341,17 @@ it.each(
   };
   async function* wire() {
     clock.mockReturnValue(start + 20);
-    yield {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: { ...item, content: initial },
-    };
+    yield responseItem("added", { ...item, content: initial });
     clock.mockReturnValue(start + 40);
     if (append || echo) {
-      yield {
-        type: "response.content_part.added",
-        output_index: 0,
-        item_id: "msg",
-        content_index: echo ? 1 : 0,
-        part: outputText(append ? "world" : ""),
-      };
+      yield responsePart("msg", outputText(append ? "world" : ""), echo ? 1 : 0);
     }
     if (!append) {
       yield { type: "response.output_text.done", output_index: 0, item_id: "msg", text: "answer" };
     }
     if (empty) {
       clock.mockReturnValue(start + 60);
-      yield {
-        type: "response.output_text.done",
-        output_index: 0,
-        item_id: "msg",
-        content_index: 0,
-        text: "discard",
-      };
+      yield responseText("done", "msg", "discard");
     }
     if (mode.startsWith("kind change")) {
       clock.mockReturnValue(start + 60);
@@ -1373,15 +1364,8 @@ it.each(
       };
     }
     clock.mockReturnValue(start + 100);
-    yield {
-      type: "response.output_item.done",
-      output_index: 0,
-      item: mode === "append" ? item : final,
-    };
-    yield {
-      type: "response.completed",
-      response: { id: "resp", status: "completed", output: [final] },
-    };
+    yield responseItem("done", mode === "append" ? item : final);
+    yield completedResponse([final]);
   }
   await finishResponses(wire(), response);
   const delivered = await collectText(stream, "text_end");
@@ -1412,46 +1396,24 @@ it.each(
         ? ["header", "status ready", "footer"]
         : ["go now"];
   const final = { ...item, content: texts.map(outputText) };
-  const add = (index: number, text: string) => ({
-    type: "response.content_part.added",
-    item_id: "msg",
-    output_index: 0,
-    content_index: index,
-    part: outputText(text),
-  });
-  const done = (text: string) => ({
-    type: "response.output_text.done",
-    item_id: "msg",
-    output_index: 0,
-    content_index: 1,
-    text,
-  });
+  const add = (index: number, text: string) => responsePart("msg", outputText(text), index);
+  const done = (text: string) => responseText("done", "msg", text, 1);
   async function* wire() {
     clock.mockReturnValue(start + 20);
-    yield {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: {
-        ...item,
-        content: echo
-          ? [outputText(mode === "echo" ? "Hello" : "Hel")]
-          : copy
-            ? [outputText("")]
-            : [],
-      },
-    };
+    yield responseItem("added", {
+      ...item,
+      content: echo
+        ? [outputText(mode === "echo" ? "Hello" : "Hel")]
+        : copy
+          ? [outputText("")]
+          : [],
+    });
     if (!echo) {
       yield add(1, crossed || copy ? "ready" : "go");
     }
     clock.mockReturnValue(start + 40);
     yield copy
-      ? {
-          type: "response.output_text.delta",
-          item_id: "msg",
-          output_index: 0,
-          content_index: 1,
-          delta: "Status ready",
-        }
+      ? responseText("delta", "msg", "Status ready", 1)
       : echo
         ? add(0, "Hello")
         : crossed
@@ -1461,22 +1423,13 @@ it.each(
     yield copy
       ? done("Status ready")
       : echo
-        ? {
-            type: "response.output_text.delta",
-            item_id: "msg",
-            output_index: 0,
-            content_index: 0,
-            delta: " world",
-          }
+        ? responseText("delta", "msg", " world")
         : crossed
           ? add(0, "status ready")
           : done("go? go now");
     clock.mockReturnValue(start + 100);
-    yield { type: "response.output_item.done", output_index: 0, item: final };
-    yield {
-      type: "response.completed",
-      response: { id: "resp", status: "completed", output: [final] },
-    };
+    yield responseItem("done", final);
+    yield completedResponse([final]);
   }
   await finishResponses(wire(), response);
   const rendered = await collectText(stream, "text_end");
@@ -1540,70 +1493,43 @@ it.each(
   };
   async function* wire() {
     clock.mockReturnValue(start + 20);
-    yield {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: {
-        ...item,
-        content: split
-          ? [
-              outputText("Hello world"),
-              ...(mode === "split empty" ? [outputText(""), outputText("")] : []),
-            ]
-          : [outputText(suffix || repeated ? "ready" : "Draft")],
-      },
-    };
+    yield responseItem("added", {
+      ...item,
+      content: split
+        ? [
+            outputText("Hello world"),
+            ...(mode === "split empty" ? [outputText(""), outputText("")] : []),
+          ]
+        : [outputText(suffix || repeated ? "ready" : "Draft")],
+    });
     clock.mockReturnValue(start + 40);
     if (suffix) {
-      yield {
-        type: "response.output_text.delta",
-        output_index: 0,
-        item_id: "msg",
-        content_index: 0,
-        delta: live,
-      };
+      yield responseText("delta", "msg", live);
       if (compacted) {
         clock.mockReturnValue(start + 60);
         for (const [i, text] of ["footer", "discard"].entries()) {
-          yield {
-            type: "response.content_part.added",
-            output_index: 0,
-            item_id: "msg",
-            content_index: i + 1,
-            part: outputText(text),
-          };
+          yield responsePart("msg", outputText(text), i + 1);
         }
       }
     } else if (!split && !repeated) {
-      yield {
-        type: "response.output_text.done",
-        output_index: 0,
-        item_id: "msg",
-        content_index: 0,
-        text: mode.endsWith("cleared") ? "" : "Edited",
-      };
+      yield responseText("done", "msg", mode.endsWith("cleared") ? "" : "Edited");
     }
     if (reasoning) {
       clock.mockReturnValue(start + 60);
-      yield { type: "response.output_item.added", output_index: 1, item: thought };
+      yield responseItem("added", thought, 1);
       clock.mockReturnValue(start + 70);
-      yield { type: "response.output_item.done", output_index: 1, item: thought };
+      yield responseItem("done", thought, 1);
     }
     clock.mockReturnValue(start + 100);
-    yield {
-      type: "response.output_item.done",
-      output_index: 0,
-      item:
-        suffix || split || repeated
-          ? final
-          : mode.startsWith("null")
-            ? { ...item, content: null }
-            : item,
-    };
-    yield {
-      type: "response.completed",
-      response: { id: "resp", status: "completed", output: reasoning ? [final, thought] : [final] },
-    };
+    yield responseItem(
+      "done",
+      suffix || split || repeated
+        ? final
+        : mode.startsWith("null")
+          ? { ...item, content: null }
+          : item,
+    );
+    yield completedResponse(reasoning ? [final, thought] : [final]);
   }
   await finishResponses(wire(), response);
   const seen = await collectText(stream, "text_end");
@@ -1712,26 +1638,24 @@ it.each(
     async function* wire() {
       clock.mockReturnValue(start + 20);
       const initial = { id: item.id, type: item.type, role: item.role };
-      yield {
-        type: "response.output_item.added",
-        output_index: 0,
-        item:
-          history === "omitted"
-            ? initial
-            : {
-                ...initial,
-                content:
-                  history === "null"
-                    ? null
-                    : filled
-                      ? [outputText("ready"), outputText("")]
-                      : populated
-                        ? [outputText("old answer x"), outputText("answer"), outputText("end")]
-                        : readded
-                          ? [outputText(cleared || revised ? "draft" : "draft answer")]
-                          : [],
-              },
-      };
+      yield responseItem(
+        "added",
+        history === "omitted"
+          ? initial
+          : {
+              ...initial,
+              content:
+                history === "null"
+                  ? null
+                  : filled
+                    ? [outputText("ready"), outputText("")]
+                    : populated
+                      ? [outputText("old answer x"), outputText("answer"), outputText("end")]
+                      : readded
+                        ? [outputText(cleared || revised ? "draft" : "draft answer")]
+                        : [],
+            },
+      );
       if (populated && history !== "populated") {
         clock.mockReturnValue(start + 40);
         const sibling = history.startsWith("populated echo") ? "end" : "revised";
@@ -1754,51 +1678,21 @@ it.each(
         };
       } else if (filled) {
         clock.mockReturnValue(start + 30);
-        yield {
-          type: "response.output_text.delta",
-          item_id: "text",
-          content_index: 0,
-          output_index: 0,
-          delta: "!",
-        };
+        yield responseText("delta", "text", "!");
         clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.content_part.added",
-          item_id: "text",
-          content_index: 1,
-          output_index: 0,
-          part: outputText("Status: ready!"),
-        };
+        yield responsePart("text", outputText("Status: ready!"), 1);
       }
       if (cleared || revised) {
         clock.mockReturnValue(start + 30);
-        yield {
-          type: "response.output_text.done",
-          output_index: 0,
-          item_id: "text",
-          content_index: 0,
-          text: revised ? "draft" : "",
-        };
+        yield responseText("done", "text", revised ? "draft" : "");
       }
       if (readded) {
         clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.content_part.added",
-          item_id: "text",
-          output_index: 0,
-          content_index: 0,
-          part: outputText("answer"),
-        };
+        yield responsePart("text", outputText("answer"));
       }
       if (cleared || history.includes("confirmed")) {
         clock.mockReturnValue(start + 50);
-        yield {
-          type: "response.output_text.done",
-          output_index: 0,
-          item_id: "text",
-          content_index: 0,
-          text: "answer",
-        };
+        yield responseText("done", "text", "answer");
       }
       const order = populated || readded || filled ? [] : history === "reversed" ? [1, 0] : [0, 1];
       for (const [arrival, index] of order.entries()) {
@@ -1827,30 +1721,14 @@ it.each(
       }
       if (history === "repeated done") {
         clock.mockReturnValue(start + 50);
-        yield {
-          type: "response.output_text.done",
-          item_id: "text",
-          output_index: 0,
-          content_index: 0,
-          text: "Status: ready / ready.",
-        };
+        yield responseText("done", "text", "Status: ready / ready.");
       }
       if (interleaved) {
         clock.mockReturnValue(start + 55);
-        yield {
-          type: "response.output_text.delta",
-          item_id: "text",
-          output_index: 0,
-          content_index: 0,
-          delta: liveText,
-        };
+        yield responseText("delta", "text", liveText);
       }
       clock.mockReturnValue(start + 60);
-      yield {
-        type: "response.output_item.added",
-        output_index: 1,
-        item: { ...thought, summary: [] },
-      };
+      yield responseItem("added", { ...thought, summary: [] }, 1);
       yield {
         type: "response.reasoning_text.delta",
         output_index: 1,
@@ -1860,13 +1738,10 @@ it.each(
       };
       clock.mockReturnValue(start + 100);
       if (boundary === "item") {
-        yield { type: "response.output_item.done", output_index: 0, item };
+        yield responseItem("done", item);
       }
-      yield { type: "response.output_item.done", output_index: 1, item: thought };
-      yield {
-        type: "response.completed",
-        response: { id: "resp", status: "completed", output: [item, thought] },
-      };
+      yield responseItem("done", thought, 1);
+      yield completedResponse([item, thought]);
     }
     await finishResponses(wire(), response);
     const deltas = [];
@@ -1955,10 +1830,7 @@ it.each(
     };
     const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"]));
     const stream = tracing
-      ? await wrapStreamFnWithDiagnosticModelCallEvents(
-          wrapped,
-          callContext(openRouterModel, "raw-queue"),
-        )(openRouterModel, { messages: [] })
+      ? await observeStream(wrapped, openRouterModel, "raw-queue")
       : await wrapped(
           openRouterModel,
           { messages: [] },
@@ -2258,7 +2130,7 @@ it.each(
     }
   };
   function* otherLive() {
-    yield { type: "response.output_item.added", output_index: 1, item: item("other", "") };
+    yield responseItem("added", item("other", ""), 1);
     yield {
       type: reasoning ? "response.reasoning_text.delta" : "response.output_text.delta",
       output_index: 1,
@@ -2272,11 +2144,7 @@ it.each(
     if (ending === "tied live first") {
       yield* otherLive();
     }
-    yield {
-      type: "response.output_item.added",
-      output_index: 0,
-      item: item("seed", part ? "" : "draft"),
-    };
+    yield responseItem("added", item("seed", part ? "" : "draft"));
     if (part) {
       yield {
         type: reasoning ? "response.reasoning_text.done" : "response.output_text.done",
@@ -2302,14 +2170,14 @@ it.each(
         delta: "live",
       };
     } else if (ending.startsWith("confirmed") || tied) {
-      yield { type: "response.output_item.done", output_index: 0, item: item("seed", "draft") };
+      yield responseItem("done", item("seed", "draft"));
       if (returning) {
         await consume();
       }
     } else if (ending === "sibling") {
-      yield { type: "response.output_item.added", output_index: 1, item: item("other", "kept") };
+      yield responseItem("added", item("other", "kept"), 1);
       clock.mockReturnValue(start + 80);
-      yield { type: "response.output_item.done", output_index: 1, item: item("other", "kept") };
+      yield responseItem("done", item("other", "kept"), 1);
     }
     clock.mockReturnValue(start + 100);
     if (ending === "error") {
@@ -2382,38 +2250,24 @@ it.each(
     const tool = { type: "function_call", id: "tool", name: "read", call_id: "call", async: true };
     async function* wire() {
       clock.mockReturnValue(start + 40);
-      yield { type: "response.output_item.added", output_index: 0, item: pending };
-      yield {
-        type: "response.output_item.added",
-        output_index: 1,
-        item: {
+      yield responseItem("added", pending);
+      yield responseItem(
+        "added",
+        {
           type: "message",
           id: "seed",
           role: "assistant",
           content: [outputText("draft")],
         },
-      };
-      yield {
-        type: "response.output_item.added",
-        output_index: 2,
-        item: { ...tool, arguments: "" },
-      };
+        1,
+      );
+      yield responseItem("added", { ...tool, arguments: "" }, 2);
       clock.mockReturnValue(start + 60);
-      yield {
-        type: "response.output_item.done",
-        output_index: 2,
-        item: { ...tool, status: "completed", arguments: '{"q":"read"}' },
-      };
+      yield responseItem("done", { ...tool, status: "completed", arguments: '{"q":"read"}' }, 2);
       clock.mockReturnValue(start + 80);
-      yield { type: "response.output_item.done", output_index: 0, item: pending };
+      yield responseItem("done", pending);
       if (live) {
-        yield {
-          type: "response.output_text.delta",
-          output_index: 1,
-          item_id: "seed",
-          content_index: 0,
-          delta: "live",
-        };
+        yield responseText("delta", "seed", "live", 0, 1);
       }
       clock.mockReturnValue(start + 100);
       if (ending === "abort") {
@@ -2519,21 +2373,17 @@ it.each(
     };
     async function* wire() {
       clock.mockReturnValue(start + 20);
-      yield { type: "response.output_item.added", output_index: 0, item: pending };
+      yield responseItem("added", pending);
       if (deferred) {
         clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.output_item.added",
-          output_index: 1,
-          item: { ...call, arguments: "", status: "in_progress" },
-        };
-        yield { type: "response.output_item.done", output_index: 1, item: call };
+        yield responseItem("added", { ...call, arguments: "", status: "in_progress" }, 1);
+        yield responseItem("done", call, 1);
       }
       if (projected) {
         clock.mockReturnValue(start + 50);
         const output_index = deferred ? 2 : 1;
-        yield { type: "response.output_item.added", output_index, item: text };
-        yield { type: "response.output_item.done", output_index, item: text };
+        yield responseItem("added", text, output_index);
+        yield responseItem("done", text, output_index);
       }
       clock.mockReturnValue(start + 60);
       if (raw) {
@@ -2544,7 +2394,7 @@ it.each(
           text: "kept",
         };
       }
-      yield { type: "response.output_item.done", output_index: 0, item: reasoning };
+      yield responseItem("done", reasoning);
       if (reader === "before") {
         await closeAfterStart();
       }
@@ -2564,7 +2414,7 @@ it.each(
               output,
             },
           }
-        : { type: "response.completed", response: { id: "resp", status: "completed", output } };
+        : completedResponse(output);
     }
     const message = emptyResponse();
     const parsing = processResponsesStream(wire(), message, source, model, {
@@ -2687,7 +2537,7 @@ it.each(
   };
   async function* wire() {
     now = start + 20;
-    yield { type: "response.output_item.added", output_index: 0, item: tool };
+    yield responseItem("added", tool);
     for (const [index, value] of inputs.entries()) {
       now = start + 40 + index * 20;
       if (value === preview) {
@@ -2709,31 +2559,25 @@ it.each(
           };
         }
       } else {
-        yield {
-          type: "response.output_item.added",
-          output_index: 1,
-          item: { type: "message", id: "live", role: "assistant", content: [] },
-        };
+        yield responseItem(
+          "added",
+          { type: "message", id: "live", role: "assistant", content: [] },
+          1,
+        );
         if (projected) {
-          yield {
-            type: "response.output_item.done",
-            output_index: 1,
-            item: {
+          yield responseItem(
+            "done",
+            {
               type: "message",
               id: "live",
               role: "assistant",
               content: [outputText("ready")],
             },
-          };
+            1,
+          );
           continue;
         }
-        yield {
-          type: "response.output_text.delta",
-          output_index: 1,
-          content_index: 0,
-          item_id: "live",
-          delta: "ready",
-        };
+        yield responseText("delta", "live", "ready", 0, 1);
       }
     }
     if (readerReturn) {
@@ -2758,11 +2602,7 @@ it.each(
     }
     if (rejected) {
       if (ending === "live rejected") {
-        yield {
-          type: "response.output_item.done",
-          output_index: 0,
-          item: { ...tool, status: "incomplete", arguments: preview },
-        };
+        yield responseItem("done", { ...tool, status: "incomplete", arguments: preview });
       }
       yield {
         type: "response.incomplete",
@@ -2907,7 +2747,8 @@ it.each([
       }
     }
     const source = createAssistantMessageEventStream();
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+    const stream = await observeStream(
       async () => {
         const message = createAssistantOutput(openRouterModel);
         try {
@@ -2935,9 +2776,10 @@ it.each([
         }
         return source;
       },
-      callContext(openRouterModel, "recovery", "model-call"),
+      openRouterModel,
+      "recovery",
+      "model-call",
     );
-    const stream = await invoke(openRouterModel, { messages: [] });
     const accepted = [];
     const previews = [];
     for await (const event of stream) {
@@ -3187,16 +3029,17 @@ it.each([
     input.close();
   };
   try {
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+    const stream = await observeStream(
       () =>
         streamGoogleInteractions(
           model,
           { messages: [{ role: "user", content: "test", timestamp: 1 }] },
           { apiKey: "synthetic" },
         ),
-      callContext(model, "interactions", "model-call"),
+      model,
+      "interactions",
+      "model-call",
     );
-    const stream = await call(model, { messages: [] });
     const args = { q: "ready" };
     const preview = invalid || eof ? '{"q":"unfinished' : JSON.stringify(args);
     const seen = [];
@@ -3316,11 +3159,12 @@ it.each([
       ),
     );
   try {
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+    const stream = await observeStream(
       () => streamMistral(model, { messages: [] }, { apiKey: "synthetic" }),
-      callContext(model, "mistral", "model-call"),
+      model,
+      "mistral",
+      "model-call",
     );
-    const stream = await invoke(model, { messages: [] });
     const args = { path: "example.md" };
     const wireArgs = row.invalid ? "[]" : row.buffered ? args : JSON.stringify(args);
     const delivered = [];
@@ -3421,14 +3265,16 @@ it.each(
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const source = createAssistantMessageEventStream();
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+    const stream = await observeStream(
       wrapStreamFnTextTransforms({
         streamFn: () => source,
         output: [{ from: keep ? "absent" : /DRAFT/g, to: "" }],
       }),
-      callContext(openRouterModel, "append", "model-call"),
+      openRouterModel,
+      "append",
+      "model-call",
     );
-    const stream = await invoke(openRouterModel, { messages: [] });
     const reader = stream[Symbol.asyncIterator]();
     const delivered: string[] = [];
     async function readDelta() {
@@ -3603,11 +3449,8 @@ it.each(
   async ({ seed, accepted, raw, resultOnly }) => {
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(
-      () => source,
-      callContext(openRouterModel, "sdk", "model-call"),
-    );
-    const stream = await call(openRouterModel, { messages: [] });
+
+    const stream = await observeStream(() => source, openRouterModel, "sdk", "model-call");
     const args = { q: "ready" };
     const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: args };
     const partial = makeAssistantMessageFixture({
@@ -3723,7 +3566,8 @@ it.each([
           content: [],
         });
   const readResult = vi.fn(async () => result);
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+  const stream = await observeStream(
     (_model, _ctx, options) => {
       const observation = providerRequestObservation.get(options);
       if (observation && (mode.startsWith("admitted") || error || explicit)) {
@@ -3804,9 +3648,10 @@ it.each([
       source.end(result);
       return { result: readResult, [Symbol.asyncIterator]: () => source[Symbol.asyncIterator]() };
     },
-    callContext(openRouterModel, "authority", "model"),
+    openRouterModel,
+    "authority",
+    "model",
   );
-  const stream = await invoke(openRouterModel, { messages: [] });
   const ends = [];
   for await (const event of stream) {
     if (event.type === "toolcall_end") {
@@ -3919,7 +3764,8 @@ it.each([
     }
     source.end(message);
   }
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+  const stream = await observeStream(
     async (_model, _context, options) => {
       const observation = providerRequestObservation.get(options);
       if (error && observation) {
@@ -3943,9 +3789,10 @@ it.each([
           }
         : source;
     },
-    callContext(openRouterModel, "tool-observation", "model"),
+    openRouterModel,
+    "tool-observation",
+    "model",
   );
-  const stream = await invoke(openRouterModel, { messages: [] });
   if (mode === "bound mutation") {
     emit(before);
   }
@@ -4036,10 +3883,7 @@ it.each(
       }
     },
   });
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    () => readonly,
-    callContext(openRouterModel, "readonly", "model"),
-  )(openRouterModel, { messages: [] });
+  const stream = await observeStream(() => readonly, openRouterModel, "readonly", "model");
   const seen = [];
   for await (const event of stream) {
     seen.push(event.type);
@@ -4073,10 +3917,7 @@ it.each(
 
 it.each(["name", "id"])("SDK retained preview: replaced %s before error", async (field) => {
   const source = createAssistantMessageEventStream();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    () => source,
-    callContext(openRouterModel, "replaced", "sdk"),
-  )(openRouterModel, { messages: [] });
+  const stream = await observeStream(() => source, openRouterModel, "replaced", "sdk");
   const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: {} };
   const parts = ['{"q":"', 'old"}', '{"q":'];
   for (const [index, delta] of parts.entries()) {
@@ -4169,10 +4010,7 @@ it.each(
   async ({ reason, resultOnly, mode }) => {
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      () => source,
-      callContext(openRouterModel, "sdk", "model-call"),
-    )(openRouterModel, { messages: [] });
+    const stream = await observeStream(() => source, openRouterModel, "sdk", "model-call");
     const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: { q: "ready" } };
     const terminalCase =
       mode.startsWith("timed ") ||
@@ -4470,11 +4308,8 @@ it.each(
     }
     const source = createAssistantMessageEventStream();
     const output = emptyResponse();
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      () => source,
-      callContext(model, "generate", "model-call"),
-    );
-    const stream = await invoke(model, { messages: [] });
+
+    const stream = await observeStream(() => source, model, "generate", "model-call");
     await consumeGoogleGenerateContentStream({
       chunks: chunks(),
       stream: source,
@@ -4737,7 +4572,7 @@ it.each(
                 : [{ from: suffix, to: "tag>" }],
         })
       : () => source;
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    const stream = await observeStream(
       wrapStreamFnTextTransforms({
         streamFn: inner,
         output: [
@@ -4764,8 +4599,9 @@ it.each(
           ...(mode === "previous" ? [{ from: "DRAFT", to: "" }] : []),
         ],
       }),
-      callContext(model, "held"),
-    )(model, { messages: [] });
+      model,
+      "held",
+    );
     const reader = stream[Symbol.asyncIterator]();
     const received: string[] = [];
     async function readDelta() {
@@ -4909,12 +4745,13 @@ it("keeps managed Completions delivery independent of interleaved timing interes
       finalizeTransportStream({ stream: source, output, terminalAt });
       return source;
     };
-    return wrapStreamFnWithDiagnosticModelCallEvents(
+    return observeStream(
       mixed
         ? wrapStreamFnTextTransforms({ streamFn: base, output: [{ from: "header", to: "" }] })
         : base,
-      callContext(model, traced ? "timed" : mixed ? "mixed" : "off"),
-    )(model, { messages: [] });
+      model,
+      traced ? "timed" : mixed ? "mixed" : "off",
+    );
   };
   const streams = await Promise.all([run(false, false), run(false, true), run(true, false)]);
   for (const [i, stream] of streams.entries()) {
@@ -5065,15 +4902,16 @@ it.each(
     const model = makeCompletionsModel();
     const source = createAssistantMessageEventStream();
     const queue = createAssistantMessageEventStream();
-    const downstream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    const downstream = await observeStream(
       header === "removed"
         ? wrapStreamFnTextTransforms({
             streamFn: () => queue,
             output: [{ from: "header", to: "" }],
           })
         : () => queue,
-      callContext(model, "forward"),
-    )(model, { messages: [] });
+      model,
+      "forward",
+    );
     if (header !== "none") {
       clock.mockReturnValue(start + 10);
       const prefix = textDelta("header");
@@ -5139,6 +4977,71 @@ async function collectTextDelivery(stream: AsyncIterable<AssistantMessageEvent>)
   return delivered;
 }
 
+type TextFrame = readonly [
+  elapsed: number,
+  delta: string,
+  buffered?: boolean,
+  timing?: Parameters<ReturnType<typeof createAssistantMessageEventStream>["push"]>[1],
+];
+
+async function checkQueuedText({
+  frames,
+  layers,
+  expected,
+  buffered,
+  timing,
+  raw = frames.map(([, delta]) => delta).join(""),
+  final = expected,
+  end = 100,
+  traced = true,
+}: {
+  frames: readonly TextFrame[];
+  layers: NonNullable<Parameters<typeof wrapStreamFnTextTransforms>[0]["output"]>[];
+  expected: string;
+  buffered?: boolean;
+  timing: ReturnType<typeof liveTiming> | ReturnType<typeof boundedTiming>;
+  raw?: string | null;
+  final?: string | null;
+  end?: number;
+  traced?: boolean;
+}) {
+  const clock = producerClock();
+  const source = createAssistantMessageEventStream();
+  const model = makeCompletionsModel();
+  let transform: StreamFn = () => source;
+  for (const output of layers) {
+    transform = wrapStreamFnTextTransforms({ streamFn: transform, output });
+  }
+  const stream = traced
+    ? await observeStream(transform, model, "queued-text")
+    : await transform(model, { messages: [] });
+  for (const [elapsed, delta, held, stamp] of frames) {
+    clock.mockReturnValue(start + elapsed);
+    source.push({ ...textDelta(delta), ...(held ? { buffered: true } : {}) }, stamp);
+  }
+  clock.mockReturnValue(start + end);
+  const output = createAssistantOutput(model);
+  output.content = raw === null ? [] : [{ type: "text", text: raw }];
+  finalizeTransportStream({ stream: source, output, terminalAt: start + end });
+  const delivered = await collectTextDelivery(stream);
+  if (buffered === undefined) {
+    expect(delivered.map(([delta]) => delta)).toEqual([expected]);
+  } else {
+    expect(delivered).toEqual([[expected, buffered]]);
+  }
+  const content = (await stream.result()).content;
+  if (final === null) {
+    expect(content).toEqual([]);
+  } else {
+    expect(content).toMatchObject([{ type: "text", text: final }]);
+  }
+  if (traced) {
+    expect(await exportedTiming()).toEqual(timing);
+  } else {
+    await exportedTiming(true);
+  }
+}
+
 it.each(
   [true, false].flatMap((buffered) =>
     [true, false].flatMap((traced) => [1, 3].map((count) => ({ buffered, traced, count }))),
@@ -5146,45 +5049,17 @@ it.each(
 )(
   "mixed delivery after prefix removal: buffered=$buffered traced=$traced count=$count",
   async ({ buffered, traced, count }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const transform = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from: /^pre/u, to: "" }],
+    await checkQueuedText({
+      layers: [[{ from: /^pre/u, to: "" }]],
+      frames: [
+        [20, "pre", !buffered],
+        ...Array.from({ length: count }, (_, i): TextFrame => [40 + i * 10, "answer", buffered]),
+      ],
+      expected: "answer".repeat(count),
+      buffered,
+      traced,
+      timing: buffered ? boundedTiming(40) : liveTiming(40, 60),
     });
-    const invoke = traced
-      ? wrapStreamFnWithDiagnosticModelCallEvents(transform, callContext(model, "delivery"))
-      : transform;
-    const stream = await invoke(model, { messages: [] });
-    clock.mockReturnValue(start + 20);
-    source.push({
-      type: "text_delta",
-      contentIndex: 0,
-      delta: "pre",
-      ...(!buffered ? { buffered: true } : {}),
-    });
-    for (let i = 0; i < count; i++) {
-      clock.mockReturnValue(start + 40 + i * 10);
-      source.push({
-        type: "text_delta",
-        contentIndex: 0,
-        delta: "answer",
-        ...(buffered ? { buffered: true } : {}),
-      });
-    }
-    clock.mockReturnValue(start + 100);
-    finishText(source, model, "pre" + "answer".repeat(count));
-    const received = await collectTextDelivery(stream);
-    expect(received).toEqual([["answer".repeat(count), buffered]]);
-    expect((await stream.result()).content).toMatchObject([
-      { type: "text", text: "answer".repeat(count) },
-    ]);
-    if (traced) {
-      expect(await exportedTiming()).toEqual(buffered ? boundedTiming(40) : liveTiming(40, 60));
-    } else {
-      await exportedTiming(true);
-    }
   },
 );
 
@@ -5195,63 +5070,48 @@ it.each(
     ),
   ),
 )("surviving queued origin: $rewrite tracked=$tracked", async ({ tracked, rewrite }) => {
-  const clock = producerClock();
-  const model = makeCompletionsModel();
-  const source = createAssistantMessageEventStream();
   const capture = rewrite.endsWith("capture");
   const lookahead = rewrite === "lookahead";
   const retained = rewrite === "retained snapshot";
-  const transform = wrapStreamFnTextTransforms({
-    streamFn: () => source,
-    output: [
-      lookahead
-        ? { from: /^pre(?!fix)/u, to: "" }
-        : capture
-          ? rewrite === "named capture"
-            ? { from: /<meta>(?<body>.*?)<[/]meta>/u, to: "$<body>" }
-            : { from: /<meta>(.*?)<[/]meta>/u, to: "$1" }
-          : { from: /^header/u, to: "" },
-    ],
-  });
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-    transform,
-    callContext(model, "survivor"),
-  );
-  const stream = await invoke(model, { messages: [] });
   const chunks = lookahead
     ? ["pre", "fix"]
     : capture
       ? ["<meta></meta>", "answer", "!"]
       : ["header", "answer"];
-  for (const [index, delta] of chunks.entries()) {
-    clock.mockReturnValue(start + 20 + index * 20);
-    const stamp =
-      retained && index === 1
-        ? start + 35
-        : rewrite === "discarded snapshot" && index === 0
-          ? start + 20
-          : undefined;
-    const buffered = !lookahead && (capture ? index === 2 : index === 0);
-    source.push(
-      { type: "text_delta", contentIndex: 0, delta, ...(buffered ? { buffered: true } : {}) },
-      tracked
-        ? { trackTextAppends: true, snapshotAt: stamp }
-        : stamp
-          ? { snapshotAt: stamp }
-          : undefined,
-    );
-  }
-  const expected = lookahead ? "prefix" : capture ? "answer!" : "answer";
-  const message = createAssistantOutput(model);
-  message.content = [{ type: "text", text: chunks.join("") }];
-  clock.mockReturnValue(start + 100);
-  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-  const delivered = await collectTextDelivery(stream);
-  expect(delivered).toEqual([[expected, false]]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  expect(await exportedTiming()).toEqual(
-    lookahead || retained ? boundedTiming(retained ? 35 : 40) : liveTiming(40, 60),
-  );
+  await checkQueuedText({
+    layers: [
+      [
+        lookahead
+          ? { from: /^pre(?!fix)/u, to: "" }
+          : capture
+            ? rewrite === "named capture"
+              ? { from: /<meta>(?<body>.*?)<[/]meta>/u, to: "$<body>" }
+              : { from: /<meta>(.*?)<[/]meta>/u, to: "$1" }
+            : { from: /^header/u, to: "" },
+      ],
+    ],
+    frames: chunks.map((delta, index): TextFrame => {
+      const stamp =
+        retained && index === 1
+          ? start + 35
+          : rewrite === "discarded snapshot" && index === 0
+            ? start + 20
+            : undefined;
+      return [
+        20 + index * 20,
+        delta,
+        !lookahead && (capture ? index === 2 : index === 0),
+        tracked
+          ? { trackTextAppends: true, snapshotAt: stamp }
+          : stamp
+            ? { snapshotAt: stamp }
+            : undefined,
+      ];
+    }),
+    expected: lookahead ? "prefix" : capture ? "answer!" : "answer",
+    buffered: false,
+    timing: lookahead || retained ? boundedTiming(retained ? 35 : 40) : liveTiming(40, 60),
+  });
 });
 
 it.each([
@@ -5270,15 +5130,16 @@ it.each([
   const buffered = mode === "unstamped replay";
   const answer = mode === "blank only" ? "" : "answer";
   const text = (blank || pending ? "  " : " \n") + answer;
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+  const stream = await observeStream(
     blank
       ? wrapStreamFnTextTransforms({
           streamFn: () => queue,
           output: [{ from: "header", to: "  " }],
         })
       : () => queue,
-    callContext(model, "settled"),
-  )(model, { messages: [] });
+    model,
+    "settled",
+  );
 
   clock.mockReturnValue(start + 20);
   if (blank) {
@@ -5511,16 +5372,17 @@ it.each(
     const source = createAssistantMessageEventStream();
     const model = makeCompletionsModel();
     const rewritten = schedule === "rewritten";
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+    const stream = await observeStream(
       rewritten
         ? wrapStreamFnTextTransforms({
             streamFn: () => source,
             output: [{ from: "header", to: "  " }],
           })
         : () => source,
-      callContext(model, "visible"),
+      model,
+      "visible",
     );
-    const stream = await invoke(model, { messages: [] });
     const iterator = stream[Symbol.asyncIterator]();
     const immediate = schedule === "immediate";
     if (schedule === "empty first") {
@@ -5585,14 +5447,15 @@ it.each(
     const single = delivery === "one release";
     const headHeld = single || delivery.startsWith("buffered");
     const tailHeld = delivery.endsWith("buffered");
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+    const stream = await observeStream(
       wrapStreamFnTextTransforms({
         streamFn: () => source,
         output: [{ from: erased ? "headeranswer" : remove ? "header" : "unused", to: "" }],
       }),
-      callContext(model, "origin"),
+      model,
+      "origin",
     );
-    const stream = await invoke(model, { messages: [] });
     if (single) {
       clock.mockReturnValue(start + 60);
       source.push(
@@ -5701,15 +5564,16 @@ it.each([
           ]
         : [{ from: forward ? /^pre$/u : "header", to: "" }],
   });
-  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+  const stream = await observeStream(
     removed
       ? wrapStreamFnTextTransforms({ streamFn: () => queue, output: [{ from: "header", to: "" }] })
       : forward || replay
         ? () => queue
         : transform,
-    callContext(model, "transfer"),
+    model,
+    "transfer",
   );
-  const stream = await invoke(model, { messages: [] });
   const chunks = lookahead
     ? ["#", "answer", "!"]
     : capture
@@ -5838,10 +5702,7 @@ it.each(
       : { from: proofAfter ? /^pre$/u : deferred ? /^pref?$/u : /^headertag/u, to: "" };
     const projecting = (stream: typeof source) =>
       wrapStreamFnTextTransforms({ streamFn: () => stream, output: [rewrite] });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      after ? projecting(queue) : () => queue,
-      callContext(model, "replay"),
-    )(model, { messages: [] });
+    const stream = await observeStream(after ? projecting(queue) : () => queue, model, "replay");
     const chunks = deferred || proofAfter ? ["pre", "f", "ix"] : ["header", "tag", "answer"];
     for (const [index, delta] of chunks.entries()) {
       const stamp = 20 + index * 20;
@@ -5938,10 +5799,7 @@ it.each(
           { from: removeAnswer ? "answer" : "absent", to: "" },
         ],
       });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      replay ? transform(queue) : () => queue,
-      callContext(model, "transfer"),
-    )(model, { messages: [] });
+    const stream = await observeStream(replay ? transform(queue) : () => queue, model, "transfer");
 
     clock.mockReturnValue(start + 20);
     const head = textDelta("header");
@@ -6098,10 +5956,7 @@ it.each(
       streamFn: () => source,
       output: [{ from: /^(H)/u, to: "$1:" }, ...(remove ? [{ from: "H:", to: "" }] : [])],
     });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      replay ? () => queue : transform,
-      callContext(model, "transfer"),
-    )(model, { messages: [] });
+    const stream = await observeStream(replay ? () => queue : transform, model, "transfer");
     clock.mockReturnValue(start + 20);
     const header = {
       type: "text_delta" as const,
@@ -6364,30 +6219,20 @@ it.each(
 )(
   "queued source alignment: $name tracking=$tracking",
   async ({ chunks, rules, expected, exact, tracking, tail }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const stream = await observeText(model, "alignment", source, rules);
-    for (const [index, delta] of [...chunks, tail].entries()) {
-      clock.mockReturnValue(start + 20 * (index + 1));
-      source.push(
-        {
-          type: "text_delta",
-          contentIndex: 0,
-          delta,
-          ...(tracking === "mixed" && index === 2 ? { buffered: true } : {}),
-        },
+    await checkQueuedText({
+      layers: [rules],
+      frames: [...chunks, tail].map((delta, index): TextFrame => [
+        20 * (index + 1),
+        delta,
+        tracking === "mixed" && index === 2,
         tracking === "all" || (tracking === "last" && index === 2)
           ? { trackTextAppends: true }
           : undefined,
-      );
-    }
-    clock.mockReturnValue(start + 100);
-    finishText(source, model, chunks.join("") + tail);
-    const seen = await collectTextDelivery(stream);
-    expect(seen).toEqual([[expected, false]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    expect(await exportedTiming()).toEqual(exact ? liveTiming(40, 60) : boundedTiming(60));
+      ]),
+      expected,
+      buffered: false,
+      timing: exact ? liveTiming(40, 60) : boundedTiming(60),
+    });
   },
 );
 
@@ -6407,44 +6252,18 @@ it.each(
 )(
   "captured delivery: $to held=$held traced=$traced stacked=$stacked",
   async ({ from, to, held, traced, strip, stacked }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
     const remove = strip ? [{ from: strip, to: "" }] : [];
-    const first = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: [{ from, to }, ...(stacked ? [] : remove)],
+    await checkQueuedText({
+      layers: stacked ? [[{ from, to }], remove] : [[{ from, to }, ...remove]],
+      frames: [
+        [20, "H", !held],
+        [40, "answer", held],
+      ],
+      expected: strip ? (to === "$2$1$2" ? "Hanswer" : "H") : "answer!",
+      buffered: strip ? !held : held,
+      traced,
+      timing: held || strip ? boundedTiming(40) : liveTiming(40, 60),
     });
-    const transform = stacked
-      ? wrapStreamFnTextTransforms({ streamFn: first, output: remove })
-      : first;
-    const invoke = traced
-      ? wrapStreamFnWithDiagnosticModelCallEvents(transform, callContext(model, "capture"))
-      : transform;
-    const stream = await invoke(model, { messages: [] });
-    for (const [ms, delta, buffered] of [
-      [20, "H", !held],
-      [40, "answer", held],
-    ] as const) {
-      clock.mockReturnValue(start + ms);
-      source.push({
-        type: "text_delta",
-        contentIndex: 0,
-        delta,
-        ...(buffered ? { buffered: true } : {}),
-      });
-    }
-    clock.mockReturnValue(start + 100);
-    finishText(source, model, "Hanswer");
-    const seen = await collectTextDelivery(stream);
-    const expected = strip ? (to === "$2$1$2" ? "Hanswer" : "H") : "answer!";
-    expect(seen).toEqual([[expected, strip ? !held : held]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    if (traced) {
-      expect(await exportedTiming()).toEqual(
-        held || strip ? boundedTiming(40) : liveTiming(40, 60),
-      );
-    }
   },
 );
 
@@ -6607,10 +6426,11 @@ it.each(
         output: stacked ? [first] : [first, next],
       });
       const id = stacked ? "stacked" : "single";
-      const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      const stream = await observeStream(
         stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [next] }) : inner,
-        callContext(model, id),
-      )(model, { messages: [] });
+        model,
+        id,
+      );
       for (const [ms, delta, held] of [
         [20, head, "head held"],
         [40, body, "tail held"],
@@ -6704,10 +6524,7 @@ it.each(
       streamFn: split ? () => queue : inner,
       output: select,
     });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      outer,
-      callContext(model, "verified"),
-    )(model, { messages: [] });
+    const stream = await observeStream(outer, model, "verified");
     for (const [ms, delta] of [
       [20, head],
       [40, ";"],
@@ -7028,10 +6845,7 @@ it.each(["remove first", "mixed", "replay confirmed", "replay invalid"])(
           : { from: /^header/u, to: "" },
       ],
     });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      mode === "mixed" ? () => queue : outer,
-      callContext(model, "demand"),
-    )(model, { messages: [] });
+    const stream = await observeStream(mode === "mixed" ? () => queue : outer, model, "demand");
     for (const [ms, delta] of [
       [20, replay ? "AB" : "header"],
       [40, replay ? "!" : "answer"],
@@ -7154,110 +6968,74 @@ it.each(
   const behind = kind === "behind";
   const direct = kind !== "consumed" && !inherited && !behind;
   const lookahead = kind === "lookahead";
-  const clock = producerClock();
-  const queue = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
-  const stream = await observeText(
-    model,
-    "prefix",
-    queue,
-    behind
-      ? [
-          { from: /(?<=(H))(A):/u, to: "$1$2X" },
-          { from: /H|A(?!X):?/gu, to: "" },
-        ]
-      : generated
+  await checkQueuedText({
+    layers: [
+      behind
         ? [
-            { from: /^(H)A/u, to: "$1X" },
-            { from: "H", to: "" },
+            { from: /(?<=(H))(A):/u, to: "$1$2X" },
+            { from: /H|A(?!X):?/gu, to: "" },
           ]
-        : inherited
+        : generated
           ? [
-              { from: /^H(A)/u, to: "$1$1" },
-              { from: /^AA(B)/u, to: "$1:" },
+              { from: /^(H)A/u, to: "$1X" },
+              { from: "H", to: "" },
             ]
-          : lookahead
+          : inherited
             ? [
-                { from: /^H(?=(A))/u, to: "$1" },
-                { from: /^A$/u, to: "" },
+                { from: /^H(A)/u, to: "$1$1" },
+                { from: /^AA(B)/u, to: "$1:" },
               ]
-            : direct
+            : lookahead
               ? [
-                  { from: /^H(A)/u, to: "$1:" },
-                  { from: /^[HA]$/u, to: "" },
+                  { from: /^H(?=(A))/u, to: "$1" },
+                  { from: /^A$/u, to: "" },
                 ]
-              : [{ from: /^H(A):/u, to: "$1" }],
-  );
-
-  const a = textDelta("A");
-  const colon = textDelta(inherited ? "B" : ":");
-  const h = textDelta("H");
-  for (const [ms, event] of [
-    [late ? 80 : 10, h],
-    [20, a],
-    [40, colon],
-    [100, textDelta("!")],
-  ] as const) {
-    if (direct && event === colon) {
-      continue;
-    }
-    clock.mockReturnValue(start + ms);
-    recordAssistantEventSnapshot(event, undefined, false, undefined, undefined, true);
-    queue.push(event);
-  }
-  clock.mockReturnValue(start + 120);
-  finishText(queue, model, inherited ? "HAB!" : direct ? "HA!" : "HA:!", 120);
-  const seen = await collectTextDelivery(stream);
-  const expected = behind
-    ? "AX!"
-    : inherited
-      ? "B:!"
-      : generated
-        ? "X!"
-        : lookahead
-          ? "AA!"
-          : direct
-            ? "A:!"
-            : "A!";
-  expect(seen).toEqual([[expected, false]]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  expect(await exportedTiming()).toEqual(
-    late
-      ? boundedTiming(100)
-      : { first: direct ? 20 : 40, bound: undefined, generation: direct ? 100 : 80 },
-  );
+              : direct
+                ? [
+                    { from: /^H(A)/u, to: "$1:" },
+                    { from: /^[HA]$/u, to: "" },
+                  ]
+                : [{ from: /^H(A):/u, to: "$1" }],
+    ],
+    frames: [
+      [late ? 80 : 10, "H", false, { trackTextAppends: true }],
+      [20, "A", false, { trackTextAppends: true }],
+      ...(direct ? [] : [[40, inherited ? "B" : ":", false, { trackTextAppends: true }] as const]),
+      [100, "!", false, { trackTextAppends: true }],
+    ],
+    expected: behind
+      ? "AX!"
+      : inherited
+        ? "B:!"
+        : generated
+          ? "X!"
+          : lookahead
+            ? "AA!"
+            : direct
+              ? "A:!"
+              : "A!",
+    buffered: false,
+    end: 120,
+    timing: late ? boundedTiming(100) : liveTiming(direct ? 20 : 40, direct ? 100 : 80),
+  });
 });
 
 it.each([false, true])("shared sticky output rules: stacked=%s", async (stacked) => {
-  const clock = producerClock();
-  const source = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
   const pattern = /./uy;
   const x = { from: pattern, to: "X" };
   const y = { from: pattern, to: "Y" };
-  const inner = wrapStreamFnTextTransforms({
-    streamFn: () => source,
-    output: stacked ? [x] : [x, y],
+  await checkQueuedText({
+    layers: stacked ? [[x], [y]] : [[x, y]],
+    frames: [
+      [20, "a", false, { trackTextAppends: true }],
+      [40, "b", false, { trackTextAppends: true }],
+    ],
+    raw: null,
+    final: null,
+    expected: "XY",
+    buffered: false,
+    timing: liveTiming(20, 80),
   });
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [y] }) : inner,
-    callContext(model, "sticky"),
-  )(model, { messages: [] });
-  for (const [ms, delta] of [
-    [20, "a"],
-    [40, "b"],
-  ] as const) {
-    clock.mockReturnValue(start + ms);
-    source.push(textDelta(delta), { trackTextAppends: true });
-  }
-  clock.mockReturnValue(start + 100);
-  const message = createAssistantOutput(model);
-  message.content = [];
-  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
-  const seen = await collectTextDelivery(stream);
-  expect(seen).toEqual([["XY", false]]);
-  expect((await stream.result()).content).toEqual([]);
-  expect(await exportedTiming()).toEqual(liveTiming(20, 80));
 });
 
 it.each([
@@ -7297,10 +7075,7 @@ it.each([
         output: [{ from: /^$/u, to: mode === "empty" ? "A" : "none" }],
       })
     : inner;
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    output,
-    callContext(model, "eligibility"),
-  )(model, { messages: [] });
+  const stream = await observeStream(output, model, "eligibility");
   for (const [ms, delta] of [
     [20, head],
     [40, body],
@@ -7628,39 +7403,18 @@ it.each(
 )(
   "projected literal slices: $name held=$held stacked=$stacked",
   async ({ first, next, expected, tail, held, stacked, head, body }) => {
-    const clock = producerClock();
-    const source = createAssistantMessageEventStream();
-    const model = makeCompletionsModel();
-    const inner = wrapStreamFnTextTransforms({
-      streamFn: () => source,
-      output: stacked ? [first] : [first, next],
-    });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [next] }) : inner,
-      callContext(model, "literal"),
-    )(model, { messages: [] });
-    for (const [ms, delta, buffered] of [
-      [20, head, !held],
-      [40, body, held],
-    ] as const) {
-      clock.mockReturnValue(start + ms);
-      source.push({
-        type: "text_delta",
-        contentIndex: 0,
-        delta,
-        ...(buffered ? { buffered: true } : {}),
-      });
-    }
-    clock.mockReturnValue(start + 100);
-    finishText(source, model, head + body);
-    const seen = await collectTextDelivery(stream);
     const buffered = tail ? held : !held;
-    expect(seen).toEqual([[expected, buffered]]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
     const at = tail ? 40 : 20;
-    expect(await exportedTiming()).toEqual(
-      buffered ? boundedTiming(at) : { first: at, bound: undefined, generation: 100 - at },
-    );
+    await checkQueuedText({
+      layers: stacked ? [[first], [next]] : [[first, next]],
+      frames: [
+        [20, head, !held],
+        [40, body, held],
+      ],
+      expected,
+      buffered,
+      timing: buffered ? boundedTiming(at) : liveTiming(at, 100 - at),
+    });
   },
 );
 
@@ -7783,9 +7537,6 @@ it.each(
     })),
   ),
 )("standalone capture proof: $schedule / $decoration", async ({ schedule, decoration }) => {
-  const clock = producerClock();
-  const source = createAssistantMessageEventStream();
-  const model = makeCompletionsModel();
   const literal = decoration === "literal lookahead";
   const body = literal ? "#tag" : "answer";
   const dependent = decoration === "dependent" || literal;
@@ -7798,49 +7549,40 @@ it.each(
         ? ":"
         : "";
   const after = decoration === "trailing dollar" ? "$" : decoration === "before" ? "" : ":";
-  const stream = await observeText(
-    model,
-    "capture",
-    source,
-    literal
-      ? [
-          { from: /^#(?=#tag!)/u, to: "" },
-          { from: /#tag$/u, to: "?" },
-        ]
-      : nextCharacter
-        ? [{ from: /^#( *)(?=[^ ])/u, to: "$1" }]
-        : [
-            {
-              from: dependent ? /^(H)(?=answer!)/u : /^(H)/u,
-              to: (before === "$" ? "$$" : before) + "$1" + after,
-            },
-            { from: before + "H" + after, to: "" },
-          ],
-  );
-  for (const [ms, delta] of [
-    [20, header],
-    [40, body],
-    [60, "!"],
-  ] as const) {
-    clock.mockReturnValue(start + ms);
-    source.push(
-      {
-        type: "text_delta",
-        contentIndex: 0,
-        delta,
-        ...(schedule === "mixed" && ms === 60 ? { buffered: true } : {}),
-      },
+  await checkQueuedText({
+    layers: [
+      literal
+        ? [
+            { from: /^#(?=#tag!)/u, to: "" },
+            { from: /#tag$/u, to: "?" },
+          ]
+        : nextCharacter
+          ? [{ from: /^#( *)(?=[^ ])/u, to: "$1" }]
+          : [
+              {
+                from: dependent ? /^(H)(?=answer!)/u : /^(H)/u,
+                to: (before === "$" ? "$$" : before) + "$1" + after,
+              },
+              { from: before + "H" + after, to: "" },
+            ],
+    ],
+    frames: (
+      [
+        [20, header],
+        [40, body],
+        [60, "!"],
+      ] as const
+    ).map(([ms, delta]): TextFrame => [
+      ms,
+      delta,
+      schedule === "mixed" && ms === 60,
       schedule === "tracked" || (schedule === "last tracked" && ms === 60)
         ? { trackTextAppends: true }
         : undefined,
-    );
-  }
-  clock.mockReturnValue(start + 100);
-  finishText(source, model, header + body + "!");
-  const seen = await collectText(stream, "text_delta");
-  expect(seen).toEqual([body + "!"]);
-  expect((await stream.result()).content).toMatchObject([{ type: "text", text: body + "!" }]);
-  expect(await exportedTiming()).toEqual(dependent ? boundedTiming(60) : liveTiming(40, 60));
+    ]),
+    expected: body + "!",
+    timing: dependent ? boundedTiming(60) : liveTiming(40, 60),
+  });
 });
 
 it.each([false, true])(
@@ -7889,10 +7631,7 @@ it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as con
       streamFn: () => source,
       output: [{ from: /^_+/u, to: "" }],
     });
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-      snapshot ? () => queue : transform,
-      callContext(model, "transfer"),
-    )(model, { messages: [] });
+    const stream = await observeStream(snapshot ? () => queue : transform, model, "transfer");
     for (const [ms, delta, held] of [
       [20, "_", buffered],
       [40, snapshot ? "_" : "answer", buffered],
@@ -8859,7 +8598,7 @@ it.each(
     content: isTool ? [tool] : [{ type: "text", text: "answer" }],
   });
   const source = createAssistantMessageEventStream();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+  const stream = await observeStream(
     () => ({
       result: () => source.result(),
       async *[Symbol.asyncIterator]() {
@@ -8874,8 +8613,9 @@ it.each(
         }
       },
     }),
-    callContext(openRouterModel, "tie"),
-  )(openRouterModel, { messages: [] });
+    openRouterModel,
+    "tie",
+  );
   clock.mockReturnValue(start + 60);
   if (isTool) {
     const timing = { toolAcceptance: { confirmed: true } };
@@ -8957,7 +8697,7 @@ it.each(
       };
   const at = order === "earlier" ? 40 : order === "later" ? 80 : 60;
   const before = order === "earlier" || order === "tie first";
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+  const stream = await observeStream(
     () => ({
       result: async () => message,
       async *[Symbol.asyncIterator](): AsyncGenerator<AssistantMessageEvent> {
@@ -8977,8 +8717,9 @@ it.each(
         yield { type: "done", reason, message };
       },
     }),
-    callContext(openRouterModel, "arrival"),
-  )(openRouterModel, { messages: [] });
+    openRouterModel,
+    "arrival",
+  );
   const seen = [];
   for await (const event of stream) {
     if (event.type !== "done") {
@@ -9051,13 +8792,14 @@ it.each(
     }
     return source;
   };
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+  const stream = await observeStream(
     wrapStreamFnPromoteStandaloneTextToolCalls(
       unmarked || markedCopy ? plain : tracked,
       new Set(["read"]),
     ),
-    callContext(model, "repair"),
-  )(model, { messages: [] });
+    model,
+    "repair",
+  );
   const marker = promoted
     ? "<function=read>\n<parameter=path>\nhere\n</parameter>\n</function>"
     : replay
@@ -9169,10 +8911,11 @@ it.each([" ", "  ", "\t"].flatMap((space) => [true, false].map((before) => ({ sp
     const clock = producerClock();
     const source = createAssistantMessageEventStream();
     const model = openRouterModel;
-    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    const stream = await observeStream(
       wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
-      callContext(model, "whitespace"),
-    )(model, { messages: [] });
+      model,
+      "whitespace",
+    );
     const marker = "<function=read><parameter=path>pending";
     const inside = before && space !== "\t";
     const prefix = inside ? '{"path":"' : before ? '{"path":' : "";
@@ -9268,10 +9011,11 @@ it.each([
     },
     new Set(["read"]),
   );
-  const pending = wrapStreamFnWithDiagnosticModelCallEvents(
+  const pending = observeStream(
     trim ? wrapStreamFnTrimToolCallNames(repair, new Set(["read"])) : repair,
-    callContext(openRouterModel, "queued-tool"),
-  )(openRouterModel, { messages: [] });
+    openRouterModel,
+    "queued-tool",
+  );
   if (!prebuffered) {
     await pending;
   }
@@ -9561,11 +9305,11 @@ it.each(
         message.content.push(prior);
       }
       now = start + 30;
-      yield {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { ...tool, arguments: seeded ? tool.arguments : "", status: "in_progress" },
-      };
+      yield responseItem("added", {
+        ...tool,
+        arguments: seeded ? tool.arguments : "",
+        status: "in_progress",
+      });
       if (!seeded) {
         now = start + 60;
         yield {
@@ -9581,51 +9325,40 @@ it.each(
       }
       if (order !== "before") {
         now = start + 70;
-        yield { type: "response.output_item.done", output_index: 0, item: tool };
+        yield responseItem("done", tool);
       }
       if (text) {
         now = start + 80;
-        yield {
-          type: "response.output_item.added",
-          output_index: 1,
-          item: {
+        yield responseItem(
+          "added",
+          {
             ...answer,
             content: textSeed ? [outputText("vis")] : [],
           },
-        };
+          1,
+        );
         if (textSeed) {
           now = start + 85;
         }
-        yield {
-          type: "response.output_text.delta",
-          output_index: 1,
-          item_id: "m",
-          content_index: 0,
-          delta: textSeed ? "ible" : "visible",
-        };
-        yield { type: "response.output_item.done", output_index: 1, item: answer };
+        yield responseText("delta", "m", textSeed ? "ible" : "visible", 0, 1);
+        yield responseItem("done", answer, 1);
       }
       if (order === "before") {
         now = start + 90;
-        yield { type: "response.output_item.done", output_index: 0, item: tool };
+        yield responseItem("done", tool);
       }
       if (mixed) {
         now = start + 75;
-        yield {
-          type: "response.output_item.added",
-          output_index: 1,
-          item: { ...sibling, status: "in_progress" },
-        };
+        yield responseItem("added", { ...sibling, status: "in_progress" }, 1);
         now = start + 90;
-        yield { type: "response.output_item.done", output_index: 1, item: sibling };
+        yield responseItem("done", sibling, 1);
       }
       if (incomplete) {
         now = start + 95;
         const output_index = text || mixed ? 2 : 1;
-        yield {
-          type: "response.output_item.added",
-          output_index,
-          item: {
+        yield responseItem(
+          "added",
+          {
             ...tool,
             id: "cut",
             call_id: "cut",
@@ -9633,7 +9366,8 @@ it.each(
             async: false,
             status: "in_progress",
           },
-        };
+          output_index,
+        );
         yield {
           type: "response.function_call_arguments.delta",
           output_index,
@@ -9670,11 +9404,11 @@ it.each(
         return;
       }
       if (ending === "malformed sibling") {
-        yield {
-          type: "response.output_item.done",
-          output_index: text || mixed ? 2 : 1,
-          item: { ...tool, id: "invalid", call_id: "invalid", arguments: '{"q":' },
-        };
+        yield responseItem(
+          "done",
+          { ...tool, id: "invalid", call_id: "invalid", arguments: '{"q":' },
+          text || mixed ? 2 : 1,
+        );
         return;
       }
       yield {
@@ -9890,45 +9624,24 @@ it.each(
     });
     async function* wire() {
       clock.mockReturnValue(start + 20);
-      yield { type: "response.output_item.added", item: item(later ? "x" : "A"), output_index: 0 };
+      yield responseItem("added", item(later ? "x" : "A"));
       if (later) {
         clock.mockReturnValue(start + 30);
-        yield {
-          type: "response.output_text.delta",
-          item_id: "m",
-          content_index: 0,
-          output_index: 0,
-          delta: "x",
-        };
+        yield responseText("delta", "m", "x");
         clock.mockReturnValue(start + 50);
-        yield {
-          type: "response.content_part.added",
-          item_id: "m",
-          content_index: 1,
-          output_index: 0,
-          part: item("A").content[0],
-        };
+        yield responsePart("m", item("A").content[0], 1);
       }
       clock.mockReturnValue(start + 80);
-      yield {
-        type: "response.output_text.delta",
-        item_id: "m",
-        content_index: later ? 1 : 0,
-        output_index: 0,
-        delta: "A",
-      };
+      yield responseText("delta", "m", "A", later ? 1 : 0);
       const completed = item("AA" + suffix);
       if (later) {
         completed.content.unshift(...item("xx").content);
       }
       clock.mockReturnValue(start + 100);
       if (boundary === "item") {
-        yield { type: "response.output_item.done", output_index: 0, item: completed };
+        yield responseItem("done", completed);
       }
-      yield {
-        type: "response.completed",
-        response: { id: "resp", status: "completed", output: [completed] },
-      };
+      yield completedResponse([completed]);
     }
     await finishResponses(wire(), response);
     const delivered = await collectText(stream, "text_delta");
@@ -10852,9 +10565,9 @@ it.each(
     });
     async function* wire() {
       clock.mockReturnValue(start + 20);
-      yield {
-        type: "response.output_item.added",
-        item: example.initialContent
+      yield responseItem(
+        "added",
+        example.initialContent
           ? {
               id: "m",
               type: "message",
@@ -10868,36 +10581,21 @@ it.each(
                   ? ["header", seed]
                   : [...(prefix ? [prefix] : []), ...(part || !seed ? [] : [seed])],
               ),
-        output_index: 0,
-      };
+      );
       if (part) {
-        yield {
-          type: "response.content_part.added",
-          output_index: 0,
-          item_id: "m",
-          content_index: prefix || example.reversed || example.competing ? 1 : 0,
-          part: outputText(seed),
-        };
+        yield responsePart(
+          "m",
+          outputText(seed),
+          prefix || example.reversed || example.competing ? 1 : 0,
+        );
         if (example.reversed) {
           clock.mockReturnValue(start + 80);
-          yield {
-            type: "response.content_part.added",
-            output_index: 0,
-            item_id: "m",
-            content_index: 0,
-            part: outputText("header"),
-          };
+          yield responsePart("m", outputText("header"));
         }
       }
       if (example.initializeAgain) {
         clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.content_part.added",
-          output_index: 0,
-          item_id: "m",
-          content_index: 0,
-          part: outputText(""),
-        };
+        yield responsePart("m", outputText(""));
       }
       const thought = {
         type: "reasoning",
@@ -10906,29 +10604,17 @@ it.each(
       };
       if (example.confirmedReasoning) {
         clock.mockReturnValue(start + 40);
-        yield { type: "response.output_item.added", output_index: 1, item: thought };
+        yield responseItem("added", thought, 1);
         clock.mockReturnValue(start + 50);
-        yield { type: "response.output_item.done", output_index: 1, item: thought };
+        yield responseItem("done", thought, 1);
       }
       if (example.interleaved) {
         clock.mockReturnValue(start + 40);
-        yield {
-          type: "response.content_part.added",
-          output_index: 0,
-          item_id: "m",
-          content_index: 1,
-          part: outputText(example.interleaved),
-        };
+        yield responsePart("m", outputText(example.interleaved), 1);
       }
       if (delta) {
         clock.mockReturnValue(start + 60);
-        yield {
-          type: "response.output_text.delta",
-          item_id: "m",
-          content_index: prefix ? 1 : 0,
-          output_index: 0,
-          delta,
-        };
+        yield responseText("delta", "m", delta, prefix ? 1 : 0);
       }
       if (revision) {
         clock.mockReturnValue(start + 60);
@@ -10944,26 +10630,18 @@ it.each(
       }
       if (example.competing) {
         clock.mockReturnValue(start + 80);
-        yield {
-          type: "response.output_text.done",
-          item_id: "m",
-          output_index: 0,
-          content_index: 0,
-          text: "ready",
-        };
+        yield responseText("done", "m", "ready");
       }
       for (const [i, sibling] of [later, trailing].entries()) {
         if (!sibling) {
           continue;
         }
         clock.mockReturnValue(start + 80);
-        yield {
-          type: "response.content_part.added",
-          output_index: 0,
-          item_id: "m",
-          content_index: (prefix ? 2 : 1) + i,
-          part: example.refusal ? { type: "refusal", refusal: sibling } : outputText(sibling),
-        };
+        yield responsePart(
+          "m",
+          example.refusal ? { type: "refusal", refusal: sibling } : outputText(sibling),
+          (prefix ? 2 : 1) + i,
+        );
       }
       clock.mockReturnValue(start + 100);
       const completed = item(raw);
@@ -10974,16 +10652,9 @@ it.each(
           }
         : completed;
       if (boundary === "item") {
-        yield { type: "response.output_item.done", output_index: 0, item: terminal };
+        yield responseItem("done", terminal);
       }
-      yield {
-        type: "response.completed",
-        response: {
-          id: "resp",
-          status: "completed",
-          output: example.confirmedReasoning ? [terminal, thought] : [terminal],
-        },
-      };
+      yield completedResponse(example.confirmedReasoning ? [terminal, thought] : [terminal]);
     }
     await finishResponses(wire(), response);
     const seen = await collectText(stream, "text_delta");
@@ -11296,13 +10967,15 @@ it.each(replaySchedules)(
           ]
         : output,
     });
-    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+
+    const stream = await observeStream(
       live && "outer" in live
         ? wrapStreamFnTextTransforms({ streamFn: transformed, output: [...live.outer] })
         : transformed,
-      callContext(model, "replay", "model-call"),
+      model,
+      "replay",
+      "model-call",
     );
-    const stream = await call(model, { messages: [] });
     const reader = stream[Symbol.asyncIterator]();
     const seen: string[] = [];
     async function readThroughDelta() {
@@ -11340,10 +11013,10 @@ it.each(replaySchedules)(
     async function* wire() {
       now = start + 20;
       if (replay) {
-        yield { type: "response.output_item.added", output_index: 0, item: item("prior", "") };
-        yield { type: "response.output_item.done", output_index: 0, item: prior };
+        yield responseItem("added", item("prior", ""));
+        yield responseItem("done", prior);
       }
-      yield { type: "response.output_item.added", output_index: index, item: item("next", "") };
+      yield responseItem("added", item("next", ""), index);
       for (const [at, delta] of [
         ...(!replay
           ? []
@@ -11362,26 +11035,17 @@ it.each(replaySchedules)(
           : ([[hiddenLive ? 70 : 60, "Ready"]] as const)),
       ] as const) {
         now = start + at;
-        yield {
-          type: "response.output_text.delta",
-          output_index: index,
-          content_index: 0,
-          item_id: "next",
-          delta,
-        };
+        yield responseText("delta", "next", delta, 0, index);
         if (schedule === "immediate" && at >= 50) {
           expect(await readThroughDelta()).toBe(true);
         }
       }
       if (boundary === "item") {
         now = start + 90;
-        yield { type: "response.output_item.done", output_index: index, item: final };
+        yield responseItem("done", final, index);
       }
       now = start + 100;
-      yield {
-        type: "response.completed",
-        response: { id: "resp", status: "completed", output: replay ? [prior, final] : [final] },
-      };
+      yield completedResponse(replay ? [prior, final] : [final]);
     }
     await finishResponses(wire(), {
       source,
@@ -11524,54 +11188,44 @@ it.each(matrix)(
       const priorIndex = deferred ? 0 : 1;
       now = start + 20;
       if (prior) {
-        yield {
-          type: "response.output_item.added",
-          output_index: priorIndex,
-          item: item("prior", separate ? "draft" : ""),
-        };
+        yield responseItem("added", item("prior", separate ? "draft" : ""), priorIndex);
         if (separate) {
           now = start + 30;
         }
-        yield {
-          type: "response.output_text.delta",
-          output_index: priorIndex,
-          item_id: "prior",
-          content_index: 0,
-          delta: order === "earlier live" ? "shown" : prior,
-        };
+        yield responseText(
+          "delta",
+          "prior",
+          order === "earlier live" ? "shown" : prior,
+          0,
+          priorIndex,
+        );
         if (!separate || closed) {
-          yield {
-            type: "response.output_item.done",
-            output_index: priorIndex,
-            item: item("prior", order === "earlier live" ? "shown" : prior),
-          };
+          yield responseItem(
+            "done",
+            item("prior", order === "earlier live" ? "shown" : prior),
+            priorIndex,
+          );
         }
         if (separate) {
           now = start + 60;
         }
       }
-      yield {
-        type: "response.output_item.added",
-        output_index: outputIndex,
-        item: initialParts
+      yield responseItem(
+        "added",
+        initialParts
           ? {
               ...item("m", ""),
               content: initialParts.map((value) => outputText(value)),
             }
           : item("m", partDone ? "" : initial),
-      };
+        outputIndex,
+      );
       if (frame) {
         yield { ...frame, item_id: "m", output_index: 0, content_index: 0 };
       }
       if (sequential) {
         for (const [index, value] of sequential.entries()) {
-          yield {
-            type: "response.output_text.done",
-            item_id: "m",
-            output_index: 0,
-            content_index: index,
-            text: value,
-          };
+          yield responseText("done", "m", value, index);
         }
       } else if (partDone) {
         yield {
@@ -11584,37 +11238,31 @@ it.each(matrix)(
       }
       if (preview && !separate && !literal) {
         now = start + 60;
-        yield {
-          type: "response.content_part.added",
-          item_id: "m",
-          output_index: 0,
-          content_index: 1,
-          part: outputText("answer"),
-        };
+        yield responsePart("m", outputText("answer"), 1);
       }
       if (preview) {
         now = start + 80;
-        yield {
-          type: "response.output_text.delta",
-          item_id: "m",
-          output_index: outputIndex,
-          content_index: separate ? 0 : literal ? (initialParts?.length ?? 1) - 1 : 1,
-          delta: "!",
-        };
+        yield responseText(
+          "delta",
+          "m",
+          "!",
+          separate ? 0 : literal ? (initialParts?.length ?? 1) - 1 : 1,
+          outputIndex,
+        );
       }
       if (order === "end") {
-        yield { type: "response.output_item.done", output_index: outputIndex, item: final };
+        yield responseItem("done", final, outputIndex);
       }
       if (live) {
         const liveIndex = separate ? 2 : 1;
         now = start + (separate ? 80 : 60);
-        yield {
-          type: "response.output_item.added",
-          output_index: liveIndex,
-          item: text
+        yield responseItem(
+          "added",
+          text
             ? { type: "reasoning", id: "live", summary: [] }
             : { type: "message", id: "live", content: [] },
-        };
+          liveIndex,
+        );
         yield {
           type: text ? "response.reasoning_text.delta" : "response.output_text.delta",
           item_id: "live",
@@ -11635,13 +11283,9 @@ it.each(matrix)(
       now = start + 100;
       if (itemDone && order !== "end") {
         if (separate && !closed) {
-          yield {
-            type: "response.output_item.done",
-            output_index: priorIndex,
-            item: item("prior", "draft"),
-          };
+          yield responseItem("done", item("prior", "draft"), priorIndex);
         }
-        yield { type: "response.output_item.done", output_index: outputIndex, item: final };
+        yield responseItem("done", final, outputIndex);
         if (interrupt) {
           const ends: string[] = [];
           for await (const event of stream) {
@@ -11658,23 +11302,18 @@ it.each(matrix)(
       if (terminal) {
         now = start + 160;
       }
-      yield {
-        type: "response.completed",
-        response: {
-          id: "resp",
-          status: "completed",
-          output: deferred
-            ? [
-                item("prior", order === "earlier live" ? "shown" : separate ? "draft" : "intro"),
-                final,
-              ]
-            : terminal
-              ? [item(finalId, terminal)]
-              : raw
-                ? [final]
-                : [],
-        },
-      };
+      yield completedResponse(
+        deferred
+          ? [
+              item("prior", order === "earlier live" ? "shown" : separate ? "draft" : "intro"),
+              final,
+            ]
+          : terminal
+            ? [item(finalId, terminal)]
+            : raw
+              ? [final]
+              : [],
+      );
     }
     const source = createAssistantMessageEventStream();
     let options: Parameters<StreamFn>[2];
@@ -11682,7 +11321,8 @@ it.each(matrix)(
       options = request;
       return source;
     };
-    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+
+    const stream = await observeStream(
       transforms.length
         ? wrapStreamFnTextTransforms({
             streamFn: sequential
@@ -11691,9 +11331,10 @@ it.each(matrix)(
             output: transforms,
           })
         : produce,
-      callContext(model, "settlement", "model-call"),
+      model,
+      "settlement",
+      "model-call",
     );
-    const stream = await invoke(model, { messages: [] });
     const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
     const project = providerSnapshotText.get(options);
     let settledProjections = 0;
