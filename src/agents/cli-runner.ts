@@ -156,7 +156,7 @@ export async function isCliBindingFlushed(
         !requiredToolResult ||
         !(await claudeCliSessionTranscriptHasOrphanedToolUse({
           ...transcript,
-          continueAfterCheckpointId: requiredToolResult.resultId,
+          scanCompleteTranscript: true,
         }))
       );
     }

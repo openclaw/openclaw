@@ -300,7 +300,7 @@ export async function visitClaudeCliForkMessages(
 export async function claudeCliSessionTranscriptHasOrphanedToolUse(
   params: Parameters<typeof claudeCliSessionTranscriptPath>[0] & {
     throughCheckpointId?: string;
-    continueAfterCheckpointId?: string;
+    scanCompleteTranscript?: boolean;
   },
 ): Promise<boolean> {
   const expectedPath = claudeCliSessionTranscriptPath(params);
@@ -337,9 +337,7 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
         }
       }
     };
-    if (params.continueAfterCheckpointId !== undefined) {
-      // A later unanswered tool can sit before the bounded tail. Scan the
-      // complete transcript so the checkpoint cannot hide that call.
+    if (params.scanCompleteTranscript) {
       await visitClaudeCliProjectEntries(expectedPath, undefined, visit, size);
     } else if (params.throughCheckpointId !== undefined) {
       const found = await visitClaudeCliProjectEntries(

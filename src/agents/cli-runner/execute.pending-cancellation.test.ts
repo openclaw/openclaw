@@ -354,6 +354,19 @@ describe("CLI execution cancellation", () => {
       { type: "content_block_stop", index: 0 },
       { type: "content_block_start", index: 1, content_block: result },
     ].map((event) => ({ type: "stream_event", event }));
+    const searchA = { type: "server_tool_use", id: "search-a", name: "web_search", input: {} };
+    const resultA = { type: "web_search_tool_result", tool_use_id: searchA.id, content: [] };
+    const searchB = { type: "server_tool_use", id: "search-b", name: "web_search", input: {} };
+    const resultB = { type: "web_search_tool_result", tool_use_id: searchB.id, content: [] };
+    const splitHostedRows = [
+      row("search-a-call", [searchA]),
+      row("search-b-result", [searchB, resultB]),
+    ];
+    const splitHostedPreview = [
+      { type: "content_block_start", index: 0, content_block: searchA },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: resultA },
+    ].map((event) => ({ type: "stream_event", event }));
 
     it.each([
       { name: "same-row server search", frames: [together], disk: [together], bind: true },
@@ -386,6 +399,12 @@ describe("CLI execution cancellation", () => {
           splitSearch[0],
           { type: "progress", data: "x".repeat(1024 * 1024) },
         ],
+        bind: false,
+      },
+      {
+        name: "split assistant rows keep an earlier unanswered search",
+        frames: [...read, ...splitHostedPreview, ...splitHostedRows],
+        disk: [...read, ...splitHostedRows],
         bind: false,
       },
       {
