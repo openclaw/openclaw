@@ -1,3 +1,4 @@
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
@@ -272,7 +273,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
     }
     return target.ok ? { ok: true, snapshot: null } : target;
   }
-  const filePath =
+  let filePath =
     (params.expansions?.values().next().value ?? Infinity) <= target.argvIndex
       ? undefined
       : await resolveShellScriptPath(
@@ -285,6 +286,23 @@ export async function resolveMutableFileOperandSnapshot(params: {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
+  }
+  if (target.pythonScript) {
+    const entries = await readdir(filePath).catch(() => null);
+    if (entries) {
+      if (
+        !entries.includes("__main__.py") ||
+        entries.some(
+          (name) => /^__main__(?:\..+)?\.(?:so|pyd)$/iu.test(name) || name === "__main__",
+        )
+      ) {
+        return {
+          ok: false,
+          message: "SYSTEM_RUN_DENIED: approval requires an unambiguous Python entry file",
+        };
+      }
+      filePath = path.join(filePath, "__main__.py");
+    }
   }
   return await snapshotFileOperandAtPath({
     argvIndex: target.argvIndex,

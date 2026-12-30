@@ -1345,6 +1345,36 @@ describe("mutable file operand binding", () => {
     });
   });
 
+  it("rechecks a redirected Python directory's entry file before use", async () => {
+    await withTempDir("exec-python-app-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const app = path.join(cwd, "report_app");
+      const entry = path.join(app, "__main__.py");
+      const command = {
+        kind: "shell",
+        text: "bash -lc 'python3 -B ./report_app >report.log'",
+      } as const;
+      fs.mkdirSync(app);
+      expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+      fs.writeFileSync(entry, "print(1)");
+      const binding = await bind(command, cwd);
+      expect(scriptPaths(binding)).toEqual([entry]);
+      await expectRevalidation(binding, cwd);
+      fs.writeFileSync(entry, "print(2)");
+      await expectRevalidation(binding, cwd, false);
+      const fresh = await bind(command, cwd);
+      await expectRevalidation(fresh, cwd);
+      const competing = path.join(app, "__main__.so");
+      fs.writeFileSync(competing, "");
+      await expectRevalidation(fresh, cwd, false);
+      expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+      fs.unlinkSync(competing);
+      fs.renameSync(app, path.join(cwd, "previous"));
+      fs.writeFileSync(app, "print(2)");
+      await expectRevalidation(fresh, cwd, false);
+    });
+  });
+
   it.runIf(process.platform !== "win32")(
     "keeps redirected lookups and builtins free of script operands",
     async () => {
@@ -1354,10 +1384,34 @@ describe("mutable file operand binding", () => {
         "/usr/bin/env -C . /bin/pwd",
         'python3 -B -c "print(1)"',
         'node -e "console.log(1)"',
+        "node --no-warnings --version",
+        "node --trace-warnings --no-deprecation -v",
       ]) {
         const text = `bash -lc '${command} >report.log'`;
         expect(scriptPaths(await bind({ kind: "shell", text })), text).toEqual([]);
       }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "distinguishes a redirected Node probe from a script or a preload",
+    async () => {
+      await withTempDir("exec-node-probe-", async (root) => {
+        const cwd = fs.realpathSync(root);
+        const script = path.join(cwd, "task.js");
+        fs.writeFileSync(script, "console.log(1)");
+        const command = (args: string) => ({
+          kind: "shell" as const,
+          text: `bash -lc 'node --no-warnings ${args} --version >out'`,
+        });
+        expect(scriptPaths(await bind(command("task.js"), cwd))).toEqual([script]);
+        for (const args of ["--require task.js", "--", "missing.js"]) {
+          expect(
+            (await prepareSystemRunMutableFileBinding({ command: command(args), cwd })).ok,
+            args,
+          ).toBe(false);
+        }
+      });
     },
   );
 

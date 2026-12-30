@@ -61,6 +61,14 @@ const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "
 
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
+const NODE_DIAGNOSTIC_FLAGS = new Set([
+  "--no-warnings",
+  "--trace-warnings",
+  "--no-deprecation",
+  "--trace-deprecation",
+  "--throw-deprecation",
+]);
+const INTERPRETER_INFO_FLAGS = new Set(["--help", "--version", "-h", "-v"]);
 
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^(?:node|nodejs)$/,
@@ -401,7 +409,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   }
   return (
     unwrapped.argv.length === 2 &&
-    ["--help", "--version", "-h", "-v"].includes(unwrapped.argv[1]?.trim().toLowerCase() ?? "")
+    INTERPRETER_INFO_FLAGS.has(unwrapped.argv[1]?.trim().toLowerCase() ?? "")
   );
 }
 
@@ -724,7 +732,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   parsedPayload?: boolean;
   expansions?: ReadonlySet<number>;
 }): Promise<
-  { ok: true; argvIndex: number | null; programFile?: string } | SystemRunBindingFailure
+  | { ok: true; argvIndex: number | null; programFile?: string; pythonScript?: true }
+  | SystemRunBindingFailure
 > {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
   if (unwrapped.uncertainCwd) {
@@ -803,9 +812,22 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
   const literal = params.literalPath;
-  if (literal && !unwrapped.opaqueMultiplexerSeen && PYTHON_EXECUTABLE.test(executable)) {
-    const script = pythonScriptOperand(unwrapped.argv);
-    return { ok: true, argvIndex: script === null ? null : unwrapped.baseIndex + script };
+  if (literal && !unwrapped.opaqueMultiplexerSeen) {
+    if (PYTHON_EXECUTABLE.test(executable)) {
+      const script = pythonScriptOperand(unwrapped.argv);
+      return {
+        ok: true,
+        argvIndex: script === null ? null : unwrapped.baseIndex + script,
+        pythonScript: true,
+      };
+    }
+    if (
+      (executable === "node" || executable === "nodejs") &&
+      INTERPRETER_INFO_FLAGS.has(unwrapped.argv.at(-1) ?? "") &&
+      unwrapped.argv.slice(1, -1).every((flag) => NODE_DIAGNOSTIC_FLAGS.has(flag))
+    ) {
+      return { ok: true, argvIndex: null };
+    }
   }
   const argvIndex = await resolveMutableFileOperandIndex(
     params.argv,
