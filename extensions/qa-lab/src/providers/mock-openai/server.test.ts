@@ -1573,6 +1573,10 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, closedRoot, options("waiting"))).toBe(marker);
       expect((await readDebug(server)).toolOutputCallId).toBe(resumed.call_id);
       expect(await openAiReply(server, [resumed], withoutWait("waiting"))).toBe(marker);
+      const inFlight = options("cold-wait-issued");
+      expectNoTool(await respondOpenAi(server, [...running, wait], inFlight));
+      expect((await readDebug(server)).echoedWaitCallId).toBe(resumed.call_id);
+      expect(await openAiReply(server, [resumed], inFlight)).toBe(marker);
       expectNoTool(await respondOpenAi(server, [...running, wait, rootAgain], coldRoot));
       expect((await readDebug(server)).echoedWaitCallId).toBe(resumed.call_id);
       expect(await openAiReply(server, [resumed], coldRoot)).toBe(marker);
@@ -2996,6 +3000,10 @@ describe("qa mock openai server", () => {
       const resumedAnswer = await openAiReply(server, [completed], alternate);
       expect(resumedAnswer).toContain("aaaaaaaa-1111");
       expect(resumedAnswer).toContain("bbbbbbbb-2222");
+      const awaiting = { ...options("rotated-pending"), model: alternate.model };
+      expectNoTool(await respondOpenAi(server, [...history, issued, owned, resumedWait], awaiting));
+      expect((await readDebug(server)).echoedWaitCallId).toBe(completed.call_id);
+      expect(await openAiReply(server, [completed], awaiting)).toBe(resumedAnswer);
       for (const retry of [false, true]) {
         const rotated = { ...options(retry ? "late-parent" : "rotated"), model: alternate.model };
         const replay = [...history, issued, owned, resumedWait, completed];
@@ -4880,6 +4888,16 @@ describe("qa mock openai server", () => {
           expectNoTool(reply);
           expect(outputText(reply)).toBe("");
         }
+      }
+      const earlier = functionCall("read", { path: "QA_MODEL_SWITCH.md" }, "read-before-retry");
+      const late = toolResult("read-before-retry", "Read code: bbbbbbbb-2222");
+      const delayed = [earlier, ...retry(answer), late];
+      const prior = findToolCall(await respondOpenAi(server, delayed, options), "message");
+      expect(callArgs(prior)).toEqual({ action: "send", message: answer });
+      const sent = toolResult(callIdOf(prior, "message"), '{"ok":true}');
+      for (const evidence of [[sent], [prior, sent], [makeUserInput("Another task")]]) {
+        const replay = [earlier, ...retry(answer), ...evidence, late];
+        expectNoTool(await respondOpenAi(server, replay, options));
       }
       const delivered = functionCall(
         "dispatch_action",

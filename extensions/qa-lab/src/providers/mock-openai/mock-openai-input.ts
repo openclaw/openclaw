@@ -59,7 +59,11 @@ export function scenarioPromptDigest(prompt: string) {
   return prompt ? createHash("sha256").update(prompt).digest("hex") : undefined;
 }
 
-export function* scenarioHistory(input: ResponsesInputItem[], boundary?: ScenarioTaskBoundary) {
+export function* scenarioHistory(
+  input: ResponsesInputItem[],
+  boundary?: ScenarioTaskBoundary,
+  findPlan?: FindMockToolPlan,
+) {
   const lastUser = input.findLastIndex(isUserTurn);
   const origin = boundary?.taskOrigin ?? input.findLast(isResponsesToolCallOutput);
   const originIndex = origin ? input.lastIndexOf(origin) : -1;
@@ -82,7 +86,23 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
       yield {
         role: "user",
         currentUser: originIndex === -1 ? index === lastUser : index > originIndex && canStart,
-        latestRequest: index === lastUser && input.slice(index + 1).every(isRuntimeContextMessage),
+        latestRequest:
+          index === lastUser &&
+          input.slice(index + 1).every((tail) => {
+            if (isRuntimeContextMessage(tail)) {
+              return true;
+            }
+            if (!isResponsesToolCallOutput(tail)) {
+              return false;
+            }
+            const id = readToolOutputCallId(tail);
+            const plan = findPlan?.(id);
+            if (plan) {
+              return plan.plannedToolName === "read";
+            }
+            const call = findToolCallByCallId(input, id);
+            return call !== undefined && input.lastIndexOf(call) < index;
+          }),
         beforeUnanchoredReceipt:
           unanchored &&
           index < originIndex &&

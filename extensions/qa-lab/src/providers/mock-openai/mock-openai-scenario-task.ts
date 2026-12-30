@@ -351,7 +351,7 @@ export function resolveActiveScenarioTask(
   let retryPrompt: string | undefined;
   let latestRequest = false;
   let readReceipt: ModelSwitchReceipt | undefined;
-  const history = scenarioHistory(input, boundary);
+  const history = scenarioHistory(input, boundary, findPlan);
   for (const turn of history) {
     const { role, text } = turn;
     if (role === "assistant") {

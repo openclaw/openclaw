@@ -607,7 +607,8 @@ function readEchoedWaits(
   const first = input.findIndex(
     (item) => item.name === "exec" && item.call_id === chain.root.call_id,
   );
-  const end = input.lastIndexOf(output);
+  const received = input.lastIndexOf(output);
+  const end = readWaitReceipt(output)?.pending ? input.length : received;
   const waits: MockToolPlan[] = [];
   const seen = new Set([chain.root.call_id]);
   let parent = chain.root;
@@ -635,6 +636,9 @@ function readEchoedWaits(
       !isDeepStrictEqual(readWaitArguments(item), chain.args)
     ) {
       continue;
+    }
+    if (i > received && !isCallInCurrentToolTurn(input, output, item)) {
+      break;
     }
     if (!pendingId) {
       return null;
