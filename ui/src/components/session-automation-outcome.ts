@@ -2,6 +2,9 @@ import type { SessionsPatchResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionAutomationEnglish } from "../i18n/locales/en-session-automation.ts";
 import { showToast } from "../lib/toast.ts";
+import type { SidebarSessionMutationScope } from "./app-sidebar-session-types.ts";
+import type { SessionAutomationScope, SessionAutomationTarget } from "./session-automation-read.ts";
+import type { SessionActionHost, SessionActionRow } from "./session-organizer-batch-mutations.ts";
 
 registerSessionAutomationEnglish();
 
@@ -46,6 +49,9 @@ export function notifyArchiveOutcome(
           : t("sessionsView.archiveAutomationDisabledMany", { count: String(failures.disabled) }),
       );
     }
+    if (result.retired) {
+      parts.push(t("sessionsView.archiveAutomationRetired", { count: String(result.retired) }));
+    }
     if (paused) {
       parts.push(t("sessionsView.archiveAutomationPaused", { count: String(paused) }));
     }
@@ -55,4 +61,66 @@ export function notifyArchiveOutcome(
   }
   const message = parts.join(" ");
   showToast({ severity: "warning", message, durationMs: null });
+}
+export function notifySessionAutomationChange(
+  host: SessionActionHost,
+  scope: SidebarSessionMutationScope,
+  session: SessionActionRow,
+  archived: boolean,
+  result: SessionsPatchResult,
+) {
+  if (archived) {
+    if (result.automationPause || session.hasAutomation) {
+      notifyArchiveOutcome(result.automationPause, session.hasAutomation);
+    }
+    return;
+  }
+  notifyConfirmedRestore(scope, session, result, () =>
+    host.sessionData.isSessionMutationScopeCurrent(scope),
+  );
+}
+
+type RestoreTarget = SessionAutomationTarget & { label: string };
+export function notifyConfirmedRestore(
+  scope: SessionAutomationScope,
+  session: RestoreTarget,
+  result: SessionsPatchResult,
+  current: () => boolean,
+) {
+  if (
+    !current() ||
+    !session.sessionId ||
+    result.entry?.sessionId !== session.sessionId ||
+    result.entry.archivedAt ||
+    result.key !== session.key
+  ) {
+    return;
+  }
+  offerAutomationReview(scope, session, current);
+}
+
+export function offerAutomationReview(
+  scope: SessionAutomationScope,
+  session: RestoreTarget,
+  current: () => boolean,
+) {
+  const isCurrent = () =>
+    !scope.signal?.aborted && current() && scope.gateway.snapshot.client === scope.client;
+  showToast({
+    severity: "success",
+    message: t("sessionsView.restoredReview", { session: session.label }),
+    signal: scope.signal,
+    actionLabel: t("sessionsView.restoredReviewAction"),
+    onAction: () => {
+      if (isCurrent()) {
+        void import("./session-automation-resume.runtime.tsx")
+          .then(({ reviewPausedAutomations }) => reviewPausedAutomations(scope, session, isCurrent))
+          .catch(() => {
+            if (isCurrent()) {
+              showToast({ severity: "warning", message: t("sessionsView.resumeFailed") });
+            }
+          });
+      }
+    },
+  });
 }

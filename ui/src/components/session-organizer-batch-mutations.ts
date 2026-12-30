@@ -16,12 +16,17 @@ import {
 import { expectedSessionPlacement } from "../lib/sessions/placement-guards.ts";
 import { setSessionInvolvement as writeSessionInvolvement } from "../lib/sessions/session-involvement-write.runtime.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import { showToast } from "../lib/toast.ts";
 import type {
   SidebarRecentSession,
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
-import { notifyArchiveOutcome } from "./session-automation-outcome.ts";
+import {
+  notifySessionAutomationChange,
+  notifyArchiveOutcome,
+  offerAutomationReview,
+} from "./session-automation-outcome.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 import { formatBatchSessionRemovalError } from "./session-workspace-recovery.runtime.ts";
 
@@ -175,8 +180,13 @@ export async function patchSessionRows(
         agentId: params.agentId,
         expectedSessionId: row.sessionId,
         onConfirmed: (receipt) => {
+          if (
+            typeof patch.archived === "boolean" &&
+            deps.sessionData.isSessionMutationScopeCurrent(scope)
+          ) {
+            notifySessionAutomationChange(deps, scope, row, patch.archived, receipt);
+          }
           if (patch.archived && deps.sessionData.isSessionMutationScopeCurrent(scope)) {
-            notifyArchiveOutcome(receipt.automationPause, row.hasAutomation);
             deps.pruneSidebarSessionEntry(row.key);
           }
         },
@@ -225,12 +235,6 @@ export async function patchSessionRows(
       if (!result || !deps.sessionData.isSessionMutationScopeCurrent(scope)) {
         return null;
       }
-      if (patch.archived) {
-        notifyArchiveOutcome(
-          result.automationPause,
-          chunkRows.some((row, index) => row.hasAutomation && result.outcomes[index]?.ok),
-        );
-      }
       dispatched.push({ rows: chunkRows, result });
     } catch (error) {
       terminalError = error;
@@ -267,6 +271,22 @@ export async function patchSessionRows(
       return row ? [row] : [];
     }),
   );
+  if (patch.archived) {
+    for (const { rows: batch, result } of dispatched) {
+      if (
+        result.automationPause ||
+        batch.some((row, index) => row.hasAutomation && result.outcomes[index]?.ok)
+      ) {
+        notifyArchiveOutcome(result.automationPause, true);
+      }
+    }
+  } else if (patch.archived === false && successful.length === 1) {
+    offerAutomationReview(scope, successful[0]!, () =>
+      deps.sessionData.isSessionMutationScopeCurrent(scope),
+    );
+  } else if (patch.archived === false && successful.length) {
+    showToast({ severity: "success", message: t("sessionsView.restoredBatch") });
+  }
   const terminalErrorMessage = terminalError === null ? "" : formatUiError(terminalError);
   if (terminalErrorMessage) {
     errors.push(terminalErrorMessage);

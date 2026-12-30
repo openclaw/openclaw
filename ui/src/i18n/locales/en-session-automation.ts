@@ -16,6 +16,23 @@ const enSessionAutomation = {
     archiveAutomationDisabledMany: "{count} automations are off, but their updates failed.",
     archiveAutomationPaused: "{count} paused.",
     archiveAutomationCheck: "Check Automations.",
+    archiveAdminOnly:
+      "Only administrators can pause or end automations when archiving. Linked automations may keep running.",
+    restoredReview: "Restored “{session}”. No automations were restarted.",
+    restoredReviewAction: "Review paused jobs",
+    restoredBatch:
+      "Restored conversations. No automations were restarted. Review paused jobs in Automations.",
+    resumeTitle: "Resume an automation?",
+    resumeMessage:
+      "Choose a paused automation created in “{session}”. It may have been paused before archiving. Review other jobs in Automations.",
+    resumeAction: "Resume selected",
+    resumeCancel: "Keep paused",
+    resumeNone: "No eligible paused automations found. Review other jobs in Automations.",
+    resumeFailed:
+      "Couldn’t confirm the automation’s status. Check Automations before trying again.",
+    resumeChanged: "The conversation or automation changed. Nothing was resumed.",
+    resumeDone: "Resumed “{job}”.",
+    archiveAutomationRetired: "{count} retired.",
   },
 } satisfies TranslationMap;
 

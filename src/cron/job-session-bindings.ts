@@ -1,11 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { tryResolveCronJobEffectiveAgentId } from "./agent-id.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import type { CronServiceContract } from "./service-contract.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
-import type { CronJob, CronStoredJob } from "./types.js";
+import type { CronStoredJob } from "./types.js";
 
 type CronJobSessionBinding = Pick<
   CronStoredJob,
@@ -105,99 +106,152 @@ class CronJobBindingStaleError extends Error {
   }
 }
 
+export type CronSessionLifecycleTarget = {
+  sessionId: string;
+  lifecycleRevision?: string;
+  agentId: string;
+};
+
+type PendingChange = { job: CronStoredJob; retire: boolean; keys: string[] };
+
+export function matchesAutomationCreator(
+  source: CronStoredJob["sourceConversation"],
+  sessionKey: string,
+  session: Pick<CronSessionLifecycleTarget, "sessionId" | "lifecycleRevision"> | undefined,
+) {
+  return Boolean(
+    source &&
+    session &&
+    source.sessionKey === sessionKey &&
+    source.sessionId &&
+    isSameSessionOccurrence(source, session),
+  );
+}
+
 export async function disableCronJobsBoundToSessions(params: {
   cron: Pick<CronServiceContract, "list" | "updateWithPrecondition" | "getDefaultAgentId">;
   cfg: OpenClawConfig;
-  sessionKeys: readonly string[];
+  sessions: ReadonlyMap<string, CronSessionLifecycleTarget>;
   prepareGuard: (sessionKey: string) => Promise<() => void>;
 }) {
-  const targetKeys = new Set(params.sessionKeys.map((key) => key.trim()).filter(Boolean));
   let paused = 0;
+  let retired = 0;
   let skipped = 0;
-  const pending = new Map<string, CronStoredJob>();
-  if (targetKeys.size === 0) {
-    return { paused, skipped };
-  }
-  const jobs = await params.cron.list();
+  const failures = { enabled: 0, disabled: 0, unknown: 0 };
+  const jobs: CronStoredJob[] = await params.cron.list({ includeDisabled: true });
   const defaultAgentId = params.cron.getDefaultAgentId();
-  const matchingSessionKeys = (job: CronJobSessionBinding & Pick<CronJob, "enabled">) => {
-    if (!job.enabled) {
-      return [];
+  const pending = new Map<string, PendingChange>();
+  for (const job of jobs) {
+    if (job.state?.retiredAtMs !== undefined || (!job.enabled && job.lifetime !== "temporary")) {
+      continue;
     }
-    const boundKeys = resolveCronJobSessionBindings(job, {
-      cfg: params.cfg,
-      defaultAgentId,
-    });
-    return [...boundKeys.keys()].filter((sessionKey) => targetKeys.has(sessionKey));
-  };
-  const pause = async (job: CronStoredJob) => {
-    const keys = matchingSessionKeys(job);
+    const bindings = resolveCronJobSessionBindings(job, { cfg: params.cfg, defaultAgentId });
+    const source = job.sourceConversation;
+    const creator = source && params.sessions.get(source.sessionKey);
+    const retire = Boolean(
+      job.lifetime === "temporary" &&
+      source &&
+      creator &&
+      matchesAutomationCreator(source, source.sessionKey, creator) &&
+      bindings.get(source.sessionKey) === creator.agentId,
+    );
+    const keys =
+      retire && source
+        ? [source.sessionKey]
+        : job.enabled
+          ? [...bindings].flatMap(([key, agentId]) => {
+              const target = params.sessions.get(key);
+              return target?.agentId === agentId ? [key] : [];
+            })
+          : [];
+    if (!keys.length) {
+      continue;
+    }
+    pending.set(job.id, { job: structuredClone(job), retire, keys });
+  }
+  const apply = async ({ job, retire, keys }: PendingChange) => {
     try {
       const guards: Array<() => void> = [];
       for (const key of keys) {
         guards.push(await params.prepareGuard(key));
       }
-      const commitGuard = () => guards.forEach((guard) => guard());
-      commitGuard();
+      const guard = () => guards.forEach((check) => check());
+      guard();
       await params.cron.updateWithPrecondition(
         job.id,
         { enabled: false },
         (current) => {
-          if (!isDeepStrictEqual(current, job)) {
+          if (
+            !isDeepStrictEqual(current, job) ||
+            params.cron.getDefaultAgentId() !== defaultAgentId
+          ) {
             throw new CronJobBindingStaleError();
           }
         },
-        { commitGuard },
+        { commitGuard: guard, ...(retire ? { retireTemporary: true } : {}) },
       );
-      paused++;
-      pending.delete(job.id);
-    } catch (error) {
-      if (error instanceof CronJobBindingStaleError) {
-        skipped++;
-        pending.delete(job.id);
+      if (retire) {
+        retired++;
       } else {
-        pending.set(job.id, job);
+        paused++;
       }
+    } catch (error) {
+      if (!(error instanceof CronJobBindingStaleError)) {
+        return;
+      }
+      skipped++;
     }
+    pending.delete(job.id);
   };
-  const candidates = jobs
-    .filter((job) => matchingSessionKeys(job).length)
-    .map((job) => structuredClone(job));
-  for (const job of candidates) {
-    await pause(job);
+  for (const item of pending.values()) {
+    await apply(item);
   }
-  for (const retry of [true, false]) {
-    if (!pending.size) {
-      break;
-    }
+  const reconcile = async (retry: boolean) => {
     const current: CronStoredJob[] = await params.cron
       .list({ includeDisabled: true })
       .catch(() => []);
     let retried = false;
-    const failures = { enabled: 0, disabled: 0, unknown: pending.size };
     for (const job of current) {
-      const original = pending.get(job.id);
-      if (!original) {
+      const item = pending.get(job.id);
+      if (!item) {
         continue;
       }
       if (
         !job.enabled &&
-        job.createdAtMs === original.createdAtMs &&
-        isDeepStrictEqual(job.sourceConversation, original.sourceConversation)
+        (!item.retire || (job.state?.retiredAtMs !== undefined && job.lifetime === "temporary")) &&
+        job.createdAtMs === item.job.createdAtMs &&
+        isDeepStrictEqual(job.sourceConversation, item.job.sourceConversation)
       ) {
-        paused++;
+        if (item.retire) {
+          retired++;
+        } else {
+          paused++;
+        }
         pending.delete(job.id);
-      } else if (retry && isDeepStrictEqual(job, original)) {
+      } else if (retry && isDeepStrictEqual(job, item.job)) {
         retried = true;
-        await pause(original);
-      } else {
-        failures[job.enabled ? "enabled" : "disabled"]++;
+        await apply(item);
       }
-      failures.unknown--;
     }
-    if (!retried && pending.size) {
-      return { paused, skipped, failures };
+    if (retried && pending.size) {
+      await reconcile(false);
+      return;
     }
+    failures.unknown = pending.size;
+    for (const job of current) {
+      if (pending.has(job.id)) {
+        failures[job.enabled ? "enabled" : "disabled"]++;
+        failures.unknown--;
+      }
+    }
+  };
+  if (pending.size) {
+    await reconcile(true);
   }
-  return { paused, skipped };
+  return {
+    paused,
+    skipped,
+    ...(retired ? { retired } : {}),
+    ...(pending.size ? { failures } : {}),
+  };
 }

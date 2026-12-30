@@ -265,7 +265,7 @@ export function readSessionRowInputs(params: {
         provider && model
           ? resolveFastModeState({ cfg, provider, model, agentId, sessionEntry: entry })
           : undefined,
-      hasAutomation: sessionHasAutomation(key, cfg, agentId) ? true : undefined,
+      hasAutomation: sessionHasAutomation(key, cfg, agentId, entry) ? true : undefined,
       rowModelIdentity,
       selectedModel,
       contextTokens: resolveProjectedSessionContextTokens({
