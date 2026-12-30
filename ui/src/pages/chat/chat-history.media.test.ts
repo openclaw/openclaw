@@ -27,6 +27,17 @@ it("renders safe media-only history and filters empty or metadata-only user rows
   expect(items).toHaveLength(1);
   expect(JSON.stringify(items)).toContain(safeRef);
   expect(JSON.stringify(items)).not.toContain("metadata-only-local.png");
+  const { images } = projectMessageMedia(
+    {
+      role: "user",
+      __openclaw: {
+        media: [{ url: safeRef, contentType: "image/png" }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    },
+    [{ type: "image", inlineSlot: true, sources: [{ artifactId: "photo" }] }],
+  );
+  expect(images).toMatchObject([{ artifactId: "photo" }]);
 });
 
 it("carries paste origin and the persisted filename into the attachment card", () => {

@@ -185,14 +185,11 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
       const url = preferData
         ? (dataUrl ?? (svg ? undefined : sourceUrl))
         : ((svg ? undefined : sourceUrl) ?? dataUrl);
+      const image = { ...metadata, ...(typeof factIndex === "number" ? { factIndex } : {}) };
       if (url !== undefined) {
-        appendImageBlock(blockImages, {
-          ...metadata,
-          url,
-          ...(typeof factIndex === "number" ? { factIndex } : {}),
-        });
-      } else if (metadata.artifactId) {
-        appendImageBlock(blockImages, { ...metadata, artifactId: metadata.artifactId });
+        appendImageBlock(blockImages, { ...image, url });
+      } else if (image.artifactId) {
+        appendImageBlock(blockImages, { ...image, artifactId: image.artifactId });
       }
     }
     images.push(...blockImages);

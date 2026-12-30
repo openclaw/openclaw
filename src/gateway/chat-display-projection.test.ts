@@ -439,6 +439,20 @@ describe("transcript display metadata", () => {
         },
       ]),
     ).toEqual([userRow("Visible", metadata)]);
+
+    const note = "[media attached: media://inbound/photo.png (image/png)]";
+    const image = { type: "image", artifactId: "photo" };
+    const steer = (caption: string) => ({
+      ...userRow("", {
+        steerTargetRunId: "turn-1",
+        media: [{ path: "media://inbound/photo.png", contentType: "image/png" }],
+        modelPromptProjection: { version: 1, text: `${note}\n${note}` },
+      }),
+      content: [text(caption), image],
+    });
+    for (const caption of [note, `${note}\n${note}`]) {
+      expect(projectStable([steer(caption)])).toMatchObject([{ content: [text(note), image] }]);
+    }
   });
 
   it.each([
