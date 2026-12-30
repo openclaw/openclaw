@@ -2,9 +2,7 @@
 
 import { flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { createPendingSteerLookup, type PendingSteer } from "../chat-pending-input-display.ts";
 import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { agentEvent, createHost } from "../tool-stream.test-helpers.ts";
@@ -71,6 +69,9 @@ it.each([
     expect(card.textContent).toContain("7 cloud workspace conflicts");
     expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(6);
     expect(card.textContent).toContain("+2 more paths");
+    expect(card.textContent).toContain(
+      "A saved folder holds only the files the cloud device changed, so move them into your folder instead of replacing it.",
+    );
     expect(card.textContent).toContain(stagedResultRef);
     expect(card.querySelector(".chat-text")).toBeNull();
     expect(elementText(".chat-sender-name")).toBe("Cloud workspace");
@@ -78,154 +79,6 @@ it.each([
 });
 
 describe("grouped chat rendering", () => {
-  const steerInput = (steerNow: { status: "available" | "blocked"; tools: string[] }) => ({
-    id: "steer",
-    runId: "send",
-    acceptedAt: 1,
-    state: "queued" as const,
-    message: {},
-    steerNow,
-  });
-  const renderSteer = (steer: PendingSteer, canSteer = true) =>
-    renderGroupedMessage(createUserMessage("Use the shorter approach."), "user", {
-      pendingSteer: () => steer,
-      onSteerNow: canSteer ? vi.fn() : undefined,
-      onRewind: vi.fn(),
-    });
-  it.each([
-    { tools: ["upload"], canSteer: true, label: "Steering…" },
-    { tools: [], canSteer: false, available: true, label: "Steering…" },
-    { tools: [], canSteer: true, label: "Steering…" },
-    { tools: [], canSteer: true, queued: true },
-    { tools: [], canSteer: true, refused: true },
-  ])(
-    "labels a waiting steer until it enters or returns to the queue (%j)",
-    ({ tools, canSteer, queued, available, refused, label }) => {
-      renderSteer(
-        {
-          ...steerInput({ status: available ? "available" : "blocked", tools }),
-          queued: queued || undefined,
-          sendNow: available || undefined,
-          steerOutcome: refused ? { status: "queued", reason: "unavailable" } : undefined,
-        },
-        canSteer,
-      );
-      expectPresent('.chat-bubble[aria-busy="true"]');
-      expect(elementText(".chat-pending-description.sr-only")).toBe("Waiting to send");
-      if (label) {
-        expect(elementText(".chat-group-footer--send-status .chat-steer-now")).toBe(label);
-      } else {
-        expectAbsent(".chat-steer-now");
-      }
-      expectAbsent(".chat-group-footer [role=status], .chat-steer-now button");
-      const bubble = element(".chat-bubble");
-      renderGroupedMessage(
-        createUserMessage("Use the shorter approach.", {
-          __openclaw: { idempotencyKey: "send:user", seq: 3, steerTargetRunId: "active-run" },
-        }),
-        "user",
-      );
-      expect(element(".chat-bubble")).toBe(bubble);
-      expectAbsent('.chat-bubble[aria-busy="true"], .chat-pending-description.sr-only');
-      expectAbsent(".chat-steer-now");
-    },
-  );
-  it("offers Send now only on the newest sendable steer", () => {
-    renderSteer({ ...steerInput({ status: "available", tools: [] }), sendNow: true });
-    expectPresent('.chat-bubble[aria-busy="true"]');
-    expect(elementText(".chat-group-footer .chat-steer-now button")).toBe("Send now");
-    expect(elementText(".chat-steer-now__label")).toBe("Steering…");
-  });
-  it("shows why one correction did not join the reply next to that message", () => {
-    const refused = {
-      ...steerInput({ status: "blocked", tools: [] }),
-      steerOutcome: { status: "queued" as const, reason: "target_ended" as const },
-    };
-    const other = {
-      ...steerInput({ status: "available", tools: [] }),
-      id: "other",
-      runId: "other",
-    };
-    const message = (id: string) =>
-      createUserMessage("Use the shorter approach.", {
-        __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${id}` },
-      });
-    const lookup = createPendingSteerLookup(
-      [refused, other],
-      [],
-      new Map([["send", { text: "The reply ended." }]]),
-    );
-    const options = { pendingSteer: lookup, onSteerNow: vi.fn() };
-    renderGroupedMessage(message("steer"), "user", options);
-    expect(elementText(".chat-group-footer--send-status .chat-steer-now")).toBe("The reply ended.");
-    renderGroupedMessage(message("other"), "user", options);
-    expectAbsent(".chat-steer-now__feedback");
-    expect(elementText(".chat-steer-now button")).toBe("Send now");
-  });
-  it("distinguishes a recovered correction from a queued turn opener", () => {
-    const input = (id: string) => ({
-      id,
-      runId: id,
-      state: "queued" as const,
-      acceptedAt: 1,
-      message: createUserMessage(id, {
-        __openclaw: { id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${id}` },
-      }),
-    });
-    const first = input("current");
-    const correction = {
-      ...input("correction"),
-      steerNow: { status: "blocked" as const, tools: ["exec"] },
-    };
-    const next = input("next");
-    const lookup = createPendingSteerLookup([first, correction, next]);
-    expect(lookup?.(first.message)).toBeUndefined();
-    expect(lookup?.(correction.message)).toBe(correction);
-    expect(lookup?.(next.message)).toBeUndefined();
-  });
-  it("keeps the delivered user footer", () => {
-    const delivered = createUserMessage("Use the shorter approach.", {
-      __openclaw: { idempotencyKey: "send:user", seq: 3, steerTargetRunId: "active-run" },
-    });
-    renderGroupedMessage(delivered, "user", {
-      pendingSteer: createPendingSteerLookup([steerInput({ status: "blocked", tools: [] })]),
-      onRewind: vi.fn(),
-    });
-    expectPresent(".chat-group-footer .chat-group-footer-actions");
-    expectAbsent(".chat-steer-now");
-  });
-  it("offers Send now only for the newest eligible message even when a later one is blocked", () => {
-    const input = (id: string, acceptedAt: number, status: "available" | "blocked") => ({
-      ...steerInput({ status, tools: status === "blocked" ? ["exec"] : [] }),
-      id,
-      runId: `run-${id}`,
-      acceptedAt,
-    });
-    const inputs = [
-      input("a", 1, "available"),
-      input("b", 2, "available"),
-      input("c", 3, "blocked"),
-    ];
-    let lookup = createPendingSteerLookup(inputs);
-    const row = (id: string) => {
-      const steer = lookup?.({
-        role: "user",
-        content: "x",
-        id: `${CHAT_PENDING_INPUT_MESSAGE_PREFIX}${id}`,
-      });
-      expect(steer?.id).toBe(id);
-      return steer?.sendNow;
-    };
-    expect(row("a")).toBeUndefined();
-    expect(row("b")).toBe(true);
-    expect(row("c")).toBeUndefined();
-    lookup = createPendingSteerLookup(inputs, [
-      createUserMessage("Delivered", {
-        __openclaw: { idempotencyKey: "run-b:user", seq: 3, steerTargetRunId: "active-run" },
-      }),
-    ]);
-    expect(row("a")).toBe(true);
-  });
   function applyNotice(
     host: ReturnType<typeof createHost>,
     seq: number,
@@ -281,14 +134,10 @@ describe("grouped chat rendering", () => {
         "user",
       );
       expectPresent(".chat-bubble");
-      expectAbsent('.chat-bubble[aria-busy="true"]', ".chat-pending-description");
+      expectAbsent('.chat-bubble[aria-busy="true"]');
       vi.advanceTimersByTime(5_000);
       flush();
-      expectAbsent(
-        ".chat-send-status",
-        '.chat-bubble[aria-busy="true"]',
-        ".chat-pending-description",
-      );
+      expectAbsent(".chat-send-status", '.chat-bubble[aria-busy="true"]');
       expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
         new Date(1_000).toISOString(),
       );

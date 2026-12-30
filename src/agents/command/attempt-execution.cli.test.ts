@@ -25,6 +25,7 @@ import { clearSessionStoreCacheForTest } from "../../config/sessions/store-write
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isGatewayAgentAbortRejection } from "../../gateway/agent-turn/agent-run-dispatch-outcome.js";
 import { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
@@ -1064,6 +1065,7 @@ describe("CLI attempt execution", () => {
         expect(result).toMatchObject({ result: { payloads: [{ text: "fallback result" }] } });
       } else {
         expect(result).toMatchObject({ name: "TimeoutError" });
+        expect(isGatewayAgentAbortRejection(result, new AbortController().signal)).toBe(true);
       }
     },
   );

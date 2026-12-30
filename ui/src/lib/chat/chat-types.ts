@@ -186,7 +186,10 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
+  unconfirmed?: true;
   waitingFor?: "automation" | "background";
+  steering?: true;
+  sendNow?: true;
   removing?: boolean;
   cancelled?: true;
 };
@@ -212,7 +215,6 @@ export type ChatQueueItem = {
   widgetPrompt?: true;
   pendingRunId?: string;
   offlineTarget?: "captured" | "guarded";
-  displayTargetRunId?: string | null;
   waitingForInjection?: true;
   sendAttempts?: number;
   sendError?: string;

@@ -398,6 +398,9 @@ vi.mock("./participant-context.js", async (importOriginal) => {
 
 // mock-isolation: the voice harness supplies its own plugin runtime and credentials.
 vi.mock("../runtime.js", () => ({
+  getOptionalDiscordRuntime: vi.fn(() => ({
+    mediaUnderstanding: { transcribeAudioFile: mocks.transcribeAudioFileMock },
+  })),
   getDiscordRuntime: () => ({
     agent: {
       runCommandFromIngress: mocks.agentCommandMock,

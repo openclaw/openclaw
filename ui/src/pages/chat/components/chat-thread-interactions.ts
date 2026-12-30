@@ -97,7 +97,6 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onOpenSubagents"
       | "onRetryQueuedMessage"
       | "onDiscardQueuedMessage"
-      | "onSteerNow"
       | "onRewindMessage"
       | "onFocusComposer"
       | "loadFullAssistantMessage"
@@ -183,7 +182,6 @@ export type ChatThreadProps = Omit<
     queue: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
-    steerFeedback?: import("../chat-pending-inputs.types.ts").ChatSteerFeedback;
     canResend?: boolean;
     chatBubbleMode?: boolean;
     showThinking: boolean;
@@ -192,7 +190,6 @@ export type ChatThreadProps = Omit<
     persistCommentary?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
-    runFinishing?: boolean;
     startupLabel?: string;
     fallbackModel?: string;
     fallbackWaiting?: boolean;

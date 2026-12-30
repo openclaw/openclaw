@@ -139,7 +139,6 @@ export function GroupedMessage(props: {
                   <div
                     class={state().bubbleClasses}
                     ref={[bindEntry]}
-                    aria-busy={props.options.pendingDelivery ? "true" : undefined}
                     data-message-id={props.messageKey}
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
@@ -229,11 +228,6 @@ export function GroupedMessage(props: {
                     </Show>
                     {props.reactions}
                   </div>
-                  <Show when={props.options.pendingDelivery}>
-                    <span class="chat-pending-description sr-only">
-                      {t("chat.queue.states.waitingToSend")}
-                    </span>
-                  </Show>
                   <Show
                     when={visibleMessageContext(state().message, props.options.contextVisibility)}
                   >

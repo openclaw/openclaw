@@ -504,9 +504,7 @@ export async function applyTemplateAddForRequest(
               {
                 client,
                 context,
-                signal,
                 hasCurrentClientAuthority,
-                ...(client ? { captureIndependentOperatorSource: true as const } : {}),
               },
               cfg,
             );

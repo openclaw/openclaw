@@ -9,6 +9,7 @@ import type { OutputRuntimeEnv } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { formatCliCommand } from "../command-format.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import type { callGatewayFromCliWithTransport } from "../gateway-rpc.js";
 
 type SuspendRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1];
@@ -142,6 +143,11 @@ export async function runGatewayResume(
   const result = (await deps.callGateway("gateway.suspend.resume", options.rpcOpts, {
     suspensionId: options.suspensionId,
   })) as GatewaySuspendResumeResult;
+  if (typeof result?.resumed !== "boolean") {
+    throwExpectedCliError(
+      "The Gateway reply didn’t confirm whether it resumed. Try again, or contact the Gateway admin if the problem persists.",
+    );
+  }
   if (options.json) {
     deps.runtime.writeJson(result);
     return;

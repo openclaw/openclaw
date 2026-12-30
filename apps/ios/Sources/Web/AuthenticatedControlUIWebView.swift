@@ -1076,13 +1076,13 @@ struct AuthenticatedControlUIWebView: UIViewRepresentable {
         }
         self.applyAppearance(to: webView)
         webView.navigationDelegate = context.coordinator
-        webView.isOpaque = true
-        webView.backgroundColor = .black
+        webView.isOpaque = false
+        webView.backgroundColor = OpenClawIOSBrand.canvas
         webView.allowsLinkPreview = false
         webView.allowsBackForwardNavigationGestures = true
 
         let scrollView = webView.scrollView
-        scrollView.backgroundColor = .black
+        scrollView.backgroundColor = OpenClawIOSBrand.canvas
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.contentInset = .zero
         scrollView.verticalScrollIndicatorInsets = .zero

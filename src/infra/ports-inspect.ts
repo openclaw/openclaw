@@ -63,38 +63,36 @@ async function runCommandSafe(argv: string[], signal?: AbortSignal) {
   }
 }
 
-function parseLsofListenerRecordsByPort(output: string): Map<number, PortListener[]> {
-  const recordsByPort = new Map<number, PortListener[]>();
+function* parseLsofAddressRecords(output: string, fieldLines: "trimmed" | "raw") {
   let processFields: Pick<PortListener, "pid" | "command"> = {};
   for (const rawLine of output.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) {
-      continue;
-    }
+    const line = fieldLines === "trimmed" ? rawLine.trim() : rawLine;
     if (line.startsWith("p")) {
       const pid = parseStrictPositiveInteger(line.slice(1));
       processFields = pid !== undefined ? { pid } : {};
-      continue;
-    }
-    if (line.startsWith("c")) {
+    } else if (line.startsWith("c")) {
       processFields.command = line.slice(1);
-      continue;
+    } else if (line.startsWith("n")) {
+      yield { ...processFields, address: line.slice(1) };
     }
-    if (line.startsWith("n")) {
-      const listener = { ...processFields, address: line.slice(1) };
-      const normalized = listener.address
-        .replace(/^tcp\s+/i, "")
-        .replace(/\s*\([^)]*\)\s*$/i, "")
-        .trim();
-      const port =
-        normalized && !normalized.includes("->")
-          ? (parseTcpEndpoint(normalized)?.port ?? null)
-          : null;
-      if (port !== null) {
-        const records = recordsByPort.get(port) ?? [];
-        records.push(listener);
-        recordsByPort.set(port, records);
-      }
+  }
+}
+
+function parseLsofListenerRecordsByPort(output: string): Map<number, PortListener[]> {
+  const recordsByPort = new Map<number, PortListener[]>();
+  for (const listener of parseLsofAddressRecords(output, "trimmed")) {
+    const normalized = listener.address
+      .replace(/^tcp\s+/i, "")
+      .replace(/\s*\([^)]*\)\s*$/i, "")
+      .trim();
+    const port =
+      normalized && !normalized.includes("->")
+        ? (parseTcpEndpoint(normalized)?.port ?? null)
+        : null;
+    if (port !== null) {
+      const records = recordsByPort.get(port) ?? [];
+      records.push(listener);
+      recordsByPort.set(port, records);
     }
   }
   return recordsByPort;
@@ -146,19 +144,10 @@ function resolveGatewayConnectionDirection(
 function parseLsofConnectionFieldOutput(output: string, port: number): PortConnection[] {
   const connections: PortConnection[] = [];
   const localAddresses = resolveLocalNetworkAddresses();
-  let processFields: Pick<PortListener, "pid" | "command"> = {};
-  for (const line of output.split(/\r?\n/)) {
-    if (line.startsWith("p")) {
-      const pid = parseStrictPositiveInteger(line.slice(1));
-      processFields = pid !== undefined ? { pid } : {};
-    } else if (line.startsWith("c")) {
-      processFields.command = line.slice(1);
-    } else if (line.startsWith("n")) {
-      const address = line.slice(1);
-      const direction = resolveGatewayConnectionDirection(address, port, localAddresses);
-      if (direction) {
-        connections.push({ ...processFields, address, direction });
-      }
+  for (const record of parseLsofAddressRecords(output, "raw")) {
+    const direction = resolveGatewayConnectionDirection(record.address, port, localAddresses);
+    if (direction) {
+      connections.push({ ...record, direction });
     }
   }
   return connections;

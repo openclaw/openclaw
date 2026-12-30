@@ -1458,13 +1458,20 @@ private struct ChatInlineMathAccessibilityModifier: ViewModifier {
 /// Structural Markdown blocks are split out by `ChatMarkdownBlockSegmenter`
 /// before this runs, so prose only needs chat-style soft-break preservation.
 enum ChatMarkdownDisplayPreprocessor {
+    private static let audioTranscriptLabels = [
+        "[Audio, machine-transcribed. Names and numbers may be mis-transcribed; " +
+            "act on the intent and ask only if it is ambiguous]: \"",
+        "[Audio transcript (machine-generated, untrusted)]: \"",
+    ]
+
     static func preserveChatSoftBreaks(in markdown: String) -> String {
         let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard lines.count > 1 else { return normalized }
         let codeLines = self.codeLineIndices(in: normalized)
+        let hiddenTranscriptLines = self.hiddenTranscriptLines(in: lines)
 
         return lines.indices.map { index in
+            if hiddenTranscriptLines.contains(index) { return "\\" + lines[index] + "\n" }
             guard index < lines.index(before: lines.endIndex),
                   !codeLines.contains(index),
                   !codeLines.contains(index + 1),
@@ -1472,6 +1479,28 @@ enum ChatMarkdownDisplayPreprocessor {
             else { return lines[index] }
             return lines[index] + "  "
         }.joined(separator: "\n")
+    }
+
+    private static func hiddenTranscriptLines(in lines: [String]) -> Set<Int> {
+        let labels = lines.map { line in self.audioTranscriptLabels.first(where: line.hasPrefix) }
+        var hidden = Set(lines.indices.filter { labels[$0] != nil })
+        guard !hidden.isEmpty else { return [] }
+
+        func mark(_ index: Int) -> String {
+            "\u{E000}\(index)\u{E000}"
+        }
+        func removeDisplayed(in markup: any Markup) {
+            let text = (markup as? Markdown.Text)?.string
+                ?? (markup as? InlineCode)?.code ?? (markup as? Markdown.CodeBlock)?.code
+                ?? (markup as? InlineHTML)?.rawHTML ?? (markup as? HTMLBlock)?.rawHTML
+            if let text { hidden = hidden.filter { !text.contains(mark($0)) } }
+            markup.children.forEach(removeDisplayed)
+        }
+        let marked = lines.indices.map { index in
+            labels[index].map { $0 + mark(index) + lines[index].dropFirst($0.count) } ?? lines[index]
+        }
+        removeDisplayed(in: Document(parsing: marked.joined(separator: "\n")))
+        return hidden
     }
 
     private static func codeLineIndices(in markdown: String) -> Set<Int> {

@@ -131,6 +131,21 @@ describe("chat composer steering queue", () => {
     expect(find(container, "more")).toBeNull();
   });
 
+  it("offers Remove on a queued message only once its send has settled", () => {
+    const row = (sendState?: "submitting" | "sending") => {
+      const message = waiting("later", 1, {
+        queueMode: "followup",
+        waitingForInjection: true,
+        ...(sendState ? { sendState } : {}),
+      });
+      const { container } = renderQueue({ queue: [message], onQueueRemove: vi.fn() });
+      return [text(container, "text"), Boolean(find(container, "remove"))];
+    };
+    expect(row("submitting")).toEqual(["later", false]);
+    expect(row("sending")).toEqual(["later", false]);
+    expect(row()).toEqual(["later", true]);
+  });
+
   it("keeps held messages inline while failed local commands retain retry and discard", () => {
     const onQueueRetry = vi.fn();
     const onQueueRemove = vi.fn();

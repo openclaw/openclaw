@@ -49,7 +49,7 @@ import {
   normalizeIrcMessagingTarget,
   resolveIrcOutboundSessionRoute,
 } from "./normalize.js";
-import { ircOutboundBaseAdapter } from "./outbound-base.js";
+import { ircLink, ircOutboundBaseAdapter } from "./outbound-base.js";
 import { resolveIrcGroupRequireMention, resolveIrcGroupToolPolicy } from "./policy.js";
 import { probeIrc } from "./probe.js";
 import { collectRuntimeConfigAssignments, secretTargetRegistryEntries } from "./secret-contract.js";
@@ -137,8 +137,8 @@ const ircMessageAdapter = defineChannelMessageAdapter({
   },
   send: {
     text: sendIrcMessage,
-    media: (ctx) =>
-      sendIrcMessage(ctx, ctx.mediaUrl ? `${ctx.text}\n\nAttachment: ${ctx.mediaUrl}` : ctx.text),
+    media: ({ mediaUrl, ...ctx }) =>
+      sendIrcMessage(ctx, mediaUrl ? `${ctx.text}\n\nAttachment: ${ircLink(mediaUrl)}` : ctx.text),
   },
 });
 

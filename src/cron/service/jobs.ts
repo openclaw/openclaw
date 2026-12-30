@@ -256,7 +256,6 @@ export function createJob(
   assertCronJobStateTimestamps(initialState);
   const job: CronStoredJob = {
     id,
-    ...(input.activationPending ? { requiresOperatorSource: true } : {}),
     ...(declarationKey ? { declarationKey } : {}),
     ...(displayName ? { displayName } : {}),
     ...(ownerAgentId || ownerSessionKey || ownerAccountId
@@ -304,9 +303,7 @@ export function createJob(
           : {}),
     },
   };
-  if (!job.requiresOperatorSource) {
-    applyDefaultCronToolsAllow(job);
-  }
+  applyDefaultCronToolsAllow(job);
   reconcileToolsAllowAuthority({
     job,
     previouslyUsedToolRuntime: false,
@@ -442,11 +439,6 @@ export function applyJobPatch(
   }
   if (patch.payload) {
     job.payload = mergeCronPayload(job.payload, patch.payload);
-    if (job.requiresOperatorSource && job.payload.kind !== "script") {
-      throw new TypeError(
-        "Create a new automation to change a script copy to another payload kind.",
-      );
-    }
     if (job.payload.kind === "script") {
       job.payload = normalizeCronScriptPayload(job.payload);
     }
@@ -501,11 +493,6 @@ export function applyJobPatch(
     }
   }
   if (patch.state) {
-    if (job.requiresOperatorSource && Object.hasOwn(patch.state, "triggerState")) {
-      throw new TypeError(
-        "This script manages its own state; an automation update cannot replace it.",
-      );
-    }
     const statePatch = { ...patch.state } as Partial<CronJobState>;
     delete statePatch.scheduleActivatedAtMs;
     delete statePatch.oneShotEnded;

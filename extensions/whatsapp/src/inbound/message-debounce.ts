@@ -5,6 +5,7 @@ import {
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { getIdentityAliasIds, getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
+import { toWhatsappJid } from "../targets-runtime.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
 import {
@@ -370,6 +371,19 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   });
 
   const enqueue = async (input: WhatsAppQueuedInboundMessage) => {
+    if (
+      input.event.id &&
+      input.event.revision === "revoke" &&
+      input.admission.conversation.kind === "direct" &&
+      input.admission.ingress.admission === "dispatch"
+    ) {
+      cacheInboundMessageEdit(
+        input.admission.accountId,
+        toWhatsappJid(input.admission.conversation.id),
+        input.event.id,
+        null,
+      );
+    }
     const history = input.turnAdoptionLifecycle?.groupHistory;
     const ids = history?.restoredIngressIds;
     const key = buildKey(input);
