@@ -705,7 +705,7 @@ async function runLauncher() {
         });
       } catch (error) {
         process.stderr.write(
-          `openclaw: package lifecycle is incomplete. Reinstall with package scripts enabled, then retry. ${error instanceof Error ? error.message : String(error)}\n`,
+          `openclaw: package lifecycle is incomplete. Reinstall with package scripts enabled, then retry. ${error instanceof Error ? error.message : String(error)} (install commands: https://docs.openclaw.ai/install#npm-pnpm-or-bun)\n`,
         );
         process.exitCode = 1;
         return;

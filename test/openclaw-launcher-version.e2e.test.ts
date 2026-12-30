@@ -59,8 +59,10 @@ it.each(["checkout", "complete", "fail"] as const)(
     });
     const marker = path.join(fixtureRoot, ".openclaw-lifecycle-pending");
     if (failed) {
-      expect(result.stderr).toContain("package lifecycle is incomplete");
-      expect(result.stderr).toContain("fixture postinstall failed");
+      expect(result.stderr).toContain(
+        "openclaw: package lifecycle is incomplete. Reinstall with package scripts enabled, then retry. " +
+          "fixture postinstall failed (install commands: https://docs.openclaw.ai/install#npm-pnpm-or-bun)\n",
+      );
       await expect(fs.readFile(marker, "utf8")).resolves.toBe("pending\n");
     } else if (mode === "complete") {
       await expect(fs.access(marker)).rejects.toHaveProperty("code", "ENOENT");
