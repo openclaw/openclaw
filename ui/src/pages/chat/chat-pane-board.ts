@@ -280,7 +280,11 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       );
       return;
     }
-    this.commitSidebarLayout(fittedProjection, { geometryOnly: true, persist: options?.persist });
+    const { stackedFrom, ...presented } = fittedProjection;
+    this.commitSidebarLayout(stackedFrom ? { ...presented, dock: stackedFrom } : presented, {
+      geometryOnly: true,
+      persist: options?.persist,
+    });
   }
 
   protected resolveBoardConversation() {
