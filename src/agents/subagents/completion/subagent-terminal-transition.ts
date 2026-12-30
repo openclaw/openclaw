@@ -25,6 +25,10 @@ import {
   SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "../registry/subagent-lifecycle-events.js";
+import {
+  supersedesProvisionalWaitExpiry,
+  withCancellationDisposition,
+} from "../registry/subagent-registry-completion-disposition.js";
 import { resolveKilledSubagentTaskEndedAt } from "../registry/subagent-registry-completion.js";
 import { updateSubagentArchiveAtMs } from "../registry/subagent-registry-helpers.js";
 import type {
@@ -95,7 +99,15 @@ function resolveTerminalRequest(
   const effectiveEndedAt = resolveSubagentRunEffectiveEndedAt(entry, endedAt, observedStartedAt);
   if (effectiveEndedAt < endedAt && completionReason !== SUBAGENT_ENDED_REASON_GATEWAY_RESTART) {
     endedAt = effectiveEndedAt;
-    completionOutcome = { status: "timeout" };
+    // The deadline changes reported timing, not the producer's liveness fact.
+    const clampedOutcome = {
+      status: "timeout" as const,
+      ...(completionOutcome.disposition ? { disposition: completionOutcome.disposition } : {}),
+    };
+    completionOutcome =
+      completionReason === SUBAGENT_ENDED_REASON_KILLED
+        ? withCancellationDisposition(clampedOutcome)
+        : clampedOutcome;
     completionReason = SUBAGENT_ENDED_REASON_COMPLETE;
   }
   const joinedReply =
@@ -256,7 +268,7 @@ function planTerminalCompletion(
         killIntent.lifecycleGeneration !== undefined &&
         isAgentEventLifecycleGenerationCurrent(killIntent.lifecycleGeneration);
       completionReason = SUBAGENT_ENDED_REASON_KILLED;
-      completionOutcome = { status: "error", error: killIntent.reason };
+      completionOutcome = { status: "error", error: killIntent.reason, disposition: "killed" };
       entry.killIntent = undefined;
       if (
         killOwnsCurrentLifecycle &&
@@ -317,6 +329,12 @@ function planTerminalCompletion(
     clearDeliveryState(entry);
   }
 
+  if (supersedesProvisionalWaitExpiry(entry.execution.outcome, completionOutcome)) {
+    entry.cleanupHandled = false;
+    entry.cleanupCompletedAt = undefined;
+    clearDeliveryState(entry);
+  }
+
   if (observedStartedAt !== undefined && entry.execution.startedAt !== observedStartedAt) {
     entry.execution = { ...entry.execution, startedAt: observedStartedAt };
     if (typeof entry.sessionStartedAt !== "number") {
@@ -340,12 +358,16 @@ function planTerminalCompletion(
       completion.capturedAt = undefined;
     }
   }
+  const cancelledCompletion = completionReason === SUBAGENT_ENDED_REASON_KILLED;
   if (missingRequiredReply && completionOutcome.status === "ok") {
     if (replacedProvisionalKill) {
       return undefined;
     }
     completionOutcome = { status: "error", error: MISSING_REQUIRED_FINAL_REPLY_ERROR };
     completionReason = SUBAGENT_ENDED_REASON_ERROR;
+  }
+  if (cancelledCompletion) {
+    completionOutcome = withCancellationDisposition(completionOutcome);
   }
   const executionOutcome = recordTerminalExecution(
     entry,
@@ -556,7 +578,7 @@ function planTerminalTermination(
   }
   recordTerminalExecution(
     entry,
-    { status: "error", error: reason },
+    { status: "error", error: reason, disposition: "killed" },
     SUBAGENT_ENDED_REASON_KILLED,
     endedAt,
     params.suppressSessionEffects ||

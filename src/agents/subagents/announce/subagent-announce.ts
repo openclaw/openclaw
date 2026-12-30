@@ -77,9 +77,11 @@ import {
   buildCompactAnnounceStatsLine,
   dedupeLatestChildCompletionRows,
   filterCurrentDirectChildCompletionRows,
+  isSubagentRunStillRunning,
   readLatestSubagentOutputWithRetry,
   readSubagentOutput,
   readSubagentTimeoutProgress,
+  resolveSubagentRunDisposition,
 } from "./subagent-announce-output.js";
 import type { PreparedAnnounceResult } from "./subagent-announce-result.js";
 import { describeChildrenEndedWithoutResult } from "./subagent-announce.requester-settle-message.js";
@@ -95,12 +97,21 @@ export type { SubagentAnnounceFlowOutcome } from "./subagent-announce-obligation
 
 function buildAnnounceReplyInstruction(params: {
   requesterIsSubagent: boolean;
+  stillRunning?: boolean;
   requesterOrigin: DeliveryContext | undefined;
   completionTarget?: "parent";
   modelRouteChange?: string;
   preserveModelRouteNotice: boolean;
   completedOk: boolean;
 }): string {
+  if (params.stillRunning) {
+    // The parent's next act decides whether this event is harmless or
+    // destructive, so name the forbidden act rather than only the state.
+    // A parent-only child's provisional wake is still parent-only: keep the
+    // still-running guidance first, but never promise user delivery for it.
+    const parentOnly = params.completionTarget === "parent";
+    return `This subagent task has NOT finished — the wait above expired, the child did not. It is still running and still owns its session, working directory, and any branch or file it was given. Do not treat this as a result, do not report it as done or failed, and do not start a replacement or duplicate for the same work. Anything above is partial. Continue with other work; a further completion event will arrive when the child actually ends. Keep this internal context private (don't mention system/log/stats/session details or announce type).${parentOnly ? " Your final reply stays internal; no external response is required." : ""} If there is nothing ${parentOnly ? "to act on" : "for the user"} right now, reply ONLY: ${SILENT_REPLY_TOKEN}.`;
+  }
   const modelRouteInstruction = !params.modelRouteChange
     ? ""
     : params.preserveModelRouteNotice
@@ -127,6 +138,7 @@ type SubagentAnnounceFlowParams = Omit<PendingFinalDeliveryPayload, "requesterDi
   cleanup: "delete" | "keep";
   roundOneReply?: string;
   fallbackReply?: string;
+  deliveryPhase?: "wait-expiry";
   suppressChildSessionEffects?: boolean;
   prepareChildSessionEffects?: () => Promise<boolean>;
   isChildSessionEffectsAllowed?: () => boolean;
@@ -158,7 +170,8 @@ async function runSubagentAnnounceFlowBound(
   const obligation = createSubagentAnnounceObligation(params.onDeliveryResult);
   const reportDeliveryResult = obligation.report;
   const expectsCompletionMessage = params.expectsCompletionMessage === true;
-  let shouldDeleteChildSession = params.cleanup === "delete";
+  const stillRunning = isSubagentRunStillRunning(params.outcome);
+  let shouldDeleteChildSession = params.cleanup === "delete" && !stillRunning;
   const reviewedFinal = subagentRuns.get(params.childRunId)?.completion?.reviewedFinal;
   const childSessionEffectsAllowed = () =>
     params.suppressChildSessionEffects !== true &&
@@ -221,6 +234,10 @@ async function runSubagentAnnounceFlowBound(
         if (!reviewedFinal && (outcome.status !== "timeout" || params.cleanup === "delete")) {
           return "undelivered";
         }
+        // A terminal timeout snapshot owns the disposition. The embedded-run
+        // map can lag finalization, so it is only a delete fence here; rewriting
+        // the event to still-running would promise a later completion after the
+        // registry has already committed its terminal winner.
       }
     }
     const failedTerminalOutcome = outcome.status === "error";
@@ -318,10 +335,13 @@ async function runSubagentAnnounceFlowBound(
       isChildResultsCurrent = prepared.isCurrent;
     }
 
-    const announceId = buildAnnounceIdFromChildRun({
+    const baseAnnounceId = buildAnnounceIdFromChildRun({
       childSessionKey: params.childSessionKey,
       childRunId: params.childRunId,
     });
+    const announceId = params.deliveryPhase
+      ? `${baseAnnounceId}:${params.deliveryPhase}`
+      : baseAnnounceId;
 
     if (
       params.wakeOnDescendantSettle === true &&
@@ -365,22 +385,33 @@ async function runSubagentAnnounceFlowBound(
     ownResult = preparedReply.ownResult;
     const { childSessionCurrent } = preparedReply;
 
+    // Main can now report restart/interrupted outcomes without observing an exit.
+    // Do not turn that uncertainty into a positive exited fact.
+    const disposition =
+      workerStatus === "unknown" || workerStatus === "interrupted"
+        ? undefined
+        : resolveSubagentRunDisposition(outcome);
     const taskLabel = params.label || params.task || "task";
-    const statusLabel = killed
-      ? describeChildrenEndedWithoutResult([truncateUtf16Safe(taskLabel, 300)]) +
-        (outcome.error === SESSION_STALL_ERROR ? `: ${outcome.error}` : "")
-      : {
-          ok: "completed; ready for parent review",
-          timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
-          error: `failed: ${outcome.error || "unknown error"}`,
-          unknown: outcome.error || "worker outcome unknown",
-          interrupted: outcome.error || "worker outcome unknown",
-        }[workerStatus];
+    const statusLabel = stillRunning
+      ? outcome.error
+        ? `still running; last error while retrying: ${outcome.error}`
+        : "still running; the wait for it expired, it did not"
+      : killed
+        ? describeChildrenEndedWithoutResult([truncateUtf16Safe(taskLabel, 300)]) +
+          (outcome.error === SESSION_STALL_ERROR ? `: ${outcome.error}` : "")
+        : {
+            ok: "completed; ready for parent review",
+            timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
+            error: `failed: ${outcome.error || "unknown error"}`,
+            unknown: outcome.error || "worker outcome unknown",
+            interrupted: outcome.error || "worker outcome unknown",
+          }[workerStatus];
 
     const announceSessionId =
       childSessionCurrent && childSessionEffectsAllowed() ? childSessionId || "unknown" : "unknown";
     const childResultText = reply;
-    const findings = childResultText || "(no output)";
+    const findings =
+      childResultText || (stillRunning ? "(no result yet; child still running)" : "(no output)");
     if (ownResult?.turnTainted && childResultText === ownResult.text && params.controllerInput) {
       markNetworkChildResult(params.controllerInput);
     }
@@ -440,6 +471,7 @@ async function runSubagentAnnounceFlowBound(
             childAgentId: params.childAgentId,
             startedAt: params.startedAt,
             endedAt: params.endedAt,
+            disposition,
           });
     const childStatsAllowed = (await prepareChildSessionEffects()) && childSessionEffectsAllowed();
     const leftoverCommands = childStatsAllowed
@@ -490,6 +522,7 @@ async function runSubagentAnnounceFlowBound(
             : undefined;
         const replyInstruction = buildAnnounceReplyInstruction({
           requesterIsSubagent,
+          stillRunning,
           requesterOrigin: directOrigin,
           completionTarget: params.completionTarget,
           modelRouteChange,
@@ -513,6 +546,7 @@ async function runSubagentAnnounceFlowBound(
                 ? "unknown"
                 : workerStatus,
             statusLabel,
+            disposition,
             result: findings,
             ...(childResultText ? {} : { noVisibleResult: true }),
             modelRouteChange,

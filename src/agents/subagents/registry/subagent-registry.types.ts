@@ -162,6 +162,10 @@ export type SubagentRunRecord = Omit<
   label?: string;
   agentDir?: string;
   workspaceDir?: string;
+  /** First clock-derived wait expiry observed without terminalizing the child. */
+  waitExpiryObservedAt?: number;
+  /** Set after provisional notification settlement; not a visible-delivery receipt. */
+  waitExpiryAnnouncedAt?: number;
   spawnMode?: SpawnSubagentMode;
   archiveAtMs?: number;
   cleanupHandled?: boolean;

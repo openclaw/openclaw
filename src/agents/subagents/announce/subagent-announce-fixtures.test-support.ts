@@ -1,4 +1,5 @@
 import { matchesTranscriptEvent } from "../../../sessions/transcript-visible-record.js";
+import type { AgentInternalEvent } from "../../internal-events.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 
 export function privateRequesterRouteCases() {
@@ -48,3 +49,14 @@ export function completionReader(
     return child && matchesTranscriptEvent(event, match) ? { event } : undefined;
   };
 }
+
+export const generatedVideoAttachment = {
+  type: "video",
+  path: "/tmp/generated-corgi.mp4",
+  name: "generated-corgi.mp4",
+  mimeType: "video/mp4",
+  sizeBytes: 9012,
+  durationMs: 8_000,
+  width: 1280,
+  height: 720,
+} satisfies NonNullable<AgentInternalEvent["attachments"]>[number];
