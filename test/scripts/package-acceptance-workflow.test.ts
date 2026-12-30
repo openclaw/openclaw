@@ -2772,7 +2772,11 @@ exec ${shellEscape(bash)} "$@"
           "cache-mode": "off",
         });
       }
-      expect(install).toContain("pnpm install --frozen-lockfile --prefer-offline --ignore-scripts");
+      expect(install).toContain(
+        file === FULL_RELEASE_VALIDATION_WORKFLOW
+          ? "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts"
+          : "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
+      );
       const root = tempDirs.make("frozen-parser-prerequisite-");
       writeExecutable(join(root, "pnpm"), "#!/bin/sh\nexit 79\n");
       const result = spawnSync(
@@ -8375,14 +8379,25 @@ if (mode === "ranges" && (!fileChecked || !directoryChecked)) throw new Error("r
     const install = workflowStep(harness.runs, "Install trusted release harness dependencies");
     const script = `pnpm() { echo "$@"; }\n${install.run}`;
     const firstHop = "update-first-hop-compat-2026.11.7";
-    for (const lanes of [firstHop, `${firstHop} release-update-survivor`, ""]) {
+    const filtered = [
+      firstHop,
+      "upgrade-survivor",
+      "release-update-survivor",
+      "published-upgrade-survivor",
+    ];
+    for (const lanes of [
+      ...filtered,
+      `${firstHop} release-update-survivor`,
+      "other-survivor",
+      "",
+    ]) {
       const args = execFileSync("bash", ["-eu", "-c", script], {
         encoding: "utf8",
         env: { PATH: process.env.PATH, DOCKER_E2E_LANES: lanes },
       });
       expect(args.trim()).toBe(
         "install --frozen-lockfile --prefer-offline --ignore-scripts" +
-          (lanes === firstHop ? " --filter openclaw..." : ""),
+          (filtered.includes(lanes) ? " --filter openclaw..." : ""),
       );
     }
 

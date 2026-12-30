@@ -56,7 +56,8 @@ what to do.
 | `killed`                                                   | The child was stopped.                                                                                                                         |
 | `waiting for instructions`                                 | The child is paused. Answer it with `sessions_send`.                                                                                           |
 
-The Control UI may also show a **System** row: "Task update saved." or "A task
+The Control UI shows the child's name and end state, such as "Fix the parser
+failed." Repeated updates share one row with a count. A paused child shows "A task
 needs your input." If a completion turn fails before it starts, you get a failure
 notice in the requester's channel. In a direct message you may get the child's
 result as text instead.
@@ -68,6 +69,14 @@ private turn of the original session. The parent reviews it and continues its
 work. OpenClaw does not send the child result, the parent's final reply, or
 generated media to a channel. The parent can still send a message with its own
 permitted tools.
+
+Once the result is settled, the `subagents` tool and later parent turns show
+`consumed_privately` if OpenClaw knows that the parent turn sent nothing. Any
+other settled result shows `delivered`, which does not prove that something was
+sent. Examples are a turn that used the `message` tool or may have used it
+inside another tool, a result saved only to the parent's history, and a turn
+whose outcome was lost to Stop or a Gateway restart. A result that is not
+settled keeps its own status, such as `pending` or `discarded`.
 
 The parent's final reply in a private turn stays on record, but OpenClaw leaves it
 out of the history it builds for later turns. They see the child result and the

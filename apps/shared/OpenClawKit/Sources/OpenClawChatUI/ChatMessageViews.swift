@@ -706,7 +706,7 @@ struct ChatMessageBubble: View, @MainActor Equatable {
         } else {
             // Replies span the reading column; only the avatar gutter (wide panes) narrows them.
             HStack(alignment: .top, spacing: 8) {
-                if self.showsAssistantAvatar, !self.isRunContent {
+                if self.showsAssistantAvatar, !self.isRunContent, !self.isForwardedRun {
                     ChatAssistantAvatar()
                         .padding(.top, 1)
                 }
@@ -994,8 +994,13 @@ extension ChatMessageBubble {
         let textColor = self.textColor
         let shouldRenderBubble = self.shouldRenderBubble
         let toolActivityItems = self.toolActivityItems
+        #if os(iOS)
+        let spacing: CGFloat = toolActivityItems.isEmpty ? 6 : 0
+        #else
+        let spacing: CGFloat = 6
+        #endif
 
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: spacing) {
             if shouldRenderBubble {
                 if self.isUser {
                     #if os(iOS)
@@ -1972,8 +1977,12 @@ struct ChatOutboxStatusLabel: View {
             ("Confirming…", "checkmark.circle", "Sent, waiting for chat history confirmation")
         case let .failed(reason) where reason == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError:
             ("Delivery unknown", "questionmark.circle", "Delivery unconfirmed, touch and hold to retry or delete")
-        case .failed:
-            ("Not sent", "exclamationmark.circle", "Not sent, touch and hold to retry or delete")
+        case let .failed(reason):
+            if let dropped = ChatDroppedInput(error: reason) {
+                (dropped.title, "exclamationmark.circle", dropped.title)
+            } else {
+                ("Not sent", "exclamationmark.circle", "Not sent, touch and hold to retry or delete")
+            }
         }
     }
 }

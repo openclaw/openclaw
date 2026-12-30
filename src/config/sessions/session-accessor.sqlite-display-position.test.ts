@@ -19,6 +19,10 @@ it.each(["copied", "copied\0id"])("bounds PostgreSQL header candidates for %j", 
     payload(1, []),
     payload(2, { type: "session", id: "session", inheritedThrough: [inheritedId] }),
   ];
+  vi.spyOn(db, "prepare").mockImplementation((sql) => {
+    expect(sql).toContain("pg_catalog.pg_class");
+    return { get: () => undefined } as unknown as ReturnType<typeof db.prepare>;
+  });
   const query = vi.spyOn(db, "query").mockImplementation((sql, parameters) => {
     for (const parameter of parameters ?? []) {
       if (typeof parameter === "string") {

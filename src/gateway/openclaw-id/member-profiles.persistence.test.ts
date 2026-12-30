@@ -1,4 +1,4 @@
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import type { UsersListResult } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   bytesToBase64url,
@@ -976,6 +976,7 @@ it.for(recoveredRoles)("settles recovered membership as %s", async ([role, stop]
     const statement = await signCurrent(claw, authority, directMember(accountId, role));
     armed = true;
     const automation = markCronJobActive("automation");
+    onTestFinished(() => clearCronJobActive("automation", automation));
     noteActiveCronJobOperator("automation", profile.id);
     expect(await authority.submit(statement, "local_operator")).toMatchObject({
       ok: true,
