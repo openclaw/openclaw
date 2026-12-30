@@ -12,9 +12,6 @@ type FinalTagMatch = {
 
 export const FINAL_TAG_NAME = "final";
 const FINAL_TAG_CANDIDATE_RE = /<[^<>]*>/g;
-// Cheap absence probe: most assistant text and tool output contains tag-shaped
-// spans but no final marker. Scanning every span with matchAll is wasteful and
-// becomes a main-thread stall on large HTML-like payloads.
 const FINAL_TAG_PROBE_RE = /<(?:\s*\/)?\s*final(?=[\s/>]|$)/i;
 
 function parseAttributeList(text: string): boolean {
