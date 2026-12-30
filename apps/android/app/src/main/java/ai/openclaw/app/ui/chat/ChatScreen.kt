@@ -75,6 +75,7 @@ import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.requiresSetup
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
+import ai.openclaw.app.takeUtf16Safe
 import ai.openclaw.app.ui.AppModalBottomSheet
 import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.FoldAwareDropdownMenu
@@ -3093,7 +3094,7 @@ private fun ToolActivityItem(
             .asJsonStringOrNull()
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?.take(120)
+            ?.takeUtf16Safe(120)
             ?: if (
               tool.arguments
                 ?.get("code")

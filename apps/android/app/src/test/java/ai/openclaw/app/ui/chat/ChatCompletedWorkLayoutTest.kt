@@ -537,12 +537,14 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNode(hasText(COMMAND) and hasClickAction()).performClick()
     composeRule.onNodeWithText(OUTPUT).assertIsDisplayed()
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
+    val boundedTitle = "a".repeat(119)
     val detailCases =
       listOf(
         Triple("terminal", """{"action":"read","sessionId":"example-terminal"}""", "Terminal"),
         Triple("mcp__openclaw__exec", """{"title":"Inspect saved report","description":"Check the saved report","input":"console.log('report-ready')"}""", "Inspect saved report"),
         Triple("mcp_openclaw_exec", """{"title":"Inspect saved report","command":"/bin/sh -lc '\nprintf command-ready\nprintf tail-ready'"}""", "printf command-ready"),
         Triple("exec", null, nativeString("Execution details")),
+        Triple("exec", """{"title":"$boundedTitle\uD83D\uDE00","code":"console.log('unicode-ready')"}""", boundedTitle),
       )
     for ((index, case) in detailCases.withIndex()) {
       val (name, arguments, label) = case
@@ -559,7 +561,11 @@ class ChatCompletedWorkLayoutTest {
       details.performClick()
       val row = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")).not() and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
       if (arguments == null) capture("unknown-exec-details")
-      assertions.checkSucceeds { row.assertIsDisplayed().assert(hasText(label)) }
+      assertions.checkSucceeds {
+        row.assertIsDisplayed()
+        val captions = row.fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
+        assertTrue("Caption UTF16 units expected=${label.length}, actual=${captions.map { it.length }}, finalUnits=${captions.map { it.lastOrNull()?.code }}", captions.any { it == label })
+      }
       if (!isCommand) composeRule.onNodeWithText(nativeString("$"), useUnmergedTree = true).assertDoesNotExist()
       row.performClick()
       if (arguments == null) capture("unknown-exec-output")
