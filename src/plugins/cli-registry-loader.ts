@@ -21,7 +21,7 @@ import { resolvePluginActivationSourceConfig } from "./activation-source-config.
 import { bindPluginCliProgram } from "./cli-callback-binding.js";
 import { pluginCliGatewayNodesRuntime } from "./cli-gateway-nodes-runtime.js";
 import { withPluginCliServiceScheduler } from "./cli-service-scheduler.js";
-import { normalizePluginsConfig } from "./config-state.js";
+import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "./control-plane-workspace.js";
 import { readPluginDoctorContracts } from "./doctor-contract-registry.js";
 import type { PluginLoadOptions } from "./loader.js";
@@ -171,16 +171,19 @@ export function createPluginCliLoadSession(
 function withPreparedPluginCliLoad<T>(
   params: PluginCliPublicLoadParams,
   load: (prepared: PreparedPluginCliLoad) => Promise<T>,
-  onUnavailable: (owners: string[] | undefined, envKey?: string) => T,
+  onUnavailable: (owners: string[] | undefined, hint?: string) => T,
 ): Promise<T> {
   const session = params.session ?? createPluginCliLoadSession();
   return session.withCache(() => {
     const config = params.cfg ?? getRuntimeConfig();
+    if (config.plugins?.enabled === false) {
+      return Promise.resolve(onUnavailable([]));
+    }
     return withPluginLoadState(
       config,
       params.env,
       () => load(session.resolve({ ...params, cfg: config })),
-      (envKey) => {
+      (hint) => {
         const env = params.env ?? process.env;
         const { workspaceDir } = resolvePluginControlPlaneWorkspace({ config, env });
         const manifestRegistry = loadPluginManifestRegistryCore({
@@ -196,17 +199,23 @@ function withPreparedPluginCliLoad<T>(
         );
         if (owners?.length === 0) {
           const normalizedConfig = normalizePluginsConfig(activationSourceConfig.plugins);
+          const manifests = new Map(
+            manifestRegistry.plugins.map((plugin) => [normalizePluginId(plugin.id), plugin]),
+          );
+          const candidates = normalizedConfig.allow.length
+            ? normalizedConfig.allow
+            : [...manifests.keys(), ...Object.keys(normalizedConfig.entries)];
           if (
-            manifestRegistry.plugins.some(
-              (plugin) =>
-                plugin.cliCommands === undefined &&
-                passesManifestOwnerBasePolicy({ plugin, normalizedConfig }),
+            candidates.some(
+              (id) =>
+                manifests.get(id)?.cliCommands === undefined &&
+                passesManifestOwnerBasePolicy({ plugin: { id }, normalizedConfig }),
             )
           ) {
-            return onUnavailable(undefined, envKey);
+            return onUnavailable(undefined, hint);
           }
         }
-        return onUnavailable(owners, envKey);
+        return onUnavailable(owners, hint);
       },
     );
   });
@@ -490,14 +499,13 @@ export async function loadPluginCliRegistrationEntriesWithDefaults(
   return withPreparedPluginCliLoad(
     params,
     (prepared) => loadPreparedPluginCliEntries(prepared, params, mode, needsSelection),
-    (owners, envKey) => {
+    (owners, hint) => {
       if (mode === "metadata" || owners?.length === 0) {
         return [];
       }
       throw expectedCliError(
-        envKey
-          ? `Cannot resolve database.postgres.connection for plugin state. Restore the ${envKey} environment variable if missing, check its secret provider, and retry.`
-          : "Cannot read PostgreSQL plugin state. Check database.postgres.connection and server availability, then retry.",
+        hint ??
+          "Cannot read PostgreSQL plugin state. Check database.postgres.connection and server availability, then retry.",
       );
     },
   );

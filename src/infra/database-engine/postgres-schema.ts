@@ -6,7 +6,11 @@ import {
   type SqliteDatabaseFactKey,
 } from "../sqlite-database-admission.js";
 import type { StoreSchema } from "./contract.js";
-import type { PostgresCapabilities } from "./physical-facts-contract.js";
+import {
+  postgresCapabilityRecovery,
+  postgresSchemaRecovery as recovery,
+  type PostgresCapabilities,
+} from "./physical-facts-contract.js";
 import {
   hasPostgresCatalogColumn,
   postgresCatalogQuery,
@@ -30,8 +34,6 @@ export function postgresStoreNamespace(
 export const postgresSchemaMetadataSql = `CREATE TABLE openclaw_schema_meta (
   store TEXT PRIMARY KEY, version BIGINT NOT NULL, store_id TEXT NOT NULL,
   fingerprint TEXT, ddl_hash TEXT, server_major BIGINT)`;
-const recovery =
-  "Use a compatible OpenClaw binary or restore the matching PostgreSQL schema and anchor; do not edit schema metadata.";
 const canonicalNamespace = "openclaw_schema";
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -64,9 +66,7 @@ export function admitPostgresCapabilities(db: PostgresSqlConnection): PostgresCa
     row.server_encoding !== "UTF8" ||
     row.client_encoding !== "UTF8"
   ) {
-    throw new Error(
-      "PostgreSQL requires version 16 or newer and UTF8 server/client encoding; upgrade the server or port to a UTF8 database and set client_encoding=UTF8.",
-    );
+    throw new Error(postgresCapabilityRecovery);
   }
   const facts: PostgresCapabilities = {
     serverMajor: Math.floor(row.version / 10000),

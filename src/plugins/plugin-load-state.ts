@@ -1,10 +1,15 @@
 import { stat } from "node:fs/promises";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
+import {
+  postgresCapabilityRecovery,
+  postgresSchemaRecovery,
+} from "../infra/database-engine/physical-facts-contract.js";
 import { selectDatabaseEngine } from "../infra/database-engine/registry.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { isValidEnvSecretRefId } from "../secrets/ref-contract.js";
@@ -23,11 +28,19 @@ export function getPluginMetadataReadCache(config?: OpenClawConfig) {
   return getPluginCache();
 }
 
+function postgresPreparationHint(error: unknown) {
+  const causes = collectNestedErrorCandidates(error);
+  const recovery = [postgresSchemaRecovery, postgresCapabilityRecovery].find((hint) =>
+    causes.some((cause) => cause instanceof Error && cause.message.includes(hint)),
+  );
+  return recovery ? `Cannot read PostgreSQL plugin state. ${recovery}` : undefined;
+}
+
 export async function withPluginLoadState<T>(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv | undefined,
   load: () => Promise<T>,
-  onUnavailable?: (envKey?: string) => T,
+  onUnavailable?: (hint?: string) => T,
 ): Promise<T> {
   const selected = getDatabaseEngineSelection();
   const engine =
@@ -44,7 +57,7 @@ export async function withPluginLoadState<T>(
       if (!onUnavailable) {
         throw error;
       }
-      return onUnavailable();
+      return onUnavailable(postgresPreparationHint(error));
     }
     return load();
   };
@@ -75,7 +88,9 @@ export async function withPluginLoadState<T>(
       includeResolved: true,
     });
     return onUnavailable(
-      ref?.source === "env" && isValidEnvSecretRefId(ref.id) ? ref.id : undefined,
+      ref?.source === "env" && isValidEnvSecretRefId(ref.id)
+        ? `Cannot resolve database.postgres.connection for plugin state. Restore the ${ref.id} environment variable if missing, check its secret provider, and retry.`
+        : undefined,
     );
   }
   return withDatabaseEngineSelection(selection, prepare);

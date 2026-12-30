@@ -17,6 +17,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { patchManifest, pluginConfig } from "./cli-lifetime.test-support.js";
 import {
   createPluginCliLoadSession,
+  loadPluginCliDescriptors,
   loadPluginCliRegistrationEntriesWithDefaults,
   resolvePluginCliRootOwnerIds,
 } from "./cli-registry-loader.js";
@@ -27,6 +28,7 @@ import { resetPluginLoaderTestStateForTest, writePlugin } from "./loader.test-fi
 import { createPluginCache, retirePluginCache, withPluginCache } from "./plugin-cache.js";
 import { nativeSize } from "./plugin-generation-artifact.admission.test-support.js";
 import { ensurePluginRegistryLoaded } from "./runtime/runtime-registry-loader.js";
+import { writeManagedNpmPlugin } from "./test-helpers/managed-npm-plugin.js";
 
 const postgres = usePostgresTestHarness("clisource");
 installDatabaseProcessRole("cli-oneshot");
@@ -181,6 +183,12 @@ module.exports = { id: "legacy-cli", register(api) {
             .spyOn(metadataState, "preparePluginMetadataMachineStateAsync")
             .mockRejectedValue(new Error("postgresql://private:secret@invalid"));
           const help = { cfg, env, primaryCommand: "skills" };
+          const disabled = { ...help, cfg: { ...cfg, plugins: { enabled: false } } };
+          expect(await resolvePluginCliRootOwnerIds(disabled)).toEqual([]);
+          expect(await loadPluginCliDescriptors(disabled)).toEqual([]);
+          const entries = await loadPluginCliRegistrationEntriesWithDefaults(disabled, "metadata");
+          expect(entries).toEqual([]);
+          expect(prepare).not.toHaveBeenCalled();
           expect(await loadPluginCliRegistrationEntriesWithDefaults(help, "metadata")).toEqual([]);
           expect(prepare).toHaveBeenCalled();
           const unavailable =
@@ -188,6 +196,23 @@ module.exports = { id: "legacy-cli", register(api) {
           await expect(
             loadPluginCliRegistrationEntriesWithDefaults({ cfg, env, primaryCommand: "memory" }),
           ).rejects.toMatchObject({ humanOutput: unavailable, machineOutput: unavailable });
+          const recovery =
+            "Use a compatible OpenClaw binary or restore the matching PostgreSQL schema and anchor; do not edit schema metadata.";
+          prepare.mockRejectedValueOnce(
+            new Error("postgresql://private:secret@invalid", {
+              cause: new Error(
+                `Read-only PostgreSQL admission requires a matching schema seal. ${recovery}`,
+              ),
+            }),
+          );
+          const admission = `Cannot read PostgreSQL plugin state. ${recovery}`;
+          await expect(
+            loadPluginCliRegistrationEntriesWithDefaults({ cfg, env, primaryCommand: "memory" }),
+          ).rejects.toMatchObject({
+            message: admission,
+            humanOutput: admission,
+            machineOutput: admission,
+          });
           expect(fs.existsSync(evaluated)).toBe(false);
         }
         await load(false);
@@ -201,6 +226,36 @@ module.exports = { id: "legacy-cli", register(api) {
         expect(
           receipts.some((receipt) => receipt.nativeArtifacts[asset]?.sizeBytes === nativeSize),
         ).toBe(true);
+        if (postgres.connection && route === "commands") {
+          const id = "managed-legacy";
+          const dir = writeManagedNpmPlugin({
+            stateDir: state.stateDir,
+            packageName: "@fixture/managed-legacy",
+            pluginId: id,
+            version: "1.0.0",
+          });
+          const marker = state.statePath("managed-evaluated");
+          fs.writeFileSync(
+            path.join(dir, "dist", "index.js"),
+            `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "1");
+module.exports = { id: "managed-legacy", register(api) {
+  api.registerCli(() => {}, { commands: ["prepared"] });
+} };`,
+          );
+          const request = {
+            cfg: { ...cfg, plugins: { allow: [id] } },
+            env: { ...env, CLI_RECEIPT_DSN: undefined },
+            primaryCommand: "prepared",
+          };
+          expect(await resolvePluginCliRootOwnerIds(request)).toBeNull();
+          await expect(loadPluginCliRegistrationEntriesWithDefaults(request)).rejects.toThrow(
+            "CLI_RECEIPT_DSN",
+          );
+          const denied = { ...request, cfg: { ...cfg, plugins: { allow: [id], deny: [id] } } };
+          expect(await resolvePluginCliRootOwnerIds(denied)).toEqual([]);
+          expect(await loadPluginCliRegistrationEntriesWithDefaults(denied)).toEqual([]);
+          expect(fs.existsSync(marker)).toBe(false);
+        }
       },
     );
   },
