@@ -48,7 +48,9 @@ Give the Gateway service a `CF_API_TOKEN` that can read and write Access policie
 }
 ```
 
-As an administrator, ask the agent to call `visitor_list` to check policy access. Do not change the account, application, policy name, or GitHub identity mapping while grants exist. Revoke them first so the old policy does not keep admitting visitors.
+As an administrator, ask the agent to call `visitor_list`. An empty list is normal before the first invitation. A successful call confirms **read access only**. The token also needs write access for `visitor_invite` to create or update the policy.
+
+Do not change the account, application, policy name, or GitHub identity mapping while grants exist. Revoke them first so the old policy does not keep admitting visitors.
 
 ### Set the visitor role
 

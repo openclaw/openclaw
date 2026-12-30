@@ -99,7 +99,7 @@ Keep the Gateway on loopback. Choose how teammates sign in:
 
 - **Everyone is on your tailnet:** use [Tailscale Serve](/gateway/tailscale) with `gateway.auth.allowTailscale` for individual Control UI sign-in.
 - **You manage sign-in through an identity provider:** use [Cloudflare Access](#production-deployment) or another [trusted proxy](/gateway/trusted-proxy-auth). Temporary [Visitor Access](#invite-guests) grants require Cloudflare Access.
-- **You want to approve individual members and devices without opening a port:** set up experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). [Invite the member](/web/remote-access#invite-someone), choose a role, then approve their request. The invite link expires after seven days, not the membership.
+- **You want to approve individual members and devices without opening a port:** set up experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). On v2, the claw owner uses an approved owner device to [invite the member](/web/remote-access#invite-someone), choose a role, and [approve the request](/web/remote-access#approve-a-request) after comparing codes. The invite link expires after seven days, not the membership.
 
 A shared [token or password](/gateway/config-gateway#gateway) signs everyone in as the owner, without individual roles or attribution.
 
@@ -479,13 +479,15 @@ Role assignments are local to each Gateway. On a release Gateway, keep the obser
 
 #### Invite guests
 
-For temporary access through Cloudflare, [build OpenClaw from source](/install#from-source). The npm release does not include Visitor Access. For someone who can already sign in and only needs one session, [invite them to that session](#participate-collaborator-policy) instead.
+**Only need to share one session?** If the person can already sign in and their role allows invited sessions, the creator or an administrator can [add them with a mention](/concepts/multi-user#mentions-that-grant-membership). Type `@`, select the person, and send the message. Use [Participate](#participate-collaborator-policy) only if they need to send messages.
+
+For temporary access through Cloudflare, [build OpenClaw from source](/install#from-source). The npm release does not include Visitor Access.
 
 1. Keep the current default (`observer` above) while you [assign roles](/gateway/operator-scopes#role-assignment) to all staff, including administrators. Check that none relies on the default.
-2. [Configure Visitor Access](/plugins/reference/visitor-access#configuration) and check the dedicated Cloudflare policy. Switch the default to the restricted visitor role **last**. Anyone with that role needs a current grant and cannot connect if the plugin is unavailable.
+2. [Configure Visitor Access](/plugins/reference/visitor-access#configuration) and verify that it can read Cloudflare Access policies. Switch the default to the restricted visitor role **last**. Anyone with that role needs a current grant and cannot connect if the plugin is unavailable.
 3. As an administrator, ask the agent to call `visitor_invite` with one verified email or GitHub login and an optional note. Send the returned `invitationText` yourself. The visitor signs in through Cloudflare with the named account. The URL alone grants nothing.
 
-A session link in the note does not share the session. The creator or an administrator can add the signed-in visitor with an @mention. Removing them from that session leaves their visitor grant intact. Use `visitor_revoke` to end the grant before it expires (14 days by default).
+A session link in the note does not share the session. Add the visitor by mention after sign-in. Removing them from that session leaves their visitor grant intact. Use `visitor_revoke` to end the grant before it expires (14 days by default).
 
 ### 4. Synchronize people with verified GitHub identities
 
