@@ -725,8 +725,8 @@ export class XaiRealtimeVoiceBridge
       this.pendingTranscriptItem = undefined;
       this.assistantTranscriptFinalized = false;
     }
-    this.pendingTranscriptItem = itemId;
-    const key = this.transcriptKey(itemId);
+    this.pendingTranscriptItem = itemId ?? this.pendingTranscriptItem;
+    const key = this.transcriptKey(this.pendingTranscriptItem);
     const prefix = this.assistantTranscript.get(key) ?? this.assistantTranscript.get("") ?? "";
     if (key && !this.assistantTranscript.has(key)) {
       this.assistantTranscript.delete("");

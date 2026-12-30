@@ -164,9 +164,15 @@ defineDiscordVoiceTests(
       },
     );
 
-    it.each([0, 4800, 5100])(
-      "stops standalone control speech only on confirmation (item at %i ms)",
-      async (elapsed) => {
+    it.each(
+      [
+        "response.text.done",
+        "response.output_text.done",
+        "response.output_audio_transcript.done",
+      ].flatMap((type) => [0, 4800, 5100].map((elapsed) => ({ type, elapsed }))),
+    )(
+      "stops standalone control speech only on confirmation ($type at $elapsed ms)",
+      async ({ type, elapsed }) => {
         const text = "Cancelled the active OpenClaw run.";
         controlRealtimeVoiceAgentRunMock.mockResolvedValueOnce({
           ok: true,
@@ -200,7 +206,7 @@ defineDiscordVoiceTests(
           bridgeParams.onEvent?.({ direction: "server", type: "response.created" });
           bridgeParams.audioSink.sendAudio(Buffer.alloc(24000, 1));
           clock.mockReturnValue(start + elapsed);
-          bridgeParams.onEvent?.({ direction: "server", type: "response.output_text.done" });
+          bridgeParams.onEvent?.({ direction: "server", type });
           bridgeParams.onTranscript?.("assistant", text, false);
           expect(realtimeSessionMock.handleBargeIn).toHaveBeenCalledTimes(before);
           clock.mockReturnValue(start + (elapsed ? 5250 : 0));

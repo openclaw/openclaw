@@ -335,7 +335,8 @@ export class DiscordRealtimeSpeakerSession {
         // Use item completion for the window, but never interrupt before the whole reply is known.
         if (
           event.direction === "server" &&
-          (event.type === "response.output_text.done" ||
+          (event.type === "response.text.done" ||
+            event.type === "response.output_text.done" ||
             event.type === "response.output_audio_transcript.done")
         ) {
           itemCompletedAt = Date.now();

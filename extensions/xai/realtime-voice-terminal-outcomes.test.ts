@@ -663,3 +663,31 @@ it.each([true, false])("handles an ID acquired between deltas (completion: %s)",
     { speaker: "assistant", text: "Hello there", final: true },
   ]);
 });
+it.each([true, false])(
+  "keeps an anonymous continuation inside its open keyed item (resume: %s)",
+  async (resume) => {
+    const text = resume ? "Hello there!" : "Hello there";
+    const result = await captureRealtimeOutcome(
+      [
+        { type: "response.output_text.delta", item_id: "a", delta: "Hello" },
+        { type: "response.output_text.delta", delta: " there" },
+        ...(resume ? [{ type: "response.output_text.delta", item_id: "a", delta: "!" }] : []),
+        { type: "response.output_text.done", item_id: "a", text },
+        terminal("completed", {
+          output: [
+            {
+              type: "message",
+              id: "a",
+              role: "assistant",
+              content: [{ type: "output_text", text }],
+            },
+          ],
+        }),
+      ],
+      { onIncompleteTranscript: vi.fn() },
+    );
+    expect(result.transcripts.filter((t) => t.final)).toEqual([
+      { speaker: "assistant", text, final: true },
+    ]);
+  },
+);
