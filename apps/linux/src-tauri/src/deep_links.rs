@@ -734,7 +734,7 @@ fn saved_registration(
     mime: &str,
     generated: &str,
     package: &str,
-    launcher: PackageLauncher,
+    launcher: &PackageLauncher,
     (xdg, gio): (&str, &str),
     (installed, portable, mut legacy_profile): (bool, bool, Option<LegacyProfile>),
     (user_cache, advertises): (&[String], bool),
@@ -1281,7 +1281,7 @@ pub(crate) fn register_linux(
         &mime,
         &generated,
         &launcher,
-        package,
+        &package,
         (
             default.as_deref().unwrap_or_default(),
             current_id.as_deref().unwrap_or_default(),
