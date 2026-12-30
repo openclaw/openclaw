@@ -26,6 +26,7 @@ export function cronOwnerAuthContext(
   entry: SessionEntry | undefined,
   key: string | undefined,
   configuredProfileId?: string,
+  hasJobPin = false,
 ) {
   if (!job?.ownerProfileId || !entry || !key) {
     return undefined;
@@ -49,7 +50,7 @@ export function cronOwnerAuthContext(
   };
   return {
     ...(foreignPin ? { configuredProfileId: undefined } : {}),
-    requesterProfileId: owner,
+    requesterProfileId: transferredOwnerAccount && hasJobPin && !foreignPin ? undefined : owner,
     isNewSession: true,
     sessionKey: key,
     sessionStore: { [key]: sessionEntry },

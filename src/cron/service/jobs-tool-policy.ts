@@ -170,7 +170,10 @@ export function applyCronSaver(params: {
   } else {
     const { unsigned: _unsigned, ...signed } = job.accessSource ?? { kind: "gateway" };
     job.accessSource = signed;
-    if (job.payload.kind === "agentTurn" && (transferred || previousJob?.ownerTransferPending)) {
+    if (
+      (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent") &&
+      (transferred || previousJob?.ownerTransferPending)
+    ) {
       job.useTransferredOwnerAccount = true;
     }
   }

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { boundSessionParticipationSchema } from "../../config/sessions/session-participation-source.js";
+import { decodeRuntimeCronJobConfig } from "./job-config-codec.js";
 import { retireSavedCronLogin } from "./saved-login-retirement.js";
 
 const login = (snapshot: Record<string, unknown>) => ({
@@ -17,11 +18,17 @@ it.each([
   {
     name: "keeps the recipient's account preference without the saved login",
     saved: {
-      ownerTransferPending: true,
+      payload: { kind: "systemEvent", text: "Daily report" },
+      ownerProfileId: "bob",
       useTransferredOwnerAccount: true,
       operatorSource: login({ profileId: "bob" }),
     },
-    retired: { ownerProfileId: "bob", useTransferredOwnerAccount: true, accessSource },
+    retired: {
+      payload: { kind: "systemEvent", text: "Daily report" },
+      ownerProfileId: "bob",
+      useTransferredOwnerAccount: true,
+      accessSource,
+    },
   },
   {
     name: "keeps a job saved with the Gateway token running for its person",
@@ -80,7 +87,9 @@ it.each([
     },
   },
 ])("$name", ({ saved, retired }) => {
-  expect(retireSavedCronLogin({ ...job, ...saved })).toEqual({ config: { ...job, ...retired } });
+  const loaded = decodeRuntimeCronJobConfig({ ...job, ...saved });
+  expect(loaded).toEqual({ config: { ...job, ...retired } });
+  expect(decodeRuntimeCronJobConfig(loaded.config)).toEqual(loaded);
 });
 
 it.each([
