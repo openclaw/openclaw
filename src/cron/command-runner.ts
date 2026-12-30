@@ -19,16 +19,20 @@ import type { CronRunDiagnostics, CronRunOutcome, CronRunStatus, CronJob } from 
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 10 * 60_000;
 const EFFECTIVELY_UNBOUNDED_TIMEOUT_MS = 2_147_483_647;
+const MAX_WHOLE_DOCUMENT_CLASSIFY_BYTES = 256 * 1024;
 const MAX_CLASSIFY_BLOCK_BYTES = 64 * 1024;
 const MAX_STREAMING_LINE_CHARS = 8 * 1024;
 const MAX_LINK_REFERENCE_DEFS = 64;
 const MAX_LINK_REFERENCE_BYTES = 16 * 1024;
+const MAX_PENDING_REF_BLOCKS = 64;
+const MAX_PENDING_REF_BYTES = 128 * 1024;
 const BLOCKQUOTE_PREFIX_RE = /^(?: {0,3}> ?)*/u;
 const CONTAINER_PREFIX_RE = /^(?: {0,3}> ?| {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)*/u;
 const LIST_CONTAINER_MARKER_RE = /(?:^|[ \t>])(?:[-*+]|\d{1,9}[.)])[ \t]+/u;
 const OPENING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
 const GFM_TABLE_DELIMITER_RE = /^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)*\|?\s*$/u;
 const LINK_REF_DEF_START_RE = /^ {0,3}\[[^\]\n]{1,256}\]:/u;
+const LINK_REF_TITLE_LINE_RE = /^ {0,3}(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))\s*$/u;
 
 function hasMeaningfulStreamOutput(stream: string): boolean {
   const preparedStream = prepareAgentRunTerminalReply({ rawText: stream });
@@ -126,12 +130,19 @@ type StreamClassifierState = {
   meaningful: boolean;
   decoder: StringDecoder;
   pendingLine: string;
+  wholeDocMode: boolean;
+  wholeDocLines: string[];
+  wholeDocBytes: number;
+  wholeDocPendingBlankLine: boolean;
   blockLines: string[];
   blockBytes: number;
   openFence: OpenFenceState | undefined;
   sawBlankLineInFence: boolean;
   linkRefDefs: string[];
   linkRefBytes: number;
+  pendingRefBlocks: string[];
+  pendingRefBlockSet: Set<string>;
+  pendingRefBytes: number;
 };
 
 function createStreamClassifierState(): StreamClassifierState {
@@ -140,12 +151,19 @@ function createStreamClassifierState(): StreamClassifierState {
     meaningful: false,
     decoder: new StringDecoder("utf8"),
     pendingLine: "",
+    wholeDocMode: true,
+    wholeDocLines: [],
+    wholeDocBytes: 0,
+    wholeDocPendingBlankLine: false,
     blockLines: [],
     blockBytes: 0,
     openFence: undefined,
     sawBlankLineInFence: false,
     linkRefDefs: [],
     linkRefBytes: 0,
+    pendingRefBlocks: [],
+    pendingRefBlockSet: new Set(),
+    pendingRefBytes: 0,
   };
 }
 
@@ -155,28 +173,46 @@ function createCronCommandOutputClassifier() {
     stderr: createStreamClassifierState(),
   };
 
+  const appendLinkRefDef = (state: StreamClassifierState, def: string) => {
+    if (
+      state.linkRefDefs.length >= MAX_LINK_REFERENCE_DEFS ||
+      state.linkRefBytes + def.length > MAX_LINK_REFERENCE_BYTES
+    ) {
+      return;
+    }
+    state.linkRefDefs.push(def);
+    state.linkRefBytes += def.length;
+  };
+
   const rememberLinkRefDefs = (state: StreamClassifierState, lines: readonly string[]) => {
     if (state.linkRefDefs.length >= MAX_LINK_REFERENCE_DEFS) {
       return;
     }
-    if (lines.length <= 4 && LINK_REF_DEF_START_RE.test(lines[0] ?? "")) {
-      const def = lines.join("\n");
-      if (state.linkRefBytes + def.length <= MAX_LINK_REFERENCE_BYTES) {
-        state.linkRefDefs.push(def);
-        state.linkRefBytes += def.length;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i] ?? "";
+      const match = LINK_REF_DEF_START_RE.exec(line);
+      if (!match) {
+        continue;
       }
-      return;
-    }
-    for (const line of lines) {
+      const defLines = [line];
+      const afterColon = line.slice(match[0].length).trim();
+      if (!afterColon && i + 1 < lines.length) {
+        const destLine = lines[i + 1] ?? "";
+        if (destLine.trim() !== "" && !LINK_REF_DEF_START_RE.test(destLine)) {
+          defLines.push(destLine);
+          i += 1;
+        }
+      }
+      if (i + 1 < lines.length) {
+        const titleLine = lines[i + 1] ?? "";
+        if (LINK_REF_TITLE_LINE_RE.test(titleLine)) {
+          defLines.push(titleLine);
+          i += 1;
+        }
+      }
+      appendLinkRefDef(state, defLines.join("\n"));
       if (state.linkRefDefs.length >= MAX_LINK_REFERENCE_DEFS) {
         return;
-      }
-      if (
-        LINK_REF_DEF_START_RE.test(line) &&
-        state.linkRefBytes + line.length <= MAX_LINK_REFERENCE_BYTES
-      ) {
-        state.linkRefDefs.push(line);
-        state.linkRefBytes += line.length;
       }
     }
   };
@@ -193,6 +229,36 @@ function createCronCommandOutputClassifier() {
     return hasMeaningfulStreamOutput(input);
   };
 
+  const recordMeaningfulOrPendingBlock = (
+    state: StreamClassifierState,
+    lines: readonly string[],
+    allowPendingRef: boolean,
+  ) => {
+    if (!allowPendingRef) {
+      state.meaningful = true;
+      return;
+    }
+    const text = lines.join("\n");
+    if (!text.includes("[") || !text.includes("]")) {
+      state.meaningful = true;
+      return;
+    }
+    rememberLinkRefDefs(state, lines);
+    if (state.pendingRefBlockSet.has(text)) {
+      return;
+    }
+    if (
+      state.pendingRefBlocks.length < MAX_PENDING_REF_BLOCKS &&
+      state.pendingRefBytes + text.length <= MAX_PENDING_REF_BYTES
+    ) {
+      state.pendingRefBlocks.push(text);
+      state.pendingRefBlockSet.add(text);
+      state.pendingRefBytes += text.length;
+      return;
+    }
+    state.meaningful = true;
+  };
+
   const flushBlock = (state: StreamClassifierState) => {
     if (state.blockLines.length === 0 || state.meaningful) {
       state.blockLines = [];
@@ -202,7 +268,7 @@ function createCronCommandOutputClassifier() {
       return;
     }
     if (hasMeaningfulBlock(state, state.blockLines)) {
-      state.meaningful = true;
+      recordMeaningfulOrPendingBlock(state, state.blockLines, !state.openFence);
     } else if (!state.openFence) {
       rememberLinkRefDefs(state, state.blockLines);
     }
@@ -241,18 +307,21 @@ function createCronCommandOutputClassifier() {
     const tail = state.blockLines.slice(-2);
     const tablePrefix = findActiveTablePrefix(prefix);
     if (hasMeaningfulBlock(state, prefix)) {
-      state.meaningful = true;
-      state.blockLines = [];
-      state.blockBytes = 0;
-      return;
+      recordMeaningfulOrPendingBlock(state, prefix, true);
+      if (state.meaningful) {
+        state.blockLines = [];
+        state.blockBytes = 0;
+        return;
+      }
+    } else {
+      rememberLinkRefDefs(state, prefix);
     }
-    rememberLinkRefDefs(state, prefix);
     const nextLines = tablePrefix ? [...tablePrefix, ...tail] : tail;
     state.blockLines = nextLines;
     state.blockBytes = nextLines.reduce((sum, entry) => sum + entry.length + 1, 0);
   };
 
-  const pushCompleteLine = (state: StreamClassifierState, line: string) => {
+  const pushStreamingLine = (state: StreamClassifierState, line: string) => {
     if (state.meaningful) {
       return;
     }
@@ -293,6 +362,54 @@ function createCronCommandOutputClassifier() {
     compactBlockIfNeeded(state);
   };
 
+  const transitionToStreaming = (state: StreamClassifierState) => {
+    const buffered = state.wholeDocLines;
+    const hadPendingBlank = state.wholeDocPendingBlankLine;
+    state.wholeDocMode = false;
+    state.wholeDocLines = [];
+    state.wholeDocBytes = 0;
+    state.wholeDocPendingBlankLine = false;
+    for (const bufferedLine of buffered) {
+      pushStreamingLine(state, bufferedLine);
+      if (state.meaningful) {
+        return;
+      }
+    }
+    if (hadPendingBlank) {
+      pushStreamingLine(state, "");
+    }
+  };
+
+  const pushCompleteLine = (state: StreamClassifierState, line: string) => {
+    if (state.meaningful) {
+      return;
+    }
+    if (state.wholeDocMode) {
+      if (line.trim() === "") {
+        if (state.wholeDocLines.length > 0) {
+          state.wholeDocPendingBlankLine = true;
+        }
+        return;
+      }
+      const blankBytes = state.wholeDocPendingBlankLine ? 1 : 0;
+      const nextBytes = state.wholeDocBytes + blankBytes + line.length + 1;
+      if (nextBytes <= MAX_WHOLE_DOCUMENT_CLASSIFY_BYTES) {
+        if (state.wholeDocPendingBlankLine) {
+          state.wholeDocLines.push("");
+          state.wholeDocPendingBlankLine = false;
+        }
+        state.wholeDocLines.push(line);
+        state.wholeDocBytes = nextBytes;
+        return;
+      }
+      transitionToStreaming(state);
+      if (state.meaningful) {
+        return;
+      }
+    }
+    pushStreamingLine(state, line);
+  };
+
   const consumeText = (state: StreamClassifierState, text: string) => {
     if (!text || state.meaningful) {
       return;
@@ -308,8 +425,22 @@ function createCronCommandOutputClassifier() {
       }
     }
     if (trailing.trim() === "") {
-      state.pendingLine = trailing.length > 16 ? "    " : trailing;
+      state.pendingLine = trailing.length > 64 ? "    " : trailing;
       return;
+    }
+    if (
+      state.wholeDocMode &&
+      state.wholeDocBytes + trailing.length <= MAX_WHOLE_DOCUMENT_CLASSIFY_BYTES
+    ) {
+      state.pendingLine = trailing;
+      return;
+    }
+    if (state.wholeDocMode) {
+      transitionToStreaming(state);
+      if (state.meaningful) {
+        state.pendingLine = "";
+        return;
+      }
     }
     let pending = trailing;
     while (pending.length > MAX_STREAMING_LINE_CHARS) {
@@ -322,11 +453,7 @@ function createCronCommandOutputClassifier() {
       }
       const segment = window.slice(0, lastWhitespace);
       if (segment.trim() !== "") {
-        if (state.openFence || state.blockLines.length > 0) {
-          pushCompleteLine(state, segment);
-        } else if (hasMeaningfulBlock(state, [segment])) {
-          state.meaningful = true;
-        }
+        pushStreamingLine(state, segment);
         if (state.meaningful) {
           state.pendingLine = "";
           return;
@@ -365,10 +492,31 @@ function createCronCommandOutputClassifier() {
       pushCompleteLine(state, state.pendingLine);
     }
     state.pendingLine = "";
-    if (!state.meaningful) {
-      flushBlock(state);
+    if (state.meaningful) {
+      return true;
     }
-    return state.meaningful;
+    if (state.wholeDocMode) {
+      const wholeDoc = state.wholeDocLines.join("\n");
+      state.wholeDocLines = [];
+      state.wholeDocBytes = 0;
+      state.meaningful = hasMeaningfulStreamOutput(wholeDoc);
+      return state.meaningful;
+    }
+    flushBlock(state);
+    if (state.meaningful) {
+      return true;
+    }
+    for (const pendingBlock of state.pendingRefBlocks) {
+      const input =
+        state.linkRefDefs.length > 0
+          ? `${state.linkRefDefs.join("\n")}\n\n${pendingBlock}`
+          : pendingBlock;
+      if (hasMeaningfulStreamOutput(input)) {
+        state.meaningful = true;
+        return true;
+      }
+    }
+    return false;
   };
 
   return { onOutputChunk, hasMeaningfulOutput };

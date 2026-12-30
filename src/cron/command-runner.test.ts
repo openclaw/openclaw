@@ -596,6 +596,114 @@ it.each([
     expectedTruncated: true,
   },
   {
+    label: "clipped forward reference link resolving to HEARTBEAT_OK stays silent",
+    script:
+      'process.stdout.write("[HEARTBEAT_OK][status]\\n\\n[status]: https://example.test/status\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "s]: https://example.test/status",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "clipped forward reference link across 70KiB blank lines stays silent",
+    script:
+      'process.stdout.write("[HEARTBEAT_OK][status]\\n" + "\\n".repeat(70000) + "[status]: https://example.test/status\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "s]: https://example.test/status",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "clipped forward reference link with visible label stays eligible",
+    script:
+      'process.stdout.write("[Backup complete][status]\\n\\n[status]: https://example.test/status\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "s]: https://example.test/status",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
+    label: "streamed over-256KiB forward reference link resolving to HEARTBEAT_OK stays silent",
+    script:
+      'process.stdout.write("[HEARTBEAT_OK][status]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n[status]: https://example.test/status\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "s]: https://example.test/status",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "streamed over-256KiB multiline forward reference link stays silent",
+    script:
+      'process.stdout.write("[HEARTBEAT_OK][status]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n[status]:\\n  https://example.test/status\\n  \\"ok\\"\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: 'ps://example.test/status\n  "ok"',
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "streamed over-256KiB forward reference link with visible label stays eligible",
+    script:
+      'process.stdout.write("[Backup complete][status]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n[status]: https://example.test/status\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "s]: https://example.test/status",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
+    label: "streamed over-256KiB unresolved reference link stays eligible",
+    script:
+      'process.stdout.write("[HEARTBEAT_OK][status]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000));',
+    outputMaxBytes: 32,
+    expectedSummary: "AT_OK\nHEARTBEAT_OK\nHEARTBEAT_OK",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
+    label: "streamed over-256KiB unsafe forward reference image stays silent",
+    script:
+      'process.stdout.write("![][bad]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n[bad]: javascript:alert(1)\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "_OK\n\n[bad]: javascript:alert(1)",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "streamed over-256KiB renderable forward reference image stays eligible",
+    script:
+      'process.stdout.write("![][chart]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n[chart]: https://example.test/chart.png\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "https://example.test/chart.png",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
+    label: "streamed over-256KiB HEARTBEAT_OK Markdown table stays silent",
+    script:
+      'process.stdout.write("| HEARTBEAT_OK |\\n| --- |\\n" + "| HEARTBEAT_OK |\\n".repeat(25000));',
+    outputMaxBytes: 64,
+    expectedSummary: "ARTBEAT_OK |\n| HEARTBEAT_OK |\n| HEARTBEAT_OK |\n| HEARTBEAT_OK |",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label: "streamed over-256KiB HEARTBEAT_OK Markdown table ending in report row stays eligible",
+    script:
+      'process.stdout.write("| HEARTBEAT_OK |\\n| --- |\\n" + "| HEARTBEAT_OK |\\n".repeat(25000) + "| Backup complete |\\n");',
+    outputMaxBytes: 64,
+    expectedSummary: "BEAT_OK |\n| HEARTBEAT_OK |\n| HEARTBEAT_OK |\n| Backup complete |",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
+    label: "clipped reasoning block followed by NO_REPLY stays silent",
+    script:
+      'process.stdout.write("<think>\\nBackup complete\\n\\nstill thinking\\n</think>\\n\\nNO_REPLY\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: undefined,
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
     label: "clipped action-critical stdout line followed by whitespace stays eligible",
     script:
       'process.stdout.write("Visit https://example.com/device and enter code ABCD-EFGH\\n" + " ".repeat(128));',

@@ -2921,6 +2921,71 @@ describe("buildGatewayCronService", () => {
           delivery: { mode: "none" },
         });
         await state.cron.run(clippedBlankLinesTableCommand.id, "force");
+
+        const clippedForwardRefHeartbeatCommand = await state.cron.add({
+          name: "clipped-forward-ref-heartbeat-command",
+          agentId: "main",
+          enabled: true,
+          deleteAfterRun: false,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: {
+            kind: "command",
+            argv: [
+              process.execPath,
+              "-e",
+              'process.stdout.write("[HEARTBEAT_OK][status]\\n\\n[status]: https://example.test/status\\n")',
+            ],
+            outputMaxBytes: 32,
+          },
+          delivery: { mode: "none" },
+        });
+        await state.cron.run(clippedForwardRefHeartbeatCommand.id, "force");
+
+        const clippedReportSilentPreviewNoneCommand = await state.cron.add({
+          name: "clipped-report-silent-preview-none",
+          agentId: "main",
+          enabled: true,
+          deleteAfterRun: false,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: {
+            kind: "command",
+            argv: [
+              process.execPath,
+              "-e",
+              'process.stdout.write("Backup complete\\n" + " ".repeat(128) + "\\nNO_REPLY\\n")',
+            ],
+            outputMaxBytes: 24,
+          },
+          delivery: { mode: "none" },
+        });
+        await state.cron.run(clippedReportSilentPreviewNoneCommand.id, "force");
+
+        const announceCallsBeforeSilentPreview = mocks.announce.mock.calls.length;
+        const clippedReportSilentPreviewAnnounceCommand = await state.cron.add({
+          name: "clipped-report-silent-preview-announce",
+          agentId: "main",
+          enabled: true,
+          deleteAfterRun: false,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: {
+            kind: "command",
+            argv: [
+              process.execPath,
+              "-e",
+              'process.stdout.write("Backup complete\\n" + " ".repeat(128) + "\\nNO_REPLY\\n")',
+            ],
+            outputMaxBytes: 24,
+          },
+          delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
+        });
+        await state.cron.run(clippedReportSilentPreviewAnnounceCommand.id, "force");
+        expect(mocks.announce.mock.calls.length).toBe(announceCallsBeforeSilentPreview);
       },
       {
         broadcast: (event, payload, opts) => {
@@ -2936,7 +3001,7 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(21);
+    expect(finished).toHaveLength(24);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
@@ -3064,6 +3129,45 @@ describe("buildGatewayCronService", () => {
     expect(
       (finished[20]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
     ).not.toHaveProperty("hasOutput");
+    expect(finished[21]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(
+      (finished[21]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
+    ).not.toHaveProperty("hasOutput");
+    expect(finished[22]?.opts).toMatchObject({
+      cronNotification: { hasOutput: true, effectiveAgentId: "main" },
+    });
+    expect(finished[23]?.payload).toMatchObject({
+      deliveryStatus: "not-delivered",
+      deliverySuppressionReason: "silent",
+      completionStatus: "succeeded",
+    });
+    expect(finished[23]?.opts).toMatchObject({
+      cronNotification: { hasOutput: true, effectiveAgentId: "main" },
+    });
+    const { resolveEventNotificationIntent } = await import("./notification-intent.js");
+    expect(
+      resolveEventNotificationIntent(
+        "cron",
+        finished[21]?.payload,
+        finished[21]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
+      ),
+    ).toBeNull();
+    expect(
+      resolveEventNotificationIntent(
+        "cron",
+        finished[22]?.payload,
+        finished[22]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
+      ),
+    ).toMatchObject({ category: "scheduled-task-finished" });
+    expect(
+      resolveEventNotificationIntent(
+        "cron",
+        finished[23]?.payload,
+        finished[23]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
+      ),
+    ).toMatchObject({ category: "scheduled-task-finished" });
   });
 
   it("keeps restart-resume history bookkeeping out of cronNotification eligibility", async () => {

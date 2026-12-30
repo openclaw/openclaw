@@ -563,13 +563,14 @@ export function buildGatewayCronService(params: {
       const hasCommandOutput =
         result.hasFinalOutput !== undefined
           ? result.hasFinalOutput
-          : normalizeCronCompletionText(result.summary) !== undefined;
+          : !silent &&
+            suppressionReason === undefined &&
+            normalizeCronCompletionText(result.summary) !== undefined;
       const hasFinalOutput =
         result.status === "ok" &&
-        !silent &&
-        suppressionReason === undefined &&
         result.result?.outcome !== "no_change" &&
-        (hasCommandOutput || normalizedResultSummary !== undefined);
+        (hasCommandOutput ||
+          (!silent && suppressionReason === undefined && normalizedResultSummary !== undefined));
       return { ...result, ...completion, hasFinalOutput };
     },
     sendCronWebhook: async ({ job, event, abortSignal, onDeliveryState, assertCurrent }) => {
