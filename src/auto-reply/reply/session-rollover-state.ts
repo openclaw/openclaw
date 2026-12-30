@@ -33,7 +33,6 @@ export function resolveReplySessionRolloverState(
     fastMode: entry.fastMode,
     contextWindow: entry.contextWindow,
     toolOverrides: entry.toolOverrides,
-    elevatedLevel: entry.elevatedLevel,
     sendPolicy: entry.sendPolicy,
     queueMode: entry.queueMode,
     queueDebounceMs: entry.queueDebounceMs,

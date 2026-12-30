@@ -8,7 +8,6 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import { initSessionState } from "./session.js";
 
-// Saved session settings that the Gateway reset (`sessions.reset`) also keeps.
 const preferences = {
   fastMode: true,
   contextWindow: "200k",
@@ -18,7 +17,6 @@ const preferences = {
   queueDebounceMs: 2500,
   queueCap: 7,
   queueDrop: "summarize",
-  elevatedLevel: "off",
 } as const;
 
 describe("reply session rollover", () => {
@@ -32,7 +30,6 @@ describe("reply session rollover", () => {
       const cfg: OpenClawConfig = { session: { reset: { mode: "idle", idleMinutes: 1 } } };
       await state.writeConfig(cfg);
       await captureRuntimeConfigAsyncReader()();
-      // Explicit commands reset a fresh session; the ordinary turn crosses the idle boundary.
       const lastActivity = resetTriggered ? Date.now() : Date.now() - 120_000;
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey },
