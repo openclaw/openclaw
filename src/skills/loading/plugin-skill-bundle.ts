@@ -14,7 +14,7 @@ import {
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
   SKILL_LIBRARY_MAX_TREE_ENTRIES,
 } from "../library/bundle.js";
-import { isDirectorySkillInstruction } from "../lifecycle/clawhub-store.js";
+import { isDirectorySkillInstruction } from "./skill-root-discovery.js";
 
 export function validatePluginSkillPath(value: string): void {
   const parts = value.split("/");

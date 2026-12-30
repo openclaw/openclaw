@@ -2,6 +2,7 @@ import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Value } from "typebox/value";
 import {
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
@@ -44,13 +45,13 @@ import {
   captureSkillLibraryPreparation,
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
-import { isDirectorySkillInstruction } from "../lifecycle/clawhub-store.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
 import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import { readSkillSourceInstall } from "../loading/skill-entry-metadata.js";
 import { shouldSyncSkillPath } from "../loading/skill-paths.js";
 import { mapSkillsPromptCatalog } from "../loading/skill-prompt-catalog.js";
 import { formatSkillsForPromptBounded } from "../loading/skill-prompt-limits.js";
+import { isDirectorySkillInstruction } from "../loading/skill-root-discovery.js";
 import { resolveSkillTelemetrySource } from "../loading/source.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../skill-file-host.js";
 import { SkillLibraryError } from "../skill-library-error.js";
@@ -302,6 +303,8 @@ export async function prepareSkillResourceDelivery(
   }
   const deliveredCandidates = [...required, ...discovery];
   const deliverySlots = Math.max(SKILL_RESOURCE_MAX_SKILLS, required.length);
+  const descriptionSchema =
+    SkillResourceDeliverySchema.properties.skills.items.properties.description;
   let manifests: Awaited<ReturnType<typeof readSkillLibrarySelectionManifests>>;
   for (const [index, skill] of deliveredCandidates.entries()) {
     if (skills.length === deliverySlots) {
@@ -410,7 +413,12 @@ export async function prepareSkillResourceDelivery(
           false) ||
         explicitlySelected,
       ...(skill.displayName ? { displayName: skill.displayName } : {}),
-      description: skill.description,
+      description: isDirectorySkillInstruction(skill.filePath)
+        ? skill.description
+        : truncateUtf16Safe(
+            skill.description,
+            descriptionSchema.maxLength ?? skill.description.length,
+          ),
       revision: bundle.revision,
       files: bundle.files.map(({ path: filePath, bytes, executable }) => {
         const text = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;

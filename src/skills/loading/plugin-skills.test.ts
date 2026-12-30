@@ -22,9 +22,11 @@ import type {
 import { createPluginCache, withPluginCache } from "../../plugins/plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
+import { closeSkillsWatchers } from "../runtime/refresh.js";
 import { captureWarningLogger } from "./loading.test-support.js";
 import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
+import { syncWorkspaceSkills } from "./workspace-skill-sync.runtime.js";
 
 const hoisted = vi.hoisted(() => {
   const loadManifestRegistry = vi.fn();
@@ -139,6 +141,7 @@ beforeEach(async () => {
   f = await fixture();
 });
 afterEach(async () => {
+  await closeSkillsWatchers(true);
   clearPluginMetadataLifecycleCaches();
   hoisted.loadPluginManifestRegistryForInstalledIndex.mockReset();
   hoisted.loadPluginMetadataSnapshot.mockClear();
@@ -330,7 +333,7 @@ describe("resolvePluginSkillRoots", () => {
       false,
     ]);
   });
-  it("discovers ordinary flat agents without legacy markers or sibling previews", async () => {
+  it("keeps flat agents file scoped through discovery, preview and sandbox staging", async () => {
     const agents = path.join(f.p, "agents");
     await fs.mkdir(agents);
     const body = "---\nname: reviewer\ndescription: Review code\n---\nReview instructions.\n";
@@ -365,6 +368,23 @@ describe("resolvePluginSkillRoots", () => {
     await expect(readPluginSkill(plugin, "reviewer", { path: "skills.md" })).rejects.toThrow(
       "Plugin skill file not found",
     );
+    const target = path.join(f.w, "sandbox");
+    const staged = path.join(target, "skills", "agents");
+    await fs.mkdir(staged, { recursive: true });
+    await fs.writeFile(path.join(staged, "retained.md"), "Unselected cached instruction.\n");
+    const usage = await syncWorkspaceSkills({
+      sourceWorkspaceDir: f.w,
+      targetWorkspaceDir: target,
+      config: { ...f.config, skills: { load: { watch: false } } },
+      skillFilter: ["reviewer"],
+      managedSkillsDir: path.join(f.w, "empty-managed"),
+      bundledSkillsDir: path.join(f.w, "empty-bundled"),
+      pluginSkillsDir: f.m,
+      readOnlyTarget: true,
+    });
+    expect(usage.map((entry) => entry.readPath)).toEqual([path.join(staged, "reviewer.md")]);
+    expect(await fs.readdir(staged)).toEqual(["reviewer.md"]);
+    expect(await fs.readFile(path.join(staged, "reviewer.md"), "utf8")).toBe(body);
   });
   it.each([
     ["agent", "shared-guide", "a-alias"],

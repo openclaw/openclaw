@@ -6,8 +6,8 @@ import {
   resolveAgentWorkdirSandboxSkillsRoot,
 } from "../../shared/sandbox-workspace-paths.js";
 import { resolveExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
-import { isDirectorySkillInstruction } from "../../skills/lifecycle/clawhub-store.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
+import { isDirectorySkillInstruction } from "../../skills/loading/skill-root-discovery.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
 import type {

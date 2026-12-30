@@ -422,11 +422,13 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it("omits a removed discovery-only flat instruction without losing its sibling", async () => {
+it("delivers long flat descriptions and skips stale instructions", async () => {
   const directory = path.join(workspace, "agents");
   await fs.mkdir(directory);
+  const description = `${"x".repeat(1023)}🦞${"x".repeat(403)}`;
+  const flatMarkdown = markdown.replace("Workspace procedure", description);
   for (const name of ["healthy", "stale"]) {
-    await fs.writeFile(path.join(directory, `${name}.md`), markdown);
+    await fs.writeFile(path.join(directory, `${name}.md`), flatMarkdown);
   }
   const snapshot = await buildSkillSnapshot(workspace, {
     entries: loadSkillRootRecords({
@@ -439,10 +441,14 @@ it("omits a removed discovery-only flat instruction without losing its sibling",
   });
   releases.push(() => closeSkillsWatchers(true));
   expect(snapshot.resolvedSkills).toEqual([]);
-  expect((await prepare(snapshot))?.skills.map((skill) => skill.name)).toEqual([
-    "healthy",
-    "stale",
-  ]);
+  const initial = (await prepare(snapshot))!;
+  expect(initial.skills.map((skill) => skill.name)).toEqual(["healthy", "stale"]);
+  for (const skill of initial.skills) {
+    expect(skill.description).toBe("x".repeat(1023));
+    const bundle = prepareSkillBundle(skill.files);
+    expect(bundle.files.map((file) => file.path)).toEqual(["SKILL.md"]);
+    expect(bundle.files[0]?.bytes).toEqual(Buffer.from(flatMarkdown));
+  }
   const missing = path.join(directory, "stale.md");
   await fs.unlink(missing);
   await expect(prepare(snapshot)).resolves.toMatchObject({ skills: [{ name: "healthy" }] });

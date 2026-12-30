@@ -1,6 +1,6 @@
 import path from "node:path";
-import { isDirectorySkillInstruction } from "../lifecycle/clawhub-store.js";
 import type { Skill } from "../loading/skill-contract.js";
+import { isDirectorySkillInstruction } from "../loading/skill-root-discovery.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import type { SkillEntry, SkillSnapshot } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";

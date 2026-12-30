@@ -9,7 +9,6 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
-  isDirectorySkillInstruction,
   readClawHubSkillsLockfileStatusSync,
 } from "../lifecycle/clawhub-store.js";
 import type { LocalSkillLoadDiagnostic } from "./local-loader.js";
@@ -55,6 +54,11 @@ type SkillDiscoveryBudget = {
   remainingRawEntries: number;
   truncated: boolean;
 };
+
+export function isDirectorySkillInstruction(filePath: string): boolean {
+  const name = path.win32.basename(filePath).toLowerCase();
+  return CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((marker) => marker.toLowerCase() === name);
+}
 
 export function resolveSkillDiscoveryLimits(config?: OpenClawConfig): ResolvedSkillDiscoveryLimits {
   const limits = config?.skills?.limits;
