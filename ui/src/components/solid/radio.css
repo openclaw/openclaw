@@ -30,18 +30,18 @@
 }
 
 :is(span, input[type="radio"]).oc-radio[data-checked],
-:is(span, input[type="radio"]).oc-radio:checked {
+input[type="radio"].oc-radio:checked {
   border-color: var(--accent);
   background: var(--accent);
 }
 
 :is(span, input[type="radio"]).oc-radio[data-checked]::after,
-:is(span, input[type="radio"]).oc-radio:checked::after {
+input[type="radio"].oc-radio:checked::after {
   transform: scale(1);
 }
 
 :is(span, input[type="radio"]).oc-radio[data-disabled],
-:is(span, input[type="radio"]).oc-radio:disabled {
+input[type="radio"].oc-radio:disabled {
   opacity: 0.5;
 }
 
@@ -72,7 +72,7 @@
   }
 
   :is(span, input[type="radio"]).oc-radio[data-checked],
-  :is(span, input[type="radio"]).oc-radio:checked {
+  input[type="radio"].oc-radio:checked {
     border-color: Highlight;
     background: Highlight;
   }

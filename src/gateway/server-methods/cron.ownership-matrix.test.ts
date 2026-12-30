@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   bindCronManagementGrant,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import { clearAgentHarnesses, registerAgentHarness } from "../../agents/harness/registry.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { withCronManagementCaller } from "../../agents/tools/cron-tool.management.test-support.js";
 import {
@@ -18,17 +20,24 @@ import {
 } from "../../cron/run-authority.js";
 import { createCronStoreHarness } from "../../cron/service.test-harness.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
+import { makeCronStreamSandboxTarget } from "../../cron/stream-sandbox.test-support.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
+import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
+import { createServiceCronHost } from "../../plugins/services.test-support.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   createCronCreatorAuthorityRunScope,
   mintCronCreatorAuthorityGrant,
   revokeCronCreatorAuthorityRunScope,
 } from "../cron-creator-authority-grant.js";
+import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { cronJobMatchesDeclarationScope, readCronCallerScope } from "./cron-caller-scope.js";
 import { createReadService } from "./cron-read.test-support.js";
 import {
@@ -198,6 +207,145 @@ describe("cron ownership access matrix", () => {
   });
   afterEach(() => resetPluginRuntimeStateForTest());
 
+  describe.each(["guard", "locked update"])("at the %s", (boundary) => {
+    async function expectHostRefusal(
+      setup: (profileId: string) => {
+        job: CronJob;
+        changed: CronStoredJob;
+        patch: CronJobPatch;
+      },
+    ) {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async () => {
+          const profileId = ensureProfileForEmail("owner@example.test").id;
+          const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
+          const { job, changed, patch } = setup(profileId);
+          const context = createCronTestContext(changed, getRuntimeConfig);
+          context.cron.readJob.mockResolvedValue(job);
+          if (boundary === "locked update") {
+            context.cron.getJob.mockReturnValue(job);
+          }
+          const { respond } = await invokeCron(
+            "cron.update",
+            { id: job.id, patch },
+            { context, client },
+          );
+          expect(respond.mock.calls[0]?.[2]).toMatchObject({
+            code: "FORBIDDEN",
+            message: expect.stringContaining("Ask an administrator with operator.admin"),
+          });
+          expect(context.cron.updateWithPrecondition).toHaveBeenCalledTimes(
+            boundary === "guard" ? 0 : 1,
+          );
+          expect(context.committedUpdates).toEqual([]);
+        },
+      );
+    }
+
+    it("rejects activation when a host stream replaces an ordinary job", async () => {
+      await expectHostRefusal((ownerProfileId) => {
+        const job = createCronJob({ ownerProfileId, enabled: true });
+        return {
+          job,
+          changed: {
+            ...job,
+            schedule: { kind: "stream", command: ["fixture"] },
+            state: { streamRestartExhausted: true },
+          },
+          patch: { enabled: true },
+        };
+      });
+    });
+
+    it("rejects an unfiltered agent selection when an ordinary job becomes a host job", async () => {
+      await expectHostRefusal((ownerProfileId) => {
+        const job = createCronJob({ ownerProfileId, agentId: "main", enabled: false });
+        return {
+          job,
+          changed: { ...job, schedule: { kind: "on-exit", command: "fixture" } },
+          patch: { agentId: job.agentId, enabled: false },
+        };
+      });
+    });
+
+    it.each(["agentTurn", "systemEvent"] as const)(
+      "blocks a raw name change when an ordinary %s becomes a host watcher",
+      async (kind) => {
+        await expectHostRefusal((ownerProfileId) => {
+          const job = createCronJob({
+            ownerProfileId,
+            ...(kind === "systemEvent"
+              ? { sessionTarget: "main" as const, payload: { kind, text: "Fixture" } }
+              : {}),
+          });
+          return {
+            job,
+            changed: { ...job, schedule: { kind: "on-exit", command: "fixture" } },
+            patch: { name: "Renamed" },
+          };
+        });
+      },
+    );
+
+    it("rechecks captured host tool provenance", async () => {
+      await expectHostRefusal((ownerProfileId) => {
+        const job = createCronJob({
+          ownerProfileId,
+          enabled: false,
+          schedule: { kind: "on-exit", command: "fixture" },
+        });
+        return {
+          job,
+          changed: {
+            ...job,
+            toolsAllowProvenance: {
+              version: 1,
+              source: "final-executable-surface",
+              callerOrigin: { kind: "unknown" },
+            },
+          },
+          patch: { payload: job.payload, description: "Edited" },
+        };
+      });
+    });
+  });
+
+  it("checks the owner and host execution again when committing a manual run", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const profileId = ensureProfileForEmail("owner@example.test").id;
+      const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
+      const job = createCronJob({ ownerProfileId: profileId });
+      const context = createCronTestContext(job, getRuntimeConfig);
+      const run = () => invokeCron("cron.run", { id: job.id }, { context, client });
+      expectCronReply((await run()).respond, expect.objectContaining({ enqueued: true }));
+      for (const changed of [
+        { ownerProfileId: ensureGatewayOwnerProfile("Shared").id },
+        { payload: { kind: "command", argv: ["fixture"] } },
+        { schedule: { kind: "on-exit", command: "fixture" } },
+        { schedule: { kind: "stream", command: ["fixture"] } },
+      ] satisfies Partial<CronJob>[]) {
+        context.cron.getJob.mockReturnValueOnce({ ...job, ...changed });
+        const reply = (await run()).respond.mock.calls[0];
+        expect(reply?.[0]).toBe(false);
+        if (!("ownerProfileId" in changed)) {
+          expect(reply?.[2]).toMatchObject({
+            code: "FORBIDDEN",
+            message: expect.stringContaining("Ask an administrator with operator.admin"),
+          });
+        }
+      }
+      const stream: CronStoredJob = {
+        ...job,
+        schedule: { kind: "stream", command: ["fixture"] },
+        streamSandbox: makeCronStreamSandboxTarget(),
+      };
+      context.cron.getJob.mockReturnValue(stream);
+      context.cron.readJob.mockResolvedValue(stream);
+      expectCronReply((await run()).respond, expect.objectContaining({ enqueued: true }));
+    });
+  });
+
   it.each([
     "model",
     "model-local",
@@ -328,6 +476,93 @@ describe("cron ownership access matrix", () => {
       expect(stored.createdActor).toEqual(seeded.createdActor);
       expect(stored.sessionTarget).toBe(seeded.sessionTarget);
       expect(stored.scheduledToolPolicy).toEqual(seeded.scheduledToolPolicy);
+    });
+  });
+
+  it("lets only the owner or an administrator start a run approved for the owner's personal account", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      registerAgentHarness({
+        id: "codex",
+        label: "Codex",
+        supports: () => ({ supported: false }),
+        runAttempt: async () => {
+          throw new Error("not used");
+        },
+        resolveScheduledAuthProfileId: async (authority) =>
+          typeof authority.payload.account === "string" ? authority.payload.account : undefined,
+      });
+      onTestFinished(clearAgentHarnesses);
+      const owner = ensureProfileForEmail("owner@example.test").id;
+      const chat = "agent:main:dashboard:owner-chat";
+      const jobFor = (account: string): CronStoredJob => ({
+        ...createCronJob({ ownerProfileId: owner, scheduledToolPolicy: policy(chat) }),
+        owner: { agentId: "main", sessionKey: chat, accountId: "default" },
+        runtimeAuthority: {
+          version: 1,
+          runtimeId: "codex",
+          namespace: "codex.apps",
+          payload: { account },
+        },
+      });
+      const agentFor = (profileId: string | undefined, scopes = ["operator.write"]) => {
+        const client = createCronCallerClient("main", "default", chat);
+        return profileId
+          ? {
+              ...client,
+              internal: {
+                ...client.internal,
+                operatorRunAuthority: createTestOperatorAuthority({
+                  profileId,
+                  canonicalIdentity: { profileId },
+                  scopes,
+                }),
+              },
+            }
+          : client;
+      };
+      const run = async (job: CronStoredJob, client: GatewayClient) =>
+        (
+          await invokeCron(
+            "cron.run",
+            { id: job.id },
+            { context: createCronTestContext(job, getRuntimeConfig), client },
+          )
+        ).respond.mock.calls[0];
+      const personal = jobFor(`personal:${owner}:00000000-0000-4000-8000-000000000001`);
+      for (const client of [agentFor(undefined), agentFor("teammate")]) {
+        expect(await run(personal, client)).toMatchObject([
+          false,
+          undefined,
+          { code: "FORBIDDEN", message: expect.stringContaining("owner's personal account") },
+        ]);
+      }
+      for (const client of [
+        agentFor(owner),
+        agentFor("administrator", ["operator.admin"]),
+        createOperatorClient({ profileId: owner, scopes: ["operator.write"] }),
+        createOperatorClient({ profileId: "administrator", scopes: ["operator.admin"] }),
+      ]) {
+        expect((await run(personal, client))?.[0]).toBe(true);
+      }
+      expect((await run(jobFor("openai:shared"), agentFor("teammate")))?.[0]).toBe(true);
+      const inChat: CronStoredJob = { ...personal, sessionTarget: `session:${chat}` };
+      expect((await run(inChat, agentFor("teammate")))?.[0]).toBe(true);
+      const host = createServiceCronHost();
+      vi.mocked(host.readJob).mockResolvedValue(inChat);
+      vi.mocked(host.enqueueRun).mockResolvedValue({ ok: true, enqueued: true, runId: "nudge" });
+      const service = createPluginServiceCronGetter({
+        getCron: () => host,
+        lease: createPluginRuntimeCapabilityLease("workboard"),
+        isStopping: () => false,
+        pluginId: "workboard",
+      })();
+      await expect(service?.enqueueRun?.(inChat.id, "if-enabled")).resolves.toMatchObject({
+        enqueued: true,
+      });
+      vi.mocked(host.readJob).mockResolvedValue(personal);
+      await expect(service?.enqueueRun?.(personal.id, "if-enabled")).rejects.toThrow(
+        "owner's personal account",
+      );
     });
   });
 

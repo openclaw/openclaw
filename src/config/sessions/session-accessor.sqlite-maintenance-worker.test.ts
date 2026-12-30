@@ -59,6 +59,13 @@ import {
 import * as reclamationRun from "./session-accessor.sqlite-reclamation-run.js";
 import * as reclamation from "./session-accessor.sqlite-reclamation.js";
 import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { readRetainedSessionColdFiles } from "./session-cold-storage-reset-files.js";
+import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
+import {
+  maintenanceConfig as coldStorageConfig,
+  setTranscriptActivity,
+} from "./session-cold-storage.test-support.js";
 import { registerSessionMaintenancePreserveKeysProvider } from "./store-maintenance-preserve.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -763,8 +770,21 @@ it("preserves committed statistics and Worker reuse after a retired predicate", 
       database.db
         .prepare("SELECT stat FROM sqlite_stat1 WHERE idx = ?")
         .get("idx_agent_session_nodes_updated_at");
+    const readWindowStatistics = () =>
+      database.db
+        .prepare("SELECT stat FROM sqlite_stat1 WHERE idx = ?")
+        .get("idx_agent_session_windows_updated_at");
+    const readTranscriptStatistics = () =>
+      database.db.prepare("SELECT stat FROM sqlite_stat1 WHERE tbl = ?").get("transcript_events");
     expect(readStatistics()).toEqual({ stat: expect.stringMatching(/^1\b/u) });
+    expect(readWindowStatistics()).toEqual({ stat: expect.stringMatching(/^1\b/u) });
+    expect(readTranscriptStatistics()).toBeUndefined();
     seed("agent:main:statistics-second", "second");
+    database.db
+      .prepare(
+        "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("second", 0, '{"type":"session","id":"second"}', Date.now());
     let current = true;
     const fault = new Error("synthetic post-commit retired predicate");
     const reload = vi.spyOn(database.db, "exec");
@@ -784,6 +804,8 @@ it("preserves committed statistics and Worker reuse after a retired predicate", 
     expect(result).toEqual({ kind: "maintenance-statistics", value: true });
     expect(first.workerThreadId).toEqual(expect.any(Number));
     expect(readStatistics()).toEqual({ stat: expect.stringMatching(/^2\b/u) });
+    expect(readWindowStatistics()).toEqual({ stat: expect.stringMatching(/^2\b/u) });
+    expect(readTranscriptStatistics()).toBeUndefined();
     expect(reload.mock.calls).toEqual([]);
     expect(database.db.prepare("PRAGMA analysis_limit").get()).toEqual({ analysis_limit: 37 });
     reload.mockRestore();
@@ -829,6 +851,42 @@ it("invalidates the retained maintenance age when a worker commits a backdate", 
     await maintain(active, "after managed backdate", policy, {}, (result) => result.archived === 1);
     expect(loadSessionEntry(managedVictim)?.archivedAt).toEqual(expect.any(Number));
     expect(loadSessionEntry(active)?.archivedAt).toBeUndefined();
+  });
+});
+
+it("reclaims a stale synthetic session whose transcript is in cold storage", async () => {
+  await withMaintenanceFixture(async ({ seed, scope, databaseOptions }) => {
+    const active = seed("agent:main:cold-maintenance-active", "active");
+    const stale = scope("agent:main:subagent:cold-maintenance-stale");
+    replaceSessionEntrySync(stale, { sessionId: "cold-stale", updatedAt: 1 });
+    replaceTranscriptEventsSync({ ...stale, sessionId: "cold-stale" }, [
+      { type: "session", id: "cold-stale", content: "synthetic cold maintenance" },
+    ]);
+    setTranscriptActivity(databaseOptions, "cold-stale");
+    await expect(
+      runSessionColdStorageMaintenance({ config: coldStorageConfig(active.storePath) }),
+    ).resolves.toMatchObject({ archivedTranscripts: 1 });
+    const database = openOpenClawAgentDatabase(databaseOptions);
+    const coldFile = readSessionColdTranscript(database.db, "cold-stale");
+    expect(coldFile?.storage).toBe("file");
+
+    await maintain(
+      active,
+      "updated",
+      maintenancePolicy("1h"),
+      {},
+      (completed) => "archivedTranscripts" in completed,
+    );
+
+    expect(
+      database.db
+        .prepare("SELECT session_key FROM session_nodes WHERE session_key = ?")
+        .all(stale.sessionKey),
+    ).toEqual([]);
+    expect(readSessionColdTranscript(database.db, "cold-stale")).toBeUndefined();
+    expect(readRetainedSessionColdFiles(database)).toEqual([
+      expect.objectContaining({ archive_name: coldFile?.archive_name }),
+    ]);
   });
 });
 

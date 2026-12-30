@@ -28,7 +28,25 @@ export function splitWorkspaceFilename(name: string): { stem: string; extension:
 }
 
 const absolutePath = (path: string) => /^(?:\/|[a-z]:[\\/])/i.test(path);
-const parentPath = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const parentPath = (path: string) => {
+  const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+  return parent === "." ? "" : parent;
+};
+
+export function workspaceFolderTrail(path: string): {
+  parent: string;
+  folders: { path: string; label: string }[];
+} {
+  const segments = path.split("/");
+  const literalRoot = segments[0] === "." ? 1 : 0;
+  return {
+    parent: parentPath(path),
+    folders: segments.slice(literalRoot).map((label, index) => ({
+      path: segments.slice(0, literalRoot + index + 1).join("/"),
+      label,
+    })),
+  };
+}
 const activityMatches = (
   activity: WorkspaceCatalogFile["activity"],
   filter: SessionWorkspaceFilter,

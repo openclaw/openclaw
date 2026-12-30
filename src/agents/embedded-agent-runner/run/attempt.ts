@@ -28,10 +28,7 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import { resolveAgentDir } from "../../agent-scope.js";
 import { captureAgentPluginRuntimeRefresh } from "../../plugin-runtime-refresh.js";
-import {
-  isPreparedModelRuntimePublicationSupersededError,
-  PreparedModelRuntimeSupersededBeforeRequestError,
-} from "../../prepared-model-runtime.errors.js";
+import { preparedModelRuntimeSupersededBeforeRequest } from "../../prepared-model-runtime.errors.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
 import {
@@ -45,6 +42,7 @@ import {
 } from "../../tool-usage-recorder.js";
 import { log } from "../logger.js";
 import { remapSkillReferencePaths } from "../sandbox-skills.js";
+import { readAttemptAccount, selectCompatibleSessionFork } from "../session-fork-request.js";
 import { prepareEmbeddedSkills } from "../skill-runtime.js";
 import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js";
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
@@ -131,6 +129,22 @@ async function runEmbeddedAttemptOwned(
   retainToolUsageCleanup?: (release: () => Promise<void>) => void,
 ): Promise<EmbeddedRunAttemptResult> {
   let params = input;
+  const onlyAccount = input.sessionForkRequest?.onlyAccount ?? input.onlyAccount;
+  if (onlyAccount) {
+    const account = readAttemptAccount(input);
+    if (
+      onlyAccount.authProfileId !== account.authProfileId ||
+      onlyAccount.keyHash !== account.keyHash
+    ) {
+      throw new Error("The account that served this session is no longer the one in use.");
+    }
+  }
+  if (input.sessionForkRequest) {
+    const fork = selectCompatibleSessionFork(input.sessionForkRequest, input.model);
+    if (fork !== input.sessionForkRequest) {
+      params = { ...input, sessionForkRequest: fork };
+    }
+  }
   const runAbortController = new AbortController();
   const setup = await measureEmbeddedAgentPreparation(
     "attempt.setup",
@@ -147,7 +161,6 @@ async function runEmbeddedAttemptOwned(
     sessionAgentId,
   } = setup;
 
-  let restoreSkillEnv: (() => void) | undefined;
   const executionState: EmbeddedAttemptExecutionState = {
     beforeAgentRunBlockedBy: undefined,
     terminal: params.abortSignal?.aborted
@@ -235,10 +248,10 @@ async function runEmbeddedAttemptOwned(
         sessionAgentId,
       }),
     );
-    restoreSkillEnv = preparedSkills.restoreSkillEnv;
     const {
       codeModeSkills,
       installedSkills,
+      skillEnv,
       skillReadResources,
       skillUsagePaths,
       skillsPrompt,
@@ -310,9 +323,9 @@ async function runEmbeddedAttemptOwned(
         skillUsagePaths,
         skillReadResources,
         skillsSnapshot: skillsSnapshotForRun,
+        skillEnv,
         codeModeSkills,
         installedSkills,
-        reviewTranscript: sessionResources.reviewTranscript,
         getCurrentUserMessages: sessionResources.getCurrentUserMessages,
         toolSearchCatalogExecutor: (toolParams) => executeCatalogTool(toolParams, "Tool Search"),
       }),
@@ -340,6 +353,7 @@ async function runEmbeddedAttemptOwned(
     const preparedBootstrap = await prepare("attempt.bootstrap", () =>
       prepareEmbeddedAttemptBootstrap({
         attempt: params,
+        modelProfile: params.runtimePlan?.modelProfile,
         setup,
         hasReadTool: toolsEnabled && toolsRaw.some((tool) => tool.name === "read"),
         isRawModelRun,
@@ -369,7 +383,7 @@ async function runEmbeddedAttemptOwned(
     registerTurnObject("prepared_tools", preparedBundleTools.tools);
     bundleRuntimes.bundleMcpRuntime = preparedBundleTools.bundleMcpRuntime;
     bundleRuntimes.bundleLspRuntime = preparedBundleTools.bundleLspRuntime;
-    const { clientTools, uncompactedEffectiveTools } = preparedBundleTools;
+    const { uncompactedEffectiveTools } = preparedBundleTools;
     toolSearchCatalogApplied = toolSearchCatalogRef !== undefined;
     const preparedToolCatalog = await prepare("attempt.tool-catalog", () =>
       prepStages.measure("tool-catalog", () =>
@@ -377,7 +391,7 @@ async function runEmbeddedAttemptOwned(
           attempt: params,
           setup,
           preparedToolBase,
-          bundleTools: { clientTools, uncompactedEffectiveTools },
+          bundleTools: preparedBundleTools,
           abortSignal: runAbortController.signal,
           executeCodeModeTool: (toolParams) => executeCatalogTool(toolParams, "Code Mode"),
         }),
@@ -395,21 +409,18 @@ async function runEmbeddedAttemptOwned(
     const { effectiveTools, toolSearch, toolSearchRunPlan, deferredDirectoryToolsCallable } =
       preparedToolCatalog;
     toolSearchCatalogApplied = toolSearch.catalogRegistered;
-    const prepareSystemPrompt = (
-      getUsageRanking: () =>
-        | import("../../tool-usage-ranking.js").ToolUsageRankingSnapshot
-        | undefined,
-      readTurnInstructionReferenceSupport: () => Promise<boolean | undefined>,
-    ) =>
+    const prepareSystemPrompt: Parameters<
+      typeof prepareEmbeddedAttemptSessionRuntime
+    >[0]["prepareSystemPrompt"] = (promptInputs) =>
       prepare("attempt.system-prompt", () =>
         prepareEmbeddedAttemptSystemPrompt({
-          getUsageRanking,
-          readTurnInstructionReferenceSupport,
+          ...promptInputs,
           activeContextEngine,
           attempt: params,
           setup,
           bootstrap: preparedBootstrap,
           capabilityToolNames: toolSearchRunPlan.capabilityToolNames,
+          visibleAllowedToolNames: toolSearchRunPlan.visibleAllowedToolNames,
           effectiveTools,
           isRawModelRun,
           modelToolsEnabled: toolsEnabled,
@@ -418,7 +429,9 @@ async function runEmbeddedAttemptOwned(
           webSearchUnconfigured: () => preparedToolBase.webSearchUnconfigured,
           toolSearchCatalogRef,
           toolSearchDirectoryEnabled:
-            toolSearchControlsEnabledForRun && toolSearch.catalogRegistered,
+            toolSearchControlsEnabledForRun &&
+            toolSearch.catalogRegistered &&
+            toolSearchRunPlan.catalogCallable,
           deferredToolsDirectlyCallable: deferredDirectoryToolsCallable,
           toolSearchConfig,
           toolSearchRuntimeConfig,
@@ -513,6 +526,7 @@ async function runEmbeddedAttemptOwned(
         tools: preparedBundleTools.tools,
         catalogRef: preparedToolBase.toolSearchCatalogRef,
         codeModeControlsEnabled: preparedToolBase.codeModeControlsEnabledForRun,
+        onToolsAllow: preparedToolBase.settleSessionEventSteerEligibility,
         onApplied: (surface) => {
           const allowedNames = new Set([
             ...surface.callableToolNames,
@@ -646,8 +660,11 @@ async function runEmbeddedAttemptOwned(
     if (terminalOutcome.status === "timeout") {
       throw new AgentRunTerminalOutcomeError(error, terminalOutcome);
     }
-    if (!executionPhaseStarted && isPreparedModelRuntimePublicationSupersededError(error)) {
-      throw new PreparedModelRuntimeSupersededBeforeRequestError(error);
+    const supersededBeforeRequest = executionPhaseStarted
+      ? undefined
+      : preparedModelRuntimeSupersededBeforeRequest(error);
+    if (supersededBeforeRequest) {
+      throw supersededBeforeRequest;
     }
     throw error;
   } finally {
@@ -701,6 +718,5 @@ async function runEmbeddedAttemptOwned(
       terminal.aborted ? "aborted" : "error",
       terminal.promptError ?? new Error("run exited before diagnostic completion"),
     );
-    restoreSkillEnv?.();
   }
 }

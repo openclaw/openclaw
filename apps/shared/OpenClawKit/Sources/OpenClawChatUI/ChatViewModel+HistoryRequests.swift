@@ -14,7 +14,9 @@ extension OpenClawChatViewModel {
         var historyMutationGeneration: UInt64
         var progressCardGeneration: UInt64
         var runOwnershipGeneration: UInt64
+        var settingsPatchRevision: UInt64
         var latestUserTurn: LatestUserTurn?
+        var runIsPartial = false
 
         struct SharingKey: Equatable {
             let session: SessionSnapshot
@@ -35,6 +37,13 @@ extension OpenClawChatViewModel {
                 runOwnershipGeneration: self.runOwnershipGeneration,
                 progressCardGeneration: self.progressCardGeneration,
                 latestUserTurn: self.latestUserTurn)
+        }
+
+        func owning(runsOf other: HistoryRequest) -> HistoryRequest {
+            var request = self
+            request.pendingRunIDs = other.pendingRunIDs
+            request.runOwnershipGeneration = other.runOwnershipGeneration
+            return request
         }
 
         func changedMessageIDs(in messages: [OpenClawChatMessage]) -> [UUID] {
@@ -59,6 +68,7 @@ extension OpenClawChatViewModel {
         var retryAfterMs: Int?
         var error: (any Error)?
         var cancelled = false
+        var runIsPartial = false
 
         static let failed = RunHistoryRefreshResult(
             applied: false,
@@ -99,14 +109,23 @@ extension OpenClawChatViewModel {
 
     func refreshHistoryOnOpen(
         request: HistoryRequest,
-        preservingHeldHistory: Bool,
+        policy: HistoryRefreshPolicy,
         openingPage: OpenClawChatOpeningPage?) async -> RunHistoryRefreshResult
     {
-        let policy = HistoryRefreshPolicy(
-            preservingOptimisticLocalMessages: preservingHeldHistory,
-            syncThinkingOptions: true)
-        #if os(iOS)
-        // A run can change while the Gateway reads its transcript. Retry the read, not the connection.
+        let opened = await self.refreshHistoryRetrying(
+            request: request, policy: policy, openingPage: openingPage)
+        guard opened.runIsPartial, self.isCurrentSession(request.session) else { return opened }
+        var rest = await self.refreshHistoryRetrying(
+            request: self.beginHistoryRequest(for: request.session), policy: policy, openingPage: nil)
+        rest.runIsPartial = !rest.applied
+        return rest
+    }
+
+    private func refreshHistoryRetrying(
+        request: HistoryRequest,
+        policy: HistoryRefreshPolicy,
+        openingPage: OpenClawChatOpeningPage?) async -> RunHistoryRefreshResult
+    {
         for attempt in 0..<2 {
             let result = await self.refreshHistory(
                 request: request, policy: policy, openingPage: attempt == 0 ? openingPage : nil)
@@ -117,7 +136,6 @@ extension OpenClawChatViewModel {
                 return .failed
             }
         }
-        #endif
         return await self.refreshHistory(request: request, policy: policy)
     }
 
@@ -180,14 +198,16 @@ extension OpenClawChatViewModel {
                        self.isShowingCachedTranscript && !self.hasAppliedLiveHistory &&
                        original.deltaCursor == request.deltaCursor &&
                        original.replacingCanonicalHistory == request.replacingCanonicalHistory &&
-                       original.pendingRunIDs == request.pendingRunIDs &&
-                       original.sharingKey == request.sharingKey)
+                       original.sharingKey == request.owning(runsOf: original).sharingKey)
                 {
                     admittedOpeningPage = nil
                 }
+                if admittedOpeningPage != nil {
+                    request.settingsPatchRevision = original.settingsPatchRevision
+                }
             }
             let admitted = request
-            let admittedPage = admittedOpeningPage
+            let admittedPage = admittedOpeningPage.map { (read: $0, request: original) }
             let task = Task { [weak self] in
                 guard let self else { return RunHistoryRefreshResult.failed }
                 defer {
@@ -228,7 +248,8 @@ extension OpenClawChatViewModel {
             sessionHasActiveRun: result.sessionHasActiveRun,
             retryAfterMs: result.retryAfterMs,
             error: result.error,
-            cancelled: result.cancelled)
+            cancelled: result.cancelled,
+            runIsPartial: result.runIsPartial)
     }
 
     private struct LoadedHistory {
@@ -255,7 +276,7 @@ extension OpenClawChatViewModel {
 
     private func loadStableHistory(
         request initial: HistoryRequest,
-        openingPage: OpenClawChatOpeningPage?,
+        openingPage: (read: OpenClawChatOpeningPage, request: HistoryRequest)?,
         canonicalRead: (@MainActor @Sendable () async throws
             -> (payload: OpenClawChatHistoryPayload, messages: [OpenClawChatMessage]))?) async throws
         -> LoadedHistory?
@@ -267,11 +288,12 @@ extension OpenClawChatViewModel {
             var payload: OpenClawChatHistoryPayload
             var decodedMessages: [OpenClawChatMessage]?
             var malformedCursorPayload = false
+            request.runIsPartial = false
             let page = firstPage
             firstPage = nil
             let openingSnapshot: OpenClawChatHistoryPayload?
-            if canonicalRead == nil, let page, request.deltaCursor == nil {
-                openingSnapshot = await page()
+            if canonicalRead == nil, let page, request.deltaCursor == initial.deltaCursor {
+                openingSnapshot = await page.read()
                 guard !Task.isCancelled, !self.isTransportDetached,
                       self.isCurrentHistoryRead(request) else { continue }
             } else {
@@ -281,12 +303,14 @@ extension OpenClawChatViewModel {
                 let canonical = try await self.readCanonicalHistory(request: request, canonicalRead: canonicalRead)
                 payload = canonical.payload
                 decodedMessages = canonical.messages
-            } else if let snapshot = openingSnapshot,
+            } else if let page, let snapshot = openingSnapshot,
                       request.historyMutationGeneration == self.historyMutationGeneration,
-                      request.runOwnershipGeneration == self.runOwnershipGeneration,
                       request.progressCardGeneration == self.progressCardGeneration
             {
+                request = request.owning(runsOf: page.request)
                 payload = snapshot
+                request.runIsPartial = request.deltaCursor == nil && snapshot.deltaCursor != nil &&
+                    snapshot.inFlightRun != nil
             } else if let cursor = request.deltaCursor {
                 do {
                     payload = try await transport.requestHistory(
@@ -348,7 +372,7 @@ extension OpenClawChatViewModel {
         request initial: HistoryRequest,
         policy: HistoryRefreshPolicy,
         invalidationRequest: HistoryRequest?,
-        openingPage: OpenClawChatOpeningPage?,
+        openingPage: (read: OpenClawChatOpeningPage, request: HistoryRequest)?,
         canonicalRead: (@MainActor @Sendable () async throws
             -> (payload: OpenClawChatHistoryPayload, messages: [OpenClawChatMessage]))?) async
         -> RunHistoryRefreshResult
@@ -358,11 +382,16 @@ extension OpenClawChatViewModel {
                 request: initial,
                 openingPage: openingPage,
                 canonicalRead: canonicalRead) else { return .failed }
-            let request = history.request
+            var request = history.request
             let payload = history.payload
             guard !Task.isCancelled, !self.isTransportDetached else { return .failed }
             if let invalidationRequest, !self.canRefreshInvalidatedHistory(invalidationRequest) {
                 return .failed
+            }
+            if self.canApplyHistory(request), request.runOwnershipGeneration == self.runOwnershipGeneration {
+                self.releaseRunsHeldAcrossGap(
+                    continuing: ChatPayloadDecoding.trimmedNonEmptyString(payload.inFlightRun?.runId))
+                request.runOwnershipGeneration = self.runOwnershipGeneration
             }
             let runSnapshotApplied = request.runOwnershipGeneration == self.runOwnershipGeneration &&
                 request.id >= self.latestAppliedRunSnapshotRequestID
@@ -373,6 +402,7 @@ extension OpenClawChatViewModel {
                 replacingCanonicalHistory: history.replacingCanonicalHistory,
                 syncThinkingOptions: policy.syncThinkingOptions,
                 decodedMessages: history.messages)
+            if applied { self.settleChatLoadFailure() }
             let hasInFlightRun = ChatPayloadDecoding.trimmedNonEmptyString(payload.inFlightRun?.runId) != nil
             let sessionHasActiveRun = payload.sessionInfo?.hasActiveRun == true
             // `hasActiveRun` is session-wide and can be true for an embedded agent run.
@@ -384,7 +414,8 @@ extension OpenClawChatViewModel {
                 runSnapshotApplied: applied && runSnapshotApplied,
                 supportsInFlightRunState: supportsInFlightRunState,
                 hasInFlightRun: hasInFlightRun,
-                sessionHasActiveRun: sessionHasActiveRun)
+                sessionHasActiveRun: sessionHasActiveRun,
+                runIsPartial: applied && request.runIsPartial)
         } catch {
             chatUILogger.error("refresh history failed \(error.localizedDescription, privacy: .public)")
             var failure = RunHistoryRefreshResult.failed

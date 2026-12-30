@@ -1,12 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { applySessionEntryCanonicalReplacements } from "../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { captureSelfSnooze } from "../sessions/session-self-snooze.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { gatewayHandlerRequest } from "./request-frame.test-support.js";
 import { sessionMutationHandlers } from "./server-methods/sessions-mutations.js";
@@ -64,15 +63,13 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCa
       cfg,
       key: conflictingAlias,
     });
-    const writerStarted = createDeferredCore();
-    const insertConflictingAlias = createDeferredCore();
+    const writerGate = createEnteredGate();
     const writer = applySessionEntryCanonicalReplacements({
       agentId: "main",
       sessionKeys: [conflictingAlias],
       storePath,
       update: async () => {
-        writerStarted.resolve();
-        await insertConflictingAlias.promise;
+        await writerGate.hold();
         return {
           replacements: [
             {
@@ -85,11 +82,8 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCa
         };
       },
     });
-    await withinTest(
-      awaitGateBeforeSettlement(writerStarted.promise, writer, "Writer skipped preparation"),
-      signal,
-    );
-    const preflightCompleted = createDeferredCore();
+    await writerGate.waitForEntry(writer, "Writer skipped preparation", signal);
+    const preflightCompleted = createTestCheckpoint();
     const preparePlacementValidation =
       sessionPatchPreflight.prepareSessionWorkerPlacementPatchValidation;
     using _ = vi
@@ -115,16 +109,13 @@ async function checkAliasConflict(batch: boolean, signal: AbortSignal, requestCa
       context: patchContext({ getRuntimeConfig: () => cfg }),
     } as never);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          preflightCompleted.promise,
-          Promise.resolve(request),
-          "Patch settled before preparing its target",
-        ),
+      await preflightCompleted.waitBefore(
+        Promise.resolve(request),
+        "Patch settled before preparing its target",
         signal,
       );
     } finally {
-      insertConflictingAlias.resolve();
+      writerGate.release();
       await Promise.allSettled([writer, request]);
     }
     await writer;

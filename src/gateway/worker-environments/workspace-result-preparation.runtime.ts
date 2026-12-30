@@ -130,7 +130,7 @@ async function publicationStageSource(
 export async function buildWorkspaceStageInput(
   params: WorkspaceStageInput,
   assertBeforeMutation?: () => void,
-): Promise<null> {
+): Promise<string[] | null> {
   const stagedResultRef = requireWorkerResultStorageRef(params.stagedResultRef);
   const source =
     "publication" in params
@@ -163,7 +163,7 @@ export async function buildWorkspaceStageInput(
     throw error;
   }
   const compared = parseChangedWorkspaceResult(base, current);
-  await writeWorkspaceGitInput({
+  return await writeWorkspaceGitInput({
     assertBeforeMutation,
     inputPath: params.inputPath,
     ref: stagedResultRef,
@@ -178,7 +178,6 @@ export async function buildWorkspaceStageInput(
         : undefined),
     readVerifiedContent: source.readVerifiedContent,
   });
-  return null;
 }
 
 export async function buildWorkspaceTreeInput(

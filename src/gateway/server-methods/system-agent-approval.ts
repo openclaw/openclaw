@@ -5,6 +5,7 @@ import {
   getActiveAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
+import { escapeApprovalReviewText } from "../../infra/exec-approval-text-sanitize.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
 import {
   SYSTEM_AGENT_APPROVAL_DECISIONS,
@@ -16,6 +17,10 @@ import {
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { appendSystemAgentAuditEntry } from "../../system-agent/audit.js";
+import {
+  describeSystemAgentConfigApproval,
+  formatSystemAgentConfigApprovalRefusal,
+} from "../../system-agent/config-redaction.js";
 import {
   DelegatedChangeApprovalRequiredError,
   describeDelegatedChangePolicyApproval,
@@ -311,10 +316,27 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       if (!manager) {
         throw new Error("OpenClaw approval registry unavailable");
       }
+      const configReview = describeSystemAgentConfigApproval(proposal.operation);
+      if (configReview && "unavailable" in configReview) {
+        const reply = await applyDecision("deny");
+        if (!reply) {
+          throw new Error("OpenClaw change is no longer pending. Retry the request.");
+        }
+        const guidance = formatSystemAgentConfigApprovalRefusal(
+          proposal.operation,
+          configReview.retry,
+        );
+        params.session.engine.noteAssistantMessage(guidance);
+        return { kind: "completed", reply: { ...reply, text: guidance } };
+      }
       const operationDescription =
-        proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation);
+        configReview === undefined
+          ? escapeApprovalReviewText(
+              proposal.description ?? describeSystemAgentPersistentOperation(proposal.operation),
+            )
+          : configReview.description;
       const description = approvalReason
-        ? `${operationDescription}\n\n${approvalReason}`
+        ? `${operationDescription}\n\n${escapeApprovalReviewText(approvalReason)}`
         : operationDescription;
       const request: SystemAgentApprovalRequestPayload = {
         title: "OpenClaw change",

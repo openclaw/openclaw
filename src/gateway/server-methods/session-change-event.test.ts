@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveChatPaneDesktopTarget } from "../../../ui/src/components/desktop/desktop-source.js";
@@ -45,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   loadRow: vi.fn(),
   rowLabel: "first",
 }));
+let unblockBurst: (() => void) | undefined;
 
 const { emitSessionsChanged, flushPendingSessionsChangedEvents } =
   await import("./session-change-event.js");
@@ -179,6 +181,9 @@ beforeEach((context) => {
 });
 
 afterEach(async () => {
+  // A timed-out burst must release its held row before the global publication drain.
+  unblockBurst?.();
+  unblockBurst = undefined;
   await flushPendingSessionsChangedEvents();
   clearRuntimeConfigSnapshot();
   vi.useRealTimers();
@@ -305,8 +310,26 @@ describe("sessions.changed coalescing", () => {
         entered.resolve();
         return ready ? undefined : preparation;
       });
-      projection.withPreparedExactRows = (queries, consume) =>
-        placement.withPreparedRows(
+      const lastPublished = createDeferred();
+      unblockBurst = () => {
+        release.resolve();
+        lastPublished.resolve();
+      };
+      onTestFinished(() => {
+        placement.dispose();
+        projection.dispose();
+      });
+      vi.mocked(context.broadcastToConnIds).mockImplementation((_event, payload) => {
+        if (isRecord(payload) && payload.sessionKey === keys.at(-1)) {
+          lastPublished.resolve();
+        }
+      });
+      projection.withPreparedExactRows = async (queries, consume) => {
+        // Different sessions progress independently while an earlier row is still preparing.
+        if (queries(projection.state.cfg)[0]?.key === keys[0]) {
+          await lastPublished.promise;
+        }
+        return placement.withPreparedRows(
           projection,
           () => true,
           (query) => projection.capture(query),
@@ -314,30 +337,31 @@ describe("sessions.changed coalescing", () => {
           () => undefined,
           consume,
         );
+      };
       const producer = new AsyncWorkScope();
-      try {
-        binding.run("publisher", () =>
-          producer.run(() => {
-            for (const sessionKey of keys) {
-              emitSessionsChanged(context, { reason: "patch", sessionKey });
-            }
+      binding.run("publisher", () =>
+        producer.run(() => {
+          for (const sessionKey of keys) {
+            emitSessionsChanged(context, { reason: "patch", sessionKey });
+          }
+        }),
+      );
+      if (when === "during") {
+        await entered.promise;
+      }
+      await producer.drain();
+      release.resolve();
+      await flushPendingSessionsChangedEvents(context);
+      expect(preparationBindings).toEqual(new Set(["publisher"]));
+      const payloads = broadcasts(context).map(([, payload]) => payload);
+      expect(payloads).toHaveLength(keys.length);
+      for (const key of keys) {
+        expect(payloads).toContainEqual(
+          expect.objectContaining({
+            sessionKey: key,
+            session: expect.objectContaining({ key, label: "committed" }),
           }),
         );
-        if (when === "during") {
-          await entered.promise;
-        }
-        await producer.drain();
-        release.resolve();
-        await flushPendingSessionsChangedEvents(context);
-        expect(preparationBindings).toEqual(new Set(["publisher"]));
-        expect(broadcasts(context).map(([, payload]) => payload)).toMatchObject(
-          keys.map((key) => ({ sessionKey: key, session: { key, label: "committed" } })),
-        );
-      } finally {
-        release.resolve();
-        await flushPendingSessionsChangedEvents(context);
-        placement.dispose();
-        projection.dispose();
       }
     },
   );

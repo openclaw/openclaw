@@ -74,7 +74,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export class WorkerConnection {
   readonly rpc: Pick<
     WorkerConnectionFrameDispatcher,
-    "request" | "onInferenceFrame" | "sendModelObservation"
+    "request" | "onInferenceFrame" | "sendModelObservation" | "sendTurnSteerReceipt"
   >;
   private stateValue: WorkerConnectionState = { kind: "idle" };
   private readiness: Deferred<WorkerHelloOk> | undefined;
@@ -177,6 +177,11 @@ export class WorkerConnection {
 
   fence(reason: WorkerFencedReason): void {
     this.finishTerminal({ kind: "fenced", reason });
+  }
+
+  /** Steering input for the connection's active turn; the caller filters by run identity. */
+  onTurnSteer(listener: Parameters<WorkerConnectionFrameDispatcher["onTurnSteer"]>[0]): () => void {
+    return this.frames.onTurnSteer(listener);
   }
 
   async invokeGatewayTool(

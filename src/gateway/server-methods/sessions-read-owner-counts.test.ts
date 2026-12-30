@@ -26,6 +26,7 @@ import { mergeProfiles } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { appendProjectionMessages } from "../session-row-projection.test-support.js";
 import { listProjectedSessions } from "../session-utils-list.js";
 import {
   identifiedClient,
@@ -170,6 +171,8 @@ it("counts caller-visible conversations once through direct and delegated work b
       await expectCounts(8, 0);
 
       startRun(runIds[0], visibleChild, "work");
+      await expectCounts(8, 2, { excludeSubagents: false });
+      await expectCounts(3, 1, { agentId: "work", excludeSubagents: false });
       const releaseChildWait = registerAgentRunCapacityWait(
         runIds[0],
         getAgentRunLifecycleGeneration(),
@@ -201,13 +204,20 @@ it("counts caller-visible conversations once through direct and delegated work b
         hasActiveSubagentRun: true,
       });
       expect(delegated.ownerSessionCounts).toEqual(expected(8, 1));
+      const withWorkers = { excludeSubagents: false };
+      await expectCounts(8, 1, withWorkers);
       retainRun(grandchildRun);
+      const workersOnly = await read({ ...withWorkers, spawnedBy: child });
+      expect(workersOnly.sessions.map((row) => row.key)).toEqual([grandchild]);
+      expect(workersOnly.ownerSessionCounts).toEqual([]);
       startRun(runIds[0], idle, "main");
       await expectCounts(8, 1);
+      await expectCounts(8, 1, withWorkers);
       clearAgentRunContext(runIds[0]);
       finishRun(childRun);
       await expectCounts(8, 1);
       finishRun(grandchildRun);
+      await expectCounts(8, 0, withWorkers);
       const selections = vi.spyOn(projection, "selectEntries");
       await expectCounts(8, 0);
       expect(
@@ -254,12 +264,12 @@ it("counts visible delegated execution, excludes paused work, and expires retain
     const context = requestContext({ agents: { entries: { main: {} } } });
     setRuntimeConfigSnapshot(context.getRuntimeConfig());
     const parent = mainScope("dashboard:parent").sessionKey;
-    const coordinator = mainScope("subagent:coordinator");
+    const coordinator = mainScope("dashboard:coordinator");
     const worker = mainScope("subagent:private");
     const now = Date.now();
     replaceSessionEntrySync(coordinator, {
       ...profileEntry("coordinator", now, owner),
-      spawnedBy: parent,
+      parentSessionKey: parent,
     });
     replaceSessionEntrySync(worker, {
       ...profileEntry("worker", now, other),
@@ -282,7 +292,7 @@ it("counts visible delegated execution, excludes paused work, and expires retain
       await read(owner);
       const projection = getSessionRowProjection(context)!;
       const scans = vi.spyOn(projection, "readLinkedWorkParents");
-      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1)]);
       expect(scans).not.toHaveBeenCalled();
       const unrelated = mainScope("dashboard:ordinary");
       replaceSessionEntrySync(unrelated, profileEntry("ordinary", now, owner));
@@ -293,20 +303,20 @@ it("counts visible delegated execution, excludes paused work, and expires retain
       });
       try {
         markReplyOperationExecutionStarted(topLevel);
-        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1)]);
         expect(scans).not.toHaveBeenCalled();
       } finally {
         topLevel.complete();
         scans.mockRestore();
       }
       retainRun(run);
-      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1)]);
       expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
       const grace = now + 2 * 60 * 60 * 1_000;
       expect((await read(other)).activityExpiresAt).toBe(grace);
       expect((await read(owner)).activityExpiresAt).toBeUndefined();
       const clock = vi.spyOn(Date, "now").mockReturnValue(grace + 1);
-      expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 1)]);
       clock.mockRestore();
       subagentRuns.delete(run.runId);
       const visible = mainScope("subagent:visible");
@@ -323,9 +333,9 @@ it("counts visible delegated execution, excludes paused work, and expires retain
       });
       try {
         retainRun(pause);
-        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1)]);
         retainRun(run);
-        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1)]);
         subagentRuns.delete(run.runId);
         subagentRuns.delete(pause.runId);
         startRun("visible-followup", visible.sessionKey);
@@ -352,7 +362,7 @@ it("counts visible delegated execution, excludes paused work, and expires retain
         } finally {
           reply.complete();
         }
-        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1)]);
       } finally {
         clearAgentRunContext("visible-followup");
         subagentRuns.delete(pause.runId);
@@ -734,4 +744,122 @@ it("updates personal membership after owner, participant, and archive publicatio
     await expectMembership(["owned", "participant", "reassigned"], [count(ada, 2), count(bob, 1)]);
     await patchSessionEntryCore(mainScope("participant"), () => ({ archivedAt: 20 }));
     await expectMembership(["owned", "reassigned"], [count(ada, 2)]);
+  }));
+
+it("summarizes caller-visible unread, working and reply facts before pagination", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const ada = ensureProfileForEmail("unread-ada@example.test").id;
+    const bob = ensureProfileForEmail("unread-bob@example.test").id;
+    const context = requestContext({ agents: { entries: { main: {}, work: {} } } });
+    setRuntimeConfigSnapshot(context.getRuntimeConfig());
+    const seed = (
+      agentId: string,
+      name: string,
+      updatedAt: number,
+      extra: Partial<SessionEntry>,
+    ) => {
+      const scope = { agentId, sessionKey: `agent:${agentId}:${name}` };
+      replaceSessionEntrySync(scope, { ...profileEntry(name, updatedAt, ada), ...extra });
+      return { ...scope, sessionId: name };
+    };
+    const old = seed("work", "old", 10, { markedUnreadAt: 10 });
+    const second = seed("work", "second", 20, { markedUnreadAt: 20 });
+    seed("main", "new", 50, {});
+    seed("main", "archived", 40, { archivedAt: 40, markedUnreadAt: 40 });
+    const hidden = seed("main", "private", 30, {
+      visibility: "draft",
+      createdActor: actor(bob),
+      markedUnreadAt: 30,
+    });
+    const reply = (scope: typeof second, text: string, timestamp: number) =>
+      appendProjectionMessages(scope, { role: "assistant", content: text, timestamp });
+    await reply(second, "First", 10);
+    await reply(hidden, "Private", 30);
+    const client = identifiedClient(ada);
+    const read = (overrides: Partial<SessionsListParams> = {}) =>
+      listSessions({
+        client,
+        context,
+        request: {
+          unreadAgentsOnly: true,
+          limit: 1,
+          rowMode: "sidebar",
+          configuredAgentsOnly: true,
+          excludeDock: true,
+          ...overrides,
+        },
+      });
+    expect(await read()).toMatchObject({ sessions: [], unreadAgentIds: ["work"], hasMore: false });
+    const aggregates = {
+      includeOwnerSessionCounts: true,
+      activityPulseBoundaries: [0, Date.now() + 1],
+    };
+    const { ownerSessionCounts, activityPulse } = await read({
+      ...aggregates,
+      unreadAgentsOnly: false,
+    });
+    expect(ownerSessionCounts?.length).toBeGreaterThan(0);
+    expect(activityPulse?.sessions).toBeGreaterThan(0);
+    expect(await read(aggregates)).toMatchObject({
+      sessions: [],
+      unreadAgentIds: ["work"],
+      ownerSessionCounts,
+      activityPulse,
+    });
+    const options = {
+      includeAgentActivity: true,
+      archived: "all",
+      unreadAgentsOnly: false,
+    } as const;
+    const work = async () =>
+      (await read(options)).agentActivity?.find((item) => item.agentId === "work");
+    startRun("work-run", second.sessionKey, "work");
+    try {
+      const page = await read(options);
+      expect(page.sessions.map((row) => row.key)).toEqual(["agent:main:new"]);
+      expect(page.agentActivity?.find((item) => item.agentId === "main")?.reply).toBeUndefined();
+      expect(await work()).toEqual({
+        agentId: "work",
+        activeKeys: [second.sessionKey],
+        reply: { key: second.sessionKey, text: "First", timestamp: 10 },
+      });
+      expect((await read({ ...options, archived: true })).agentActivity).toEqual([]);
+      expect((await read({ ...options, archived: false })).agentActivity).toEqual(
+        page.agentActivity,
+      );
+      const combined = await read({ includeAgentActivity: true, archived: "all" });
+      expect(combined).toMatchObject({
+        sessions: [],
+        unreadAgentIds: ["work"],
+        agentActivity: page.agentActivity,
+      });
+      const personal = await listSessions({
+        client: identifiedClient(bob),
+        context,
+        request: { ...options, involvingMe: true },
+      });
+      expect(personal.agentActivity?.some((item) => item.agentId === "work")).toBe(false);
+      const projection = getSessionRowProjection(context)!;
+      const before = projection.materializedCount;
+      using sql = vi.spyOn(DatabaseSync.prototype, "prepare");
+      expect((await work())?.reply?.text).toBe("First");
+      expect(sql).not.toHaveBeenCalled();
+      expect(projection.materializedCount).toBe(before);
+    } finally {
+      clearAgentRunContext("work-run");
+    }
+    expect((await work())?.activeKeys).toBeUndefined();
+    await reply(second, "Second", 20);
+    expect((await work())?.reply?.text).toBe("Second");
+    const prepares = vi.spyOn(DatabaseSync.prototype, "prepare");
+    expect((await read()).unreadAgentIds).toEqual(["work"]);
+    expect(prepares).not.toHaveBeenCalled();
+    prepares.mockRestore();
+    await patchSessionEntryCore(second, () => ({ archivedAt: 55 }));
+    expect((await work())?.reply).toBeUndefined();
+    expect((await read()).unreadAgentIds).toEqual(["work"]);
+    await patchSessionEntryCore(old, () => ({ markedUnreadAt: undefined, lastReadAt: 60 }));
+    expect((await read()).unreadAgentIds).toEqual([]);
+    await patchSessionEntryCore(old, () => ({ lastActivityAt: 70 }));
+    expect((await read()).unreadAgentIds).toEqual(["work"]);
   }));

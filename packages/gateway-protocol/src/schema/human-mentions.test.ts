@@ -41,6 +41,8 @@ it("requires an existing or prospective directory context", () => {
     { sessionKey: "agent:main:discussion", query: "Ada" },
     { sessionKey: "global", agentId: "main" },
     { agentId: "main" },
+    { agentId: "main", profileId: "another-profile" },
+    { sessionKey: "agent:main:discussion", profileId: "profile-ada", query: "Ada" },
     { agentId: "main", visibility: "draft", query: "" },
   );
   directory.rejects(
@@ -48,7 +50,7 @@ it("requires an existing or prospective directory context", () => {
     { query: "Ada" },
     { sessionKey: "agent:main:discussion", visibility: "shared" },
     { agentId: "main", visibility: "private" },
-    { agentId: "main", profileId: "another-profile" },
+    { profileId: "another-profile" },
     { agentId: "main", query: "x".repeat(129) },
     { sessionKey: "" },
   );

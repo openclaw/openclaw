@@ -14,7 +14,7 @@ import { SettingsManager } from "../../src/agents/sessions/settings-manager.js";
 import { normalizeTranscriptJsonValue } from "../../src/config/sessions/transcript-json-normalize.js";
 import { isOwnedTranscriptPayload } from "../../src/config/sessions/transcript-json.js";
 import { createStageTimingTracker } from "../../src/shared/stage-timing.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 
 const { values } = parseArgs({
@@ -247,8 +247,7 @@ await setImmediate();
 observer.disconnect();
 let sampledBytes: number | undefined;
 if (profiler) {
-  const { profile } = await profiler.post("HeapProfiler.stopSampling");
-  sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  sampledBytes = sumHeapSamples(await profiler.post("HeapProfiler.stopSampling"));
   profiler.disconnect();
 }
 times.sort((a, b) => a - b);

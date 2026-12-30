@@ -35,6 +35,16 @@ export function isStaleGatewayNodeInvokeTurnSourceRejection(error: unknown): boo
   );
 }
 
+export function readGatewayNodeInvokePolicyDenial(error: unknown): string | undefined {
+  if (!(error instanceof Error) || error.name !== "GatewayClientRequestError") {
+    return undefined;
+  }
+  const details = asNullableRecord(asNullableRecord(error)?.details);
+  return details?.policyDenied === true && details.nodeCommandDispatched === false
+    ? error.message
+    : undefined;
+}
+
 export function staleGatewayAgentRuntimeIdentityError(cause: unknown): Error {
   return new Error(
     [

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
+import { readRunExecutionGrant } from "../../../agents/admitted-run-context.js";
 import { createExecTool } from "../../../agents/bash-tools.js";
 import type { EmbeddedAgentRunResult } from "../../../agents/embedded-agent.js";
 import { createAgentHarnessHostCapabilities } from "../../../agents/harness/host-capability.js";
@@ -43,7 +44,7 @@ it.runIf(process.platform === "linux")(
         const policy = projectEffectiveExecPolicy({
           base: { host: "gateway", mode: "full" },
           overrides: params.execOverrides,
-          permissionPolicy: { mode: params.permissionMode ?? "read-only" },
+          permissionPolicy: { mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only" },
         });
         const [tool] = host.capabilities.bindToolSurface([
           createExecTool({

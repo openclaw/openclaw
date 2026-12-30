@@ -18,6 +18,15 @@ function expectSchemaFailurePath(result: SchemaParseResult, prefix: string): voi
 const validateAgents = (agents: OpenClawConfig["agents"]) => validateConfigObject({ agents });
 
 describe("agent defaults schema", () => {
+  it("accepts up to 100 ordinary children per parent", () => {
+    const subagents = { maxChildrenPerAgent: 100 };
+    expect(AgentDefaultsSchema.parse({ subagents })?.subagents).toEqual(subagents);
+    expectSchemaFailurePath(
+      AgentDefaultsSchema.safeParse({ subagents: { maxChildrenPerAgent: 101 } }),
+      "subagents.maxChildrenPerAgent",
+    );
+  });
+
   it("accepts only nonnegative whole MiB for the CLI memory floor", () => {
     for (const cliLiveSessionMinFreeMiB of [0, 512]) {
       expect(AgentDefaultsSchema.parse({ cliLiveSessionMinFreeMiB })).toMatchObject({
@@ -118,6 +127,34 @@ describe("agent defaults schema", () => {
     expect(result.issues).toContainEqual(
       expect.objectContaining({ path: "agents.entries.runner.modelPolicy.allow.0" }),
     );
+  });
+
+  it("validates contextHandoff byte-size and windowShare defaults", () => {
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: "256kb", windowShare: 0.25 },
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: 0 },
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: String(Number.MAX_SAFE_INTEGER + 1) },
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { windowShare: 0 },
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { windowShare: 1.1 },
+      }).success,
+    ).toBe(false);
   });
 
   it("rejects unsafe byte-size strings in compaction defaults", () => {

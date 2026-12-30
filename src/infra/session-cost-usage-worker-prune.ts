@@ -1,8 +1,3 @@
-import path from "node:path";
-import {
-  resolveSessionArchiveReadPathPrefix,
-  SESSION_ARCHIVE_ZSTD_SUFFIX,
-} from "../config/sessions/archive-compression.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import { USAGE_CACHE_READ_BYTES } from "./session-cost-usage-expressions.js";
 import {
@@ -11,7 +6,7 @@ import {
 } from "./session-cost-usage-partitions.js";
 import {
   decodeUsageCostRollup,
-  isUsageCostRollupFresh,
+  matchesUsageJsonlCheckpoint,
   USAGE_COST_ROLLUP_VERSION,
   type UsageCostRollupEntry,
   type UsageCostRollupEnvelope,
@@ -43,25 +38,6 @@ export function createUsageCostRollupPruner(send: (rows: PruneRows) => Promise<v
       batch.push({ key: row.key, value, updatedAt: row.updatedAt });
       batchBytes += rowBytes;
     },
-  };
-}
-
-export function createSupersededArchiveKeyResolver(
-  files: readonly Pick<UsageCostTranscriptFile, "kind" | "sourcePath" | "filePath">[],
-) {
-  const currentKeys = new Map(
-    files.flatMap((file) =>
-      file.kind === "jsonl" && file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
-        ? [[resolveSessionArchiveReadPathPrefix(file.sourcePath), file.filePath] as const]
-        : [],
-    ),
-  );
-  return (key: string) => {
-    const name = path.basename(key);
-    const hashEnd = name.indexOf("-") + 1;
-    return hashEnd > 0
-      ? currentKeys.get(path.join(path.dirname(key), name.slice(0, hashEnd)))
-      : undefined;
   };
 }
 
@@ -145,6 +121,6 @@ export function isCarriedArchiveCurrent(
   return (
     checkpoint?.kind === "jsonl" &&
     checkpoint.undecodable !== undefined &&
-    isUsageCostRollupFresh({ checkpoint: { ...checkpoint, undecodable: undefined }, file })
+    matchesUsageJsonlCheckpoint(checkpoint, file)
   );
 }

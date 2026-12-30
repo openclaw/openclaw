@@ -122,9 +122,22 @@ describe("json file helpers", () => {
     await withTestDir({ prefix: "openclaw-json-files-" }, async (base) => {
       const filePath = path.join(base, "state.json");
 
+      const sync = vi.fn();
+      const open = fsPromises.open;
+      vi.spyOn(fsPromises, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        const originalSync = handle.sync.bind(handle);
+        handle.sync = async () => {
+          sync();
+          await originalSync();
+        };
+        return handle;
+      });
+
       await writeTextAtomic(filePath, "new", { durable: false });
 
       await expect(fsPromises.readFile(filePath, "utf8")).resolves.toBe("new");
+      expect(sync).not.toHaveBeenCalled();
     });
   });
 

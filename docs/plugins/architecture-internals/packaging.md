@@ -8,10 +8,7 @@ title: "Package packs and import paths"
 sidebarTitle: "Packs and import paths"
 ---
 
-Which SDK subpaths a plugin should import, how a package pack turns extensions
-into plugins, and the catalog and install metadata a channel package can
-publish. Part of the [Plugin architecture
-internals](/plugins/architecture-internals) guide.
+Part of the [Plugin architecture internals](/plugins/architecture-internals) guide.
 
 ## Plugin SDK import paths
 
@@ -24,25 +21,22 @@ barrel when authoring new plugins. Core subpaths:
 | `openclaw/plugin-sdk/channel-core` | Channel entry/build helpers                  |
 | `openclaw/plugin-sdk/core`         | Generic shared helpers and umbrella contract |
 
-Channel plugins pick from a family of narrow interfaces — `channel-setup`,
-`setup-runtime`, `setup-tools`, `channel-pairing`,
-`channel-contract`, `channel-feedback`, `channel-inbound`, `channel-outbound`,
-`command-auth-native`, `secret-input`, `webhook-ingress`,
-`channel-targets`, and `channel-actions`. Approval behavior should consolidate
-on one `approvalCapability` contract rather than mixing across unrelated
-plugin fields. See [Channel plugins](/plugins/sdk-channel-plugins).
+Channel plugins pick from narrow subpaths: `channel-setup`, `setup-runtime`,
+`setup-tools`, `channel-pairing`, `channel-contract`, `channel-feedback`,
+`channel-inbound`, `channel-outbound`, `command-auth-native`, `secret-input`,
+`webhook-ingress`, `channel-targets`, and `channel-actions`. Put approval behavior in
+one `approvalCapability` contract. See [Channel plugins](/plugins/sdk-channel-plugins).
 
 Runtime and config helpers live under matching focused `*-runtime` subpaths
 (`approval-runtime`, `agent-runtime`, `lazy-runtime`, `directory-runtime`,
 `text-utility-runtime`, `runtime-store`, `system-event-runtime`, `heartbeat-runtime`,
-`channel-activity-runtime`, etc.). Prefer `config-contracts`,
-`plugin-config-runtime`, `runtime-config-snapshot`, and `config-mutation`
-instead of the removed broad `config-runtime` compatibility barrel.
+`channel-activity-runtime`, etc.). For config, use `config-contracts`,
+`plugin-config-runtime`, `runtime-config-snapshot`, and `config-mutation`.
 
 <Info>
 `openclaw/plugin-sdk/channel-lifecycle`, `channel-message`,
-`channel-reply-pipeline`, `config-runtime`, and `infra-runtime` were removed
-with explicit SDK-owner approval on September 30, 2026. Migrate to the
+`channel-reply-pipeline`, `config-runtime`, and `infra-runtime` were removed on
+September 30, 2026. Migrate to the
 [focused public contracts](/plugins/sdk-migration/how-to-migrate) before
 upgrading; replacement paths do not export every legacy helper or named type.
 </Info>
@@ -56,18 +50,13 @@ Repo-internal entry points (per bundled plugin package root):
 
 External plugins should only import `openclaw/plugin-sdk/*` subpaths. Never
 import another plugin package's `src/*` from core or from another plugin.
-Facade-loaded entry points prefer the active runtime config snapshot when one
-exists, then fall back to the resolved config file on disk.
 
-Setup and provider-discovery callbacks retain the loader's scoped SDK resolution
-for deferred imports, including private chunks in packaged plugins. These imports
-use the running host's SDK without requiring an `openclaw` dependency link inside
-the plugin. Retiring the owning inventory also retires its callbacks.
+Setup and provider-discovery callbacks use the running host's SDK, including for deferred
+imports, so a packaged plugin does not need an `openclaw` dependency link for them.
 
 Capability-specific subpaths such as `image-generation`, `media-understanding`,
-and `speech` exist because bundled plugins import them. They are not
-automatically long-term frozen external contracts — check the relevant SDK
-reference page when relying on them.
+and `speech` are not automatically frozen external contracts. Check the relevant SDK
+reference page before you rely on them.
 
 ## Package packs
 
@@ -95,36 +84,23 @@ directory after symlink resolution. Entries that escape the package directory ar
 rejected.
 
 Security note: `openclaw plugins install` installs plugin dependencies with a
-project-local `npm install --omit=dev --ignore-scripts` (no lifecycle scripts,
-no dev dependencies at runtime), ignoring inherited global npm install settings.
-Keep plugin dependency trees "pure JS/TS" and avoid packages that require
-`postinstall` builds.
+project-local `npm install --omit=dev --ignore-scripts` and ignores inherited global
+npm install settings. Avoid packages that require `postinstall` builds.
 
 Optional: `openclaw.setupEntry` can point at a lightweight setup-only module.
-When OpenClaw needs setup surfaces for a disabled channel plugin, or
-when a channel plugin is enabled but still unconfigured, it loads `setupEntry`
-instead of the full plugin entry. This keeps startup and setup lighter
-when your main plugin entry also wires tools, hooks, or other runtime-only
-code.
+OpenClaw loads it instead of the full entry when a channel plugin is disabled or
+enabled but still unconfigured.
 
-Bundled channels can also publish setup-only contract-surface helpers that core
-can consult before the full channel runtime is loaded. The current setup
-promotion surface is:
+Bundled channels can also publish helpers that move a single-account channel config
+into `channels.<id>.accounts.*` without loading the full plugin entry:
 
 - `singleAccountKeysToMove`
 - `namedAccountPromotionKeys`
 - `resolveSingleAccountPromotionTarget(...)`
 
-Core uses that surface when it needs to promote a legacy single-account channel
-config into `channels.<id>.accounts.*` without loading the full plugin entry.
-Matrix is the current bundled example: it moves only auth/bootstrap keys into a
-named promoted account when named accounts already exist, and it can preserve a
-configured custom default-account key instead of always creating
-`accounts.default`.
-
-Those setup patch adapters keep bundled contract-surface discovery lazy. Import
-time stays light; the promotion surface is loaded only on first use instead of
-re-entering bundled channel startup on module import.
+Matrix is the bundled example. It moves only auth/bootstrap keys into a named account
+when named accounts already exist, and it can preserve a configured custom
+default-account key.
 
 When setup surfaces include gateway RPC methods, keep them on a
 plugin-specific prefix. Core admin namespaces (`config.*`,
@@ -133,10 +109,8 @@ to `operator.admin`, even if a plugin requests a narrower scope.
 
 ### Channel catalog metadata
 
-Channel plugins can advertise setup/discovery metadata via `openclaw.channel` and
-install hints via `openclaw.install`. This keeps the core catalog data-free.
-
-Example:
+Channel plugins advertise setup/discovery metadata via `openclaw.channel` and
+install hints via `openclaw.install`. Example:
 
 ```json
 {
@@ -162,19 +136,21 @@ Example:
 }
 ```
 
-Useful `openclaw.channel` fields beyond the minimal example:
+Other `openclaw.channel` fields:
 
-- `detailLabel`: secondary label for richer catalog/status surfaces
-- `docsLabel`: override link text for the docs link
-- `preferOver`: lower-priority plugin/channel ids this catalog entry should outrank
-- `selectionDocsPrefix`, `selectionDocsOmitLabel`, `selectionExtras`: selection-surface copy controls
-- `markdownCapable`: marks the channel as markdown-capable for outbound formatting decisions
-- `exposure.configured`: hide the channel from configured-channel listing surfaces when set to `false`
-- `exposure.setup`: hide the channel from interactive setup/configure pickers when set to `false`
-- `exposure.docs`: mark the channel as internal/private for docs navigation surfaces
-- `quickstartAllowFrom`: opt the channel into the standard quickstart `allowFrom` flow
-- `forceAccountBinding`: require explicit account binding even when only one account exists
-- `preferSessionLookupForAnnounceTarget`: prefer session lookup when resolving announce targets
+| Field                                                              | Purpose                                                             |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| `detailLabel`                                                      | Secondary label for richer catalog/status surfaces                  |
+| `docsLabel`                                                        | Override link text for the docs link                                |
+| `preferOver`                                                       | Lower-priority plugin/channel ids this catalog entry should outrank |
+| `selectionDocsPrefix`, `selectionDocsOmitLabel`, `selectionExtras` | Selection-surface copy controls                                     |
+| `markdownCapable`                                                  | Marks the channel as markdown-capable for outbound formatting       |
+| `exposure.configured`                                              | `false` hides the channel from configured-channel listings          |
+| `exposure.setup`                                                   | `false` hides the channel from interactive setup/configure pickers  |
+| `exposure.docs`                                                    | Marks the channel as internal/private for docs navigation           |
+| `quickstartAllowFrom`                                              | Opts the channel into the standard quickstart `allowFrom` flow      |
+| `forceAccountBinding`                                              | Requires explicit account binding even when only one account exists |
+| `preferSessionLookupForAnnounceTarget`                             | Prefers session lookup when resolving announce targets              |
 
 OpenClaw can also merge **external channel catalogs** (for example, an MPM
 registry export). Drop a JSON file at one of:
@@ -187,51 +163,27 @@ Or point `OPENCLAW_PLUGIN_CATALOG_PATHS` (or `OPENCLAW_MPM_CATALOG_PATHS`) at
 one or more JSON files (comma/semicolon/`PATH`-delimited). Each file should
 contain `{ "entries": [ { "name": "@scope/pkg", "openclaw": { "channel": {...}, "install": {...} } } ] }`. The parser also accepts `"packages"` or `"plugins"` as legacy aliases for the `"entries"` key.
 
-Generated channel catalog entries and provider install catalog entries expose
-normalized install-source facts next to the raw `openclaw.install` block. The
-normalized facts identify whether the npm spec is an exact version or floating
-selector, whether expected integrity metadata is present, and whether a local
-source path is also available. When the catalog/package identity is known, the
-normalized facts warn if the parsed npm package name drifts from that identity.
-They also warn when `defaultChoice` is invalid or points at a source that is
-not available, and when npm integrity metadata is present without a valid npm
-source. Consumers should treat `installSource` as an additive optional field so
-hand-built entries and catalog shims do not have to synthesize it.
-This lets onboarding and diagnostics explain source-plane state without
-importing plugin runtime.
+Pin official external npm entries to an exact `npmSpec` plus `expectedIntegrity`. Bare
+package names and dist-tags work, but they produce source warnings. OpenClaw also warns
+when:
 
-The running OpenClaw installation owns its official channel catalog. For an
-official entry, setup automatically uses a local development path only when it
-belongs to the selected OpenClaw source build. You can still explicitly choose
-an available local path. Its capability review shows the directory that will
-load.
+- the npm package name does not match the catalog or package identity
+- `defaultChoice` is invalid or points at a source that is not available
+- integrity metadata is present without a valid npm source
 
-An entry in the bundled official catalog can advertise an install route while
-remaining part of the default core package. Its `openclaw.build.bundledDist: true`
-keeps that distribution ownership explicit; Cloudflare R2 uses this for selected
-standalone builds that omit it. Publication eligibility still comes from the
-source package, so the catalog marker does not defer npm or ClawHub releases.
-An explicit build declaration on the loaded package takes precedence.
+Catalog entries expose these facts in the optional `installSource` field.
 
-Official external npm entries should prefer an exact `npmSpec` plus
-`expectedIntegrity`. Bare package names and dist-tags still work for
-compatibility, but they surface source-plane warnings so the catalog can move
-toward pinned, integrity-checked installs without breaking existing plugins.
-When an official package is renamed, the catalog entry may declare
-`legacyNpmPackageNames` with the former package names. Trusted update rewrites
-matching npm records to the current `npmSpec`, and migrates a catalog lookup
-alias such as a channel id to the primary plugin id. Duplicate records for an alias and primary ID
-are dropped only when the primary install is also trusted official.
-`legacyPluginIds` remains the contract for plugin-id cutovers that are not lookup
-aliases.
-When onboarding installs from a local catalog path, it records a managed plugin
-plugin index entry with `source: "path"` and a workspace-relative
-`sourcePath` when possible. The absolute operational load path stays in
-`plugins.load.paths`; the install record avoids duplicating local workstation
-paths into long-lived config. This keeps local development installs visible to
-source-plane diagnostics without adding a second raw filesystem-path disclosure
-surface. The persisted `config_machine_state` value under
-`plugins.installedIndex` is the install source of truth and can be refreshed
-without loading plugin runtime modules. Its `installRecords` map is durable
-even when a plugin manifest is missing or invalid; its `plugins` payload is a
-rebuildable manifest view.
+For an official entry, setup uses a local development path automatically only when it
+belongs to the selected OpenClaw source build. You can still choose an available local
+path. The capability review shows the directory that will load.
+
+`openclaw.build.bundledDist: true` marks a catalog entry that ships in the default core
+package but also has an install route.
+
+When an official package is renamed, declare the former names in
+`legacyNpmPackageNames`. A trusted update then rewrites matching npm records to the
+current `npmSpec` and moves catalog lookup aliases, such as a channel id, to the primary
+plugin id. Use `legacyPluginIds` when the plugin id itself changes.
+
+Installing from a local catalog path records `source: "path"` with a workspace-relative
+`sourcePath` when possible. The absolute path stays in `plugins.load.paths`.

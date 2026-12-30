@@ -1,11 +1,14 @@
+import { iterateSessionContextMessages } from "../../../packages/agent-core/src/harness/session/session.js";
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-flush.types.js";
 import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import type { ServedAccount } from "../../agents/prompt-cache-keep-warm-candidates.js";
 import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
+import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
 import { captureUserMessageExcerptResolver } from "../../agents/tools/user-message-excerpt.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -25,13 +28,14 @@ import {
   type MemoryFlushPlanForRunResolution,
 } from "./memory-flush-plan.js";
 import {
+  assertMemoryFlushTargetPath,
   deriveMemoryFlushId,
-  ensureMemoryFlushTargetFile,
   prepareMemoryFlushSession,
 } from "./memory-flush-session.js";
 import type { FollowupRun } from "./queue.js";
 
 const log = createSubsystemLogger("auto-reply/memory-flush");
+const MEMORY_FLUSH_FILE_WRITE_TOOLS = ["write"] as const;
 
 export async function prepareMemoryFlushAttempt(params: {
   cfg: OpenClawConfig;
@@ -42,8 +46,11 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  onlyAccount?: ServedAccount;
+  reuseChatPrompt?: boolean;
   sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
+  compactionCount: number;
   resolution: MemoryFlushPlanForRunResolution;
   abortSignal?: AbortSignal;
   assertCurrent: () => void;
@@ -70,26 +77,32 @@ export async function prepareMemoryFlushAttempt(params: {
     model: selection.model,
     auth: followupRun.run,
   }).run;
-  if (params.recoveryContextTokenBudget !== undefined) {
+  if (params.recoveryContextTokenBudget !== undefined && !params.reuseChatPrompt) {
     maintenanceRun.sessionUserProfileId = undefined;
   }
-  if (isToolsMemoryFlushPlan(plan)) {
-    const context = buildEmbeddedRunContext({
-      run: maintenanceRun,
-      sessionCtx: {},
-      hasRepliedRef: undefined,
-    });
-    const capabilityProfile = await prepareConversationCapabilityProfile({
-      ...context,
+  if (params.onlyAccount) {
+    maintenanceRun.modelSelectionLocked = true;
+  }
+  const context = buildEmbeddedRunContext({
+    run: maintenanceRun,
+    sessionCtx: {},
+    hasRepliedRef: undefined,
+  });
+  const capabilityProfile = await prepareConversationCapabilityProfile({
+    ...context,
+    config: params.cfg,
+    sessionKey: sourcePolicySessionKey,
+    modelProvider: selection.provider,
+    modelId: selection.model,
+    sandboxToolPolicy: params.sandboxToolPolicy,
+    operatorAuthority: followupRun.operatorAuthority,
+    pluginExecutionAuthority: followupRun.operatorAuthority,
+    pluginMetadataSnapshot: await resolvePluginMetadataSnapshotAsync({
       config: params.cfg,
-      sessionKey: sourcePolicySessionKey,
-      sandboxToolPolicy: params.sandboxToolPolicy,
-      operatorAuthority: followupRun.operatorAuthority,
-      pluginMetadataSnapshot: await resolvePluginMetadataSnapshotAsync({
-        config: params.cfg,
-        workspaceDir: maintenanceRun.workspaceDir,
-      }),
-    });
+      workspaceDir: maintenanceRun.workspaceDir,
+    }),
+  });
+  if (isToolsMemoryFlushPlan(plan)) {
     const permitted = projectConversationToolNames({
       capabilityProfile,
       toolNames: filterToolsByMessageProvider(
@@ -102,6 +115,20 @@ export async function prepareMemoryFlushAttempt(params: {
     if (!permitted.some((name) => name !== "read")) {
       log.debug("memory flush skipped: no declared persistence tool survived policy", {
         event: "memory_flush_tools_unavailable",
+        sourceSessionKey: sessionKey,
+        pluginId: resolution.pluginId,
+      });
+      return null;
+    }
+  } else {
+    const permittedFileWriters = projectConversationToolNames({
+      capabilityProfile,
+      toolNames: MEMORY_FLUSH_FILE_WRITE_TOOLS,
+      warn: () => {},
+    });
+    if (permittedFileWriters.length === 0) {
+      log.debug("memory flush skipped: no file-write tool survived policy", {
+        event: "memory_flush_file_tools_unavailable",
         sourceSessionKey: sessionKey,
         pluginId: resolution.pluginId,
       });
@@ -160,10 +187,9 @@ export async function prepareMemoryFlushAttempt(params: {
       signal: params.abortSignal,
     });
     if (!isToolsMemoryFlushPlan(plan)) {
-      await ensureMemoryFlushTargetFile({
+      assertMemoryFlushTargetPath({
         workspaceDir: followupRun.run.workspaceDir,
         relativePath: plan.relativePath,
-        assertCurrent: params.assertCurrent,
       });
     }
     const systemPrompt = [followupRun.run.extraSystemPrompt, plan.systemPrompt]
@@ -186,10 +212,14 @@ export async function prepareMemoryFlushAttempt(params: {
           flushId: deriveMemoryFlushId({
             sourceSessionId: sessionEntry.sessionId,
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
-            compactionCount: sessionEntry.compactionCount ?? 0,
+            compactionCount: params.compactionCount,
           }),
           resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
-            memorySession.sessionManager.buildSessionContext().messages,
+            Array.from(
+              iterateSessionContextMessages(
+                memorySession.sessionManager[sessionManagerReadTranscriptBranch](),
+              ),
+            ),
           ),
           ownerPluginId: resolution.pluginId,
           persistenceToolNames: plan.persistenceToolNames,
@@ -213,7 +243,11 @@ export async function prepareMemoryFlushAttempt(params: {
       memorySession: {
         ...memorySession,
         ...(params.recoveryContextTokenBudget !== undefined
-          ? { disableCompactionRecovery: true as const }
+          ? {
+              disableCompactionRecovery: true as const,
+              reuseChatPrompt: params.reuseChatPrompt,
+              onlyAccount: params.onlyAccount,
+            }
           : {}),
       },
       memoryAudience: delegated?.audience,

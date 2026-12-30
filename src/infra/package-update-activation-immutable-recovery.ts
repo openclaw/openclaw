@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
 import { sha256Hex } from "./crypto-digest.js";
 import { requireDirectorySync, syncDirectorySync } from "./directory-durability.js";
 import { resolveOpenClawPackageRoot } from "./openclaw-root.js";
@@ -33,6 +34,12 @@ import type {
 import { directoryIdentity } from "./update-immutable-layout.js";
 
 export function readImmutableInstallRecordForRecovery(root: string) {
+  const stat = fsSync.lstatSync(root, { throwIfNoEntry: false });
+  if (process.platform === "win32" || !stat?.isDirectory() || stat.uid !== 0) {
+    throw new Error(
+      `${root} is not an immutable installation (a root-owned release directory), so \`openclaw update recover\` does not apply. Run \`${formatCliCommand("openclaw update status")}\` for the next step.`,
+    );
+  }
   const { control, journal, assertIdentity, assertFileSafe, validate, read } =
     captureImmutableControl(root);
   return prepareSqliteRollbackRecovery({

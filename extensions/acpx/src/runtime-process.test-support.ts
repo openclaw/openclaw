@@ -87,7 +87,7 @@ export async function withProcessRuntime(
   run: (fixture: {
     runtime: AcpxRuntime;
     state: OpenClawTestState;
-    store: ReturnType<typeof createFileSessionStore>;
+    store: RuntimeOptions["sessionStore"];
     directory: string;
     create: (overrides?: Partial<RuntimeOptions>) => AcpxRuntime;
   }) => Promise<void>,

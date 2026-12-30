@@ -106,8 +106,8 @@ export function collectPluginToolRoutes(
   const codeBindings =
     code && !dispatch
       ? new Map(
-          getPreparedCodeModeCatalogBindings(entries).map(({ id, callableName }) => [
-            id,
+          getPreparedCodeModeCatalogBindings(entries).map(({ entry, callableName }) => [
+            entry.id,
             callableName,
           ]),
         )

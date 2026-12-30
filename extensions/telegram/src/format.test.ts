@@ -18,6 +18,18 @@ const expectBounded = (chunks: string[], limit: number) => {
 };
 
 describe("Telegram formatting", () => {
+  it("encodes a provider recovery blockquote with a clickable fallback link", () => {
+    const url =
+      "https://gateway.example/control/settings/model-providers#agents.defaults.model.fallbacks";
+    expect(
+      markdownToTelegramHtml(
+        `> OpenAI reported a billing problem with the account OpenClaw uses. Send /model to choose another model, or [set up a fallback model](<${url}>).`,
+      ),
+    ).toBe(
+      `<blockquote>OpenAI reported a billing problem with the account OpenClaw uses. Send /model to choose another model, or <a href="${url}">set up a fallback model</a>.</blockquote>`,
+    );
+  });
+
   it("marks assistant-authored transcript role headers after parsing Markdown", () => {
     expect(markdownToTelegramHtml("**user**[Thu 2026-07-02] question")).toBe(
       "<code>user[Thu 2026-07-02]</code> question",

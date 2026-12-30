@@ -41,6 +41,7 @@ import {
   type WorkerWorkspaceApplyResult,
 } from "./workspace-reconcile-core.js";
 import { reconciliationDirectories } from "./workspace-reconcile-derived-paths.js";
+import { removeCutOffWorkspaceFile } from "./workspace-reconcile-fs.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile-recovery.js";
 
 type WorkspaceApplyParameters = {
@@ -66,7 +67,11 @@ type WorkspaceApplyParameters = {
         }) => Promise<void>;
       }
     | { kind: "exact-target"; verify: () => Promise<void> }
-    | { kind: "checkpoint"; publish: (conflictPaths: string[]) => Promise<void> };
+    | {
+        kind: "checkpoint";
+        verifyOnly?: boolean;
+        publish: (conflictPaths: string[]) => Promise<void>;
+      };
 };
 
 export function applyStagedWorkerWorkspace(
@@ -161,6 +166,12 @@ export async function applyStagedWorkerWorkspace(
       params.onPhase?.("preflight");
       return preflightWorkspaceApply({ root, ...preflightInput });
     };
+    // A Files reservation permits no other writes. Even applicable deletions
+    // must stay pending until the administrator and the staged result agree.
+    const verifyOnly = acceptance.kind === "checkpoint" && acceptance.verifyOnly;
+    if (verifyOnly) {
+      await params.freezeTarget?.();
+    }
     const preflight = await inspectPaths();
     const includePaths =
       preparedPaths && new Set([...preparedPaths, ...(params.additionalPaths ?? [])]);
@@ -188,7 +199,10 @@ export async function applyStagedWorkerWorkspace(
       if (reconcile.kind === "checkpoint") {
         const finalPreflight = preparedPreflight ?? (await inspectPaths());
         params.assertCurrent?.();
-        const conflictPaths = retainedConflictPaths(finalPreflight, preflight.applyPaths);
+        const conflictPaths = retainedConflictPaths(
+          finalPreflight,
+          verifyOnly ? undefined : preflight.applyPaths,
+        );
         await reconcile.publish(conflictPaths);
         params.assertCurrent?.();
         await params.journal.commit(params.currentManifestRef);
@@ -226,6 +240,9 @@ export async function applyStagedWorkerWorkspace(
         verifyLocalStable,
       };
     };
+    if (verifyOnly) {
+      return await acceptReconciled(acceptance, preflight);
+    }
     if (preflight.applyPaths.size === 0 && preflight.conflictPaths.length === 0) {
       await params.freezeTarget?.();
       return acceptance.kind === "exact-target"
@@ -324,6 +341,13 @@ export async function applyStagedWorkerWorkspace(
       }
       params.assertCurrent?.();
       try {
+        await removeCutOffWorkspaceFile({
+          root,
+          stagingRoot: params.stagingRoot,
+          appliedEntries,
+          error,
+          assertCurrent: filesystemAuthority.assertCurrent,
+        });
         await recoverWorkerWorkspaceReconciliation({
           root: params.root,
           journal,

@@ -120,6 +120,11 @@ describe("shared question panel", () => {
     return onSubmit;
   }
 
+  function drawFreeText(overrides: Parameters<typeof freeTextQuestion>[0]) {
+    drawGateway(gatewayPrompt({ questions: [freeTextQuestion(overrides)] }));
+    return panelIn(container);
+  }
+
   function drawUncontrolled(options: Parameters<typeof createGatewayQuestionPanelProps>[1]) {
     drawPanel(createGatewayQuestionPanelProps(gatewayPrompt(), options));
     return panelIn(container);
@@ -492,12 +497,7 @@ describe("shared question panel", () => {
   );
 
   it("labels optionless answers when the compact header is empty", async () => {
-    drawGateway(
-      gatewayPrompt({
-        questions: [freeTextQuestion({ header: "" })],
-      }),
-    );
-    await panelIn(container);
+    await drawFreeText({ header: "" });
 
     const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(
       "input, textarea",
@@ -544,6 +544,29 @@ describe("shared question panel", () => {
     expect(onSubmit).toHaveBeenCalledWith({ format: ["Detailed"] });
   });
 
+  it("requires another press to answer or submit the next question", async () => {
+    const first = gatewayPrompt().questions[0]!;
+    const onSubmit = await mountSubmission(
+      gatewayPrompt({ questions: [first, { ...first, questionId: "next", allowEmpty: true }] }),
+    );
+    const press = (key: string, repeat = false) => {
+      container
+        .querySelector(".chat-question-panel")!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }),
+        );
+      flush();
+    };
+    press("1");
+    press("1", true);
+    expect.soft(container.querySelector('[aria-checked="true"]')).toBeNull();
+    press("Enter", true);
+    expect(onSubmit).not.toHaveBeenCalled();
+    press("2");
+    press("Enter");
+    expect(onSubmit).toHaveBeenCalledWith({ format: ["Compact"], next: ["Detailed"] });
+  });
+
   it("leaves modified numeric shortcuts to the browser", async () => {
     const onSubmit = await mountSubmission();
     const group = container.querySelector<HTMLElement>(".chat-question-panel")!;
@@ -556,12 +579,7 @@ describe("shared question panel", () => {
   });
 
   it("does not expose an Other shortcut for optionless free text", async () => {
-    drawGateway(
-      gatewayPrompt({
-        questions: [freeTextQuestion({ isOther: true })],
-      }),
-    );
-    await panelIn(container);
+    await drawFreeText({ isOther: true });
     const group = container.querySelector<HTMLElement>(".chat-question-panel")!;
     const event = new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true });
 

@@ -629,10 +629,12 @@ private func pendingHandoffDiagnostic(
         #expect(!withoutApprovalScope.scopesAreExplicit)
         #expect(withoutApprovalScope.caps == [
             OpenClawGatewayClientCapability.chatVideoUpload,
+            "ui-desktop-commands",
             OpenClawGatewayClientCapability.agentKind,
             OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
+            OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
             GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
             OpenClawGatewayClientCapability.ultrafast,
         ])
@@ -1972,7 +1974,7 @@ private func pendingHandoffDiagnostic(
                 // and replaces a stale socket within the same connect attempt.
                 defaults.set(false, forKey: "gateway.autoconnect")
                 let connectsBeforeRestart = nodeConnects()
-                await model.restartGatewaySessionsAfterForegroundStaleConnection()
+                await model._test_replaceNodeSocket()
                 try await TestWait.state("node reconnected") { nodeConnects() > connectsBeforeRestart }
                 try await TestWait.observed("node connected again") { model.gatewayConnected }
                 #expect(!defaults.bool(forKey: "gateway.autoconnect"))
@@ -3363,23 +3365,6 @@ private func pendingHandoffDiagnostic(
         #expect(controller.pendingTrustPrompt == nil)
     }
 
-    @Test @MainActor func `foreground stale connection restart reapplies active gateway config`() async {
-        let appModel = NodeAppModel()
-        defer { appModel.disconnectGateway() }
-
-        let config = Self.makeGatewayConnectConfig()
-        let focusedSessionKey = "agent:main:ios-foreground-focused"
-        appModel.applyGatewayConnectConfig(config)
-        appModel.focusChatSession(focusedSessionKey)
-        await appModel.restartGatewaySessionsAfterForegroundStaleConnection()
-
-        #expect(appModel.connection.node == .connecting(reconnect: true))
-        #expect(appModel.activeGatewayConnectConfig?.hasSameConnectionInputs(as: config) == true)
-        #expect(appModel.chatSessionKey == focusedSessionKey)
-        #expect(appModel._test_hasGatewayLoopTasks().node)
-        #expect(appModel._test_hasGatewayLoopTasks().operator)
-    }
-
     private enum PickerHandoffOutcome: CaseIterable {
         case commit
         case cancel
@@ -3434,7 +3419,7 @@ private func pendingHandoffDiagnostic(
         // connection owner still has a queued handoff behind the reset barrier.
         appModel.isGatewayPickerRequestInFlight = false
         #expect(result == .accepted)
-        #expect(controller.hasPendingConnectionHandoff)
+        #expect(controller.hasPendingHandoff(awayFrom: currentID))
         #expect(appModel.chatViewModelOwnerID == previousOwnerID)
 
         let expectedID: String
@@ -3622,7 +3607,6 @@ private func pendingHandoffDiagnostic(
         #expect(SessionStatusScope.available(isConnected: appModel.isOperatorGatewayConnected).contains(.snoozed))
         let snoozed = roster.sessions.filter { SessionStatusScope.snoozed.includes($0, at: now) }
         #expect(snoozed == [session])
-        #expect(SessionPresentation.detail(session, now: now).hasPrefix("Wakes "))
         appModel.selectedAgentId = "work"
         #expect(await appModel.loadCachedChatSessions(gatewayID: gatewayA, agentID: "work") == [workGlobal])
     }

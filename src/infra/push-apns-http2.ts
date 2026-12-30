@@ -124,7 +124,12 @@ async function openApnsTlsTunnel(params: {
       ALPNProtocols: ["h2"],
     });
     timeout = setTimeout(
-      () => abortController.abort(new Error(`Proxy CONNECT timed out after ${params.timeoutMs}ms`)),
+      () =>
+        abortController.abort(
+          new Error(
+            `APNs connection timed out after ${params.timeoutMs}ms during the target TLS handshake`,
+          ),
+        ),
       Math.max(1, deadline - monotonicNow()),
     ).unref();
     await Promise.race([
@@ -144,7 +149,7 @@ async function openApnsTlsTunnel(params: {
     proxySocket.destroy();
     const failure = abortController.signal.aborted ? abortController.signal.reason : err;
     throw new Error(
-      `Proxy CONNECT failed via ${proxyUrl.origin}: ${failure instanceof Error ? failure.message : String(failure)}`,
+      `APNs TLS handshake failed via ${proxyUrl.origin}: ${failure instanceof Error ? failure.message : String(failure)}`,
       { cause: err },
     );
   } finally {

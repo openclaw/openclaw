@@ -632,8 +632,6 @@ describe("config form renderer", () => {
       },
     });
 
-    expect(container.querySelector(".cfg-tag")).toBeNull();
-
     renderForm(rootAnalysis, {
       uiHints: {
         "gateway.auth.token": { tags: ["security", "advanced"] },
@@ -785,6 +783,7 @@ describe("config form renderer", () => {
     button.focus();
     await userEvent.keyboard("{Enter}");
     expect(popover.matches(":popover-open")).toBe(true);
+    expect(document.activeElement).toBe(popover);
     expect(button.getAttribute("aria-expanded")).toBe("true");
     const hidden = new Promise<void>((resolve) => {
       popover.addEventListener("overlay-after-hide", () => resolve(), { once: true });

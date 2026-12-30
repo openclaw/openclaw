@@ -13,6 +13,7 @@ import {
   resolveThinkingProfile,
 } from "../auto-reply/thinking.js";
 import { resolveProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
+import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js";
 import { resolveEmbeddedAgentStream } from "./embedded-agent-runner/stream-resolution.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -314,6 +315,37 @@ describe("OpenAI thinking contract", () => {
     });
   }
 
+  it.each(["direct", "managed"] as const)(
+    "preserves compatible V4 wire intent over %s HTTP",
+    async (transport) => {
+      for (const [provider, modelId] of [
+        ["qianfan", "deepseek-v4-pro"],
+        ["volcengine-plan", "deepseek-v4-pro"],
+        ["volcengine-plan", "deepseek-v4-flash"],
+      ] as const) {
+        for (const [thinkingLevel, type, effort] of [
+          [undefined, "enabled", "high"],
+          ["medium", "enabled", "high"],
+          ["off", "disabled", undefined],
+          ["xhigh", "enabled", "max"],
+        ] as const) {
+          const body = await captureHttpProviderPayload({
+            api: "openai-completions",
+            provider,
+            modelId,
+            transport,
+            thinkingLevel,
+            mode: thinkingLevel === undefined ? "standalone" : "agent",
+          });
+          expect(body.model).toBe(modelId);
+          expect(body.thinking).toEqual({ type });
+          expect(body.reasoning_effort).toBe(effort);
+          expect(body).not.toHaveProperty("reasoning");
+        }
+      }
+    },
+  );
+
   it("retains standalone managed defaults when no reasoning option is supplied", async () => {
     const completions = await captureHttpProviderPayload({
       api: "openai-completions",
@@ -385,6 +417,7 @@ function openAIThinkingPolicyRegistry() {
 }
 
 async function captureHttpProviderPayload(params: {
+  provider?: string;
   api: "openai-completions" | "openai-responses";
   thinkingFormat?: "qwen" | "qwen-chat-template";
   reasoningCompat?: {
@@ -431,7 +464,7 @@ async function captureHttpProviderPayload(params: {
         id: params.modelId ?? (params.api === "openai-completions" ? "qwen3.6-27b" : "gpt-5.5"),
         name: "Thinking contract model",
         api: params.api,
-        provider: "local-thinking",
+        provider: params.provider ?? "local-thinking",
         baseUrl: `${baseUrl}/v1`,
         reasoning: true,
         thinkingLevelMap: params.thinkingLevelMap,
@@ -465,15 +498,29 @@ async function captureHttpProviderPayload(params: {
           apiKey: "synthetic-test-key",
           ...(params.reasoningSummary ? { reasoningSummary: params.reasoningSummary } : {}),
         } as SimpleStreamOptions & { openclawThinkingExplicit?: boolean });
+      const wrapped = { streamFn };
+      if (params.provider) {
+        applyExtraParamsToAgent(
+          wrapped,
+          {},
+          model.provider,
+          model.id,
+          undefined,
+          params.thinkingLevel,
+          undefined,
+          undefined,
+          model,
+        );
+      }
       if (params.mode === "agent") {
         const agent = new Agent({
           initialState: { model, thinkingLevel: params.thinkingLevel },
-          streamFn,
+          streamFn: wrapped.streamFn,
         });
         await agent.prompt("hello");
         expect(agent.state.errorMessage).toBeUndefined();
       } else {
-        const stream = await streamFn(model, {
+        const stream = await wrapped.streamFn(model, {
           messages: [{ role: "user", content: "hello", timestamp: 0 }],
         });
         expect((await stream.result()).stopReason).toBe("stop");

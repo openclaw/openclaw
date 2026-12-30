@@ -445,7 +445,6 @@ export function createEmbeddedRunLaneController<
             waitingWatchdog?.progress("semantic", "global_capacity:admitted");
             params.replyOperation?.markGlobalLaneWaitEnded();
             params.onLaneWait?.({ waitMs: 0, queuedAhead: 0, waiting: false });
-            // Transfer probe cleanup to the execution owner only after admission succeeds.
             placementAdmitted = true;
           },
         ),

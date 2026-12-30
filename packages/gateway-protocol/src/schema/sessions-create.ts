@@ -23,9 +23,9 @@ export const SessionsCreateParamsSchema = closedObject({
   idempotencyKey: Type.Optional(NonEmptyString),
   agentId: Type.Optional(NonEmptyString),
   surface: Type.Optional(
-    Type.Literal("plugin-dock", {
+    Type.Union([Type.Literal("plugin-dock"), Type.Literal("side-chat")], {
       description:
-        "Immutable presentation surface for a new operator-created dock conversation. Preserves creator identity and permissions; ignored when adopting an existing session.",
+        "Immutable origin for a new operator-created conversation. Side chat requires a parent fork. Preserves creator identity and permissions; ignored when adopting an existing session.",
     }),
   ),
   label: Type.Optional(SessionLabelString),
@@ -81,6 +81,12 @@ export const SessionsCreateParamsSchema = closedObject({
     Type.Boolean({
       description:
         "When sessions.create creates a distinct child, whether that child succeeds its parent and emits the parent's terminal session_end. Requires parentSessionKey and emitCommandHooks. False keeps the parent active; omission preserves legacy behavior.",
+    }),
+  ),
+  sidebarRoot: Type.Optional(
+    Type.Boolean({
+      description:
+        "Place the new session at the sidebar top level while keeping its parent link for inherited settings and hooks. Refused for a hidden subagent run; ignored when adopting an existing session.",
     }),
   ),
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getMediaDir } from "../media/store.js";
 import { authorizationClient } from "./server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "./server-methods.js";
@@ -161,16 +161,14 @@ it.each([
     await using f = await prepare();
     const mediaDir = path.join(getMediaDir(), "inbound");
     const before = await fs.readdir(mediaDir).catch(() => [] as string[]);
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const mkdir = fs.mkdir.bind(fs);
     let intercepted = false;
     const pause = vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {
       const result = await mkdir(...args);
       if (!intercepted && String(args[0]) === mediaDir) {
         intercepted = true;
-        entered.resolve();
-        await resume.promise;
+        await gate.hold();
       }
       return result;
     });
@@ -189,11 +187,7 @@ it.each([
     const handlerOptions = { ...request(f, method, requestParams), respond };
     const pending = Promise.resolve(handlers[method]!(handlerOptions));
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "handler finished before entering the media writer",
-      );
+      await gate.waitForEntry(pending, "handler finished before entering the media writer");
       let stoppedPayload: unknown;
       if (interruption !== "policy") {
         const abortRespond = vi.fn<RespondFn>();
@@ -216,7 +210,7 @@ it.each([
       if (interruption !== "stop") {
         f.disable();
       }
-      resume.resolve();
+      gate.release();
       await pending;
       await f.drain();
       expect(intercepted).toBe(true);
@@ -250,7 +244,7 @@ it.each([
       expect(agentCommandMock).not.toHaveBeenCalled();
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     } finally {
-      resume.resolve();
+      gate.release();
       await Promise.allSettled([pending]);
       pause.mockRestore();
     }

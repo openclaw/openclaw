@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { findExistingAncestor } from "../infra/fs-safe.js";
 import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-powershell-spawn.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -111,13 +111,13 @@ async function scanLaunchdDir(params: {
       continue;
     }
     const label = typeof plist.Label === "string" && plist.Label ? plist.Label : labelFromName;
-    const executionMarker = detectLaunchdGatewayExecutionMarker(plist);
+    const executionMarker = await detectLaunchdGatewayExecutionMarker(plist);
     const serviceMarker = hasGatewayServiceMarker(plist.EnvironmentVariables);
     const legacyLabel = isLegacyLabel(labelFromName) || isLegacyLabel(label);
     const marker =
       label === params.managedLabel || serviceMarker
         ? "openclaw"
-        : (executionMarker ?? (legacyLabel ? "clawdbot" : null));
+        : (executionMarker ?? (legacyLabel ? "unverified" : null));
     if (!marker) {
       continue;
     }
@@ -127,18 +127,13 @@ async function scanLaunchdDir(params: {
       detail: `plist: ${fullPath}`,
       sourcePath: fullPath,
       scope: params.scope,
-      marker,
-      legacy: marker !== "openclaw" || isLegacyLabel(label),
+      marker: marker === "unverified" ? "clawdbot" : marker,
+      legacy: marker === "clawdbot",
       managedGateway: marker === "openclaw" && (serviceMarker || executionMarker === "openclaw"),
       extra:
         params.scope === "system" ||
         (label !== resolveGatewayLaunchAgentLabel() &&
-          !(
-            marker === "openclaw" &&
-            !legacyLabel &&
-            params.scope === "user" &&
-            label === params.selectedName
-          ) &&
+          !(marker === "openclaw" && label === params.selectedName) &&
           !(
             marker === "openclaw" &&
             (serviceMarker || (executionMarker === "openclaw" && label.startsWith("ai.openclaw.")))
@@ -151,6 +146,7 @@ async function scanLaunchdDir(params: {
 
 export async function findSystemGatewayServices(
   includeEntry?: (entry: string) => boolean,
+  checkDeadline?: () => void,
 ): Promise<ExtraGatewayService[]> {
   if (process.platform !== "linux") {
     return [];
@@ -159,7 +155,7 @@ export async function findSystemGatewayServices(
   const results: ExtraGatewayService[] = [];
   try {
     for (const dir of DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS) {
-      const services = await scanSystemdDir({ dir, scope: "system", includeEntry });
+      const services = await scanSystemdDir({ dir, scope: "system", includeEntry, checkDeadline });
       results.push(...services.map(projectService));
     }
   } catch {
@@ -306,8 +302,9 @@ async function scanWindowsStartupEntries(
 async function scanGatewayServices(
   env: Record<string, string | undefined>,
   opts: FindExtraGatewayServicesOptions,
-  requireComplete = false,
+  mode: "extra" | "managed" | "verified-managed" = "extra",
 ): Promise<{ services: InspectedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
+  const requireComplete = mode !== "extra";
   const results: InspectedGatewayService[] = [];
   const errors: GatewayServiceInventory["errors"] = [];
   const inventory = { services: results, errors };
@@ -385,7 +382,8 @@ async function scanGatewayServices(
         if (userServices.some((service) => service.label === label)) {
           continue;
         }
-        const backupPath = path.join(userDir, `${name}.service.bak`);
+        const unitPath = path.join(userDir, label);
+        const backupPath = `${unitPath}.bak`;
         const backup = await fs.readFile(backupPath).catch((error: unknown) => {
           if (!hasErrnoCode(error, "ENOENT")) {
             errors.push({ source: backupPath, message: "Service path could not be inspected." });
@@ -393,10 +391,20 @@ async function scanGatewayServices(
           return null;
         });
         if (backup !== null) {
+          try {
+            await fs.lstat(unitPath);
+            continue;
+          } catch (error) {
+            if (!isMissingPathError(error)) {
+              errors.push({ source: unitPath, message: "Service path could not be inspected." });
+              continue;
+            }
+          }
           push({
             platform: "linux",
             label,
             detail: `unit backup: ${backupPath}`,
+            sourcePath: backupPath,
             scope: "user",
             marker: "clawdbot",
             legacy: true,
@@ -477,8 +485,17 @@ async function scanGatewayServices(
     if (!opts.deep) {
       return inventory;
     }
-    const [{ readScheduledTaskCommand, resolveTaskName }, { listScheduledTasks }] =
-      await Promise.all([import("./schtasks-layout.js"), import("./schtasks-state-probe.js")]);
+    const [
+      { readScheduledTaskCommand, resolveTaskName },
+      { listScheduledTasks },
+      { observeScheduledTaskInventory },
+      { openScheduledTaskDefinitionSession },
+    ] = await Promise.all([
+      import("./schtasks-layout.js"),
+      import("./schtasks-state-probe.js"),
+      import("./schtasks-inventory.js"),
+      import("./schtasks-definition-session.js"),
+    ]);
     const deadline = performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
     const expired = () => deadline - performance.now() < 1;
     const deadlineError = {
@@ -491,16 +508,30 @@ async function scanGatewayServices(
       }
     };
     let tasks: ReturnType<typeof listScheduledTasks>;
+    let opened: Awaited<ReturnType<typeof openScheduledTaskDefinitionSession>> | undefined;
     try {
-      tasks = listScheduledTasks(deadline - performance.now());
-    } catch {
+      // A best-effort build consumes partial results. Preserve its time for independent
+      // Startup owners; only strict consumers can refuse when closing verification expires.
+      opened =
+        mode === "verified-managed"
+          ? await openScheduledTaskDefinitionSession(deadline)
+          : undefined;
+      tasks = opened?.tasks ?? listScheduledTasks(deadline - performance.now(), { deadline });
+    } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
       errors.push({ source: "schtasks", message: "Scheduled tasks could not be queried." });
       tasks = [];
     }
+    await using session = opened;
     if (expired()) {
       recordDeadline();
       return inventory;
     }
+    const registrations = session
+      ? observeScheduledTaskInventory(tasks, session.readClosing, deadline)
+      : undefined;
     for (const task of tasks) {
       if (expired()) {
         recordDeadline();
@@ -564,18 +595,19 @@ async function scanGatewayServices(
       let recognizableLauncher = launcherReference;
       if (launcherReference || hasLauncherAction) {
         try {
-          const command = await readScheduledTaskCommand(
-            { ...env, OPENCLAW_WINDOWS_TASK_NAME: name, OPENCLAW_PROFILE: undefined },
-            {
-              requireEffective: true,
-              requireLoaded: true,
-              profileScope: "registered",
-              deadline,
-              onLauncherContent: (content) => {
-                recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
-              },
-            },
-          );
+          const taskEnv = { ...env, OPENCLAW_WINDOWS_TASK_NAME: name, OPENCLAW_PROFILE: undefined };
+          const onLauncherContent = (content: string) => {
+            recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
+          };
+          const command = registrations
+            ? await registrations.readCommand(taskEnv, onLauncherContent)
+            : await readScheduledTaskCommand(taskEnv, {
+                requireEffective: true,
+                requireLoaded: true,
+                profileScope: "registered",
+                deadline,
+                onLauncherContent,
+              });
           if (!command && (knownTask || recognizableLauncher)) {
             throw new Error("Registered launcher disappeared during inspection.");
           }
@@ -662,6 +694,25 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
+    try {
+      await registrations?.verify();
+    } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
+      if (expired()) {
+        recordDeadline();
+      } else {
+        errors.push({
+          source: "schtasks",
+          message: "Scheduled Task inventory could not be revalidated.",
+        });
+      }
+    }
+    if (expired()) {
+      recordDeadline();
+      return inventory;
+    }
     for (const service of await scanWindowsStartupEntries(env, errors, deadline)) {
       push(service);
     }
@@ -684,8 +735,13 @@ export async function findExtraGatewayServices(
 
 export async function listManagedOpenClawGatewayServices(
   env: Record<string, string | undefined>,
+  { verifyRegistrations = true }: { verifyRegistrations?: boolean } = {},
 ): Promise<{ services: ManagedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
-  const inventory = await scanGatewayServices(env, { deep: true }, true);
+  const inventory = await scanGatewayServices(
+    env,
+    { deep: true },
+    verifyRegistrations ? "verified-managed" : "managed",
+  );
   return {
     services: inventory.services
       .filter((service) => service.managedGateway)

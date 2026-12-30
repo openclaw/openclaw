@@ -154,9 +154,8 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
     }
     if (update.git.stale) {
       const { failedAtMs, detail } = update.git.stale;
-      parts.push(
-        `update check stale: last update fetch failed ${formatTimeAgo(Math.max(0, Date.now() - failedAtMs))} (${detail})`,
-      );
+      const age = failedAtMs > 0 ? ` ${formatTimeAgo(Math.max(0, Date.now() - failedAtMs))}` : "";
+      parts.push(`update check stale: last update fetch failed${age} (${detail})`);
       if (update.git.behind != null && update.git.ahead != null) {
         parts.push(`cached: ahead ${update.git.ahead}, behind ${update.git.behind}`);
       }
@@ -219,10 +218,13 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
       ["selector_query_failed", "npm extended-stable query failed"],
       ["exact_package_mismatch", "npm extended-stable exact package verification failed"],
     ]);
-    parts.push(errors.get(update.registry.reason ?? "") ?? `${registryLabel} unknown`);
+    const suffix = update.registry.error.includes("timed out") ? " (check timed out)" : "";
+    parts.push(errors.get(update.registry.reason ?? "") ?? `${registryLabel} unknown${suffix}`);
   }
 
-  if (update.deps && update.deps.status !== "ok") {
+  const expectedLockfileUnknown =
+    update.installKind === "package" && update.deps?.reason === "lockfile missing";
+  if (update.deps && update.deps.status !== "ok" && !expectedLockfileUnknown) {
     parts.push(`deps ${update.deps.status}`);
   }
   return `Update: ${parts.join(" · ")}`;

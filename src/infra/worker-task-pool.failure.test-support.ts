@@ -129,16 +129,20 @@ try {
     });
   `,
   );
-  for (const [mode, failure] of [
+  const stateReadWorkerPath = path.join(directory, "openclaw-state-read.worker.mjs");
+  await fs.copyFile(workerPath, stateReadWorkerPath);
+  for (const [mode, failure, diagnosticOperation, diagnosticLabel] of [
     ["owned", "throw"],
     ["owned", "exit"],
     ["owned", "oom"],
     ["owned", "close"],
     ["ordinary", "throw"],
+    ["owned", "oom", "pluginState.entries", "stateRead.pluginState.entries"],
+    ["owned", "throw", "pluginState.private-entry-key", "stateRead.plugin_state"],
   ] as const) {
     const pool = createOwnedWorkerTaskPool<string, number>(
       {
-        workerUrl: pathToFileURL(workerPath),
+        workerUrl: pathToFileURL(diagnosticOperation ? stateReadWorkerPath : workerPath),
         workerOptions: {
           execArgv: [],
           resourceLimits: { maxOldGenerationSizeMb: 16, maxYoungGenerationSizeMb: 4 },
@@ -150,6 +154,7 @@ try {
     let retired = false;
     const options = {
       inputBytes: 1234,
+      diagnosticOperation,
       timeoutMs: 10_000,
       onExecutionSettled: (receipt: { retired: boolean }) => {
         retired = receipt.retired;
@@ -162,10 +167,13 @@ try {
       await task?.close();
       assert.ok(error instanceof WorkerTaskError);
       assert.equal(error.code, "unavailable");
-      assert.match(
+      assert.ok(
+        error.message.includes(
+          `task=${diagnosticLabel ?? "memoryIndex.task"} admittedInputBytes=1234 exchanges=0 stage=running`,
+        ),
         error.message,
-        /task=memoryIndex.task admittedInputBytes=1234 exchanges=0 stage=running/,
       );
+      assert.ok(!error.message.includes("private-entry-key"));
       if (failure === "throw" || failure === "oom") {
         assert.ok(error.cause instanceof Error);
         assert.equal(

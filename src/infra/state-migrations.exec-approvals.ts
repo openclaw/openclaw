@@ -5,6 +5,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { z } from "zod";
+import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   openOpenClawStateDatabaseForDoctor,
@@ -14,6 +15,7 @@ import { openClientCredentialCustodyAsync } from "./client-credential-store.js";
 import {
   normalizeExecApprovalsInternal,
   parseLegacyExecApprovals,
+  parsePersistedExecApprovals,
   resolveExecApprovalsPath,
 } from "./exec-approvals-config.js";
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
@@ -139,6 +141,56 @@ export function detectLegacyExecApprovals(params: {
       params.doctorOnlyStateMigrations === true &&
       (sourcePresent || hasLegacySqliteExecApprovals(env)),
   };
+}
+
+export async function detectStartupLegacyExecApprovals(params: {
+  stateDir: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<LegacyExecApprovalsDetection> {
+  const { stateDir, env } = params;
+  const detected = detectLegacyExecApprovals({ stateDir, doctorOnlyStateMigrations: true });
+  const { sourcePath } = detected;
+  if (
+    !detected.hasLegacy ||
+    !pathMayExistSync(sourcePath) ||
+    pathMayExistSync(`${sourcePath}${DOCTOR_CLAIM_SUFFIX}`)
+  ) {
+    return detected;
+  }
+  try {
+    const facts = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
+      ({ db }) => readLegacyExecApprovalsPreparationFacts(db, sourcePath),
+      { env },
+    );
+    if (
+      !facts?.canonical ||
+      !parsePersistedExecApprovals(facts.canonical.raw_json).ok ||
+      !facts.receipt ||
+      facts.receipt.removedSource ||
+      safeParseJsonRecord(facts.receipt.reportJson)?.decision !== "canonical-preserved"
+    ) {
+      return detected;
+    }
+    const stateRoot = await root(stateDir, {
+      maxBytes: MAX_LEGACY_EXEC_APPROVALS_BYTES,
+      hardlinks: "reject",
+      symlinks: "reject",
+    });
+    const snapshot = await readLegacySourceSnapshot(stateRoot, stateDir, sourcePath);
+    if (snapshot.sha256 === facts.receipt.sourceSha256) {
+      const decision = decideLegacyExecApprovals({
+        ...facts,
+        snapshot,
+        emptyStub: emptyLegacyFile(snapshot),
+      });
+      if (decision.decision === "canonical-preserved" && !decision.removeSource) {
+        return { ...detected, hasLegacy: false };
+      }
+    }
+  } catch {
+    return detected;
+  }
+  return detected;
 }
 
 async function readLegacySourceSnapshot(

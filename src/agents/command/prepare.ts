@@ -11,7 +11,7 @@ import { assertAgentInitializationCompleteInWorker } from "../../config/sessions
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSessionDelegatedOperatorAuthority } from "../../gateway/session-delegated-operator-source.js";
-import { createAbortError } from "../../infra/abort-signal.js";
+import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { resolveAgentExplicitRecipientSession } from "../../infra/outbound/agent-delivery.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
@@ -71,7 +71,7 @@ import type { AgentCommandOpts } from "./types.js";
 export type PreparedAgentCommandRuntimeContext = Readonly<{
   config: OpenClawConfig;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
-  freshChild?: boolean;
+  nativeSubagentLaunch?: boolean;
 }>;
 
 export async function prepareAgentCommandExecution(
@@ -86,7 +86,10 @@ export async function prepareAgentCommandExecution(
   } = opts;
   const isRawModelRun = opts.modelRun === true || opts.promptMode === "none";
   const message = opts.message ?? "";
-  if (!message.trim()) {
+  const hasImages = Boolean(
+    opts.images?.some((image) => image.type === "image" && image.data.length > 0 && image.mimeType),
+  );
+  if (!message.trim() && !hasImages) {
     throw new Error("Message (--message) is required");
   }
   const rawExplicitSessionKey = opts.sessionKey?.trim();
@@ -317,16 +320,22 @@ export async function prepareAgentCommandExecution(
       assertPreparationCurrent();
       assertAgentDatabaseAdmitted(sessionAgentId);
     };
-    const acpResolution = sessionKey
-      ? await acpManager.resolveSessionAsync({
-          cfg,
-          sessionKey,
-          agentId: sessionAgentId,
-          assertCurrent: assertAcpPreparationCurrent,
-        })
-      : null;
+    const resolveAcpSession = (key: string) =>
+      acpManager.resolveSessionAsync({
+        cfg,
+        sessionKey: key,
+        agentId: sessionAgentId,
+        assertCurrent: assertAcpPreparationCurrent,
+      });
+    let acpResolution = sessionKey ? await resolveAcpSession(sessionKey) : null;
     assertAcpPreparationCurrent();
-    const isAcpPlacedSession = acpResolution !== null && acpResolution.kind !== "none";
+    const configuredAcpTarget =
+      !isRawModelRun && sessionEntryRaw && acpResolution?.kind === "none"
+        ? opts.configuredAcpTarget
+        : undefined;
+    const isAcpPlacedSession =
+      configuredAcpTarget !== undefined ||
+      (acpResolution !== null && acpResolution.kind !== "none");
     if (isAcpPlacedSession) {
       assertParticipationRuntime(commandOpts.operatorAuthority?.participationCeiling, "acp");
     }
@@ -422,13 +431,30 @@ export async function prepareAgentCommandExecution(
             updatedAt: sessionEntryRaw.updatedAt,
             assertCurrent: assertPreparationCurrent,
             turn: true,
-          }).then((prepared) =>
-            prepared ? { record: prepared.worktree, context: prepared.context } : undefined,
-          )
-        : await resolveWorktreeForPath({
-            sessionEntry: sessionEntryRaw,
-            candidatePaths: [resolvedCwd ?? workspaceDir, workspaceDir],
-          });
+            restore: {
+              signal: commandOpts.abortSignal,
+              runId: commandOpts.runId?.trim() || sessionId,
+            },
+          }).then((prepared) => {
+            if (prepared?.notice) {
+              commandOpts = {
+                ...commandOpts,
+                runtimeContextFragments: [
+                  ...(commandOpts.runtimeContextFragments ?? []),
+                  { kind: "runtime-instruction", text: prepared.notice },
+                ],
+              };
+            }
+            return prepared ? { record: prepared.worktree, context: prepared.context } : undefined;
+          })
+        : await racePromiseWithAbortSignal(
+            () =>
+              resolveWorktreeForPath({
+                sessionEntry: sessionEntryRaw,
+                candidatePaths: [resolvedCwd ?? workspaceDir, workspaceDir],
+              }),
+            commandOpts.abortSignal,
+          );
     const runLease = worktreeSource
       ? await acquireWorktreeRunLease(worktreeSource.record.id, { source: worktreeSource })
       : undefined;
@@ -505,7 +531,24 @@ export async function prepareAgentCommandExecution(
           promptMessage = expansion.body;
         }
       }
-      const acpRuntimeContext = projectRuntimeContextFragments(opts.runtimeContextFragments ?? []);
+      if (configuredAcpTarget && sessionKey) {
+        const { ensureConfiguredAcpSession } =
+          await import("../../acp/persistent-bindings.lifecycle.js");
+        const placed = await ensureConfiguredAcpSession({
+          assertActive: assertAcpPreparationCurrent,
+          cfg,
+          sessionKey,
+          spec: resolvedCwd ? { ...configuredAcpTarget, cwd: resolvedCwd } : configuredAcpTarget,
+        });
+        if (!placed.ok) {
+          throw new Error(placed.error);
+        }
+        acpResolution = await resolveAcpSession(sessionKey);
+        assertAcpPreparationCurrent();
+      }
+      const acpRuntimeContext = projectRuntimeContextFragments(
+        commandOpts.runtimeContextFragments ?? [],
+      );
       const body =
         !isRawModelRun && acpResolution?.kind === "ready"
           ? [

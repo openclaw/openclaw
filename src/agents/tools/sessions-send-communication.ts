@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
@@ -10,14 +11,17 @@ import {
   bindInProcessSubagentResume,
   readInProcessSubagentResume,
 } from "../../gateway/in-process-subagent-resume.js";
+import type { RestoredGatewayOperatorAuthority } from "../../gateway/operator-run-recovery.js";
 import { requestSessionCommunicationApproval } from "../../gateway/session-communication-approval.js";
 import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js";
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
+import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   communicationEndpointBinding,
   communicationEntryBinding,
+  isSessionCommunicationExempt,
   planSessionCommunication,
   type CommunicationEndpoint,
   type CommunicationApproval,
@@ -27,6 +31,7 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
+import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
@@ -39,6 +44,7 @@ import {
   getInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
+import { asUserRefusal, captureOrchestratorGrant } from "./session-orchestrator-grant.js";
 import {
   createAgentToAgentPolicy,
   formatSessionToolAccessDenial,
@@ -55,14 +61,23 @@ const log = createSubsystemLogger("gateway/session-communication");
 
 class SessionCommunicationDeniedError extends Error {}
 
+const ownerTargetRefusal =
+  "This message was not sent. The trusted agent cannot message this chat as the owner. Choose an existing chat that is not incognito, not its own chat and not one of its supervised child tasks.";
+
+export const THREAD_TARGET_REFUSAL =
+  "sessions_send cannot target a thread session unless tools.sessions.allowThreadTargets is enabled. Nothing was queued. Continue in the original thread or ask the user for a new turn.";
+
 export async function prepareSessionsSendCommunication(params: {
   config: OpenClawConfig;
   sourcePermissionPolicy?: PreparedSessionPermissionPolicy;
   sourceExecOverrides?: ExecPolicyOverrides;
   source: CommunicationEndpoint;
   target: CommunicationEndpoint;
+  addressedJob?: CommunicationEndpoint;
   message: string;
   dispatchMessage?: string;
+  senderPermissionLabel?: string;
+  allowWorkerMessage?: boolean;
   inputProvenance?: InputProvenance;
   access?: {
     sandboxed?: boolean;
@@ -80,13 +95,21 @@ export async function prepareSessionsSendCommunication(params: {
   callGateway: AgentToolGatewayRequestCaller;
 }) {
   const message = params.message;
-  const dispatchMessage = params.dispatchMessage ?? message;
-  const inputProvenance = params.inputProvenance;
   const targetAgentId = params.target.agentId;
   const targetSessionKey = params.target.sessionKey;
   const targetsThread = Boolean(resolveSessionThreadInfo(targetSessionKey).threadId);
   const caller = getGatewayToolCallerIdentity();
   const context = getInProcessGatewayToolContext();
+  const requireOwner = context?.startupRequiredAgentId === params.source.agentId;
+  if (requireOwner && !params.allowWorkerMessage) {
+    throw new SessionCommunicationDeniedError(
+      "This message was not sent. The trusted agent sends as the owner, which supports only mode followup or steer. Use one of them and omit the user field.",
+    );
+  }
+  if (requireOwner && !params.target.entry) {
+    throw new SessionCommunicationDeniedError(ownerTargetRefusal);
+  }
+  const run = caller?.operationalRunInstance;
   const config = params.config;
   const readConfig = createRuntimeConfigReader(config);
   const currentPolicyConfig = () => context?.getRuntimeConfig() ?? readConfig();
@@ -149,7 +172,12 @@ export async function prepareSessionsSendCommunication(params: {
         "Child is controlled by another active session; wait for that work to finish before continuing it.",
       );
     }
-    if (currentPolicyConfig() !== currentConfig) {
+    if (
+      currentPolicyConfig() !== currentConfig ||
+      (requireOwner &&
+        context?.getCommittedRuntimeConfig &&
+        context.getCommittedRuntimeConfig() !== currentConfig)
+    ) {
       throw new Error("Communication policy changed; send the message again for a new decision.");
     }
     if (
@@ -158,9 +186,7 @@ export async function prepareSessionsSendCommunication(params: {
         (policyConfig) => policyConfig.tools?.sessions?.allowThreadTargets !== true,
       )
     ) {
-      throw new Error(
-        "sessions_send cannot target a thread session for inter-agent coordination. Use the parent channel session key instead, or enable tools.sessions.allowThreadTargets.",
-      );
+      throw new Error(THREAD_TARGET_REFUSAL);
     }
   };
   const unsubscribe = sessionChanges.subscribeFacts((change) => {
@@ -278,18 +304,41 @@ export async function prepareSessionsSendCommunication(params: {
       );
     }
   };
+  let sendAccess: (RestoredGatewayOperatorAuthority & { assertCurrent: () => void }) | undefined;
   const close = () => {
     if (!closed) {
       closed = true;
       unsubscribe();
+      sendAccess?.release();
       params.signal?.removeEventListener("abort", close);
     }
   };
   params.signal?.addEventListener("abort", close, { once: true });
   try {
     assertSource();
-    let source = await readSessionCommunicationLineage(params.source, read, assertSource);
-    let target = await readSessionCommunicationLineage(params.target, read, assertSource);
+    const includeScheduled = !isSessionCommunicationExempt({
+      source: params.source,
+      target: params.target,
+      ownedTask,
+    });
+    const readLineage = (endpoint: CommunicationEndpoint) =>
+      readSessionCommunicationLineage(endpoint, read, assertSource, {
+        config: currentConfig,
+        includeScheduled,
+        cron: context?.cron,
+      });
+    let source = await readLineage(params.source);
+    let target = await readLineage(params.target);
+    if (
+      params.addressedJob &&
+      !target.some(
+        (endpoint) =>
+          endpoint.agentId === params.addressedJob!.agentId &&
+          endpoint.sessionKey === params.addressedJob!.sessionKey,
+      )
+    ) {
+      target.push(...(await readLineage(params.addressedJob)));
+    }
     endpoints = [...source, ...target];
     let bindings = endpoints.map(communicationEndpointBinding);
     const assertAccess = async () => {
@@ -381,7 +430,99 @@ export async function prepareSessionsSendCommunication(params: {
     };
     const initialPlan = plan();
     await refresh();
+    const destination = currentTarget.entry;
+    const reachable =
+      !ownedTask &&
+      (params.source.agentId !== currentTarget.agentId ||
+        params.source.sessionKey !== currentTarget.sessionKey) &&
+      destination?.sessionId &&
+      !destination.incognito;
+    const grant =
+      context &&
+      run &&
+      reachable &&
+      !sandboxed &&
+      params.allowWorkerMessage &&
+      params.inputProvenance?.sourceTool === "sessions_send" &&
+      context.isSessionOrchestrator?.(params.source.agentId)
+        ? captureOrchestratorGrant(
+            { agentId: params.source.agentId, sessionKey: params.source.sessionKey },
+            context,
+          )
+        : undefined;
+    const ownerRequest = grant?.commitGuard(params.signal);
+    if (requireOwner && !ownerRequest) {
+      throw new SessionCommunicationDeniedError(reachable ? asUserRefusal : ownerTargetRefusal);
+    }
+    if (ownerRequest && grant && context && destination) {
+      const [
+        { captureQueuedOperatorRecoverySource },
+        { restoreGatewayQueuedOperatorRecovery },
+        { prepareSessionPrincipalRunAuthority },
+      ] = await Promise.all([
+        import("../../gateway/operator-run-recovery-source.js"),
+        import("../../gateway/operator-run-recovery.js"),
+        import("../../gateway/session-sharing-authorization-async.js"),
+      ]);
+      const authority = caller?.operatorAuthority;
+      const live = captureQueuedOperatorRecoverySource(authority);
+      const liveAuthority =
+        authority?.authPolicy &&
+        authority.recoverySnapshotUnavailableReason &&
+        authority.recoverySnapshotUnavailableReason !== "unauthenticated"
+          ? authority
+          : undefined;
+      const saved = source[0]?.entry?.operatorSources?.[grant.profileId];
+      const signIn =
+        live && (liveAuthority || live.kind !== "unavailable") && live.kind !== "local-owner"
+          ? live
+          : saved && !saved.participationCeiling
+            ? { kind: "gateway" as const, snapshot: saved }
+            : undefined;
+      if (!signIn && grant.profileId !== GATEWAY_OWNER_PROFILE_ID) {
+        throw new SessionCommunicationDeniedError(
+          "Cannot verify your current sign-in. Send a message in the coordinator chat while signed in, then retry.",
+        );
+      }
+      const assertCurrent = () => {
+        assertSource();
+        ownerRequest();
+      };
+      const restored =
+        signIn &&
+        (await restoreGatewayQueuedOperatorRecovery({
+          context,
+          source: signIn,
+          liveAuthority,
+          agentId: targetAgentId,
+          assertCurrent,
+        }));
+      if (
+        restored &&
+        (restored.authority.profileId !== grant.profileId || !restored.authority.grant.owner)
+      ) {
+        restored.release();
+        throw new SessionCommunicationDeniedError(asUserRefusal);
+      }
+      const access = await prepareSessionPrincipalRunAuthority({
+        context,
+        restored,
+        profileId: grant.profileId,
+        agentId: targetAgentId,
+        sessionKey: targetSessionKey,
+        sessionId: destination.sessionId,
+        storePath: currentTarget.storePath,
+        assertCurrent,
+      });
+      if (closed || access.participationCeiling || !access.authority.grant.owner) {
+        access.release();
+        throw new SessionCommunicationDeniedError(asUserRefusal);
+      }
+      sendAccess = access;
+      access.assertCurrent();
+    }
     const approve = async (approval: (typeof initialPlan.approvals)[number]) => {
+      ownerRequest?.();
       if (approval.automatic) {
         await refresh();
         log.info("Session communication automatically approved", {
@@ -411,6 +552,12 @@ export async function prepareSessionsSendCommunication(params: {
         assertCurrent: () => {
           assertSource();
           assertTask();
+          if (
+            caller?.approvalAuthority &&
+            !validateAgentRunDelegatedAuthority(caller.approvalAuthority)
+          ) {
+            throw new Error("Session communication requires valid delegated approval authority.");
+          }
           if (dirty || changedBindings.size > 0) {
             throw new Error("Session communication state changed before approval.");
           }
@@ -451,7 +598,7 @@ export async function prepareSessionsSendCommunication(params: {
       ) {
         throw new Error("Created target differs from the approved communication operation.");
       }
-      target = await readSessionCommunicationLineage(created, read, assertSource);
+      target = await readLineage(created);
       if (
         !source[0]!.entry &&
         source[0]!.agentId === created.agentId &&
@@ -468,7 +615,21 @@ export async function prepareSessionsSendCommunication(params: {
     for (const approval of plan().approvals.filter((item) => item.direction === "receive")) {
       await approve(approval);
     }
+    ownerRequest?.();
+    const inputProvenance: InputProvenance | undefined = ownerRequest
+      ? { kind: "external_user", sourceTool: "sessions_send" }
+      : params.inputProvenance;
+    let dispatchMessage = ownerRequest ? message : (params.dispatchMessage ?? message);
+    const label = params.senderPermissionLabel;
+    if (label) {
+      const note = ownerRequest
+        ? `For this request, tools are limited to what ${label} allows.`
+        : `This request came from session ${params.source.sessionKey}, which runs in ${label}. For this request, tools are limited to what ${label} allows; the user can ask you directly.`;
+      dispatchMessage = `${formatSystemTurnPrompt(note)}\n\n${dispatchMessage}`;
+    }
     const assertCurrent: SessionSourceAssertion = () => {
+      sendAccess?.assertCurrent();
+      ownerRequest?.();
       assertSource();
       assertTask();
       if (dirty || changedBindings.size > 0) {
@@ -620,6 +781,10 @@ export async function prepareSessionsSendCommunication(params: {
       callGateway,
       ownedTask,
       sourceSandboxed: sandboxed,
+      dispatchMessage,
+      workerMessageOwner: ownerRequest ? grant?.profileId : undefined,
+      workerMessageAuthority: sendAccess?.authority,
+      inputProvenance,
       close,
     };
   } catch (error) {

@@ -16,6 +16,7 @@ import { fetchWithRuntimeDispatcher } from "../src/infra/net/runtime-fetch.js";
 import { createHttp1Agent } from "../src/infra/net/undici-runtime.js";
 import { createPluginRuntimeMock } from "../src/plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { runPluginRegisterSyncInRegistry } from "../src/plugins/loader-module-runtime.js";
+import { bindPluginInstanceModuleLoader } from "../src/plugins/plugin-instance-module-loader.js";
 import { getPluginInstance } from "../src/plugins/plugin-instance-scope.js";
 import { createTestPluginRegistry } from "../src/plugins/registry-runtime.test-helpers.js";
 import { setActivePluginRegistry } from "../src/plugins/runtime.js";
@@ -111,6 +112,14 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
           createPluginRuntimeMock({ config: { current: () => cfg } }),
         );
         const api = builder.createApi(record, { config: cfg });
+        const instance = getPluginInstance(record);
+        assert(instance && record.rootDir);
+        bindPluginInstanceModuleLoader({
+          instance,
+          origin: record.origin,
+          source: record.source,
+          rootDir: record.rootDir,
+        });
         runPluginRegisterSyncInRegistry(baseten.register, api, builder.registry, record.id);
         builder.registry.plugins.push(record);
         setActivePluginRegistry(builder.registry);
@@ -124,8 +133,6 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
         let pending: Promise<unknown> | undefined;
         let settled = false;
         let phase = "evaluation";
-        // Baseten uses the pooled provider transport. Forward its internal guard,
-        // preserving the real pool, DNS admission and response lifecycle.
         const forwarding = vi
           .spyOn(fetchGuard, "fetchWithSsrFGuard")
           .mockImplementation(async (params) => {
@@ -144,7 +151,6 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
               },
               fetchImpl: (url, init) => {
                 expect(url).toBe(nativeUrl);
-                // A native-host pinned dispatcher must never connect to loopback.
                 return fetchWithRuntimeDispatcher(baseUrl + "/v1/systemone", {
                   ...init,
                   dispatcher: loopbackDispatcher,
@@ -220,7 +226,6 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
                   throw new Error("Baseten settled before transport release", { cause: value });
                 }),
               ]);
-              // A full turn exposes an unawaited release through the complete host chain.
               await setImmediate();
               expect(settled).toBe(false);
               expect(usage).toHaveLength(0);
@@ -283,7 +288,6 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
             expect(usage).toHaveLength(change === "allowed" ? 1 : 0);
             expect(builder.registry.decisionProviders[0]?.host.inspect(cfg).activeRequests).toBe(0);
           } finally {
-            // Unblock physical work before the prepared handle begins disposal.
             allowDns.resolve();
             allowRelease.resolve();
             controller.abort();
@@ -292,7 +296,7 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
         } finally {
           forwarding.mockRestore();
           prepareDecisionProviderReload(builder.registry, new Set([record.id]));
-          await getPluginInstance(record)?.dispose();
+          await instance.dispose();
           await closeProviderTransportDispatcherPool();
           await loopbackDispatcher.close();
           await resetAdmissionState();

@@ -7,6 +7,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { sanitizeSessionHistory } from "../agents/embedded-agent-runner/replay-history.js";
 import { normalizeMessagesForLlmBoundary } from "../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { Agent } from "../agents/runtime/index.js";
 import {
   createAssistant,
@@ -518,17 +519,13 @@ it.each(["live", "full", "bounded", "model", "bounded-model"] as const)(
 
 it("cancels a background result queued behind a mutation without retaining custody", async () => {
   const target = await createTarget();
-  const entered = createDeferred();
-  const finish = createDeferred();
+  const enteredGate = createEnteredGate();
   const prior = runSessionMutation({
     scope: target.storePath,
     identities: [target.sessionKey, target.sessionId],
-    run: async () => {
-      entered.resolve();
-      await finish.promise;
-    },
+    run: enteredGate.wait,
   });
-  await entered.promise;
+  await enteredGate.entered;
   const controller = new AbortController();
   const prepareDisplayContent = vi.fn(async () => undefined);
   const completion = target.commit({ signal: controller.signal, prepareDisplayContent });
@@ -536,12 +533,12 @@ it("cancels a background result queued behind a mutation without retaining custo
     controller.abort();
     await expect(completion).rejects.toMatchObject({ name: "AbortError" });
     expect(prepareDisplayContent).not.toHaveBeenCalled();
-    finish.resolve();
+    enteredGate.release();
     await prior;
     expect(getSessionMutationCount()).toBe(0);
     expect(await loadTranscriptEvents(target.scope)).toEqual([]);
   } finally {
-    finish.resolve();
+    enteredGate.release();
     await Promise.allSettled([completion, prior]);
   }
 });
@@ -550,15 +547,11 @@ it("releases background-result write custody during suspension while the turn ru
   signal,
 }) => {
   const target = await createTarget();
-  const started = createDeferred();
-  const finishTurn = createDeferred();
+  const startedGate = createEnteredGate();
   const committed = createDeferred();
   const finishCommit = createDeferred();
-  const turn = withSessionTurn(target, async () => {
-    started.resolve();
-    await finishTurn.promise;
-  });
-  await started.promise;
+  const turn = withSessionTurn(target, startedGate.wait);
+  await startedGate.entered;
   const completion = target.commit({
     onMessageCommitted: (_message, acceptCompletion) => {
       acceptCompletion(async () => {
@@ -606,7 +599,7 @@ it("releases background-result write custody during suspension while the turn ru
     expect(commitStop).toHaveBeenCalledOnce();
   } finally {
     finishCommit.resolve();
-    finishTurn.resolve();
+    startedGate.release();
     await Promise.allSettled([completion, turn]);
     if (suspensionId) {
       resumeGatewaySuspend(suspensionId);

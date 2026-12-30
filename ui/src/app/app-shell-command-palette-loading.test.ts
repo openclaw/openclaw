@@ -87,6 +87,15 @@ function type(input: HTMLTextAreaElement, value: string) {
 }
 
 describe("cold command palette input custody", () => {
+  it("accepts search input without a loading notice", async () => {
+    const { input } = await mountLoader();
+    type(input, "orchard");
+    flush();
+    expect(input.value).toBe("orchard");
+    expect(input.closest('[aria-busy="true"]')).not.toBeNull();
+    expect(container.querySelector('.cmd-palette [role="status"]')).toBeNull();
+  });
+
   it.each([false, true])(
     "queues a long cold prompt after composition settles (IME: %s)",
     async (ime) => {
@@ -110,6 +119,9 @@ describe("cold command palette input custody", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
     const { state, input } = await mountLoader();
     type(input, "Keep this mobile prompt");
+    expect(keydown(input).defaultPrevented).toBe(true);
+    expect(state.submitRequested()).toBe(false);
+    state.setMode("compose");
     for (const modifiers of [{}, { ctrlKey: true }, { metaKey: true }]) {
       const event = keydown(input, modifiers);
       expect(event.defaultPrevented).toBe(false);

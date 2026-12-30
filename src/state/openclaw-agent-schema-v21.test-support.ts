@@ -59,6 +59,7 @@ export function restoreEmptyV21StorageForHistoricalFixture(database: DatabaseSyn
     }
     database.exec("ALTER TABLE session_nodes DROP COLUMN snapshot_revision");
     database.exec(`
+      DROP INDEX IF EXISTS idx_agent_session_nodes_optional_references;
       ALTER TABLE session_nodes DROP COLUMN session_started_at;
       ALTER TABLE session_nodes DROP COLUMN has_optional_references;
       ALTER TABLE session_members DROP COLUMN access;

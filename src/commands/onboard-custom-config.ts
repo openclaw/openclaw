@@ -486,14 +486,7 @@ export async function discoverCustomApiModelIds(params: {
       return undefined;
     }
     return result.kind === "success"
-      ? [
-          ...new Set(
-            result.rows.flatMap(({ model }) => {
-              const id = normalizeOptionalString(model.id);
-              return id ? [id] : [];
-            }),
-          ),
-        ]
+      ? result.catalogRows.filter(({ chat }) => chat !== false).map(({ id }) => id)
       : [];
   } catch {
     return [];
@@ -782,7 +775,8 @@ export function applyCustomApiConfig(params: ApplyCustomApiConfigParams) {
     for (const id of modelIds) {
       const ref = normalizeAgentModelRefForConfig(modelKey(providerId, id));
       const existing = models[ref];
-      const seedThinking = reasoningModels.has(id) && !existing?.params?.thinking;
+      const thinking = existing?.params?.thinking;
+      const seedThinking = reasoningModels.has(id) && thinking !== false && !thinking;
       models[ref] = {
         ...existing,
         ...(seedThinking ? { params: { ...existing?.params, thinking: "medium" } } : {}),

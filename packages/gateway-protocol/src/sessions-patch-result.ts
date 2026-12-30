@@ -12,6 +12,6 @@ export type SessionsPatchResult = {
     contextWindow?: string;
     contextWindows?: Array<{ id: string; label: string; contextWindow: number }>;
     thinkingLevel?: string;
-    thinkingLevels?: Array<{ id: string; label: string }>;
+    thinkingLevels?: Array<{ id: string; label: string; fallback?: boolean }>;
   };
 };

@@ -1,34 +1,44 @@
 import { resolveCompactionTimeoutMs } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
+import type { MemoryFlushRunParams } from "./agent-runner-memory.types.js";
 import { formatCompactionModelRef } from "./compaction-notice.js";
 
+// Give a progressing save time to finish, while bounding the queue behind it.
+const BACKGROUND_FLUSH_WINDOWS = 3;
+
 export function startMemoryFlushStallGuard(
-  { cfg, replyOperation }: { cfg: OpenClawConfig; replyOperation?: ReplyOperation },
+  {
+    cfg,
+    replyOperation,
+    backgroundMaintenance,
+  }: Pick<MemoryFlushRunParams, "cfg" | "replyOperation" | "backgroundMaintenance">,
   model: { provider?: string; model?: string },
   abortSignal: AbortSignal | undefined,
 ) {
-  if (!replyOperation) {
-    return undefined;
-  }
   const windowMs = resolveCompactionTimeoutMs(cfg);
-  const parentWaitDeadline = () => Date.now() + windowMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
-  const parentWait = replyOperation.watchdog.beginWait({
+  const totalMs = backgroundMaintenance ? windowMs * BACKGROUND_FLUSH_WINDOWS : Infinity;
+  const ceiling = monotonicDeadlineAfter(totalMs);
+  let capped = false;
+  // The watchdog accepts epoch timestamps, but timer budgets measure elapsed time.
+  const parentWaitDeadline = (delayMs: number) =>
+    Date.now() + delayMs + SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
+  const parentWait = replyOperation?.watchdog.beginWait({
     kind: "deferred_maintenance",
-    deadlineAtMs: parentWaitDeadline(),
+    deadlineAtMs: parentWaitDeadline(windowMs),
     isCurrent: () => true,
   });
   const controller = new AbortController();
   let modelRef = formatCompactionModelRef(model.provider, model.model);
   let stall: Error | undefined;
-  const timer = setTimeout(() => {
-    stall = new Error(
-      `memory flush timed out on ${modelRef} after ${Math.round(windowMs / 1000)}s without output`,
-    );
+  const expire = () => {
+    const duration = capped
+      ? `${Math.round(totalMs / 1000)}s total`
+      : `${Math.round(windowMs / 1000)}s without output`;
+    stall = new Error(`memory flush timed out on ${modelRef} after ${duration}`);
     controller.abort(stall);
-  }, windowMs);
-  timer.unref();
+  };
+  let timer = setTimeout(expire, windowMs).unref();
   return {
     signal: abortSignal ? AbortSignal.any([abortSignal, controller.signal]) : controller.signal,
     get stall() {
@@ -41,9 +51,16 @@ export function startMemoryFlushStallGuard(
       return {
         onMemoryFlushModelProgress() {
           if (!flushSignal.aborted && !stall) {
-            replyOperation.watchdog.progress("semantic", "memory_flush:model_output");
-            timer.refresh();
-            parentWait.updateDeadline(parentWaitDeadline());
+            replyOperation?.watchdog.progress("semantic", "memory_flush:model_output");
+            const remaining = Math.max(0, Math.ceil(remainingMonotonicMs(ceiling)));
+            if (!capped && remaining <= windowMs) {
+              capped = true;
+              clearTimeout(timer);
+              timer = setTimeout(expire, remaining).unref();
+            } else if (!capped) {
+              timer.refresh();
+            }
+            parentWait?.updateDeadline(parentWaitDeadline(Math.min(windowMs, remaining)));
           }
         },
       };
@@ -51,8 +68,8 @@ export function startMemoryFlushStallGuard(
     stop() {
       clearTimeout(timer);
       if (!stall) {
-        replyOperation.watchdog.progress("semantic", "memory_flush:exited");
-        parentWait.close();
+        replyOperation?.watchdog.progress("semantic", "memory_flush:exited");
+        parentWait?.close();
       }
     },
   };

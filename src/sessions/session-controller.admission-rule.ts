@@ -1,4 +1,5 @@
 import {
+  holdsSessionControllerTurnOrder,
   ReplyRunAlreadyActiveError,
   ReplyRunLifecycleAdmissionBlockedError,
   ReplyRunFollowupAdmissionBlockedError,
@@ -55,7 +56,6 @@ export function evaluateTurnAdmission(
       claim.mailbox.owner !== entry ||
       mailbox !== claim.mailbox ||
       mailbox.claim !== claim ||
-      claim.releaseRequested ||
       claim.released ||
       claim.operation ||
       claim.inputs.some(
@@ -122,7 +122,7 @@ export function evaluateTurnAdmission(
   if (
     !options.claim &&
     options.selectedInput === undefined &&
-    mailbox?.entries.some((input) => !input.claim?.operation?.admissionRetired)
+    mailbox?.entries.some(holdsSessionControllerTurnOrder)
   ) {
     return { admitted: false, reason: "waiting-inputs" };
   }

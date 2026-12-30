@@ -20,6 +20,7 @@ import { recordSessionParticipant } from "../config/sessions/session-accessor.sq
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { sessionToolInventoryPages } from "../shared/session-tool-list-page.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -38,6 +39,7 @@ import {
 } from "./server-methods/sessions-read-cache.test-support.js";
 import { profileActor, writeListEntry } from "./session-list-entry.test-support.js";
 import * as listFilters from "./session-list-filters.js";
+import * as listOrder from "./session-list-order.js";
 import { withCurrentSessionListRows } from "./session-list-read-result.js";
 import { beginSessionPermissionChange } from "./session-permission-change.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
@@ -435,6 +437,60 @@ it("coalesces cold sidebar selection across row slices only for the same princip
     });
   }));
 
+it("excludes automation and subagent sessions before counting and paging Activity chats", () =>
+  withListReader("activity-origin", async ({ context, client }) => {
+    const id = client.authenticatedUserProfile!.profileId;
+    for (const [name, createdVia, updatedAt] of [
+      ["daily", "cron", 5],
+      ["cron:weekly", undefined, 4],
+      ["subagent:review", "spawn", 3],
+      ["discussion", "operator", 2],
+      ["dashboard:followup", "spawn", 1],
+    ] as const) {
+      writeListEntry(`agent:main:${name}`, {
+        sessionId: name,
+        updatedAt,
+        label: "Automation report",
+        createdActor: profileActor(id),
+        createdVia,
+        visibility: "shared",
+      });
+    }
+    using _ = retainList(context);
+    for (const involvingProfileId of [undefined, id]) {
+      const request = {
+        source: "activity",
+        sortBy: "activity",
+        involvingProfileId,
+        includePeople: true,
+        excludeSubagents: true,
+        excludeCron: true,
+        limit: 1,
+      } as const;
+      const first = await readList(context, client, request);
+      expect(first).toMatchObject({
+        totalCount: 2,
+        peopleSessionCount: 2,
+        people: [{ sessionCount: 2 }],
+        hasMore: true,
+        sessions: [{ sessionId: "discussion" }],
+      });
+      const next = await readList(context, client, { ...request, offset: 1, search: "report" });
+      expect(next.sessions.map((row) => row.sessionId)).toEqual(["dashboard:followup"]);
+    }
+    expect((await readList(context, client, { source: "sessions-page" })).totalCount).toBe(5);
+    const sidebar = await readList(context, client, {
+      source: "sidebar",
+      excludeSubagentKeys: true,
+      excludeCronKeys: true,
+    });
+    expect(sidebar.sessions.map((row) => row.sessionId)).toEqual([
+      "daily",
+      "discussion",
+      "dashboard:followup",
+    ]);
+  }));
+
 it("resolves archived-only profile references before filtering active sessions", () =>
   withListReader("archive-profile-reader", async ({ context, client }) => {
     const visible = ensureProfileForEmail("archive-profile-visible@example.test").id;
@@ -490,7 +546,7 @@ it("visits only the requested archive population and preserves viewer isolation 
     await projection.prepareSelection();
     const prepared = prepareSessionRowSelection(projection, {}, { ordered: true });
     let visited = 0;
-    for (const { entries: partitionEntries } of prepared.partitions!) {
+    for (const { entries: partitionEntries } of prepared.readPartitions!()!) {
       const each = partitionEntries.forEach.bind(partitionEntries);
       vi.spyOn(partitionEntries, "forEach").mockImplementation((callback, receiver) =>
         each((value, key, map) => {
@@ -539,6 +595,38 @@ it("visits only the requested archive population and preserves viewer isolation 
     await read(undefined, [2], 2, bob);
     await read(true, [0], 2, bob);
     await read("all", [2, 0], 4, bob);
+    const merge = vi.spyOn(listOrder, "mergeSessionEntryPages");
+    const scan = {};
+    const page = async (offset: number, accept = true) => {
+      const request = { offset, limit: 1, archived: false };
+      sessionToolInventoryPages.set(request, { scan, pending: [] });
+      const result = await readList(context, alice, request, false);
+      const staged = sessionToolInventoryPages.get(request)!;
+      if (accept && result.hasMore) {
+        staged.accept?.(offset + result.sessions.length);
+      }
+      return result.hasMore || staged.verify?.();
+    };
+    await page(0);
+    expect(merge.mock.results.reduce((sum, result) => sum + result.value.length, 0)).toBe(1);
+    entries[1]!.archivedAt = 1;
+    put(1);
+    expect(await page(1)).toBe(true);
+    expect(await page(1)).toBe(true);
+    entries[1]!.archivedAt = undefined;
+    put(1);
+    await page(0);
+    entries[2]!.archivedAt = 1;
+    put(2);
+    await page(0, false);
+    expect(await page(1)).toBe(false);
+    entries[0]!.archivedAt = undefined;
+    put(0);
+    expect(await page(1)).toBe(false);
+    await page(0);
+    entries[1]!.updatedAt++;
+    put(1);
+    expect(await page(1)).toBe(false);
   }));
 
 it("shares encoded socket lists by identity and refreshes compact, published, and clock facts", async () => {
@@ -690,7 +778,7 @@ it("shares encoded socket lists by identity and refreshes compact, published, an
         createdAt: start,
         updatedAt: start,
         tokenStart: 0,
-        tokensUsed: 0,
+        tokensUsed: 20,
         tokenBudget: 10,
         continuationTurns: 0,
       },

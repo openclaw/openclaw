@@ -71,7 +71,6 @@ enum OnboardingGatewayConnectionAttempt: Equatable {
     case gateway(GatewayStableIdentifier.Key)
     case manual
     case retry
-    case retryAutomatically
     case setupCode
     case trustCertificate
 }

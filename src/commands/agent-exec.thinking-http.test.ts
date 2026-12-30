@@ -8,7 +8,7 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import "../agents/agent-command.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
-import { agentExecCommand } from "./agent-exec.js";
+import { agentExecCommand } from "./agent-exec.test-support.js";
 import { createThrowingTestRuntime } from "./test-runtime-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>

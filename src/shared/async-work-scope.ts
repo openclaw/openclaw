@@ -28,10 +28,25 @@ export const AsyncWorkScopeClosedError = resolveGlobalSingleton(
     },
 );
 
+const DEFAULT_CLOSE_ABORT_STACK = "AbortError: This operation was aborted";
+
+function createDefaultCloseAbortReason(): DOMException {
+  const previousLimit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 0;
+  try {
+    const error = new DOMException("This operation was aborted", "AbortError");
+    error.stack = DEFAULT_CLOSE_ABORT_STACK;
+    return error;
+  } finally {
+    Error.stackTraceLimit = previousLimit;
+  }
+}
+
 export class AsyncWorkScope {
   private readonly pending = new Set<Promise<unknown>>();
   private controller?: AbortController;
   private phase: "open" | "closing" | "closed" = "open";
+  private closedWithReason = false;
 
   constructor(private readonly failures?: Set<unknown>) {}
 
@@ -39,8 +54,7 @@ export class AsyncWorkScope {
     if (!this.controller) {
       this.controller = new AbortController();
       if (this.isClosing) {
-        this.controller.abort();
-        materializeErrorStack(this.controller.signal.reason);
+        this.controller.abort(createDefaultCloseAbortReason());
       }
     }
     return this.controller.signal;
@@ -52,6 +66,10 @@ export class AsyncWorkScope {
 
   get isClosing(): boolean {
     return this.phase !== "open";
+  }
+
+  get isRetired(): boolean {
+    return this.isClosing && !this.closedWithReason;
   }
 
   private enter<T>(run: () => T): T {
@@ -113,11 +131,16 @@ export class AsyncWorkScope {
       return;
     }
     this.phase = "closing";
+    this.closedWithReason = reason !== undefined;
     const controller =
       reason === undefined ? this.controller : (this.controller ??= new AbortController());
     if (controller) {
-      controller.abort(reason);
-      materializeErrorStack(controller.signal.reason);
+      if (reason === undefined) {
+        controller.abort(createDefaultCloseAbortReason());
+      } else {
+        controller.abort(reason);
+        materializeErrorStack(controller.signal.reason);
+      }
     }
   }
 
@@ -282,6 +305,10 @@ export function runOutsideAsyncWorkScope<T>(run: () => T): T {
     currentWorkScopeAncestry.enterWith(undefined);
     return run();
   });
+}
+
+export function runOutsideRetiredAsyncWorkScope<T>(run: () => T): T {
+  return currentWorkScope.getStore()?.isRetired ? runOutsideAsyncWorkScope(run) : run();
 }
 
 export function getAsyncWorkSignal(): AbortSignal | undefined {

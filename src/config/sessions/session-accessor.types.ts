@@ -254,7 +254,7 @@ export type TranscriptMessageAppendResult<TMessage> = {
 };
 
 export type TranscriptUpdatePayload = Partial<SessionTranscriptUpdate> &
-  Pick<InternalSessionTranscriptUpdate, "lifecycleRevision" | "assistantItemIds">;
+  Pick<InternalSessionTranscriptUpdate, "lifecycleRevision" | "assistantItemIds" | "anchor">;
 
 export type LatestTranscriptAssistantText = {
   id?: string;
@@ -277,6 +277,7 @@ export type SessionTranscriptWriteLockAccessorContext = {
   }>;
   readMessageFacts: (params: {
     idempotencyKeys: readonly string[];
+    maxMessageBytes?: number;
     activeBranchOnly?: boolean;
     sourceRunId?: string;
   }) => Promise<{
@@ -311,7 +312,8 @@ export type SessionTranscriptTurnMessageAppend = TranscriptMessageAppendOptions<
   };
   predicate?:
     | { kind: "latest-assistant-differs"; runId: string; text: string }
-    | { kind: "active-entry"; entryId: string; errorMessage: string };
+    | { kind: "active-entry"; entryId: string; errorMessage: string }
+    | { kind: "message-unsaved"; idempotencyKey: string };
   shouldAppend?: (context: SessionTranscriptTurnWriteContext) => Promise<boolean> | boolean;
   shouldAppendInTransaction?: (readLatestAssistantMessage: () => unknown) => boolean;
 };
@@ -506,6 +508,7 @@ export type ForkSessionFromParentTranscriptParams = {
   sessionKey: string;
   storePath: string;
   forkFrom?: "last-completed";
+  contextOnly?: boolean;
   enforceTokenLimit?: boolean;
   maxTokens?: number;
   targetSessionId?: string;
@@ -540,6 +543,15 @@ export type ForkSessionEntryFromParentTargetParams = {
   storePath: string;
 };
 
+export type SessionEditorMediaRef = {
+  origin?: "file" | "paste";
+  path: string;
+  contentType: string;
+  fileName?: string;
+  nativeAudio?: true;
+  recordingRevision?: string;
+};
+
 export type SessionMessageCutMutationResult =
   | {
       status: "created";
@@ -548,7 +560,7 @@ export type SessionMessageCutMutationResult =
       editorText?: string;
       editorAttachments?: Array<{ mimeType: string; data: string; fileName?: string }>;
       editorAttachmentsIncomplete?: boolean;
-      editorMediaRefs?: Array<{ path: string; contentType: string; fileName?: string }>;
+      editorMediaRefs?: SessionEditorMediaRef[];
     }
   | { status: "missing-session" }
   | { status: "missing-entry" }

@@ -3,10 +3,12 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { showToast } from "../../lib/toast.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
+import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { createTestChatPane, type TestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 
@@ -65,6 +67,22 @@ function press(pane: TestChatPane, init: KeyboardEventInit = {}) {
 
 const undoToast = () =>
   vi.mocked(showToast).mock.calls.filter(([options]) => options.actionLabel === t("common.undo"));
+
+it("keeps a failed /fork import out of the replacement session", async () => {
+  const { pane, state, row } = fixture();
+  state.currentSessionId = row.sessionId;
+  state.forkChatSession = () => {
+    const load = vi.spyOn(chunkImports, "retryControlUiImport");
+    onTestFinished(() => load.mockRestore());
+    load.mockRejectedValueOnce(new Error("Fork unavailable"));
+    const pending = pane.forkConversation();
+    state.currentSessionId = "replacement";
+    return pending;
+  };
+  expect(await dispatchChatSlashCommand(state, "fork", "")).toBe("failed");
+  expect(state.currentSessionId).toBe("replacement");
+  expect(state.chatError).toBeNull();
+});
 
 it.each(["success", "failure"])("archives via the keyboard with %s feedback", async (outcome) => {
   const { pane, state, patch, sessions, row } = fixture();

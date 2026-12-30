@@ -1,23 +1,4 @@
-import type {
-  PluginDeclaredSurface,
-  PluginDiscoveryEntry,
-  PluginDiscoveryResult,
-} from "../lib/plugins/index.ts";
-
-export function createPluginDeclaredSurface(): PluginDeclaredSurface {
-  return {
-    channels: [],
-    providers: [],
-    tools: [],
-    contracts: [],
-    hooks: [],
-    mcpServers: [],
-    cliCommands: [],
-    cliBackends: [],
-    skills: [],
-    dangerousConfigFlags: [],
-  };
-}
+import type { PluginDiscoveryEntry, PluginDiscoveryResult } from "../lib/plugins/index.ts";
 
 function localFacts(pluginId?: string, installed = false): PluginDiscoveryEntry["local"] {
   return {
