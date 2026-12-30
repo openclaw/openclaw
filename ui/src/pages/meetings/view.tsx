@@ -227,13 +227,7 @@ function MeetingRow(props: TranscriptsViewProps & { entry: TranscriptSessionSumm
 function Library(props: TranscriptsViewProps) {
   const sessions = createProjection(() => props.list?.sessions ?? [], [], { key: "selector" });
   const days = createMemo(() =>
-    Map.groupBy(sessions, (entry) =>
-      new Date(entry.startedAt).toLocaleDateString(getLocale(), {
-        year: "numeric",
-        month: "long",
-        day: "numeric",
-      }),
-    ),
+    Map.groupBy(sessions, (entry) => new Date(entry.startedAt).setHours(0, 0, 0, 0)),
   );
   return (
     <>
@@ -255,7 +249,13 @@ function Library(props: TranscriptsViewProps) {
                   <For each={[...days().keys()]}>
                     {(day) => (
                       <section class="meetings-day">
-                        <h2>{day}</h2>
+                        <h2>
+                          {new Date(day).toLocaleDateString(getLocale(), {
+                            year: "numeric",
+                            month: "long",
+                            day: "numeric",
+                          })}
+                        </h2>
                         <ol class="transcripts-list">
                           <For each={days().get(day)} keyed={(entry) => entry.selector}>
                             {(entry) => <MeetingRow {...props} entry={entry()} />}

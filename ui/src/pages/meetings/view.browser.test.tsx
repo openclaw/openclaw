@@ -1,3 +1,4 @@
+import type { CDPSession } from "@vitest/browser-playwright";
 import { createSignal } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
@@ -62,9 +63,17 @@ beforeEach(async () => {
 });
 
 describe.skipIf(!hasBrowserLayout)("meeting transcript responsive reader", () => {
-  it("formats the meeting day and time in the selected language", async () => {
+  it("keeps the focused meeting when the selected language changes the day and time", async () => {
+    const { cdp } = await import("vitest/browser");
+    const browser: CDPSession = cdp();
     const restore = captureI18nStateForTesting();
     try {
+      await browser.send("Emulation.setLocaleOverride", { locale: "en_US" });
+      await i18n.setLocale("en");
+      flush();
+      const link = query(".meetings-day a");
+      link.focus();
+      expect(document.activeElement).toBe(link);
       await i18n.setLocale("de");
       flush();
       const start = new Date(meetingEntry.startedAt);
@@ -74,7 +83,9 @@ describe.skipIf(!hasBrowserLayout)("meeting transcript responsive reader", () =>
       expect(query(".meetings-day time").textContent).toBe(
         start.toLocaleTimeString("de", { hour: "2-digit", minute: "2-digit" }),
       );
+      expect(document.activeElement).toBe(link);
     } finally {
+      await browser.send("Emulation.setLocaleOverride", { locale: "" });
       await restore();
     }
   });
