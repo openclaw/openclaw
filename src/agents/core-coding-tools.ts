@@ -42,6 +42,7 @@ import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
+import { resolveSandboxedBridgeMediaPath } from "./sandbox-media-paths.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -330,17 +331,28 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       );
     }
     let viewerAvailable = false;
-    const resolveImageViewerPath = (filePath: string) => {
+    const resolveImageViewerPath = async (filePath: string) => {
       if (!viewerAvailable) {
         return undefined;
       }
       if (sandbox && sandboxFsBridge) {
-        const { containerPath } = sandboxFsBridge.resolvePath({
-          filePath,
-          cwd: sandbox.workspaceDir,
-        });
-        const relative = relativePathInsideSandboxRoot(sandbox.containerWorkdir, containerPath);
-        return relative !== null && !relative.startsWith("@") ? containerPath : undefined;
+        try {
+          const root = sandbox.workspaceDir;
+          const { containerPath } = sandboxFsBridge.resolvePath({ filePath, cwd: root });
+          const relative = relativePathInsideSandboxRoot(sandbox.containerWorkdir, containerPath);
+          if (relative === null || relative.startsWith("@")) {
+            return undefined;
+          }
+          // A nested bind can be readable by read but outside the viewer's host workspace.
+          await resolveSandboxedBridgeMediaPath({
+            sandbox: { root, bridge: sandboxFsBridge, workspaceOnly: options.workspaceOnly },
+            mediaPath: containerPath,
+          });
+          return containerPath;
+        } catch {
+          // An optional hint must never turn a successful read into an error.
+          return undefined;
+        }
       }
       if (relativePathInsideSandboxRoot(options.containmentRoot, filePath) === null) {
         return undefined;

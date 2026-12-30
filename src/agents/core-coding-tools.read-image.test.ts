@@ -5,17 +5,21 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { encodePngRgba } from "../media/png-encode.js";
 import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
+import type { SandboxFsMount } from "./sandbox/fs-bridge.types.js";
+import { resolveSandboxFsPathWithMounts } from "./sandbox/fs-paths.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { getTextContent } from "./test-helpers/agent-tools-fs-helpers.js";
-import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
+import {
+  createHostSandboxFsBridge,
+  createSandboxFsBridgeFromResolver,
+} from "./test-helpers/host-sandbox-fs-bridge.js";
 import { createImageTool } from "./tools/image-tool.js";
 import { git, initializeGitFixture } from "./worktrees/git-fixture.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const png = encodePngRgba(Buffer.from([255, 0, 0, 255]), 1, 1);
 
-function imageTools(root: string, sandboxed = false) {
-  const bridge = sandboxed ? createHostSandboxFsBridge(root) : undefined;
+function imageTools(root: string, bridge?: ReturnType<typeof createHostSandboxFsBridge>) {
   const tools = createCoreCodingTools({
     codingRoot: root,
     containmentRoot: root,
@@ -41,6 +45,7 @@ function imageTools(root: string, sandboxed = false) {
     workspaceDir: root,
     modelHasVision: false,
     config: { agents: { defaults: { imageModel: { primary: "openai/gpt-4o" } } } },
+    fsPolicy: { workspaceOnly: true },
     sandbox: bridge ? { root, bridge } : undefined,
   });
   assert.isNotNull(viewer);
@@ -59,7 +64,10 @@ it.each([false, true])(
   async (sandboxed) => {
     const root = tempDirs.make("openclaw-read-image-");
     await fs.writeFile(path.join(root, "pixel.png"), png);
-    const { tools, withViewer, notice } = imageTools(root, sandboxed);
+    const { tools, withViewer, notice } = imageTools(
+      root,
+      sandboxed ? createHostSandboxFsBridge(root) : undefined,
+    );
     const file = sandboxed ? "/workspace/pixel.png" : "pixel.png";
     finalizeAgentToolAvailability(tools);
     expect(await notice(file)).not.toContain("view_image");
@@ -83,6 +91,34 @@ it.each([false, true])(
     expect(await notice(file)).not.toContain("view_image");
   },
 );
+
+it("omits the viewer hint for a nested bind outside the host workspace", async () => {
+  const root = tempDirs.make("openclaw-read-workspace-");
+  const photos = tempDirs.make("openclaw-read-photos-");
+  const mounts: SandboxFsMount[] = [
+    { hostRoot: root, containerRoot: "/workspace", writable: true, source: "workspace" },
+    { hostRoot: photos, containerRoot: "/workspace/cache", writable: false, source: "bind" },
+  ];
+  const bridge = createSandboxFsBridgeFromResolver(
+    (filePath, cwd) =>
+      resolveSandboxFsPathWithMounts({
+        filePath,
+        cwd: cwd ?? root,
+        defaultWorkspaceRoot: root,
+        defaultContainerRoot: "/workspace",
+        mounts,
+      }),
+    mounts,
+  );
+  await fs.writeFile(path.join(root, "pixel.png"), png);
+  await fs.writeFile(path.join(photos, "pixel.png"), png);
+  const { withViewer, notice } = imageTools(root, bridge);
+  finalizeAgentToolAvailability(withViewer);
+  expect(await notice("/workspace/pixel.png")).toContain(
+    'view_image with {"path":"/workspace/pixel.png"}',
+  );
+  expect(await notice("/workspace/cache/pixel.png")).not.toContain("view_image");
+});
 
 it.runIf(process.platform === "win32")(
   "suggests the workspace file after Windows drive conversion",

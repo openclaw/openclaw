@@ -233,7 +233,9 @@ export interface ReadToolOptions {
   maxBytes?: number;
   modelBudget?: ToolResultBudget;
   modelHasVision?: boolean;
-  resolveImageViewerPath?: (absolutePath: string) => string | undefined;
+  resolveImageViewerPath?: (
+    absolutePath: string,
+  ) => string | undefined | Promise<string | undefined>;
   onReadAudio?: ((clip: {
     data: Buffer;
     mimeType: "audio/wav" | "audio/mpeg";
@@ -686,7 +688,7 @@ function createReadToolDefinitionInternal(
                 notes.push(nonVisionImageNote);
                 const viewerPath =
                   processed.ok && !note
-                    ? options?.resolveImageViewerPath?.(absolutePath)
+                    ? await options?.resolveImageViewerPath?.(absolutePath)
                     : undefined;
                 if (
                   viewerPath &&
