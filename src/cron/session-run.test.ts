@@ -622,6 +622,43 @@ describe("scheduled session execution custody", () => {
         deliveryAttempted: false,
       },
     },
+    {
+      label:
+        "announced acknowledgement-only markdown table preserves dedup routes while staying silent",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: true,
+        deliveredRoutes: [{ channel: "telegram", accountId: "default", to: "42", threadId: 7 }],
+        summary: "| HEARTBEAT_OK |\n| --- |",
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: false,
+        delivered: true,
+        finalDeliveredRoutes: [
+          { channel: "telegram", accountId: "default", to: "42", threadId: "7" },
+        ],
+      },
+    },
+    {
+      label: "announced media-only reply preserves dedup routes and stays eligible",
+      outcome: {
+        status: "completed" as const,
+        executionStarted: true,
+        delivered: true,
+        deliveredHasOutput: true as const,
+        deliveredRoutes: [{ channel: "telegram", accountId: "default", to: "42", threadId: 7 }],
+      },
+      expected: {
+        status: "ok",
+        hasFinalOutput: true,
+        delivered: true,
+        finalDeliveredRoutes: [
+          { channel: "telegram", accountId: "default", to: "42", threadId: "7" },
+        ],
+      },
+    },
   ])(
     "computes hasFinalOutput for $label without altering delivery status",
     async ({ outcome, expected }) => {

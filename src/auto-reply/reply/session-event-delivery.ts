@@ -10,6 +10,7 @@ import {
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
+import { hasMeaningfulAutomationReplyPayload } from "./session-event-automation.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -86,6 +87,7 @@ export function createSessionEventReplyDelivery(params: {
   };
   const state: {
     delivered: boolean;
+    deliveredHasOutput: boolean;
     deliveredRoutes: DeliveryContext[];
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
@@ -97,6 +99,7 @@ export function createSessionEventReplyDelivery(params: {
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
+    deliveredHasOutput: false,
     deliveredRoutes: [],
     deliveryAttempted: false,
     deliveryAmbiguous: false,
@@ -110,7 +113,12 @@ export function createSessionEventReplyDelivery(params: {
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
-      if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
+      if (
+        kind === "final" &&
+        payload.text &&
+        !payload.isReasoning &&
+        (!payload.isStatusNotice || payload.isError)
+      ) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       let route: DeliveryContext | undefined;
@@ -245,6 +253,9 @@ export function createSessionEventReplyDelivery(params: {
             ...(deliveredRoute.accountId ? { accountId: deliveredRoute.accountId } : {}),
             ...(deliveredRoute.threadId !== undefined ? { threadId: deliveredRoute.threadId } : {}),
           });
+          if (hasMeaningfulAutomationReplyPayload(payload, { includeChannelData: true })) {
+            state.deliveredHasOutput = true;
+          }
           params.onDelivered?.();
         }
       }

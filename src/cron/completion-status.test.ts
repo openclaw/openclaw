@@ -110,6 +110,18 @@ describe("normalizeCronCompletionText", () => {
       label: "heartbeat alt text on renderable image",
       input: "![HEARTBEAT_OK](https://example.test/backup-chart.png)",
     },
+    {
+      label: "heartbeat and silent markers before renderable image",
+      input: "HEARTBEAT_OK\nNO_REPLY\n![](https://example.test/backup-chart.png)",
+    },
+    {
+      label: "heartbeat and silent markers before real report",
+      input: "HEARTBEAT_OK\nNO_REPLY\n\nBackup complete",
+    },
+    {
+      label: "silent marker before real report",
+      input: "NO_REPLY\n\nBackup complete",
+    },
   ])("preserves visible content for $label", ({ input }) => {
     expect(normalizeCronCompletionText(input)).toBeDefined();
   });
@@ -146,6 +158,33 @@ describe("normalizeCronCompletionText", () => {
     { label: "unsafe javascript markdown image", input: "![](javascript:alert(1))" },
     { label: "empty base64 markdown image", input: "![](data:image/png;base64,)" },
     { label: "heartbeat prefix before empty markdown image", input: "HEARTBEAT_OK\n\n![]()" },
+    { label: "heartbeat followed by silent reply token", input: "HEARTBEAT_OK\nNO_REPLY" },
+    { label: "silent reply token followed by heartbeat", input: "NO_REPLY\nHEARTBEAT_OK" },
+    {
+      label: "heartbeat wrapping silent reply token",
+      input: "HEARTBEAT_OK\nNO_REPLY\nHEARTBEAT_OK",
+    },
+    { label: "inline heartbeat and silent reply token", input: "HEARTBEAT_OK NO_REPLY" },
+    {
+      label: "silent reply tokens wrapping heartbeat",
+      input: "NO_REPLY\nHEARTBEAT_OK\nNO_REPLY",
+    },
+    {
+      label: "formatted heartbeat and silent reply tokens",
+      input: "**HEARTBEAT_OK**\n**NO_REPLY**",
+    },
+    {
+      label: "markdown table of heartbeat and silent reply tokens",
+      input: "| HEARTBEAT_OK |\n| --- |\n| NO_REPLY |",
+    },
+    {
+      label: "fenced heartbeat and silent reply tokens",
+      input: "```\nHEARTBEAT_OK\nNO_REPLY\n```",
+    },
+    {
+      label: "heartbeat and silent reply tokens before empty image",
+      input: "HEARTBEAT_OK\nNO_REPLY\n\n![]()",
+    },
   ])("suppresses silent or empty text for $label", ({ input }) => {
     expect(normalizeCronCompletionText(input)).toBeUndefined();
   });

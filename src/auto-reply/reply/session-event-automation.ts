@@ -39,27 +39,32 @@ import type {
 
 const log = createSubsystemLogger("session-events");
 
+export function hasMeaningfulAutomationReplyPayload(
+  payload: ReplyPayload,
+  options?: { includeChannelData?: boolean },
+): boolean {
+  if (
+    normalizeCronCompletionText(payload.text) !== undefined ||
+    normalizeCronCompletionText(payload.spokenText) !== undefined ||
+    normalizeCronCompletionText(getReplyPayloadMetadata(payload)?.tts?.text) !== undefined
+  ) {
+    return true;
+  }
+  return (
+    collectReplyMediaEntries(payload).length > 0 ||
+    hasReplyPayloadContent(
+      { ...payload, text: undefined },
+      {
+        trimText: true,
+        ...(options?.includeChannelData ? {} : { hasChannelData: false }),
+        extraContent: payload.location != null,
+      },
+    )
+  );
+}
+
 function hasMeaningfulCommittedAutomationOutput(payloads: readonly ReplyPayload[]): boolean {
-  return payloads.some((payload) => {
-    if (
-      normalizeCronCompletionText(payload.text) !== undefined ||
-      normalizeCronCompletionText(payload.spokenText) !== undefined ||
-      normalizeCronCompletionText(getReplyPayloadMetadata(payload)?.tts?.text) !== undefined
-    ) {
-      return true;
-    }
-    return (
-      collectReplyMediaEntries(payload).length > 0 ||
-      hasReplyPayloadContent(
-        { ...payload, text: undefined },
-        {
-          trimText: true,
-          hasChannelData: false,
-          extraContent: payload.location != null,
-        },
-      )
-    );
-  });
+  return payloads.some((payload) => hasMeaningfulAutomationReplyPayload(payload));
 }
 
 export function prepareCronRunContinuationCleanup(

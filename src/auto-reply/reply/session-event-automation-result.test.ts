@@ -962,6 +962,79 @@ it.for([
   ),
 );
 
+it("keeps an announced acknowledgement-only markdown table silent for completion alerts while preserving dedup routes", async ({
+  signal,
+}) => {
+  await withOpenClawTestState(
+    { label: "automation-quiet-table-announce", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      const cfg = completionConfig(state.workspaceDir);
+      cfg.cron = { ...cfg.cron, labelResults: true };
+      await configureEventState(state, cfg);
+      const scope = { agentId: "main", sessionKey: "agent:main:automation-quiet-table-announce" };
+      const sessionId = "automation-quiet-table-announce-session";
+      const route = { channel: "telegram", to: "-100001", accountId: "default" };
+      await replaceSessionEntry(scope, {
+        sessionId,
+        lifecycleRevision: "original",
+        permissionMode: "full",
+        delivery: normalizeSessionDeliveryState({ context: route }),
+        updatedAt: Date.now(),
+      });
+      const registry = captureActivePluginRegistrySnapshot();
+      const current = expectDefined(registry.activeRegistry, "active plugin registry");
+      const sendText = vi
+        .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
+        .mockResolvedValue({ channel: "telegram", messageId: "quiet-table" });
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({ id: "telegram" }),
+        messaging: {
+          normalizeTarget: (raw) => raw,
+          targetResolver: { looksLikeId: (raw) => raw === "-100001" },
+        },
+        outbound: { deliveryMode: "direct", sendText },
+      };
+      const channels = createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]);
+      setActivePluginRegistry({
+        ...current,
+        channels: channels.channels,
+        channelSetups: channels.channelSetups,
+      });
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return {
+          payloads: [{ text: "| HEARTBEAT_OK |\n| --- |" }],
+          meta: { durationMs: 1 },
+        };
+      });
+      const job = makeCronJob({
+        id: "quiet-table-announce-job",
+        name: "Nightly check",
+        agentId: "main",
+        sessionTarget: `session:${scope.sessionKey}`,
+        delivery: { mode: "announce", ...route },
+        payload: { kind: "agentTurn", message: request },
+      });
+      try {
+        const outcome = await runScheduledEvent(state, signal, job, request);
+        expect(outcome, outcome.error).toMatchObject({
+          status: "ok",
+          delivered: true,
+          hasFinalOutput: false,
+          finalDeliveredRoutes: [route],
+        });
+        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual([
+          "[Nightly check]\n| HEARTBEAT_OK |\n| --- |",
+        ]);
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    },
+  );
+});
+
 async function prepareAutomationSession(
   state: OpenClawTestState,
   name: string,

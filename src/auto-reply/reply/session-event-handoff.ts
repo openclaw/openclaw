@@ -639,6 +639,7 @@ export function enqueueSessionEventForHost(
           };
         }
       }
+      const deliveredHasOutput: true | undefined = delivery.deliveredHasOutput ? true : undefined;
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -647,6 +648,7 @@ export function enqueueSessionEventForHost(
         errorReason: status === "failed" ? errorReason : undefined,
         interruptedByRestart: terminalOutcome.stopReason === "restart",
         delivered: delivery.delivered,
+        ...(deliveredHasOutput ? { deliveredHasOutput } : {}),
         conversationResultCommitted,
         ...(conversationResultHasOutput ? { conversationResultHasOutput } : {}),
         deliveryAttempted: delivery.deliveryAttempted,

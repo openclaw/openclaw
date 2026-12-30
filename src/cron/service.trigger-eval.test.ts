@@ -1878,6 +1878,12 @@ describe("cron trigger cadence", () => {
     const runScriptJob = vi
       .fn<NonNullable<CronServiceDeps["runScriptJob"]>>()
       .mockResolvedValueOnce({ status: "ok", notify: "HEARTBEAT_OK" })
+      .mockResolvedValueOnce({ status: "ok", notify: "HEARTBEAT_OK\nNO_REPLY" })
+      .mockResolvedValueOnce({ status: "ok", notify: "NO_REPLY\nHEARTBEAT_OK" })
+      .mockResolvedValueOnce({
+        status: "ok",
+        notify: "HEARTBEAT_OK\nNO_REPLY\n![](https://example.test/backup-chart.png)",
+      })
       .mockResolvedValueOnce({
         status: "ok",
         result: { outcome: "done", summary: "Backup complete" },
@@ -1950,7 +1956,7 @@ describe("cron trigger cadence", () => {
           payload: { kind: "script", script: "return {};" },
         }),
       );
-      for (let i = 0; i < 13; i += 1) {
+      for (let i = 0; i < 16; i += 1) {
         await h.cron.run(noneJob.id, "force");
       }
       const announcedJob = await h.cron.add(
@@ -1971,6 +1977,9 @@ describe("cron trigger cadence", () => {
       );
       expect(finishedOutputs).toEqual([
         false,
+        false,
+        false,
+        true,
         true,
         true,
         false,

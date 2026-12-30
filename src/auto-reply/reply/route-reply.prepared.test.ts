@@ -5,6 +5,8 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
@@ -254,6 +256,89 @@ describe("prepared reply routing", () => {
     expect(delivery.summary).toBeUndefined();
     await delivery.deliver({ text: "Report sent." }, "final");
     expect(delivery.summary).toBe("Report sent.");
+  });
+
+  it("classifies authored delivered payloads before cron result labeling while preserving deliveredRoutes", async () => {
+    const route = {
+      channel: destination.channel,
+      to: destination.to,
+      accountId: "work",
+    };
+    const scope = { agentId: "main", sessionKey: "agent:main:cron-quiet-announce" };
+    const job = makeCronJob({
+      id: "quiet-announce-job",
+      name: "Nightly check",
+      agentId: "main",
+      sessionTarget: `session:${scope.sessionKey}`,
+      delivery: { mode: "announce", ...route },
+    });
+    const scheduledAutomation = {
+      job,
+      occurrence: TEST_SCHEDULED_TURN.occurrence,
+      admissionSource: "requester-schedule" as const,
+      assertCurrent: () => {},
+    };
+    const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>(async () => ({
+      channel: "matrix",
+      messageId: "quiet-sent",
+    }));
+    const sendMedia = vi.fn<NonNullable<ChannelOutboundAdapter["sendMedia"]>>(async () => ({
+      channel: "matrix",
+      messageId: "media-sent",
+    }));
+    fixtures.register({ deliveryMode: "direct", sendText, sendMedia });
+    setRuntimeConfigSnapshot({ cron: { labelResults: true } });
+    try {
+      const quietDelivery = createSessionEventReplyDelivery({
+        ...scope,
+        options: {
+          ...scope,
+          source: "cron",
+          deliveryContext: route,
+          scheduledAutomation,
+        },
+        signal: new AbortController().signal,
+        target: () => undefined,
+        route: () => route,
+        prepareCurrent: async () => {},
+        assertCurrent: () => {},
+        assertEffectCurrent: () => {},
+        sourceReplyDelivered: () => false,
+      });
+      await quietDelivery.deliver({ text: "| HEARTBEAT_OK |\n| --- |" }, "final");
+      expect(quietDelivery.delivered).toBe(true);
+      expect(quietDelivery.deliveredRoutes).toEqual([route]);
+      expect(quietDelivery.deliveredHasOutput).toBe(false);
+      expect(sendText).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          text: "[Nightly check]\n| HEARTBEAT_OK |\n| --- |",
+        }),
+      );
+
+      const mediaDelivery = createSessionEventReplyDelivery({
+        ...scope,
+        options: {
+          ...scope,
+          source: "cron",
+          deliveryContext: route,
+          scheduledAutomation,
+        },
+        signal: new AbortController().signal,
+        target: () => undefined,
+        route: () => route,
+        prepareCurrent: async () => {},
+        assertCurrent: () => {},
+        assertEffectCurrent: () => {},
+        sourceReplyDelivered: () => false,
+      });
+      await mediaDelivery.deliver({ mediaUrl: "https://example.invalid/report.png" }, "final");
+      expect(mediaDelivery.delivered).toBe(true);
+      expect(mediaDelivery.deliveredRoutes).toEqual([route]);
+      expect(mediaDelivery.deliveredHasOutput).toBe(true);
+      expect(sendMedia).toHaveBeenCalledOnce();
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
   });
 
   it.each([

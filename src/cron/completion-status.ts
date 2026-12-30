@@ -74,6 +74,30 @@ function extractVisibleMarkdownText(text: string): string {
   return (output + ir.text.slice(cursor)).trim();
 }
 
+function stripQuietCompletionText(raw: string): {
+  shouldSkip: boolean;
+  didStrip: boolean;
+  text: string;
+} {
+  let current = raw.trim();
+  let didStrip = false;
+  while (current) {
+    if (isSilentReplyText(current)) {
+      return { shouldSkip: true, didStrip: true, text: "" };
+    }
+    const stripped = stripHeartbeatToken(current, { mode: "message" });
+    if (stripped.shouldSkip) {
+      return { shouldSkip: true, didStrip: true, text: "" };
+    }
+    if (!stripped.didStrip) {
+      return { shouldSkip: false, didStrip, text: current };
+    }
+    didStrip = true;
+    current = stripped.text.trim();
+  }
+  return { shouldSkip: true, didStrip, text: "" };
+}
+
 export function normalizeCronCompletionText(value: unknown): string | undefined {
   const text = normalizeOptionalString(value);
   if (!text) {
@@ -81,16 +105,15 @@ export function normalizeCronCompletionText(value: unknown): string | undefined 
   }
   const hasRenderableImage = hasRenderableMarkdownImage(text);
   const visible = extractVisibleMarkdownText(text);
-  if (!hasRenderableImage && (!visible || isSilentReplyText(text) || isSilentReplyText(visible))) {
-    return undefined;
-  }
   const visibleStripped = visible
-    ? stripHeartbeatToken(visible, { mode: "message" })
+    ? stripQuietCompletionText(visible)
     : { shouldSkip: true, didStrip: false, text: "" };
-  if (!hasRenderableImage && visibleStripped.shouldSkip) {
+  const visibleOnlyQuietLines =
+    !visible || visible.split(/\r?\n/u).every((line) => stripQuietCompletionText(line).shouldSkip);
+  if (!hasRenderableImage && (visibleStripped.shouldSkip || visibleOnlyQuietLines)) {
     return undefined;
   }
-  const stripped = stripHeartbeatToken(text, { mode: "message" });
+  const stripped = stripQuietCompletionText(text);
   if (!hasRenderableImage && stripped.shouldSkip) {
     return undefined;
   }
