@@ -1,5 +1,9 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
-import { normalizeAccountId, resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  resolveAccountKey,
+} from "openclaw/plugin-sdk/account-resolution";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
 import {
@@ -155,7 +159,11 @@ export function patchSlackSetupAccount(
   const accounts = cfg.channels?.slack?.accounts;
   const accountKey = resolveAccountKey(accounts, normalizedAccountId);
   const account = accountKey === undefined ? undefined : accounts?.[accountKey];
-  if (accountKey !== undefined && account) {
+  const writeRootChannels =
+    normalizedAccountId === DEFAULT_ACCOUNT_ID &&
+    !Object.hasOwn(account ?? {}, "channels") &&
+    Object.hasOwn(patch, "channels");
+  if (accountKey !== undefined && account && !writeRootChannels) {
     return patchTopLevelChannelConfigSection({
       cfg,
       channel: SLACK_CHANNEL,

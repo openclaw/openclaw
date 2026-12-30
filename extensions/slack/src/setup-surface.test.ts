@@ -65,32 +65,43 @@ const baseCfg = slackConfig({
   appToken: "xapp-test",
 });
 
-it("keeps sibling channel admission allowlisted through the full setup wizard", async () => {
+it("updates inherited channel allowlists through the full setup wizard", async () => {
+  const defaultCredentials = { botToken: "xoxb-default", appToken: "xapp-default" };
   const cfg = slackConfig({
     defaultAccount: "default",
     groupPolicy: "allowlist",
+    channels: {
+      CMAIN0001: {
+        users: ["UOWNER001"],
+        requireMention: false,
+        systemPrompt: "Keep the shared instructions.",
+        tools: { deny: ["exec"] },
+      },
+      CREMOVE01: { users: ["UREMOVE01"] },
+    },
     accounts: {
-      default: {
-        botToken: "xoxb-default",
-        appToken: "xapp-default",
-        channels: { CMAIN0001: { users: ["UOWNER001"] } },
-      },
-      sibling: {
-        botToken: "xoxb-sibling",
-        appToken: "xapp-sibling",
-        channels: { CSIB00001: { users: ["USIBLING1"], tools: { deny: ["exec"] } } },
-      },
+      default: { ...defaultCredentials },
+      sibling: { botToken: "xoxb-sibling", appToken: "xapp-sibling" },
     },
   });
   const before = structuredClone(cfg);
-  const siblingContext = (current: OpenClawConfig) =>
-    createMonitorTestContext({
+  const observeSibling = (current: OpenClawConfig) => {
+    const context = createMonitorTestContext({
       cfg: current,
       accountId: "sibling",
       ...resolveSlackMonitorPolicy(current, "sibling"),
     });
-  const unknownRoom = { channelId: "COUTSIDE1", channelType: "channel" as const };
-  expect(siblingContext(cfg).isChannelAllowed(unknownRoom)).toBe(false);
+    return {
+      policy: context.groupPolicy,
+      admitted: ["CMAIN0001", "CREMOVE01", "CNEW00001", "COUTSIDE1"].filter((channelId) =>
+        context.isChannelAllowed({ channelId, channelType: "channel" }),
+      ),
+    };
+  };
+  expect(observeSibling(cfg)).toEqual({
+    policy: "allowlist",
+    admitted: ["CMAIN0001", "CREMOVE01"],
+  });
   const queued = createQueuedWizardPrompter({
     confirmValues: [true, true, true],
     selectValues: ["allowlist"],
@@ -105,15 +116,17 @@ it("keeps sibling channel admission allowlisted through the full setup wizard", 
     prompter: queued.prompter,
     options: { secretInputMode: "plaintext" as const },
   });
-  const after = siblingContext(result.cfg);
-  expect(after.isChannelAllowed(unknownRoom)).toBe(false);
-  expect(after.isChannelAllowed({ channelId: "CSIB00001", channelType: "channel" })).toBe(true);
-  expect(after.groupPolicy).toBe("allowlist");
+  const after = observeSibling(result.cfg);
+  expect(after.policy).toBe("allowlist");
+  expect(after.admitted).toEqual(["CMAIN0001", "CNEW00001"]);
   expect(result.cfg.channels?.slack?.groupPolicy).toBe("allowlist");
-  expect(result.cfg.channels?.slack?.accounts?.default?.channels).toEqual({
-    CMAIN0001: { users: ["UOWNER001"] },
+  expect(result.cfg.channels?.slack?.defaultAccount).toBe("default");
+  expect(result.cfg.channels?.slack?.channels).toEqual({
+    CMAIN0001: before.channels?.slack?.channels?.CMAIN0001,
     CNEW00001: { enabled: true },
   });
+  expect(result.cfg.channels?.slack?.accounts?.default?.channels).toBeUndefined();
+  expect(result.cfg.channels?.slack?.accounts?.default).toMatchObject(defaultCredentials);
   expect(result.cfg.channels?.slack?.accounts?.sibling).toEqual(
     before.channels?.slack?.accounts?.sibling,
   );
