@@ -160,6 +160,7 @@ export function buildGradiumSpeechProvider(): SpeechProviderPlugin {
     voices: GRADIUM_VOICES.map((v) => v.id),
     resolveConfig: ({ rawConfig }) => normalizeGradiumProviderConfig(rawConfig),
     parseDirectiveToken,
+    localVoiceCatalog: true,
     listVoices: async () => GRADIUM_VOICES.map((v) => ({ id: v.id, name: v.name })),
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),

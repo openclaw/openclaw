@@ -33,6 +33,12 @@ beforeAll(async () => {
 });
 installProviderHttpMockCleanup();
 
+it("exposes the prebuilt Talk catalog without credentials", async () => {
+  expect(provider.localVoiceCatalog).toBe(true);
+  expect(await provider.listVoices!({})).toContainEqual({ id: "Kore", name: "Kore" });
+  expect(post).not.toHaveBeenCalled();
+});
+
 const PCM = Buffer.from([1, 0, 2, 0]);
 const MODEL = "gemini-3.8-flash-tts";
 const LEGACY = "gemini-3.1-flash-tts-preview";

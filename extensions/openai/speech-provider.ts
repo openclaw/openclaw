@@ -205,7 +205,9 @@ async function requestOpenAISpeech(
   const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "audio");
   if (usesRealtimeSpeech(model, config.baseUrl)) {
     if (config.extraBody) {
-      throw new Error("OpenAI Realtime speech does not support extraBody");
+      throw new Error(
+        "OpenAI Realtime speech does not support extraBody. Remove extraBody or extra_body from tts.providers.openai or choose a Speech API model.",
+      );
     }
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = req.signal ? AbortSignal.any([req.signal, timeout]) : timeout;

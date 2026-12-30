@@ -64,6 +64,7 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
     models: [DEFAULT_VYDRA_SPEECH_MODEL],
     voices: VYDRA_SPEECH_VOICES.map((voice) => voice.id),
     resolveConfig: ({ rawConfig }) => normalizeVydraSpeechConfig(rawConfig),
+    localVoiceCatalog: true,
     listVoices: async () => VYDRA_SPEECH_VOICES.map((voice) => Object.assign({}, voice)),
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),

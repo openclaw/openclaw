@@ -36,6 +36,9 @@ const formats = {
 };
 
 function rejectionReason(error: unknown, status?: number): string {
+  if (typeof error === "number" && Number.isInteger(error) && error >= 500 && error < 600) {
+    return `service unavailable (HTTP ${error}). Retry later.`;
+  }
   const detail = asOptionalRecord(error);
   switch (detail?.code ?? detail?.type ?? error) {
     case 401:

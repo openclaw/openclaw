@@ -107,14 +107,16 @@ export function resolveLocalTalkVoiceConfig(
   });
   const inventory = { model: base.model, modelId: base.modelId, baseUrl: base.baseUrl };
   const { model, modelId, baseUrl } = talk.config;
-  return (
-    provider.resolveTalkConfig?.({
-      cfg: {},
-      baseTtsConfig: { providers: { [provider.id]: inventory } },
-      talkProviderConfig: { model, modelId, baseUrl },
-      timeoutMs,
-    }) ?? { model: model ?? modelId ?? base.model, baseUrl: baseUrl ?? base.baseUrl }
-  );
+  return resolveTalkSpeechProviderConfig(provider, {
+    cfg: {},
+    baseTtsConfig: { providers: { [provider.id]: inventory } },
+    talkProviderConfig: {
+      model,
+      modelId,
+      baseUrl: normalizeOptionalString(baseUrl) ?? normalizeOptionalString(base.baseUrl),
+    },
+    timeoutMs,
+  });
 }
 
 export function buildTalkTtsConfig(

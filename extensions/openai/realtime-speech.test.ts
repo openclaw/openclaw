@@ -217,12 +217,14 @@ describe("OpenAI Realtime speech", () => {
     await expect(
       provider.synthesizeTelephony!({ ...request, providerOverrides: { voice: "nova" } }),
     ).rejects.toThrow(/Choose marin or cedar/);
-    await expect(
-      provider.synthesizeTelephony!({
-        ...request,
-        providerConfig: { ...request.providerConfig, extraBody: { speed: 1 } },
-      }),
-    ).rejects.toThrow(/extraBody/);
+    for (const field of ["extraBody", "extra_body"]) {
+      await expect(
+        provider.synthesizeTelephony!({
+          ...request,
+          providerConfig: { ...request.providerConfig, [field]: { speed: 1 } },
+        }),
+      ).rejects.toThrow(/Remove extraBody or extra_body from tts\.providers\.openai/);
+    }
     expect(Socket.instances).toHaveLength(0);
   });
 
@@ -242,6 +244,8 @@ describe("OpenAI Realtime speech", () => {
 
   it.each([
     [401, "", /API key/],
+    [500, "private detail", /HTTP 500.*Retry later/],
+    [503, "private detail", /HTTP 503.*Retry later/],
     [
       429,
       '{"error":{"code":"credit_balance_exhausted","message":"private detail"}}',

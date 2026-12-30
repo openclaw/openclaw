@@ -750,8 +750,10 @@ describe("TTS runtime native voice-note routing", () => {
   it("allows only local Talk inventory while Talk credentials are unavailable", async () => {
     const { setActiveDegradedSecretOwners } = await import("../secrets/runtime-degraded-state.js");
     const { buildTalkTtsConfig } = await import("./talk-config.js");
-    const cfg = createTtsConfig("talk-local-inventory");
-    cfg.talk = { provider: "mock", providers: { mock: { modelId: "basic" } } };
+    const cfg = createTtsConfig("talk-local-inventory", {
+      providers: { mock: { modelId: "basic" } },
+    });
+    cfg.talk = { provider: "mock", providers: { mock: {} } };
     const listVoices = vi.fn(async (_req: SpeechListVoicesRequest) => [{ id: "alloy" }]);
     const request = { cfg, provider: "mock", talk: true, apiKey: "test-only" };
     setActiveDegradedSecretOwners([
@@ -770,7 +772,7 @@ describe("TTS runtime native voice-note routing", () => {
       ]);
       await expect(listSpeechVoices(request)).resolves.toEqual([{ id: "alloy" }]);
       expect(listVoices).toHaveBeenCalledWith({
-        providerConfig: { model: "basic" },
+        providerConfig: { modelId: "basic" },
         timeoutMs: expect.any(Number),
       });
       expect(() => buildTalkTtsConfig(cfg)).toThrow(
