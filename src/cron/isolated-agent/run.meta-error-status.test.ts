@@ -728,7 +728,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const before = Date.now();
       const res = await runTurn({
         onPotentialSideEffects,
-        job: learning ? learningJob : undefined,
+        job: kind === "assistant-payload" ? undefined : learningJob,
       });
       expect(onPotentialSideEffects).toHaveBeenCalledTimes(hadPotentialSideEffects ? 1 : 0);
       expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
