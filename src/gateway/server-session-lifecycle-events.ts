@@ -93,8 +93,7 @@ export function createLifecycleEventBroadcastHandler(params: {
       );
     };
     if (emittedEvent.reason === "agent.input.queued" && emittedEvent.inputIdsIncomplete) {
-      broadcastInvalidation(true);
-      return;
+      return broadcastInvalidation(true);
     }
     if (
       emittedEvent.reason === "delete" ||
@@ -116,6 +115,9 @@ export function createLifecycleEventBroadcastHandler(params: {
     }
     const query = incognito?.query ?? { key: emittedEvent.sessionKey, agentId: routingAgentId };
     const captured = incognito ? incognito.record : projection?.capture(query);
+    if (!captured && emittedEvent.reason === "agent.input.queued") {
+      return broadcastInvalidation(true, { inputIdsIncomplete: true });
+    }
     const event: SessionLifecycleEvent =
       projection && !captured
         ? {

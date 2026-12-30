@@ -1,3 +1,4 @@
+import { CHAT_INPUT_ECHO } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
@@ -61,6 +62,7 @@ type SessionChangeContext = Pick<
 
 type SessionChange = {
   payload: SessionChangedPayload;
+  echoOnly?: boolean;
   inputs?: SessionEventInputs;
   inputGeneration?: string | symbol;
   scope: SessionEventAgentScope | null;
@@ -169,11 +171,11 @@ function resolveSessionDrain(
 
 function broadcastSessionsChanged(
   context: SessionChangeContext,
-  { payload, scope, inputs, inputGeneration }: SessionChange,
+  { payload, scope, inputs, inputGeneration, echoOnly }: SessionChange,
   mode: "caller-prepared" | "snapshot-or-invalidate" | "invalidate",
   read?: SessionRowReadView,
 ): void {
-  if (scope === null) {
+  if (scope === null || (echoOnly && !read)) {
     return;
   }
   const connIds = context.getSessionEventSubscriberConnIds();
@@ -256,6 +258,9 @@ function broadcastSessionsChanged(
       ? {
           prepareSessionProjection: prepareSessionEventProjection(projection, read, {
             reuseEnvelope: true,
+            skipRosterFrame: echoOnly
+              ? (client) => !client.connect.caps?.includes(CHAT_INPUT_ECHO)
+              : undefined,
           }),
         }
       : {}),
@@ -354,11 +359,11 @@ async function publishSessionChange(context: SessionChangeContext, change: Sessi
     broadcastSessionsChanged(
       context,
       {
+        ...change,
         payload:
           incognito && !currentOwner
             ? { reason: "update", catalogChanged: payload.catalogChanged }
             : payload,
-        scope,
       },
       "invalidate",
     );
@@ -432,6 +437,9 @@ function startPendingSessionChange(pending: PendingSessionChange, leading?: Sess
       if (!next) {
         break;
       }
+      next.echoOnly =
+        next.payload.reason === "send" &&
+        pending.trailing.some(({ payload }) => payload.reason === "agent.input.settled");
       await publishSessionChange(pending.context, next);
     }
   };
@@ -492,7 +500,7 @@ export function emitSessionsChanged(
     catalogOnly?: boolean;
   } = {},
 ): void {
-  const { inputIds, inputIdsIncomplete, ...payload } = event;
+  const { inputIds: _ids, inputIdsIncomplete: _incomplete, ...payload } = event;
   const catalogOnly = options.catalogOnly && payload.reason === "groups" && !payload.sessionKey;
   if (!options.preparedPublication && !options.rowAlreadyPublished && !catalogOnly) {
     sessionChanges.emit(
@@ -527,9 +535,7 @@ export function emitSessionsChanged(
   ) {
     return;
   }
-  let inputs = payload.sessionKey
-    ? sessionEventInputs({ reason: payload.reason, inputIds, inputIdsIncomplete })
-    : undefined;
+  let inputs = payload.sessionKey ? sessionEventInputs(event) : undefined;
   if (options.preparedPublication && payload.sessionKey) {
     return broadcastSessionsChanged(
       context,

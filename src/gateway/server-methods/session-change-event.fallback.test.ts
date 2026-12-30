@@ -1,9 +1,14 @@
+/* @vitest-environment jsdom */
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createSessionCapabilityHarness,
   sessionsResult,
 } from "../../../ui/src/lib/sessions/session-capability.test-support.js";
+import { getChatHistoryLoadState } from "../../../ui/src/pages/chat/chat-history-state.js";
+import { requestCalls } from "../../../ui/src/pages/chat/chat-host.test-support.js";
+import { makeChatPageHost } from "../../../ui/src/pages/chat/chat-pending-inputs.test-support.js";
+import { handlePageGatewayEvent } from "../../../ui/src/pages/chat/chat-state-events.js";
 import { createTestGatewayClient } from "../../../ui/src/test-helpers/gateway-client.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -373,7 +378,7 @@ it.each(["main", "global"])(
   },
 );
 
-it("reuses shared payload segment buffers across distinct audiences in emitSessionsChanged and fallback broadcasts", async () => {
+it("shares row buffers but preserves each subscriber's input notification cadence", async () => {
   const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
   const sessionKey = "agent:main:dashboard:reuse-envelope";
   const projection = createSessionRowProjectionFixture({
@@ -399,7 +404,7 @@ it("reuses shared payload segment buffers across distinct audiences in emitSessi
         { id: "openclaw-control-ui", mode: "ui", version: "1" },
         4,
       ),
-      caps: ["session-row-deltas"],
+      caps: ["session-row-deltas", "chat-input-echo-v1"],
     },
     socket: createInertGatewayTestSocket((frame) => {
       deliveredA.push(frame);
@@ -473,8 +478,10 @@ it("reuses shared payload segment buffers across distinct audiences in emitSessi
         lifecycle({ sessionKey, agentId: "main", reason: "agent.input.queued", inputIds: [id] }),
       ),
     );
+    const decode = (frame: (typeof deliveredA)[number]) => JSON.parse(frame.toString());
+    const payloadsOf = (frames: typeof deliveredA) => frames.map((frame) => decode(frame).payload);
     for (const frames of [deliveredA, deliveredB]) {
-      const payloads = frames.map((frame) => JSON.parse(frame.toString()).payload);
+      const payloads = payloadsOf(frames);
       expect(payloads).toMatchObject([
         { reason: "send", inputIds: [first] },
         { reason: "patch" },
@@ -483,7 +490,41 @@ it("reuses shared payload segment buffers across distinct audiences in emitSessi
       expect(payloads[1]).not.toHaveProperty("inputIds");
       expect(payloads[1]).not.toHaveProperty("inputIdsIncomplete");
     }
+    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+    const patch = { sessionKey, reason: "patch" };
+    const settled = { sessionKey, reason: "agent.input.settled" };
+    for (const inputIds of [undefined, [first]]) {
+      deliveredA.length = 0;
+      deliveredB.length = 0;
+      const history = Promise.withResolvers<unknown>();
+      const host = makeChatPageHost({
+        sessionKey,
+        currentSessionId: "reuse-session",
+        requestHandlers: { "chat.history": history.promise },
+      });
+      emitSessionsChanged(context, patch);
+      emitSessionsChanged(context, { sessionKey, reason: "send", inputIds });
+      emitSessionsChanged(context, settled, { accessChanged: false, rowScope: "runtime" });
+      await flushPendingSessionsChangedEvents(context);
+      for (const frame of deliveredB) {
+        handlePageGatewayEvent(host, decode(frame), () => false);
+      }
+      const load = getChatHistoryLoadState(host);
+      history.resolve({ sessionId: "reuse-session", messages: [] });
+      expect.soft(payloadsOf(deliveredB)).toMatchObject([patch, settled]);
+      const staged = inputIds ? { inputIds: [first] } : { inputIdsIncomplete: true };
+      expect
+        .soft(payloadsOf(deliveredA))
+        .toMatchObject([patch, { reason: "send", ...staged }, settled]);
+      if (load.phase === "in-flight") {
+        expect.soft(load.refresh).toBeUndefined();
+        await (load.refresh?.promise ?? load.promise);
+      }
+      expect.soft(getChatHistoryLoadState(host).phase).toBe("committed");
+      expect.soft(requestCalls(host.request, "chat.history")).toHaveLength(1);
+    }
   } finally {
+    vi.unstubAllGlobals();
     clearRuntimeConfigSnapshot();
     await flushPendingSessionsChangedEvents(context);
     detach();

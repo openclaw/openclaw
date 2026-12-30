@@ -206,11 +206,13 @@ describe("sessions.changed coalescing", () => {
   const chatCfg = { agents: { entries: { main: {} } } };
   const inputId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
   const send = (index: number) => ({ reason: "send", inputIds: [inputId(index)] });
+  const waitingInput = (index: number) => ({ ...send(index), reason: "agent.input.queued" });
   const incomplete = { reason: "send", inputIdsIncomplete: true };
 
   function inputEvents(config: OpenClawConfig = {}) {
     const context = createContext(undefined, config);
-    const emit = (event: Change) => emitSessionsChanged(context, { sessionKey: chat, ...event });
+    const emit = (...events: Change[]) =>
+      events.forEach((event) => emitSessionsChanged(context, { sessionKey: chat, ...event }));
     async function flush() {
       await flushPendingSessionsChangedEvents(context);
       return broadcasts(context).map(([, payload]) => payload);
@@ -227,25 +229,17 @@ describe("sessions.changed coalescing", () => {
 
   it("does not fold a waiting input into a later staging notice", async () => {
     const { emit, flush } = inputEvents();
-    emit({ reason: "patch" });
-    emit({ reason: "agent.input.queued", inputIds: [inputId(0)] });
-    emit(send(1));
-    expect(await flush()).toMatchObject([
-      { reason: "patch" },
-      { reason: "agent.input.queued", inputIds: [inputId(0)] },
-      { reason: "send", inputIds: [inputId(1)] },
-    ]);
+    emit({ reason: "patch" }, waitingInput(0), send(1));
+    expect(await flush()).toMatchObject([{ reason: "patch" }, waitingInput(0), send(1)]);
   });
 
   it("unions only deferred sends for the same session and counts distinct inputs", async () => {
     const { emit, flush } = inputEvents();
     const other = "agent:main:other";
     const ids = Array.from({ length: 32 }, (_, index) => inputId(index));
-    emit(send(32));
-    emit({ sessionKey: other, ...send(0) });
+    emit(send(32), { sessionKey: other, ...send(0) });
     for (const id of ids) {
-      emit({ reason: "send", inputIds: [id] });
-      emit({ sessionKey: other, ...send(32) });
+      emit({ reason: "send", inputIds: [id] }, { sessionKey: other, ...send(32) });
     }
     emit(send(0));
     const delivered = await flush();
@@ -273,8 +267,7 @@ describe("sessions.changed coalescing", () => {
     if (cause === "absent projection") {
       bindSessionRowProjection(context, () => undefined);
     }
-    changes.forEach(emit);
-    emit(send(0));
+    emit(...changes, send(0));
     await expectNoIds(incomplete, incomplete);
   });
 
@@ -307,7 +300,7 @@ describe("sessions.changed coalescing", () => {
         sessionEventSubscribers: { getAll: context.getSessionEventSubscriberConnIds },
         getSessionRowProjection: () => projection,
       });
-      const queued = (id: number) => ({ ...target, ...send(id), reason: "agent.input.queued" });
+      const queued = (id: number) => ({ ...target, ...waitingInput(id) });
       const staged = { ...target, ...send(1) };
       if (change !== "store") {
         const capture = () => captureIncognitoEventOwner(chatCfg, projection, query);
@@ -358,8 +351,7 @@ describe("sessions.changed coalescing", () => {
     const projection = installProjection();
     const release = createDeferred();
     const prepare = holdExactPreparation(projection, release.promise);
-    emit(send(0));
-    emit(send(1));
+    emit(send(0), send(1));
     await vi.advanceTimersByTimeAsync(0);
     expect.soft(prepare).toHaveBeenCalledOnce();
     if (change === "projection") {
@@ -375,10 +367,7 @@ describe("sessions.changed coalescing", () => {
 
   it.each(["patch", "send"])("keeps both invalidations with a trailing %s", async (last) => {
     const { emit, flush } = inputEvents();
-    emit({ reason: "create" });
-    emit(send(0));
-    emit({ reason: "patch", catalogChanged: true });
-    emit(send(1));
+    emit({ reason: "create" }, send(0), { reason: "patch", catalogChanged: true }, send(1));
     if (last === "patch") {
       emit({ reason: "patch" });
     }

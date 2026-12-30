@@ -145,14 +145,12 @@ describe("ordinary chat input admission", () => {
       expect(source?.input.inputEchoLifecycleRevision).toBe("admitted");
       await flushPendingSessionsChangedEvents(context);
       const calls = vi.mocked(context.broadcastToConnIds).mock.calls;
-      const notices = calls.filter(([, payload]) => isRecord(payload) && payload.reason === "send");
-      expect(notices).toHaveLength(1);
-      const notice = notices[0]?.[1];
+      const notices = calls.flatMap(([, p]) => (isRecord(p) && p.reason === "send" ? [p] : []));
       if (replacement === "unchanged") {
-        expect(notice).toMatchObject({ inputIds: [inputEchoId] });
+        expect(notices).toMatchObject([{ inputIds: [inputEchoId] }]);
       } else {
-        expect(notice).toMatchObject({ inputIdsIncomplete: true });
-        expect(notice).not.toHaveProperty("inputIds");
+        expect(notices).toMatchObject([{ inputIdsIncomplete: true }]);
+        expect(notices[0]).not.toHaveProperty("inputIds");
       }
     },
   );

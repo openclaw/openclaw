@@ -91,30 +91,24 @@ it("attributes detached lifecycle and transcript fan-out to session-event public
   }
 });
 
-it.each([
-  "reset",
-  "pre-queue reset",
-  "replacement",
-  "missing entry",
-  "missing row",
-  "missing projection",
-  "missing session ID",
-  "store alias",
-  "other Gateway",
-  "other store",
-  "other session",
-])("publishes only current queue evidence across lazy delivery: %s", async (change) => {
+const replacements = ["reset", "pre-queue reset", "replacement", "store alias"];
+const otherOwners = ["other Gateway", "other store", "other session"];
+const missing = ["missing entry", "missing row", "missing projection", "missing session ID"];
+const legacyRows = ["missing legacy row", "missing legacy row until preparation"];
+const cases = [...replacements, ...otherOwners, ...missing, ...legacyRows];
+
+it.each(cases)("publishes only current queue evidence across lazy delivery: %s", async (change) => {
   const params = createSubscriptionTestFixture().createParams();
   const sessionKey = "agent:main:queued";
   const agentId = "main";
   const storePath = "/synthetic/queued.sqlite";
-  const resolveGateway = () => undefined;
-  params.resolveGatewayContext = resolveGateway;
+  params.resolveGatewayContext = () => undefined;
   const entry = { sessionId: "original", updatedAt: 1 };
+  const legacy = legacyRows.includes(change);
   const nextId = change === "replacement" ? "new" : entry.sessionId;
   const next = { sessionId: nextId, lifecycleRevision: "next", updatedAt: 2 };
-  const store: Record<string, typeof entry> =
-    change === "missing row" ? {} : { [sessionKey]: entry };
+  const absent = change === "missing row" || change === "missing legacy row";
+  const store: Record<string, typeof entry> = absent ? {} : { [sessionKey]: entry };
   const rows =
     change === "missing projection"
       ? undefined
@@ -125,6 +119,8 @@ it.each([
   }
   params.getSessionRowProjection = () => rows;
   params.sessionEventSubscribers.subscribe("viewer");
+  const viewer = createBroadcastPeer("viewer", true);
+  params.broadcastToConnIds = broadcastFor([viewer]).broadcastToConnIds;
   const subscriptions = startGatewayEventSubscriptions(params);
   const current = "00000000-0000-4000-8000-000000000002";
   const original = "00000000-0000-4000-8000-000000000001";
@@ -133,17 +129,14 @@ it.each([
     const path = first && change === "other store" ? "/synthetic/other.sqlite" : sourcePath;
     const source = { sessionKey, agentId, sessionId, storePath: path };
     const { input } = createRpcSourceForTest({}, source);
-    const gateway = first && change === "other Gateway" ? () => undefined : resolveGateway;
-    bindGatewayContextResolver(input, gateway);
-    input.inputEchoId = id;
+    const foreign = first && change === "other Gateway";
+    bindGatewayContextResolver(input, foreign ? () => undefined : params.resolveGatewayContext);
+    input.inputEchoId = legacy ? undefined : id;
     const row = rows?.capture({ key: sessionKey, agentId });
     input.inputEchoLifecycleRevision = row?.entry?.lifecycleRevision;
     if (first && change === "missing entry" && rows && row) {
-      vi.spyOn(rows, "capture").mockReturnValueOnce({
-        ...row,
-        entry: undefined,
-        unresolvedDatabaseFacts: true,
-      });
+      const loading = { ...row, entry: undefined, unresolvedDatabaseFacts: true as const };
+      vi.spyOn(rows, "capture").mockReturnValueOnce(loading);
     }
     if (first && change === "pre-queue reset") {
       rows?.setEntry(sessionKey, next);
@@ -151,17 +144,14 @@ it.each([
     expect(enqueueRpcSourceForTest(input)).toBe(true);
   };
   try {
-    const originalId =
-      change === "other session"
-        ? "other"
-        : change === "missing session ID"
-          ? " "
-          : entry.sessionId;
-    queued(original, originalId);
-    if (rows && !change.startsWith("other")) {
-      rows.setEntry(sessionKey, next);
-    }
-    if (rows) {
+    const originalId = change === "other session" ? "other" : entry.sessionId;
+    queued(original, change === "missing session ID" ? " " : originalId);
+    if (legacy && rows) {
+      vi.spyOn(rows, "capture").mockReturnValueOnce(undefined);
+    } else if (rows) {
+      if (!otherOwners.includes(change)) {
+        rows.setEntry(sessionKey, next);
+      }
       queued(current, next.sessionId);
     }
   } finally {
@@ -171,17 +161,17 @@ it.each([
     subscriptions.lifecycleUnsub();
     rows?.dispose();
   }
-  const notices = vi.mocked(params.broadcastToConnIds).mock.calls.map(([event, payload]) => {
+  const notices = viewer.frames.map(({ event, payload }) => {
     expect(event).toBe("sessions.changed");
     expect(payload).toMatchObject({ sessionKey, reason: "agent.input.queued" });
     expect(payload).not.toHaveProperty("inputOwner");
     return payload;
   });
-  if (change.startsWith("missing")) {
+  if (missing.includes(change) || legacy) {
     expect(notices[0]).toMatchObject({ inputIdsIncomplete: true });
     expect(notices.shift()).not.toHaveProperty("inputIds");
   }
-  expect(notices).toMatchObject(rows ? [{ inputIds: [current] }] : []);
+  expect(notices).toMatchObject(rows && !legacy ? [{ inputIds: [current] }] : []);
 });
 
 it("coalesces background process changes without invalidating session rows and stops on disposal", async () => {
