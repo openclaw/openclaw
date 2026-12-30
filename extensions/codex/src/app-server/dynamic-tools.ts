@@ -549,11 +549,11 @@ export function createCodexDynamicToolBridge(params: {
               toolCallId: call.callId,
               ...toolResultHookContext,
               startArgs: executedArgs,
-              result,
+              result: observerResult,
               startedAt,
             });
           }
-          presentTerminal(toolName, result, resultIsError);
+          presentTerminal(toolName, observerResult, resultIsError);
           const terminalType =
             resultFailureKind === "blocked"
               ? "blocked"
@@ -647,6 +647,7 @@ export function createCodexDynamicToolBridge(params: {
         onError: ({
           error,
           message: errorMessage,
+          observerMessage,
           boundary: executionBoundary,
           executedArguments: executedArgs,
           startedAt,
@@ -671,7 +672,7 @@ export function createCodexDynamicToolBridge(params: {
             embeddedAgentLog.error(`[tools] ${toolName} failed: ${operatorHint}`);
           }
           executionBoundary.consumeBlocked();
-          const failedResult = failedToolResult(errorMessage, executionDisposition);
+          const failedResult = failedToolResult(observerMessage, executionDisposition);
           presentTerminal(toolName, failedResult, true);
           notifyAgentToolResult(options?.onAgentToolResult, toolName, failedResult, true);
           if (readToolExecutionRefusal(tool.execute)?.pureGate !== true) {
@@ -680,7 +681,7 @@ export function createCodexDynamicToolBridge(params: {
               toolCallId: call.callId,
               ...toolResultHookContext,
               startArgs: executedArgs,
-              error: errorMessage,
+              error: observerMessage,
               startedAt,
             });
           }

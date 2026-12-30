@@ -9,9 +9,20 @@ import {
   controlUiSessionUrl,
   installMockGateway,
   navigateToControlUiSession,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import {
+  createCronRunsResult,
+  cronJobsListResponse,
+  cronListResponseFixture,
+} from "../test-helpers/cron.ts";
+import { chatSessionListResponse } from "./chat-flow.test-support.ts";
+import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { cronSidebarFeatureMethods } from "./cron-fixtures.test-support.ts";
+import { closeDrawerWithBrowserBack } from "./drawer-history.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Mobile shell geometry" });
 const sessionKey = "agent:main:main";
@@ -230,6 +241,35 @@ async function visualViewport(
 }
 
 suite.define(() => {
+  it("fills a rotated browser without stretching beyond its visible viewport", async () => {
+    await suite.withPage(
+      { viewport: { width: 669, height: 867 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        await installMockGateway(page);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await expect(page.locator(".agent-chat__composer-combobox textarea")).toBeVisible();
+        await page.setViewportSize({ width: 951, height: 585 });
+        await page.evaluate(() =>
+          document.documentElement.style.setProperty(
+            "--shell-viewport-base",
+            "calc(100dvh - 62px)",
+          ),
+        );
+        expect((await geometry(page)).shell.bottom).toBe(585);
+        await visualViewport(page, 0);
+        expect((await geometry(page)).shell.bottom).toBe(523);
+        await visualViewport(page, 585);
+        expect((await geometry(page)).shell.bottom).toBe(585);
+        await visualViewport(page, 867);
+        expect((await geometry(page)).shell.bottom).toBe(585);
+        await visualViewport(page, 210, 128);
+        expect((await geometry(page)).shell.bottom).toBe(338);
+        await visualViewport(page, 290, 0, 2);
+        expect((await geometry(page)).shell.bottom).toBe(523);
+      },
+    );
+  });
+
   it.each([false, true])(
     "keeps a shorter CSS canvas without promoting lvh (VisualViewport missing: %s)",
     async (missing) => {
@@ -440,5 +480,593 @@ suite.define(() => {
         }
       },
     );
+  });
+
+  const phoneBackOptions = {
+    viewport: { width: 412, height: 860 },
+    isMobile: true,
+    hasTouch: true,
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+    locale: "en-US",
+  } as const;
+
+  async function openSessionAFromSessions(
+    page: Page,
+    sessions?: Parameters<typeof chatSessionListResponse>[0],
+  ) {
+    await installMockGateway(page, {
+      methodResponses: { "sessions.list": chatSessionListResponse(sessions) },
+    });
+    await page.goto(suite.server.baseUrl + "sessions");
+    const row = page.locator(
+      '.session-row[data-session-key="agent:main:session-a"] a.session-row__main',
+    );
+    await row.waitFor();
+    await row.tap();
+    await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+  }
+
+  async function expectDrawerState(page: Page, open: boolean) {
+    const toggle = navigationDrawerToggle(page);
+    if (open) {
+      await expect(page.locator(".shell--nav-drawer-open")).toBeVisible();
+      await expect.poll(() => toggle.getAttribute("aria-expanded")).toBe("true");
+    } else {
+      await expect(page.locator(".shell--nav-drawer-open")).toHaveCount(0);
+      await expect(page.locator(".shell-nav")).toHaveAttribute("inert", "");
+      await expect.poll(() => toggle.getAttribute("aria-expanded")).toBe("false");
+      await expect(toggle).toBeVisible();
+      await expect(page.locator("main#control-ui-main")).toBeVisible();
+    }
+  }
+
+  it("closes the mobile drawer on first Back and returns to Sessions on second Back", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await openSessionAFromSessions(page);
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await composer.fill("unsent draft");
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+
+      await closeDrawerWithBrowserBack(page);
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      await expect(composer).toBeVisible();
+      await expect(composer).toHaveValue("unsent draft");
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+      await expect(
+        page.locator('.session-row[data-session-key="agent:main:session-a"]'),
+      ).toBeVisible();
+    });
+  });
+
+  it("leaves no extra Back step after closing the mobile drawer via Escape", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await openSessionAFromSessions(page);
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+
+      await page.keyboard.press("Escape");
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+    });
+  });
+
+  it.each(["unvisited", "previously visited"] as const)(
+    "returns keyboard focus after choosing the %s chat from the drawer",
+    async (destination) => {
+      await suite.withPage(phoneBackOptions, async ({ page }) => {
+        const errors: string[] = [];
+        const onError = (error: Error) => errors.push(error.message);
+        page.on("pageerror", onError);
+        const destinationKey = "agent:main:8a4812e8-3423-4b57-9abd-7e6acfc26100";
+        const destinationPath = "/chat/main/canonical-target-8a4812e834234b579abd7e6acfc26100";
+        await openSessionAFromSessions(page, [
+          { key: "agent:main:session-a", kind: "direct", label: "Session A", updatedAt: 2 },
+          {
+            key: destinationKey,
+            sessionId: "8a4812e8-3423-4b57-9abd-7e6acfc26100",
+            kind: "direct",
+            label: "Canonical target",
+            displayName: "Canonical target",
+            updatedAt: 1,
+          },
+        ]);
+        const target = page.locator(
+          `.shell-nav .sidebar-recent-session[data-session-key="${destinationKey}"] a.sidebar-recent-session__link`,
+        );
+        if (destination === "previously visited") {
+          await navigationDrawerToggle(page).tap();
+          await expectDrawerState(page, true);
+          await target.tap();
+          await waitForControlUiRoute(page, {
+            routeId: "chat",
+            pathname: destinationPath,
+            search: "",
+          });
+          await page.goBack();
+          await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+        }
+        const toggle = navigationDrawerToggle(page);
+        try {
+          await toggle.tap();
+          await expectDrawerState(page, true);
+          await expect(target).toHaveCount(1);
+          await expect(target).toHaveAttribute("href", destinationPath);
+          await target.focus();
+          await expect(target).toBeFocused();
+          await page.keyboard.press("Enter");
+          await waitForControlUiRoute(page, {
+            routeId: "chat",
+            pathname: destinationPath,
+            search: "",
+          });
+          await expectDrawerState(page, false);
+          const content = page.locator("main#control-ui-main");
+          await expect(content).toBeFocused();
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) => {
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+              }),
+          );
+          await expect(content).toBeFocused();
+          expect(errors).toEqual([]);
+        } finally {
+          page.off("pageerror", onError);
+        }
+      });
+    },
+  );
+
+  it("closes only the drawer on Back after opening Automations from the menu", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await installMockGateway(page, {
+        featureMethods: [...cronSidebarFeatureMethods, "cron.get", "cron.runs", "cron.status"],
+        methodResponses: {
+          "sessions.list": chatSessionListResponse(),
+          "cron.list": cronListResponseFixture(cronJobsListResponse([])),
+          "cron.runs": createCronRunsResult([]),
+          "cron.status": { enabled: true, jobs: 0, nextWakeAtMs: null },
+        },
+      });
+      await seedChatSettings(page, suite.server.baseUrl, { railShortcuts: ["route:cron"] });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page
+        .locator(".sidebar-rail")
+        .getByRole("link", { name: "Automations", exact: true })
+        .tap();
+      await waitForControlUiRoute(page, { routeId: "cron", pathname: "/automations" });
+      await expectDrawerState(page, true);
+
+      await closeDrawerWithBrowserBack(page);
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "cron", pathname: "/automations" });
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+    });
+  });
+
+  it("preserves Forward to the next chat after opening and closing the menu by hand or Back", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await openSessionAFromSessions(page);
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page
+        .locator(
+          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-b"] a.sidebar-recent-session__link',
+        )
+        .tap();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page.keyboard.press("Escape");
+      await expectDrawerState(page, false);
+      await page.goForward();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await closeDrawerWithBrowserBack(page);
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      await page.goForward();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+    });
+  });
+
+  it("preserves the Dashboard gallery return entry after opening and closing the menu", async () => {
+    const dashboardKey = "agent:main:dashboard:12345678-1111-4222-8333-abcdefabcdef";
+    const now = Date.now();
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await installMockGateway(page, {
+        methodResponses: {
+          "sessions.list": chatSessionListResponse([
+            {
+              ...createControlUiSessionRow(dashboardKey, "Ops board", now, {
+                hasBoard: true,
+                boardFace: "dashboard",
+              }),
+              kind: "direct",
+              label: "Ops board",
+              updatedAt: now,
+            },
+          ]),
+          "sessions.resolve": {
+            ok: true,
+            key: dashboardKey,
+            agentId: "main",
+            boardFace: "dashboard",
+          },
+        },
+      });
+      await seedChatSettings(page, suite.server.baseUrl, { railShortcuts: ["route:dashboards"] });
+      await page.goto(suite.server.baseUrl + "sessions");
+      await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page
+        .locator(".sidebar-rail")
+        .getByRole("link", { name: "Dashboards", exact: true })
+        .tap();
+      await waitForControlUiRoute(page, { routeId: "dashboards", pathname: "/dashboards" });
+      await expectDrawerState(page, false);
+      const card = page.locator(`[data-dashboard-session="${dashboardKey}"] a`).first();
+      await card.waitFor();
+      await card.tap();
+      await waitForControlUiRoute(page, { routeId: "dashboard" });
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "dashboards", pathname: "/dashboards" });
+      const readGalleryState = () =>
+        page.evaluate(() => {
+          const nav = window.navigation;
+          const current = nav?.currentEntry;
+          const forward = current ? nav?.entries()[current.index + 1] : undefined;
+          return {
+            marker:
+              window.history.state &&
+              typeof window.history.state === "object" &&
+              "openclawDashboardReturn" in window.history.state
+                ? window.history.state.openclawDashboardReturn
+                : undefined,
+            forwardKey: forward?.key,
+            forwardUrl: forward?.url,
+          };
+        });
+      const before = await readGalleryState();
+      expect(before.marker).toBeTruthy();
+      expect(before.forwardKey).toBeTruthy();
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page.keyboard.press("Escape");
+      await expectDrawerState(page, false);
+      expect(await readGalleryState()).toEqual(before);
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await closeDrawerWithBrowserBack(page);
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "dashboards", pathname: "/dashboards" });
+      expect(await readGalleryState()).toEqual(before);
+
+      const search = page.getByRole("searchbox", { name: "Search dashboards", exact: true });
+      await search.fill("Ops");
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await closeDrawerWithBrowserBack(page);
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "dashboards", pathname: "/dashboards" });
+      await expect(search).toHaveValue("Ops");
+
+      await page.goForward();
+      await waitForControlUiRoute(page, { routeId: "dashboard" });
+    });
+  });
+
+  it.each(["escape", "back"] as const)(
+    "keeps a live session rename address, query, hash, and unsent draft after closing the menu via %s",
+    async (closeMethod) => {
+      const renamedKey = "agent:main:dashboard:12345678-1111-4222-8333-abcdefabcdef";
+      const assistantText = "The conversation stays on screen.";
+      const now = Date.now();
+      const rows = (title: string) => [
+        {
+          ...createControlUiSessionRow("agent:main:main", "Main", now),
+          kind: "direct",
+          label: "Main",
+          updatedAt: now,
+        },
+        {
+          ...createControlUiSessionRow(renamedKey, title, now + 2),
+          kind: "direct",
+          label: title,
+          updatedAt: now + 2,
+        },
+      ];
+      await suite.withPage(phoneBackOptions, async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          sessions: rows("First words"),
+          sessionTranscripts: {
+            [renamedKey]: { messages: [{ role: "assistant", content: assistantText }] },
+          },
+          methodResponses: {
+            "sessions.resolve": { ok: true, key: renamedKey, agentId: "main", boardFace: "chat" },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "sessions");
+        await page
+          .locator(`.session-row[data-session-key="${renamedKey}"] a.session-row__main`)
+          .tap();
+        await page.getByText(assistantText).waitFor();
+        await page.evaluate(() => {
+          const url = new URL(window.location.href);
+          url.search = "?panel=files";
+          url.hash = "#retained";
+          window.history.replaceState(window.history.state, "", url);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        });
+        await expect.poll(() => new URL(page.url()).search).toBe("?panel=files");
+        await expect.poll(() => new URL(page.url()).hash).toBe("#retained");
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.fill("unsent draft");
+
+        await navigationDrawerToggle(page).tap();
+        await expectDrawerState(page, true);
+        await gateway.setMethodResponse(
+          "sessions.list",
+          chatSessionListResponse(rows("Better title")),
+        );
+        await gateway.emitGatewayEvent("sessions.changed", {
+          ...createControlUiSessionRow(renamedKey, "Better title", now + 5),
+          sessionKey: renamedKey,
+          agentId: "main",
+          reason: "update",
+        });
+        await waitForControlUiRoute(page, {
+          routeId: "chat",
+          pathname: "/chat/main/better-title-12345678111142228333abcdefabcdef",
+          search: "?panel=files",
+          hash: "#retained",
+        });
+
+        if (closeMethod === "escape") {
+          await page.keyboard.press("Escape");
+        } else {
+          await closeDrawerWithBrowserBack(page);
+        }
+        await expectDrawerState(page, false);
+        await waitForControlUiRoute(page, {
+          routeId: "chat",
+          pathname: "/chat/main/better-title-12345678111142228333abcdefabcdef",
+          search: "?panel=files",
+          hash: "#retained",
+        });
+        await expect(composer).toHaveValue("unsent draft");
+      });
+    },
+  );
+
+  it("closes only the reopened menu after reloading with the menu open", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      await openSessionAFromSessions(page);
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      await expectDrawerState(page, false);
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await closeDrawerWithBrowserBack(page);
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
+    });
+  });
+
+  it("keeps both histories consistent when Back spans an iframe step", async () => {
+    await suite.withPage(phoneBackOptions, async ({ page }) => {
+      const frameOneUrl = suite.server.baseUrl + "__proof/frame-1";
+      const frameTwoUrl = suite.server.baseUrl + "__proof/frame-2";
+      let frameDelay = 0;
+      await page.route(suite.server.baseUrl + "__proof/frame-*", async (route) => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, frameDelay);
+        });
+        await route.fulfill({
+          status: 200,
+          contentType: "text/html; charset=utf-8",
+          headers: { "cache-control": "no-store" },
+          body: "<!doctype html><title>Frame</title><body>Frame</body>",
+        });
+      });
+      await openSessionAFromSessions(page);
+      const historyBeforeFrame = await page.evaluate(() => ({
+        length: window.history.length,
+        topLevel: window.navigation?.entries().length ?? 0,
+      }));
+      const firstChildKey = await page.evaluate(
+        ({ firstUrl, secondUrl }) =>
+          new Promise<string | undefined>((resolve, reject) => {
+            const frame = document.createElement("iframe");
+            frame.setAttribute("data-proof-frame", "1");
+            frame.addEventListener(
+              "load",
+              () => {
+                const firstKey = frame.contentWindow?.navigation?.currentEntry?.key;
+                frame.addEventListener("load", () => resolve(firstKey), { once: true });
+                frame.addEventListener("error", () => reject(new Error("frame 2 failed")), {
+                  once: true,
+                });
+                window.setTimeout(() => frame.contentWindow?.location.assign(secondUrl), 0);
+              },
+              { once: true },
+            );
+            frame.addEventListener("error", () => reject(new Error("frame 1 failed")), {
+              once: true,
+            });
+            frame.src = firstUrl;
+            document.body.append(frame);
+          }),
+        { firstUrl: frameOneUrl, secondUrl: frameTwoUrl },
+      );
+      expect(firstChildKey).toBeTruthy();
+      const historyOwners = () =>
+        page.evaluate(() => {
+          const frame = document.querySelector<HTMLIFrameElement>("iframe[data-proof-frame]");
+          return {
+            topKey: window.navigation?.currentEntry?.key,
+            topUrl: window.location.href,
+            childKey: frame?.contentWindow?.navigation?.currentEntry?.key,
+            childUrl: frame?.contentWindow?.location.href,
+          };
+        });
+      await expect
+        .poll(() =>
+          page.evaluate(() => ({
+            length: window.history.length,
+            topLevel: window.navigation?.entries().length ?? 0,
+          })),
+        )
+        .toEqual({
+          length: historyBeforeFrame.length + 1,
+          topLevel: historyBeforeFrame.topLevel,
+        });
+
+      const initial = await historyOwners();
+      await navigationDrawerToggle(page).tap();
+      await page.evaluate(() =>
+        document
+          .querySelector<HTMLIFrameElement>("iframe[data-proof-frame]")
+          ?.contentWindow?.history.back(),
+      );
+      await expect.poll(historyOwners).toEqual({
+        ...initial,
+        childKey: firstChildKey,
+        childUrl: frameOneUrl,
+      });
+      await expectDrawerState(page, true);
+      await page.evaluate(() =>
+        document
+          .querySelector<HTMLIFrameElement>("iframe[data-proof-frame]")
+          ?.contentWindow?.history.forward(),
+      );
+      await expect.poll(historyOwners).toEqual(initial);
+      await page.keyboard.press("Escape");
+      await expectDrawerState(page, false);
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page
+        .locator(
+          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-b"] a.sidebar-recent-session__link',
+        )
+        .tap();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+
+      const composer = page.locator(
+        '.agent-chat__composer-combobox textarea[name="openclaw-route-composer"]',
+      );
+      await expect(composer).toHaveCount(1);
+      await expect(composer).toBeVisible();
+      await composer.fill("frame draft");
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      const browserPaths = async () => {
+        const browser = await page.context().newCDPSession(page);
+        try {
+          const { currentIndex, entries } = await browser.send("Page.getNavigationHistory");
+          return {
+            current: new URL(entries[currentIndex]!.url).pathname,
+            previous: new URL(entries[currentIndex - 1]!.url).pathname,
+          };
+        } finally {
+          await browser.detach();
+        }
+      };
+      frameDelay = 300;
+      const beforeCancel = await historyOwners();
+      await closeDrawerWithBrowserBack(page, 2);
+      expect(
+        await page.evaluate(() => {
+          const frame = document.querySelector<HTMLIFrameElement>("iframe[data-proof-frame]");
+          if (!frame?.contentWindow) {
+            throw new Error("Proof iframe must remain available");
+          }
+          return {
+            mainBinding: "openclawDrawerHistoryReceipt" in window,
+            mainObserver: "openclawStopDrawerHistoryObservation" in window,
+            childBinding: "openclawDrawerHistoryReceipt" in frame.contentWindow,
+            childObserver: "openclawStopDrawerHistoryObservation" in frame.contentWindow,
+          };
+        }),
+      ).toEqual({
+        mainBinding: false,
+        mainObserver: false,
+        childBinding: false,
+        childObserver: false,
+      });
+      await expectDrawerState(page, false);
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+      expect(await historyOwners()).toEqual(beforeCancel);
+      await expect(composer).toHaveValue("frame draft");
+
+      const frameReloaded = page.waitForResponse(frameOneUrl);
+      await page.evaluate(() => {
+        window.history.go(-2);
+      });
+
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+      await (await frameReloaded).finished();
+      await expect.poll(historyOwners).toEqual({
+        topKey: initial.topKey,
+        topUrl: initial.topUrl,
+        childKey: firstChildKey,
+        childUrl: frameOneUrl,
+      });
+      expect(new URL(page.url()).pathname).toBe("/chat/main/session-a");
+      expect((await browserPaths()).current).toBe("/chat/main/session-a");
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+
+      await navigationDrawerToggle(page).tap();
+      await expectDrawerState(page, true);
+      await page
+        .locator(
+          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-b"] a.sidebar-recent-session__link',
+        )
+        .tap();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+      expect(await browserPaths()).toEqual({
+        current: "/chat/main/session-b",
+        previous: "/chat/main/session-a",
+      });
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+    });
   });
 });

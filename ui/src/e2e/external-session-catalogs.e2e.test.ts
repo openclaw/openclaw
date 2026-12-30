@@ -3,7 +3,13 @@ import { expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
+import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  actionOpacity,
+  actionPointerEvents,
+  waitForMobileSidebarDrawerOpen,
+} from "./session-management.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "OpenCode and Pi external session catalogs",
@@ -328,6 +334,41 @@ suite.define(() => {
       expect(await gateway.getRequests("beam.owned.resolve")).toHaveLength(1);
     });
   });
+  it("keeps catalog menus reachable without hovering in the mobile drawer", async () => {
+    await suite.withPage({ viewport: { width: 400, height: 844 } }, async ({ page }) => {
+      await installMockGateway(page, {
+        featureMethods,
+        methodResponses: {
+          "sessions.catalog.list": {
+            catalogs: [
+              makeCatalog("beam", "Beam", "shared", "Product review", {
+                hostId: "gateway",
+                label: "Shared transcripts",
+                kind: "gateway",
+              }),
+            ],
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await navigationDrawerToggle(page).click();
+      await waitForMobileSidebarDrawerOpen(page);
+      await page.mouse.move(399, 843);
+      const trigger = page.getByRole("button", { name: "Open session menu: Product review" });
+      expect(await actionOpacity(trigger)).toBe("1");
+      expect(await actionPointerEvents(trigger)).toBe("auto");
+      await trigger.click();
+      const menu = page.locator("openclaw-catalog-session-menu").getByRole("menu");
+      await menu.waitFor();
+      expect(await trigger.getAttribute("aria-expanded")).toBe("true");
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      await expect
+        .poll(() => trigger.evaluate((node) => node === document.activeElement))
+        .toBe(true);
+    });
+  });
+
   it.each(["Riley"])(
     "keeps external transcript authors independent of viewer %s",
     async (viewer) => {

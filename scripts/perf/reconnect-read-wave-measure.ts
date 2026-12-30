@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";
@@ -24,10 +24,7 @@ import { resolveModelCatalogConnect } from "../../packages/gateway-client/src/mo
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.ts";
-import {
-  publicKeyRawBase64UrlFromEd25519Pem,
-  signEd25519Payload,
-} from "../../src/infra/ed25519-signature.ts";
+import { signEd25519Payload } from "../../src/infra/ed25519-signature.ts";
 import { readBuildIdFromBuildInfoForModuleUrl } from "../../src/version.ts";
 import { toErrorObject } from "../lib/error-format.mts";
 import { stopChild, stopGatewayGracefully } from "../lib/gateway-bench-child.ts";
@@ -39,6 +36,7 @@ import {
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
+import { createSyntheticDevice } from "./synthetic-gateway-device.ts";
 
 const observerArgs: unknown = JSON.parse(
   new URL(import.meta.url).searchParams.get("args") ?? "null",
@@ -554,17 +552,7 @@ async function runController() {
     defaults: { ...cfg.agents?.defaults, model: "openai/gpt-4.1" },
   };
   writeFileSync(configPath, JSON.stringify(cfg));
-  const devices = Array.from({ length: clientCount + 1 }, () => {
-    const pair = generateKeyPairSync("ed25519");
-    const publicKey = publicKeyRawBase64UrlFromEd25519Pem(
-      pair.publicKey.export({ type: "spki", format: "pem" }),
-    );
-    return {
-      publicKey,
-      id: createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex"),
-      privateKey: pair.privateKey.export({ type: "pkcs8", format: "pem" }),
-    };
-  });
+  const devices = Array.from({ length: clientCount + 1 }, createSyntheticDevice);
   const peers = new Set<Peer>();
   const writers = new Set<Peer>();
   const writerLifetimes = new Set<AbortController>();

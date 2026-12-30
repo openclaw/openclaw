@@ -808,12 +808,15 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `queued sessions keep their distinct inspector and sidebar state`() {
-        let session = SessionRow(key: "queued", status: "queued", hasActiveRun: true)
+        var session = SessionRow(key: "queued", status: "queued", hasActiveRun: true)
 
         #expect(ChatSessionInspectorDetails(session: session).runState == "Queued")
         #expect(
             ChatSessionSidebarModel.subtitle(for: session, workSubtitle: "Work") ==
                 "Waiting for a concurrency slot")
+
+        session.yieldWaitReasons = ["background-command"]
+        #expect(ChatSessionSidebarModel.subtitle(for: session, workSubtitle: "Work") == "Work")
     }
 
     @Test func `tree nests children and bubbles run failure and unread badges`() {

@@ -652,6 +652,7 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
         params.compat,
         params.api,
         params.thinkingLevelMap,
+        params.modelProfileDefaultThinkingLevel,
       );
     default:
       return null;

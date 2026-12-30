@@ -97,6 +97,9 @@ function checkRequesterOwnerReadOnly(
   requester: ScheduledRequesterRef,
   profile: CreatorProfile | undefined,
 ): OwnerResult {
+  if (requester.kind !== "unknown" && requester.scopeLimit) {
+    return { owner: false, check: "checked" };
+  }
   switch (requester.kind) {
     case "unknown":
       return { owner: false, check: "checked" };
@@ -117,7 +120,7 @@ function checkRequesterOwnerReadOnly(
         profile.githubLogin,
       );
       const admin = operatorScopeSatisfied("operator.admin", role?.scopes ?? []);
-      return { owner: false, check: admin ? "unverified" : "checked" };
+      return { owner: admin, check: "checked" };
     }
     case "channel": {
       const { channel, accountId, senderId } = requester.requester;
@@ -129,8 +132,6 @@ function checkRequesterOwnerReadOnly(
       );
       return { owner: false, check: linkable ? "unverified" : "checked" };
     }
-    case "operator-source":
-      return { owner: false, check: "unverified" };
   }
   return { owner: false, check: "unverified" };
 }
@@ -196,11 +197,13 @@ async function reviewJob(
   if (parent) {
     entry = await readParentEntry(cfg, parent.agentId, parent.sessionKey);
     parentRow = parentRowFactsFromEntry(entry);
-    const requester = resolveScheduledRequester(job);
+  }
+  const requester = parent || job.ownerProfileId ? resolveScheduledRequester(job) : undefined;
+  if (requester) {
+    const requesterProfileId = requester.kind === "profile" ? requester.profileId : undefined;
     const requesterProfile =
-      requester.kind === "profile" &&
-      requester.profileId !== (actor?.type === "human" ? actor.id : undefined)
-        ? await readCreatorProfile(env, requester.profileId)
+      requesterProfileId && requesterProfileId !== (actor?.type === "human" ? actor.id : undefined)
+        ? await readCreatorProfile(env, requesterProfileId)
         : profile;
     owner = checkRequesterOwnerReadOnly(cfg, requester, requesterProfile);
   }

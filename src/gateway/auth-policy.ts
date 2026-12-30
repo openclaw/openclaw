@@ -146,7 +146,7 @@ export function captureGatewayAuthPolicy(
   return policy;
 }
 
-export function areGatewayAuthGrantsEquivalent(
+function areGatewayAuthGrantsEquivalent(
   previousGeneration: string,
   nextGeneration: string,
 ): boolean {

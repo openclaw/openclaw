@@ -143,9 +143,15 @@ suite.define(() => {
       .locator('.agent-chat__mobile-approval [data-approval-id="covered"]')
       .getByRole("button", { name: "Allow once", exact: true });
     await allow.waitFor();
+    const opacity = () =>
+      page
+        .locator(".chat-pane-cache__pane--visible")
+        .evaluate((pane) => getComputedStyle(pane).opacity);
     expect(await covering.count()).toBe(1);
+    expect(await opacity()).toBe("0");
     await allow.tap({ force: true });
     await covering.waitFor({ state: "detached" });
+    expect(await opacity()).toBe("1");
     expect(await gateway.getRequests("approval.resolve")).toHaveLength(0);
   });
 

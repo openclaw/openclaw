@@ -32,7 +32,53 @@ const raw =
   JSON.stringify(snapshot);
 
 suite.define(() => {
-  it("keeps captured context inspectable outside Home and never shows it in Home", async () => {
+  it("keeps deliberate card and question references visible in Home without exposing the page", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const references = [
+        {
+          page: "board",
+          title: "Merge this change?",
+          detail: { cardId: "a", questionId: "q" },
+        },
+        { page: "board", title: "Release checklist", detail: { cardIds: "a b" } },
+        snapshot,
+        { page: "board", sessionId: "other", title: snapshot.title, detail: { cardId: "id-only" } },
+        { ...snapshot, page: "board", detail: { cardId: "legacy" } },
+        { page: "board", sessionKey, title: snapshot.title, detail: { cardId: "restored" } },
+      ];
+      await installMockGateway(page, {
+        sessionKey: homeKey,
+        sessions: [{ key: homeKey, kind: "main", updatedAt: 1_700_000_000_000 }],
+        historyMessages: references.map((reference, index) => ({
+          role: "user",
+          id: `reference-${index}`,
+          content: `Reply ${index}`,
+          timestamp: 1_700_000_000_000 + index,
+          __openclaw: { workContext: { snapshot: reference, text: `Reply ${index}` } },
+        })),
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, homeKey));
+      await page.getByText("Reply 5", { exact: true }).first().waitFor();
+      const labels = page.locator(".chat-context-attachment__summary");
+      expect((await labels.allTextContents()).map((label) => label.trim())).toEqual([
+        "Merge this change?",
+        "Release checklist",
+        "Context attached",
+        "Context attached",
+        "Context attached",
+      ]);
+      const technical = page.locator(".chat-context-attachment pre");
+      expect(
+        (await technical.allTextContents()).slice(-3).map((value) => JSON.parse(value)),
+      ).toEqual([
+        { page: "board", detail: { cardId: "id-only" } },
+        { page: "board", detail: { cardId: "legacy" } },
+        { page: "board", detail: { cardId: "restored" } },
+      ]);
+    });
+  });
+
+  it("keeps page context inspectable outside Home and hides it in Home", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), colorScheme: "dark" },
       async ({ page }) => {

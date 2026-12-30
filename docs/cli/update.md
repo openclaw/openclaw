@@ -131,15 +131,15 @@ service and run `openclaw doctor --fix`.
 
 ## Configuration and admission errors
 
-| Code                                        | Meaning and fix                                                                                                                                                 |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid-config`                            | The config is not valid. Fix a syntax error or a broken `$include` in the named file. For unknown keys, run `openclaw doctor --fix`, then correct what remains. |
-| `config-read-failed`                        | Config file unreadable, with a filesystem error code when known.                                                                                                |
-| `gateway-ownership-unverified`              | A Gateway is using the state. Stop it and retry.                                                                                                                |
-| `gateway-maintenance-busy`                  | Maintenance is running. Wait, or stop it.                                                                                                                       |
-| `database-schema-preflight`                 | The databases do not fit the target version. See `lastRun.origin.nextAction` in `openclaw update status --json`.                                                |
-| `database-engine-preflight`                 | You use PostgreSQL and the target does not support it. Stay on the current version, or move back to SQLite first.                                               |
-| `plugins.load.paths: plugin path not found` | Older updaters only. Restore the custom plugin directory or remove its path.                                                                                    |
+| Code                                        | Meaning and fix                                                                                                                                                                       |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid-config`                            | The config is not valid. Fix a syntax error or a broken `$include` in the named file. For unknown keys, copy the refusal's profile-aware recovery command, then correct what remains. |
+| `config-read-failed`                        | Config file unreadable, with a filesystem error code when known.                                                                                                                      |
+| `gateway-ownership-unverified`              | A Gateway is using the state. Stop it and retry.                                                                                                                                      |
+| `gateway-maintenance-busy`                  | Maintenance is running. Wait, or stop it.                                                                                                                                             |
+| `database-schema-preflight`                 | The databases do not fit the target version. See `lastRun.origin.nextAction` in `openclaw update status --json`.                                                                      |
+| `database-engine-preflight`                 | You use PostgreSQL and the target does not support it. Stay on the current version, or move back to SQLite first.                                                                     |
+| `plugins.load.paths: plugin path not found` | Older updaters only. Restore the custom plugin directory or remove its path.                                                                                                          |
 
 Settings from older versions are accepted when Doctor can migrate them.
 
@@ -314,8 +314,8 @@ the new Gateway is ready, and roll back if it is not.
 Where possible, migrations run on copies, so a failed start leaves the original databases
 unchanged. This is not a backup: create a
 [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
-before a significant update. After a successful update, old recovery copies are removed
-automatically; see [`update cleanup`](/cli/update/repair-and-recovery#update-cleanup).
+before a significant update. Recovery copies can stay after an update; see
+[`update cleanup`](/cli/update/repair-and-recovery#update-cleanup).
 
 With PostgreSQL, the server needs space for both copies and the role needs `CREATE`.
 Stores too large to copy in time are migrated in place with a warning and have **no
