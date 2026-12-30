@@ -1,4 +1,5 @@
 import { logVerbose } from "../../../globals.js";
+import { isAbortError } from "../../../infra/abort-signal.js";
 import { isAgentEventLifecycleGenerationCurrent } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
@@ -13,6 +14,7 @@ import {
 } from "../../../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../../../sessions/session-controller.rpc-sources.js";
 import type { SessionControllerStopCapture } from "../../../sessions/session-controller.stop.js";
+import type { captureWaitingRestartTurns } from "../../../sessions/session-restart-waiting-turns.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { matchesSubagentKillIntent } from "./subagent-control-kill-intent.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
@@ -211,6 +213,7 @@ export async function markSubagentRunTerminatedBestEffort(
 export async function settleSubagentKillSources(params: {
   cleanup?: SessionControllerStopCapture;
   execution?: RpcSourceRef;
+  waitingTurns?: ReturnType<typeof captureWaitingRestartTurns>;
 }): Promise<{ failure?: { error: unknown; cleanupCompleted: boolean } }> {
   const current = getCurrentSessionControllerOwner();
   const inputs = new Set(
@@ -235,8 +238,15 @@ export async function settleSubagentKillSources(params: {
     ),
   );
   const result = Promise.allSettled([
-    ...[...inputs].map((input) => input.settlement.promise),
+    ...[...inputs].map((input) =>
+      input.settlement.promise.catch((error: unknown) => {
+        if (!input.abortSignal.aborted || !isAbortError(error)) {
+          throw error;
+        }
+      }),
+    ),
     ...[...operations].map((operation) => operation.ownerSettlement),
+    params.waitingTurns?.settle(),
   ]);
   if (
     !(await waitForSessionControllerSettlement(

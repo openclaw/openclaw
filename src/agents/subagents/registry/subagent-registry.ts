@@ -10,6 +10,7 @@ import {
 } from "../../../process/gateway-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
+import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
@@ -624,20 +625,24 @@ export async function adoptRestartRetainedSubagentRun(params: {
   assertCurrent?: () => void;
 }): Promise<boolean> {
   const retained = findRestartRetainedSubagentRun(params.childSessionKey);
-  if (!retained) {
-    return false;
+  const adopted =
+    retained !== undefined &&
+    (await subagentRunManager.replaceSubagentRunAfterSteer({
+      previousRunId: retained.runId,
+      nextRunId: params.runId,
+      expected: retained,
+      allowEndedSource: isYieldedSubagentRun(retained),
+      refreshCompletionAuthority: true,
+      preserveRequesterSettleWake: true,
+      sessionEntry: params.sessionEntry,
+      gatewayContextResolver: params.gatewayContextResolver,
+      assertCurrent: params.assertCurrent,
+    }));
+  const latest = latestSubagentRun(getSubagentRunsForChildSession(params.childSessionKey));
+  if (!adopted && latest && hasSubagentKill(latest)) {
+    throw createAgentRunDirectAbortError("subagent-kill");
   }
-  return subagentRunManager.replaceSubagentRunAfterSteer({
-    previousRunId: retained.runId,
-    nextRunId: params.runId,
-    expected: retained,
-    allowEndedSource: isYieldedSubagentRun(retained),
-    refreshCompletionAuthority: true,
-    preserveRequesterSettleWake: true,
-    sessionEntry: params.sessionEntry,
-    gatewayContextResolver: params.gatewayContextResolver,
-    assertCurrent: params.assertCurrent,
-  });
+  return adopted;
 }
 
 export async function settleRestartRetainedSubagentRun(childSessionKey: string): Promise<void> {

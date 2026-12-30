@@ -19,6 +19,7 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import * as gatewayCallRuntime from "../../../gateway/call.js";
+import { isAgentRunDirectAbortReason } from "../../run-termination.js";
 import * as attachmentCleanup from "../subagent-attachment-cleanup.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
@@ -733,6 +734,22 @@ describe("subagent registry steer restarts", () => {
           expect.objectContaining({ childSessionKey, attachmentId }),
         );
         expectOnlyAnnouncement("run-resumed");
+      } finally {
+        await settleRootWork();
+      }
+    });
+
+    it("ends the resumed turn when its run was stopped first", async () => {
+      const settleRootWork = observeRootWork();
+      try {
+        await keepForRestartResume();
+        await updateRun("run-interrupted", (draft) => {
+          draft.killIntent = { requestedAt: Date.now(), reason: "killed" };
+        });
+        await expect(
+          mod.adoptRestartRetainedSubagentRun({ childSessionKey, runId: "run-resumed" }),
+        ).rejects.toSatisfy(isAgentRunDirectAbortReason);
+        expect(mod.getSubagentRunByRunId("run-resumed")).toBeUndefined();
       } finally {
         await settleRootWork();
       }

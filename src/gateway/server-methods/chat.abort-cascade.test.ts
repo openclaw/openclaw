@@ -42,6 +42,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { chatRef } from "../../sessions/chat-ref.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { registerWaitingRestartTurn } from "../../sessions/session-restart-waiting-turns.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { loadSessionEntryAsync } from "../session-entry-load.test-support.js";
@@ -253,6 +254,51 @@ describe("descendant cascade ownership", () => {
       );
     },
   );
+
+  it("cancels the children of an interrupted turn that is stopped before it resumes", async () => {
+    await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);
+    const stopTurn = vi.fn(async () => {});
+    const unregister = registerWaitingRestartTurn(
+      {
+        agentId: "main",
+        sessionKey: mainIdentity.sessionKey,
+        runId: "parent-turn",
+        stop: stopTurn,
+      },
+      undefined,
+    );
+    try {
+      for (const requesterTurnRunId of ["parent-turn", "earlier-turn"]) {
+        const childKey = `agent:main:subagent:child-of-${requesterTurnRunId}`;
+        await writeSession(childKey, `${requesterTurnRunId}-child`);
+        await registerDescendant(`${requesterTurnRunId}-child`, childKey, { requesterTurnRunId });
+      }
+      const respond = await stop({
+        context: createChatAbortContext(),
+        request: { sessionKey: mainIdentity.sessionKey, runId: "parent-turn" },
+        client: { connId: "admin", connect: { scopes: ["operator.admin"] } },
+      });
+
+      expect(requireLastRespondCall(respond).slice(0, 2)).toEqual([
+        true,
+        { ok: true, aborted: true, runIds: ["parent-turn"] },
+      ]);
+      expect(stopTurn).toHaveBeenCalledOnce();
+      expect(
+        await getSubagentRunByChildSessionKey("agent:main:subagent:child-of-parent-turn"),
+      ).toMatchObject({ endedReason: "subagent-killed" });
+      const earlier = await getSubagentRunByChildSessionKey(
+        "agent:main:subagent:child-of-earlier-turn",
+      );
+      expect(earlier?.execution.endedAt).toBeUndefined();
+    } finally {
+      unregister();
+      consumeSelectedSystemEventEntries(
+        mainIdentity.sessionKey,
+        peekSystemEventEntries(mainIdentity.sessionKey),
+      );
+    }
+  });
 
   it("cancels the native children of every turn a run-less Stop stops", async () => {
     await writeSession(mainIdentity.sessionKey, mainIdentity.sessionId);

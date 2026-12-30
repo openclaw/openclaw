@@ -2,6 +2,7 @@ import { isSessionDeliveryGenerationRevokedError } from "../../../config/session
 import { throwIfSettledRejected } from "../../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
+import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { createLifecycleDiagnosticWaitRecorder } from "../../../sessions/session-controller.lifecycle-diagnostics.js";
 import { captureSessionControllerEffects } from "../../../sessions/session-controller.lifecycle-work.js";
 import {
@@ -13,6 +14,7 @@ import {
   cancelCapturedSessionControllerSource,
   captureSessionControllerStop,
 } from "../../../sessions/session-controller.stop.js";
+import { captureWaitingRestartTurns } from "../../../sessions/session-restart-waiting-turns.js";
 import { createLazyImportLoader } from "../../../shared/lazy-promise.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -49,7 +51,10 @@ export async function mutateSubagentRunForKill(
   params: SubagentRunKillParams,
   captureExecution: () => ReturnType<typeof captureSubagentExecution>,
   stopAcceptance: { accepted: boolean; queuedOnly?: boolean },
-  captureCleanup: (capture: ReturnType<typeof captureSessionControllerStop>) => void,
+  captureCleanup: (
+    capture: ReturnType<typeof captureSessionControllerStop>,
+    waitingTurns: ReturnType<typeof captureWaitingRestartTurns>,
+  ) => void,
 ): Promise<SubagentRunKillResult> {
   const { stateContext, limitClaim, limitSettlement } = params;
   let killClaim: Awaited<ReturnType<typeof claimSubagentRunKill>>;
@@ -162,6 +167,14 @@ export async function mutateSubagentRunForKill(
     agentId: resolved.agentId,
     incarnation: sessionId,
   });
+  const waitingTurns = captureWaitingRestartTurns(
+    {
+      sessionKeys: [childSessionKey],
+      agentId: resolved.agentId,
+      runIds: exactRun ? [undefined, initial.runId] : undefined,
+    },
+    getGatewayContextResolver(subagentRuns),
+  );
   let capturedStop: ReturnType<typeof captureSessionControllerStop> | undefined;
   const capturedRuntimeRefused = () =>
     capturedStop !== undefined &&
@@ -200,6 +213,8 @@ export async function mutateSubagentRunForKill(
         });
         killClaim = claim;
         if (claim) {
+          const waitingStopped = waitingTurns.stop();
+          stopAcceptance.accepted ||= waitingStopped;
           return;
         }
         const accepted = currentEntry();
@@ -316,7 +331,7 @@ export async function mutateSubagentRunForKill(
         : captureSessionControllerEffects({ target, requiredSessionId: params.requiredSessionId });
       capturedStop = captured.stop;
       capturedQueued = captured.queued;
-      captureCleanup(captured.cleanup);
+      captureCleanup(captured.cleanup, waitingTurns);
       const capturedPreparation = captured.preparation;
       await observeWait("descendants", params.refreshDescendants());
       assertState();
