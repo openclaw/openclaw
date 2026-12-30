@@ -1189,6 +1189,7 @@ extension GatewayIngressControllerTests {
         fixture.browser.cancel?()
         gate.release()
         try await waitForIngress { !controller._test_pendingAutoConnectState().pending }
+        #expect(!model.isManualGatewayConnectPending)
         #expect(model.activeGatewayConnectConfig == nil)
         #expect(model.lastGatewayProblem == nil)
         #expect(GatewayStatusBuilder.build(appModel: model) == .disconnected)

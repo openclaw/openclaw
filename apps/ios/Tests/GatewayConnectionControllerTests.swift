@@ -3551,10 +3551,14 @@ private func pendingHandoffDiagnostic(
             startDiscovery: false,
             ingress: makeOrdinaryIngress())
 
+        let generation = appModel.beginGatewayConnectAttempt(userInitiated: true)
+        appModel.failGatewayLookup(stableID: discoveredID, expectedGeneration: generation)
+        #expect(appModel.lookupFailure(for: discoveredID) != nil)
         let result = await controller.connectActiveGateway()
 
         #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == discoveredID)
+        #expect(appModel.lookupFailure(for: discoveredID) == nil)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }
 

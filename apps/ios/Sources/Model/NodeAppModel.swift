@@ -4214,6 +4214,12 @@ extension NodeAppModel {
         }
     }
 
+    func finishGatewayPreparation(expectedGeneration: UInt64) {
+        guard self.gatewayConnectGeneration == expectedGeneration,
+              self.manualGatewayAttempt == .reserved else { return }
+        self.finishManualGatewayConnect()
+    }
+
     func finishManualGatewayConnect() {
         self.manualGatewayAttempt = nil
     }

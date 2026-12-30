@@ -628,6 +628,9 @@ extension GatewayConnectionController {
         admissionCheckpoint: UInt64? = nil) async -> ConnectionAttemptResult
     {
         let admissionCheckpoint = admissionCheckpoint ?? self.ingress.admissionCheckpoint()
+        if self.appModel?.lookupFailure(for: entry.stableID) != nil {
+            self.appModel?.finishManualGatewayConnect()
+        }
         // Saved-profile actions share the pending setup attempt with the dedicated Retry
         // action. Reloading its persisted credentials would discard the original expiry.
         if let retry = self.currentPreconnectRetry,
@@ -1263,6 +1266,7 @@ extension GatewayConnectionController {
                     GatewayTLSStore.loadFingerprint(stableID: gatewayStableID) == tls?.expectedFingerprint
             }
             defer {
+                appModel.finishGatewayPreparation(expectedGeneration: generation)
                 if self.pendingAutoConnectGeneration == generation {
                     self.pendingAutoConnectTask = nil
                     self.pendingAutoConnectGeneration = nil
