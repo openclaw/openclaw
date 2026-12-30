@@ -5298,6 +5298,7 @@ it.each(
   "completed capture survives a second rule: $capture.to / $delivery",
   async ({ capture, delivery }) => {
     const removeOriginal = drop("<name>");
+    const buffered = delivery === "buffered" || delivery === "head held" || delivery === "replay";
     const clock = producerClock(),
       model = makeCompletionsModel(),
       nextSpan = spanSeries();
@@ -5317,13 +5318,12 @@ it.each(
       clock.mockReturnValue(start + 100);
       finishText(queue, model, "<name>!");
       const seen = await collectTextDelivery(stream);
-      expect(seen.map(([delta]) => delta)).toEqual(["name!"]);
+      expect(seen).toEqual([["name!", buffered]]);
       expect((await stream.result()).content).toMatchObject([textBlock("name!")]);
       await nextSpan(delivery === "live" ? liveTiming(40, 60) : boundedTiming(40), delivery);
-      return seen;
     }
-    const single = await readChain("single", [[capture, removeOriginal]]);
-    expect(await readChain("stacked", [[capture], [removeOriginal]])).toEqual(single);
+    await readChain("single", [[capture, removeOriginal]]);
+    await readChain("stacked", [[capture], [removeOriginal]]);
   },
 );
 
@@ -8786,8 +8786,14 @@ it.each(ordinarySeed)(
     await finishResponses(wireAt(clock, frames), response);
     const thoughts = [];
     for await (const event of response.stream) {
-      if (event.type === "thinking_delta" && event.delta) {
-        thoughts.push(event.delta);
+      const thought =
+        event.type === "thinking_delta"
+          ? event.delta
+          : event.type === "thinking_end"
+            ? event.content
+            : "";
+      if (thought) {
+        thoughts.push(thought);
       }
     }
     if (nonemptyThinking) {
