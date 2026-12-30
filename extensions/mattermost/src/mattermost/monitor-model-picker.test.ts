@@ -416,6 +416,7 @@ it("keeps a picker on its admitted route while channel preparation waits", async
       JSON.stringify({
         channel_id: "dm-1",
         post_id: "picker-1",
+        team_id: "team-1",
         user_id: "user-1",
         user_name: "tester",
         context: attachments[0]!.actions[0]!.integration.context,
