@@ -87,8 +87,6 @@ import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 const MIN_CACHED_SUMMARY_REPLY_TOKENS = 2 * CHECKPOINT_BUDGET_TOKENS;
-/** A model switch sends up to this many uncached tokens; a longer history is summarized first. */
-const SWITCH_WHOLE_HISTORY_TOKENS = 200_000;
 
 const ACCOUNT_FAILURES: ReadonlySet<string> = new Set([
   "auth",
@@ -648,8 +646,7 @@ export function createRequestBoundaryCompaction(params: {
       summaryOwner?.storePath &&
       !historyGuard.shouldCompact &&
       params.isToolBoundarySafe?.() === true &&
-      (outgoing.estimatedPromptTokens - switched.cachedTokens > SWITCH_WHOLE_HISTORY_TOKENS ||
-        conservativeInputTokens >= softTriggerTokens)
+      conservativeInputTokens >= softTriggerTokens
     ) {
       let announced: AnnouncedCompaction | undefined;
       try {

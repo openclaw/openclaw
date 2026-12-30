@@ -489,50 +489,25 @@ export function nextRequestView(params: {
 export type ModelSwitch = {
   /** The route that answered last. */
   previous: { provider: string; model: string; authProfileId?: string };
-  /** Prompt tokens of this history that the new route still has cached. */
-  cachedTokens: number;
 };
 
 /** The switch that a request on `route` makes, unless a compaction already followed the last answer. */
-export function readModelSwitch(params: {
-  recorded: readonly AgentMessage[];
-  route: string;
-  /** Whether this request uses the account that filled the route's cache. */
-  sameAccount: boolean;
-  now: number;
-  cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
-}): ModelSwitch | undefined {
-  const { recorded, route } = params;
+export function readModelSwitch(
+  recorded: readonly AgentMessage[],
+  route: string,
+): ModelSwitch | undefined {
   const answers = createReplayAnswerPredicate(recorded);
-  const answered = (message: AgentMessage) =>
-    messageRoute(message) !== undefined && answers(message);
-  const last = recorded.findLast(answered);
+  const last = recorded.findLast(
+    (message) => messageRoute(message) !== undefined && answers(message),
+  );
   if (last?.role !== "assistant" || messageRoute(last) === route) {
     return undefined;
   }
   const lead = recorded[0];
-  const compactedAt =
-    lead?.role === "compactionSummary" ? new Date(lead.timestamp).getTime() : -Infinity;
-  if (last.timestamp <= compactedAt) {
+  if (lead?.role === "compactionSummary" && last.timestamp <= new Date(lead.timestamp).getTime()) {
     return undefined;
   }
-  const ownIndex = recorded.findLastIndex(
-    (message) => answered(message) && messageRoute(message) === route,
-  );
-  const own = recorded[ownIndex];
-  let cachedTokens = 0;
-  if (
-    params.sameAccount &&
-    own?.role === "assistant" &&
-    own.timestamp > compactedAt &&
-    !recordsContextHandoff(own)
-  ) {
-    const lifetimeMs = params.cacheLifetimeMs(recorded.slice(0, ownIndex + 1));
-    if (lifetimeMs !== undefined && params.now - own.timestamp <= lifetimeMs) {
-      cachedTokens = deriveContextPromptTokens({ lastCallUsage: normalizeUsage(own.usage) }) ?? 0;
-    }
-  }
-  return { previous: { provider: last.provider, model: last.model }, cachedTokens };
+  return { previous: { provider: last.provider, model: last.model } };
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */

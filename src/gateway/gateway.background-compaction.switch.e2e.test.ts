@@ -58,13 +58,13 @@ describe("shared gateway (1M)", () => {
     fx.contextWindow = 1_000_000;
     await start();
     const key = "agent:main:switch-fits";
-    await fillTasks(key, 60_000);
+    await fillTasks(key, 300_000);
     await switchModel(key);
 
-    await send(key, "Asked on the new model", 60_000);
+    await send(key, "Asked on the new model", 300_000);
     expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
     expect(missingTasks(answers.at(-1)!)).toEqual([]);
-    await send(key, "Asked again on the new model", 60_000);
+    await send(key, "Asked again on the new model", 300_000);
     expect(missingTasks(answers.at(-1)!)).toEqual([]);
     expect(requests).toEqual(["answer", "answer"]);
     expect(compactions(key)).toBe(0);
@@ -85,29 +85,21 @@ describe("shared gateway (1M)", () => {
     expect(missingTasks(answers.at(-1)!)).toEqual([]);
     expect(compactions(key)).toBe(0);
   }, 180_000);
+});
 
-  it("sends the whole large chat when the previous model writes no summary", async () => {
-    fx.summaries = "fail";
-    fx.contextWindow = 1_000_000;
-    await start();
-    const key = "agent:main:switch-refused";
-    await fillTasks(key, 300_000);
-    await switchModel(key);
+describe("shared gateway (1M, other model 100k)", () => {
+  useSharedGateway({ contextWindow: 1_000_000, otherWindow: 100_000, usesFallback: true });
 
-    await send(key, "Asked on the new model", 300_000);
-    expect(requests).toEqual(["summary", "answer"]);
-    expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
-    expect(missingTasks(answers.at(-1)!)).toEqual([]);
-    expect(compactions(key)).toBe(0);
-  }, 180_000);
-
-  it("has the previous model summarize a large chat before another model answers", async () => {
+  it("summarizes with the previous model when the chat does not fit the new one", async () => {
     fx.summaries = "write";
     fx.contextWindow = 1_000_000;
+    fx.otherWindow = 100_000;
+    fx.usesFallback = true;
     await start();
-    const key = "agent:main:switch-large";
-    await fillTasks(key, 300_000);
+    const key = "agent:main:switch-smaller";
+    await fillTasks(key, 150_000);
     const previous = await switchModel(key);
+
     expect(requests).toEqual([]);
 
     await send(key, "Asked on the new model", 20_000);
@@ -124,24 +116,20 @@ describe("shared gateway (1M)", () => {
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
     expect(chat.errors).toEqual([]);
   }, 180_000);
-});
 
-describe("shared gateway (1M, other model 100k)", () => {
-  useSharedGateway({ contextWindow: 1_000_000, otherWindow: 100_000, usesFallback: true });
-
-  it("summarizes with the previous model when the chat does not fit the new one", async () => {
-    fx.summaries = "write";
+  it("summarizes with the new model when the previous one writes no summary", async () => {
+    fx.summaries = "fail once";
     fx.contextWindow = 1_000_000;
     fx.otherWindow = 100_000;
     fx.usesFallback = true;
     await start();
-    const key = "agent:main:switch-smaller";
+    const key = "agent:main:switch-refused";
     await fillTasks(key, 150_000);
     const previous = await switchModel(key);
 
     await send(key, "Asked on the new model", 20_000);
-    expect(requests).toEqual(["summary", "answer"]);
-    expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: previous.model });
+    expect(JSON.parse(summaryBodies[0]!)).toMatchObject({ model: previous.model });
+    expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
     expect(compactions(key)).toBe(1);
   }, 180_000);
@@ -169,6 +157,7 @@ it.each(["with a ready summary", "without one"])(
   async (summary) => {
     const ready = summary === "with a ready summary";
     fx.contextWindow = ready ? 400_000 : 1_000_000;
+    fx.otherWindow = ready ? 300_000 : undefined;
     fx.usesFallback = true;
     fx.summaries = "write";
     await start();
@@ -213,9 +202,10 @@ it.each(["known", "unknown", "added later"])(
   "asks the previous provider for a summary only on the account that served the chat (%s)",
   async (account) => {
     fx.contextWindow = 1_000_000;
+    fx.otherWindow = 200_000;
     fx.summaries = "write";
     await start();
-    const key = `agent:main:switch-account-${account}`;
+    const key = `agent:main:switch-account-${account.replaceAll(" ", "-")}`;
     await send(key, "Which provider is this?", 1_000);
     const provider = stored(key)!.modelProvider!;
     const agentDir = resolveAgentDir({}, "main");
@@ -245,12 +235,13 @@ it.each(["known", "unknown", "added later"])(
     }
     await chat.client.request("sessions.patch", { key, model: `${OTHER_PROVIDER}/${OTHER_MODEL}` });
 
-    await send(key, "Asked on the new provider", account === "known" ? 20_000 : 300_000);
-    expect(summaryKeys).toEqual(account === "known" ? ["key-work"] : []);
-    expect(compactions(key)).toBe(account === "known" ? 1 : 0);
-    if (account !== "known") {
-      expect(missingTasks(answers.at(-1)!)).toEqual([]);
-    }
+    await send(key, "Asked on the new provider", 20_000);
+    expect(summaryKeys.length).toBeGreaterThan(0);
+    expect(summaryKeys.filter((used) => String(used).startsWith("key-"))).toEqual(
+      account === "known" ? ["key-work"] : [],
+    );
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
   },
   180_000,
 );

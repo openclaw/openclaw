@@ -320,10 +320,7 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
     /** What served each chat's last turn; a switch to another provider clears the session's pin. */
-    served: new Map<
-      string,
-      { route: ServedRoute; at: number; accounts: ReadonlyMap<string, string | undefined> }
-    >(),
+    served: new Map<string, { route: ServedRoute; at: number }>(),
     recoverAtMs: 0,
     recoverUntilMs: 0,
     unreadStores: new Set<{ agentId: string; storePath: string }>(),
@@ -343,9 +340,7 @@ export function noteServedRoute(key: string, route: ServedRoute, now: number): v
       served.delete(other);
     }
   }
-  const accounts = new Map(served.get(key)?.accounts);
-  accounts.set(`${route.provider}/${route.model}`, route.authProfileId);
-  served.set(key, { route, at: now, accounts });
+  served.set(key, { route, at: now });
 }
 
 export function clearPromptCacheKeepWarmState(): void {

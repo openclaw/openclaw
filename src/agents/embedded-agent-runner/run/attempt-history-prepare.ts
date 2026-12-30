@@ -596,38 +596,20 @@ export async function prepareEmbeddedAttemptHistory(
         compactionEnabled &&
         attempt.trigger !== "memory" &&
         sendsWholeHistoryOnSwitch(attempt.config);
-      const cacheLifetimeMs = (history: readonly AgentMessage[]) =>
-        resolveReplayCacheLifetimeMs({
-          model: attempt.model,
-          route: { provider: attempt.provider, model: attempt.modelId },
-          history,
-          retention: transport.effectivePromptCacheRetention,
-          promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
-        });
-      const served = sessionKey
-        ? promptCacheKeepWarmState.served.get(
-            promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
-          )
-        : undefined;
       const switching =
-        wholeOnSwitch && !cacheReadFork
-          ? readModelSwitch({
-              recorded: replaySource,
-              route,
-              // Another account has none of this history cached.
-              sameAccount:
-                served?.accounts.has(route) === true &&
-                served.accounts.get(route) === attempt.runtimePlan?.auth.forwardedAuthProfileId,
-              now: Date.now(),
-              cacheLifetimeMs,
-            })
-          : undefined;
+        wholeOnSwitch && !cacheReadFork ? readModelSwitch(replaySource, route) : undefined;
       if (switching) {
         const selected = resolveSessionModelRef(attempt.config ?? {}, sessionEntry, sessionAgentId);
+        const served =
+          sessionKey &&
+          promptCacheKeepWarmState.served.get(
+            promptCacheKeepWarmCandidateKey(sessionAgentId, sessionKey),
+          )?.route;
         const previous =
-          served?.route.provider === switching.previous.provider &&
-          served.route.model === switching.previous.model
-            ? served.route
+          served &&
+          served.provider === switching.previous.provider &&
+          served.model === switching.previous.model
+            ? served
             : undefined;
         modelSwitch = {
           ...switching,
@@ -649,7 +631,14 @@ export async function prepareEmbeddedAttemptHistory(
           : historyLengthBeforeUser(limited, admission?.idempotencyKey),
         route,
         now: Date.now(),
-        cacheLifetimeMs,
+        cacheLifetimeMs: (history) =>
+          resolveReplayCacheLifetimeMs({
+            model: attempt.model,
+            route: { provider: attempt.provider, model: attempt.modelId },
+            history,
+            retention: transport.effectivePromptCacheRetention,
+            promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
+          }),
         wholeOnSwitch,
         maxBytes: (bytesPerToken) =>
           resolveHandoffMaxBytes({
