@@ -697,6 +697,24 @@ struct LegacyProfile {
 }
 
 #[cfg(target_os = "linux")]
+fn lists_handler(entry: &KeyFile, group: &str, mime: &str, id: &str) -> bool {
+    entry
+        .string_list(group, mime)
+        .is_ok_and(|ids| ids.iter().any(|item| item.as_str() == id))
+}
+
+#[cfg(target_os = "linux")]
+impl LegacyProfile {
+    // Carry a legacy opt-out forward only when the isolated handler
+    // has no independent selection. A direct removal always wins.
+    fn inherits_removal(&self, entry: &KeyFile, mime: &str, generated: &str) -> bool {
+        lists_handler(entry, "Removed Associations", mime, &self.id)
+            && !lists_handler(entry, "Added Associations", mime, generated)
+            && !lists_handler(entry, DEFAULTS, mime, generated)
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
@@ -808,20 +826,17 @@ fn saved_registration(
             // associations. The first mention wins through the directory
             // containing our launcher, even without a saved default.
             if check_association && name == "mimeapps.list" {
-                let lists = |group: &str, id: &str| {
-                    entry
-                        .string_list(group, mime)
-                        .is_ok_and(|ids| ids.iter().any(|item| item.as_str() == id))
-                };
+                let lists = |group| lists_handler(&entry, group, mime, generated);
                 // GIO can still select a desktop default from a lower
                 // directory. Resolve it before applying a shared removal.
                 // An opt-out follows the original ID even when the old
                 // executable returns after we indexed a separate fallback.
-                removed = lists("Removed Associations", generated)
-                    || legacy_profile
-                        .as_ref()
-                        .is_some_and(|old| lists("Removed Associations", &old.id));
-                check_association = !removed && !lists("Added Associations", generated);
+                removed = lists("Removed Associations")
+                    || (!matches!(selected, Some(Registration::Selected { .. }))
+                        && legacy_profile
+                            .as_ref()
+                            .is_some_and(|old| old.inherits_removal(&entry, mime, generated)));
+                check_association = !removed && !lists("Added Associations");
             }
             if removed && selected.is_some() {
                 break 'preferences;
@@ -1234,8 +1249,9 @@ pub(crate) fn register_linux(
             .ok()?
             .then(|| LegacyProfile {
                 id,
-                offline: !old.ancestors().any(Path::is_symlink)
-                    && matches!(old.try_exists(), Ok(false)),
+                // A missing target behind a linked directory still needs
+                // a fallback. Neither the link nor the old ID is rewritten.
+                offline: !old.is_symlink() && matches!(old.try_exists(), Ok(false)),
             })
     });
     let action = saved_registration(
@@ -1721,6 +1737,24 @@ mod tests {
             handler_id(binary, Some("aot-test")),
             "openclaw-desktop-aot-test-handler.desktop"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn isolated_selection_takes_precedence_over_a_legacy_removal() {
+        let legacy = LegacyProfile {
+            id: "shared.desktop".into(),
+            offline: false,
+        };
+        let mime = "x-scheme-handler/openclaw-aot";
+        let entry = KeyFile::new();
+        entry.set_value("Removed Associations", mime, "shared.desktop;");
+        assert!(legacy.inherits_removal(&entry, mime, "test.desktop"));
+        for group in [DEFAULTS, "Added Associations"] {
+            entry.set_value(group, mime, "test.desktop;");
+            assert!(!legacy.inherits_removal(&entry, mime, "test.desktop"));
+            entry.remove_key(group, mime).unwrap();
+        }
     }
 
     #[cfg(target_os = "linux")]
