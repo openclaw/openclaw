@@ -97,7 +97,7 @@ const WRAP_CONTAINERS = [
 ] as const;
 type WrapContainer = (typeof WRAP_CONTAINERS)[number];
 
-const wrapContainerMarkup = (container: WrapContainer, content: string) => {
+const wrapContainerMarkup = (container: WrapContainer, content: string): string => {
   switch (container) {
     case "chat-text":
       return `<div class="chat-thread"><div class="chat-text" id="column">${content}</div></div>`;
@@ -105,7 +105,7 @@ const wrapContainerMarkup = (container: WrapContainer, content: string) => {
       return `<section class="sidebar-file-view"><div class="sidebar-file-view__markdown-scroll"><article class="sidebar-markdown sidebar-file-view__markdown" id="column">${content}</article></div></section>`;
     case "detail-reader":
       return `<article class="sidebar-markdown-reader sidebar-markdown" id="column">${content}</article>`;
-    case "sidebar-markdown":
+    default:
       return `<div class="sidebar-markdown" id="column">${content}</div>`;
   }
 };
