@@ -184,10 +184,11 @@ Notes:
 - OpenClaw versions without `groupSenderAllowFrom` ignore it. Before you go back
   to one, set `groupPolicy: "disabled"`, or everyone in a group can use the bot.
 - If you restore an older config after moving to QQBot 2, Doctor may not convert
-  its lists again. Before you start the Gateway, for each account:
-  - Move the people from `groupAllowFrom` to `groupSenderAllowFrom`. If there's
-    no `groupAllowFrom`, copy them from `allowFrom`.
-  - Remove `groupPolicy: "allowlist"`.
+  its lists again. Before you start the Gateway, check each account:
+  - If `groupPolicy` is `"allowlist"` or not set, and `groupAllowFrom` names
+    people, move them to `groupSenderAllowFrom`. If there's no `groupAllowFrom`,
+    copy the people from `allowFrom`. Skip this if the list contains `"*"`.
+  - After moving or copying a list, remove `groupPolicy`.
   - Keep only people in `allowFrom` who may also approve requests.
 - `contextVisibility` controls whose quoted messages the agent sees: `"all"`
   (default), `"allowlist"`, or `"allowlist_quote"`. See [Groups](/channels/groups#context-visibility-and-allowlists).

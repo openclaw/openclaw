@@ -111,8 +111,9 @@ function isEmptyList(value: unknown): boolean {
 function isFromPreviousQQBot(raw: Record<string, unknown> | undefined): boolean {
   try {
     const records = loadInstalledPluginIndexInstallRecordsSync();
-    if (records.qqbot || records["openclaw-qqbot"]) {
-      return !records["openclaw-qqbot"];
+    const hasPrevious = Boolean(records.qqbot);
+    if (hasPrevious !== Boolean(records["openclaw-qqbot"])) {
+      return hasPrevious;
     }
   } catch {
     return false;

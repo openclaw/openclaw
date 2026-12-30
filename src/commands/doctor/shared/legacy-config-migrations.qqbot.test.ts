@@ -111,6 +111,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     [{ qqbot: {} }, "2026.12.23", true],
     [{ "openclaw-qqbot": { version: "2.0.5" } }, "2026.7.35", false],
     [{ qqbot: {}, "openclaw-qqbot": { version: "2.0.5" } }, "2026.12.23", false],
+    [{ qqbot: {}, "openclaw-qqbot": { version: "2.0.5" } }, "2026.7.35", true],
   ])("knows if a group list names people: records %j, version %s", (records, version, people) => {
     installed.load = () => records;
     const groups = { groupPolicy: "allowlist", groupAllowFrom: ["ID1"] };
