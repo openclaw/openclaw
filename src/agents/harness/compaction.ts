@@ -56,8 +56,7 @@ import {
   resolveCodexAgentHarnessNativeCompaction,
 } from "./registry.js";
 import { selectAgentHarness, selectAgentHarnessForPreparedModelProviders } from "./selection.js";
-import { resolveSharedNativeLoginRoute } from "./support.js";
-import { projectPreparedModelProvider } from "./support.js";
+import { projectPreparedModelProvider, resolveSharedNativeLoginRoute } from "./support.js";
 import type {
   AgentHarnessImplementation,
   AgentHarnessCompactParamsV2,
