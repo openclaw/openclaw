@@ -205,7 +205,10 @@ class NodeForegroundServiceTest {
       blockChannel("connection")
       assertNull(runtime.messageSpeechState.value)
 
-      app.getSystemService(NotificationManager::class.java).cancelAll()
+      app.getSystemService(NotificationManager::class.java).apply {
+        cancelAll()
+        notify("chat-reply", 1, Notification.Builder(app, "openclaw.chat.replies").build())
+      }
       runtime.setForeground(true)
       runtime.toggleMessageSpeech(messageId = "m2", text = "Read me aloud")
       runtime.setForeground(false)
