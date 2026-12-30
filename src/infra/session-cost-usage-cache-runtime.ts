@@ -1094,7 +1094,6 @@ async function runQueuedUsageCostRefresh(
               state.readingSessionFiles.delete(file);
             }
           }
-          state.runningSessionFiles = new Map();
           busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
         }
       } catch (error) {
@@ -1136,7 +1135,6 @@ async function runQueuedUsageCostRefresh(
             state.readingSessionFiles.get(file)?.resolve();
             state.readingSessionFiles.delete(file);
           }
-          state.runningSessionFiles = new Map();
           continue;
         }
         if (signal?.aborted || !partialBatch || recoveredPartialFailure) {
@@ -1149,6 +1147,7 @@ async function runQueuedUsageCostRefresh(
           state.pendingSessionFiles.set(file, null);
         }
       } finally {
+        state.runningSessionFiles = new Map();
         release?.();
       }
     } while (hasWork());

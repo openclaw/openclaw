@@ -1302,6 +1302,48 @@ test("a failed partial publication cannot suppress repair behind unrelated pendi
   expect(refresh.mock.calls[2]?.[0].sessionFiles).toEqual([files[0]]);
 });
 
+test.for(["failed", "appended"] as const)(
+  "repairs only uncovered files while full recovery waits (%s)",
+  async (phase, { usage }) => {
+    const { agentId, refresh, newScope, dirty, hold } = usage;
+    const [file] = usage.files;
+    const journal = await import("../state/agent-deletion-journal.read.js");
+    const batch = hold("refreshed");
+    const recovery = hold("absent");
+    refresh.mockResolvedValue("refreshed").mockReturnValueOnce(batch.promise);
+    dirty(file);
+    await tick(30_000, 1);
+    if (phase === "appended") {
+      dirty(file);
+    }
+    using lookup = vi
+      .spyOn(journal, "readAgentDeletionJournalStatusInWorker")
+      .mockReturnValueOnce(recovery.promise);
+    batch.reject(new Error("partial batch failed"));
+    await tick(1, 1);
+    expect(lookup).toHaveBeenCalledOnce();
+
+    const report = await newScope().track(() =>
+      readSession(agentId, file, { maxPublicationWaitMs: 0 }),
+    );
+    expect(report.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
+    const beforeRecovery = phase === "failed" ? 2 : 1;
+    await tick(0, beforeRecovery);
+    if (phase === "failed") {
+      expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([file]);
+      refresh.mockRejectedValueOnce(new Error("full recovery failed"));
+    }
+    recovery.resolve("absent");
+    await tick(0, beforeRecovery + 1);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toBeUndefined();
+    if (phase === "appended") {
+      await tick(29_998, 2);
+      await tick(1, 3);
+      expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([file]);
+    }
+  },
+);
+
 it("reports an existing publication in another scope after the aggregate deadline", async () => {
   await withRefreshFixture(
     async ({ agentId, dirty, newScope, refresh }) => {
