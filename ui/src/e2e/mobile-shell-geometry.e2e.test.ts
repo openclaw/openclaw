@@ -241,6 +241,35 @@ async function visualViewport(
 }
 
 suite.define(() => {
+  it("fills a rotated browser without stretching beyond its visible viewport", async () => {
+    await suite.withPage(
+      { viewport: { width: 669, height: 867 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        await installMockGateway(page);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        await expect(page.locator(".agent-chat__composer-combobox textarea")).toBeVisible();
+        await page.setViewportSize({ width: 951, height: 585 });
+        await page.evaluate(() =>
+          document.documentElement.style.setProperty(
+            "--shell-viewport-base",
+            "calc(100dvh - 62px)",
+          ),
+        );
+        expect((await geometry(page)).shell.bottom).toBe(585);
+        await visualViewport(page, 0);
+        expect((await geometry(page)).shell.bottom).toBe(523);
+        await visualViewport(page, 585);
+        expect((await geometry(page)).shell.bottom).toBe(585);
+        await visualViewport(page, 867);
+        expect((await geometry(page)).shell.bottom).toBe(585);
+        await visualViewport(page, 210, 128);
+        expect((await geometry(page)).shell.bottom).toBe(338);
+        await visualViewport(page, 290, 0, 2);
+        expect((await geometry(page)).shell.bottom).toBe(523);
+      },
+    );
+  });
+
   it.each([false, true])(
     "keeps a shorter CSS canvas without promoting lvh (VisualViewport missing: %s)",
     async (missing) => {

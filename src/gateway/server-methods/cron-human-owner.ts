@@ -166,7 +166,13 @@ export async function assertSharedOwnerAssignment(
   job: CronStoredJob,
   patch: CronJobPatch,
   cfg: OpenClawConfig,
-  acceptanceRevision?: string,
+  {
+    acceptanceRevision,
+    implicitAdminRewrite,
+  }: {
+    acceptanceRevision?: string;
+    implicitAdminRewrite: boolean;
+  },
 ): Promise<void> {
   if (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID) {
     if (acceptanceRevision) {
@@ -200,7 +206,9 @@ export async function assertSharedOwnerAssignment(
   if (job.enabled || human.profileId !== GATEWAY_OWNER_PROFILE_ID) {
     if (!isOpenClawIdEnabled(cfg.gateway?.openclawId)) {
       throw new TypeError(
-        "OpenClaw ID is disabled. Select an available personal profile instead of Shared owner.",
+        implicitAdminRewrite
+          ? "This automation belongs to another person. OpenClaw ID is disabled, so Shared owner cannot take ownership to change what it does. Ask the automation's owner to make the change."
+          : "OpenClaw ID is disabled. Select an available personal profile instead of Shared owner.",
       );
     }
     if (await resolveOpenClawIdOwnerProfile()) {
