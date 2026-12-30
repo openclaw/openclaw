@@ -537,20 +537,35 @@ describe("setupWizardCommand", () => {
     },
   );
 
-  it("validates dependent gateway options before reset", async () => {
-    const runtime = await runSetup({
-      reset: true,
-      nonInteractive: true,
-      acceptRisk: true,
-      gatewayAuth: "password",
-    });
+  it.each([
+    {
+      name: "password",
+      options: { gatewayAuth: "password" as const },
+      message:
+        "Missing --gateway-password for password auth. Pass --gateway-password or use --gateway-auth token.",
+    },
+    {
+      name: "custom bind",
+      options: { gatewayBind: "custom" as const },
+      message: expect.stringContaining("--gateway-bind custom requires gateway.customBindHost"),
+    },
+  ])(
+    "validates dependent $name options before provider preparation and reset",
+    async ({ options, message }) => {
+      const runtime = await runSetup({
+        reset: true,
+        nonInteractive: true,
+        acceptRisk: true,
+        authChoice: "ollama",
+        ...options,
+      });
 
-    expect(runtime.error).toHaveBeenCalledWith(
-      "Missing --gateway-password for password auth. Pass --gateway-password or use --gateway-auth token.",
-    );
-    expect(mocks.handleReset).not.toHaveBeenCalled();
-    expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
-  });
+      expect(runtime.error).toHaveBeenCalledWith(message);
+      expect(mocks.resolvePluginProviders).not.toHaveBeenCalled();
+      expect(mocks.handleReset).not.toHaveBeenCalled();
+      expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
+    },
+  );
 
   it("validates gateway token env refs before reset", async () => {
     const runtime = await runSetup({
@@ -658,48 +673,78 @@ describe("setupWizardCommand", () => {
     },
   );
 
-  it("preflights Ollama before reset and setup", async () => {
-    const validateNonInteractive = vi.fn(async () => true);
-    const runNonInteractive = vi.fn(async () => ({}));
-    mocks.resolvePluginProviders.mockReturnValueOnce([
-      {
-        id: "ollama",
-        label: "Ollama",
-        auth: [
-          {
-            id: "local",
-            label: "Local provider",
-            kind: "custom",
-            run: vi.fn(async () => ({ profiles: [] })),
-            runNonInteractive,
-            validateNonInteractive,
-          },
-        ],
-      },
-    ]);
+  it.each([false, true])(
+    "preflights Ollama before reset and setup (failed preparation: %s)",
+    async (failedPreparation) => {
+      const preparationError = new Error("Ollama preparation failed");
+      const validateNonInteractive = vi.fn(
+        async (ctx: ProviderAuthMethodNonInteractiveValidationContext) => {
+          if (failedPreparation) {
+            throw preparationError;
+          }
+          ctx.opts.customModelId = "ollama/ollama/plain-chat:latest";
+          return true;
+        },
+      );
+      const runNonInteractive = vi.fn(async () => ({}));
+      mocks.resolvePluginProviders.mockReturnValueOnce([
+        {
+          id: "ollama",
+          label: "Ollama",
+          auth: [
+            {
+              id: "local",
+              label: "Local provider",
+              kind: "custom",
+              run: vi.fn(async () => ({ profiles: [] })),
+              runNonInteractive,
+              validateNonInteractive,
+            },
+          ],
+        },
+      ]);
 
-    const runtime = await runSetup({
-      reset: true,
-      nonInteractive: true,
-      acceptRisk: true,
-      authChoice: "ollama",
-    });
-
-    expect(runNonInteractive).not.toHaveBeenCalled();
-    expect(validateNonInteractive).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        authChoice: "ollama",
-        config: {},
-        baseConfig: {},
-        opts: expect.objectContaining({ reset: true, nonInteractive: true }),
+      const runtime = makeRuntime();
+      const setup = setupWizardCommand(
+        {
+          reset: true,
+          nonInteractive: true,
+          acceptRisk: true,
+          authChoice: "ollama",
+        },
         runtime,
-      }),
-    );
-    expect(mocks.handleReset).toHaveBeenCalledOnce();
-    expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
-    expect(validateNonInteractive).toHaveBeenCalledBefore(mocks.handleReset);
-    expect(mocks.handleReset).toHaveBeenCalledBefore(mocks.runNonInteractiveSetup);
-  });
+      );
+      if (failedPreparation) {
+        await expect(setup).rejects.toBe(preparationError);
+      } else {
+        await setup;
+      }
+
+      expect(runNonInteractive).not.toHaveBeenCalled();
+      expect(validateNonInteractive).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          authChoice: "ollama",
+          config: {},
+          baseConfig: {},
+          opts: expect.objectContaining({ reset: true, nonInteractive: true }),
+          runtime,
+        }),
+      );
+      if (failedPreparation) {
+        expect(mocks.handleReset).not.toHaveBeenCalled();
+        expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
+        return;
+      }
+      expect(mocks.handleReset).toHaveBeenCalledOnce();
+      expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+      expect(validateNonInteractive).toHaveBeenCalledBefore(mocks.handleReset);
+      expect(mocks.handleReset).toHaveBeenCalledBefore(mocks.runNonInteractiveSetup);
+      expect(mocks.runNonInteractiveSetup).toHaveBeenCalledWith(
+        expect.objectContaining({ customModelId: "ollama/ollama/plain-chat:latest" }),
+        runtime,
+      );
+    },
+  );
 
   it("validates a provider-specific API key before reset", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "");
@@ -837,6 +882,7 @@ describe("setupWizardCommand", () => {
       reset: true,
       nonInteractive: true,
       acceptRisk: true,
+      authChoice: "ollama",
       flow: "import",
       importFrom: "hermes",
     });
@@ -844,6 +890,7 @@ describe("setupWizardCommand", () => {
     expect(runtime.error).toHaveBeenCalledWith(
       "Migration import cannot be combined with --reset because provider input must be planned before any state is removed. Run the import without --reset.",
     );
+    expect(mocks.resolvePluginProviders).not.toHaveBeenCalled();
     expect(mocks.handleReset).not.toHaveBeenCalled();
     expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
   });

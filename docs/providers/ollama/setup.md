@@ -79,12 +79,11 @@ sidebarTitle: "Setup"
     - If the local model you name is missing, setup attempts to download it.
     - If a download fails, setup uses the first eligible installed chat model with
       at least 4,000 tokens of context, or stops without saving if none is available.
-    - With `--reset` and no named model, setup checks its automatic choice before
-      removing the existing configuration. If only undersized chat models are
-      installed and the default is missing, setup downloads and checks it before
-      resetting. A failed download leaves the existing configuration in place.
-      If an installed automatic choice is unusable, name another installed chat
-      model with `--custom-model-id`.
+    - With `--reset` and no named model, setup prepares and checks the model it
+      will save before removing the existing configuration. It keeps an eligible
+      installed fallback or completes a needed download first. Failed preparation
+      leaves the existing configuration in place. To use a different installed
+      chat model, name it with `--custom-model-id`.
     - If Ollama cannot be reached, setup stops without saving.
     - Cloud tags such as `gemma4:cloud` need `ollama signin` on the Ollama host.
     - Embedding-only models cannot be the chat default.

@@ -671,18 +671,7 @@ export async function setupWizardCommand(
           ? configuredWorkspace
           : DEFAULT_WORKSPACE,
       );
-      if (
-        !(await validateResetAuthChoice({
-          opts: normalizedOpts,
-          runtime,
-          baseConfig: setupBaseConfig,
-          discoveryConfig: baseConfig,
-          workspaceDir: setupWorkspaceDir,
-          resetScope,
-        }))
-      ) {
-        return;
-      }
+
       if (
         normalizedOpts.nonInteractive &&
         (normalizedOpts.mode ?? "local") !== "remote" &&
@@ -704,6 +693,18 @@ export async function setupWizardCommand(
         reject(
           "Migration import cannot be combined with --reset because provider input must be planned before any state is removed. Run the import without --reset.",
         );
+        return;
+      }
+      if (
+        !(await validateResetAuthChoice({
+          opts: normalizedOpts,
+          runtime,
+          baseConfig: setupBaseConfig,
+          discoveryConfig: baseConfig,
+          workspaceDir: setupWorkspaceDir,
+          resetScope,
+        }))
+      ) {
         return;
       }
       await handleReset(resetScope, workspaceDir, runtime);

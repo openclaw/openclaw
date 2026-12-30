@@ -939,27 +939,51 @@ describe("Ollama non-interactive onboarding", () => {
     },
   );
 
-  it("rejects a signed-out Cloud-only inventory before automatic setup or destructive reset", async () => {
-    const { configure, runtime, fetchMock } = startNonInteractive({
-      tags: ["gpt-oss:120b-cloud"],
-      show: { "gpt-oss:120b-cloud": 131_072 },
-      meResponse: new Response(null, { status: 401 }),
-    });
-    await expect(configure()).rejects.toThrow("ollama signin");
-    await expect(
-      validateOllamaNonInteractive({
-        authChoice: "ollama",
-        config: {},
-        baseConfig: {},
-        opts: {},
-        runtime,
-        resolveApiKey: async () => null,
-      }),
-    ).rejects.toThrow("ollama signin");
-    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
-      "http://127.0.0.1:11434/api/pull",
-    );
-  });
+  it.each([
+    { name: "Cloud-only", local: false, error: /ollama signin/ },
+    {
+      name: "occupied Cloud alias and undersized local model",
+      local: true,
+      error: /tinyllama:latest.*2048 available; 4000 required/,
+    },
+  ])(
+    "refuses $name before automatic setup or destructive reset without pulling",
+    async ({ local, error }) => {
+      const { configure, runtime, fetchMock } = startNonInteractive({
+        tagModels: local
+          ? [
+              { name: "gemma4:latest", remote_host: "https://ollama.com" },
+              { name: "tinyllama:latest" },
+            ]
+          : [{ name: "gpt-oss:120b-cloud" }],
+        show: {
+          "gpt-oss:120b-cloud": 131_072,
+          "gemma4:latest": 131_072,
+          "tinyllama:latest": 2_048,
+        },
+        capabilities: {
+          "gpt-oss:120b-cloud": ["tools"],
+          "gemma4:latest": ["completion", "tools"],
+          "tinyllama:latest": ["completion"],
+        },
+        meResponse: new Response(null, { status: 401 }),
+      });
+      await expect(configure()).rejects.toThrow(error);
+      await expect(
+        validateOllamaNonInteractive({
+          authChoice: "ollama",
+          config: {},
+          baseConfig: {},
+          opts: {},
+          runtime,
+          resolveApiKey: async () => null,
+        }),
+      ).rejects.toThrow(error);
+      expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
+        "http://127.0.0.1:11434/api/pull",
+      );
+    },
+  );
 
   it("checks unadvertised embedding capabilities before automatic setup or reset", async () => {
     const { configure, runtime, fetchMock } = startNonInteractive({
@@ -1141,12 +1165,29 @@ describe("Ollama non-interactive onboarding", () => {
   });
 
   it.each([
-    { name: "installed fallback", context: 8_192, downloadedContext: 131_072, pulls: 0 },
-    { name: "downloaded default", context: 2_048, downloadedContext: 131_072, pulls: 1 },
+    {
+      name: "installed fallback",
+      context: 8_192,
+      pulls: 0,
+      selected: "plain-chat",
+    },
+    {
+      name: "literal namespaced fallback",
+      installed: "ollama/plain-chat:latest",
+      context: 8_192,
+      pulls: 0,
+      selected: "ollama/plain-chat:latest",
+    },
+    {
+      name: "downloaded default",
+      context: 2_048,
+      pulls: 1,
+      selected: "gemma4",
+      saved: "gemma4:latest",
+    },
     {
       name: "failed default download",
       context: 2_048,
-      downloadedContext: 131_072,
       pulls: 1,
       pullFails: true,
       error: /plain-chat.*2048 available; 4000 required/,
@@ -1158,33 +1199,82 @@ describe("Ollama non-interactive onboarding", () => {
       pulls: 1,
       error: /gemma4.*2048 available; 4000 required/,
     },
+    {
+      name: "unverified downloaded default",
+      context: 2_048,
+      pulls: 1,
+      showFails: true,
+      error: /could not check gemma4/,
+    },
   ])(
-    "preflights reset with an absent automatic model and $name",
-    async ({ context, downloadedContext, pulls, pullFails, error }) => {
-      const { runtime, fetchMock, nextConfig } = startNonInteractive(
+    "validates and carries the automatic reset model with $name",
+    async ({
+      installed = "plain-chat",
+      context,
+      downloadedContext = 131_072,
+      pulls,
+      selected,
+      saved = selected,
+      pullFails,
+      showFails,
+      error,
+    }) => {
+      const tagModels = [{ name: installed }];
+      const { configure, runtime, fetchMock, nextConfig } = startNonInteractive(
         {
-          tags: ["plain-chat"],
-          show: { "plain-chat": context, gemma4: downloadedContext },
-          capabilities: { "plain-chat": ["completion"], gemma4: ["completion", "tools"] },
+          tagModels,
+          showResponse: (model) => {
+            if (model === installed) {
+              return jsonResponse({
+                capabilities: ["completion"],
+                model_info: { "llama.context_length": context },
+              });
+            }
+            expect(["gemma4", "gemma4:latest"]).toContain(model);
+            return showFails
+              ? jsonResponse({ error: "inspection unavailable" }, 503)
+              : jsonResponse({
+                  capabilities: ["completion", "tools"],
+                  model_info: { "llama.context_length": downloadedContext },
+                });
+          },
           pullResponse: new Response(
             pullFails ? '{"error":"disk full"}\n' : '{"status":"success"}\n',
           ),
         },
         { agents: { defaults: { model: { primary: "ollama/previous" } } } },
       );
+      const fetch = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation(async (input, init) => {
+        const response = await fetch(input, init);
+        if (requestUrl(input).endsWith("/api/pull") && !pullFails) {
+          tagModels.push({ name: "gemma4:latest" });
+        }
+        return response;
+      });
       const originalConfig = structuredClone(nextConfig);
+      const opts: { customModelId?: string } = {};
       const result = validateOllamaNonInteractive({
         authChoice: "ollama",
         config: nextConfig,
         baseConfig: nextConfig,
-        opts: {},
+        opts,
         runtime,
         resolveApiKey: async () => null,
       });
       if (error) {
         await expect(result).rejects.toThrow(error);
+        expect(opts).toEqual({});
       } else {
         await expect(result).resolves.toBe(true);
+        expect(opts.customModelId).toBe(`ollama/${selected}`);
+        const config = await configure(opts);
+        expect(config.agents?.defaults?.model).toEqual({ primary: `ollama/${saved}` });
+        expect(
+          config.models?.providers?.ollama?.models.find(({ id }) => id === saved),
+        ).toMatchObject({
+          contextWindow: pulls ? downloadedContext : context,
+        });
       }
       const pullCalls = fetchMock.mock.calls.filter(([input]) =>
         requestUrl(input).endsWith("/api/pull"),
