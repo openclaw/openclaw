@@ -117,6 +117,7 @@ it("keeps hovercards scoped across catalog adoption and withdrawal", async () =>
   };
   const second = { ...first, visibleSessionCatalogs: () => scope("Second") };
   const adopted = () => findSidebarHovercardRow(first, row.key, [live]);
+  expect(findSidebarHovercardRow(first, key, [])).toBeUndefined();
   expect(adopted()).toBe(live);
 
   await import("./session-progress-hovercard.runtime.tsx");

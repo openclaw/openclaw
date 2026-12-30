@@ -55,7 +55,6 @@ export function findActiveSidebarLineageRow(
   return undefined;
 }
 
-// The lazy provider installs only the projector. Each sidebar supplies its current visible rows.
 let projectCatalogRow: typeof findCatalogSessionHovercardRow | undefined;
 
 export function installCatalogHovercardProjector(project: typeof findCatalogSessionHovercardRow) {
