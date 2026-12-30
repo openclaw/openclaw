@@ -7,6 +7,7 @@ import {
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { decodeRequesterOrigin, type RequesterOrigin } from "../agents/requester-origin.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import type { FollowupRun } from "./session-controller.contracts.js";
 
 const names = Type.Array(Type.String());
@@ -58,14 +59,19 @@ export function restoreSourcePolicy(
   const trusted =
     saved === undefined ||
     (origin && (!signIn || (origin.senderId || signIn.senderId) === signIn.senderId));
+  const captured = captureSourcePolicy(policy ?? {}, origin);
   return {
-    ...captureSourcePolicy(policy ?? {}, origin),
+    ...captured,
     ...(!trusted && { toolsAllow: [] }),
-    sender: signIn && {
-      ...captureSourcePolicy({}, origin).sender,
-      messageProvider: signIn.channelId,
-      accountId: signIn.accountId,
-      senderId: signIn.senderId,
-    },
+    sender: signIn
+      ? {
+          ...captured.sender,
+          messageProvider: signIn.channelId,
+          accountId: signIn.accountId,
+          senderId: signIn.senderId,
+        }
+      : origin?.messageProvider === INTERNAL_MESSAGE_CHANNEL
+        ? captured.sender
+        : undefined,
   };
 }
