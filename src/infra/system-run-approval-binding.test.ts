@@ -493,6 +493,7 @@ describe("mutable file operand binding", () => {
     ["gawk -e 1 -f rules.awk input.txt", true],
     ["AWKPATH=search gawk -f rules.awk input.txt", false],
     ["bash -lc 'AWKPATH=search gawk -f rules.awk input.txt >out'", false],
+    ["bash -lc 'AWKPATH+=search gawk -f rules.awk input.txt >out'", false],
     ["bash -lc 'env AWKPATH=search gawk -f rules.awk input.txt >out'", false],
     ["bash -ac 'AWKPATH=search; gawk -f rules.awk input.txt'", false],
   ] as const)("refuses an unresolved program file in %s", async (text, search) => {
@@ -1194,6 +1195,9 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'sh 2>&1>report.log report.sh; # daily'", "report.sh"],
           ["bash -lc '# daily\nsh report~daily.sh > report.log # done\n# end'", "report~daily.sh"],
           ["bash -lc 'LANG=C >report.log LC_ALL=C sh report.sh --label~daily'", "report.sh"],
+          ["bash -lc 'LANG+=C sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'env LANG+=C sh report.sh >report.log'", "report.sh"],
+          ["bash -lc 'sh report+=daily >report.log'", "report+=daily"],
           ["bash -lc 'sh report.sh --label=~daily group:~daily >report.log'", "report.sh"],
           ["bash -lc 'env PATH=/bin /bin/sh report.sh >report.log'", "report.sh"],
           ["bash -lc 'env -C . /bin/sh report.sh >report.log'", "report.sh"],
@@ -1532,6 +1536,8 @@ describe("mutable file operand binding", () => {
           "BASH_ENV=profile /bin/bash ./job.sh",
           "env ENV=profile /bin/bash ./job.sh",
           "command env BASH_ENV=profile /bin/bash ./job.sh",
+          "bash -lc 'BASH_ENV+=profile /bin/bash ./job.sh >report.log'",
+          "bash -lc 'PATH+=:/bin sh ./job.sh >report.log'",
           "sh ./job.sh ~/report",
         ]) {
           expect((await prepareSystemRunMutableFileApproval({ command, cwd })).ok, command).toBe(

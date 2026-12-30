@@ -366,20 +366,24 @@ function bindingCommand(segment: ExecCommandSegment): BindingCommand {
 }
 
 function redirectedLoginCommand(words: string[]): string[] | null {
-  const first = words.findIndex((word) => !isEnvAssignmentToken(word));
-  if (first === -1) {
+  let first = 0;
+  for (const word of words) {
+    const assignment = word.replace(/^(\w+)\+=/u, "$1=");
+    if (!isEnvAssignmentToken(assignment)) {
+      break;
+    }
+    words[first++] = assignment;
+  }
+  if (first === words.length) {
     return [];
   }
   const argv = words.slice(first);
-  const step = resolveMutableShellStep(argv);
   const env = parseEnvInvocationPrelude(argv);
   const assignments = words.slice(0, first);
-  if (step.blockedCommand === "lookup" || (argv.length === 1 && argv[0] === "exec")) {
-    return [];
-  }
   if (env?.splitArgv) {
     return argv;
   }
+  let child = argv;
   if (env) {
     const options = argv.slice(1, env.commandIndex);
     const flag = options[0];
@@ -389,11 +393,22 @@ function redirectedLoginCommand(words: string[]): string[] | null {
     if (!assignments.every(isEnvAssignmentToken)) {
       return argv;
     }
+    let index = env.commandIndex;
+    while (/^[A-Za-z_]\w*\+?=/u.test(argv[index] ?? "")) {
+      const keyValue = argv[index++];
+      if (isEnvAssignmentToken(keyValue)) {
+        assignments.push(keyValue);
+      }
+    }
+    child = argv.slice(index);
+  }
+  const step = resolveMutableShellStep(child);
+  if (step.blockedCommand === "lookup" || (argv.length === 1 && argv[0] === "exec")) {
+    return [];
   }
   if (hasPosixShellStartupEnvironment({ argv: assignments, executable: step.executable })) {
     return null;
   }
-  const child = env ? argv.slice(env.commandIndex) : argv;
   return !assignments.every(isLookupPreservingAssignment) && !path.isAbsolute(child[0] ?? "")
     ? null
     : child;
@@ -581,16 +596,16 @@ async function prepareMutableFileBindingsForArgv(params: {
         payloadArgv = splitPayload(text);
       }
       const sourceArgv = payloadArgv ?? undefined;
-      if (redirectedLogin && payloadArgv) {
-        payloadArgv =
-          expansions.size ||
-          (/#|[^\S \t\n]/u.test(text) && hasUnquotedShellExpansionSource(text, zsh))
-            ? null
-            : redirectedLoginCommand(payloadArgv);
-      }
-      if (!payloadArgv) {
+      if (
+        !payloadArgv ||
+        (redirectedLogin &&
+          (expansions.size ||
+            (/#|[^\S \t\n]/u.test(text) && hasUnquotedShellExpansionSource(text, zsh))))
+      ) {
         redirectedLogin = false;
         payloadArgv = await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env);
+      } else if (redirectedLogin) {
+        payloadArgv = redirectedLoginCommand(payloadArgv);
       }
       if (!payloadArgv) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
