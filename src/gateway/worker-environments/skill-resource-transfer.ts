@@ -6,7 +6,10 @@ import {
 } from "../../skills/library/bundle.js";
 import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
-import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
+import {
+  isDirectorySkillInstruction,
+  prepareSkillResourceDelivery,
+} from "../../skills/runtime/resources.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../../skills/types.js";
@@ -258,8 +261,13 @@ export async function transferSkillResources(params: {
         throw new Error("Resource source path missing.");
       }
       const remoteBase = `${params.remoteWorkspaceDir.replaceAll("\\", "/")}/${directory}/${index}`;
-      mounts.push({ hostPath: sourceBase, containerPath: remoteBase });
       const filePath = `${remoteBase}/SKILL.md`;
+      const sourcePath = selected?.filePath ?? skill.sourcePath;
+      mounts.push(
+        sourcePath && !isDirectorySkillInstruction(sourcePath)
+          ? { hostPath: sourcePath, containerPath: filePath }
+          : { hostPath: sourceBase, containerPath: remoteBase },
+      );
       const sourceSkill =
         selected ??
         params.snapshot.discoverySkills?.find((candidate) => candidate.name === skill.name);
