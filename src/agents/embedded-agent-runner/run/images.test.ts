@@ -26,6 +26,7 @@ import type { AgentMessage } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { createHostSandboxFsBridge } from "../../test-helpers/host-sandbox-fs-bridge.js";
 import { createUnsafeMountedSandbox } from "../../test-helpers/unsafe-mounted-sandbox.js";
+import { registerAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import { describedImageUnderstanding } from "./image-description.test-support.js";
 import {
@@ -756,6 +757,85 @@ describe("admitted media references", () => {
       sandbox: sandboxAt(sandboxRoot),
     });
     expect(result.images[0]).toMatchObject(image());
+  });
+  it("hydrates sandbox-staged paths when the workspace binds turn attachment preparation", async () => {
+    const sandboxRoot = tempDirs.make("openclaw-native-image-sbx-bound-");
+    const mediaId = "telegram-photo.png";
+    await writeImage(sandboxRoot, `media/inbound/${mediaId}`);
+    const baseBridge = createHostSandboxFsBridge(sandboxRoot);
+    let sandboxReads = 0;
+    const bridge = {
+      ...baseBridge,
+      readFile: async (params: Parameters<typeof baseBridge.readFile>[0]) => {
+        sandboxReads++;
+        return baseBridge.readFile(params);
+      },
+    };
+    const release = registerAgentWorkspaceAccess(sandboxRoot, {
+      bridge,
+      prepareTurnAttachments: async () => undefined,
+    });
+    try {
+      const result = await loadImages({
+        prompt: "",
+        media: [
+          {
+            path: `media/inbound/${mediaId}`,
+            url: `media://inbound/${mediaId}`,
+            staged: true,
+            contentType: "image/png",
+          },
+        ],
+        workspaceDir: sandboxRoot,
+        workspaceOnly: true,
+        sandbox: { root: sandboxRoot, bridge },
+      });
+      expect(result).toMatchObject({ images: [image()], failedMediaCount: 0 });
+      expect(sandboxReads).toBeGreaterThan(0);
+    } finally {
+      release();
+    }
+  });
+  it("hydrates Gateway remote-cache staged paths when the workspace binds turn attachment preparation", async () => {
+    const configDir = tempDirs.make("openclaw-native-image-remote-cache-");
+    setTestEnvValue("OPENCLAW_STATE_DIR", configDir);
+    const remoteCacheDir = path.join(configDir, "media", "remote-cache", "session");
+    const cachedPath = await writeImage(remoteCacheDir, "input-photo.png");
+    const sandboxRoot = tempDirs.make("openclaw-native-image-remote-workspace-");
+    const baseBridge = createHostSandboxFsBridge(sandboxRoot);
+    let sandboxReads = 0;
+    const bridge = {
+      ...baseBridge,
+      readFile: async (params: Parameters<typeof baseBridge.readFile>[0]) => {
+        sandboxReads++;
+        return baseBridge.readFile(params);
+      },
+    };
+    const release = registerAgentWorkspaceAccess(sandboxRoot, {
+      bridge,
+      prepareTurnAttachments: async () => undefined,
+    });
+    try {
+      const result = await loadImages({
+        prompt: "",
+        media: [
+          {
+            path: cachedPath,
+            url: "media://inbound/telegram-photo.png",
+            workspaceDir: remoteCacheDir,
+            staged: true,
+            contentType: "image/png",
+          },
+        ],
+        workspaceDir: sandboxRoot,
+        workspaceOnly: true,
+        sandbox: { root: sandboxRoot, bridge },
+      });
+      expect(result).toMatchObject({ images: [image()], failedMediaCount: 0 });
+      expect(sandboxReads).toBe(0);
+    } finally {
+      release();
+    }
   });
   it.each([false, true])(
     "rejects encoded traversal claim-check facts (sandbox=%s)",
