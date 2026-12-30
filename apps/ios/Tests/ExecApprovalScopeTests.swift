@@ -10,6 +10,7 @@ struct ExecApprovalScopeTests {
           "id":"scope-approval","status":"pending","urlPath":"/approve/scope-approval",
           "createdAtMs":100,"expiresAtMs":200,
           "presentation":{"kind":"exec","commandText":"echo ok","warningText":"\#(ExecLoginReview.warning)",
+          "host":"node","nodeId":"node-lab-east","agentId":"main",
           "allowedDecisions":["allow-once","allow-always","deny"]}
         }}
         """#
@@ -29,6 +30,30 @@ struct ExecApprovalScopeTests {
         let ordinary = try #require(decodedOrdinary)
         #expect(ordinary.cardDecisions == [.deny, .allowOnce])
         #expect(LiveActivityCoordinator.approvalInput(ordinary).allowedDecisions.contains("allow-once"))
+    }
+
+    @Test @MainActor func `login review needs a complete destination before offering either allow`() throws {
+        for (origin, complete) in [
+            ("", false),
+            (#""host":"node","#, false),
+            (#""host":"node","nodeId":"   ","#, false),
+            (#""host":"gateway","#, true),
+        ] {
+            let payload = #"""
+            {"approval":{
+              "id":"scope-approval","status":"pending","urlPath":"/approve/scope-approval",
+              "createdAtMs":100,"expiresAtMs":200,
+              "presentation":{"kind":"exec","commandText":"echo ok","warningText":"\#(ExecLoginReview.warning)",
+              \#(origin)"allowedDecisions":["allow-once","allow-always","deny"]}
+            }}
+            """#
+            let decoded = try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(payload, approvalID: "scope-approval")
+            let prompt = try #require(decoded)
+            #expect(prompt.allowsAllowOnce == complete)
+            #expect(prompt.allowsAllowAlways == complete)
+            #expect(prompt.allowsDeny)
+            #expect(prompt.reviewDecisions == (complete ? [.deny, .allowAlways, .allowOnce] : [.deny]))
+        }
     }
 
     private static let scopes: [(json: String?, summary: String?, command: String?)] = [

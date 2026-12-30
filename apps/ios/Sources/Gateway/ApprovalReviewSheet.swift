@@ -24,6 +24,39 @@ struct SystemApprovalReviewButton: View {
     }
 }
 
+struct ApprovalOrigin: View {
+    let rows: [(title: String, value: String)]
+
+    init(prompt: NodeAppModel.ExecApprovalPrompt) {
+        let missing = prompt.requiresLoginReview && prompt.loginDestination == nil
+        self.rows = [
+            (String(localized: "Host"), prompt.host),
+            (String(localized: "Node"), prompt.nodeId),
+            (String(localized: "Agent"), prompt.agentId),
+            (String(localized: "Plugin"), prompt.pluginId),
+            (String(localized: "Tool"), prompt.toolName),
+            (String(localized: "Severity"), prompt.pluginSeverity),
+            (String(localized: "Destination"), missing ? String(localized: "Unavailable") : nil),
+        ].compactMap { title, value in
+            guard let value, !value.isEmpty else { return nil }
+            return (title, value)
+        }
+    }
+
+    var body: some View {
+        ForEach(self.rows, id: \.title) { row in
+            LabeledContent {
+                Text(verbatim: row.value)
+                    .foregroundStyle(OpenClawBrand.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } label: {
+                Text(verbatim: row.title).foregroundStyle(OpenClawBrand.textStrong)
+            }
+            .font(OpenClawType.body)
+        }
+    }
+}
+
 /// The whole request before it is decided: the full command or text, where it came from, and every decision the
 /// Gateway offers, the permanent one included. It decides and closes; the card or the Approvals row keeps the outcome.
 struct ApprovalReviewSheet: View {
@@ -137,18 +170,9 @@ struct ApprovalReviewSheet: View {
                     Text(verbatim: warning).font(OpenClawType.footnote)
                 }
             }
-            let origin = self.origin
-            if !origin.isEmpty {
-                Section {
-                    ForEach(origin, id: \.title) { row in
-                        LabeledContent {
-                            Text(verbatim: row.value).foregroundStyle(OpenClawBrand.textTertiary)
-                        } label: {
-                            Text(verbatim: row.title).foregroundStyle(OpenClawBrand.textStrong)
-                        }
-                        .font(OpenClawType.body)
-                    }
-                }
+            let origin = ApprovalOrigin(prompt: self.prompt)
+            if !origin.rows.isEmpty {
+                Section { origin }
             }
         }
         .contentMargins(.top, 4, for: .scrollContent)
@@ -185,21 +209,6 @@ struct ApprovalReviewSheet: View {
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("approval-review-request")
-        }
-    }
-
-    /// Where the request came from, in the Gateway's words.
-    private var origin: [(title: String, value: String)] {
-        [
-            (String(localized: "Host"), self.prompt.host),
-            (String(localized: "Node"), self.prompt.nodeId),
-            (String(localized: "Agent"), self.prompt.agentId),
-            (String(localized: "Plugin"), self.prompt.pluginId),
-            (String(localized: "Tool"), self.prompt.toolName),
-            (String(localized: "Severity"), self.prompt.pluginSeverity),
-        ].compactMap { title, value in
-            guard let value, !value.isEmpty else { return nil }
-            return (title, value)
         }
     }
 

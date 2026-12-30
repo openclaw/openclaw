@@ -299,11 +299,20 @@ extension SettingsProTab {
         if !self.appModel.pendingExecApprovalInboxItems.isEmpty {
             Section {
                 ForEach(self.appModel.pendingExecApprovalInboxItems) { item in
+                    let prompt = item.prompt
+                    let title = prompt.commandPreview ?? prompt.commandText
+                    let target = prompt.requiresLoginReview
+                        ? prompt.loginDestination ?? String(localized: "Destination unavailable") : nil
                     Button {
                         self.appModel.presentPendingExecApprovalFromInbox(item.id)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.prompt.commandPreview ?? item.prompt.commandText)
+                            if let target {
+                                Text(verbatim: target)
+                                    .font(SettingsType.label)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Text(verbatim: title)
                                 .font(SettingsType.label)
                                 .foregroundStyle(.primary)
                                 .lineLimit(2)
@@ -317,7 +326,7 @@ extension SettingsProTab {
                     .accessibilityLabel(item.prompt.kind == "exec"
                         ? String(localized: "Review exec approval")
                         : String(localized: "Review approval"))
-                    .accessibilityValue(item.prompt.commandPreview ?? item.prompt.commandText)
+                    .accessibilityValue([target, title].compactMap(\.self).joined(separator: ", "))
                 }
             } header: {
                 SettingsSectionTitle("Pending approvals")
@@ -326,27 +335,28 @@ extension SettingsProTab {
 
         if let pendingApproval = self.appModel.pendingExecApprovalPrompt {
             Section {
-                ForEach(self.approvalItems, id: \.id) { item in
-                    SettingsApprovalRow(item: item)
-                }
-                if let scope = pendingApproval.scope {
-                    Text(verbatim: scope.summary)
-                        .font(SettingsType.description)
+                if pendingApproval.requiresLoginReview {
+                    ApprovalOrigin(prompt: pendingApproval)
+                    Text(verbatim: pendingApproval.commandText)
+                        .font(OpenClawType.mono)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let command = scope.command {
-                        Text(verbatim: command)
-                            .font(OpenClawType.mono)
+                    ApprovalScopeDetails(prompt: pendingApproval)
+                } else {
+                    ForEach(self.approvalItems, id: \.id) { item in
+                        SettingsApprovalRow(item: item)
+                    }
+                    if let scope = pendingApproval.scope {
+                        Text(verbatim: scope.summary)
+                            .font(SettingsType.description)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let command = scope.command {
+                            Text(verbatim: command)
+                                .font(OpenClawType.mono)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 if let warningText = pendingApproval.warningText {
-                    if pendingApproval.kind == "exec", warningText.hasPrefix(ExecLoginReview.warning),
-                       pendingApproval.scope?.command != pendingApproval.commandText
-                    {
-                        Text(verbatim: pendingApproval.commandText)
-                            .font(OpenClawType.mono)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     Text(warningText)
                         .font(SettingsType.description)
                         .foregroundStyle(OpenClawBrand.warn)

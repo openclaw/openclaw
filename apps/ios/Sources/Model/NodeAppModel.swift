@@ -229,11 +229,11 @@ final class NodeAppModel {
         }
 
         var allowsAllowOnce: Bool {
-            self.allowedDecisions.contains(ApprovalDecision.allowOnce.rawValue)
+            self.reviewDecisions.contains(.allowOnce)
         }
 
         var allowsAllowAlways: Bool {
-            self.allowedDecisions.contains(ApprovalDecision.allowAlways.rawValue)
+            self.reviewDecisions.contains(.allowAlways)
         }
 
         var allowsDeny: Bool {
@@ -242,6 +242,15 @@ final class NodeAppModel {
 
         var requiresLoginReview: Bool {
             self.kind == ApprovalKind.exec.rawValue && self.warningText?.hasPrefix(ExecLoginReview.warning) == true
+        }
+
+        var loginDestination: String? {
+            guard self.requiresLoginReview else { return nil }
+            switch self.host {
+            case "gateway": return self.host
+            case "node": return self.nodeId?.isEmpty == false ? self.nodeId : nil
+            default: return nil
+            }
         }
 
         var watchDecisions: [OpenClawWatchExecApprovalDecision] {
@@ -255,7 +264,8 @@ final class NodeAppModel {
         }
 
         var reviewDecisions: [ApprovalDecision] {
-            [.deny, .allowAlways, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
+            if self.requiresLoginReview, self.loginDestination == nil { return self.cardDecisions }
+            return [.deny, .allowAlways, .allowOnce].filter { self.allowedDecisions.contains($0.rawValue) }
         }
 
         func matches(approvalID: String, gatewayStableID: String) -> Bool {
@@ -9835,7 +9845,7 @@ extension NodeAppModel {
             guard let reviewedPrompt,
                   self.systemApprovalReviewItem(for: reviewedPrompt)?.prompt == prompt else { return }
         }
-        guard prompt.allowedDecisions.contains(decision) else { return }
+        guard prompt.reviewDecisions.contains(where: { $0.rawValue == decision }) else { return }
         guard let resolutionAttempt = self.beginExecApprovalResolutionAttempt(
             approvalID: prompt.id,
             gatewayStableID: prompt.gatewayStableID)
