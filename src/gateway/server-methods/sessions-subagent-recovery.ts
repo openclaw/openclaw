@@ -17,6 +17,7 @@ import {
   currentRecoveryPause,
   isRecoverablePause,
   isUndispatchedFailure,
+  matchesRecoveryExecution,
   readRecoveryCheckpoint,
   recoveryTarget,
   transitionRecoveryAttempt,
@@ -122,7 +123,7 @@ async function recover(
     return refused;
   }
   const target = recoveryTarget(run);
-  if (!target || (action !== "inspect" && !isDeepStrictEqual(input.target, target))) {
+  if (!target || (!accepted && input.target && !isDeepStrictEqual(input.target, target))) {
     return refused;
   }
   const projection = requireSessionRowProjection(context);
@@ -169,12 +170,7 @@ async function recover(
             identities,
             agentId,
           ))) ||
-      (child.entry.activeWriterRunId &&
-        child.entry.activeWriterRunId !== run.runId &&
-        child.entry.activeWriterRunId !== dispatching) ||
-      (!undispatched &&
-        child.entry.lifecycleRunId !== run.runId &&
-        child.entry.lifecycleRunId !== dispatching) ||
+      !matchesRecoveryExecution(child.entry, run.runId, undispatched, dispatching) ||
       (previous &&
         !dispatching &&
         child.databaseFactsRevision !== previous.child.databaseFactsRevision) ||
@@ -187,9 +183,7 @@ async function recover(
         (child.entry.agentHarnessId !== OPENCLAW_AGENT_RUNTIME_ID ||
           child.entry.modelProvider + "/" + child.entry.model !== run.model)) ||
       (undispatched &&
-        (child.entry.providerOverride + "/" + child.entry.modelOverride !== run.model ||
-          child.entry.activeWriterRunId ||
-          (child.entry.lastRunId && child.entry.lastRunId !== run.runId))) ||
+        child.entry.providerOverride + "/" + child.entry.modelOverride !== run.model) ||
       (previous &&
         (child.storeTarget.storePath !== previous.child.storeTarget.storePath ||
           parent.storeTarget.storePath !== previous.parent.storeTarget.storePath ||

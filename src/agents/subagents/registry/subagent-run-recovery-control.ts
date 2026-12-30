@@ -213,6 +213,22 @@ export function recoveryTarget(run: SubagentRunRecord): Target | undefined {
   return { runId, taskRunId, generation, createdAt };
 }
 
+export function matchesRecoveryExecution(
+  session: { lifecycleRunId?: string; lastRunId?: string; activeWriterRunId?: string },
+  runId: string,
+  undispatched: boolean,
+  dispatching?: string,
+) {
+  const matches = (id: string | undefined) =>
+    id === runId || (dispatching !== undefined && id === dispatching);
+  return (
+    (matches(session.lifecycleRunId) || (undispatched && session.lifecycleRunId === undefined)) &&
+    (session.lastRunId === undefined || matches(session.lastRunId)) &&
+    (session.activeWriterRunId === undefined ||
+      (!undispatched && matches(session.activeWriterRunId)))
+  );
+}
+
 export function isRecoverablePause(run: SubagentRunRecord) {
   const wake = run.requesterSettleWake;
   const delivery = run.delivery;

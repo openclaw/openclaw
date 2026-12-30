@@ -329,15 +329,22 @@ it("reconciles a disconnected recovery without submitting it on the new connecti
   const held = createDeferred<unknown>();
   onTestFinished(() => held.resolve({ status: "accepted", actions: [] }));
   const actions: unknown[] = [];
+  let rechecked: unknown;
   const f = mountRows(() => [selected], false, {
-    recovery: ({ action }) => {
+    recovery: ({ action, target }) => {
       actions.push(action);
       if (action === "retry") {
         return held.promise;
       }
-      return actions.length === 1
-        ? { status: "available", actions: ["retry"], target: recoveryTarget }
-        : { status: "inspect-only", actions: [] };
+      if (actions.length === 1) {
+        return { status: "available", actions: ["retry"], target: recoveryTarget };
+      }
+      rechecked = target;
+      return {
+        status: "available",
+        actions: ["retry"],
+        target: { ...recoveryTarget, taskRunId: "another-task" },
+      };
     },
   });
   await f.waitForCount(openSelector(false), 1);
@@ -352,6 +359,7 @@ it("reconciles a disconnected recovery without submitting it on the new connecti
   await waitForSolid(() => expect(f.panel.textContent).toContain("wasn’t repeated"));
   expect(f.find(recoveryButtons)).toBeNull();
   expect(actions).toEqual(["inspect", "retry", "inspect"]);
+  expect(rechecked).toEqual(recoveryTarget);
 });
 
 it.each([

@@ -198,6 +198,13 @@ it.each(["resume", "takeover", "retry"] as const)(
         actions: retry ? ["retry"] : ["resume", "takeover"],
       });
       const recovery = { ...input, action, target: inspected.target! };
+      await expect(
+        gateway.client.request("sessions.subagentRecovery", {
+          ...input,
+          action: "inspect",
+          target: { ...recovery.target, taskRunId: "older-task" },
+        }),
+      ).resolves.toMatchObject({ status: "inspect-only", actions: [] });
       if (action === "resume") {
         const readOnly = await connectGatewayClient({
           url: "ws://127.0.0.1:" + gateway.port,

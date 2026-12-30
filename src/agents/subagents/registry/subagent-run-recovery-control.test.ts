@@ -8,10 +8,22 @@ import {
   saveSubagentRegistryToSqlite,
 } from "./subagent-registry-state.fixture.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { checkpointActions } from "./subagent-run-recovery-control.js";
+import { checkpointActions, matchesRecoveryExecution } from "./subagent-run-recovery-control.js";
 import { markSubagentsStopping } from "./subagent-stop-mark.js";
 
 const fixture = useTempSessionsFixture("recovery-receipts-");
+it("requires a positive lifecycle owner for a pause, not two absent IDs", () => {
+  const session = { lifecycleRunId: "paused" };
+  expect(matchesRecoveryExecution({}, "paused", false)).toBe(false);
+  expect(matchesRecoveryExecution({ ...session, lastRunId: "replacement" }, "paused", false)).toBe(
+    false,
+  );
+  expect(
+    matchesRecoveryExecution({ ...session, activeWriterRunId: "sibling" }, "paused", false),
+  ).toBe(false);
+  expect(matchesRecoveryExecution(session, "paused", false)).toBe(true);
+  expect(matchesRecoveryExecution({ lifecycleRunId: "next" }, "paused", false, "next")).toBe(true);
+});
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.resolve(fixture.sessionsDir(), "../../.."));
 });

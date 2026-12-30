@@ -554,13 +554,17 @@ export class SubagentsPanelData {
         },
       );
       if (
-        result.status === "accepted" &&
         target &&
-        result.target?.runId === target.runId &&
-        result.target.taskRunId === target.taskRunId &&
-        result.target.createdAt === target.createdAt &&
-        result.target.generation === target.generation
+        result.target &&
+        (result.target.runId !== target.runId ||
+          result.target.taskRunId !== target.taskRunId ||
+          result.target.createdAt !== target.createdAt ||
+          result.target.generation !== target.generation)
       ) {
+        recovery.notice = "uncertain";
+        return;
+      }
+      if (result.status === "accepted" && target && result.target) {
         recovery.notice = undefined;
         recovery.result = result;
         return;
