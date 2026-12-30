@@ -9,7 +9,11 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }) {
   const speech = migrateOpenAISpeech(image.config);
   const warnings =
     speech.warnings ??
-    speech.changes.map((change) => `${change} Run openclaw doctor --fix to migrate.`);
+    (speech.changes.length
+      ? [
+          `OpenAI speech migration preview. Doctor applies these changes automatically during update repairs or with openclaw doctor --fix if the required audio encoders are available.\n${speech.changes.join("\n")}`,
+        ]
+      : []);
   return { ...image, ...(warnings?.length ? { warnings } : {}) };
 }
 

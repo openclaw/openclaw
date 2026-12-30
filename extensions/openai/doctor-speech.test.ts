@@ -152,7 +152,7 @@ it.each(["nova", "onyx", "fable", "juniper"])(
     expect(normalizeCompatibilityConfig({ cfg })).toMatchObject({
       config: cfg,
       changes: [],
-      warnings: expect.arrayContaining([expect.stringContaining("doctor --fix")]),
+      warnings: [expect.stringContaining("automatically during update repairs")],
     });
     const ctx = update(cfg);
     const findings = await speechMigrationCheck.detect(ctx);
