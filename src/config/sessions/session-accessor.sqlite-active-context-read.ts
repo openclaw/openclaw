@@ -460,13 +460,20 @@ export function createSessionTranscriptActiveContextReader(
       timing.hydrationDependencyRows = undefined;
     }
     let { truncated } = selection;
-    const candidateSequences = selectedRows.map((row) => row.event_seq);
-    candidateSequences.sort((left, right) => left - right);
+    const selectedBySeq = new Map(selectedRows.map((row) => [row.event_seq, row]));
+    const selectedNewestFirst = selectedRows.map((row) => ({
+      seq: row.event_seq,
+      serialized_bytes:
+        row.event_seq === boundary?.seq ? boundary.serialized_bytes : row.serialized_bytes,
+    }));
     let injectedBoundarySeq: number | undefined;
-    if (boundary && !candidateSequences.includes(boundary.seq)) {
+    if (boundary && !selectedBySeq.has(boundary.seq)) {
       if (!limits || boundaryReserved) {
         injectedBoundarySeq = boundary.seq;
-        candidateSequences.unshift(boundary.seq);
+        selectedNewestFirst.push({
+          seq: boundary.seq,
+          serialized_bytes: boundary.serialized_bytes,
+        });
       } else {
         truncated = true;
       }
@@ -561,7 +568,6 @@ export function createSessionTranscriptActiveContextReader(
         event: JSON.parse(row.navigation_json) as unknown,
       }),
     );
-    const selectedBySeq = new Map(selectedRows.map((row) => [row.event_seq, row]));
     if (timing) {
       timing.hydrationDependencyRows = dependencyCandidates.length;
     }
@@ -637,18 +643,12 @@ export function createSessionTranscriptActiveContextReader(
               readBackgroundResultPlacement(row.event),
           )
         : [];
+    const toFit = retainedPlacements.length
+      ? selectedNewestFirst.concat(retainedPlacements.toReversed())
+      : selectedNewestFirst;
     const fit = (custom: Iterable<(typeof settings)[number]>) =>
       fitBackgroundResultDependencies(
-        [
-          ...candidateSequences.map((seq) => ({
-            seq,
-            serialized_bytes:
-              seq === boundary?.seq
-                ? boundary.serialized_bytes
-                : selectedBySeq.get(seq)!.serialized_bytes,
-          })),
-          ...retainedPlacements,
-        ],
+        toFit,
         dependencyCandidates,
         headerBytes,
         limits?.maxBytes,

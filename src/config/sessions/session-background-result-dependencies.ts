@@ -8,7 +8,7 @@ import {
 import { getLogger } from "../../logging/logger.js";
 
 export function fitBackgroundResultDependencies(
-  selected: readonly { seq: number; serialized_bytes: number }[],
+  selectedNewestFirst: readonly { seq: number; serialized_bytes: number }[],
   candidates: readonly { seq: number; serialized_bytes: number; event: unknown }[],
   headerBytes: number,
   maxBytes?: number,
@@ -52,9 +52,9 @@ export function fitBackgroundResultDependencies(
   }
   if (sources.size === 0 && placements.size === 0 && requiredRows.length === 0) {
     return {
-      rows: [...selected],
+      rows: selectedNewestFirst.toSorted((left, right) => left.seq - right.seq),
       serializedBytes:
-        headerBytes + selected.reduce((total, row) => total + row.serialized_bytes, 0),
+        headerBytes + selectedNewestFirst.reduce((total, row) => total + row.serialized_bytes, 0),
       truncated: false,
     };
   }
@@ -73,7 +73,7 @@ export function fitBackgroundResultDependencies(
         : "Required background result payload exceeds the session context limit",
     );
   }
-  const boundary = selected.find((row) => row.seq === reservedSeq);
+  const boundary = selectedNewestFirst.find((row) => row.seq === reservedSeq);
   if (
     boundary &&
     !retained.has(boundary.seq) &&
@@ -84,7 +84,9 @@ export function fitBackgroundResultDependencies(
   }
   let unavailableResultId: string | undefined;
   let truncated = false;
-  for (const row of selected.toSorted((left, right) => right.seq - left.seq)) {
+  // Keep the newest turn when an older placement cannot fit. Side appends can
+  // reverse storage order, so restore sequence order only after fitting.
+  for (const row of selectedNewestFirst) {
     const additions = new Map<number, { seq: number; serialized_bytes: number }>();
     if (!retained.has(row.seq)) {
       additions.set(row.seq, row);
@@ -147,10 +149,9 @@ export function collectBoundedContextOpaqueParents(
 ): Map<string, string | null> {
   const links = new Map<string, string | null>();
   // Unpositioned fork metadata uses the existing ordered fork read.
-  const ordered =
-    firstBackgroundId !== undefined && rows.every((row) => row.activePosition !== undefined)
-      ? rows.toSorted((a, b) => a.activePosition! - b.activePosition!)
-      : rows;
+  const ordered = rows.every((row) => row.activePosition !== undefined)
+    ? rows.toSorted((a, b) => a.activePosition! - b.activePosition!)
+    : rows;
   let previousId: string | undefined;
   let hasBackground = false;
   for (const { event } of ordered) {

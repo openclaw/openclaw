@@ -37,6 +37,7 @@ import {
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { expectForkTurn, forkTurnCases } from "./session-fork-turn.test-support.js";
+import { createTightPlacementHistory } from "./transcript-message.test-support.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -158,6 +159,25 @@ it("reports an unavailable background-result placement on the synchronous read p
       warn.mockRestore();
     }
   }));
+
+it.each([false, true])(
+  "keeps the latest SQLite turn ahead of an over-budget placement (summary last: %s)",
+  (summaryStoredLast) =>
+    withOpenClawTestState({ label: "tight-placement" }, async (state) => {
+      const scope = await seedScope(state, "tight-placement");
+      const { events, limits, retained, serializedBytes } = createTightPlacementHistory(
+        scope.sessionId,
+        summaryStoredLast,
+      );
+      await replaceTranscriptEvents(scope, events);
+      await waitForSessionTranscriptProjection(scope);
+      const snapshot = readSessionTranscriptBoundedActiveContextCore(scope, limits);
+      expect(snapshot.events).toEqual(retained);
+      expect(snapshot.serializedBytes).toBe(serializedBytes);
+      expect(snapshot.truncated).toBe(true);
+      expect(snapshot.opaqueParents.get("marker")).toBe("summary");
+    }),
+);
 
 it("keeps a valid placed result reachable across an injected compaction and an omitted parent", () =>
   withOpenClawTestState({ label: "bounded-placed-result" }, async (state) => {

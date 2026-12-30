@@ -43,7 +43,7 @@ it("reports and skips a placement whose payload is absent from the candidates", 
     },
     { seq: 2, serialized_bytes: 10, event: placementEvent("placement", ["ghost-result"]) },
   ];
-  const fitted = fitBackgroundResultDependencies(selected, candidates, 0);
+  const fitted = fitBackgroundResultDependencies(selected.toReversed(), candidates, 0);
   expect(fitted.unavailableResultId).toBe("ghost-result");
   expect(fitted.rows.map((row) => row.seq)).toEqual([1, 2]);
   expect(fitted.serializedBytes).toBe(20);
@@ -93,12 +93,12 @@ it("only reports missing results when the marker and its available payloads fit"
     },
     { ...selected[1], event: { type: "message", id: "next" } },
   ];
-  const omitted = fitBackgroundResultDependencies(selected, candidates, 0, 20);
+  const omitted = fitBackgroundResultDependencies(selected.toReversed(), candidates, 0, 20);
   expect(omitted.rows.map((row) => row.seq)).toEqual([3]);
   expect(omitted.truncated).toBe(true);
   expect(omitted.unavailableResultId).toBeUndefined();
 
-  const admitted = fitBackgroundResultDependencies(selected, candidates, 0, 32);
+  const admitted = fitBackgroundResultDependencies(selected.toReversed(), candidates, 0, 32);
   expect(admitted.rows.map((row) => row.seq)).toEqual([1, 2, 3]);
   expect(admitted.serializedBytes).toBe(32);
   expect(admitted.unavailableResultId).toBe("gone");
@@ -118,7 +118,7 @@ it("keeps fitting the remaining placements when one payload is unavailable", () 
       event: placementEvent("placement-dangling", ["gone-result"]),
     },
   ];
-  const fitted = fitBackgroundResultDependencies(selected, candidates, 0);
+  const fitted = fitBackgroundResultDependencies(selected.toReversed(), candidates, 0);
   expect(fitted.unavailableResultId).toBe("gone-result");
   expect(fitted.rows.map((row) => row.seq)).toEqual([1, 2, 3]);
   expect(fitted.serializedBytes).toBe(32);
@@ -161,12 +161,12 @@ it.each(["reset", "branch_summary"] as const)(
       placementEvent("later", ["old", "new", "future"]),
       pendingResultEvent("future"),
     ].map((event, seq) => ({ seq, serialized_bytes: 10, event }));
-    const fitted = fitBackgroundResultDependencies(rows.slice(4, 6), rows, 0, 40, 4);
+    const fitted = fitBackgroundResultDependencies(rows.slice(4, 6).toReversed(), rows, 0, 40, 4);
     expect(fitted.rows.map((row) => row.seq)).toEqual([3, 4, 5, 6]);
     expect(fitted.unavailableResultId).toBe("old");
     expect(fitted.firstBackgroundId).toBe("new");
     // A marker retained from before the cut still needs its own source.
-    const retained = fitBackgroundResultDependencies(rows.slice(1, 3), rows, 0);
+    const retained = fitBackgroundResultDependencies(rows.slice(1, 3).toReversed(), rows, 0);
     expect(retained.rows.map((row) => row.seq)).toEqual([0, 1, 2, 6]);
     expect(retained.unavailableResultId).toBeUndefined();
   },

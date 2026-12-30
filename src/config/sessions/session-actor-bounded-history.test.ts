@@ -10,7 +10,10 @@ import {
   readSessionEntryBranch,
   resolveSessionCanonicalParentId,
 } from "./session-entry-navigation.js";
-import { timedMessageEvent } from "./transcript-message.test-support.js";
+import {
+  createTightPlacementHistory,
+  timedMessageEvent,
+} from "./transcript-message.test-support.js";
 
 const timestamp = "2026-10-12T00:00:00.000Z";
 const message = (id: string, parentId: string | null, content = id) =>
@@ -454,6 +457,27 @@ it("keeps a summary-only checkpoint restored at the event limit", () => {
   expect(snapshot.truncated).toBe(true);
   expect(snapshot.firstKeptRanges.get("summary")).not.toHaveProperty("truncated");
 });
+
+it.each([false, true])(
+  "keeps the newest turn when its later-stored placement exceeds the budget (summary last: %s)",
+  (summaryStoredLast) => {
+    const { events, bytes, limits, retained, serializedBytes } = createTightPlacementHistory(
+      "session",
+      summaryStoredLast,
+    );
+    const { snapshot } = readSessionActorBoundedHistory(
+      {
+        hot: hotState(events.length - 1),
+        events: events.map((event, rawSeq) => ({ event, rawSeq, serializedBytes: bytes(event) })),
+      },
+      limits,
+    );
+    expect(snapshot.events).toEqual(retained);
+    expect(snapshot.serializedBytes).toBe(serializedBytes);
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.opaqueParents.get("marker")).toBe("summary");
+  },
+);
 
 it.each([false, true])(
   "links a placed result across an injected compaction (stored before its parent: %s)",

@@ -100,12 +100,18 @@ export function readSessionActorBoundedHistory(
   );
   const { selectedRows, skippedRows, boundaryReserved } = selection;
   let { truncated } = selection;
-  const rows = selectedRows.toSorted((left, right) => left.rawSeq - right.rawSeq);
+  const selectedNewestFirst = selectedRows.map((row) => ({
+    seq: row.rawSeq,
+    serialized_bytes: row.serialized_bytes,
+  }));
   let injected: typeof boundary;
   if (boundary && !selectedRows.includes(boundary)) {
     if (!boundedLimits || boundaryReserved) {
       injected = boundary;
-      rows.unshift(boundary);
+      selectedNewestFirst.push({
+        seq: boundary.rawSeq,
+        serialized_bytes: boundary.serialized_bytes,
+      });
     } else {
       truncated = true;
     }
@@ -123,7 +129,7 @@ export function readSessionActorBoundedHistory(
     : [];
   const detachedSettings = new Set(settings.filter((row) => !selectedRows.includes(row)));
   const fitted = fitBackgroundResultDependencies(
-    rows.map((row) => ({ seq: row.rawSeq, serialized_bytes: row.serialized_bytes })),
+    selectedNewestFirst,
     active.map((row) => ({
       seq: row.rawSeq,
       serialized_bytes: row.serialized_bytes,
@@ -136,7 +142,7 @@ export function readSessionActorBoundedHistory(
   );
   reportUnavailableBackgroundResult(fitted.unavailableResultId);
   const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
-  rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));
+  const rows = fitted.rows.map((row) => bySequence.get(row.seq)!);
   const serializedBytes = fitted.serializedBytes;
   const retainedRows = new Set(rows);
   const omittedPosition = selectedRows.reduce(
