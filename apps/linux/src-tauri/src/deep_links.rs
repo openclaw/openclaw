@@ -121,9 +121,14 @@ const PACKAGED_EXECUTABLE: &str = concat!("/usr/bin/", env!("CARGO_BIN_NAME"));
 
 #[cfg(target_os = "linux")]
 fn exec_is_last(entry: &KeyFile) -> bool {
-    entry
-        .keys("Desktop Entry")
-        .is_ok_and(|keys| keys.last().is_some_and(|key| key.as_str() == "Exec"))
+    // Tauri appends Exec. Our later withdrawal marker must not hide
+    // that order while a per-desktop choice still needs command repair.
+    entry.keys("Desktop Entry").is_ok_and(|keys| {
+        keys.iter()
+            .rev()
+            .find(|key| key.as_str() != WITHDRAWN)
+            .is_some_and(|key| key.as_str() == "Exec")
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1486,6 +1491,9 @@ mod tests {
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &original);
         entry.set_string("Desktop Entry", IMAGE_VERSION, current);
         assert!(!exec_is_last(&entry));
+        entry.set_string("Desktop Entry", WITHDRAWN, mime);
+        assert!(!exec_is_last(&entry));
+        entry.remove_key("Desktop Entry", WITHDRAWN).unwrap();
         assert!(!repair(&prior, current)); // An in-place edit, not Tauri.
         entry.remove_key("Desktop Entry", "Exec").unwrap();
         entry.set_string("Desktop Entry", "Exec", &original);
@@ -1528,6 +1536,12 @@ mod tests {
         std::fs::remove_file(&prior).unwrap();
         std::fs::remove_dir(&dir).unwrap();
         assert!(!script && image && !competing && moved);
+        entry.set_value("Desktop Entry", "MimeType", "");
+        entry.set_string("Desktop Entry", WITHDRAWN, mime);
+        assert!(exec_is_last(&entry) && repair(&prior, current));
+        entry.remove_key("Desktop Entry", WITHDRAWN).unwrap();
+        assert!(!repair(&prior, current));
+        entry.set_value("Desktop Entry", "MimeType", &format!("{mime};"));
         assert!(repair(&prior, current));
         entry.set_string("Desktop Entry", IMAGE_VERSION, "2026.12.24");
         assert!(!repair(&prior, current));
