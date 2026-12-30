@@ -14,6 +14,7 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { isRecoverableOAuthRefreshFailure } from "../../shared/oauth-refresh-outcome.js";
 import { formatProviderLoginCommand } from "../../shared/provider-login-command.js";
+import { OAuthRefreshObserverTimeoutError } from "./oauth-refresh-observation.js";
 import type { AuthProfileFailureReason, AuthProfileStore, OAuthCredential } from "./types.js";
 
 export type OAuthRefreshFailureReason =
@@ -238,6 +239,7 @@ function createOAuthRefreshUserFacingCause(cause: unknown): unknown {
 
 export class OAuthManagerRefreshError extends OAuthRefreshFailureError {
   override readonly profileId: string;
+  readonly observerTimedOut: boolean;
   readonly code?: string;
   readonly lockPath?: string;
   readonly #refreshedStore: AuthProfileStore;
@@ -282,6 +284,7 @@ export class OAuthManagerRefreshError extends OAuthRefreshFailureError {
         : undefined,
     });
     this.name = "OAuthManagerRefreshError";
+    this.observerTimedOut = params.cause instanceof OAuthRefreshObserverTimeoutError;
     this.profileId = params.profileId;
     this.#refreshedStore = params.refreshedStore;
     if (isSettledOAuthRefreshFailure(params.cause)) {

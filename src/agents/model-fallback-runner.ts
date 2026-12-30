@@ -306,6 +306,7 @@ async function runWithModelFallbackInternal<T>(
       const quota = await authRuntime.maybeReprobeWhamBlockedProfiles({
         store: authStore,
         profileIds,
+        signal: params.abortSignal,
         agentDir: params.agentDir,
         cfg: params.cfg,
         forModel: candidate.model,

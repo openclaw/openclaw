@@ -16,6 +16,7 @@ import {
 } from "./oauth-refresh-failure.js";
 import { buildRefreshContentionError } from "./oauth-refresh-lock-errors.js";
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
+import { OAuthRefreshObserverTimeoutError } from "./oauth-refresh-observation.js";
 import * as oauth from "./oauth.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import type { AuthProfileStore, ProfileUsageStats } from "./types.js";
@@ -459,6 +460,40 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     },
   );
 
+  it.each([true, false])(
+    "keeps a shared WHAM refresh live when one caller stops (peer signal: %s)",
+    async (withSignal) => {
+      const store = codexStore(blockedStats(Date.now()));
+      const stopped = new AbortController();
+      const pending = createDeferredCore<Response>();
+      const started = createDeferredCore();
+      mockLockedUpdatesForStore(store);
+      fetchMock.mockImplementationOnce(() => {
+        started.resolve();
+        return pending.promise;
+      });
+      mockWhamResponse(200, whamResponse(false));
+      resolveApiKeyForProfileMock.mockImplementationOnce(async ({ signal }) => {
+        signal?.throwIfAborted();
+        const refreshed = { ...oauthProfile(store), access: "renewed" };
+        store.profiles[codexId] = refreshed;
+        return resolvedCredential(refreshed);
+      });
+      const first = reprobe(store, { signal: stopped.signal });
+      const peer = reprobe(store, {
+        signal: withSignal ? new AbortController().signal : undefined,
+      });
+      await started.promise;
+      stopped.abort();
+      pending.resolve(new Response(null, { status: 401 }));
+      await expect(first).rejects.toMatchObject({ name: "AbortError" });
+      await peer;
+      expect(resolveApiKeyForProfileMock).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(store.usageStats?.[codexId]?.blockedUntil).toBeUndefined();
+    },
+  );
+
   it("does not refresh twice when WHAM rejects the token renewed after local expiry", async () => {
     const { store, refreshed } = expiredQuota(testNow);
     mockLockedUpdatesForStore(store);
@@ -540,6 +575,57 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
       await reprobe(store, { now: testNow + 299_999 });
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(resolveApiKeyForProfileMock).toHaveBeenCalledTimes(refreshCalls);
+      expect(store.usageStats?.[codexId]).toEqual({
+        ...blockedStats(testNow),
+        lastProbeAt: testNow,
+      });
+    },
+  );
+
+  it.each(["typed", "compound", "settled", "untyped"] as const)(
+    "only treats an unsettled, non-compound observer deadline as inconclusive (%s)",
+    async (kind) => {
+      const store = codexStore(blockedStats(testNow));
+      mockLockedUpdatesForStore(store);
+      mockWhamResponse(401);
+      const timeout = new OAuthRefreshObserverTimeoutError("observer deadline");
+      const cause = new OAuthManagerRefreshError({
+        credential: oauthProfile(store),
+        profileId: codexId,
+        refreshedStore: store,
+        cause:
+          kind === "compound"
+            ? new AggregateError([timeout, new Error("cleanup failed")], "compound", {
+                cause: timeout,
+              })
+            : kind === "untyped"
+              ? new Error(timeout.message)
+              : timeout,
+      });
+      if (kind === "settled") {
+        markOAuthRefreshFailureSettled(cause);
+      }
+      const failure = new OAuthRefreshFailureError({
+        provider: "openai",
+        profileId: codexId,
+        message: cause.message,
+        cause,
+      });
+      if (kind === "settled") {
+        markOAuthRefreshFailureSettled(failure);
+      }
+      resolveApiKeyForProfileMock.mockRejectedValueOnce(failure);
+      const result = reprobe(store, { now: testNow });
+      if (kind === "compound" || kind === "untyped") {
+        await expect(result).rejects.toBe(failure);
+      } else {
+        await expect(result).resolves.toEqual(
+          kind === "settled" ? { requiresAuthPreparation: true } : undefined,
+        );
+      }
+      await reprobe(store, { now: testNow + 299_999 });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(resolveApiKeyForProfileMock).toHaveBeenCalledOnce();
       expect(store.usageStats?.[codexId]).toEqual({
         ...blockedStats(testNow),
         lastProbeAt: testNow,

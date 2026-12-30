@@ -11,6 +11,7 @@ import {
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { cancelUnreadResponseBody } from "../../infra/http-body.js";
 import { sqlitePrimaryResultCode } from "../../infra/sqlite-error-diagnostics.js";
@@ -232,7 +233,23 @@ const WHAM_DEAD_ACCOUNT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const WHAM_HALF_OPEN_REPROBE_INTERVAL_MS = 5 * 60 * 1000;
 type WhamReprobeResult = { requiresAuthPreparation: true } | undefined;
 
-const whamReprobesInFlight = new Map<string, Promise<WhamReprobeResult>>();
+type WhamReprobeFlight = {
+  task: Promise<WhamReprobeResult>;
+  controller: AbortController;
+  waiters: number;
+};
+
+const whamReprobesInFlight = new Map<string, WhamReprobeFlight>();
+
+function waitForWhamReprobe(flight: WhamReprobeFlight, signal?: AbortSignal) {
+  flight.waiters++;
+  return racePromiseWithAbortSignal(flight.task, signal, (stopped) => {
+    if (--flight.waiters === 0) {
+      flight.controller.abort(stopped.reason);
+    }
+    return stopped.reason;
+  });
+}
 
 function isWhamOAuthProfile(
   profile: AuthProfileCredential | undefined,
@@ -381,6 +398,7 @@ async function runWhamHalfOpenReprobe(params: {
   forModel?: string;
   expectedProfile: OAuthCredential;
   startedAt: number;
+  refreshSignal: AbortSignal;
 }): Promise<WhamReprobeResult> {
   const resolveProbeCredential = async (forceRefresh: boolean) => {
     const { resolveApiKeyForProfile } = await import("./oauth.js");
@@ -391,6 +409,7 @@ async function runWhamHalfOpenReprobe(params: {
       cfg: params.cfg,
       forceRefresh,
       allowProfileFallback: false,
+      signal: forceRefresh ? params.refreshSignal : undefined,
     });
     return shouldProbeWhamForFailure(resolved?.credential, "rate_limit")
       ? resolved.credential
@@ -439,6 +458,7 @@ async function runWhamHalfOpenReprobe(params: {
   if (result.cooldownClassification === "wham_token_expired") {
     if (
       alreadyRefreshed ||
+      params.refreshSignal.aborted ||
       !isSameWhamCredential(expectedProfile, params.store.profiles[params.profileId])
     ) {
       return undefined;
@@ -451,7 +471,8 @@ async function runWhamHalfOpenReprobe(params: {
         error instanceof OAuthRefreshOwnerError ||
         (error instanceof OAuthRefreshFailureError &&
           error.cause instanceof OAuthManagerRefreshError &&
-          (error.cause.code === "refresh_contention" ||
+          (error.cause.observerTimedOut ||
+            error.cause.code === "refresh_contention" ||
             (error.cause.code === "OAUTH_PROVIDER_CONFIGURED_UNAVAILABLE" &&
               !(error.cause.cause instanceof AggregateError))) &&
           !isSettledOAuthRefreshFailure(error))
@@ -497,6 +518,7 @@ async function runWhamHalfOpenReprobe(params: {
 export async function maybeReprobeWhamBlockedProfiles(params: {
   store: AuthProfileStore;
   profileIds: string[];
+  signal?: AbortSignal;
   agentDir?: string;
   cfg?: OpenClawConfig;
   forModel?: string;
@@ -521,13 +543,19 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
         ? resolveAuthProfileDatabasePath(ownerAgentDir)
         : resolveSharedAuthStorePath();
       const probeKey = `${ownerPath}\u0000${profileId}`;
-      let task = whamReprobesInFlight.get(probeKey);
-      if (!task) {
+      params.signal?.throwIfAborted();
+      let flight = whamReprobesInFlight.get(probeKey);
+      if (flight?.controller.signal.aborted) {
+        return undefined;
+      }
+      if (!flight) {
         if (!shouldProbe) {
           return undefined;
         }
-        task = runWhamHalfOpenReprobe({
+        const controller = new AbortController();
+        const task = runWhamHalfOpenReprobe({
           ...params,
+          refreshSignal: controller.signal,
           profileId,
           expectedProfile: profile,
           startedAt: now,
@@ -542,11 +570,12 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
           .finally(() => {
             whamReprobesInFlight.delete(probeKey);
           });
-        whamReprobesInFlight.set(probeKey, task);
+        flight = { task, controller, waiters: 0 };
+        whamReprobesInFlight.set(probeKey, flight);
       }
       let outcome: WhamReprobeResult;
       try {
-        outcome = await task;
+        outcome = await waitForWhamReprobe(flight, params.signal);
       } catch (error) {
         if (!isSettledOAuthRefreshFailure(error)) {
           throw error;
@@ -574,6 +603,7 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
       return outcome;
     }),
   );
+  params.signal?.throwIfAborted();
   const failures = results.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
@@ -589,6 +619,7 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
 
 export async function reconcileAuthProfileQuotaBlocks(params: {
   authProfileStore?: AuthProfileStore;
+  signal?: AbortSignal;
   provider: string;
   config?: OpenClawConfig;
   agentDir?: string;
@@ -606,6 +637,7 @@ export async function reconcileAuthProfileQuotaBlocks(params: {
       : undefined;
   await maybeReprobeWhamBlockedProfiles({
     store,
+    signal: params.signal,
     agentDir: params.agentDir,
     cfg: params.config,
     forModel: params.modelId,

@@ -237,7 +237,7 @@ async function prepareModelWithCredentialsCore(
         : {}),
     } satisfies Parameters<typeof prepareAgentRuntimeAuth>[0];
     if (!pluginOwnedAuth) {
-      await reconcileAuthProfileQuotaBlocks(authParams);
+      await reconcileAuthProfileQuotaBlocks({ ...authParams, signal: params.signal });
     }
     assertCurrent?.();
     params.signal?.throwIfAborted();

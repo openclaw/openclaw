@@ -363,6 +363,7 @@ export async function runSessionSideFork(
         selectedHarness.id === harness.id
           ? undefined
           : await prepareSideForkRuntimeAuth({
+              abortSignal: params.opts?.abortSignal,
               cfg: params.cfg,
               model: runtime.model,
               agentId: sessionAgentId,
