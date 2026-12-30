@@ -1036,6 +1036,7 @@ extension OpenClawChatViewModel {
         var message = terminal
         let scope = runMessageScope(for: runId)
         guard self.isCurrentSession(scope.session) else { return }
+        self.refreshShownReply(with: message, runID: runId)
         guard let reconciliationKey = Self.finalMessageReconciliationKey(for: message) else { return }
         if message.privateCommandRedactedContent != nil {
             if message.workRunID == nil { message.transcriptRunID = runId }
