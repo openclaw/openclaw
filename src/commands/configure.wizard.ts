@@ -399,7 +399,8 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       }
       return resolveOnboardingAgentTarget(nextConfig, setupAgentId);
     };
-    let gatewayPort = resolveGatewayPort(baseConfig);
+    let chosenGatewayPort: number | undefined;
+    const currentGatewayPort = () => chosenGatewayPort ?? resolveGatewayPort(nextConfig);
     let didPersistConfig = false;
     let daemonSetupOutcome: DaemonSetupOutcome | undefined;
     let healthCheckOutcome: GatewayHealthCheckOutcome | undefined;
@@ -535,7 +536,8 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
           previousLocalGateway: saved?.mode === "local" ? saved : undefined,
         });
         nextConfig = gateway.config;
-        gatewayPort = gateway.port;
+        chosenGatewayPort =
+          gateway.port === resolveGatewayPort(mergeBaseConfig) ? undefined : gateway.port;
         didConfigureGateway = true;
       },
       channels: configureChannelsSection,
@@ -556,21 +558,29 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         );
       },
       daemon: async () => {
+        if (nextConfig.gateway?.mode !== "local") {
+          note(
+            `The saved gateway.mode is no longer "local", so the Gateway service was not set up. To run the Gateway on this machine, run \`${formatCliCommand("openclaw configure --section daemon")}\` and choose Local.`,
+            "Gateway",
+          );
+          daemonSetupOutcome = "skipped";
+          return;
+        }
         if (!didConfigureGateway) {
           const portInput = await prompts.text({
             message: "Gateway port for service install",
-            initialValue: String(gatewayPort),
+            initialValue: String(currentGatewayPort()),
             validate: validateGatewayPortInput,
           });
-          gatewayPort = parseTcpPort(portInput) ?? gatewayPort;
+          chosenGatewayPort = parseTcpPort(portInput) ?? currentGatewayPort();
         }
-        daemonSetupOutcome = await maybeInstallDaemon({ port: gatewayPort });
+        daemonSetupOutcome = await maybeInstallDaemon({ port: currentGatewayPort() });
       },
       health: async () => {
         healthCheckOutcome = await runGatewayHealthCheck({
           cfg: nextConfig,
           runtime,
-          port: gatewayPort,
+          port: currentGatewayPort(),
           daemonSetupOutcome,
         });
       },
@@ -654,7 +664,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
       completionMessage = `Daemon setup ${daemonSetupOutcome === "succeeded" ? "completed" : "skipped"}.`;
     }
 
-    if (shouldSkipGatewaySummary) {
+    if (shouldSkipGatewaySummary || nextConfig.gateway?.mode === "remote") {
       const remoteUrl = normalizeOptionalString(nextConfig.gateway?.remote?.url);
       if (remoteUrl) {
         note(
@@ -671,7 +681,7 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
     const bind = nextConfig.gateway?.bind ?? "loopback";
     const linkParams = {
       bind,
-      port: gatewayPort,
+      port: currentGatewayPort(),
       customBindHost: nextConfig.gateway?.customBindHost,
       basePath: nextConfig.gateway?.controlUi?.basePath,
       tlsEnabled: nextConfig.gateway?.tls?.enabled === true,

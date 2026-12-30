@@ -18,6 +18,9 @@ import { registerConfigureCommand } from "./register.configure.js";
 const mocks = vi.hoisted(() => ({
   select: vi.fn(),
   confirm: vi.fn(),
+  text: vi.fn(),
+  note: vi.fn(),
+  installDaemon: vi.fn(),
   outro: vi.fn(),
   createClackPrompter: vi.fn(),
   listPlugins: vi.fn<() => ChannelSetupPlugin[]>(),
@@ -44,11 +47,13 @@ vi.mock("../../commands/configure.shared.js", async (importOriginal) => ({
   outro: mocks.outro,
   select: mocks.select,
   confirm: mocks.confirm,
+  text: mocks.text,
 }));
 vi.mock("../../wizard/clack-prompter.js", () => ({
   createClackPrompter: mocks.createClackPrompter,
 }));
-vi.mock("../../../packages/terminal-core/src/note.js", () => ({ note: vi.fn() }));
+vi.mock("../../../packages/terminal-core/src/note.js", () => ({ note: mocks.note }));
+vi.mock("../../commands/configure.daemon.js", () => ({ maybeInstallDaemon: mocks.installDaemon }));
 vi.mock("../../commands/onboard-helpers.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../commands/onboard-helpers.js")>()),
   probeGatewayReachable: vi.fn(async () => ({ ok: true })),
@@ -178,6 +183,13 @@ it("registered configure continues with canonical config after the committed-pat
     },
   ));
 
+const largeTelegram = {
+  enabled: false,
+  groups: Object.fromEntries(
+    Array.from({ length: 30 }, (_, index) => [`-100${index}`, { requireMention: true }]),
+  ),
+};
+
 it.each([
   { file: "unchanged", sections: ["channels", "health"] },
   { file: "grown", sections: ["channels"] },
@@ -190,14 +202,7 @@ it.each([
       const gateway = { port: 19001 };
       const config = {
         gateway: file === "remote" ? gateway : { ...gateway, mode: "local" },
-        channels: {
-          telegram: {
-            enabled: false,
-            groups: Object.fromEntries(
-              Array.from({ length: 30 }, (_, index) => [`-100${index}`, { requireMention: true }]),
-            ),
-          },
-        },
+        channels: { telegram: largeTelegram },
       };
       const slack = { enabled: false };
       await state.writeConfig(config);
@@ -238,6 +243,52 @@ it.each([
       expect(JSON.parse(await fs.readFile(state.configPath, "utf8")).channels).toEqual(
         file === "grown" ? { slack } : undefined,
       );
+    }),
+);
+
+it.each([
+  { section: "health", saved: { port: 19002 } },
+  { section: "daemon", saved: { mode: "remote", remote: { url: "ws://127.0.0.1:19003" } } },
+])(
+  "registered configure continues --section $section with the gateway settings saved during a removal",
+  ({ section, saved }) =>
+    withOpenClawTestState({ layout: "split" }, async (state) => {
+      const gateway = { mode: "local", port: 19001 };
+      const config = { gateway, channels: { telegram: largeTelegram } };
+      await state.writeConfig(config);
+      mocks.select
+        .mockResolvedValueOnce("local")
+        .mockResolvedValueOnce("remove")
+        .mockResolvedValueOnce({ kind: "channel", id: "telegram" });
+      mocks.confirm.mockImplementationOnce(async () => {
+        await state.writeConfig({ ...config, gateway: { ...gateway, ...saved } });
+        return true;
+      });
+      mocks.text.mockResolvedValue("19001");
+      const program = new Command();
+      registerConfigureCommand(program);
+
+      await program.parseAsync(["configure", "--section", "channels", "--section", section], {
+        from: "user",
+      });
+
+      const written = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+      expect(written.channels).toBeUndefined();
+      expect(written.gateway).toEqual({ ...gateway, ...saved });
+      expect(mocks.installDaemon).not.toHaveBeenCalled();
+      const notes = mocks.note.mock.calls.map(([message]) => String(message)).join("\n");
+      if (section === "health") {
+        expect(mocks.health).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ localPortOverride: 19002 }),
+          mocks.runtime,
+        );
+        expect(notes).toContain("ws://127.0.0.1:19002");
+      } else {
+        expect(notes).toContain("service was not set up");
+        expect(notes).toContain("ws://127.0.0.1:19003");
+      }
+      expect(notes).not.toContain("ws://127.0.0.1:19001");
+      expect(mocks.outro).toHaveBeenCalledWith("Configuration updated.");
     }),
 );
 
