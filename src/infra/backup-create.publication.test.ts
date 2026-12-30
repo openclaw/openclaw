@@ -381,6 +381,21 @@ describe("backup traversal", () => {
   );
 
   it.runIf(process.platform === "linux" || process.platform === "darwin")(
+    "refuses publication when a transient SQLite link points to an invalid capture marker",
+    async () => {
+      await withBackupFixture({}, async (state) => {
+        const moved = state.path("moved");
+        await fs.mkdir(moved);
+        await fs.writeFile(path.join(moved, UPDATE_CAPTURE_PRIVACY_MARKER), "invalid");
+        await fs.symlink(moved, state.statePath("index.sqlite.generation-lock.sqlite"));
+
+        await expect(createVerifiedBackup(state)).rejects.toThrow(/private update capture marker/i);
+        await expectAbsent(state.path("backup.tar.gz"));
+      });
+    },
+  );
+
+  it.runIf(process.platform === "linux" || process.platform === "darwin")(
     "rejects an invalid link target even when its decoded name points to a private capture",
     async () => {
       await withBackupFixture({}, async (state) => {

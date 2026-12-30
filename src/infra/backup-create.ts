@@ -70,14 +70,12 @@ import {
 } from "./backup-sqlite-discovery-retry.js";
 import {
   classifyBackupSqliteSource,
-  isInBackupSqliteScope,
   prepareBackupSqliteHeaderLookup,
   stripSqliteSidecarSuffix,
 } from "./backup-sqlite-discovery.js";
 import { createBackupSqliteSnapshotPlan } from "./backup-sqlite-snapshot.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import { walkBackupTar, type RawBackupEntry } from "./backup-tar-walk.js";
-import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
 import { listDatabaseEngineStores } from "./database-engine/registry.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
@@ -568,14 +566,6 @@ async function createBackupArchiveAttempt(
     ): boolean => {
       const resolvedEntryPath = path.resolve(entryPath);
       const inventoryPath = sourcePathRemaps.get(resolvedEntryPath) ?? resolvedEntryPath;
-      if (
-        entryStat.isSymbolicLink() &&
-        !onlyConfig &&
-        isTransientSqliteBackupPath(resolvedEntryPath) &&
-        isInBackupSqliteScope(resolvedEntryPath, inventory, raw?.parent)
-      ) {
-        return false;
-      }
       if (
         checkConfiguredCaptureRoot &&
         isUpdateCapturePath(raw?.path ?? inventoryPath, plan.stateDir)
