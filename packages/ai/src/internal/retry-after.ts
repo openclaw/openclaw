@@ -195,6 +195,15 @@ function readStandardRetryAfter(source: unknown): string | null {
 }
 
 export function recordRetryAfterHeader(message: AssistantMessage, error: unknown): void {
+  const headline = ownDataValue(error, "message");
+  const detail = ownDataValue(ownDataValue(error, "error"), "message");
+  const status = ownDataValue(error, "status");
+  if (
+    typeof detail !== "string" ||
+    (headline !== detail && headline !== `${String(status)} ${detail}`)
+  ) {
+    return;
+  }
   const value =
     readStandardRetryAfter(error) ?? readStandardRetryAfter(ownDataValue(error, "response"));
   const seconds = parseRetryAfterHeadersSeconds({ "retry-after": value });

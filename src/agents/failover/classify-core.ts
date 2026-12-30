@@ -259,14 +259,19 @@ const OUTAGE_CODE_RE = /(?:^|_)temporarily_unavailable$/i;
 const OUTAGE_TEXT_RE =
   /\b(?:temporarily|currently unavailable|unavailable right now|restarting|starting up|at capacity)\b/i;
 
+const REQUEST_FIELD_RE =
+  /(?<![a-z])(?:parameters?|arguments?|fields?|options?|propert(?:y|ies))(?![a-z])/i;
+
 function describesTemporaryOutage(message: string): boolean {
-  return OUTAGE_TEXT_RE.test(message.replace(/(?<!\w)(["'`]).*?\1(?!\w)/gs, " "));
+  return (
+    !REQUEST_FIELD_RE.test(message) &&
+    OUTAGE_TEXT_RE.test(message.replace(/(?<!\w)(["'`]).*?\1(?!\w)/gs, " "))
+  );
 }
 
 function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): boolean {
   const { code, type, message, ...rest }: Record<string, unknown> =
     safeParseJsonRecord(signal.details?.[0] ?? "") ?? {};
-  const headline = extractLeadingHttpStatus(signal.message ?? "")?.rest ?? signal.message ?? "";
   return (
     signal.headerRetryAfterMs !== undefined &&
     OUTAGE_CODE_RE.test(signal.code ?? "") &&
@@ -274,7 +279,6 @@ function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): 
     type === "invalid_request_error" &&
     typeof message === "string" &&
     Object.values(rest).every((value) => value === null) &&
-    headline.replace(/; Retry-After: [\d.]+ seconds$/, "") === message &&
     describesTemporaryOutage(message) &&
     failoverReasonFromClassification(
       classifyFailoverDetailCandidates([message], signal.provider, status, true),

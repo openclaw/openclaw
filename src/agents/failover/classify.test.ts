@@ -189,6 +189,11 @@ describe("failover classification", () => {
     "Fix the request and retry",
     "The `speed` parameter can't be used with this model. Remove it and retry in 15 seconds.",
     "Request rejected; try again in 20 seconds",
+    "The `speed` parameter is temporarily unavailable; remove it",
+    "These options are currently unavailable; remove them",
+    "The model is restarting; drop the service_tier field",
+    "At capacity for this argument",
+    "The unsupported_property is temporarily rejected",
     "The `speed` parameter can't be used with this model. Remove it and try again later.",
     "Request rejected. Retry-After: 15 seconds",
     "Remove the option, then try again",
@@ -247,9 +252,10 @@ describe("failover classification", () => {
   it("admits and paces a named outage by the standard Retry-After header only", () => {
     const vendor = { "retry-after-ms": "120000" };
     expect(classifyRecorded(restarting, { headers: vendor })).toEqual(terminal);
-    expect(classifyRecorded(restarting, { headers: { "retry-after": "15", ...vendor } })).toEqual(
-      outageRetry,
-    );
+    for (const ms of ["120000", "9007199254740993"]) {
+      const headers = { "retry-after": "15", "retry-after-ms": ms };
+      expect(classifyRecorded(restarting, { headers })).toEqual(outageRetry);
+    }
   });
 
   it("ignores a null param beside a named outage", () => {
