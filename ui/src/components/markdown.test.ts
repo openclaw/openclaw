@@ -173,8 +173,8 @@ describe("toSanitizedMarkdownHtml", () => {
 
     expect(diagrams).toHaveLength(1);
     expect(diagrams[0]?.getAttribute("alt")).toBe("Chart");
-    expect(fragment.querySelectorAll(".markdown-inline-image-button--diagram")).toHaveLength(1);
-    expect(fragment.querySelectorAll(".markdown-diagram-viewport > button")).toHaveLength(1);
+    expect(fragment.querySelectorAll("button.markdown-inline-image-button")).toHaveLength(1);
+    expect(fragment.querySelectorAll(".markdown-diagram-viewport button")).toHaveLength(0);
   });
 
   it("renders a linked SVG diagram as a self-measuring scroll viewport", () => {
@@ -186,7 +186,7 @@ describe("toSanitizedMarkdownHtml", () => {
 
     expect(linked?.localName).toBe("openclaw-diagram-viewport");
     expect(linked?.getAttribute("label")).toBe("Chart");
-    expect(standalone?.localName).toBe("span");
+    expect(standalone?.localName).toBe("openclaw-diagram-viewport");
     expect(fragment.querySelector("[tabindex]")).toBeNull();
   });
 

@@ -1444,10 +1444,6 @@
   }
 }
 
-.chat-text :where(.markdown-inline-image-button--diagram) {
-  max-width: 100%;
-}
-
 .chat-text :where(.markdown-inline-image--diagram) {
   max-width: 100%;
   max-height: 640px;
@@ -1462,14 +1458,6 @@
   overscroll-behavior-inline: contain;
 }
 
-.chat-text :where(.markdown-diagram-viewport .markdown-inline-image-button) {
-  margin-top: 0;
-}
-
-.chat-text .markdown-diagram-viewport .markdown-inline-image-button:focus-visible {
-  outline: none;
-}
-
 .chat-text :where(.markdown-diagram-viewport):focus-visible,
 .chat-text :where(.markdown-diagram-viewport):has(:focus-visible) {
   outline: 2px solid var(--ring);
@@ -1477,7 +1465,6 @@
 }
 
 @media (max-width: 640px) {
-  .chat-text :where(.markdown-inline-image-button--diagram),
   .chat-text :where(.markdown-inline-image--diagram) {
     max-width: 640px;
   }

@@ -252,10 +252,9 @@ describeBrowser("chat transcript typography", () => {
                 <div class="code-block-viewport"><pre><code>const version = 3;</code></pre></div>
               </div>
               <div class="chat-diff" id="diff">+ changed</div>
-              <p><span class="markdown-diagram-viewport"><button class="markdown-inline-image-button markdown-inline-image-button--diagram">
-                <img class="markdown-inline-image markdown-inline-image--diagram" alt="chart"
+              <p><span class="markdown-diagram-viewport"><img class="markdown-inline-image markdown-inline-image--diagram" alt="chart"
                   src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='220'/%3E">
-              </button></span></p>
+              </span></p>
             </div>
           </div>
         </div>

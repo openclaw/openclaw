@@ -89,9 +89,9 @@ export function installAssistantTranscriptRoleMarkdown(md: MarkdownIt): void {
     const diagram = /^data:image\/svg\+xml[;,]/i.test(src);
     const image = `<img class="markdown-inline-image${diagram ? " markdown-inline-image--diagram" : ""}" src="${escapeHtml(src)}" alt="${escapeHtml(alt)}">`;
     const interactiveImage =
-      linkedImage || env?.interactiveImages !== true
+      linkedImage || diagram || env?.interactiveImages !== true
         ? image
-        : `<button class="markdown-inline-image-button${diagram ? " markdown-inline-image-button--diagram" : ""}" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title: token.content.trim() ? alt : t("chat.imageLightbox.untitled") }))}">${image}</button>`;
+        : `<button class="markdown-inline-image-button" type="button" aria-label="${escapeHtml(t("chat.imageLightbox.open", { title: token.content.trim() ? alt : t("chat.imageLightbox.untitled") }))}">${image}</button>`;
     const [viewportTag, viewportLabel] =
       env?.diagramPanning === true && interactiveImage === image
         ? ["openclaw-diagram-viewport", ` label="${escapeHtml(alt)}"`]

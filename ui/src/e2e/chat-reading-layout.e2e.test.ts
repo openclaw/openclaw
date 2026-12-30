@@ -266,7 +266,9 @@ suite.define(() => {
         expect((await scroll()).client).toBeGreaterThan(width - 100);
         expect((await scroll()).page).toBeLessThanOrEqual(width);
 
-        await viewport.locator("button").focus();
+        expect(await viewport.locator("button").count()).toBe(0);
+        await expect.poll(() => viewport.getAttribute("tabindex")).toBe("0");
+        await viewport.focus();
         await page.keyboard.press("ArrowRight");
         await expect.poll(async () => (await scroll()).left).toBeGreaterThan(0);
         expect(await viewport.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe(
@@ -290,6 +292,31 @@ suite.define(() => {
         expect(Math.abs(composer.width - column.width)).toBeLessThanOrEqual(2);
       },
     );
+  });
+
+  it("keeps the group composer width as the first message arrives", async () => {
+    const widths: number[] = [];
+    for (const historyMessages of [[], history]) {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width: 1440, height: 900 } },
+        async ({ page }) => {
+          await installMockGateway(page, {
+            sessionKey,
+            sessions: [{ key: sessionKey, label: "Main", kind: "group", updatedAt: 1 }],
+            historyMessages,
+          });
+          await page.goto(`${suite.server.baseUrl}chat`);
+          if (historyMessages.length) {
+            await page.locator(".chat-group.assistant .chat-text").first().waitFor();
+            await waitForChatScrollIdle(page);
+          }
+          await page.locator(".agent-chat__input").waitFor();
+          await waitForLayoutSettled(page, ".agent-chat__input");
+          widths.push((await page.locator(".agent-chat__input").boundingBox())!.width);
+        },
+      );
+    }
+    expect(Math.abs(widths[0]! - widths[1]!)).toBeLessThanOrEqual(2);
   });
 
   it("gives a linked diagram a scroll stop only while it overflows", async () => {
