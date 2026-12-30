@@ -369,6 +369,7 @@ export async function stopScheduledTask(params: GatewayServiceControlArgs): Prom
       params.stdout,
       () => reportMutation("startup-entry-stop"),
       params.assertCurrent,
+      params.deadline,
     );
     return;
   }
@@ -664,6 +665,7 @@ export async function restartScheduledTask({
   env,
   onMutation,
   assertCurrent,
+  deadline,
   beforeMutation,
   prepareEffect,
   warn,
@@ -676,6 +678,7 @@ export async function restartScheduledTask({
       stdout,
       (kind) => reportMutation(kind === "stop" ? "startup-entry-stop" : "startup-entry-restart"),
       assertCurrent,
+      deadline,
     );
   }
   return restartRegisteredScheduledTask({

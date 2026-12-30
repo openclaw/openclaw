@@ -68,6 +68,7 @@ import {
 } from "./service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
+  GatewayServiceControlArgs,
   GatewayServiceEnv,
   GatewayServiceEnvArgs,
   GatewayServiceReadOptions,
@@ -578,10 +579,11 @@ export async function stopStartupEntry(
   stdout: NodeJS.WritableStream,
   onMutation?: () => void,
   assertCurrent?: () => void,
+  deadline?: GatewayServiceControlArgs["deadline"],
 ): Promise<void> {
   const runtime = await resolveControllableFallbackRuntime(env);
   if (runtime.pid) {
-    await terminateStartupGateway(env, runtime.pid, assertCurrent);
+    await terminateStartupGateway(env, runtime.pid, assertCurrent, deadline);
   }
   onMutation?.();
   stdout.write(`${formatLine("Stopped Windows login item", resolveTaskName(env))}\n`);
@@ -609,10 +611,11 @@ export async function restartStartupEntry(
   stdout: NodeJS.WritableStream,
   onMutation?: (kind: "stop" | "restart") => void,
   assertCurrent?: () => void,
+  deadline?: GatewayServiceControlArgs["deadline"],
 ): Promise<GatewayServiceRestartResult> {
   const runtime = await resolveControllableFallbackRuntime(env);
   if (runtime.pid) {
-    await terminateStartupGateway(env, runtime.pid, assertCurrent);
+    await terminateStartupGateway(env, runtime.pid, assertCurrent, deadline);
     onMutation?.("stop");
   }
   await launchFallbackTaskScript(env, undefined, assertCurrent);

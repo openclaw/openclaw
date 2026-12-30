@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
@@ -56,7 +58,11 @@ import {
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
-import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
+import type {
+  GatewayServiceCommandConfig,
+  GatewayServiceControlArgs,
+  GatewayServiceEnv,
+} from "./service-types.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 import { WINDOWS_TASK_SUPERVISOR_FLAG } from "./windows-task-supervisor-contract.js";
 
@@ -451,6 +457,8 @@ type ScheduledTaskGatewayOwnership = NonNullable<
 async function requestGatewayStop(
   ownership: ScheduledTaskGatewayOwnership,
   assertCurrent?: () => void,
+  rootPid?: number,
+  deadline?: GatewayServiceControlArgs["deadline"],
 ): Promise<boolean> {
   const owner = ownership.owner;
   const lock =
@@ -470,6 +478,12 @@ async function requestGatewayStop(
   }
   let dispatched = false;
   try {
+    if (
+      rootPid !== undefined &&
+      readProcessAncestry(target.pid, { throughPid: rootPid })?.stoppedBy !== "through-pid"
+    ) {
+      return false;
+    }
     const { callGatewayCli } = await import("../gateway/call.js");
     await callGatewayCli({
       method: "gateway.stop.request",
@@ -478,6 +492,7 @@ async function requestGatewayStop(
       sharedStateMode: "read-only",
       allowLocalBackendAuthNone: true,
       requiredMethods: ["gateway.stop.request"],
+      signal: deadline?.signal,
       prepareDispatchCurrent: () => ownership.assertOwnerCurrent(target.pid),
       assertDispatchCurrent: () => {
         assertGatewayServiceUpdateCurrent();
@@ -491,13 +506,18 @@ async function requestGatewayStop(
       dispatched = false;
     }
   }
-  return await waitForProcessExit(target.pid, dispatched ? GATEWAY_SERVICE_STOP_TIMEOUT_MS : 0);
+  const waitMs = resolveTimeoutMs("gateway.service-stop", GATEWAY_SERVICE_STOP_TIMEOUT_MS);
+  return await waitForProcessExit(
+    target.pid,
+    dispatched ? Math.min(waitMs, deadline?.remainingMs() ?? waitMs) : 0,
+  );
 }
 
 export async function terminateStartupGateway(
   env: GatewayServiceEnv,
   pid: number,
   assertCurrent?: () => void,
+  deadline?: GatewayServiceControlArgs["deadline"],
 ): Promise<void> {
   const startedAt = readWindowsProcessStartTimeSync(pid, 5_000);
   const ownership =
@@ -506,12 +526,22 @@ export async function terminateStartupGateway(
           ignoreNonCleanupCommandError,
         )
       : null;
-  const stopped = ownership ? await requestGatewayStop(ownership, assertCurrent) : false;
+  const stopped = ownership
+    ? await requestGatewayStop(ownership, assertCurrent, pid, deadline)
+    : false;
   const gone = new Error("Login item process exited after the Gateway stopped");
   try {
-    await terminateGatewayProcessTree(pid, () => {
-      assertCurrent?.();
+    await terminateGatewayProcessTree(pid, assertCurrent, async () => {
       const current = startedAt === null ? null : readWindowsProcessStartTimeSync(pid, 5_000);
+      if (
+        stopped &&
+        current === null &&
+        !(await waitForProcessExit(pid, WINDOWS_FORCED_PROCESS_EXIT_TIMEOUT_MS))
+      ) {
+        throw new Error(
+          `The Gateway stopped, but Windows could not verify its login item process (pid ${pid}). It was left running and may start the Gateway again. Run \`openclaw gateway stop\` to end it before you start the Gateway.`,
+        );
+      }
       if (current !== startedAt && (stopped || current !== null)) {
         throw gone;
       }

@@ -51,6 +51,11 @@ vi.mock("../infra/windows-process-start.js", async (original) => ({
   ...(await original<typeof import("../infra/windows-process-start.js")>()),
   readWindowsProcessStartTimeSync,
 }));
+const readProcessAncestry = vi.hoisted(() => vi.fn());
+vi.mock("@openclaw/proc-safe/identity", async (original) => ({
+  ...(await original<typeof import("@openclaw/proc-safe/identity")>()),
+  readProcessAncestry,
+}));
 const childUnref = vi.hoisted(() => vi.fn());
 const spawn = vi.hoisted(() => vi.fn());
 const spawnSync = vi.hoisted(() =>
@@ -75,6 +80,55 @@ beforeEach(() => {
   spawnSync.mockReset().mockImplementation(() => makeSpawnSyncResult());
 });
 afterEach(restoreMocksAndEnvs);
+
+async function mockLoginItemGateway(env: Record<string, string>, onPoll: (pid: number) => void) {
+  await writeGatewayScript(env);
+  const script = await fs.readFile(resolveTaskScriptPath(env), "utf8");
+  const command = script.split("\r\n").find((line) => line.startsWith('"'));
+  const processes = [
+    { ProcessId: 5151, CommandLine: `${command} --task-supervisor` },
+    { ProcessId: 4242, CommandLine: `${command} --task-supervisor-child=305419896` },
+  ];
+  const started = new Map([
+    [5151, 90],
+    [4242, 100],
+  ]);
+  const taskkilled = new Set<number>();
+  const lease: GatewayOwnerLeaseIdentity = {
+    owner: "gateway-owner-1",
+    pid: 4242,
+    host: hostname(),
+    startedAt: 100,
+    port: 18789,
+    mode: "supervised",
+    supervisor: { kind: "schtasks", name: "OpenClaw Gateway" },
+    state: "live",
+    expired: false,
+  };
+  readGatewayOwnerLeaseAsync.mockResolvedValue(lease);
+  readWindowsProcessStartTimeSync.mockImplementation((pid) => started.get(pid) ?? null);
+  readProcessAncestry.mockImplementation((_pid, { throughPid }) => ({
+    stoppedBy: throughPid === 5151 ? "through-pid" : "missing-parent",
+  }));
+  spawnSync.mockImplementation((executable, args) => {
+    if (args?.some((arg) => arg.includes("Win32_Process"))) {
+      return makeSpawnSyncResult({
+        stdout: JSON.stringify(processes.filter(({ ProcessId }) => started.has(ProcessId))),
+      });
+    }
+    if (executable.endsWith("tasklist.exe")) {
+      const pid = Number(args?.[1]?.split(" ").at(-1));
+      onPoll(pid);
+      return makeSpawnSyncResult({ stdout: started.has(pid) ? `"node.exe","${pid}",` : "" });
+    }
+    if (executable.endsWith("taskkill.exe")) {
+      taskkilled.add(Number(args?.at(-1)));
+      started.clear();
+    }
+    return makeSpawnSyncResult();
+  });
+  return { started, taskkilled, lease };
+}
 
 async function writeCmdScript(env: Record<string, string | undefined>) {
   const scriptPath = resolveTaskScriptPath(env);
@@ -427,82 +481,66 @@ describe("Windows Startup launcher", () => {
     { action: "restart", owner: "own", request: "both exit", killed: [] },
     { action: "stop", owner: "own", request: "supervisor pid reused", killed: [] },
     { action: "restart", owner: "own", request: "supervisor stays", killed: [5151] },
+    { action: "stop", owner: "own", request: "supervisor unreadable", killed: [] },
     { action: "restart", owner: "own", request: "supervisor unreadable", killed: [] },
+    { action: "restart", owner: "own", request: "supervisor unreadable, then exits", killed: [] },
     { action: "stop", owner: "own", request: "refused", killed: [5151] },
     { action: "restart", owner: "own", request: "refused, supervisor unreadable", killed: [5151] },
     { action: "restart", owner: "unreadable", request: "none", killed: [5151] },
     { action: "stop", owner: "foreground", request: "none", killed: [5151] },
+    { action: "restart", owner: "own, start time unreadable", request: "none", killed: [5151] },
+    { action: "stop", owner: "another launch", request: "none", killed: [5151] },
+    { action: "stop", owner: "own, ancestry unreadable", request: "none", killed: [5151] },
     { action: "stop", owner: "own", request: "authority lost", killed: [] },
   ])(
     "$action waits for its own Gateway before ending what is left (owner=$owner, request=$request)",
     async ({ action, owner, request, killed }) => {
       await withWindowsEnv("openclaw-win-startup-graceful-", async ({ env }) => {
-        await writeGatewayScript(env);
-        const script = await fs.readFile(resolveTaskScriptPath(env), "utf8");
-        const command = script.split("\r\n").find((line) => line.startsWith('"'));
-        const processes = [
-          { ProcessId: 5151, CommandLine: `${command} --task-supervisor` },
-          { ProcessId: 4242, CommandLine: `${command} --task-supervisor-child=305419896` },
-        ];
-        const started = new Map([
-          [5151, 90],
-          [4242, 100],
-        ]);
-        const taskkilled = new Set<number>();
         let pollsUntilExit = Number.POSITIVE_INFINITY;
-        let unreadable = false;
+        let supervisorPolls = 0;
+        const { started, taskkilled, lease } = await mockLoginItemGateway(env, (pid) => {
+          if (pid === 4242 && --pollsUntilExit === 0) {
+            started.delete(4242);
+            if (request === "both exit" || request === "supervisor pid reused") {
+              started.delete(5151);
+            }
+            if (request === "supervisor pid reused") {
+              started.set(5151, 900);
+            }
+          }
+          if (pid === 5151 && request === "supervisor unreadable, then exits") {
+            if (++supervisorPolls === 2) {
+              started.delete(5151);
+            }
+          } else if (pid === 5151) {
+            vi.spyOn(performance, "now").mockReturnValue(performance.now() + 15_000);
+          }
+        });
+        let unreadable = owner === "own, start time unreadable";
         readWindowsProcessStartTimeSync.mockImplementation((pid) =>
           unreadable && pid === 5151 ? null : (started.get(pid) ?? null),
         );
-        spawnSync.mockImplementation((executable, args) => {
-          if (args?.some((arg) => arg.includes("Win32_Process"))) {
-            return makeSpawnSyncResult({
-              stdout: JSON.stringify(processes.filter(({ ProcessId }) => started.has(ProcessId))),
-            });
-          }
-          const pid = Number(args?.at(-1)?.split(" ").at(-1));
-          if (executable.endsWith("tasklist.exe")) {
-            const listed = Number(args?.[1]?.split(" ").at(-1));
-            if (listed === 4242 && --pollsUntilExit === 0) {
-              started.delete(4242);
-              if (!["supervisor stays", "supervisor unreadable"].includes(request)) {
-                started.delete(5151);
-              }
-              if (request === "supervisor pid reused") {
-                started.set(5151, 900);
-              }
-            }
-            return makeSpawnSyncResult({
-              stdout: started.has(listed) ? `"node.exe","${listed}",` : "",
-            });
-          }
-          if (executable.endsWith("taskkill.exe")) {
-            taskkilled.add(pid);
-            started.clear();
-          }
-          return makeSpawnSyncResult();
-        });
-        const lease: GatewayOwnerLeaseIdentity = {
-          owner: "gateway-owner-1",
-          pid: 4242,
-          host: hostname(),
-          startedAt: 100,
-          port: 18789,
-          mode: "supervised",
-          supervisor: { kind: "schtasks", name: "OpenClaw Gateway" },
-          state: "live",
-          expired: false,
-        };
-        readGatewayOwnerLeaseAsync.mockImplementation(async () => {
-          if (owner === "unreadable") {
-            throw new Error("database disk image is malformed");
-          }
-          return owner === "foreground"
-            ? { ...lease, pid: 6262, mode: "foreground", supervisor: null }
-            : lease;
-        });
+        if (owner === "own, ancestry unreadable") {
+          readProcessAncestry.mockImplementation(() => {
+            throw new Error("access denied");
+          });
+        } else if (owner === "another launch") {
+          readProcessAncestry.mockReturnValue({ stoppedBy: "missing-parent" });
+        }
+        if (owner === "unreadable") {
+          readGatewayOwnerLeaseAsync.mockRejectedValue(
+            new Error("database disk image is malformed"),
+          );
+        } else if (owner === "foreground") {
+          readGatewayOwnerLeaseAsync.mockResolvedValue({
+            ...lease,
+            pid: 6262,
+            mode: "foreground",
+            supervisor: null,
+          });
+        }
         callGatewayCli.mockImplementation(async (options) => {
-          unreadable = request.endsWith("supervisor unreadable");
+          unreadable = request.includes("supervisor unreadable");
           if (request.startsWith("refused")) {
             throw new Error("connection refused");
           }
@@ -521,8 +559,12 @@ describe("Windows Startup launcher", () => {
             }
           },
         );
-        if (request === "authority lost") {
-          await expect(result).rejects.toThrow("update authority lost");
+        const failure = {
+          "authority lost": "update authority lost",
+          "supervisor unreadable": "Run `openclaw gateway stop`",
+        }[request];
+        if (failure) {
+          await expect(result).rejects.toThrow(failure);
         } else {
           await result;
         }
@@ -536,6 +578,52 @@ describe("Windows Startup launcher", () => {
         );
         expect([...taskkilled]).toEqual(killed);
         expect(started.has(4242)).toBe(request === "authority lost");
+        expect(spawn).toHaveBeenCalledTimes(action === "restart" && !failure ? 1 : 0);
+      });
+    },
+  );
+
+  it.each([
+    { action: "stop", timeouts: undefined, remainingMs: undefined, waitsMs: 330_000 },
+    { action: "restart", timeouts: 5_000, remainingMs: undefined, waitsMs: 5_000 },
+    { action: "stop", timeouts: 600_000, remainingMs: undefined, waitsMs: 600_000 },
+    { action: "stop", timeouts: 0, remainingMs: undefined, waitsMs: 330_000 },
+    { action: "restart", timeouts: undefined, remainingMs: 20_000, waitsMs: 20_000 },
+    { action: "stop", timeouts: 5_000, remainingMs: 20_000, waitsMs: 5_000 },
+    { action: "restart", timeouts: undefined, remainingMs: 0, waitsMs: 0 },
+  ])(
+    "$action ends a Gateway that accepted and hangs after $waitsMs ms (setting=$timeouts, caller has $remainingMs ms)",
+    async ({ action, timeouts, remainingMs, waitsMs }) => {
+      await withWindowsEnv("openclaw-win-startup-wait-", async ({ env }) => {
+        if (timeouts !== undefined) {
+          vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway.service-stop": timeouts }));
+        }
+        let now = performance.now();
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        const { taskkilled } = await mockLoginItemGateway(env, (pid) => {
+          now += pid === 4242 ? waitsMs / 5 : 0;
+        });
+        const signal = new AbortController().signal;
+        let acceptedAt = Number.NaN;
+        callGatewayCli.mockImplementation(async (options) => {
+          expect(options.signal).toBe(remainingMs === undefined ? undefined : signal);
+          await options.prepareDispatchCurrent();
+          options.assertDispatchCurrent();
+          acceptedAt = now;
+        });
+
+        await (action === "stop" ? stopStartupEntry : restartStartupEntry)(
+          env,
+          new PassThrough(),
+          undefined,
+          undefined,
+          remainingMs === undefined ? undefined : { remainingMs: () => remainingMs, signal },
+        );
+
+        expect(callGatewayCli).toHaveBeenCalledOnce();
+        expect([...taskkilled]).toEqual([5151]);
+        expect(now - acceptedAt).toBeGreaterThanOrEqual(waitsMs);
+        expect(now - acceptedAt).toBeLessThan(waitsMs * 1.5 + 1);
         expect(spawn).toHaveBeenCalledTimes(action === "restart" ? 1 : 0);
       });
     },
