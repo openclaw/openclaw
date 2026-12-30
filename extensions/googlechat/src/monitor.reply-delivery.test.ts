@@ -217,4 +217,23 @@ describe("Google Chat reply delivery", () => {
     expect(mocks.updateGoogleChatMessage).not.toHaveBeenCalled();
     expect(mocks.sendGoogleChatMessage).not.toHaveBeenCalled();
   });
+
+  it("does not re-split non-ASCII replies already within the character textChunkLimit", async () => {
+    const text = "é".repeat(4_000);
+    await deliver({ text, replyToId: ROOT }, { limit: 4_000, typing: false });
+
+    expect(mocks.sendGoogleChatMessage.mock.calls.map(([message]) => message.text)).toEqual([text]);
+  });
+
+  it("still enforces the character textChunkLimit on longer non-ASCII replies", async () => {
+    const text = "é".repeat(9_000);
+    await deliver({ text, replyToId: ROOT }, { limit: 4_000, typing: false });
+
+    const sent = mocks.sendGoogleChatMessage.mock.calls.map(([message]) => message.text);
+    expect(sent).toHaveLength(3);
+    expect(sent.join("")).toBe(text);
+    expect(
+      sent.every((chunk) => chunk.length <= 4_000 && Buffer.byteLength(chunk, "utf8") <= 32_000),
+    ).toBe(true);
+  });
 });

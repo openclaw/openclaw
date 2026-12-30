@@ -458,7 +458,9 @@ async function processGoogleChatEvent(
                 "googlechat",
                 account.accountId,
               );
-              const chunks = formatGoogleChatTextChunks(text, chunkLimit).flatMap((chunk) =>
+              // formatGoogleChatTextChunks measures UTF-8 bytes; chunkLimit is a character
+              // count enforced by core below. Passing it here re-splits non-ASCII chunks.
+              const chunks = formatGoogleChatTextChunks(text).flatMap((chunk) =>
                 core.channel.text.chunkMarkdownTextWithMode(chunk, chunkLimit, chunkMode),
               );
               const rejection =
