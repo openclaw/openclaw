@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -476,6 +477,7 @@ class ChatControllerHistoryCursorTest {
           assertEquals(material, visible.single().content)
           assertEquals(pending.id, visible.single().id)
         } else {
+          assertNull(pending.streamFallbackItemId)
           assertTrue(saved.none { it.isSyntheticDisplay && it.id == pending.id })
         }
       }
@@ -504,6 +506,18 @@ class ChatControllerHistoryCursorTest {
       val completed = ",\"stopReason\":\"stop\""
       val gallery = "$first,$image,$secondImage"
       val savedGallery = savedNote("a", "$noteText,$image,$secondImage")
+      val thinking = """{"type":"thinking","thinking":"placeholder"}"""
+      val images = (1..5).joinToString(",") { """{"type":"image","url":"/media/proof-$it.png","mimeType":"image/png"}""" }
+      val savedImages = savedNote("a", "$noteText,$images")
+      checkHandoff("$thinking,$first,$images", "$savedImages,${displayedNote(thinking, completed)}", "a", null, extra = completed)
+      val blankAnswer = """{"type":"text","text":"","textSignature":"{\"v\":1,\"id\":\"a\",\"phase\":\"final_answer\"}"}"""
+      val finalGallery = "$thinking,$blankAnswer,$images"
+      checkHandoff(finalGallery, "$a,${displayedNote(finalGallery, completed)}", "a", null, extra = completed)
+      val reasoning = """{"type":"reasoning","text":""}"""
+      val redacted = """{"type":"redacted_thinking","data":"placeholder"}"""
+      checkHandoff("$first,$reasoning,$image,$redacted,$secondImage", savedGallery, "a", extra = completed)
+      val file = """{"type":"file","fileName":"sample.pdf","url":"/media/sample.pdf"}"""
+      checkHandoff("$first,$file,$image", "$withImage,${displayedNote(file, completed)}", "a", null, extra = completed)
       checkHandoff("$gallery,$blank", savedGallery, "a", extra = completed)
       checkHandoff("$space,$gallery,$signedBlank", savedGallery, "a", extra = completed)
       checkHandoff("$first,$image,$blank,$secondImage", "$withImage,${savedNote("message-1", secondImage)}", "a", "message-1", extra = completed)

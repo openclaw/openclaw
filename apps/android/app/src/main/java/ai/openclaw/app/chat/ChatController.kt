@@ -9636,12 +9636,6 @@ private fun parseTextSignature(signature: String): JsonObject? = runCatching { J
 
 private fun isGatewayTrimChar(char: Char): Boolean = char in '\t'..'\r' || char == '\uFEFF' || Character.isSpaceChar(char)
 
-private fun signedTextItemId(block: JsonObject): String? {
-  val signature = block["textSignature"].asJsonStringOrNull() ?: return null
-  val id = if (signature.startsWith("{")) parseTextSignature(signature)?.get("id").asJsonStringOrNull() else signature
-  return id?.trim(::isGatewayTrimChar)?.takeIf(String::isNotEmpty)
-}
-
 private fun singleCommentaryItemId(
   obj: JsonObject,
   entryId: String,
@@ -9662,9 +9656,22 @@ private fun singleCommentaryItemId(
   for (element in obj["content"].asArrayOrNull() ?: return null) {
     val block = element.asObjectOrNull() ?: return null
     when (block["type"].asJsonStringOrNull()) {
+      "thinking", "reasoning", "redacted_thinking" -> {
+        continue
+      }
+
       "text", "input_text", "output_text" -> {
         val text = block["text"].asJsonStringOrNull() ?: return null
-        val signedId = signedTextItemId(block)
+        val signature = block["textSignature"].asJsonStringOrNull()
+        val id =
+          if (signature?.startsWith("{") == true) {
+            val metadata = parseTextSignature(signature)
+            if (metadata?.get("phase").asJsonStringOrNull() == "final_answer") return null
+            metadata?.get("id").asJsonStringOrNull()
+          } else {
+            signature
+          }
+        val signedId = id?.trim(::isGatewayTrimChar)?.takeIf(String::isNotEmpty)
         val itemId = signedId ?: entryId.trim(::isGatewayTrimChar)
         if (itemId.isEmpty()) return null
         if (itemId != groupId) {
