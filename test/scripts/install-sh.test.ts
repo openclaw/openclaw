@@ -864,6 +864,103 @@ NODE
     expect(result.stdout).toContain(`export PATH='${home}/.openclaw/tools/node/bin':"$PATH"`);
   });
 
+  it("rejects an unsupported architecture in the sourced Node fallback before provisioning", () => {
+    const tmp = tempDirs.make("openclaw-install-rpm-node-arch-");
+    const home = join(tmp, "home");
+    const fakeBin = join(tmp, "bin");
+    const cliDir = join(tmp, "cli");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(fakeBin, { recursive: true });
+    mkdirSync(cliDir, { recursive: true });
+    writeFileSync(
+      join(cliDir, "install-cli.sh"),
+      readFileSync(join(process.cwd(), "scripts/install-cli.sh")),
+    );
+    writeFileSync(
+      join(cliDir, "install-policy.sh"),
+      readFileSync(join(process.cwd(), "scripts/install-policy.sh")),
+    );
+    writeFileSync(
+      join(fakeBin, "uname"),
+      '#!/bin/bash\ncase "${1:-}" in -s) echo Linux ;; -m) echo i686 ;; *) echo Linux ;; esac\n',
+      { mode: 0o755 },
+    );
+    for (const downloader of ["curl", "wget"]) {
+      writeFileSync(
+        join(fakeBin, downloader),
+        "#!/bin/bash\necho unexpected-download >&2\nexit 94\n",
+        { mode: 0o755 },
+      );
+    }
+
+    const envSetup = `
+        set -euo pipefail
+        source "${SCRIPT_PATH}"
+        HOME=${JSON.stringify(home)}
+        SHELL=/bin/bash
+        OS=linux
+        PATH=${JSON.stringify(`${fakeBin}:/usr/bin:/bin`)}
+        export HOME SHELL OS PATH
+        unset TMPDIR
+    `;
+    const overrides = `
+        mktempfile() { printf -v "$1" '%s' ${JSON.stringify(join(cliDir, "install-cli.sh"))}; }
+        download_validated_script() { :; }
+        run_required_step() { shift; "$@" || exit 1; }
+        ui_info() { printf 'info:%s\\n' "$*"; }
+        ui_success() { printf 'success:%s\\n' "$*"; }
+    `;
+    const result = runInstallShell(
+      `${envSetup}${overrides}
+        install_node_with_user_prefix
+      `,
+      { TERM: "dumb" },
+    );
+
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stdout + result.stderr).toContain(
+      "Unsupported architecture: i686. Use a 64-bit x64 or arm64 host, then rerun the installer.",
+    );
+    expect(result.stdout + result.stderr).not.toContain("unexpected-download");
+    expect(existsSync(join(home, ".openclaw", "tools"))).toBe(false);
+
+    const candidateBin = join(home, ".openclaw", "tools", "node-v24.24.0", "bin");
+    mkdirSync(candidateBin, { recursive: true });
+    writeFileSync(
+      join(candidateBin, "node"),
+      '#!/bin/bash\nif [[ "$1" == -v ]]; then echo v24.24.0; exit 0; fi\nexit 0\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(candidateBin, "npm"),
+      `#!/bin/bash
+: > "$HOME/npm-probed"
+if [[ "$1" == --version ]]; then echo 11.17.0; exit 0; fi
+cache=""
+while (($#)); do
+  if [[ "$1" == --cache ]]; then cache="$2"; shift 2; else shift; fi
+done
+mkdir -p "$cache"
+exit 1
+`,
+      { mode: 0o755 },
+    );
+    const candidateResult = runInstallShell(
+      `${envSetup}${overrides}
+        install_node_with_user_prefix
+      `,
+      { TERM: "dumb" },
+    );
+
+    expect(candidateResult.status, candidateResult.stdout + candidateResult.stderr).toBe(1);
+    expect(candidateResult.stdout + candidateResult.stderr).toContain(
+      "Unsupported architecture: i686. Use a 64-bit x64 or arm64 host, then rerun the installer.",
+    );
+    expect(candidateResult.stdout + candidateResult.stderr).not.toContain("unexpected-download");
+    expect(existsSync(join(home, "npm-probed"))).toBe(true);
+    expect(existsSync(join(home, ".npm"))).toBe(false);
+  });
+
   it.each([
     { stage: "Configuring NodeSource repository", code: 64 },
     { stage: "Installing Node.js", code: 65 },

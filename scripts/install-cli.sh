@@ -311,12 +311,9 @@ prepare_tmpdir() {
     fi
     fallback=1
   fi
+  TMPDIR_FALLBACK="$fallback"
   TMPFILES+=("$tmp")
   export TMPDIR="$tmp"
-  if [[ "$fallback" -eq 1 ]]; then
-    emit_json step name temporary-directory status warn reason using-fallback
-    log "Using a private directory under /tmp because TMPDIR is unavailable."
-  fi
 }
 
 require_bin() {
@@ -501,7 +498,7 @@ os_detect() {
     Darwin) echo "darwin" ;;
     Linux) echo "linux" ;;
     FreeBSD) echo "freebsd" ;;
-    *) fail "Unsupported OS: $os" ;;
+    *) fail "Unsupported OS: $os. This installer supports macOS, Linux (including WSL), and FreeBSD. On Windows, use: iwr -useb https://openclaw.ai/install.ps1 | iex" ;;
   esac
 }
 
@@ -512,7 +509,7 @@ arch_detect() {
     arm64|aarch64) echo "arm64" ;;
     armv7|armv7l) echo "armv7l" ;;
     x86_64|amd64) echo "x64" ;;
-    *) fail "Unsupported architecture: $arch" ;;
+    *) echo "$arch" ;;
   esac
 }
 
@@ -522,6 +519,39 @@ select_node_version_for_platform() {
   if [[ "$os" == "linux" && "$arch" == "armv7l" ]]; then
     fail "Linux ARMv7 is unsupported: official Node 24+ binaries are unavailable. Use a 64-bit OS on compatible hardware or another supported host."
   fi
+  if ! node_version_is_supported "$NODE_VERSION"; then
+    fail "Node ${NODE_VERSION} is unsupported; use ${SUPPORTED_NODE_VERSION_LABEL}."
+  fi
+}
+
+require_supported_archive_platform() {
+  local os="$1"
+  local arch="$2"
+  case "$os-$arch" in
+    darwin-arm64|darwin-x64|linux-arm64|linux-x64) return 0 ;;
+  esac
+  if [[ "$os" == "freebsd" ]]; then
+    return 0
+  fi
+  if [[ "$os" == "linux" ]] && command -v apk >/dev/null 2>&1 && is_musl_linux; then
+    return 0
+  fi
+  if [[ -x "$(node_dir)/bin/node" && -x "$(node_dir)/bin/npm" ]]; then
+    PRIVATE_NODE_PREFLIGHT_STATE="pending"
+    return 0
+  fi
+  fail "Unsupported architecture: $arch. Use a 64-bit x64 or arm64 host, then rerun the installer."
+}
+
+resolve_private_node_preflight() {
+  local arch="$1"
+  if [[ "${PRIVATE_NODE_PREFLIGHT_STATE:-}" != "pending" ]]; then
+    return 0
+  fi
+  if ! private_node_is_usable "$(node_dir)"; then
+    fail "Unsupported architecture: ${arch}. Use a 64-bit x64 or arm64 host, then rerun the installer."
+  fi
+  PRIVATE_NODE_PREFLIGHT_STATE="ready"
 }
 
 node_dir() {
@@ -953,10 +983,18 @@ install_node() {
   local actual_sha
 
   select_node_version_for_platform "$os" "$arch"
-  if ! node_version_is_supported "$NODE_VERSION"; then
-    fail "Node ${NODE_VERSION} is unsupported; use ${SUPPORTED_NODE_VERSION_LABEL}."
-  fi
   dir="$(node_dir)"
+  if [[ "${PRIVATE_NODE_PREFLIGHT_STATE:-}" != "ready" ]]; then
+    require_supported_archive_platform "$os" "$arch"
+    if [[ "${PRIVATE_NODE_PREFLIGHT_STATE:-}" == "pending" ]]; then
+      prepare_tmpdir
+      resolve_private_node_preflight "$arch"
+      if [[ "$TMPDIR_FALLBACK" -eq 1 ]]; then
+        emit_json step name temporary-directory status warn reason using-fallback
+        log "Using a private directory under /tmp because TMPDIR is unavailable."
+      fi
+    fi
+  fi
 
   if [[ "$os" == "freebsd" ]]; then
     if [[ "$NODE_ONLY" -eq 1 ]]; then
@@ -986,7 +1024,7 @@ install_node() {
     return
   fi
 
-  if private_node_is_usable "$dir"; then
+  if [[ "${PRIVATE_NODE_PREFLIGHT_STATE:-}" == "ready" ]] || private_node_is_usable "$dir"; then
     ln -sfn "$dir" "${PREFIX}/tools/node"
     emit_json step name node status skip path "$dir"
     warn_node_security_patch "$("$(node_bin)" -v)"
@@ -1449,6 +1487,8 @@ refresh_gateway_service_if_loaded() {
 
 main() {
   parse_args "$@"
+  PRIVATE_NODE_PREFLIGHT_STATE=""
+  TMPDIR_FALLBACK=0
   if [[ "$JSON" -eq 1 ]]; then
 
     exec 3>&1 1>&2
@@ -1459,19 +1499,29 @@ main() {
     fail "Unknown install method: ${INSTALL_METHOD} (use npm or git)"
   fi
 
+  local detected_os detected_arch
+  detected_os="$(os_detect)" || { log "$detected_os"; exit 1; }
+  detected_arch="$(arch_detect)"
 
-  if [[ "$NODE_ONLY" -eq 0 && "$INSTALL_METHOD" == "git" && "$(os_detect)" == "freebsd" ]]; then
+  if [[ "$NODE_ONLY" -eq 0 && "$INSTALL_METHOD" == "git" && "$detected_os" == "freebsd" ]]; then
     fail_freebsd_source_install
   fi
   PREFIX="$(resolve_installer_path "$PREFIX")"
+  if [[ "$NODE_ONLY" -eq 1 ]] && is_musl_linux; then
+    fail "Private Node.js recovery is unavailable on musl Linux; update Node.js with your system package manager."
+  fi
+  select_node_version_for_platform "$detected_os" "$detected_arch"
+  require_supported_archive_platform "$detected_os" "$detected_arch"
   local original_tmpdir="${TMPDIR-}" original_tmpdir_set="${TMPDIR+x}"
   local TMPDIR="$original_tmpdir"
   prepare_tmpdir
+  resolve_private_node_preflight "$detected_arch"
+  if [[ "$TMPDIR_FALLBACK" -eq 1 ]]; then
+    emit_json step name temporary-directory status warn reason using-fallback
+    log "Using a private directory under /tmp because TMPDIR is unavailable."
+  fi
   if [[ "$NODE_ONLY" -eq 1 ]]; then
-    if is_musl_linux; then
-      fail "Private Node.js recovery is unavailable on musl Linux; update Node.js with your system package manager."
-    fi
-    install_node "$(os_detect)" "$(arch_detect)"
+    install_node "$detected_os" "$detected_arch"
     return
   fi
   GIT_DIR="$(resolve_installer_path "$GIT_DIR")"
@@ -1484,7 +1534,6 @@ main() {
     preflight_fresh_git_disk_space "$GIT_DIR"
   fi
 
-  select_node_version_for_platform "$(os_detect)" "$(arch_detect)"
   local original_path="${PATH-}"
   PATH="$(node_dir)/bin:${PREFIX}/bin:${PATH}"
   export PATH
@@ -1492,7 +1541,7 @@ main() {
   if [[ "$INSTALL_METHOD" == "git" ]]; then
     install_openclaw_from_git "$GIT_DIR"
   else
-    install_node "$(os_detect)" "$(arch_detect)"
+    install_node "$detected_os" "$detected_arch"
     if [[ "$RUNTIME_ONLY" -eq 0 ]]; then
       ensure_git
     fi

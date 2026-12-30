@@ -145,14 +145,25 @@ describe("install-cli.sh", () => {
     "reuses compatible private Node %s with one stderr security warning when needed",
     (version) => {
       const f = makeFixture("node-security-warning");
+      const npmLog = join(f.root, "npm.log");
       f.node(`prefix/tools/node-v${version}/bin/node`, `v${version}`);
-      f.shell(`prefix/tools/node-v${version}/bin/npm`, "exit 0");
-      const result = f.run(`
+      f.shell(
+        `prefix/tools/node-v${version}/bin/npm`,
+        `
+        if [[ " $* " == *" --version "* ]]; then exit 0; fi
+        printf '%s\\n' "$*" >> "$NPM_LOG"
+        exit 0
+      `,
+      );
+      const result = f.run(
+        `
         PREFIX="$ROOT/prefix" NODE_VERSION=${version} NODE_VERSION_REQUESTED=1 JSON=1
         download_file() { echo 'unexpected runtime download' >&2; exit 91; }
         install_node darwin arm64
         install_node darwin arm64
-      `);
+      `,
+        { NPM_LOG: npmLog },
+      );
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(
         result.stdout
@@ -170,6 +181,17 @@ describe("install-cli.sh", () => {
         expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
         expect(result.stderr).toContain("Node 24.24.0+ on the 24.x line or Node 26.15.1+");
       }
+      const routeResult = f.run(
+        `
+        PREFIX="$ROOT/prefix" NODE_VERSION=${version} NODE_VERSION_REQUESTED=1 JSON=1
+        uname() { case "$1" in -s) echo Linux ;; -m) echo i686 ;; esac; }
+        is_musl_linux() { return 1; }
+        main --json --node-only --prefix "$ROOT/prefix"
+      `,
+        { NPM_LOG: npmLog },
+      );
+      expect(routeResult.status, routeResult.stdout + routeResult.stderr).toBe(0);
+      expect(readFileSync(npmLog, "utf8").trim().split("\n").filter(Boolean)).toHaveLength(3);
     },
   );
 
@@ -482,6 +504,7 @@ fs.writeFileSync(path.join(process.env.ROOT, "temporary-storage.json"), JSON.str
           },
         );
         expect(result.status, result.stdout + result.stderr).toBe(downloadFails ? 42 : 0);
+        expect(result.stdout.includes('"name":"temporary-directory"')).toBe(tempBase === "file");
         expect(lstatSync(root).mode & 0o777).toBe(0o775);
         for (const directory of [join(root, "nested"), prefix, join(prefix, "tools")]) {
           expect(lstatSync(directory).mode & 0o777, directory).toBe(0o700);
@@ -1871,6 +1894,12 @@ esac
       "unexpected-node-install",
     ],
     [
+      "musl recovery with unsupported Node version",
+      "is_musl_linux() { return 0; }; install_node() { echo unexpected-node-install; }; main --node-only --node-version 22.22.0",
+      "Private Node.js recovery is unavailable on musl Linux; update Node.js with your system package manager.",
+      "Node 22.22.0 is unsupported",
+    ],
+    [
       "ARMv7",
       "NODE_VERSION_REQUESTED=1; os_detect() { echo linux; }; arch_detect() { echo armv7l; }; install_node() { echo unexpected-install; }; main",
       "Linux ARMv7 is unsupported: official Node 24+ binaries are unavailable",
@@ -1906,6 +1935,121 @@ esac
       "Missing downloader (curl or wget required). Install curl or wget with your system package manager, then rerun the installer.",
       "",
     ],
+    [
+      "unsupported OS",
+      'uname() { case "$1" in -s) echo TestOS ;; -m) echo x86_64 ;; esac; }; install_node() { echo unexpected-install; }; main --node-only --prefix "$HOME/prefix"',
+      "Unsupported OS: TestOS. This installer supports macOS, Linux (including WSL), and FreeBSD. On Windows, use: iwr -useb https://openclaw.ai/install.ps1 | iex",
+      "unexpected-install",
+    ],
+    [
+      "unsupported architecture",
+      'uname() { case "$1" in -s) echo Linux ;; -m) echo riscv64 ;; esac; }; : > "$HOME/tmpdir-file"; TMPDIR="$HOME/tmpdir-file"; prepare_tmpdir() { echo unexpected-temporary-setup; exit 91; }; download_file() { echo unexpected-download; }; main --json --node-only --prefix "$HOME/prefix"',
+      "Unsupported architecture: riscv64. Use a 64-bit x64 or arm64 host, then rerun the installer.",
+      "unexpected-download",
+    ],
+    [
+      "unsupported architecture before git setup",
+      'uname() { case "$1" in -s) echo Linux ;; -m) echo riscv64 ;; esac; }; : > "$HOME/tmpdir-file"; TMPDIR="$HOME/tmpdir-file"; prepare_tmpdir() { echo unexpected-temporary-setup; exit 91; }; preflight_fresh_git_disk_space() { echo unexpected-disk-preflight; exit 92; }; install_openclaw_from_git() { echo unexpected-clone; exit 93; }; main --json --git --prefix "$HOME/prefix" --git-dir "$HOME/checkout"',
+      "Unsupported architecture: riscv64. Use a 64-bit x64 or arm64 host, then rerun the installer.",
+      "unexpected-clone",
+    ],
+    [
+      "unsupported architecture with an unusable private Node",
+      `
+        mkdir -p "$HOME/prefix/tools/node-v24.24.0/bin"
+        cat > "$HOME/prefix/tools/node-v24.24.0/bin/node" <<'NODE'
+#!/bin/bash
+if [[ "$1" == -v ]]; then echo v24.24.0; exit 0; fi
+if [[ "$1" == -e ]]; then exit 0; fi
+exit 0
+NODE
+        cat > "$HOME/prefix/tools/node-v24.24.0/bin/npm" <<'NPM'
+#!/bin/bash
+cache=""
+if [[ "$1" == --version ]]; then echo 11.17.0; exit 0; fi
+while (($#)); do
+  if [[ "$1" == --cache ]]; then cache="$2"; shift 2; else shift; fi
+done
+mkdir -p "$cache"
+exit 1
+NPM
+        chmod +x "$HOME/prefix/tools/node-v24.24.0/bin/node" "$HOME/prefix/tools/node-v24.24.0/bin/npm"
+        unset TMPDIR
+        uname() { case "$1" in -s) echo Linux ;; -m) echo riscv64 ;; esac; }
+        set +e
+        ( trap cleanup_tmpfiles EXIT; main --json --node-only --prefix "$HOME/prefix" ); status=$?
+        if [[ -e "$HOME/.npm" ]]; then echo unexpected-home-cache >&2; fi
+        exit "$status"
+      `,
+      "Unsupported architecture: riscv64. Use a 64-bit x64 or arm64 host, then rerun the installer.",
+      "unexpected-home-cache",
+    ],
+    [
+      "unsupported architecture with an unusable private Node and file TMPDIR",
+      `
+        mkdir -p "$HOME/prefix/tools/node-v24.24.0/bin"
+        cat > "$HOME/prefix/tools/node-v24.24.0/bin/node" <<'NODE'
+#!/bin/bash
+if [[ "$1" == -v ]]; then echo v24.24.0; exit 0; fi
+if [[ "$1" == -e ]]; then exit 0; fi
+exit 0
+NODE
+        cat > "$HOME/prefix/tools/node-v24.24.0/bin/npm" <<'NPM'
+#!/bin/bash
+cache=""
+if [[ "$1" == --version ]]; then echo 11.17.0; exit 0; fi
+while (($#)); do
+  if [[ "$1" == --cache ]]; then cache="$2"; shift 2; else shift; fi
+done
+mkdir -p "$cache"
+exit 1
+NPM
+        chmod +x "$HOME/prefix/tools/node-v24.24.0/bin/node" "$HOME/prefix/tools/node-v24.24.0/bin/npm"
+        : > "$HOME/tmpdir-file"
+        TMPDIR="$HOME/tmpdir-file"
+        uname() { case "$1" in -s) echo Linux ;; -m) echo riscv64 ;; esac; }
+        main --json --node-only --prefix "$HOME/prefix"
+      `,
+      "Unsupported architecture: riscv64. Use a 64-bit x64 or arm64 host, then rerun the installer.",
+      "temporary-directory",
+    ],
+    [
+      "unsupported Node version before private Node probe",
+      `
+        mkdir -p "$HOME/prefix/tools/node-v22.22.0/bin"
+        cat > "$HOME/prefix/tools/node-v22.22.0/bin/node" <<'NODE'
+#!/bin/bash
+: > "$HOME/node-executed"
+if [[ "$1" == -v ]]; then echo v22.22.0; exit 0; fi
+if [[ "$1" == -e ]]; then exit 0; fi
+exit 0
+NODE
+        cat > "$HOME/prefix/tools/node-v22.22.0/bin/npm" <<'NPM'
+#!/bin/bash
+if [[ "$1" == --version ]]; then echo 10.0.0; exit 0; fi
+exit 0
+NPM
+        chmod +x "$HOME/prefix/tools/node-v22.22.0/bin/node" "$HOME/prefix/tools/node-v22.22.0/bin/npm"
+        uname() { case "$1" in -s) echo Linux ;; -m) echo riscv64 ;; esac; }
+        set +e
+        ( main --json --node-only --node-version 22.22.0 --prefix "$HOME/prefix" )
+        status=$?
+        if [[ -e "$HOME/node-executed" ]]; then echo NODE_EXECUTED; fi
+        exit "$status"
+      `,
+      "Node 22.22.0 is unsupported; use Node 24.16.0+ or Node 26.1.0+.",
+      "NODE_EXECUTED",
+    ],
+    [
+      "unsupported Node version before git setup",
+      `
+        preflight_fresh_git_disk_space() { echo unexpected-git-preflight; }
+        install_openclaw_from_git() { echo unexpected-git-install; exit 93; }
+        main --json --git --node-version 22.22.0 --prefix "$HOME/prefix" --git-dir "$HOME/checkout"
+      `,
+      "Node 22.22.0 is unsupported; use Node 24.16.0+ or Node 26.1.0+.",
+      "unexpected-git",
+    ],
   ])("rejects %s before installation", (name, body, message, absent) => {
     const result = runInstallCliShell(body);
     expect(result.status).toBe(1);
@@ -1913,10 +2057,78 @@ esac
     if (absent) {
       expect(result.stdout + result.stderr).not.toContain(absent);
     }
+    if (name.startsWith("unsupported architecture")) {
+      expect(result.stdout.trim()).toBe(JSON.stringify({ event: "error", message }));
+    }
     if (name === "npm source target") {
       expect(result.stdout).toContain("--install-method git --version main");
     }
   });
+
+  it.each([
+    {
+      name: "Alpine",
+      osName: "Linux",
+      archRaw: "ppc64le",
+      body: `is_musl_linux() { return 0; }`,
+    },
+    {
+      name: "FreeBSD",
+      osName: "FreeBSD",
+      archRaw: "powerpc64le",
+      body: "",
+    },
+  ])(
+    "uses a packaged system Node on an architecture outside the archive mapping ($name)",
+    ({ osName, archRaw, body }) => {
+      const f = makeFixture(`system-node-${osName.toLowerCase()}`);
+      f.shell(
+        "bin/node",
+        `
+        case "$1" in
+          -v) printf 'v24.24.0\\n' ;;
+          -e) exit 0 ;;
+          -p)
+            case "$2" in
+              *process.execPath*) printf '%s\\n' "$ROOT/bin/node" ;;
+              *) printf '%s\\n' "$ROOT/bin/npm" ;;
+            esac
+            ;;
+        esac
+        exit 0
+      `,
+      );
+      f.shell("bin/npm", "exit 0");
+      f.shell("bin/apk", `printf '%s\\n' "$*" >> "$ROOT/apk.log"`);
+      f.shell("cli", `if [[ "$1" == --version ]]; then printf '2026.11.5\\n'; fi`);
+      const result = f.run(`
+        uname() { case "$1" in -s) printf '${osName}\\n' ;; -m) printf '${archRaw}\\n' ;; esac; }
+        ${body}
+        install_openclaw() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
+        ensure_git() { :; }
+        refresh_gateway_service_if_loaded() { :; }
+        export PATH="$ROOT/bin:$PATH"
+        main --json --npm --no-onboard --prefix "$ROOT/prefix"
+      `);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      const events = result.stdout
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(events).toContainEqual({
+        event: "step",
+        name: "node",
+        status: "ok",
+        method: "system",
+        version: "v24.24.0",
+      });
+      expect(existsSync(join(f.root, "apk.log"))).toBe(false);
+      expect(realpathSync(join(f.root, "prefix/tools/node/bin/node"))).toBe(
+        join(f.root, "bin/node"),
+      );
+      expect(realpathSync(join(f.root, "prefix/tools/node/bin/npm"))).toBe(join(f.root, "bin/npm"));
+    },
+  );
 
   defineInstallerNpmRetryContract(installerContract);
 
