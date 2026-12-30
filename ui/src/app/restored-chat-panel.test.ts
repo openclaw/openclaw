@@ -7,7 +7,7 @@ import { loadSettings, patchSettings } from "./settings.ts";
 const SELECTED = "agent:main:selected";
 const LINKED = "agent:main:thread:12345678-aaaa-4000-8000-000000000001";
 
-const layout = (side: "workspace" | "dashboard"): SidebarLayout => ({
+const layout = (side: "workspace" | "dashboard" | "discussion"): SidebarLayout => ({
   columns: [
     {
       id: "side-panel-column",
@@ -25,7 +25,11 @@ const layout = (side: "workspace" | "dashboard"): SidebarLayout => ({
   open: true,
 });
 
-function open(pathname: string, sessionKey: string, side: "workspace" | "dashboard" = "workspace") {
+function open(
+  pathname: string,
+  sessionKey: string,
+  side: "workspace" | "dashboard" | "discussion" = "workspace",
+) {
   history.replaceState(null, "", pathname);
   patchSettings({
     sessionKey: SELECTED,
@@ -61,8 +65,17 @@ describe("restored chat panel reservation", () => {
     expect(restoredPanelReservation("")?.conversationWidth(900)).toBe(458);
   });
 
-  it("does not reserve a panel whose availability is unknown before the handshake", () => {
-    open("/chat", SELECTED, "dashboard");
-    expect(restoredPanelReservation("")).toBeNull();
-  });
+  it.each([
+    ["dashboard", undefined, 458],
+    ["dashboard", false, 458],
+    ["dashboard", true, undefined],
+    ["discussion", undefined, 458],
+  ] as const)(
+    "reserves a saved %s as it was last shown (unavailable: %s)",
+    (side, dashboardPanelUnavailable, width) => {
+      open("/chat", SELECTED, side);
+      patchSettings({ dashboardPanelUnavailable });
+      expect(restoredPanelReservation("")?.conversationWidth(900)).toBe(width);
+    },
+  );
 });

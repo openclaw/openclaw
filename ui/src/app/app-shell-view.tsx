@@ -104,7 +104,7 @@ export function ApplicationShell(props: {
   const fittedRoute = createMemo(() => {
     props.host.shellRevision();
     const { routeId, renderedSessionKey } = props.host.routeState;
-    return `${routeId ?? ""}\n${renderedSessionKey ?? ""}`;
+    return `${routeId ?? ""}\n${String(renderedSessionKey)}`;
   });
   const fittedNavWidth = createMemo(() => {
     props.host.shellRevision();

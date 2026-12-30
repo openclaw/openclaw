@@ -6,8 +6,6 @@ import { sidebarConversationProjection } from "../pages/chat/sidebar-layout-geom
 import { closeSlot } from "../pages/chat/sidebar-layout.ts";
 import { loadSettings, type UiSettings } from "./settings.ts";
 
-const SLOTS_UNKNOWN_BEFORE_HANDSHAKE = ["companion", "dashboard", "discussion"] as const;
-
 function linkedSessionKey(basePath: string, settings: UiSettings): string | undefined {
   const target = sessionRefFromPath(location.pathname, basePath);
   if (!target) {
@@ -27,7 +25,7 @@ function linkedSessionKey(basePath: string, settings: UiSettings): string | unde
 export function restoredPanelReservation(
   basePath: string,
   routedSessionKey?: string | null,
-): ChatPanelReservation | null | undefined {
+): (ChatPanelReservation & { readonly sessionKey: string }) | null | undefined {
   const settings = loadSettings();
   const sessionKey = routedSessionKey || linkedSessionKey(basePath, settings);
   if (!sessionKey) {
@@ -37,12 +35,19 @@ export function restoredPanelReservation(
   if (!saved || settings.chatSplitLayout) {
     return null;
   }
-  const layout = SLOTS_UNKNOWN_BEFORE_HANDSHAKE.reduce(closeSlot, saved);
+  const presented = closeSlot(saved, "companion");
+  const layout = settings.dashboardPanelUnavailable ? closeSlot(presented, "dashboard") : presented;
   const conversationWidth = sidebarConversationProjection(
     layout,
     parseCatalogSessionKey(sessionKey) ? undefined : "desktop",
   );
   return conversationWidth
-    ? { paneWidth: (width) => width, paneKey: "restored", conversationWidth, key: saved }
+    ? {
+        paneWidth: (width) => width,
+        paneKey: "restored",
+        conversationWidth,
+        key: saved,
+        sessionKey,
+      }
     : null;
 }

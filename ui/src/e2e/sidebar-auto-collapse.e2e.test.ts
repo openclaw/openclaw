@@ -3,7 +3,10 @@ import { expect, it } from "vitest";
 import { HOME_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
 import type { SidebarLayout } from "../pages/chat/sidebar-layout-types.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
-import { controlUiBundledGatewayUrl } from "../test-helpers/control-ui-e2e-session-urls.ts";
+import {
+  controlUiBundledGatewayUrl,
+  controlUiBundledSettingsStorageKey,
+} from "../test-helpers/control-ui-e2e-session-urls.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
@@ -81,6 +84,17 @@ async function openChat(page: Page, sessionKey = SESSION_KEY) {
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   await page.locator(".agent-chat__composer-shell").first().waitFor();
+}
+
+async function seedChatSettingsOnce(page: Page, settings: object) {
+  await page.addInitScript(
+    ({ key, value }) => {
+      if (!localStorage.getItem(key)) {
+        localStorage.setItem(key, JSON.stringify(value));
+      }
+    },
+    { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), value: settings },
+  );
 }
 
 async function recordSidebarCollapse(page: Page) {
@@ -849,6 +863,7 @@ suite.define(() => {
         async ({ page }) => {
           await recordSidebarCollapse(page);
           await seedChatSettings(page, suite.server.baseUrl, {
+            dashboardPanelUnavailable: true,
             sidebarSessionLayouts: { [SESSION_KEY]: sideLayout("conversation", "dashboard", 430) },
           });
           await openChat(page);
@@ -944,6 +959,84 @@ suite.define(() => {
       },
     );
   });
+
+  it("reopens Sessions when a saved chat link resolves without a pane", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 991, height: HEIGHT } },
+      async ({ page }) => {
+        const missing = "agent:main:selected";
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [missing]: conversationMain(430) },
+        });
+        await installMockGateway(page, {
+          sessionKey: SESSION_KEY,
+          sessions: [
+            { key: SESSION_KEY, label: "Release notes", kind: "direct", updatedAt: Date.now() },
+          ],
+          featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, missing));
+        await page.getByText("Session not found").first().waitFor();
+        await expectSidebar(page, "open");
+        expect(await page.locator("openclaw-chat-pane").count()).toBe(0);
+      },
+    );
+  });
+
+  it.each([
+    { width: 960, available: true },
+    { width: 991, available: true },
+    { width: 960, available: false },
+    { width: 991, available: false },
+  ])(
+    "reloads a saved Dashboard at $width px without shifting when available is $available",
+    async ({ width, available }) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width, height: HEIGHT } },
+        async ({ page }) => {
+          await page.addInitScript(() => {
+            const store = window as unknown as { layoutShift: number };
+            store.layoutShift = 0;
+            new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                store.layoutShift += (entry as unknown as { value: number }).value;
+              }
+            }).observe({ type: "layout-shift", buffered: true });
+          });
+          await seedChatSettingsOnce(page, {
+            sidebarSessionLayouts: { [SESSION_KEY]: sideLayout("conversation", "dashboard", 430) },
+          });
+          await installMockGateway(page, {
+            sessionKey: SESSION_KEY,
+            sessions: [
+              { key: SESSION_KEY, label: "Release notes", kind: "direct", updatedAt: Date.now() },
+            ],
+            featureMethods: [
+              "chat.metadata",
+              "chat.startup",
+              "chat.history",
+              "chat.send",
+              ...(available ? ["board.get"] : []),
+            ],
+            methodResponses: {
+              "board.get": { sessionKey: SESSION_KEY, tabs: [], widgets: [], revision: 1 },
+            },
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, SESSION_KEY));
+          await page.locator(".agent-chat__composer-shell").first().waitFor();
+          await expectSidebar(page, available ? "collapsed" : "open");
+          await page.waitForTimeout(1000);
+          await page.reload();
+          await page.locator(".agent-chat__composer-shell").first().waitFor();
+          await expectSidebar(page, available ? "collapsed" : "open");
+          await page.waitForTimeout(2000);
+          expect(
+            await page.evaluate(() => (window as unknown as { layoutShift: number }).layoutShift),
+          ).toBeLessThan(0.01);
+        },
+      );
+    },
+  );
 
   it("keeps a sidebar the user collapsed closed when the window widens", async () => {
     await suite.withPage(
