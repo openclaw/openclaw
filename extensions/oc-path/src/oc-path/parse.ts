@@ -109,7 +109,10 @@ function detectFrontmatter(lines: readonly string[]): FrontmatterRange | null {
       const key = expectDefined(m[1], "frontmatter key capture");
       const capture = expectDefined(m[2], "frontmatter value capture").trim();
       const value =
-        capture === "" || capture.startsWith("#") || BLOCK_SCALAR_HEADER_RE.test(capture)
+        capture === "" ||
+        capture.startsWith("#") ||
+        (/^[&!]/.test(capture) && /[ \t]#/.test(capture)) ||
+        BLOCK_SCALAR_HEADER_RE.test(capture)
           ? (readIndentedValue(frontmatter, offset) ?? unquote(capture))
           : unquote(capture);
       entries.push({ key, value, line: offset + 2 });
@@ -122,7 +125,12 @@ const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]?\d*|\d*[+-]?)\s*(?:#.*)?$/;
 
 function readIndentedValue(lines: readonly string[], keyIndex: number): string | undefined {
   const rest = lines.slice(keyIndex + 1);
-  const stop = rest.findIndex((next) => next !== "" && !/^\s/.test(next));
+  const sequenceItem = /^-(?:\s|$)/;
+  const first = rest.find((line) => !/^\s*(?:#|$)/.test(line));
+  const indentless = first !== undefined && sequenceItem.test(first);
+  const stop = rest.findIndex(
+    (next) => next !== "" && !/^[\s#]/.test(next) && !(indentless && sequenceItem.test(next)),
+  );
   const tail = stop === -1 ? rest : rest.slice(0, stop);
   const source = `${lines[keyIndex]}\n${tail.join("\n")}\n`;
   const doc = parseDocument(source, { prettyErrors: false, keepSourceTokens: true });
@@ -134,27 +142,24 @@ function frontmatterText({ key, value, srcToken }: Pair, source: string, capture
   if (isScalar(value)) {
     return scalarText(value);
   }
+  const firstBreak = srcToken?.sep?.find((t) => t.type === "comment" || t.type === "newline");
+  const comment = firstBreak?.type === "comment" ? firstBreak : undefined;
   if (isCollection(value) && value.flow && value.range && isScalar(key) && key.range) {
-    if (!value.commentBefore) {
-      return source
-        .slice(key.range[1], value.range[1])
-        .replace(/^\s*:\s*/, "")
-        .trimEnd();
-    }
-    const props =
-      srcToken?.sep?.filter((t) => t.type === "anchor" || t.type === "tag").map((t) => t.source) ??
-      [];
-    return [...props, source.slice(value.range[0], value.range[1])].join(" ");
+    const raw = comment
+      ? source.slice(key.range[1], comment.offset).trimEnd() +
+        source.slice(comment.offset + comment.source.length, value.range[1])
+      : source.slice(key.range[1], value.range[1]);
+    return raw.replace(/^\s*:\s*/, "").trimEnd();
   }
-  if (isCollection(value)) {
-    value.commentBefore = null;
+  if (isCollection(value) && comment) {
+    value.commentBefore = value.commentBefore?.split("\n").slice(1).join("\n") || null;
   } else if (capture) {
     return unquote(capture);
   }
   try {
     return stringify(value, { verifyAliasOrder: false }).trimEnd();
   } catch {
-    return isCollection(value) && value.range && (!capture || capture.startsWith("#"))
+    return isCollection(value) && value.range
       ? source.slice(value.range[0], value.range[1]).trimEnd()
       : unquote(capture);
   }

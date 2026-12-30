@@ -25,15 +25,21 @@ describe("parseMd", () => {
     ["{name: alice,\n  role: admin}", "{name: alice,\n  role: admin}", "inline"],
     ['["a#b", bob] # note', '["a#b", bob]', "inline"],
     ["&team\u00a0east\n  - Alice", "&team\u00a0east", "inline"],
-    ["&team\u00a0#east # reviewers\n  [Alice, Bob]", "&team\u00a0#east [Alice, Bob]", "inline"],
+    ["&team\u00a0#east # reviewers\n  [Alice, Bob]", "&team\u00a0#east\n  [Alice, Bob]"],
     ["# reviewers\n  - &team\u00a0east Alice", "- &team\u00a0east Alice", "inline"],
     ["# reviewers\n  - alice\n  - bob", "- alice\n- bob"],
     ["# workflow\n  build: fast\n  test: full", "build: fast\ntest: full"],
     ['# on call\n  ["a#b", bob] # note', '["a#b", bob]'],
-    ["&ids # members\n  [*person, bob]", "&ids [*person, bob]", "inline"],
-    ["\n  # members\n  - *person", "- *person", "inline"],
-    ["&ids\n  - alice", "&ids\n- alice", "inline"],
-    ["!!seq\n  - alice", "!!seq\n- alice", "inline"],
+    ["&ids # members\n  [*person, bob]", "&ids\n  [*person, bob]"],
+    ["\n  # members\n  - *person", "# members\n- *person", "inline"],
+    ["&ids\n  - alice", "&ids", "inline"],
+    ["!!seq\n  - alice", "", "inline"],
+    ["&ids # reviewers\n  - Alice", "&ids\n- Alice"],
+    ["# reviewers\n# team\n  - Alice", "# team\n- Alice"],
+    ["# reviewers\n  # team\n  - Alice", "# team\n- Alice"],
+    ["&ids  !!seq # reviewers\n  [Alice, Bob]", "&ids  !!seq\n  [Alice, Bob]"],
+    ["# reviewers\n  # team\n  [Alice, Bob]", "# team\n  [Alice, Bob]"],
+    ["# reviewers\n- Alice\n- Bob", "- Alice\n- Bob"],
     ["&ids [alice, bob]", "&ids [alice, bob]", "inline"],
     ["!!seq [alice, bob]", "!!seq [alice, bob]", "inline"],
     ["alpha\n  beta", "alpha beta", "inline"],
@@ -53,6 +59,15 @@ describe("parseMd", () => {
       expect(ast.raw).toBe(raw);
     }
   });
+  it.each([
+    ["  role: admin", "role: admin"],
+    ["  - Alice", "- Alice"],
+  ])("stops before a stray top-level sequence after %s", (field, value) => {
+    expect(parseMd("---\nnote: # staff\n" + field + "\n- stray\n---\n").frontmatter).toEqual([
+      { key: "note", value, line: 2 },
+    ]);
+  });
+
   it("reads nested flow collections through their outer delimiter across line endings", () => {
     let seed = 199739;
     const next = (limit: number) => {
