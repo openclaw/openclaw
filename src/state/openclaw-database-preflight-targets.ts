@@ -19,6 +19,7 @@ import type {
   AgentDeletionJournalDisposition,
   AgentDeletionJournalPurpose,
 } from "./agent-deletion-journal.types.js";
+import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import {
   createOpenClawAgentDatabasePathMatcher,
   isPersistentOpenClawAgentDatabasePath,
@@ -146,13 +147,16 @@ export function collectAgentDatabasePreflightTargets(options: {
         : options.configuredAgentDatabaseTargets;
   }
   if (purpose === "maintenance" && options.configuredAgentDatabaseTargets !== undefined) {
-    const discovery = discoverAgentDatabaseMigrationTargets({
-      schemaInventoryOnly: options.schemaInventoryOnly,
-      env: options.env,
-      configuredAgentDatabaseTargets: configuredTargets,
-      registeredAgentDatabases: registeredDatabases,
-      deletionJournal,
-    });
+    const discover = () =>
+      discoverAgentDatabaseMigrationTargets({
+        env: options.env,
+        configuredAgentDatabaseTargets: configuredTargets,
+        registeredAgentDatabases: registeredDatabases,
+        deletionJournal,
+      });
+    const discovery = options.schemaInventoryOnly
+      ? withArtifactPreservingStateReads(discover, { agentDatabases: true })
+      : discover();
     preparedDiscovery = {
       stateDir: resolveStateDir(options.env),
       configuredAgentDatabaseTargets: configuredTargets,
