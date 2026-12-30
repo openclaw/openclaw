@@ -82,7 +82,7 @@ import {
   isAmbiguousShellScriptPath,
   resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
-import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
+import { analyzeWindowsShellCommand, stripWindowsShellWrapper } from "./windows-shell-command.js";
 
 function hasShellLineContinuation(command: string): boolean {
   return /\\(?:\r\n|\n|\r)/.test(command);
@@ -1012,6 +1012,26 @@ async function matchRetainedShellLaunchers(
     matches.push({ ...match, resolvedPath: execution.resolvedRealPath });
   }
   return matches;
+}
+
+export function matchesWindowsPowerShellScriptRule(
+  segments: readonly ExecCommandSegment[],
+  cwd: string | undefined,
+  rule: AllowAlwaysPattern,
+): boolean {
+  const [segment] = segments;
+  const raw = segment?.raw?.trim();
+  if (!cwd || segments.length !== 1 || !segment || !raw || stripWindowsShellWrapper(raw) !== raw) {
+    return false;
+  }
+  const { argv } = segment;
+  const file = resolvePowerShellFileOperand(argv, "win32");
+  return (
+    file?.noProfile === true &&
+    path.win32.isAbsolute(argv[0] ?? "") &&
+    path.win32.resolve(cwd, file.token) === rule.pattern &&
+    buildCwdBoundHashedArgPattern(argv.slice(file.index), cwd, "win32") === rule.argPattern
+  );
 }
 
 async function resolveShellScriptCandidate(

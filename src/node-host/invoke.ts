@@ -19,7 +19,9 @@ import {
   analyzeArgvCommand,
   createExecApprovalPolicySnapshot,
   ensureExecApprovalsSnapshot,
+  evaluateShellAllowlistWithAuthorization,
   getLegacyExecApprovalsAgentError,
+  matchesWindowsPowerShellScriptRule,
   minSecurity,
   maxAsk,
   normalizeExecApprovals,
@@ -29,6 +31,7 @@ import {
   resolveExecApprovalsFromFile,
   updateExecApprovals,
   type ExecAsk,
+  type ExecAllowlistEntry,
   type ExecCommandSegment,
   type ExecApprovalsFile,
   type ExecApprovalsSnapshot,
@@ -47,6 +50,7 @@ import {
   NODE_TERMINAL_UPLOAD_COMMAND,
   NODE_WORKER_DESKTOP_COMPUTER_COMMAND,
 } from "../infra/node-commands.js";
+import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { requiresFullPowerShellArgv } from "../infra/system-run-command.js";
 import { stageTerminalUpload } from "../infra/terminal-file-upload.js";
 import { logWarn } from "../logger.js";
@@ -118,6 +122,7 @@ function resolveNodeSkillCwdParam<T extends { cwd?: unknown }>(params: T, nodeId
 
 async function buildSystemRunAllowAlwaysCoverage(params: {
   argv: string[];
+  allowlist: ExecAllowlistEntry[];
   rawCommand?: string | null;
   cwd: string | null | undefined;
   env: Record<string, string> | undefined;
@@ -131,6 +136,37 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
   let complete = true;
   if (shellWrapper?.isWrapper) {
     if (!shellWrapper.command) {
+      return { complete: false, patterns: [] };
+    }
+    if (process.platform === "win32") {
+      const transport = buildNodeShellCommand(shellWrapper.command, process.platform);
+      if (
+        !params.allowlist.some((rule) => rule.source === "allow-always") ||
+        transport.length !== params.argv.length ||
+        transport.some((arg, index) => arg !== params.argv[index])
+      ) {
+        return { complete: false, patterns: [] };
+      }
+      const evaluation = await evaluateShellAllowlistWithAuthorization({
+        command: shellWrapper.command,
+        transportArgv: params.argv,
+        allowlist: params.allowlist,
+        safeBins: new Set(),
+        cwd,
+        env: params.env,
+        platform: process.platform,
+      });
+      const rule = evaluation.segmentAllowlistEntries[0];
+      if (
+        evaluation.allowlistSatisfied &&
+        rule?.source === "allow-always" &&
+        matchesWindowsPowerShellScriptRule(evaluation.segments, cwd, rule)
+      ) {
+        return {
+          complete: true,
+          patterns: [{ pattern: rule.pattern, argPattern: rule.argPattern }],
+        };
+      }
       return { complete: false, patterns: [] };
     }
     const authorizationPlan = await planShellAuthorization({
@@ -604,6 +640,8 @@ export async function handleInvoke(
           allowAlwaysCoverage: bindApproval
             ? await buildSystemRunAllowAlwaysCoverage({
                 argv: prepared.plan.argv,
+                allowlist:
+                  execPolicy.security === "allowlist" ? execPolicy.approvals.allowlist : [],
                 rawCommand: typeof params.rawCommand === "string" ? params.rawCommand : null,
                 cwd: prepared.plan.cwd,
                 env: prepared.env,

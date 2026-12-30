@@ -91,7 +91,7 @@ function tokenizeWindowsSegment(segment: string): string[] | null {
   return tokens.length > 0 ? tokens : null;
 }
 
-function stripWindowsShellWrapper(command: string): string {
+export function stripWindowsShellWrapper(command: string): string {
   const maxDepth = 5;
   let result = command;
   for (let i = 0; i < maxDepth; i++) {

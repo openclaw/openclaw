@@ -1477,6 +1477,80 @@ it.each([true, false])("preserves snapshot-absent legacy policy access=%s", asyn
   expect(rpc.mock.calls.some(([method]) => method === "exec.approvals.node.get")).toBe(true);
 });
 
+it("requires both node coverage and the saved Windows script rule for the prepared arguments", async () => {
+  const cwd = "C:\\Reports";
+  const script = cwd + "\\report.ps1";
+  const command = formatExecCommand([
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "-NoProfile",
+    "-File",
+    script,
+    "two words",
+    "",
+  ]);
+  const rule = {
+    pattern: script,
+    argPattern: buildCwdBoundHashedArgPattern([script, "two words", ""], cwd, "win32"),
+  };
+  const policy = { security: "allowlist", ask: "off" } as const;
+  let complete = true;
+  let saved = true;
+  rpc.mockImplementation(async (method, _options, params) => {
+    if (method === "node.list") {
+      return {
+        nodes: [
+          {
+            nodeId: "node-1",
+            connected: true,
+            platform: "win32",
+            commands: ["system.run", "system.run.prepare"],
+          },
+        ],
+      };
+    }
+    if (method === "node.invoke" && params.command === "system.run.prepare") {
+      const argv = params.params.command;
+      return {
+        payload: {
+          plan: {
+            argv,
+            commandText: formatExecCommand(argv),
+            cwd,
+            agentId: "main",
+            policySnapshot: {
+              ...policy,
+              askFallback: "deny",
+              autoAllowSkills: false,
+              allowlistRules: saved ? [{ ...rule, source: "allow-always" }] : [],
+            },
+          },
+          execPolicy: policy,
+          allowAlwaysCoverage: { complete, patterns: [rule] },
+        },
+      };
+    }
+    if (method === "node.invoke" && params.command === "system.run") {
+      invokeCount++;
+      expect(params.params.command).toEqual(buildNodeShellCommand(command, "win32"));
+      expect(params.params.approved).toBeFalsy();
+      return { payload: { success: true, exitCode: 0, stdout: "report" } };
+    }
+    throw new Error("Unexpected RPC " + method);
+  });
+  const run = (text = command) => execute({ ...policy, command: text, workdir: cwd });
+  expect((await run()).details).toMatchObject({ status: "completed" });
+  await expect(run(command.replace(' ""', ""))).rejects.toThrow("allowlist miss");
+  await expect(run(command.replace("report.ps1", "other.ps1"))).rejects.toThrow("allowlist miss");
+  await expect(run(command.replace("-NoProfile ", ""))).rejects.toThrow("allowlist miss");
+  await expect(run("powershell.exe -Command " + command)).rejects.toThrow("allowlist miss");
+  complete = false;
+  await expect(run()).rejects.toThrow("allowlist miss");
+  complete = true;
+  saved = false;
+  await expect(run()).rejects.toThrow("allowlist miss");
+  expect(invokeCount).toBe(1);
+});
+
 it("does not let prepared allowlist facts survive policy revocation", async () => {
   rawPolicyReadable = false;
   saveRules([{ pattern: printfRealPath }]);
