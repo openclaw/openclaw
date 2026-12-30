@@ -122,7 +122,7 @@ export async function sendMessageMatrix(
       throw error;
     }
     throw new PlatformMessageNotDispatchedError(
-      `Matrix homeserver refused the send. Check the bot's room membership and send permissions. ${error.message}`,
+      "Matrix homeserver refused the send. Check the bot's room membership and send permissions.",
       { cause: error, retryable: false },
     );
   }
