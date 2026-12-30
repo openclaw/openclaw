@@ -556,15 +556,15 @@ export function processLineMessage(
 
   for (const span of codeSpans) {
     const code = ir.text.slice(span.start, span.end);
-    const cardCode = code.trimEnd();
-    if (!cardCode) {
+    const cardCode = code.replace(/\n$/u, "");
+    if (!cardCode.trim()) {
       continue;
     }
     if (cardCode.length > LINE_FLEX_CODE_CARD_MAX_CHARS) {
       plainTextInsertions.push({
         position: span.start,
         sourceEnd: span.end,
-        blockText: code.replace(/\n$/u, ""),
+        blockText: cardCode,
         literal: true,
       });
       continue;
