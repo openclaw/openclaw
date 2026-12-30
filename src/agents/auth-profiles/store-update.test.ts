@@ -457,6 +457,7 @@ it("leaves a shared renewal to recovery when an agent's rows cannot be read", as
     });
     await expect(
       runAuthProfileStoreUpdate({
+        envOnly: false,
         options: { sharedStoreWrite: true },
         update: ({ store }) => ({
           save: true,
