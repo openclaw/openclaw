@@ -405,8 +405,6 @@ it.for([
       sessionKey: `agent:main:dashboard:no-login-${test.delivery}`,
       preserveContent: true,
     });
-    // An auth-none Control UI socket is attributed to the Gateway owner but holds no
-    // operator authority, so only the connection identifies the requester.
     setClientProfile(fixture.client, ensureGatewayOwnerProfile("Gateway Owner"));
     fixture.client.connect.scopes = ["operator.admin"];
     fixture.params.idempotencyKey = `no-login-turn-${test.delivery}`;
@@ -468,7 +466,6 @@ it.for([
             : "pending";
       await expect.poll(outcome, { timeout: 20_000 }).toBe(test.delivery);
       release.resolve();
-      // A message that stays out of the running turn runs as its own turn afterwards.
       await expect
         .poll(() => runtime.execute.mock.calls.length, { timeout: 20_000 })
         .toBe(test.delivery === "steered" ? 1 : 2);

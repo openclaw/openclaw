@@ -105,10 +105,6 @@ export async function prepareChatSendSteerDocumentContext(input: {
     });
 }
 
-/**
- * A connection without login has no operator authority, so chat.send leaves its caller unnamed.
- * Name one that holds operator.admin as the requester its own turns record.
- */
 function nameCapturedRequester(
   caller: ReplyToolAuthorityOverlay,
   scopes: readonly string[] | undefined,
@@ -121,7 +117,6 @@ function nameCapturedRequester(
     return caller;
   }
   const named = { ...caller, senderId: requesterOrigin?.senderId ?? undefined };
-  // The same sender on another channel or account is a different requester.
   return principal(named) === requester ? named : caller;
 }
 
