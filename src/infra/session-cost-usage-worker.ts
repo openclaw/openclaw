@@ -1402,7 +1402,7 @@ export async function executeUsageCostWorker(
   const lostArchives = new Map<string, string>();
   const remainingFiles: UsageCostPendingFile[] = [];
   if (operation.sessionFiles) {
-    const displaced = new Map<string, string>();
+    const displaced = new Set<string>();
     const defer = (sessionFile: string, file: (typeof files)[number]) => {
       remainingFiles.push({
         sessionFile,
@@ -1436,13 +1436,15 @@ export async function executeUsageCostWorker(
         winner.sourcePath !== sessionFile &&
         disappearedDuringScan.has(winner.sourcePath)
       ) {
-        displaced.set(sessionFile, winner.sourcePath);
+        // Aggregate readers need the failed source to follow a queued survivor.
+        lostArchives.set(sessionFile, winner.sourcePath);
+        displaced.add(sessionFile);
       }
     }
     if (displaced.size) {
       // Retention can remove the selected winner between discovery and open.
       // Re-select the original paths together, without falling back to that winner.
-      const selectors = [...displaced.keys()];
+      const selectors = [...displaced];
       const survivors = await resolveUsageCostTranscriptFiles(selectors, access);
       for (const [index, sessionFile] of selectors.entries()) {
         const survivor = survivors[index];
@@ -1450,7 +1452,6 @@ export async function executeUsageCostWorker(
           defer(sessionFile, survivor);
         } else {
           missingTranscripts.push(sessionFile);
-          lostArchives.set(sessionFile, displaced.get(sessionFile)!);
         }
       }
     }

@@ -1355,34 +1355,68 @@ describe("usage archive identity", () => {
     },
   );
 
-  it("repairs a cold archive selector when retention removes its winner during refresh", async () => {
-    const { manager, sessionFile, sessionId } = await archiveFixture();
-    manager.appendMessage(assistant(29));
-    const winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
-    const opened: string[] = [];
-    const run = costRefreshLane.pool.run;
-    using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
-      run(input, {
-        ...options,
-        onRequest: async (value, context) => {
-          if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
-            const source = value.input.sourcePath;
-            if (source === winner || source === sessionFile) {
-              opened.push(source);
-              if (source === winner) {
-                await fs.unlink(winner);
+  it.for(["cold", "queued"] as const)(
+    "repairs a %s archive selector when retention removes its winner during refresh",
+    async (mode) => {
+      const { manager, sessionFile, sessionId } = await archiveFixture();
+      manager.appendMessage(assistant(29));
+      const winner = await writeArchive(manager, { reason: "deleted", mtime: archiveTime + 1000 });
+      const opened: string[] = [];
+      const run = costRefreshLane.pool.run;
+      using _ = vi.spyOn(costRefreshLane.pool, "run").mockImplementation((input, options) =>
+        run(input, {
+          ...options,
+          onRequest: async (value, context) => {
+            if (isRecord(value) && value.kind === "refresh-session" && isRecord(value.input)) {
+              const source = value.input.sourcePath;
+              if (source === winner || source === sessionFile) {
+                opened.push(source);
+                if (source === winner) {
+                  await fs.unlink(winner);
+                }
               }
             }
-          }
-          return options.onRequest!(value, context);
-        },
-      }),
-    );
-    const lookup = { ...usageLookup(sessionFile), sessionId };
-    await expect(sessionSummary(lookup)).resolves.toMatchObject({ sessionFile, totalTokens: 17 });
-    await expect(sessionSummary(lookup)).resolves.toMatchObject({ sessionFile, totalTokens: 17 });
-    expect(opened).toEqual([winner, sessionFile]);
-  });
+            return options.onRequest!(value, context);
+          },
+        }),
+      );
+      const lookup = { ...usageLookup(sessionFile), sessionId };
+      if (mode === "cold") {
+        await expect(sessionSummary(lookup)).resolves.toMatchObject({
+          sessionFile,
+          totalTokens: 17,
+        });
+      } else {
+        const dirty = await writeArchive(transcript(11));
+        const target = { ...main, storePath: path.join(state.sessionsDir(), "sessions.json") };
+        await withWork(async (work) => {
+          const [report, selected, deleted] = await work.track(() => {
+            requestCostUsageCacheRefresh({ ...target, sessionFiles: [dirty, sessionFile, winner] });
+            // Only the unrelated dirty file joins the whole-agent reader at first.
+            requestCostUsageCacheRefresh({ ...target, sessionFiles: [dirty], coalesce: true });
+            const read = (file: string) =>
+              cachedSessions({
+                ...main,
+                sessions: [{ sessionId, sessionFile: file }],
+                requestRefresh: false,
+              });
+            return Promise.all([
+              loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+              read(sessionFile),
+              read(winner),
+            ]);
+          });
+          expect(report.totals.totalTokens).toBe(28);
+          expect(report.cacheStatus?.status).not.toBe("partial");
+          expect(selected.summaries).toMatchObject([{ totalTokens: 17 }]);
+          expect(selected.cacheStatus.status).not.toBe("partial");
+          expect(deleted).toMatchObject({ summaries: [null], cacheStatus: { status: "partial" } });
+        });
+      }
+      await expect(sessionSummary(lookup)).resolves.toMatchObject({ sessionFile, totalTokens: 17 });
+      expect(opened).toEqual([winner, sessionFile]);
+    },
+  );
 
   it("reports a damaged archive to the requested alias without extending backoff on reuse", async () => {
     const { manager, sessionFile: older } = await archiveFixture();

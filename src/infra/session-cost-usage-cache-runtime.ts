@@ -338,10 +338,17 @@ async function flushPendingUsageCostRefresh(
   const selectors = sessionFiles && new Set(sessionFiles);
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = losses.missing;
+  const missingArchivePaths = new Set<string>();
   const clearLoss = (file: string, publication: "pending" | "published") => {
     for (const name of aliases(file)) {
+      // A surviving selector repairs its rollup, but a caller requesting the
+      // vanished archive itself still needs that exact path to be republished.
+      if (name !== file && missingArchivePaths.has(name)) {
+        continue;
+      }
       if (publication === "published" || lost.get(name) === "missing") {
         lost.delete(name);
+        missingArchivePaths.delete(name);
       }
     }
   };
@@ -371,6 +378,9 @@ async function flushPendingUsageCostRefresh(
   ) {
     linkArchives(failed);
     for (const file of files) {
+      if (selectors?.has(file) && archives.has(file) && !unreadable?.has(file)) {
+        missingArchivePaths.add(file);
+      }
       for (const name of aliases(file)) {
         if ((!selectors || selectors.has(name)) && lost.get(name) !== "unreadable") {
           lost.set(name, unreadable?.has(file) ? "unreadable" : "missing");
