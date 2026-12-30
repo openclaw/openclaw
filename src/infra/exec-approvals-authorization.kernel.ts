@@ -1,3 +1,4 @@
+import { buildExecApprovalPolicyRuleKey } from "./exec-approval-policy-snapshot.js";
 import {
   applyAllowAlwaysDecision,
   buildAllowlistEntryMatchKey,
@@ -35,7 +36,12 @@ export function assertCurrentUsageAuthorization(params: {
   const ask = params.authorization.bypassHostApprovalFloors
     ? params.authorization.ask
     : maxAsk(params.authorization.ask, current.agent.ask);
-  if (security === "deny") {
+  const receiverRuleKey = params.authorization.receiverRuleKey;
+  if (
+    security === "deny" ||
+    (receiverRuleKey !== undefined &&
+      !current.allowlist.some((entry) => buildExecApprovalPolicyRuleKey(entry) === receiverRuleKey))
+  ) {
     throw new Error("Exec approval changed before execution");
   }
   const delayedAuthorization =

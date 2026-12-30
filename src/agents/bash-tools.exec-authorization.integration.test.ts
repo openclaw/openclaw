@@ -343,13 +343,34 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).not.toHaveBeenCalled();
     expect(vi.mocked(callGatewayTool).mock.calls[0]?.[2]).toMatchObject({
       cwd: root,
-      commandArgv: [shell, "-c", expect.stringContaining("/bin/ls")],
+      commandArgv: [shell, "-c", expect.stringContaining("OPENCLAW_EXEC_SCRIPT")],
+      warningText: expect.stringContaining("/bin/ls"),
       unavailableDecisions: ["allow-always"],
     });
     approve("allow-once");
     const fresh = await tool(review, "ask").execute("fresh", input);
     expect(fresh.details.status).toBe("completed");
     expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("can save a command independently of an already allowed private shell", async () => {
+    const shell = path.join(root, "sh");
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
+    vi.stubEnv("SHELL", shell);
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
+      agents: { main: { allowlist: [{ pattern: shell }] } },
+    });
+    approve("allow-always");
+    const input = { command: "/bin/ls" };
+    const first = await tool(reviewer(), "ask").execute("first", input);
+    expect(first.details.status).toBe("completed");
+    vi.mocked(callGatewayTool).mockClear();
+    const repeat = await tool(reviewer(), "allowlist").execute("repeat", input);
+    expect(repeat.details.status).toBe("completed");
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(boundary.spawn).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a nested login shell on the human approval path", async () => {

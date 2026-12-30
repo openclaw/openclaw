@@ -16,6 +16,7 @@ import {
   detectInlineEvalInSegments,
   segmentsForInspection,
 } from "../infra/command-analysis/risks.js";
+import { resolveDispatchWrapperTrustPlan } from "../infra/dispatch-wrapper-resolution.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
@@ -476,6 +477,29 @@ export async function prepareNodeSystemRun(params: {
   };
 }
 
+function matchesArgv(argv: string[] | null, expected: string[]) {
+  return argv?.length === expected.length && argv.every((arg, index) => arg === expected[index]);
+}
+
+function hasPreparedPrefixAuthority(
+  argv: string[],
+  receiver: string[],
+  matches: (argv: string[], target: string) => boolean,
+) {
+  const plan = resolveDispatchWrapperTrustPlan(argv);
+  return (
+    !plan.policyBlocked &&
+    matchesArgv(plan.argv, receiver) &&
+    plan.wrapperInvocations.every(({ wrapper, sourceArgv }) => {
+      const executable = sourceArgv[0] ?? "";
+      return (
+        (wrapper === "env" && (executable === "/usr/bin/env" || executable === "/bin/env")) ||
+        (path.posix.isAbsolute(executable) && matches(sourceArgv, executable))
+      );
+    })
+  );
+}
+
 export async function analyzeNodeApprovalRequirement(params: {
   request: ExecuteNodeHostCommandParams;
   target: NodeExecutionTarget;
@@ -546,10 +570,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
   const transport = params.target.argv;
-  const matchesPrepared = (argv: string[] | null) =>
-    argv?.length === params.prepared.argv.length &&
-    argv.every((arg, index) => arg === params.prepared.argv[index]);
-  const isNodeTransport = matchesPrepared(transport);
+  const isNodeTransport = matchesArgv(transport, params.prepared.argv);
   const changedTransport =
     preparedShellPayload !== null &&
     !isNodeTransport &&
@@ -559,17 +580,21 @@ export async function analyzeNodeApprovalRequirement(params: {
   const transportArgv =
     resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
   const receiver = params.prepared.plan.mutableFileOperand;
+  const receiverIndex = params.prepared.argv.length - transportArgv.length;
+  const invocation = transportArgv[0] ?? "";
+  const receiverPath = isSystemShellPath(invocation)
+    ? invocation
+    : receiver?.argvIndex === receiverIndex
+      ? receiver.path
+      : undefined;
   let approvalBindingError: string | undefined;
   if (changedTransport) {
     if (
       (!preparedCommand.ok || approvalCommand !== preparedCommand.commandText) &&
-      !matchesPrepared(splitShellArgs(approvalCommand))
+      !matchesArgv(splitShellArgs(approvalCommand), params.prepared.argv)
     ) {
       approvalBindingError = "request a new node plan showing the complete shell invocation";
-    } else if (
-      !isSystemShellPath(transportArgv[0] ?? "") &&
-      receiver?.argvIndex !== params.prepared.argv.length - transportArgv.length
-    ) {
+    } else if (!receiverPath) {
       approvalBindingError =
         "the node did not bind the prepared shell. Retry with the standard shell or update the node.";
     }
@@ -640,16 +665,17 @@ export async function analyzeNodeApprovalRequirement(params: {
       if (allowlist) {
         nodeApprovalsFileKnown = true;
         obsoleteGeneratedApprovalCount = countObsoleteGeneratedExecApprovalRules(allowlist);
+        const matchesReceiver = (argv: string[], target: string) =>
+          matchShellReceiver(allowlist, target, argv, approvalCwd, params.target.platform) !== null;
         const receiverAllowed =
           !changedTransport ||
-          (receiver?.argvIndex === 0 &&
-            matchShellReceiver(
-              allowlist,
-              receiver.path,
-              params.prepared.argv,
-              approvalCwd,
-              params.target.platform,
-            ) !== null);
+          Boolean(
+            receiverPath &&
+            (matchesArgv(transportArgv, transport) ||
+              matchesReceiver(transportArgv, receiverPath)) &&
+            (receiverIndex === 0 ||
+              hasPreparedPrefixAuthority(params.prepared.argv, transportArgv, matchesReceiver)),
+          );
         const allowlistEvals = await Promise.all(
           bindingCommandEvals.map(async (entry) => {
             const allowlistEval = await evaluateCommand(entry.command, entry.cwd, allowlist);
@@ -714,12 +740,13 @@ export async function analyzeNodeApprovalRequirement(params: {
           }),
         );
         durableApprovalSatisfied =
-          !changedTransport &&
+          receiverAllowed &&
           allowlistEvals.some(
             (entry) =>
-              (entry.durableApprovalSatisfied &&
+              (!changedTransport || entry.allowlistEligible) &&
+              ((entry.durableApprovalSatisfied &&
                 (entry.allowlistEligible || entry.exactDurableApprovalSatisfied)) ||
-              entry.nodeCommandDurableApprovalSatisfied,
+                entry.nodeCommandDurableApprovalSatisfied),
           );
         allowlistSatisfied = allowlistEvals.some(
           (entry) => entry.allowlistEligible && entry.allowlistEval.allowlistSatisfied,

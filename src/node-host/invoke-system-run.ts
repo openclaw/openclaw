@@ -377,9 +377,9 @@ async function evaluateSystemRunPolicyPhase(
   if (receiver && !receiver.ok) {
     return parsed.deny(receiver.message);
   }
-  const privateShell = receiver && !receiver.installed;
+  const receiverAllowed = !receiver || receiver.installed || Boolean(receiver.receiverRuleKey);
   if (
-    privateShell &&
+    !receiverAllowed &&
     (parsed.approvalSource === "auto-review" || parsed.approvalDecision === "allow-always")
   ) {
     return parsed.deny("SYSTEM_RUN_DENIED: request one-time approval for the selected shell");
@@ -387,7 +387,7 @@ async function evaluateSystemRunPolicyPhase(
   const operand = parsed.approvalPlan?.mutableFileOperand;
   if (
     receiver?.snapshot &&
-    parsed.approvalPlan &&
+    (operand || parsed.delayedApprovalPolicySnapshot) &&
     (operand?.argvIndex !== receiver.snapshot.argvIndex ||
       operand.path !== receiver.snapshot.path ||
       operand.sha256 !== receiver.snapshot.sha256)
@@ -410,9 +410,7 @@ async function evaluateSystemRunPolicyPhase(
   const { allowlistMatches, segments, segmentAllowlistEntries, segmentSatisfiedBy } =
     allowlistEvaluation;
   let { analysisOk, allowlistSatisfied } = allowlistEvaluation;
-  if (receiver?.match) {
-    allowlistMatches.push(receiver.match);
-  } else if (privateShell) {
+  if (!receiverAllowed) {
     allowlistSatisfied = false;
   }
   const strictInlineEval =
@@ -431,7 +429,7 @@ async function evaluateSystemRunPolicyPhase(
   );
   const cmdInvocation = cmdBase === "cmd.exe" || cmdBase === "cmd";
   const durableApprovalSatisfied =
-    !privateShell &&
+    receiverAllowed &&
     hasDurableExecApproval({
       analysisOk,
       segmentAllowlistEntries,
@@ -439,7 +437,7 @@ async function evaluateSystemRunPolicyPhase(
       commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
     });
   const inlineEvalExecutableTrusted =
-    !privateShell &&
+    receiverAllowed &&
     inlineEvalHit !== null &&
     segmentAllowlistEntries.some((entry) => entry?.source === "allow-always");
   const forwardedAutoReview = parsed.approvalSource === "auto-review";
@@ -535,7 +533,7 @@ async function evaluateSystemRunPolicyPhase(
         ? autoReviewSegment.argv
         : undefined;
     const canAutoReviewApprovalMiss =
-      !privateShell &&
+      receiverAllowed &&
       !fallbackRequest &&
       effectivePolicy.autoReview &&
       ask !== "always" &&
@@ -679,9 +677,9 @@ async function evaluateSystemRunPolicyPhase(
     strictInlineEval,
     inlineEvalHit,
     allowlistMatches,
+    receiverRuleKey: receiver?.receiverRuleKey,
     allowlistAuthorizationSatisfied:
-      allowlistEvaluation.allowlistAuthorizationSatisfied &&
-      (!privateShell || Boolean(receiver.match)),
+      allowlistEvaluation.allowlistAuthorizationSatisfied && receiverAllowed,
     segments,
     segmentSatisfiedBy,
     authorizationPlan: allowlistEvaluation.authorizationPlan,
@@ -852,6 +850,8 @@ async function executeSystemRunPhase(
     authorizationSource === "explicit-approval" || authorizationSource === "auto-review";
   const authorization: ExecApprovalUsageAuthorization = {
     source: authorizationSource,
+    receiverRuleKey:
+      authorizationSource === "explicit-approval" ? undefined : phase.receiverRuleKey,
     security: phase.security,
     ask: phase.ask,
     allowlistSatisfied: phase.allowlistAuthorizationSatisfied || phase.durableApprovalSatisfied,

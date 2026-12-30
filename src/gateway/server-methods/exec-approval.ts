@@ -209,10 +209,13 @@ export function createExecApprovalHandlers(
         // Enforce admission on the original as well: masking must not make an
         // over-limit command admissible or hide a suffix by expanding short values.
         const originalDisplay = sanitizeExecApprovalDisplayTextWithStatus(effectiveCommandText);
-        const maskedCommand = maskExecApprovalCommand(
+        const shellReview =
+          host === "gateway" && effectiveCommandArgv && p.resolvedPath && warningText;
+        const maskedPayload = maskExecApprovalCommand(
           effectiveCommandText,
           approvalContext.plan?.argv,
         );
+        const maskedCommand = shellReview ? `${maskedPayload}  —  ${shellReview}` : maskedPayload;
         const sanitizedCommandDisplay =
           maskedCommand === effectiveCommandText
             ? originalDisplay
@@ -288,7 +291,10 @@ export function createExecApprovalHandlers(
             ? {
                 kind: "standing-grant",
                 automation: boundExecApprovalVisibleText(cronRunExecSource.jobName, 128),
-                command: boundExecApprovalVisibleText(effectiveCommandText, 256),
+                command: boundExecApprovalVisibleText(
+                  shellReview ? maskedCommand : effectiveCommandText,
+                  256,
+                ),
                 ...(grantDefaultExpiryDays !== null
                   ? { expiresInDays: grantDefaultExpiryDays }
                   : {}),
@@ -302,7 +308,7 @@ export function createExecApprovalHandlers(
               : sanitizeExecApprovalDisplayText(
                   maskExecApprovalCommand(approvalContext.commandPreview),
                 ),
-          commandArgv: host === "node" ? undefined : effectiveCommandArgv,
+          commandArgv: host === "node" || shellReview ? undefined : effectiveCommandArgv,
           envKeys: envBinding.envKeys.length > 0 ? envBinding.envKeys : undefined,
           systemRunBinding: systemRunBinding?.binding ?? null,
           systemRunPlan: approvalContext.plan,

@@ -57,6 +57,7 @@ const commitExecAuthorizationMock = vi.hoisted(() =>
   vi.fn<typeof import("../infra/exec-approvals.js").commitExecAuthorizationLocked>(),
 );
 const approvalDecisionMock = vi.hoisted(() => vi.fn<() => Promise<string | undefined>>());
+const shellRules = vi.hoisted(() => new Array<{ pattern: string }>());
 const allowlistSegment = vi.hoisted(() => ({ argv: ["echo", "ok"] }));
 const callGatewayToolMock = vi.hoisted(() =>
   vi.fn(async (method: string) => {
@@ -96,7 +97,7 @@ vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
 vi.mock("./bash-tools.exec-host-shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bash-tools.exec-host-shared.js")>()),
   resolveExecHostApprovalContext: () => ({
-    approvals: { allowlist: [], file: { version: 1, agents: {} } },
+    approvals: { allowlist: shellRules, file: { version: 1, agents: {} } },
     hostSecurity: "allowlist",
     hostAsk: "on-miss",
     askFallback: "deny",
@@ -140,6 +141,7 @@ beforeEach(() => {
   commitExecAuthorizationMock.mockReset();
   approvalDecisionMock.mockReset();
   callGatewayToolMock.mockClear();
+  shellRules.length = 0;
   allowlistSegment.argv = ["echo", "ok"];
 });
 
@@ -481,6 +483,41 @@ it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
     expect(callGatewayToolMock).toHaveBeenCalled();
     expect(readNativeEffects()).toBe("cron-native-launch");
     expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["before use", "before launch", "unrelated"])(
+  "checks the scheduled shell permission after a policy change (%s)",
+  async (when) => {
+    await prepareCronRun();
+    const shell = path.join(workdir, "sh");
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
+    vi.stubEnv("SHELL", shell);
+    shellRules.push({ pattern: shell });
+    const replace = (allowlist: { pattern: string }[]) =>
+      updateExecApprovals({
+        update: { kind: "replace", file: { version: 1, agents: { main: { allowlist } } } },
+      });
+    await replace(shellRules);
+    const result = await runCron();
+    expectApproved(result);
+    if (when === "before use") {
+      await replace([]);
+      expect((await result.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+      await expectNoNativeEffects(0);
+      return;
+    }
+    expect(await result.revalidateBeforeExecution?.()).toBeUndefined();
+    await replace(when === "unrelated" ? [...shellRules, { pattern: "/bin/date" }] : []);
+    const launch = vi.fn();
+    if (when === "before launch") {
+      expect(() => result.initiateSpawn?.(launch)).toThrow("policy changed");
+      expect(launch).not.toHaveBeenCalled();
+    } else {
+      result.initiateSpawn?.(launch);
+      expect(launch).toHaveBeenCalledOnce();
+    }
+    expect((await listCronStandingGrants())[0]?.useCount).toBe(1);
   },
 );
 

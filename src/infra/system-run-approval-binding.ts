@@ -1,9 +1,9 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { resolveBrewPathDirs } from "./brew.js";
 import { segmentsForInspection } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
+import { buildExecApprovalPolicyRuleKey } from "./exec-approval-policy-snapshot.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
   SystemRunApprovalBinding,
@@ -44,7 +44,6 @@ import {
 } from "./system-run-mutable-file-operand.js";
 import {
   looksLikeExplicitPathToken,
-  isLikelyScriptLikePath,
   pathLooksMutableForShellPayload,
 } from "./system-run-mutable-file-policy.js";
 import {
@@ -374,15 +373,7 @@ async function isInstalledShell(invocation: string, target: string) {
       return true;
     }
   }
-  const version = path.basename(path.dirname(path.dirname(target)));
-  const bin = resolveBrewPathDirs().find(
-    (dir) => target === path.join(dir, "..", "Cellar", name, version, "bin", name),
-  );
-  return Boolean(
-    bin &&
-    (await resolveExecutableRealPath(path.join(bin, name))) === target &&
-    !(await isLikelyScriptLikePath(target)),
-  );
+  return false;
 }
 
 export function matchShellReceiver(
@@ -393,7 +384,10 @@ export function matchShellReceiver(
   platform?: string | null,
 ) {
   const invoked = argv[0] ?? "";
-  const match = matchAllowlist(
+  if (path.posix.basename(invoked) !== path.posix.basename(realPath)) {
+    return null;
+  }
+  return matchAllowlist(
     allowlist.filter((entry) => entry.pattern === realPath),
     {
       kind: "executable",
@@ -406,7 +400,6 @@ export function matchShellReceiver(
     platform,
     cwd,
   );
-  return match && { ...match, resolvedPath: realPath };
 }
 
 export async function prepareShellReceiver(params: {
@@ -436,19 +429,19 @@ export async function prepareShellReceiver(params: {
   if (!prepared.ok) {
     return prepared;
   }
+  const match = installed
+    ? null
+    : matchShellReceiver(
+        params.allowlist ?? [],
+        resolvedRealPath,
+        params.argv,
+        params.cwd ?? process.cwd(),
+      );
   return {
     ok: true as const,
     installed,
-    path: resolvedPath,
     realPath: resolvedRealPath,
-    match: installed
-      ? null
-      : matchShellReceiver(
-          params.allowlist ?? [],
-          resolvedRealPath,
-          params.argv,
-          params.cwd ?? process.cwd(),
-        ),
+    receiverRuleKey: match ? buildExecApprovalPolicyRuleKey(match) : undefined,
     binding: prepared.binding,
   };
 }

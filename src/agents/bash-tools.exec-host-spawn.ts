@@ -4,7 +4,7 @@ import { prependShellPath } from "../infra/login-shell-path-carrier.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { getGatewayAgentGitHubBinDir } from "../infra/openclaw-cli-shim.js";
 import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
-import { carryShellScript } from "../infra/shell-script-carrier.js";
+import { carryShellScript, SHELL_SCRIPT_ENV } from "../infra/shell-script-carrier.js";
 import type { GatewayShell } from "./bash-tools.exec-host-gateway.types.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
@@ -21,8 +21,32 @@ export function resolveHostShellPath(params: {
     ? [githubBinDir, ...(params.pathPrepend ?? [])]
     : params.pathPrepend;
   const pathKey = findPathKey(params.env);
-  const shellPath = removePathPrepend(params.env[pathKey], pathPrepend ?? []);
+  const shellPath =
+    process.platform !== "win32" && pathPrepend?.length
+      ? removePathPrepend(params.env[pathKey], pathPrepend)
+      : params.env[pathKey];
   return { githubBinDir, pathPrepend, pathKey, shellPath };
+}
+
+function withShellPath(
+  command: string,
+  env: Record<string, string | undefined>,
+  prepend?: string[],
+) {
+  return process.platform !== "win32" && prepend?.length
+    ? prependShellPath(command, env, prepend.join(path.delimiter))
+    : command;
+}
+
+export function resolveHostShellCommand(
+  shell: GatewayShell,
+  command: string,
+  pathPrepend?: string[],
+) {
+  const env: Record<string, string> = {};
+  const payload = withShellPath(command, env, pathPrepend);
+  const argv = [shell.shell, ...shell.args, carryShellScript(shell.shell, payload, env)];
+  return { argv, script: env[SHELL_SCRIPT_ENV] };
 }
 
 export async function prepareHostExecSpawn(params: {
@@ -40,18 +64,13 @@ export async function prepareHostExecSpawn(params: {
     const { shell, args: shellArgs } = params.shellConfig ?? (await getShellConfig());
     const env = omitGatewayCredentialEnv(params.env);
     let shellPathBaseline = params.shellPathBaseline;
-    let commandWithPathPrepend = params.execCommand ?? params.command;
+    const command = params.execCommand ?? params.command;
     const { githubBinDir, pathPrepend, pathKey, shellPath } = resolveHostShellPath(params);
     if (process.platform !== "win32" && pathPrepend && pathPrepend.length > 0) {
       shellPathBaseline = removePathPrepend(shellPathBaseline, pathPrepend);
-      if (shellPath !== undefined) {
+      if (env[pathKey] && shellPath !== undefined) {
         env[pathKey] = shellPath;
       }
-      commandWithPathPrepend = prependShellPath(
-        commandWithPathPrepend,
-        env,
-        pathPrepend.join(path.delimiter),
-      );
     }
     if (params.execCommand === undefined) {
       const denied = await params.shellConfig?.beforeSnapshot?.();
@@ -61,7 +80,7 @@ export async function prepareHostExecSpawn(params: {
     }
     const commandWithShellSnapshot = await maybeWrapCommandWithShellSnapshot({
       enabled: params.execCommand === undefined,
-      command: commandWithPathPrepend,
+      command: withShellPath(command, env, pathPrepend),
       shell,
       shellArgs,
       cwd: params.workdir,

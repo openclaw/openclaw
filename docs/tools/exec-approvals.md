@@ -335,12 +335,12 @@ Rerun in the original directory, select **Always allow here**, and verify before
 
 In allowlist mode:
 
-- Chains (`&&`, `||`, `;`) are allowed when every part is allowed.
-- Redirections and command substitution (`$()` and backticks) are not supported. For literal text, use single quotes.
-- `NAME=value cmd` never passes on the allowlist alone. Standalone assignments such as `NAME=value; cmd` also fail allowlist analysis, even when the value is literal or single-quoted.
-- Arithmetic loops (`for ((…))`) also fail allowlist analysis. If OpenClaw cannot bind an approval to the command, it denies the request before prompting.
-- The macOS app treats any command with shell syntax as not allowed, unless the shell itself is allowlisted.
-- Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
+- Chains (`&&`, `||`, `;`) require permission for every part.
+- Redirections and command substitution (`$()`, backticks) are unsupported. Single-quote literal text.
+- Assignments (`NAME=value cmd`, `NAME=value; cmd`) and arithmetic loops (`for ((…))`) fail allowlist analysis, even with literal or single-quoted values.
+- OpenClaw denies requests before prompting if it cannot bind approval to the command.
+- The macOS app requires an allowlisted shell for shell syntax.
+- Shell wrappers like `bash -c` preserve overrides only for `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
 `allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
@@ -348,13 +348,17 @@ BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
 After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
 or those with blank arguments may offer only **Allow once** or **Deny**.
 
-Upgrades can interrupt unattended jobs. Separately allow the private shell or
-interpreter's exact path, arguments, and working directory. For **Allow once**,
-check the shell and flags. Request approval again if the shell changes.
+Upgrades can interrupt jobs using private interpreters or writable shells like Homebrew Bash.
+Keep command grants. Add a rule for the resolved shell path, exact arguments and working directory.
+Displayed arguments may include `eval` instead of the script. [Apply the complete policy](/cli/approvals)
+with `openclaw approvals set --file policy.json`. Test before resuming.
 
-Linux node login startup can change directories, affecting relative launchers,
-`PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail
-preparation through `exec` with `host=node`, which sends shell text.
+For **Allow once**, check the shell, flags, directory and script. Reapprove changes.
+Private Bash invoked as `sh` requires approval every run.
+
+Linux login shells can change directories, affecting relative launchers,
+`PATH`, scripts after `-` or `--` and `./-x`. With `host=node`, `exec` sends
+shell text. Even absolute paths can fail preparation.
 
 For direct integrations, verify both paths. Send `command: ["/bin/sh", "-", "/work/-x", "report"]`
 and `cwd: "/work"` to `system.run.prepare`. Follow normal approval and pass the

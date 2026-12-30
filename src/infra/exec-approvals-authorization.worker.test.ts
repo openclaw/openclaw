@@ -5,6 +5,8 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { publishAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
 import * as stateDatabase from "../state/openclaw-state-db.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
+import { sha256HexPrefixCore } from "./crypto-digest.js";
+import { buildExecApprovalPolicyRuleKey } from "./exec-approval-policy-snapshot.js";
 import { createExecApprovalPolicySnapshot } from "./exec-approvals-allow-always.js";
 import { commitExecAuthorizationsInWorker } from "./exec-approvals-authorization.worker.js";
 import type { ExecAuthorizationCommitInput } from "./exec-approvals-contracts.js";
@@ -68,6 +70,33 @@ it("does not acquire writer admission for an unchanged authorization batch", () 
   const { commit, writes } = fixture();
   expect(commit(input, input)).toEqual([{ ok: true }, { ok: true }]);
   expect(writes).not.toHaveBeenCalled();
+});
+
+it("rechecks the shell independently of a saved command and its usage metadata", () => {
+  const receiver = { pattern: "/tools/sh", argPattern: "^-c " };
+  const saved = {
+    pattern: "=command:" + sha256HexPrefixCore(input.command, 16),
+    source: "allow-always" as const,
+  };
+  const { commit, save, writes } = fixture({ main: { allowlist: [receiver, saved] } });
+  const approved = {
+    ...input,
+    authorization: {
+      ...input.authorization,
+      requireExactCommandApproval: true,
+      receiverRuleKey: buildExecApprovalPolicyRuleKey(receiver),
+    },
+  };
+  expect(commit(approved)).toEqual([{ ok: true }]);
+  expect(writes).not.toHaveBeenCalled();
+  for (const changedReceiver of [
+    [],
+    [{ ...receiver, source: "allow-always" as const }],
+    [{ ...receiver, argPattern: "^-ec " }],
+  ]) {
+    save({ version: 1, agents: { main: { allowlist: [...changedReceiver, saved] } } });
+    expect(commit(approved)).toEqual([changed]);
+  }
 });
 
 it("coalesces usage writes and rereads policy after writer admission", () => {

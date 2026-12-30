@@ -213,12 +213,11 @@ export async function prepareSystemRunReceiver(params: {
   env?: NodeJS.ProcessEnv;
   allowlist?: readonly ExecAllowlistEntry[];
 }) {
+  if (process.platform === "win32") {
+    return undefined;
+  }
   const argv = resolveShellWrapperTransportArgv(params.argv);
-  if (
-    process.platform === "win32" ||
-    !argv ||
-    !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
-  ) {
+  if (!argv || !POSIX_SHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))) {
     return undefined;
   }
   const receiver = await prepareShellReceiver({ ...params, argv });

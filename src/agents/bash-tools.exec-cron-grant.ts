@@ -22,7 +22,10 @@ export async function prepareCronStandingGrantConsumption(
     | "bypassHostApprovalFloors"
   >,
   source: CronRunExecSource,
-  hostPolicy: Pick<Parameters<typeof prepareCronExecHostPolicyUse>[1], "security" | "ask">,
+  hostPolicy: Pick<
+    Parameters<typeof prepareCronExecHostPolicyUse>[1],
+    "security" | "ask" | "receiverRuleKey"
+  >,
 ) {
   const authority = source.standingGrantAuthority;
   if (!authority || !params.runId) {

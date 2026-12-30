@@ -5,6 +5,7 @@ import {
 } from "../state/openclaw-state-db-cache.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import { buildExecApprovalPolicyRuleKey } from "./exec-approval-policy-snapshot.js";
 import { resolveExecApprovalsDisplayPath } from "./exec-approvals-config.js";
 import type { ExecApprovalsFile, ExecAsk, ExecSecurity } from "./exec-approvals-core.js";
 import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
@@ -66,6 +67,7 @@ export async function prepareCronExecHostPolicyUse(
   params: {
     agentId: string;
     security: ExecSecurity;
+    receiverRuleKey?: string;
     ask: ExecAsk;
     bypassHostApprovalFloors?: boolean;
   },
@@ -85,11 +87,19 @@ export async function prepareCronExecHostPolicyUse(
     pending: 0,
     initiating: false,
     accepts(file) {
-      const current = resolveExecApprovalsFromFileInternal({
+      const { agent: current, allowlist } = resolveExecApprovalsFromFileInternal({
         file,
         agentId: requested.agentId,
         overrides: requested,
-      }).agent;
+      });
+      if (
+        requested.receiverRuleKey !== undefined &&
+        !allowlist.some(
+          (entry) => buildExecApprovalPolicyRuleKey(entry) === requested.receiverRuleKey,
+        )
+      ) {
+        return false;
+      }
       const security = requested.bypassHostApprovalFloors
         ? requested.security
         : minSecurity(requested.security, current.security);

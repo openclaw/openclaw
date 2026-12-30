@@ -1264,6 +1264,24 @@ it("refuses a cwd replaced by a symlink after approval preparation", async () =>
   ]);
 });
 
+it("keeps the standard shell grant through env only for the requested invocation", async () => {
+  saveRules([{ pattern: printfRealPath }], { security: "allowlist", ask: "off" });
+  afterPrepare = async (plan) => {
+    plan.argv = ["/usr/bin/env", ...plan.argv];
+    plan.commandText = formatExecCommand(plan.argv);
+  };
+  await expect(execute({ security: "allowlist" })).resolves.toMatchObject({
+    details: { status: "completed", aggregated: "node-policy-proof" },
+  });
+  afterPrepare = async (plan) => {
+    plan.argv = ["/usr/bin/env", "/bin/sh", "-ec", request.command];
+    plan.commandText = formatExecCommand(plan.argv);
+  };
+  await expect(execute({ security: "allowlist" })).rejects.toThrow("allowlist miss");
+  expect(invokeCount).toBe(1);
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
+
 it("checks a changed node shell before requesting one-time approval", async () => {
   saveRules([{ pattern: printfRealPath }]);
   resolveDecision({ decision: "allow-once" });

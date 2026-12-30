@@ -1253,9 +1253,30 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         }),
       );
       expect(runArgv((await invoke(command)).runCommand)).toEqual(command);
-      const different = await invoke([shell, "-ec", "/bin/ls"]);
-      expectError(different.sendInvokeResult, "allowlist miss");
-      expect(different.runCommand).not.toHaveBeenCalled();
+      const alias = path.join(cwd, "bash");
+      fs.symlinkSync(shell, alias);
+      for (const argv of [
+        [shell, "-ec", "/bin/ls"],
+        [alias, "-c", "/bin/ls"],
+      ]) {
+        const different = await invoke(argv);
+        expectError(different.sendInvokeResult, "allowlist miss");
+        expect(different.runCommand).not.toHaveBeenCalled();
+      }
+      const unbound = await buildSystemRunApprovalPlan({ command, cwd }, false);
+      requireApprovalPlan(unbound);
+      const fresh = await runLocal({
+        preparedPlan: unbound.plan,
+        security: "allowlist",
+        ask: "off",
+      });
+      expect(runArgv(fresh.runCommand)).toEqual(command);
+      const delayed = await runLocal({
+        preparedPlan: unbound.plan,
+        approvalDecision: "allow-once",
+      });
+      expectError(delayed.sendInvokeResult, "changed before execution");
+      expect(delayed.runCommand).not.toHaveBeenCalled();
 
       const prepared = await buildSystemRunApprovalPlan({ command, cwd });
       requireApprovalPlan(prepared);
