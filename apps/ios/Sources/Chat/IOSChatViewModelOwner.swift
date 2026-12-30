@@ -121,6 +121,7 @@ final class IOSChatViewModelOwner {
                 self.routingContract = routingContract
                 viewModel.syncSessionRoutingContract(appModel.chatSessionRoutingContract)
             }
+            viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
             viewModel.syncSession(to: appModel.chatSessionKey)
             if !viewModel.isAttachmentOwnerPinned {
                 self.capturePresentationIdentity(appModel: appModel)
@@ -198,6 +199,7 @@ final class IOSChatViewModelOwner {
             viewModel.inheritNewChatDraft(from: previousPresentation)
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
+        viewModel.openedRow = appModel.chatSessionPreview(for: appModel.chatSessionKey)
         viewModel.statusStrip.toasts = appModel.toasts
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         self.viewModel = viewModel

@@ -233,6 +233,7 @@ export function loadSkillRootRecords(
       fileName: candidate.fileName,
       fallbackName: params.markdownFiles && candidate.fileName ? candidate.name : undefined,
       rootRealPath: candidate.skillDirRealPath,
+      readDir: candidate.skillDirRealPath,
       nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
       source: params.source,
       maxBytes: limits.maxSkillFileBytes,
