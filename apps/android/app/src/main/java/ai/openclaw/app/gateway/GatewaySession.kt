@@ -620,6 +620,17 @@ class GatewaySession(
     signalReconnect(resumeAuthPaused = false)
   }
 
+  internal fun onNetworkAvailabilityChanged(available: Boolean) {
+    if (available) {
+      retryAfterNetworkRestore()
+      return
+    }
+    val connection = readyConnection() ?: return
+    if (!isLoopbackGatewayHost(connection.target.endpoint.host, allowEmulatorBridgeAlias = false)) {
+      connection.closeQuietly()
+    }
+  }
+
   internal fun checkConnectionOnForeground() {
     currentConnection?.probeReadyConnection(onForeground = true)
   }
