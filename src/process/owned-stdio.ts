@@ -93,25 +93,20 @@ export async function closeOwnedStdioProcess(
   ]);
   const graceMs = options.graceMs ?? 2_000;
   try {
-    let settledWithinGrace: boolean;
     if (!options.force) {
       try {
         process.stdin?.end();
       } catch {
         process.kill("SIGTERM");
       }
-      settledWithinGrace = await settlesWithin(settled, graceMs);
-      if (!settledWithinGrace) {
+      if (!(await settlesWithin(settled, graceMs))) {
         process.kill("SIGTERM");
-        settledWithinGrace = await settlesWithin(settled, graceMs);
-        if (!settledWithinGrace) {
+        if (!(await settlesWithin(settled, graceMs))) {
           process.kill("SIGKILL");
-          settledWithinGrace = await settlesWithin(settled, graceMs);
         }
       }
     } else {
       process.kill("SIGKILL");
-      settledWithinGrace = await settlesWithin(settled, graceMs);
     }
     const failure = (await settled).find(
       (result): result is PromiseRejectedResult => result.status === "rejected",
