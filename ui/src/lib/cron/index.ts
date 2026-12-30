@@ -560,13 +560,19 @@ async function updateCronJobDefinition(
 }
 
 const LINKED_CRON_FIELDS = [
-  /^(originalSchedule|schedule|every|cron|stagger|event)/,
+  /^every/,
+  /^stagger|^scheduleExact/,
+  /^cron/,
+  /^event/,
   /^activeHours/,
-  /^trigger/,
-  /^delivery/,
-  /^failureAlert/,
+  /^(originalS|s)cheduleAt/,
+  /^delivery(Mode|Channel|To|AccountId|ThreadId)$/,
+  /^failureAlert(Mode|DeliveryMode|Channel|To|AccountId|ThreadId)$/,
 ];
-const CRON_PAYLOAD_FIELDS = /^(payload|sessionTarget|timeoutSeconds)/;
+const CRON_KIND_FIELDS = {
+  scheduleKind: /^(originalSchedule|schedule|every|cron|stagger|event)/,
+  payloadKind: /^(payload|sessionTarget|timeoutSeconds)/,
+};
 
 function replaceEditedCronJob(state: CronState, job: CronJob) {
   const { cronForm: form, cronEditingJob: previous } = state;
@@ -576,11 +582,13 @@ function replaceEditedCronJob(state: CronState, job: CronJob) {
   }
   const before = editFormFor(state, previous);
   const draft = editFormFor(state, job);
-  const samePayload =
-    before.payloadKind === draft.payloadKind && before.payloadKind === form.payloadKind;
-  const groupOf = (key: string) =>
-    LINKED_CRON_FIELDS.find((fields) => fields.test(key)) ??
-    (!samePayload && CRON_PAYLOAD_FIELDS.test(key) ? CRON_PAYLOAD_FIELDS : key);
+  const linked = [...LINKED_CRON_FIELDS];
+  for (const kind of ["scheduleKind", "payloadKind"] as const) {
+    if (before[kind] !== draft[kind] || before[kind] !== form[kind]) {
+      linked.unshift(CRON_KIND_FIELDS[kind]);
+    }
+  }
+  const groupOf = (key: string) => linked.find((fields) => fields.test(key)) ?? key;
   const entries = Object.entries(form).filter(([key]) => key !== "enabled");
   const typed = new Set(
     entries

@@ -735,6 +735,17 @@ it.each([
     button: false,
   },
   {
+    name: "a switched-off ownerless",
+    viewer: "gateway-owner",
+    job: {
+      ownerProfileId: undefined,
+      enabled: false,
+      state: { lastError: "This automation has no owner. An administrator can take it over." },
+    },
+    says: "To take over this automation, sign in with your own profile.",
+    button: false,
+  },
+  {
     name: "another person's (verified)",
     viewer: "gateway-owner",
     job: { canAcceptTransfer: true },

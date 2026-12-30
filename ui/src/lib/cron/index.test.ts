@@ -374,30 +374,67 @@ it("commits authoritative toggle state and advances an open editor revision", as
   });
 });
 
-it("keeps a typed interval whole and takes other people's unrelated changes", async () => {
+it.each([
+  {
+    name: "an interval amount",
+    typed: { everyAmount: "2" },
+    sends: { schedule: { kind: "every", everyMs: 7_200_000 } },
+    keeps: { deliveryTo: "200", description: "Changed elsewhere" },
+  },
+  {
+    name: "best effort only",
+    typed: { deliveryBestEffort: true },
+    sends: { delivery: { channel: "telegram", to: "200", bestEffort: true } },
+    keeps: { everyAmount: "30", everyUnit: "minutes", description: "Changed elsewhere" },
+  },
+  {
+    name: "a recipient",
+    typed: { deliveryTo: "300" },
+    sends: { delivery: { channel: "telegram", to: "300" } },
+    keeps: { everyAmount: "30", everyUnit: "minutes", description: "Changed elsewhere" },
+  },
+])("retries $name without undoing someone else's changes", async ({ typed, sends, keeps }) => {
   const loadedJob = makeJob({
     configRevision: "revision-loaded",
     schedule: { kind: "every", everyMs: 3_600_000 },
+    sessionTarget: "isolated",
+    payload: { kind: "agentTurn", message: "run" },
+    delivery: { mode: "announce", channel: "telegram", to: "100" },
   });
   const latest = {
     ...loadedJob,
     description: "Changed elsewhere",
     schedule: { kind: "every" as const, everyMs: 1_800_000 },
-    configRevision: "revision-toggled",
+    delivery: { mode: "announce" as const, channel: "telegram", to: "200" },
+    configRevision: "revision-current",
   };
-  const request = createMethodRequest({
-    "cron.update": latest,
-    "cron.list": jobsPage([latest]),
-    "cron.status": { enabled: true, jobs: 1 },
-  });
+  let updates = 0;
+  const request = createMethodRequest(
+    {
+      "cron.get": latest,
+      "cron.list": jobsPage([latest]),
+      "cron.status": { enabled: true, jobs: 1 },
+    },
+    {
+      "cron.update": () => {
+        updates += 1;
+        if (updates === 1) {
+          throw Object.assign(new Error("changed"), { details: { code: "CRON_JOB_CHANGED" } });
+        }
+        return latest;
+      },
+    },
+  );
   const { state } = editJob(loadedJob, request);
-  state.cronForm.everyAmount = "2";
+  Object.assign(state.cronForm, typed);
   state.cronFormEdited = true;
-  await toggleCronJob(state, loadedJob, false);
-  expect(state.cronForm).toMatchObject({
-    everyAmount: "2",
-    everyUnit: "hours",
-    description: "Changed elsewhere",
+  await addCronJob(state);
+  expect(state.cronForm).toMatchObject({ ...typed, ...keeps });
+  await addCronJob(state);
+  const calls = request.mock.calls.filter(([method]) => method === "cron.update");
+  expect(calls[1]?.[1]).toMatchObject({
+    expectedConfigRevision: "revision-current",
+    patch: sends,
   });
 });
 

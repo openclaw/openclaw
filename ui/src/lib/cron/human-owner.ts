@@ -74,7 +74,9 @@ export function resolveCronTakeover(
     return "recreate";
   }
   if (!id || (id === GATEWAY_OWNER_PROFILE_ID && !job.canAcceptTransfer)) {
-    return job.ownerProfileId ? "signIn" : undefined;
+    return job.ownerProfileId || job.state.lastError?.includes("take it over")
+      ? "signIn"
+      : undefined;
   }
   return "ready";
 }

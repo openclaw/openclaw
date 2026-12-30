@@ -374,6 +374,8 @@ it.each([
     kept: false,
   },
   { failure: "This automation did not run. Its conversation is unavailable.", kept: true },
+  { failure: "Another worker must take it over.", kept: true },
+  { failure: operatorRefusalText("channel-unverified", "run this automation"), kept: true },
 ])("a takeover keeps the last failure only if it still applies: $failure", async (entry) => {
   await withOwners(async ({ add, update, rewrite, readJob, nextOwner }) => {
     const id = await add({ payload: script });

@@ -122,6 +122,15 @@ function commandDeclarationDefinition(job: CronStoredJob): unknown {
   return JSON.parse(JSON.stringify(definition));
 }
 
+const PREVIOUS_OWNER_REFUSALS: ReadonlySet<string> = new Set([
+  "requester-access-ended",
+  "role-denies",
+  "agent-not-in-role",
+  "automation-host-sandbox-required",
+  "invitation-ended",
+  "automation-owner-removed",
+]);
+
 export function planCronJobMutation(
   previous: CronStoreFile,
   mutation: CronJobMutation,
@@ -533,7 +542,10 @@ export function planCronJobMutation(
       retireTransferredCronAuthority(nextJob);
       delete nextJob.systemEventAccount;
       const failure = nextJob.state.lastError;
-      if (readOperatorRefusalCause(failure) || failure?.includes("take it over")) {
+      if (
+        PREVIOUS_OWNER_REFUSALS.has(readOperatorRefusalCause(failure) ?? "") ||
+        (failure?.startsWith("This automation ") && failure.includes("take it over"))
+      ) {
         delete nextJob.state.lastError;
       }
     }
