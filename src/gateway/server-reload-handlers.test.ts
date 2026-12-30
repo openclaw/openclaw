@@ -3968,6 +3968,39 @@ describe("gateway Gmail hot reload handlers", () => {
       vi.mocked(loadInstalledPluginIndexInstallRecords).mockImplementation(async () => ({}));
     });
 
+    it("keeps a pending port restart when a bind change after a hot edit is reverted", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const hot = {
+          ...withGateway(harness.initialConfig, { port: 18790 }),
+          logging: { level: "debug" as const },
+        };
+        await writeAndPromote(harness, hot, "hot", 2);
+        await writeAndPromote(harness, withGateway(hot, { port: 18790, bind: "lan" }), "bind", 3);
+        await writeAndPromote(harness, hot, "undo-bind", 4);
+        await drainUntilRestart(harness);
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+    it("keeps writer restart intent across an intervening automatic port edit", async () => {
+      const harness = await deferPortRestart({ mode: "restart", reason: "plugin source changed" });
+      try {
+        await writeAndPromote(
+          harness,
+          withGateway(harness.initialConfig, { port: 18791 }),
+          "port-two",
+          2,
+        );
+        await writeAndPromote(harness, harness.initialConfig, "revert", 3);
+        await drainUntilRestart(harness);
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
     it("does not restart after a config write reverts to the running config", async () => {
       const harness = await deferPortRestart();
       try {

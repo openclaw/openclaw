@@ -699,10 +699,11 @@ export function startGatewayConfigReloader(
     }
     if (plan.restartGateway) {
       await opts.onConfigChange?.(plan, nextConfig);
-      const baseline = deferredRestartRuntimeBaseline ?? {
-        compareConfig: currentCompareConfig,
-        installRecords: currentPluginInstallRecords,
-      };
+      const baseline = opts.hasOutstandingGatewayRestart?.()
+        ? opts.canRetireDeferredRestart?.()
+          ? deferredRestartRuntimeBaseline
+          : undefined
+        : { compareConfig: currentCompareConfig, installRecords: currentPluginInstallRecords };
       await opts.onRestart(plan, nextConfig, ownership, nextSourceConfig);
       await commitReloadBaseline();
       deferredRestartRuntimeBaseline = baseline;
