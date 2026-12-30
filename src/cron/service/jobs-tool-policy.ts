@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { intersectParticipationCeilings } from "../../agents/participation-ceiling.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { GUEST_JOB_ERROR, UNREADABLE_GUEST_ID } from "../human-owner.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
 import {
@@ -159,6 +160,9 @@ export function applyCronSaver(params: {
   }
   if (!changed) {
     return;
+  }
+  if (job.guestLimit?.profileId === UNREADABLE_GUEST_ID) {
+    throw new TypeError(GUEST_JOB_ERROR);
   }
   if (saver.unsigned) {
     job.accessSource &&= { ...job.accessSource, unsigned: true };

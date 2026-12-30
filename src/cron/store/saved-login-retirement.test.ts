@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { boundSessionParticipationSchema } from "../../config/sessions/session-participation-source.js";
 import { retireSavedCronLogin } from "./saved-login-retirement.js";
 
 const login = (snapshot: Record<string, unknown>) => ({
@@ -93,6 +94,21 @@ it("switches off a guest's job whose limits cannot be read", () => {
     accessSource: { kind: "gateway" },
   });
   expect(retired.disabledError).toContain("guest");
+});
+
+it.each([
+  { kind: "agentTurn", signed: {} },
+  { kind: "accessAgentTurn", signed: {} },
+  { kind: "operatorScript", signed: { requiresOperatorSource: true } },
+])("stores a limit that admits nobody for a guest's unreadable $kind", ({ kind, signed }) => {
+  const { config } = retireSavedCronLogin({
+    ...job,
+    ...signed,
+    payload: { kind },
+    operatorSource: login({ profileId: "guest", participationCeiling: { profileId: "guest" } }),
+  });
+  expect(config).toMatchObject({ enabled: false, guestLimit: { profileId: "unreadable" } });
+  expect(boundSessionParticipationSchema.safeParse(config.guestLimit).success).toBe(true);
 });
 
 it("switches off a job whose person cannot be read", () => {

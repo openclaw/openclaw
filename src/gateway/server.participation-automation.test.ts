@@ -500,7 +500,7 @@ it("keeps an old guest automation with unreadable limits off until an administra
       let sequence = 0;
       let runs = 0;
       let answer = createDeferred<string>();
-      const steps: Record<string, () => object> = {
+      const steps: Record<string, () => Record<string, unknown>> = {
         SCHEDULE_THE_GARDEN: () => ({
           action: "add",
           job: {
@@ -512,7 +512,7 @@ it("keeps an old guest automation with unreadable limits off until an administra
           },
         }),
         TURN_IT_ON: () => ({ action: "update", id, job: { enabled: true } }),
-        RUN_IT_NOW: () => ({ action: "run", id }),
+        RUN_IT_NOW: () => ({ action: "run", id, runMode: "force" }),
       };
       let step = "SCHEDULE_THE_GARDEN";
       let calls = 0;

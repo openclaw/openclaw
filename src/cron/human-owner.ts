@@ -17,6 +17,10 @@ export class CronHumanOwnerUnavailableError extends Error {
   }
 }
 
+export const UNREADABLE_GUEST_ID = "unreadable";
+export const GUEST_JOB_ERROR =
+  "This automation is off because OpenClaw can’t tell what the guest who made it may do. An administrator can choose themselves as Owner on the Automations page, then turn it on.";
+
 type RecordedJobOwner = Pick<CronStoredJob, "ownerProfileId" | "createdActor">;
 
 function refuseUnavailableOwnerCatalog(): never {
@@ -77,9 +81,12 @@ export function cronRunsHostCommand(
 export function resolveCronOwnerTransferError(
   job: Pick<
     CronStoredJob,
-    "ownerTransferPending" | "payload" | "schedule" | "streamSandbox" | "trigger"
+    "ownerTransferPending" | "payload" | "schedule" | "streamSandbox" | "trigger" | "guestLimit"
   >,
 ): string | undefined {
+  if (job.guestLimit?.profileId === UNREADABLE_GUEST_ID) {
+    return GUEST_JOB_ERROR;
+  }
   if (!job.ownerTransferPending || (job.payload.kind === "command" && !job.trigger)) {
     return undefined;
   }

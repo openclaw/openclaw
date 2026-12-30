@@ -5,11 +5,18 @@ import {
   pickScheduleLineage,
   type ScheduleLineage,
 } from "../../gateway/openclaw-id/schedule-lineage.js";
+import { GUEST_JOB_ERROR, UNREADABLE_GUEST_ID as id } from "../human-owner.js";
 import { createTrustedCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronAccessSource } from "../types.js";
 
-const GUEST_JOB_ERROR =
-  "This automation is off because OpenClaw can’t tell what the guest who made it may do. An owner can review it on the Automations page and turn it on.";
+const UNREADABLE_GUEST_LIMIT = {
+  kind: "send",
+  profileId: id,
+  sessionKey: `agent:main:${id}`,
+  tools: [],
+  permission: "read-only",
+  source: { agentId: "main", sessionId: id, lifecycleRevision: null, creatorProfileId: id, root: id },
+};
 const UNKNOWN_PERSON_ERROR =
   "This automation has no owner. Choose an owner on the Automations page, then turn it on.";
 
@@ -131,11 +138,13 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     (snapshot) => snapshot.participationCeiling !== undefined,
   )?.participationCeiling;
   const guestLimit =
-    ["agentTurn", "accessAgentTurn", "script"].includes(String(payload?.kind)) && !signedScript
-      ? boundSessionParticipationSchema.safeParse(savedGuestLimit).data
+    savedGuestLimit !== undefined &&
+    ["agentTurn", "accessAgentTurn", "script", "operatorScript"].includes(String(payload?.kind))
+      ? (boundSessionParticipationSchema.safeParse(signedScript ? undefined : savedGuestLimit)
+          .data ?? UNREADABLE_GUEST_LIMIT)
       : undefined;
   const disabledError =
-    savedGuestLimit !== undefined && !guestLimit
+    savedGuestLimit !== undefined && (!guestLimit || guestLimit === UNREADABLE_GUEST_LIMIT)
       ? GUEST_JOB_ERROR
       : !ownerProfileId &&
           provenance?.channelRequester === undefined &&
