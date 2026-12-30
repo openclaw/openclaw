@@ -566,9 +566,12 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("Repairing the missing first command attempted a default write")
         record("restart restores cached link delivery without a query backend")
 
-        # The router masks the stale association until it goes offline.
+        # The routers mask the stale association until both go offline.
+        # A full rebuild would switch the default by sorting them.
+        other = applications / "a-router.desktop"
+        other.write_bytes(secondary.read_bytes())
         generated.write_bytes(opted_out)
-        cache.write_text(f"[MIME Cache]\n{mime}={secondary.name};{generated.name};\n")
+        cache.write_text(f"[MIME Cache]\n{mime}={secondary.name};{other.name};{generated.name};\n")
         expect_handler(secondary.name)
         app = restart()
         wait("Studio Gateway", "heading")
@@ -576,8 +579,9 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_handler(secondary.name)
         if generated.read_bytes() != opted_out or preferences.exists() or attempted.exists():
             raise RuntimeError("A failed query overwrote a removed association or a preference")
-        if generated.name in cache.read_text():
-            raise RuntimeError("An unavailable query left the opted-out fallback in the cache")
+        if f"{mime}={secondary.name};{other.name};" not in cache.read_text().splitlines():
+            raise RuntimeError("Removing a stale fallback changed the remaining router order")
+        other.unlink()
         secondary.unlink()
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{launcher.name};\n")
         record("restart drops a removed fallback even without a query backend")

@@ -454,16 +454,12 @@ fn refresh_association(
     dir: &Path,
     mime: &str,
     handler: &str,
-    advertised: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match Command::new("update-desktop-database").arg(dir).status() {
         Ok(status) if status.success() => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => update_cached_handler(
-            &dir.join("mimeinfo.cache"),
-            mime,
-            handler,
-            advertised.then_some(0),
-        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            update_cached_handler(&dir.join("mimeinfo.cache"), mime, handler, Some(0))
+        }
         result => Err(format!("update-desktop-database failed: {}", result?).into()),
     }
 }
@@ -480,8 +476,8 @@ fn update_cached_handler(
         prelude::{FileExt, FileExtManual},
     };
 
-    // Without desktop-file-utils, repair only this association. A saved
-    // default would outrank a reinstalled package and survive a later opt-out.
+    // Repair only this association. A saved default would outrank a
+    // reinstalled package and survive a later opt-out.
     const GROUP: &str = "MIME Cache";
     if path.is_symlink() || (path.try_exists()? && !path.is_file()) {
         return Err("Unexpected desktop cache path".into());
@@ -874,7 +870,14 @@ pub(crate) fn register_linux(
                     || entry.value("Desktop Entry", "Name")?.as_str() == product)
                 && owns_entry(&generated, Some(&file), Some(OsStr::new(command.as_str())))?
             {
-                refresh_association(&applications, &mime, &generated, false)?;
+                // A full rebuild can reorder unrelated routers. Remove
+                // only our stale association, even with an indexer present.
+                update_cached_handler(
+                    &applications.join("mimeinfo.cache"),
+                    &mime,
+                    &generated,
+                    None,
+                )?;
             }
             return Ok(());
         }
@@ -929,7 +932,7 @@ pub(crate) fn register_linux(
         entry.save_to_file(&file)?;
     }
     if !cached || matches!(action, Registration::Reindex { .. }) {
-        refresh_association(&applications, &mime, &generated, true)?;
+        refresh_association(&applications, &mime, &generated)?;
     }
     let promote_to = if let Registration::Reindex { restore_order } = action {
         // Rebuilding sorts the whole list. Even a different fallback
