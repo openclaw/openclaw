@@ -138,7 +138,9 @@ it.each(["extra_body", "chat_template_kwargs", "chatTemplateKwargs"])(
       const edited = await send((body) => {
         const local = body.chat_template_kwargs as typeof template;
         local.enable_thinking = false;
-        local.options[0].language = "fr";
+        const [option] = local.options;
+        assert(option);
+        option.language = "fr";
       });
       expect(edited).toMatchObject({
         chat_template_kwargs: { enable_thinking: false, options: [{ language: "fr" }] },

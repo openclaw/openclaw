@@ -124,7 +124,6 @@ describe("buildGuardedModelFetch", () => {
     async ({ stderrTail, callerTimeoutMs, source }) => {
       ensureModelProviderLocalServiceMock.mockResolvedValue(
         createLocalServiceLease(() => {}, {
-          serverName: "fixture",
           healthUrl: "http://127.0.0.1:18000",
           stderrTail,
         }),

@@ -76,6 +76,10 @@ function joinResponse(contentType = "application/json", finalUrl?: string) {
   return release;
 }
 
+function failureOutput(): string {
+  return mocks.runtime.error.mock.calls.map((call) => String(call[0])).join("\n");
+}
+
 function expectFailure(message: unknown) {
   expect(mocks.runNodeJoin).not.toHaveBeenCalled();
   expect(mocks.runtime.error).toHaveBeenCalledWith(message);

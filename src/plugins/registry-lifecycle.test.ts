@@ -1,5 +1,5 @@
 import { AsyncResource } from "node:async_hooks";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
 import { expectCollected } from "../test-utils/retention.js";
 import { createLiveHookRegistryFacade } from "./hook-runner-global-state.js";
@@ -315,10 +315,14 @@ it("keeps borrowed checks until the owner covers both hook and policy registrati
     revokePluginRecord(lender, record);
     expect(live.typedHooks[0]).toBe(next.typedHooks[0]);
     expect(live.trustedToolPolicies?.[0]).toBe(next.trustedToolPolicies[0]);
-    next.trustedToolPolicies[0].policy.matcher = ["write"];
+    const [nextPolicy] = next.trustedToolPolicies;
+    const [nextHook] = next.typedHooks;
+    assert(nextPolicy);
+    assert(nextHook);
+    nextPolicy.policy.matcher = ["write"];
     expect(live.typedHooks[0]).toBe(registry.typedHooks[0]);
-    next.trustedToolPolicies[0].policy.matcher = ["read"];
-    next.typedHooks[0].registrationId = "different";
+    nextPolicy.policy.matcher = ["read"];
+    nextHook.registrationId = "different";
     expect(live.trustedToolPolicies?.[0]).toBe(registry.trustedToolPolicies[0]);
   });
 });
