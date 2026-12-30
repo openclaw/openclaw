@@ -136,14 +136,14 @@ function parseAllowFromFilename(
   defaultAccountIds: Readonly<Record<string, string>>,
   accountIds: Readonly<Record<string, readonly string[]>>,
 ):
-  | { target: { channel: PairingChannel; accountId: string }; reason?: never }
+  | { target: { channel: PairingChannel; accountId: string; inferred?: boolean }; reason?: never }
   | { target: null; reason: "ambiguous" | "unresolved" | "removed" }
   | null {
   if (!filename.endsWith(ALLOW_FROM_SUFFIX)) {
     return null;
   }
   const stem = filename.slice(0, -ALLOW_FROM_SUFFIX.length);
-  const targets: Array<{ channel: PairingChannel; accountId: string }> = [];
+  const targets: Array<{ channel: PairingChannel; accountId: string; inferred?: boolean }> = [];
   let hasAccountCollision = false;
   let hasRemovedAccount = false;
   let hasEncodedAccountMatch = false;
@@ -179,7 +179,11 @@ function parseAllowFromFilename(
       accountKey === DEFAULT_ACCOUNT_ID &&
       (CHANNEL_IDS.includes(channel) || accountIds[channel])
     ) {
-      targets.push({ channel: channel as PairingChannel, accountId: DEFAULT_ACCOUNT_ID });
+      targets.push({
+        channel: channel as PairingChannel,
+        accountId: DEFAULT_ACCOUNT_ID,
+        inferred: !CHANNEL_IDS.includes(channel),
+      });
     } else if (accountIds[channel]) {
       hasRemovedAccount = true;
     }
@@ -361,9 +365,10 @@ export function migrateLegacyChannelPairingState(params: {
     }
     const entries = readLegacyAllowFrom(filePath, allowTarget.target.channel);
     if (!Array.isArray(entries)) {
-      (entries instanceof Utf8InputError ? recoverableWarnings : warnings).push(
-        `Legacy channel allowFrom file unreadable; left in place at ${filePath}`,
-      );
+      (entries instanceof Utf8InputError || allowTarget.target.inferred
+        ? recoverableWarnings
+        : warnings
+      ).push(`Legacy channel allowFrom file unreadable; left in place at ${filePath}`);
       continue;
     }
     const accountId = resolveAllowFromAccountId(allowTarget.target.accountId);

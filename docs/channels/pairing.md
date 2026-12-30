@@ -170,12 +170,15 @@ update, it's still in that folder. The name ends in
 `<channel>-default-allowFrom.json.migrated`, or in `.migrated.2` and so on if
 there are several. To restore those pairings:
 
-1. Open the file from the update you want to undo, and check that everyone in it
-   should still have access.
-2. If there's already a `<channel>-default-allowFrom.json`, keep a copy of it
-   elsewhere.
-3. Rename the file you checked to `<channel>-default-allowFrom.json`, and run
-   `openclaw doctor --fix`.
+1. Run `openclaw doctor --fix`. This imports any
+   `<channel>-default-allowFrom.json` that's still waiting.
+2. If a file with that name is still there afterwards, Doctor couldn't read it.
+   Don't overwrite it. Fix it first and run Doctor again.
+3. Open the set-aside file, and check that everyone in it should still have
+   access.
+4. Rename it to `<channel>-default-allowFrom.json`, and run
+   `openclaw doctor --fix` again. This adds its people to the ones already
+   paired.
 
 ## 2) Node device pairing (iOS/Android/macOS/headless nodes)
 

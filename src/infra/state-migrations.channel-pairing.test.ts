@@ -228,6 +228,19 @@ it.each([{ accountIds: [] }, { accountIds: ["work"] }])(
   },
 );
 
+it("continues past an unreadable default-account file of an external channel", async () => {
+  const filename = "custom-channel-default-allowFrom.json";
+  const state = await fixture(
+    { [filename]: "{broken\n", "custom-channel-work-allowFrom.json": ["paired-user"] },
+    accounts({ "custom-channel": ["work"] }, ["custom-channel"]),
+  );
+  const result = await runWithLaterRepair(state.migrate);
+  expect(result.receipts.map((receipt) => receipt.outcome)).toEqual(["warning", "completed"]);
+  expect(result.receipts[0]?.warnings.join("\n")).toContain(path.join(state.sourceDir, filename));
+  expect(state.read(filename)).toBe("{broken\n");
+  expect(readPairing("custom-channel", state.env).allowFrom).toEqual({ work: ["paired-user"] });
+});
+
 it("imports requests and exact scoped accounts", async () => {
   const state = await fixture(
     {
