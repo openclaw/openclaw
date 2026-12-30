@@ -3,6 +3,7 @@ import { sanitizeRunStatusText } from "../../../agents/run-status-text.js";
 import { subagentWorkerOutcomeStatus } from "../../../agents/subagents/registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../../../agents/subagents/registry/subagent-registry-memory.js";
 import { createSubagentSessionListReadView } from "../../../agents/subagents/registry/subagent-registry-state.js";
+import { hasRequesterTurn } from "../../../agents/subagents/registry/subagent-requester-turn-custody.js";
 import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
@@ -101,8 +102,9 @@ export async function handleSubagentsInfoAction(
       const delivery = run.delivery;
       const visibleFinal = delivery?.requesterVisibleFinal;
       const confirmedReply =
-        visibleFinal?.requesterTurnRunId === run.requesterTurnRunId &&
-        visibleFinal?.batchRunIds.includes(run.runId);
+        visibleFinal &&
+        hasRequesterTurn(run, visibleFinal.requesterTurnRunId) &&
+        visibleFinal.batchRunIds.includes(run.runId);
       const lines = [
         "ℹ️ Subagent info",
         ...(activity && activity !== status

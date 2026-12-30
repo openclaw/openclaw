@@ -536,6 +536,12 @@ describe("subagents info", () => {
     ["legacy", undefined, undefined, false],
     ["consumed", { state: "consumed", runId: "recipient" }, undefined, false],
     ["matched", undefined, { requesterTurnRunId: "request", batchRunIds: ["matched"] }, true],
+    [
+      "second",
+      undefined,
+      { requesterTurnRunId: "request", batchRunIds: ["first", "second"] },
+      true,
+    ],
     ["other-run", undefined, { requesterTurnRunId: "request", batchRunIds: ["sibling"] }, false],
     [
       "other-parent",
@@ -560,7 +566,7 @@ describe("subagents info", () => {
       expect(text).toContain("Completion handling: settled");
       expect(text).toContain(
         sent
-          ? "User-facing reply: delivery confirmed"
+          ? "User-facing reply: delivery confirmed for the parent batch"
           : "User-facing reply: delivery not confirmed by this record",
       );
       expect(text.includes("Parent input: marked consumed")).toBe(id === "consumed");
