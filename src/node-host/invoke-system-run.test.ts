@@ -899,7 +899,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       };
       await withEnvAsync({ PATH: "/usr/bin:/bin" }, async () => {
         const denied = await invoke(command);
-        expectError(denied.sendInvokeResult, "allowlist miss");
+        expectError(denied.sendInvokeResult, "allowlist miss. No rule matches the selected shell");
+        expectError(denied.sendInvokeResult, "one-time approval");
+        expectError(denied.sendInvokeResult, "matching shell rule");
         expect(denied.runCommand).not.toHaveBeenCalled();
         const accepted = await invoke(planned);
         expect(runArgv(accepted.runCommand)).toEqual(planned);
@@ -1292,9 +1294,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
       };
       approvalsStore.saveExecApprovals(
-        policy("allowlist", "off", "deny", {
-          main: { allowlist: [child, receiver] },
-        }),
+        policy("allowlist", "off", "deny", { main: { allowlist: [receiver] } }),
+      );
+      const missingChild = await invoke(command);
+      expectError(missingChild.sendInvokeResult, "SYSTEM_RUN_DENIED: allowlist miss", true);
+      expect(missingChild.runCommand).not.toHaveBeenCalled();
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [child, receiver] } }),
       );
       expect(runArgv((await invoke(command)).runCommand)).toEqual(command);
       const alias = path.join(cwd, "bash");

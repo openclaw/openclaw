@@ -958,36 +958,42 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(result.details.aggregated).toBe("approved-content\n");
   });
 
-  it.each(["off", "on-miss", "always"] as const)(
-    "preserves full-mode shell startup with ask=%s",
-    async (ask) => {
-      saveExecApprovals({ version: 1, defaults: { security: "full", ask }, agents: {} });
+  it.each([
+    ["full", "off"],
+    ["full", "on-miss"],
+    ["full", "always"],
+    ["allowlist", "on-miss"],
+  ] as const)(
+    "preserves shell startup without an enforced plan for %s with ask=%s",
+    async (security, ask) => {
+      saveExecApprovals({ version: 1, defaults: { security, ask }, agents: {} });
       if (ask !== "off") {
         const bash = path.join(root, "bash");
         fs.writeFileSync(bash, '#!/bin/sh\nexec /bin/bash "$@"\n', { mode: 0o755 });
         vi.stubEnv("SHELL", bash);
       }
-      if (ask === "always") {
+      const needsApproval = ask === "always" || security === "allowlist";
+      if (needsApproval) {
         approve("allow-once");
       }
       fs.writeFileSync(path.join(root, ".bashrc"), "ls() { printf 'CUSTOMIZED\\n'; }\n");
       const review = reviewer();
-      const result = await tool(review, "full").execute("full-customization", {
-        command: ask === "always" ? "command -v ls && ls" : "ls *.txt",
+      const result = await tool(review, security).execute("customization", {
+        command: needsApproval ? "command -v ls && ls" : "ls *.txt",
       });
       expect(review.mock.calls.length).toBe(0);
       if (result.details.status !== "completed") {
         throw new Error(`Unexpected exec status: ${result.details.status}`);
       }
-      if (ask === "always") {
+      if (needsApproval) {
         expect(vi.mocked(callGatewayTool).mock.calls[0]?.[2]).toMatchObject({
+          security,
+          ask,
           systemRunPlan: { commandText: "command -v ls && ls" },
           warningText: expect.stringContaining("shell startup files"),
         });
       }
-      expect(result.details.aggregated).toBe(
-        ask === "always" ? "ls\nCUSTOMIZED\n" : "CUSTOMIZED\n",
-      );
+      expect(result.details.aggregated).toBe(needsApproval ? "ls\nCUSTOMIZED\n" : "CUSTOMIZED\n");
     },
   );
 

@@ -174,7 +174,12 @@ async function reviewNodeHostCommand(
     effectiveSecurity === "allowlist" &&
     !(durableApprovalSatisfied || (analysisOk && nodeAllowlistSatisfied))
   ) {
-    throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
+    const message = "exec denied: host=node allowlist miss (ask=off)";
+    throw execHostShared.execDeniedError(
+      approvalAnalysis.allowlistMissHint
+        ? `${message}. ${approvalAnalysis.allowlistMissHint}`
+        : message,
+    );
   }
   if (requiresAsk && approvalAnalysis.approvalBindingError) {
     throw execHostShared.execDeniedError("exec denied: " + approvalAnalysis.approvalBindingError);

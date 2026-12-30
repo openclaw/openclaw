@@ -286,8 +286,6 @@ export async function processGatewayAllowlist(
       commandText: allowlistEval.uncertainCwd ? undefined : params.command,
     });
   const enforcedCommand = allowlistSatisfied ? plannedCommand : undefined;
-  const policyCommand =
-    enforcedCommand ?? (hostSecurity === "allowlist" && privateShell ? params.command : undefined);
   const allowlistPlanUnavailable = allowlistSatisfied && !enforcedCommand;
   const fallbackEnforcedCommand =
     fallbackSecurity === "allowlist" && allowlistAuthorizationSatisfied
@@ -754,7 +752,7 @@ export async function processGatewayAllowlist(
       return denyHeadlessApproval();
     }
 
-    const approvedCommand = boundApprovedCommand ?? policyCommand;
+    const approvedCommand = boundApprovedCommand ?? enforcedCommand;
     const launch =
       privateShell && shellConfig
         ? resolveHostShellCommand(
@@ -1265,7 +1263,9 @@ export async function processGatewayAllowlist(
 
   return {
     shellConfig,
-    execCommandOverride: policyCommand,
+    execCommandOverride:
+      enforcedCommand ??
+      (hostSecurity === "allowlist" && privateShell ? params.command : undefined),
     assertCurrent,
     ...(approvedCwdSnapshot ? { revalidateBeforeExecution: revalidateShell } : {}),
   };

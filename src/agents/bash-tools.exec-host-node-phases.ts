@@ -45,6 +45,7 @@ import { buildNodeShellCommand, isWindowsNodePlatform } from "../infra/node-shel
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import {
   APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
+  SHELL_ALLOWLIST_MISS_GUIDANCE,
   isSystemShellPath,
   matchShellReceiver,
 } from "../infra/system-run-approval-binding.js";
@@ -98,6 +99,7 @@ type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
 type NodeApprovalAnalysis = {
   analysisOk: boolean;
   allowlistSatisfied: boolean;
+  allowlistMissHint?: string;
   remoteAllowlistSatisfied: boolean;
   durableApprovalSatisfied: boolean;
   nodeApprovalPolicyKnown: boolean;
@@ -608,6 +610,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
   let analysisOk = baseAllowlistEval.analysisOk;
   let allowlistSatisfied = false;
+  let allowlistMissHint: string | undefined;
   let remoteAllowlistSatisfied = false;
   let durableApprovalSatisfied = false;
   let nodeApprovalsFileKnown = false;
@@ -667,15 +670,20 @@ export async function analyzeNodeApprovalRequirement(params: {
         obsoleteGeneratedApprovalCount = countObsoleteGeneratedExecApprovalRules(allowlist);
         const matchesReceiver = (argv: string[], target: string) =>
           matchShellReceiver(allowlist, target, argv, approvalCwd, params.target.platform) !== null;
-        const receiverAllowed =
+        const shellAllowed =
           !changedTransport ||
           Boolean(
             receiverPath &&
-            (matchesArgv(transportArgv, transport) ||
-              matchesReceiver(transportArgv, receiverPath)) &&
-            (receiverIndex === 0 ||
-              hasPreparedPrefixAuthority(params.prepared.argv, transportArgv, matchesReceiver)),
+            (matchesArgv(transportArgv, transport) || matchesReceiver(transportArgv, receiverPath)),
           );
+        if (receiverPath && !shellAllowed) {
+          allowlistMissHint = SHELL_ALLOWLIST_MISS_GUIDANCE;
+        }
+        const receiverAllowed =
+          shellAllowed &&
+          (!changedTransport ||
+            receiverIndex === 0 ||
+            hasPreparedPrefixAuthority(params.prepared.argv, transportArgv, matchesReceiver));
         const allowlistEvals = await Promise.all(
           bindingCommandEvals.map(async (entry) => {
             const allowlistEval = await evaluateCommand(entry.command, entry.cwd, allowlist);
@@ -806,6 +814,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   return {
     analysisOk,
     allowlistSatisfied,
+    allowlistMissHint,
     remoteAllowlistSatisfied,
     durableApprovalSatisfied,
     nodeApprovalPolicyKnown: nodeApprovalsFileKnown && params.prepared.execPolicy !== undefined,

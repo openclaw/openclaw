@@ -59,6 +59,7 @@ import { buildExecRoutingEnv, SUBAGENT_EXEC_ENV_VAR } from "../infra/openclaw-ex
 import {
   prepareSystemRunExecutableIdentityBinding,
   resolveMutableFileOperandSnapshot,
+  SHELL_ALLOWLIST_MISS_GUIDANCE,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
 import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
@@ -623,14 +624,19 @@ async function evaluateSystemRunPolicyPhase(
 
   if (!policy.allowed) {
     const message = autoReviewDeferredMessage ?? policy.errorMessage;
-    if (
-      policy.eventReason === "allowlist-miss" &&
-      segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
-    ) {
-      return parsed.deny(
-        `${message}. Login startup can change directories. Verify absolute paths for the launcher and script or run directly with an explicit working directory.`,
-        policy.eventReason,
-      );
+    if (policy.eventReason === "allowlist-miss") {
+      const guidance: string[] = [];
+      if (segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)) {
+        guidance.push(
+          "Login startup can change directories. Verify absolute paths for the launcher and script or run directly with an explicit working directory.",
+        );
+      }
+      if (!receiverAllowed) {
+        guidance.push(SHELL_ALLOWLIST_MISS_GUIDANCE);
+      }
+      if (guidance.length) {
+        return parsed.deny(`${message}. ${guidance.join(" ")}`, policy.eventReason);
+      }
     }
     return parsed.deny(message, policy.eventReason);
   }

@@ -1277,7 +1277,9 @@ it("keeps the standard shell grant through env only for the requested invocation
     plan.argv = ["/usr/bin/env", "/bin/sh", "-ec", request.command];
     plan.commandText = formatExecCommand(plan.argv);
   };
-  await expect(execute({ security: "allowlist" })).rejects.toThrow("allowlist miss");
+  await expect(execute({ security: "allowlist" })).rejects.toThrow(
+    /allowlist miss .*selected shell/,
+  );
   expect(invokeCount).toBe(1);
   expect(calledRpc("exec.approval.request")).toBe(false);
 });

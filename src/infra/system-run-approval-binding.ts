@@ -60,6 +60,8 @@ import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
+export const SHELL_ALLOWLIST_MISS_GUIDANCE =
+  "No rule matches the selected shell. Review the invocation and request one-time approval. If the shell keeps its original name, you can also add a matching shell rule for the resolved path, arguments and working directory.";
 export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
 export const APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE =
