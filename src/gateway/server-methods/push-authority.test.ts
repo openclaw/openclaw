@@ -19,14 +19,20 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { pushHandlers } from "./push.js";
 import { holdPushStorage, pushClient, pushSubscription } from "./push.test-support.js";
 
-const { findBoundWebPushSubscriptionByEndpoint, resolveProfileId, snapshotScope } = vi.hoisted(
-  () => ({
-    findBoundWebPushSubscriptionByEndpoint:
-      vi.fn<(params: { endpoint: string }) => Promise<BoundWebPushSubscription | null>>(),
-    resolveProfileId: vi.fn<(profileId: string) => string | undefined>(),
-    snapshotScope: { active: false },
-  }),
-);
+const {
+  findBoundWebPushSubscriptionByEndpoint,
+  prepareUserProfileCatalogMock,
+  releaseCatalog,
+  resolveProfileId,
+  snapshotScope,
+} = vi.hoisted(() => ({
+  findBoundWebPushSubscriptionByEndpoint:
+    vi.fn<(params: { endpoint: string }) => Promise<BoundWebPushSubscription | null>>(),
+  prepareUserProfileCatalogMock: vi.fn(),
+  releaseCatalog: vi.fn(),
+  resolveProfileId: vi.fn<(profileId: string) => string | undefined>(),
+  snapshotScope: { active: false },
+}));
 
 // mock-isolation: Keep APNs registration and delivery outside the Web Push authority fixture.
 vi.mock("../../infra/push-apns.js", async () =>
@@ -60,10 +66,7 @@ vi.mock("../../state/user-channel-identity-operations.js", () => ({
 }));
 // mock-isolation: Synthetic recipients avoid opening a shared-state worker.
 vi.mock("../../state/user-profile-list.js", () => ({
-  prepareUserProfileCatalog: async () => ({
-    readCurrentIdentity: (id: string) => ({ profileId: resolveProfileId(id) }),
-    release: vi.fn(),
-  }),
+  prepareUserProfileCatalog: (...args: unknown[]) => prepareUserProfileCatalogMock(...args),
 }));
 
 const endpoint = "https://push.example.test/authority";
@@ -150,6 +153,10 @@ beforeEach(() => {
   vi.resetAllMocks();
   snapshotScope.active = false;
   resolveProfileId.mockImplementation((id) => id);
+  prepareUserProfileCatalogMock.mockImplementation(async () => ({
+    readCurrentIdentity: (id: string) => ({ profileId: resolveProfileId(id) }),
+    release: releaseCatalog,
+  }));
   vi.mocked(findBoundWebPushSubscriptionByEndpoint).mockResolvedValue(subscription());
   vi.mocked(registerWebPushSubscription).mockResolvedValue(subscription());
   vi.mocked(setWebPushSubscriptionPreferences).mockResolvedValue(true);
@@ -258,54 +265,69 @@ describe("Web Push request authority across asynchronous storage", () => {
     },
   );
 
-  it.each(["unchanged", "commit revoked", "completion revoked", "rejected"] as const)(
-    "publishes preferences only after the guarded write settles: %s",
-    async (change) => {
-      const storage = holdPushStorage();
-      const committed = vi.fn();
-      let profileCurrent = true;
-      vi.mocked(prepareUserProfileSelectionAuthority).mockResolvedValue({
-        profileId: "profile-owner",
-        isCurrent: () => profileCurrent,
-      });
-      vi.mocked(setCanonicalUserPreferences).mockImplementation(async (_id, _entries, options) => {
-        await storage.wait();
-        const assertCurrent = expectDefined(options?.assertCurrent, "preference admission guard");
-        assertCurrent();
-        if (change === "commit revoked") {
-          profileCurrent = false;
-        }
-        assertCurrent();
-        if (change === "rejected") {
-          throw new Error("worker write failed");
-        }
-        committed();
-        if (change === "completion revoked") {
-          profileCurrent = false;
-        }
-        return { ok: true, value: { profileId: "profile-owner" } };
-      });
+  it.each([
+    "unchanged",
+    "catalog rejected",
+    "commit revoked",
+    "completion revoked",
+    "rejected",
+  ] as const)("publishes preferences only after the guarded write settles: %s", async (change) => {
+    if (change === "catalog rejected") {
+      prepareUserProfileCatalogMock.mockRejectedValueOnce(new Error("profile catalog failed"));
       const invocation = createInvocation("push.web.preferences.set", "user");
-      const error = await storage.settle(
-        invocation.invoke().catch((failure: unknown) => failure),
-        () => {
-          expect(snapshotScope.active).toBe(true);
-          expectUnpublished(invocation);
-        },
-      );
-      if (change === "unchanged") {
-        expect(error).toBeUndefined();
-        expect(committed).toHaveBeenCalledOnce();
-        expect(invocation.respond.mock.calls[0]?.[0]).toBe(true);
-        expect(invocation.broadcast).toHaveBeenCalledOnce();
-      } else {
-        expect(error).toBeInstanceOf(Error);
-        expect(committed).toHaveBeenCalledTimes(change === "completion revoked" ? 1 : 0);
-        expectUnpublished(invocation);
-      }
+      const error = await invocation.invoke().catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(Error);
+      expect(setCanonicalUserPreferences).not.toHaveBeenCalled();
+      expectUnpublished(invocation);
+      expect(releaseCatalog).not.toHaveBeenCalled();
       expect(snapshotScope.active).toBe(false);
-    },
-  );
+      return;
+    }
+    const storage = holdPushStorage();
+    const committed = vi.fn();
+    let profileCurrent = true;
+    vi.mocked(prepareUserProfileSelectionAuthority).mockResolvedValue({
+      profileId: "profile-owner",
+      isCurrent: () => profileCurrent,
+    });
+    vi.mocked(setCanonicalUserPreferences).mockImplementation(async (_id, _entries, options) => {
+      await storage.wait();
+      const assertCurrent = expectDefined(options?.assertCurrent, "preference admission guard");
+      assertCurrent();
+      if (change === "commit revoked") {
+        profileCurrent = false;
+      }
+      assertCurrent();
+      if (change === "rejected") {
+        throw new Error("worker write failed");
+      }
+      committed();
+      if (change === "completion revoked") {
+        profileCurrent = false;
+      }
+      return { ok: true, value: { profileId: "profile-owner" } };
+    });
+    const invocation = createInvocation("push.web.preferences.set", "user");
+    const error = await storage.settle(
+      invocation.invoke().catch((failure: unknown) => failure),
+      () => {
+        expect(snapshotScope.active).toBe(true);
+        expectUnpublished(invocation);
+      },
+    );
+    if (change === "unchanged") {
+      expect(error).toBeUndefined();
+      expect(committed).toHaveBeenCalledOnce();
+      expect(invocation.respond.mock.calls[0]?.[0]).toBe(true);
+      expect(invocation.broadcast).toHaveBeenCalledOnce();
+    } else {
+      expect(error).toBeInstanceOf(Error);
+      expect(committed).toHaveBeenCalledTimes(change === "completion revoked" ? 1 : 0);
+      expectUnpublished(invocation);
+    }
+    expect(releaseCatalog).toHaveBeenCalledOnce();
+    expect(snapshotScope.active).toBe(false);
+  });
 
   it.each(["request abort", "profile switch", "session guard revoked", "reconnect only"] as const)(
     "rechecks %s after a user-preference subscription lookup",
@@ -341,10 +363,14 @@ describe("Web Push request authority across asynchronous storage", () => {
         expect(setCanonicalUserPreferences).toHaveBeenCalledWith(
           "profile-owner",
           expect.any(Object),
-          { assertCurrent: expect.any(Function) },
+          {
+            assertCurrent: expect.any(Function),
+            expectedEntries: { "notifications.web.v1": null },
+          },
         );
         expect(invocation.broadcast).toHaveBeenCalledOnce();
         expect(invocation.respond.mock.calls[0]?.[0]).toBe(true);
+        expect(releaseCatalog).toHaveBeenCalledOnce();
         expect(snapshotScope.active).toBe(false);
       } else {
         expect(setCanonicalUserPreferences).not.toHaveBeenCalled();

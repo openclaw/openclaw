@@ -598,6 +598,11 @@ describe("notification intents", () => {
               sessions: { others: "none" },
               scopes: ["operator.read"],
             },
+            revokedRead: {
+              agents: "*",
+              sessions: { others: "view" },
+              scopes: [],
+            },
           },
         },
       },
@@ -649,43 +654,28 @@ describe("notification intents", () => {
         preparedSessionProfile: { profileId, role, aliases: new Set([profileId]) },
       }) as unknown as GatewayClient;
 
-    const check = (
-      candidate: GatewayClient,
-      sessionCap?: "write" | "suggest" | "view" | "invited" | "none",
-      targetIntent = intent,
-      cfg = roleCfg,
-    ) =>
-      targetIntent.canReceive({
-        cfg,
-        client: candidate,
-        sessionAccess: () => ({
-          sharing: { sessionCap } as never,
-          target: () => null,
-        }),
-      });
+    const check = (candidate: GatewayClient, targetIntent = intent, cfg = roleCfg) =>
+      canNotificationRecipientReceive(targetIntent, { cfg, sessions: new Map() }, candidate);
 
-    expect(check(makeRoleClient("admin-1", "administrator"), "write")).toBe(true);
-    expect(check(makeRoleClient("reader-1", "reader"), "view")).toBe(true);
-    expect(check(makeRoleClient("suggester-1", "suggester"), "suggest")).toBe(true);
-    expect(check(makeRoleClient("res-1", "researchOnly"), "view")).toBe(false);
-    expect(check(makeRoleClient("viewer-1", "viewer"), "invited")).toBe(false);
-    expect(check(makeRoleClient("none-1", "restricted"), "none")).toBe(false);
-    expect(check(client, undefined)).toBe(false);
-    expect(
-      check({ connect: { scopes: ["operator.admin"] } } as unknown as GatewayClient, undefined),
-    ).toBe(true);
-    expect(
-      check(makeRoleClient("res-1", "researchOnly"), "view", defaultAgentIntent, roleCfg),
-    ).toBe(false);
-    expect(check(makeRoleClient("main-1", "mainOnly"), "view", defaultAgentIntent, roleCfg)).toBe(
+    expect(check(makeRoleClient("admin-1", "administrator"))).toBe(true);
+    expect(check(makeRoleClient("reader-1", "reader"))).toBe(true);
+    expect(check(makeRoleClient("suggester-1", "suggester"))).toBe(true);
+    expect(check(makeRoleClient("res-1", "researchOnly"))).toBe(true);
+    expect(check(makeRoleClient("viewer-1", "viewer"))).toBe(false);
+    expect(check(makeRoleClient("none-1", "restricted"))).toBe(false);
+    expect(check(makeRoleClient("revoked-1", "revokedRead"))).toBe(false);
+    expect(check(client)).toBe(false);
+    expect(check({ connect: { scopes: ["operator.admin"] } } as unknown as GatewayClient)).toBe(
       true,
     );
-    expect(
-      check(makeRoleClient("main-1", "mainOnly"), "view", defaultAgentIntent, ambiguousCfg),
-    ).toBe(false);
-    expect(
-      check(makeRoleClient("reader-1", "reader"), "view", defaultAgentIntent, ambiguousCfg),
-    ).toBe(true);
+    expect(check(makeRoleClient("res-1", "researchOnly"), defaultAgentIntent, roleCfg)).toBe(true);
+    expect(check(makeRoleClient("main-1", "mainOnly"), defaultAgentIntent, roleCfg)).toBe(true);
+    expect(check(makeRoleClient("main-1", "mainOnly"), defaultAgentIntent, ambiguousCfg)).toBe(
+      true,
+    );
+    expect(check(makeRoleClient("reader-1", "reader"), defaultAgentIntent, ambiguousCfg)).toBe(
+      true,
+    );
     const openclawIdOnlyCfg = {
       agents: roleCfg.agents,
       gateway: {
@@ -729,50 +719,22 @@ describe("notification intents", () => {
     setOpenClawIdMemberAccountLookup((accountId) => accountId.startsWith("oid-"));
     try {
       expect(
-        check(
-          makeOpenClawIdMemberClient("oid-viewer", "viewer"),
-          "invited",
-          intent,
-          openclawIdOnlyCfg,
-        ),
+        check(makeOpenClawIdMemberClient("oid-viewer", "viewer"), intent, openclawIdOnlyCfg),
       ).toBe(false);
       expect(
-        check(
-          makeOpenClawIdMemberClient("oid-viewer", "viewer"),
-          undefined,
-          intent,
-          openclawIdOnlyCfg,
-        ),
+        check(makeOpenClawIdMemberClient("oid-viewer", "viewer"), intent, openclawIdNoRolesCfg),
       ).toBe(false);
       expect(
-        check(
-          makeOpenClawIdMemberClient("oid-viewer", "viewer"),
-          undefined,
-          intent,
-          openclawIdNoRolesCfg,
-        ),
-      ).toBe(false);
+        check(makeOpenClawIdMemberClient("oid-res", "researchOnly"), intent, openclawIdOnlyCfg),
+      ).toBe(true);
       expect(
-        check(
-          makeOpenClawIdMemberClient("oid-res", "researchOnly"),
-          "view",
-          intent,
-          openclawIdOnlyCfg,
-        ),
-      ).toBe(false);
-      expect(
-        check(
-          makeOpenClawIdMemberClient("oid-reader", "reader"),
-          "view",
-          intent,
-          openclawIdOnlyCfg,
-        ),
+        check(makeOpenClawIdMemberClient("oid-reader", "reader"), intent, openclawIdOnlyCfg),
       ).toBe(true);
     } finally {
       setOpenClawIdMemberAccountLookup(undefined);
     }
-    expect(check(makeRoleClient("viewer-1", "viewer"), "invited", deletedOwnedCommand)).toBe(false);
-    expect(check(makeRoleClient("reader-1", "reader"), "view", deletedOwnedCommand)).toBe(true);
+    expect(check(makeRoleClient("viewer-1", "viewer"), deletedOwnedCommand)).toBe(false);
+    expect(check(makeRoleClient("reader-1", "reader"), deletedOwnedCommand)).toBe(true);
 
     const retiredDeletedIsolated = resolveEventNotificationIntent(
       "cron",
@@ -792,13 +754,11 @@ describe("notification intents", () => {
         cronNotification: { hasOutput: true, jobDeleted: true },
       },
     )!;
-    expect(check(makeRoleClient("viewer-1", "viewer"), "invited", retiredDeletedIsolated)).toBe(
-      false,
+    expect(check(makeRoleClient("viewer-1", "viewer"), retiredDeletedIsolated)).toBe(false);
+    expect(check(makeRoleClient("researcher-1", "researchOnly"), retiredDeletedIsolated)).toBe(
+      true,
     );
-    expect(
-      check(makeRoleClient("researcher-1", "researchOnly"), "view", retiredDeletedIsolated),
-    ).toBe(false);
-    expect(check(makeRoleClient("reader-1", "reader"), "view", retiredDeletedIsolated)).toBe(true);
+    expect(check(makeRoleClient("reader-1", "reader"), retiredDeletedIsolated)).toBe(true);
   });
 
   it.each([

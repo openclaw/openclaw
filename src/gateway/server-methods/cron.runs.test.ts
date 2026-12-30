@@ -13,12 +13,25 @@ import type { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import type { CronRunHistoryWrite } from "../../cron/store/run-history.types.js";
+import {
+  normalizeWebPushNotificationPreferences,
+  webPushAgentAllowed,
+} from "../../infra/push-web-preferences.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureUserProfilesSchema } from "../../state/user-profiles-schema.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { prepareGatewayRecipientProfile } from "../expected-profile.js";
+import { canNotificationRecipientReceive } from "../notification-authority.js";
+import { resolveEventNotificationIntent } from "../notification-intent.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
+import {
+  roleClient,
+  rolePolicyConfig,
+  sharingPolicyClient,
+} from "../session-sharing.test-utils.js";
 import {
   callCron as invokeCron,
   createReadService,
@@ -637,4 +650,142 @@ describe("cron.runs session visibility", () => {
         );
       }),
   );
+
+  it("aligns keyless main command run history visibility with completion notifications", async () => {
+    await withOpenClawTestState(profileState, async (state) => {
+      const baseRoles = rolePolicyConfig();
+      const cfg = {
+        ...baseRoles,
+        agents: {
+          entries: { main: { workspace: state.workspaceDir }, research: {} },
+        },
+        gateway: {
+          roles: {
+            default: "invited",
+            definitions: {
+              ...baseRoles.gateway!.roles!.definitions,
+              researchView: {
+                agents: ["research"],
+                sessions: { others: "view" as const },
+                scopes: ["operator.read" as const],
+              },
+            },
+          },
+        },
+      };
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      ensureUserProfilesSchema({});
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+
+      const makeOperator = (role: string, label: string) => {
+        const profile = ensureProfileForEmail(`${label}@example.test`);
+        setUserProfileRole(profile.id, role);
+        const candidate = sharingPolicyClient({
+          user: profile.id,
+          scopes: ["operator.read"],
+        });
+        prepareGatewayRecipientProfile(candidate);
+        return candidate;
+      };
+      const researchViewer = makeOperator("researchView", "research-view");
+      const invitedViewer = makeOperator("invited", "invited-view");
+      const restrictedViewer = makeOperator("none", "none-view");
+
+      const storePath = state.path("cron", "jobs.json");
+      const cron = createReadService({
+        storePath,
+        resolveDefaultAgentId: () => "main",
+        cronEnabled: false,
+        enqueueSystemEvent: vi.fn(),
+        runIsolatedAgentJob: vi.fn(),
+      });
+      try {
+        const added = await cron.add({
+          name: "Keyless Main Command",
+          enabled: true,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "command", argv: [process.execPath, "-e", 'console.log("ok")'] },
+          delivery: { mode: "none" },
+        });
+        const job = "job" in added ? added.job : added;
+        const runEntry = makeRun(job.id, "keyless-run-1", {
+          status: "ok",
+          summary: "ok",
+          deliveryStatus: "not-requested",
+        });
+        persistRuns([historyRecord(runEntry, storePath, "main", `cron:${job.id}:keyless-run-1`)]);
+
+        const context = createDirectChatContext({
+          cron,
+          cronStorePath: storePath,
+          getRuntimeConfig: () => cfg,
+        });
+        await initializeSessionReadContext(context);
+
+        const intent = expectDefined(
+          resolveEventNotificationIntent(
+            "cron",
+            {
+              action: "finished",
+              status: "ok",
+              deliveryStatus: "not-requested",
+              jobId: job.id,
+              runId: "keyless-run-1",
+              job: { name: "Keyless Main Command" },
+            },
+            {
+              sessionKeys: [],
+              cronNotification: { hasOutput: true, effectiveAgentId: "main" },
+            },
+          ),
+          "completion intent",
+        );
+
+        const researchRuns = await invokeCron(
+          context,
+          "cron.runs",
+          { id: job.id },
+          { client: researchViewer },
+        );
+        expectVisibleRuns(researchRuns, ["keyless-run-1"]);
+        expect(
+          canNotificationRecipientReceive(intent, { cfg, sessions: new Map() }, researchViewer),
+        ).toBe(true);
+        expect(
+          webPushAgentAllowed(
+            normalizeWebPushNotificationPreferences({ agentIds: [] }),
+            intent.agentId,
+          ),
+        ).toBe(true);
+        expect(
+          webPushAgentAllowed(
+            normalizeWebPushNotificationPreferences({ agentIds: ["research"] }),
+            intent.agentId,
+          ),
+        ).toBe(false);
+
+        expectNotFound(
+          await invokeCron(context, "cron.runs", { id: job.id }, { client: invitedViewer }),
+          job.id,
+        );
+        expect(
+          canNotificationRecipientReceive(intent, { cfg, sessions: new Map() }, invitedViewer),
+        ).toBe(false);
+
+        expectNotFound(
+          await invokeCron(context, "cron.runs", { id: job.id }, { client: restrictedViewer }),
+          job.id,
+        );
+        expect(
+          canNotificationRecipientReceive(intent, { cfg, sessions: new Map() }, restrictedViewer),
+        ).toBe(false);
+      } finally {
+        cron.stop();
+        await disposeSessionReadContexts();
+      }
+    });
+  });
 });

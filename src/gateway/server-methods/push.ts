@@ -402,65 +402,65 @@ export const pushHandlers = {
             );
             return undefined;
           }
-          const omitScheduledTaskFinished =
-            params.preferences.categories.scheduledTaskFinished === undefined;
-          const maxAttempts = omitScheduledTaskFinished ? 5 : 1;
-          let preferences = normalizeWebPushNotificationPreferences(params.preferences);
-          let result: Awaited<ReturnType<typeof setCanonicalUserPreferences>>;
-          for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-            let expectedEntries: Record<string, unknown> | undefined;
-            if (omitScheduledTaskFinished) {
-              const storedUser = await getCanonicalUserPreferences(currentProfileId, [
-                WEB_PUSH_USER_PREFERENCES_KEY,
-              ]);
-              authorized.assertCurrent();
-              if (storedUser && storedUser.profileId !== currentProfileId) {
-                throw new Error("Web Push requester profile changed");
-              }
-              const hasStored =
-                storedUser !== undefined &&
-                Object.hasOwn(storedUser.entries, WEB_PUSH_USER_PREFERENCES_KEY);
-              const storedValue = hasStored
-                ? storedUser.entries[WEB_PUSH_USER_PREFERENCES_KEY]
-                : undefined;
-              preferences = normalizeWebPushNotificationPreferences(
-                params.preferences,
-                storedValue,
-              );
-              expectedEntries = {
-                [WEB_PUSH_USER_PREFERENCES_KEY]: hasStored ? storedValue : null,
-              };
-            }
-            authorized.assertCurrent();
-            result = await setCanonicalUserPreferences(
-              currentProfileId,
-              { [WEB_PUSH_USER_PREFERENCES_KEY]: preferences },
-              {
-                assertCurrent: authorized.assertCurrent,
-                ...(expectedEntries ? { expectedEntries } : {}),
-              },
-            );
-            authorized.assertCurrent();
-            if (
-              !omitScheduledTaskFinished ||
-              !result ||
-              result.ok ||
-              result.error.code !== "conflict"
-            ) {
-              break;
-            }
-          }
-          if (!result?.ok) {
-            respondError(
-              respond,
-              ErrorCodes.INVALID_REQUEST,
-              "could not save notification preferences",
-            );
-            return undefined;
-          }
           const recipients = await prepareUserProfileCatalog();
           try {
-            authorized.assertCurrent();
+            const omitScheduledTaskFinished =
+              params.preferences.categories.scheduledTaskFinished === undefined;
+            const maxAttempts = omitScheduledTaskFinished ? 5 : 1;
+            let preferences = normalizeWebPushNotificationPreferences(params.preferences);
+            let result: Awaited<ReturnType<typeof setCanonicalUserPreferences>>;
+            for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+              let expectedEntries: Record<string, unknown> | undefined;
+              if (omitScheduledTaskFinished) {
+                authorized.assertCurrent();
+                const storedUser = await getCanonicalUserPreferences(currentProfileId, [
+                  WEB_PUSH_USER_PREFERENCES_KEY,
+                ]);
+                authorized.assertCurrent();
+                if (storedUser && storedUser.profileId !== currentProfileId) {
+                  throw new Error("Web Push requester profile changed");
+                }
+                const hasStored =
+                  storedUser !== undefined &&
+                  Object.hasOwn(storedUser.entries, WEB_PUSH_USER_PREFERENCES_KEY);
+                const storedValue = hasStored
+                  ? storedUser.entries[WEB_PUSH_USER_PREFERENCES_KEY]
+                  : undefined;
+                preferences = normalizeWebPushNotificationPreferences(
+                  params.preferences,
+                  storedValue,
+                );
+                expectedEntries = {
+                  [WEB_PUSH_USER_PREFERENCES_KEY]: hasStored ? storedValue : null,
+                };
+              }
+              authorized.assertCurrent();
+              result = await setCanonicalUserPreferences(
+                currentProfileId,
+                { [WEB_PUSH_USER_PREFERENCES_KEY]: preferences },
+                {
+                  assertCurrent: authorized.assertCurrent,
+                  ...(expectedEntries ? { expectedEntries } : {}),
+                },
+              );
+              authorized.assertCurrent();
+              if (
+                !omitScheduledTaskFinished ||
+                !result ||
+                result.ok ||
+                result.error.code !== "conflict"
+              ) {
+                break;
+              }
+            }
+            if (!result?.ok) {
+              respondError(
+                respond,
+                ErrorCodes.INVALID_REQUEST,
+                "could not save notification preferences",
+              );
+              return undefined;
+            }
             respond(true, { scope: "user", preferences }, undefined);
             const connIds = context.getClientConnIds?.((connectedClient) => {
               const connectedProfileId = connectedClient.authenticatedUserProfile?.profileId;

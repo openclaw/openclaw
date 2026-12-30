@@ -8,8 +8,6 @@ import type {
   WebPushDetailLevel,
   WebPushNotificationCategory,
 } from "../../packages/gateway-protocol/src/schema/push.js";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
-import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import {
   holdsRetainedCronRun,
   retainedCronRunBaseKey,
@@ -25,29 +23,15 @@ import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
-import {
-  isNamedOperatorRoleEnforcementEnabled,
-  isOperatorRoleEnforcedFor,
-  operatorRoleSubject,
-} from "./operator-role-enforcement.js";
-import {
-  authorizeCurrentOperatorRoleScopes,
-  resolveGatewayOperatorRoleActor,
-  resolveOperatorRoleAgents,
-  resolveOperatorRolePolicy,
-} from "./operator-role-policy.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
+import { canReadSessionlessCronHistory } from "./server-methods/cron-visibility.js";
 import type {
   NotificationReplyOrigin,
   NotificationRunFacts,
 } from "./server-methods/shared-types.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import {
-  isGatewayAdmin,
-  isSessionSharingOwnerEquivalent,
-  sharingIdentity,
-} from "./session-sharing-policy.js";
 import type { prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import type { SessionSharingTarget } from "./session-sharing-target.types.js";
 import { canReceiveSessionEvent } from "./session-sharing.js";
@@ -250,61 +234,6 @@ function sessionEventVisibility(params: {
   };
 }
 
-function canReceiveSessionlessCronCompletion(params: {
-  cfg: OpenClawConfig;
-  client: GatewayClient;
-  sessionAccess: NotificationRecipientAccess["sessionAccess"];
-  jobAgentId?: string;
-}): boolean {
-  const { cfg, client, sessionAccess, jobAgentId } = params;
-  const operatorActor = resolveGatewayOperatorRoleActor(client);
-  if (operatorActor?.kind === "operator" && authorizeCurrentOperatorRoleScopes(client, cfg)) {
-    return false;
-  }
-  if (
-    isGatewayAdmin(client) ||
-    client.internal?.openclawIdPrincipal?.kind === "owner" ||
-    client.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID
-  ) {
-    return true;
-  }
-  const subject = operatorRoleSubject(client.preparedSessionProfile);
-  const roleEnforced =
-    isOperatorRoleEnforcedFor(cfg, subject) ||
-    subject.openclawIdMember ||
-    client.internal?.openclawIdPrincipal?.kind === "member";
-  const sharing = sessionAccess().sharing;
-  if (sharing.sessionCap === "none" || sharing.sessionCap === "invited") {
-    return false;
-  }
-  const rolePolicy = sharing.policy ?? resolveOperatorRolePolicy(client, cfg);
-  if (!roleEnforced && !rolePolicy && sharing.sessionCap === undefined) {
-    return true;
-  }
-  const identity = sharingIdentity(client, operatorActor);
-  if (!identity) {
-    return isSessionSharingOwnerEquivalent(client, operatorActor);
-  }
-  const effectiveSessionCap = sharing.sessionCap ?? rolePolicy?.sessions.others;
-  if (
-    effectiveSessionCap !== "view" &&
-    effectiveSessionCap !== "suggest" &&
-    effectiveSessionCap !== "write"
-  ) {
-    return false;
-  }
-  const allowedAgents =
-    rolePolicy && rolePolicy.agents !== "*"
-      ? rolePolicy.agents
-      : resolveOperatorRoleAgents(client, cfg);
-  if (!allowedAgents) {
-    return true;
-  }
-  const effectiveJobAgentId =
-    normalizeOptionalString(jobAgentId) ?? tryResolveAmbientOwnerAgentId(cfg);
-  return Boolean(effectiveJobAgentId && allowedAgents.includes(effectiveJobAgentId));
-}
-
 function cronRunCompletionVisibility(params: {
   event: string;
   payload?: unknown;
@@ -341,11 +270,10 @@ function cronRunCompletionVisibility(params: {
       });
       if (destination.kind === "activity") {
         if (
-          !canReceiveSessionlessCronCompletion({
+          !canReadSessionlessCronHistory({
             cfg,
             client,
-            sessionAccess: () => prepared,
-            jobAgentId,
+            sharing: prepared.sharing,
           })
         ) {
           return false;
@@ -391,11 +319,10 @@ function cronRunCompletionVisibility(params: {
       });
     }
     if (owningSessionKeys.length === 0 && !runSessionKey) {
-      return canReceiveSessionlessCronCompletion({
+      return canReadSessionlessCronHistory({
         cfg,
         client,
-        sessionAccess: () => prepared,
-        jobAgentId,
+        sharing: prepared.sharing,
       });
     }
     if (
