@@ -3,6 +3,7 @@ import {
   chunkSlackMrkdwnText,
   markdownToSlackMessages,
   markdownToSlackMrkdwnChunks,
+  markdownToSlackStreamBlocks,
   normalizeSlackOutboundText,
 } from "./format.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
@@ -695,5 +696,20 @@ describe("Slack Markdown message lists", () => {
     expect(markdownToSlackMessages("```\n- code\n```", 4000)).toEqual([
       { text: "```\n- code\n```" },
     ]);
+  });
+
+  it.each([
+    ["a heading", "# Plan\n\n"],
+    ["a table", "| a | b |\n|---|---|\n| 1 | 2 |\n\n"],
+    ["a rule", "Intro\n\n---\n\n"],
+    ["highlighted code", "```ts\nlet a;\n```\n\n"],
+    ["a quote", "> Quote\n\n"],
+    ["a task list", "- [x] Done\n\nThen\n\n"],
+  ])("leaves an answer with %s to Slack's Markdown stream", (_name, prefix) => {
+    const steps = "1. First\n   - Child\n2. Second";
+    expect(markdownToSlackStreamBlocks(`Intro\n\n${steps}`)).toEqual(
+      markdownToSlackMessages(`Intro\n\n${steps}`, Number.POSITIVE_INFINITY)[0]?.blocks,
+    );
+    expect(markdownToSlackStreamBlocks(`${prefix}${steps}`)).toBeUndefined();
   });
 });

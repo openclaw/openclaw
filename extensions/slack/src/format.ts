@@ -12,6 +12,7 @@ import {
   chunkTextForOutbound,
   FormatCapabilityProfile,
   markdownToIR,
+  markdownToIRWithMeta,
   type MarkdownIR,
   type MarkdownLinkSpan,
   renderMarkdownIRChunksWithinLimit,
@@ -20,6 +21,7 @@ import {
 } from "openclaw/plugin-sdk/text-chunking";
 import { isAllowedSlackAngleToken } from "./angle-tokens.js";
 import {
+  hasResumedSlackListNumbering,
   isSlackRichTextUrl,
   projectSlackNativeListText,
   renderSlackMarkdownLists,
@@ -522,6 +524,23 @@ export function markdownToSlackMessages(
       ? renderSource(paragraph)
       : chunkMarkdownTextWithMode(paragraph, limit, "newline").flatMap(renderSource),
   );
+}
+
+export function markdownToSlackStreamBlocks(
+  markdown: string,
+  options: SlackMarkdownOptions = {},
+): KnownBlock[] | undefined {
+  const blocks = markdownToSlackMessages(markdown, Number.POSITIVE_INFINITY, options)[0]?.blocks;
+  if (!blocks || !hasResumedSlackListNumbering(blocks)) {
+    return undefined;
+  }
+  const { ir, hasTables } = markdownToIRWithMeta(markdown, {
+    enableTaskLists: true,
+    tableMode: "code",
+  });
+  const needsMarkdownStream =
+    hasTables || Boolean(ir.blocks?.length) || ir.listItems?.some((item) => item.task);
+  return needsMarkdownStream ? undefined : blocks;
 }
 
 export function prepareSlackSendTextChunks(
