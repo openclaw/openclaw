@@ -82,16 +82,7 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
       yield {
         role: "user",
         currentUser: originIndex === -1 ? index === lastUser : index > originIndex && canStart,
-        latestRequest:
-          index === lastUser &&
-          input
-            .slice(index + 1)
-            .every(
-              (later) =>
-                (later.role === "user" || later.role === "developer" || later.role === "system") &&
-                (later.type === undefined || later.type === "message") &&
-                isInternalRuntimeContextCarrierText(extractInputText(later.content)),
-            ),
+        latestRequest: index === lastUser && input.slice(index + 1).every(isRuntimeContextMessage),
         beforeUnanchoredReceipt:
           unanchored &&
           index < originIndex &&
@@ -131,9 +122,18 @@ function isStreamingToolProgressContinuationText(text: string) {
   );
 }
 
+function isRuntimeContextMessage(item: ResponsesInputItem) {
+  return (
+    (item.role === "user" || item.role === "developer" || item.role === "system") &&
+    (item.type === undefined || item.type === "message") &&
+    isInternalRuntimeContextCarrierText(extractInputText(item.content))
+  );
+}
+
 function isNonAuthoredTurnText(text: string) {
   return (
     isInternalRuntimeContextCarrierText(text) ||
+    /^<external_([^>]+)>[\s\S]*<\/external_\1>$/u.test(text.trim()) ||
     /^(?:\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} [^\]\r\n]+\] )?\[OpenClaw background result\] You sent the message below to the user in this chat from a separate background run\b/u.test(
       text,
     )
@@ -267,7 +267,7 @@ function extractRuntimeConversationData(text: string): string[] {
   return fragments;
 }
 
-function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): string[] {
+export function currentRuntimeContextItems(input: ResponsesInputItem[]) {
   const turn = extractLastMatchingUserTurn(input);
   if (!turn) {
     return [];
@@ -275,16 +275,16 @@ function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): stri
   const preceding = input[turn.index - 1];
   const precedingTurn = input[turn.index - 2];
   const start =
-    isInternalRuntimeContextCarrierText(extractInputText(preceding?.content)) &&
-    (classifyScenarioContinuation(turn.text) === "continue" ||
-      !precedingTurn ||
-      !isUserTurn(precedingTurn))
+    preceding &&
+    isRuntimeContextMessage(preceding) &&
+    (isContinuationUserText(turn.text) || !precedingTurn || !isUserTurn(precedingTurn))
       ? turn.index - 1
       : turn.index + 1;
-  return input.slice(start).flatMap((item) => {
-    const text = extractInputText(item.content);
-    return isInternalRuntimeContextCarrierText(text) ? [text] : [];
-  });
+  return input.slice(start).filter(isRuntimeContextMessage);
+}
+
+function extractCurrentRuntimeContextCarriers(input: ResponsesInputItem[]): string[] {
+  return currentRuntimeContextItems(input).map((item) => extractInputText(item.content));
 }
 
 export function extractCurrentRuntimeContextTexts(input: ResponsesInputItem[]): string[] {
@@ -422,8 +422,8 @@ function isContinuationUserText(text: string) {
   const current = splitMockConversationContext(text).current;
   const requestHeader = "\n\nCurrent user request:\n";
   const requestStart = current.indexOf(requestHeader);
-  const trimmed = (
-    requestStart < 0 ? current : current.slice(requestStart + requestHeader.length)
+  const trimmed = authoredPrompt(
+    requestStart < 0 ? current : current.slice(requestStart + requestHeader.length),
   ).trim();
   const instruction = trimmed.replace(/^\[System\]\s*/u, "");
   return (
@@ -950,7 +950,7 @@ export function buildWhatsAppPendingHistoryReply(prompt: string, input: Response
     return undefined;
   }
   const suffix = triggerMatch[1];
-  const priorGroupContext = extractWhatsAppPendingHistoryRuntimeContext(input);
+  const priorGroupContext = extractCurrentRuntimeContextCarriers(input).join("\n");
   const quietMarkerPattern = new RegExp(`\\bWHATSAPP_QA_PENDING_HISTORY_QUIET_${suffix}\\b`, "u");
   const contextSentinelPattern = new RegExp(
     `\\bWHATSAPP_QA_PENDING_HISTORY_CONTEXT_ONLY_${suffix}\\b`,
@@ -963,16 +963,6 @@ export function buildWhatsAppPendingHistoryReply(prompt: string, input: Response
     return "WHATSAPP_QA_PENDING_HISTORY_MISSING_CONTEXT";
   }
   return `WHATSAPP_QA_PENDING_HISTORY_OK_${suffix}`;
-}
-
-function extractWhatsAppPendingHistoryRuntimeContext(input: ResponsesInputItem[]) {
-  return input
-    .map((item) => {
-      const text = extractInputText(item.content);
-      return isInternalRuntimeContextCarrierText(text) ? text : undefined;
-    })
-    .filter((block): block is string => Boolean(block))
-    .join("\n");
 }
 
 export function buildWhatsAppBroadcastReply(allInputText: string) {

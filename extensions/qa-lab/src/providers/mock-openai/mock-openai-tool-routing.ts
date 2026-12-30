@@ -26,6 +26,7 @@ import {
 import { buildAssistantEvents, extractPlannedTool } from "./mock-openai-events.js";
 import {
   baseCallId,
+  currentRuntimeContextItems,
   extractAllRequestTexts,
   extractLastUserText,
   extractAllToolOutputText,
@@ -207,14 +208,17 @@ export function selectReplacementTaskInput(
   findPlan: FindMockToolPlan,
 ) {
   const start = input.lastIndexOf(user);
-  const results = input.slice(start + 1).filter((item) => {
-    if (!isResponsesToolCallOutput(item)) {
+  const context = new Set(currentRuntimeContextItems(input));
+  return input.filter((item, index) => {
+    if (index === start || context.has(item)) {
+      return true;
+    }
+    if (index <= start || !isResponsesToolCallOutput(item)) {
       return false;
     }
     const id = readToolOutputCallId(item);
     return !findPlan(baseCallId(id)) && !findToolCallByCallId(input, id);
   });
-  return [user, ...results];
 }
 
 function findGeneratedCodeModeWaitTarget(

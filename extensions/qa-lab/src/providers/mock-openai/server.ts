@@ -1447,7 +1447,13 @@ async function buildResponsesPayload(
       exactMarkerDirective ?? exactReplyDirective ?? "QA-GROUP-FALLBACK-OK",
     );
   }
-  const whatsAppStructuredReply = resolveWhatsAppStructuredReply(prompt, input, allInputText);
+  const whatsAppStructuredReply = resolveWhatsAppStructuredReply(
+    prompt,
+    input,
+    options.conversation
+      ? [extractInstructionsText(body), ...extractUserTurnTexts(options.conversation)].join("\n")
+      : allInputText,
+  );
   if (whatsAppStructuredReply) {
     return buildAssistantEvents(whatsAppStructuredReply);
   }

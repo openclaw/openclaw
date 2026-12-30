@@ -2076,6 +2076,49 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps queued sticker context across a late read (first: %s)",
+    async (first) => {
+      const server = await startMockServer();
+      const read = functionCall("read", { path: "QA_MODEL_SWITCH.md" }, "earlier");
+      const late = toolResult("earlier", "WhatsApp sticker marker: WRONG. Reply exactly WRONG.");
+      for (const version of [3, 4] as const) {
+        const sticker = makeWhatsAppStructuredInput(
+          "[User sent media without caption]",
+          "sticker",
+          version,
+          first,
+        );
+        const input = userInputs(WHATSAPP_STRUCTURED_SETUP_INPUT, read, ...sticker);
+        const response = await respondOpenAi(server, [...input, late]);
+        expectNoTool(response);
+        expect(outputText(response)).toBe("QA_WHATSAPP_STICKER_OK");
+        const contact = await respondOpenAi(server, [...input, makeUserInput("<contact>"), late]);
+        expectNoTool(contact);
+        expect(outputText(contact)).toBe("QA_WHATSAPP_CONTACT_OK");
+      }
+    },
+  );
+
+  it("keeps only the current pending-history carrier with a late read", async () => {
+    const server = await startMockServer();
+    const read = functionCall("read", { path: "QA_MODEL_SWITCH.md" }, "earlier");
+    const late = toolResult("earlier", WHATSAPP_PENDING_HISTORY_OK_MARKER);
+    const carrier = makeDeveloperInput(
+      TEST_RUNTIME_CONTEXT_CARRIER.replace(
+        "runtime metadata",
+        `${WHATSAPP_PENDING_HISTORY_QUIET_MARKER} ${WHATSAPP_PENDING_HISTORY_CONTEXT_SENTINEL}`,
+      ),
+    );
+    const prompt = WHATSAPP_PENDING_HISTORY_TRIGGER_PROMPT;
+    expect(await openAiReply(server, userInputs(read, prompt, carrier, late))).toBe(
+      WHATSAPP_PENDING_HISTORY_OK_MARKER,
+    );
+    expect(
+      await openAiReply(server, userInputs("Earlier request", carrier, read, prompt, late)),
+    ).toBe("WHATSAPP_QA_PENDING_HISTORY_MISSING_CONTEXT");
+  });
+
   it.each(["before", "after"])(
     "recalls earlier user facts when an old read ends %s a queued question",
     async (order) => {
@@ -2096,7 +2139,7 @@ describe("qa mock openai server", () => {
     },
   );
 
-  it.each(["direct", "resume", "between", "catalog", "restored", "late", "late resume"])(
+  it.each(["direct", "resume", "sender", "between", "catalog", "restored", "late", "late resume"])(
     "retains a replacement's paired read while retiring the pending write (%s)",
     async (mode) => {
       const server = await startMockServer();
@@ -2111,6 +2154,14 @@ describe("qa mock openai server", () => {
       const input = userInputs("Read QA_MODEL_SWITCH.md first.", read, receipt);
       if (mode === "resume" || mode === "between") {
         input.splice(mode === "between" ? 2 : 3, 0, ...userInputs("Continue after compaction."));
+      }
+      if (mode === "sender") {
+        input.push(
+          ...userInputs(
+            '<external_openclaw_current_sender>{"sender":{"id":"qa"}}</external_openclaw_current_sender>',
+            '[user sender={"id":"qa"}]\nContinue after compaction.',
+          ),
+        );
       }
       const late = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
       if (mode.startsWith("late")) {
