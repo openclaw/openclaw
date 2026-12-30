@@ -548,10 +548,11 @@ extension ChatTranscriptRow {
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
             for message in source.workPresentationParts {
-                if standsAlone, message.standsAlone {
+                if standsAlone, message.standsAlone, !message.recordsSessionLaunch {
                     bound(.message(message))
                 } else {
-                    segments[segments.count - 1].append((.message(message), canFold && message.isCollapsibleWork))
+                    segments[segments.count - 1].append(
+                        (.message(message), canFold && message.isCollapsibleWork && !message.standsAlone))
                 }
             }
             if cursor == finalIndex { segments.append([]) }
@@ -887,7 +888,7 @@ extension OpenClawChatMessage {
     /// work stays inline (web isFinalReplyGroup, chat-assistant-reply.ts:93-125).
     fileprivate var isFinalReply: Bool {
         guard self.role.lowercased() == "assistant", !self.isForwardedTurnBoundary, !self.isRealtimeVoiceTranscript,
-              self.hasWorkReplyContent, !self.endsRunInFailure else { return false }
+              !self.isOversizedPlaceholder, self.hasWorkReplyContent, !self.endsRunInFailure else { return false }
         let phase = self.workPhase
         return phase != "commentary" && (phase != nil || !self.stoppedForToolUse)
     }

@@ -630,6 +630,24 @@ struct ChatCompletedWorkTests {
     }
     #endif
 
+    @Test func `an oversized reply placeholder leaves the work before it inline`() throws {
+        let placeholder = try Self.decode(
+            #"{"role":"assistant","content":[{"type":"text","text":"[chat.history omitted: message too large]"}],"#
+                + #""timestamp":3,"__openclaw":{"truncated":true,"reason":"oversized"}}"#)
+        let result = OpenClawChatMessage(
+            role: "toolResult",
+            content: [.init(type: "text", text: "notes", mimeType: nil, fileName: nil, content: nil)],
+            timestamp: 2,
+            toolCallId: "call",
+            toolName: "read")
+        let source = [Self.message("user", "Read the notes.", at: 0), Self.toolCall(at: 1), result]
+
+        let answered = Self.collapse(source + [Self.message("assistant", "Done.", at: 3)])
+        #expect(Self.work(in: answered).map(\.isActivityRun) == [false])
+        let capped = Self.work(in: Self.collapse(source + [placeholder])).map(\.isActivityRun)
+        #expect(!capped.contains(false))
+    }
+
     private static func decode(_ json: String) throws -> OpenClawChatMessage {
         try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
     }
