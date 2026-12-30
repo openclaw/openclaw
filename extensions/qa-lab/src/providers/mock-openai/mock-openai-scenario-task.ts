@@ -128,6 +128,39 @@ export function imageGenerationFailed(output: string) {
   );
 }
 
+export const QA_MODEL_SWITCH_MISSION =
+  "QA mission: understand this OpenClaw repo from source + docs before acting.";
+
+function modelSwitchAnswer(turn: { text: string; phase?: unknown }) {
+  if (turn.phase !== undefined && turn.phase !== null && turn.phase !== "final_answer") {
+    return undefined;
+  }
+  const summary = turn.text.split(QA_MODEL_SWITCH_MISSION)[1]?.trim();
+  return (
+    /^Read code: ([a-f0-9-]+)\b/mu.exec(turn.text)?.[1] ??
+    (summary && /^(?:[a-f0-9-]+ )?([a-f0-9-]+)$/u.exec(summary)?.[1])
+  );
+}
+
+function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
+  const codes: string[] = [];
+  for (const turn of history) {
+    if (turn.role === "assistant") {
+      const code = modelSwitchAnswer(turn);
+      if (code) {
+        codes.push(code);
+      }
+    } else if (turn.role === "toolResult") {
+      for (const match of [...turn.text.matchAll(/Read code: ([a-f0-9-]+)/gu)].toReversed()) {
+        if (match[1]) {
+          codes.push(match[1]);
+        }
+      }
+    }
+  }
+  return codes;
+}
+
 export function resolveActiveScenarioTask(
   input: ResponsesInputItem[],
   findPlan?: FindMockToolPlan,
@@ -137,9 +170,14 @@ export function resolveActiveScenarioTask(
   let retryUnexecutedCall = false;
   let projectedReadError: string | null | undefined;
   let pastReadRetry = false;
-  for (const turn of scenarioHistory(input, boundary)) {
+  let readAnswered = false;
+  const history = scenarioHistory(input, boundary);
+  for (const turn of history) {
     const { role, text } = turn;
     if (role === "assistant") {
+      readAnswered ||=
+        ("phase" in turn && turn.phase === "final_answer" && Boolean(text.trim())) ||
+        Boolean(modelSwitchAnswer(turn));
       imageHandled ||=
         text.startsWith(QA_IMAGE_GENERATION_SUCCESS) ||
         /^Background image generation started\./imu.test(text) ||
@@ -147,7 +185,7 @@ export function resolveActiveScenarioTask(
           /^(?:I (?:have )?)?(?:generated and )?delivered(?:[.!]$| (?:the|your) (?:requested |generated |lighthouse )?image\b)/iu.test(
             text,
           ));
-    } else if (role === "toolResult") {
+    } else if (role === "toolResult" && !("direct" in turn)) {
       const receipt = /^tool result(?:: ([^\n]+?))? \(([^)]+)\)\n([\s\S]*)$/u.exec(text);
       const [, callId, name, output] = receipt ?? [];
       imageHandled ||= name === "image_generate" && !imageGenerationFailed(output ?? "");
@@ -172,7 +210,13 @@ export function resolveActiveScenarioTask(
       if (!continuation) {
         return {
           prompt: text,
-          priorToolOutputs: "priorToolOutputs" in turn ? turn.priorToolOutputs : undefined,
+          readAnswered,
+          // A switch can drop receipts but retain the answer. The remaining
+          // history is strictly before this request, even inside a projection.
+          priorReadCodes:
+            /tool continuity check/i.test(text) || text.includes("QA_MODEL_SWITCH.md")
+              ? priorReadCodes(history)
+              : undefined,
           userItem: "item" in turn ? turn.item : undefined,
           startsTask: "currentUser" in turn && turn.currentUser,
           beforeUnanchoredReceipt:

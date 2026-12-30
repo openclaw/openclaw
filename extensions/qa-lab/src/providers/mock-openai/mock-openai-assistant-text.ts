@@ -37,7 +37,7 @@ import {
   extractCurrentImageRequest,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
-import { resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
+import { QA_MODEL_SWITCH_MISSION, resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
 import { readMockSubagentCompletion } from "./mock-openai-subagent-completion.js";
 import type { readScenarioToolCompletion } from "./mock-openai-tool-routing.js";
 import {
@@ -285,19 +285,13 @@ export function buildAssistantText(
       : buildStrandedFinalRecoveryText();
   }
   const taskPrompt = activeTask.prompt ?? "";
-  if (
-    toolOutput &&
-    (/tool continuity check/i.test(taskPrompt) || taskPrompt.includes("QA_MODEL_SWITCH.md"))
-  ) {
+  if (toolOutput && activeTask.priorReadCodes) {
     const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
-    const reads = activeTask.priorToolOutputs?.() ?? "";
-    const previousCode = [...reads.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
-      (match) => match[1] !== code,
-    )?.[1];
+    const previousCode = activeTask.priorReadCodes.find((previous) => previous !== code);
     const handoff = /tool continuity check/i.test(taskPrompt)
       ? "Protocol note: model switch handoff confirmed. "
       : "";
-    return `${handoff}QA mission: understand this OpenClaw repo from source + docs before acting. ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
+    return `${handoff}${QA_MODEL_SWITCH_MISSION} ${previousCode ? `${previousCode} ` : ""}${code ?? ""}`.trim();
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = [scenarioToolOutput, allInputText].filter(Boolean).join("\n");

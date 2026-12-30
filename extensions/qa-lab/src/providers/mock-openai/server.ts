@@ -1691,8 +1691,11 @@ async function buildResponsesPayload(
     }
     return assistantReply();
   }
-  // A standalone scenario continuation still carries the kickoff request.
-  const readPrompt = options.activeTask.prompt ?? currentPrompt;
+  // A pending kickoff can survive a resume. Reading again after the answer
+  // would expose a file the harness has already rewritten for the next turn.
+  const readPrompt = options.activeTask.readAnswered
+    ? ""
+    : (options.activeTask.prompt ?? currentPrompt);
   if (/tool continuity check/i.test(readPrompt) && !hasCompletedToolOutput) {
     return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(readPrompt) });
   }

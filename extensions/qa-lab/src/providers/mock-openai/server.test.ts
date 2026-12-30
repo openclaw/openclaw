@@ -3668,6 +3668,71 @@ describe("qa mock openai server", () => {
     }
   });
 
+  it.each(["wire", "projection", "answer only"])(
+    "resumes a completed model-switch read without repeating it and recalls the answer on %s",
+    async (mode) => {
+      const server = await startMockServer();
+      const options = { tools: [READ_TOOL], client_metadata: { session_id: "switch-answer" } };
+      const primary = "Read QA_MODEL_SWITCH.md first.";
+      const first = findToolCall(await respondOpenAi(server, primary, options), "read");
+      const label = "Read code: bbbbbbbb-2222";
+      const answer = await openAiReply(
+        server,
+        userInputs(primary, toolResult(callIdOf(first, "read"), label)),
+        options,
+      );
+      expect(answer).toContain("bbbbbbbb-2222");
+      const next = (request: string) =>
+        mode === "wire"
+          ? userInputs(
+              primary,
+              {
+                role: "assistant",
+                phase: "final_answer",
+                content: [{ type: "output_text", text: answer }],
+              },
+              request,
+            )
+          : userInputs(
+              project(
+                `[user]\n${primary}\n\n[assistant]\n${mode === "projection" ? answer : label}`,
+                request,
+              ),
+            );
+
+      expectNoTool(await respondOpenAi(server, next("Continue after compaction."), options));
+      const alternate = { ...options, model: "gpt-5.6-luna-alt" };
+      const followup = next(
+        "Tool continuity check: reread QA_MODEL_SWITCH.md and give both codes.",
+      );
+      const call = findToolCall(await respondOpenAi(server, followup, alternate), "read");
+      expect(callArgs(call)).toEqual({ path: "QA_MODEL_SWITCH.md" });
+      const current = toolResult(callIdOf(call, "read"), "Read code: cccccccc-3333");
+      const result = await openAiReply(server, [...followup, call, current], alternate);
+      expect(result).toContain("bbbbbbbb-2222");
+      expect(result).toContain("cccccccc-3333");
+    },
+  );
+
+  it.each(["commentary", "partial_answer"])(
+    "ignores %s while resuming a pending model-switch read",
+    async (phase) => {
+      const server = await startMockServer();
+      const options = { tools: [READ_TOOL], client_metadata: { session_id: "pending-read" } };
+      const pending = userInputs(
+        "Read QA_MODEL_SWITCH.md first.",
+        { role: "assistant", phase, content: "Read code: dddddddd-4444" },
+        "Continue after compaction.",
+      );
+      const call = findToolCall(await respondOpenAi(server, pending, options), "read");
+      expect(callArgs(call)).toEqual({ path: "QA_MODEL_SWITCH.md" });
+      const current = toolResult(callIdOf(call, "read"), "Read code: cccccccc-3333");
+      const answer = await openAiReply(server, [...pending, call, current], options);
+      expect(answer).toContain("cccccccc-3333");
+      expect(answer).not.toContain("dddddddd-4444");
+    },
+  );
+
   it.each(["direct", "projected resume", "later resume", "earlier projection"])(
     "keeps prior reads bound to the model-switch request on %s",
     async (mode) => {
