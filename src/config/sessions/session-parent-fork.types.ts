@@ -30,7 +30,10 @@ export type ParentForkEntryPreparation = {
   parentEntry?: SessionEntry;
   base?: SessionEntry;
 };
-export type ParentForkCommit =
+export type PreparedSharedFork = NonNullable<
+  ReturnType<typeof import("./session-shared-fork.js").prepareSharedSessionFork>
+> & { targetSessionId: string };
+export type ParentForkCommit = { shared?: PreparedSharedFork } & (
   | {
       kind: "entry";
       agentId: string;
@@ -44,7 +47,8 @@ export type ParentForkCommit =
       params: Omit<ForkSessionFromParentTranscriptParams, "commitGuard">;
       source?: ParentForkSourceTranscript | null;
       parentSessionFile?: string;
-    };
+    }
+);
 export type ParentForkCandidate = {
   kind: "session-parent-fork";
   result: ForkSessionEntryFromParentTargetResult | ForkSessionFromParentTranscriptResult;

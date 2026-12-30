@@ -1,5 +1,11 @@
+import { StatementSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
+import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import {
+  createSqliteWorkerOperationAdmission,
+  withSqliteWorkerOperationAdmission,
+} from "../../infra/sqlite-worker-operation-admission.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -27,6 +33,7 @@ import {
   appendTranscriptEventsInTransaction,
   replaceSqliteTranscriptEventsInTransaction,
 } from "./session-accessor.sqlite-transcript-store.js";
+import { commitParentFork, readSharedParentFork } from "./session-parent-fork.worker.js";
 import { commitSharedSessionFork, prepareSharedSessionFork } from "./session-shared-fork.js";
 import {
   transcriptScope,
@@ -213,6 +220,81 @@ it("forks a long chat automatically without opening its older messages", () =>
     for (const id of [direct.transcript.sessionId, child.fork.sessionId]) {
       expect(owners(parent, id)).toEqual(["parent"]);
     }
+  }));
+
+it("walks the parent's history before the write transaction of an automatic fork", () =>
+  withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
+    choose("v2");
+    await startChat(parent);
+    const options = { agentId: "main", path: parent.storePath };
+    const prepare = (targetSessionId: string) => {
+      const shared = readSharedParentFork(
+        {
+          sessionKey: parent.sessionKey,
+          sessionId: parent.sessionId,
+          parentSessionFile: "parent",
+          targetSessionId,
+        },
+        { open: () => database },
+      );
+      expect.assert(shared && "sharedFork" in shared);
+      return { ...shared, targetSessionId };
+    };
+    const historyWalks = (shared: ReturnType<typeof prepare>) => {
+      const observer = observeSqliteReadSql(StatementSync.prototype);
+      try {
+        commitParentFork(
+          {
+            kind: "transcript",
+            agentId: "main",
+            params: {
+              parentEntry: { sessionId: parent.sessionId, updatedAt: 1 },
+              parentSessionKey: parent.sessionKey,
+              sessionKey: "agent:main:" + shared.targetSessionId,
+              storePath: parent.storePath,
+            },
+            parentSessionFile: "parent",
+            shared,
+          },
+          {
+            options,
+            open: () => database,
+            admit() {},
+            writeTransaction: (operationLabel, _owner, write) =>
+              runOpenClawAgentWriteTransaction(
+                (writer) => {
+                  const admission = createSqliteWorkerOperationAdmission((_request, grant) =>
+                    grant(),
+                  );
+                  return withSqliteWorkerOperationAdmission({ port: admission.port }, () =>
+                    write(writer),
+                  );
+                },
+                options,
+                { operationLabel },
+              ),
+          },
+        );
+      } finally {
+        observer.restore();
+      }
+      return observer.queries.filter((query) => /\blag\(|count\(\*\)/u.test(query)).length;
+    };
+
+    const prepared = prepare("prepared");
+    expect(historyWalks(prepared)).toBe(0);
+    expect(owners(parent, "prepared")).toEqual(["parent"]);
+
+    const stale = prepare("stale");
+    const rewritten = (await loadTranscriptEvents(parent)).slice(0, 3);
+    runOpenClawAgentWriteTransaction(
+      (writer) => replaceSqliteTranscriptEventsInTransaction(writer, parent, rewritten),
+      options,
+    );
+    await waitForSessionTranscriptIndexReconcile(options);
+    expect(historyWalks(stale)).toBeGreaterThan(0);
+    const child = transcriptScope(parent.env, "stale", parent.storePath);
+    expect((await loadTranscriptEvents(child)).slice(1)).toEqual(rewritten.slice(1));
   }));
 
 it("reads a reused session ID by the way its new chat is stored, even before it is saved", () =>

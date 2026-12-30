@@ -62,16 +62,17 @@ import type {
   ParentForkEntryParams,
   ParentForkEntryPreparation,
   ParentForkTailOptions,
+  PreparedSharedFork,
   SharedParentForkRequest,
   SessionForkOperations,
 } from "./session-parent-fork.types.js";
 import {
   commitSharedSessionFork,
   decideSharedForkLimit,
+  isSharedForkSourceCurrent,
   prepareSharedSessionFork,
 } from "./session-shared-fork.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
-import { newTranscriptStorage } from "./transcript-storage-policy.js";
 import { storesWholeTranscript } from "./transcript-v2-read.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 import { mergeSessionEntry } from "./types.js";
@@ -210,6 +211,7 @@ function commitParentForkInTransaction(
           targetSessionKey: input.params.sessionKey,
           source: input.source,
           parentSessionFile: input.parentSessionFile,
+          shared: input.shared,
         },
       );
 }
@@ -264,7 +266,7 @@ function commitEntry(
       sessionKey: sessionTarget.canonicalKey,
     },
     params,
-    { parentEntry, base },
+    { parentEntry, base, shared: input.shared },
     forkCliSessionBindings(parentEntry, (provider) => providers.has(normalizeProviderId(provider))),
     forkedPatch,
     patch?.preserveVisibility,
@@ -296,7 +298,7 @@ function forkSessionEntryInTransaction(
   writeDatabase: OpenClawAgentDatabase,
   resolved: ResolvedSqliteScope,
   params: ParentForkEntryParams,
-  prepared: { parentEntry: SessionEntry; base: SessionEntry },
+  prepared: { parentEntry: SessionEntry; base: SessionEntry; shared?: PreparedSharedFork },
   cliSessionBindings: SessionEntry["cliSessionBindings"],
   patch?: Partial<SessionEntry>,
   preserveVisibility?: boolean,
@@ -354,6 +356,7 @@ function forkSessionEntryInTransaction(
     parentSessionKey: parentTarget.canonicalKey,
     source,
     planSource,
+    shared: prepared.shared,
     targetSessionKey: sessionTarget.canonicalKey,
   });
   if (fork.status !== "created") {
@@ -417,6 +420,7 @@ function forkSqliteParentTranscriptInTransaction(
     source?: ParentForkSourceTranscript | null;
     planSource?: () => ParentForkSourceTranscript | null;
     parentSessionFile?: string;
+    shared?: PreparedSharedFork;
     targetSessionId?: string;
     targetSessionKey: string;
   },
@@ -424,7 +428,7 @@ function forkSqliteParentTranscriptInTransaction(
   if (!params.parentEntry.sessionId) {
     return { status: "missing-parent" };
   }
-  const sessionId = params.targetSessionId ?? randomUUID();
+  const sessionId = params.targetSessionId ?? params.shared?.targetSessionId ?? randomUUID();
   const targetScope = {
     ...resolved,
     sessionId,
@@ -448,17 +452,24 @@ function forkSqliteParentTranscriptInTransaction(
     ensureTranscriptSessionRoot(database, targetScope, Date.now());
     return { status: "created", transcript };
   }
+  const request = {
+    sessionKey: normalizeStoreSessionKey(params.parentSessionKey),
+    sessionId: params.parentEntry.sessionId,
+    parentSessionFile,
+    targetSessionId: sessionId,
+    forkFrom: params.forkFrom,
+  };
   const shared =
-    newTranscriptStorage() === "v2"
-      ? prepareSharedSessionFork(database, {
-          sessionKey: normalizeStoreSessionKey(params.parentSessionKey),
-          sessionId: params.parentEntry.sessionId,
-          parentSessionFile,
-          targetSessionId: sessionId,
-          forkFrom: params.forkFrom,
-        })
+    params.shared && !isSharedForkSourceCurrent(database, request.sessionId, params.shared)
+      ? prepareSharedSessionFork(database, request)
+      : params.shared;
+  if (shared) {
+    const decision = params.enforceTokenLimit
+      ? decideSharedForkLimit(database, request, params)
       : undefined;
-  if (shared && !params.enforceTokenLimit) {
+    if (decision) {
+      return { status: "too-large", decision };
+    }
     commitSharedSessionFork(database, targetScope, shared.events, shared.sharedFork);
     return { status: "created", transcript };
   }
@@ -478,10 +489,6 @@ function forkSqliteParentTranscriptInTransaction(
   const limitDecision = resolveParentForkLimitDecision(params, source, readEvent);
   if (limitDecision) {
     return { status: "too-large", decision: limitDecision };
-  }
-  if (shared) {
-    commitSharedSessionFork(database, targetScope, shared.events, shared.sharedFork);
-    return { status: "created", transcript };
   }
   appendTranscriptEventsInTransaction(
     database,

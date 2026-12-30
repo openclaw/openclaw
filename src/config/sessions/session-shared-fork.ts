@@ -126,11 +126,26 @@ function currentSource(database: OpenClawAgentDatabase, sessionKey: string, sess
 export function prepareSharedSessionFork(database: OpenClawAgentDatabase, input: SharedForkInput) {
   if (
     !mayShareTranscript(database.db, input.sessionId) ||
-    !currentSource(database, input.sessionKey, input.sessionId)
+    !currentSource(database, input.sessionKey, input.sessionId) ||
+    readSessionColdTranscript(database.db, input.sessionId)
   ) {
     return undefined;
   }
+  assertTranscriptV2Coverage(database.db, input.sessionId);
   return selectSharedSessionFork(database, input);
+}
+
+/** Whether a prepared fork still describes this chat, apart from messages added since. */
+export function isSharedForkSourceCurrent(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  { sharedFork }: { sharedFork: SessionSharedForkIntent },
+): boolean {
+  return (
+    sharedFork.sourceSessionId === sessionId &&
+    sharedFork.sourceVersion.generation ===
+      readTranscriptContextVersionInTransaction(database, sessionId).generation
+  );
 }
 
 const SHARED_FORK_TAIL = 64;
@@ -312,7 +327,6 @@ function selectSharedSessionFork(
   if (head === null || head < 1 || !canCopySessionForkProjection(database, input.sessionId, head)) {
     return undefined;
   }
-  assertTranscriptV2Coverage(database.db, input.sessionId);
   const header = readTranscriptEventAtSeqInTransaction(database, input.sessionId, 0)?.event;
   if (!isRecord(header) || header.type !== "session" || header.id !== input.sessionId) {
     return undefined;
