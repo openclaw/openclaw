@@ -197,9 +197,15 @@ export function projectGatewaySessionRunState(params: {
             typeof fields.endedAt === "number"
           ? "historical"
           : "interrupted";
+    const collectorStatus =
+      typeof endedAt === "number" && (entry?.lifecycleRunId ?? entry?.lastRunId) === subagent.runId
+        ? subagent.collectorStatus
+        : undefined;
     fields.status = liveSubagentRunActive
       ? subagentStatus
-      : (fields.status ?? (typeof endedAt === "number" ? subagentStatus : undefined));
+      : (collectorStatus ??
+        fields.status ??
+        (typeof endedAt === "number" ? subagentStatus : undefined));
     const fallbackEndedAt =
       typeof fields.startedAt === "number" &&
       typeof endedAt === "number" &&

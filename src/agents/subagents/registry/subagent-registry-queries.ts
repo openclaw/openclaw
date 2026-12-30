@@ -43,6 +43,8 @@ function readSessionDisplayFacts(entry: SubagentRunReadRecord | null, now: numbe
   const identity: object = entry;
   return {
     identity,
+    runId: entry.runId,
+    collectorStatus: entry.collectorCompletion?.status,
     model: entry.model,
     ownerSessionKey: resolveControllerSessionKey(entry).trim() || undefined,
     active: isSubagentRunLive(entry) || isSubagentRunQueued(entry),

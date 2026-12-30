@@ -52,9 +52,6 @@ export function resolveSubagentSessionStatus(
     }
     return entry.execution.status === "queued" ? "queued" : "running";
   }
-  if (entry.collectorCompletion) {
-    return entry.collectorCompletion.status;
-  }
   const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
   return ended === "killed" || ended === "interrupted" || ended === "timeout"
     ? ended
@@ -77,7 +74,10 @@ export function resolveSubagentDisplayStatus(
   entry: SubagentSessionStatusRecord,
   pendingDescendants = 0,
 ): string {
-  const status = resolveSubagentSessionStatus(entry) ?? "done";
+  const status =
+    (entry.execution.endedAt ? entry.collectorCompletion?.status : undefined) ??
+    resolveSubagentSessionStatus(entry) ??
+    "done";
   const pending = Math.max(0, pendingDescendants);
   const waiting = `waiting on ${pending} ${pending === 1 ? "child" : "children"}`;
   if (isSubagentRunPausedForContinuation(entry)) {
