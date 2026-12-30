@@ -284,16 +284,8 @@ still hold the old text, so do not use it to remove sensitive text.
 
 To turn it on:
 
-```json5
-{
-  plugins: {
-    entries: {
-      "memory-lancedb": {
-        config: { allowReplace: true },
-      },
-    },
-  },
-}
+```bash
+openclaw config set plugins.entries.memory-lancedb.config.allowReplace true
 ```
 
 The change applies without a restart, unless `gateway.reload.mode` is `"off"`. The

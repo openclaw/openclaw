@@ -31,11 +31,10 @@ export type MemoryEntry = {
   createdAt: number;
 };
 
-type MemoryListEntry = Omit<MemoryEntry, "vector">;
+type MemoryListEntry = Omit<MemoryEntry, "text" | "vector"> & { text: string | null };
 
 type MemoryListOptions = {
   orderByCreatedAt?: boolean;
-  withText?: boolean;
 };
 
 export type MemorySearchResult = {
@@ -269,10 +268,9 @@ export class MemoryDB {
       columns: [...MEMORY_QUERY_COLUMNS],
       limit: options.orderByCreatedAt ? undefined : limit,
     });
-    const listed = options.withText ? rows.filter((row) => typeof row.text === "string") : rows;
-    const entries = listed.map((row) => ({
+    const entries = rows.map((row) => ({
       id: row.id as string,
-      text: row.text as string,
+      text: row.text as string | null,
       importance: row.importance as number,
       category: row.category as MemoryEntry["category"],
       createdAt: row.createdAt as number,

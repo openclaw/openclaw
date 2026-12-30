@@ -484,13 +484,14 @@ export default definePluginEntry({
           if (!memoryId) {
             return missing();
           }
-          const memories = await db.list(agentId, undefined, { withText: true });
+          const memories = await db.list(agentId);
           const previous = memories.find(({ id }) => id === memoryId);
           if (!previous) {
             return missing();
           }
           const existing = memories.find(
-            (memory) => memory.id !== memoryId && isSameMemoryText(memory.text, text),
+            (memory) =>
+              memory.id !== memoryId && memory.text !== null && isSameMemoryText(memory.text, text),
           );
           if (existing) {
             return memoryReplaceFailureResult(
