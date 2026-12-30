@@ -126,7 +126,6 @@ export function createWorkerMachineCatalog(
         (!os || !option.os || option.os === os) &&
         (machineClass ? option.id === machineClass : option.default),
     );
-    // Until the OS catalog arrives, only an unambiguous machine option is known.
     const machine = os
       ? (eligible?.find((option) => option.os === os) ?? eligible?.find((option) => !option.os))
       : eligible?.length === 1
@@ -155,7 +154,6 @@ export function createWorkerMachineCatalog(
           ? displayId
           : undefined;
       } catch {
-        // Cosmetic metadata must not hide profiles or leak settings in diagnostics.
         return undefined;
       }
     },

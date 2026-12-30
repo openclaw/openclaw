@@ -9,21 +9,23 @@ import {
 } from "../sidebar-layout.ts";
 import type { RegionProps } from "./chat-sidebar-region-types.ts";
 
-type SidebarRegionDividerProps = Pick<
-  RegionProps,
-  "elements" | "layout" | "availableWidth" | "callbacks"
-> & {
-  column: SidebarColumn;
-  panelElements: ReadonlyMap<string, HTMLDivElement>;
-  host: HTMLElement;
-};
-
-export function SidebarRegionDivider(props: SidebarRegionDividerProps) {
+export function SidebarRegionDivider(
+  props: Pick<RegionProps, "elements" | "layout" | "availableWidth" | "callbacks"> & {
+    column: SidebarColumn;
+    panelElements: ReadonlyMap<string, HTMLDivElement>;
+    host: HTMLElement;
+  },
+) {
   const resizeCommit = {};
+  let pending: { columnId: string; size: number } | undefined;
   const finishResize = () => {
+    if (pending) {
+      const { columnId, size } = pending;
+      pending = undefined;
+      props.callbacks?.resizePanel(columnId, size);
+    }
     scheduleLayout(resizeCommit, () => {
       const shell = props.elements?.shell;
-      // Settle the direct resize before re-enabling frame transitions.
       shell?.getBoundingClientRect();
       return () => shell?.removeAttribute("data-sidebar-resizing");
     });
@@ -47,7 +49,6 @@ export function SidebarRegionDivider(props: SidebarRegionDividerProps) {
     const panel = surfaces.find((element) => element?.dataset.region === "side" && !element.hidden);
     const primarySize = primary?.getBoundingClientRect()[dimension()] ?? 0;
     const panelSize = panel?.getBoundingClientRect()[dimension()] ?? props.column[dimension()];
-    // Grid columns mirror in RTL; divider ratios follow physical left/top movement.
     const panelBeforeMain =
       dock() !== "bottom" &&
       (dock() === "left") !== (getComputedStyle(shell ?? props.host).direction === "rtl");
@@ -69,7 +70,6 @@ export function SidebarRegionDivider(props: SidebarRegionDividerProps) {
       onResize-start={beginResize}
       onResize-end={finishResize}
       onResize={(event: CustomEvent<{ splitRatio: number }>) => {
-        // Keyboard resize emits resize/end without a pointer resize-start.
         beginResize();
         const bounds = props.elements?.shell.getBoundingClientRect();
         const regionSize =
@@ -83,10 +83,11 @@ export function SidebarRegionDivider(props: SidebarRegionDividerProps) {
           (measured.panelBeforeMain ? event.detail.splitRatio : 1 - event.detail.splitRatio);
         const minimum = dock() === "bottom" ? SIDEBAR_MIN_HEIGHT_PX : SIDEBAR_MIN_WIDTH_PX;
         const maximum = Math.max(minimum, regionSize * 0.6);
-        props.callbacks?.resizePanel(
-          props.column.id,
-          Math.max(minimum, Math.min(requested, maximum)),
-        );
+        pending = {
+          columnId: props.column.id,
+          size: Math.max(minimum, Math.min(requested, maximum)),
+        };
+        props.callbacks?.resizePanel(pending.columnId, pending.size, { persist: false });
       }}
     />
   );

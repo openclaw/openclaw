@@ -4,7 +4,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
-import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
+import {
+  SQLITE_WORKER_ADMISSION_DEADLINE_MS,
+  type SqliteWorkerCommand,
+} from "../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import {
   requestSqliteWorkerOperationAdmission,
@@ -31,6 +34,7 @@ import {
   reclaimDeadOpenClawStateLeaseInTransaction,
   releaseOpenClawStateLeaseInTransaction,
   renewOpenClawStateLeaseInTransaction,
+  readOpenClawStateLeaseLoss,
 } from "./openclaw-state-lease-store.js";
 import type { OpenClawStateLeaseIdentity } from "./openclaw-state-lease.types.js";
 
@@ -50,7 +54,6 @@ function takeLeaseExpiryObservation(identity: OpenClawStateLeaseIdentity): BigIn
 }
 
 function publishLeaseExpiryObservation(shared: BigInt64Array, expiresAt: bigint): void {
-  // Startup handoff joins every actor command before the independent worker takes over.
   if (Atomics.load(shared, leaseHeartbeatState.status) === leaseHeartbeatState.starting) {
     Atomics.store(shared, leaseHeartbeatState.expiresAt, expiresAt);
   }
@@ -94,6 +97,9 @@ function assertOpenClawStateLeaseWorkerOwned(
   const expiresAt = readOwnedLeaseExpiry(database, identity);
   requestSqliteWorkerOperationAdmission({
     stage,
+    ...(purpose === "renew" && !isPostgresSqlConnection(database)
+      ? { deadlineMs: SQLITE_WORKER_ADMISSION_DEADLINE_MS }
+      : {}),
     facts: {
       kind: purpose === "write" ? "state-lease" : `state-lease-${purpose}`,
       identity,
@@ -101,11 +107,9 @@ function assertOpenClawStateLeaseWorkerOwned(
       ...(domainFacts === undefined ? {} : { domainFacts }),
     },
   });
-  // Host admission can wait; verify again before publishing the observed expiry.
   return readOwnedLeaseExpiry(database, identity);
 }
 
-/** The live owner grants this exact transaction; the receipt alone grants nothing. */
 export function assertOpenClawStateLeaseWorkerOwnedInTransaction(
   database: EngineConnection,
   identity: OpenClawStateLeaseIdentity,
@@ -119,7 +123,6 @@ export function assertOpenClawStateLeaseWorkerOwnedInTransaction(
   return assertOpenClawStateLeaseWorkerOwned(database, identity, purpose, stage, domainFacts);
 }
 
-/** One grant covers the complete lease set held by this transaction. */
 export function assertOpenClawStateLeasesWorkerOwnedInTransaction(
   database: EngineConnection,
   identities: readonly OpenClawStateLeaseIdentity[],
@@ -149,7 +152,6 @@ export function acquireOpenClawStateLeaseInWorker(
 ) {
   const { identity, leaseMs, operationLabel, schemaPolicy } = input;
   const shared = input.observeExpiry ? takeLeaseExpiryObservation(identity) : undefined;
-  // Worker threads share the process lifetime; arbitrary subprocess work does not.
   const payloadJson = input.processBound
     ? JSON.stringify({
         owner: {
@@ -202,7 +204,6 @@ export function executeOpenClawStateLeaseCommand(
 ): number | void {
   if (command.type === "stateLease.verify") {
     const shared = takeLeaseExpiryObservation(command.input.identity);
-    // Each SELECT owns its snapshot; host scheduling must not pin the WAL or stale the reread.
     const expiresAt = assertOpenClawStateLeaseWorkerOwned(
       database.db,
       command.input.identity,
@@ -236,7 +237,11 @@ export function executeOpenClawStateLeaseCommand(
           command.input.leaseMs,
         );
         if (expiresAt === undefined) {
-          throw createOpenClawStateLeaseLostError(command.input.identity);
+          throw createOpenClawStateLeaseLostError(
+            command.input.identity,
+            undefined,
+            readOpenClawStateLeaseLoss(db, command.input.identity),
+          );
         }
         assertOpenClawStateLeaseWorkerOwnedInTransaction(
           db,

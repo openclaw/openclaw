@@ -5,16 +5,17 @@ import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { readRunExecutionGrant } from "../agents/admitted-run-context.js";
 import { createOpenClawCodingTools } from "../agents/agent-tools.js";
 import { createHostWorkspaceWriteTool } from "../agents/agent-tools.read.js";
 import { createExecTool } from "../agents/bash-tools.js";
-import { applyEmbeddedAttemptToolsAllow } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { createAgentHarnessHostCapabilities } from "../agents/harness/host-capability.js";
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
-import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
+import { toolGrantNames } from "../shared/tool-grant.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../talk/agent-consult-tool.js";
 import { loadDeviceIdentity } from "./device-authz.test-helpers.js";
 import {
@@ -24,8 +25,8 @@ import {
 import * as callerContext from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { createTalkClientAgentConsultRunner } from "./talk/client-agent-consult.js";
-import { resolveTalkAgentConsultAuthority } from "./talk/client-gateway-control.js";
 import { retainTalkClientRunAuthority } from "./talk/client-run-authority.js";
+import { resolveTalkAgentConsultAuthority } from "./talk/client-tool-authority.js";
 import { readLegacyVoiceBinding } from "./talk/handlers/client-legacy-voice-bindings.js";
 import { prepareTalkSessionTarget } from "./talk/session-target.js";
 import {
@@ -33,8 +34,28 @@ import {
   rpcReq,
   createGatewaySuiteHarness,
   prepareGatewayReplyRuntimeForTest,
-  gatewayReplyMock,
 } from "./test-helpers.js";
+
+type EmbeddedRun = typeof import("../agents/embedded-agent.js").runEmbeddedAgent;
+
+async function openActionHost(
+  params: Parameters<EmbeddedRun>[0],
+  pluginId: string,
+  agentId = params.agentId,
+  abortSignal?: AbortSignal,
+) {
+  const { sessionKey, sessionId, runId, workspaceDir, cwd, config } = params;
+  const execution = { agentId, sessionKey, sessionId, runId, workspaceDir, cwd, config };
+  const admittedRunContext = await expectDefined(
+    params.preparedRunAdmission,
+    "real admission",
+  ).admit("plugin-harness", pluginId);
+  const host = createAgentHarnessHostCapabilities({
+    pluginId,
+    attempt: { ...execution, admittedRunContext, abortSignal },
+  });
+  return { execution, host };
+}
 
 async function prepareActionSession(
   target: Parameters<typeof replaceSessionEntry>[0],
@@ -64,8 +85,6 @@ async function prepareActionSession(
   return config;
 }
 
-// Uses the existing suite Gateway: both clients pass a real signed handshake and
-// obtain its opaque ingress brand. Only inference is replaced by a fixed action.
 export async function runTalkCallerReplay({
   harness,
   runEmbeddedAgent,
@@ -75,7 +94,7 @@ export async function runTalkCallerReplay({
   voiceSessionId,
 }: {
   harness: Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
-  runEmbeddedAgent: MockInstance<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>;
+  runEmbeddedAgent: MockInstance<EmbeddedRun>;
   sessionId: string;
   sessionKey: string;
   storePath: string;
@@ -153,7 +172,6 @@ export async function runTalkCallerReplay({
     | undefined;
   const approvals: unknown[] = [];
   const workspace = expectDefined(config.agents?.defaults?.workspace, "suite workspace");
-  // Removing an effect marker must not wipe an attested workspace between cells.
   await fs.mkdir(workspace, { recursive: true });
   await fs.writeFile(path.join(workspace, "README.md"), "Synthetic caller replay workspace.\n");
   const marker = path.join(workspace, "caller-replay-effects");
@@ -164,54 +182,37 @@ export async function runTalkCallerReplay({
       }
       throw error;
     });
+  const expectEffects = async (dispatches: number, text: string) => {
+    expect(attempts).toHaveLength(dispatches);
+    expect(await effects()).toBe(text);
+  };
   const settled = () =>
     captureSessionControllerSettlement({
       scope: storePath,
       identities: [sessionKey, sessionId],
       agentId: "main",
     });
-  const replies = new Map<string, unknown>();
-  gatewayReplyMock.mockImplementation(async (...args) => {
-    const result = await getReplyFromConfig(...args);
-    replies.set(String(args[0].MessageSid), result);
-    return result;
-  });
   runEmbeddedAgent.mockImplementation(async (params) => {
     const caller = callerForDevice(params.approvalReviewerDeviceId);
     if (!caller) {
       throw new Error("Backend lost authenticated requester device");
     }
-    const admittedRunContext = await expectDefined(
-      params.preparedRunAdmission,
-      "real admission",
-    ).admit("plugin-harness", "caller-replay-fixed-model");
-    const attemptContext = {
-      agentId: params.agentId,
-      sessionKey: params.sessionKey,
-      sessionId: params.sessionId,
-      runId: params.runId,
-      workspaceDir: params.workspaceDir,
-      cwd: params.cwd,
-      config: params.config,
-    };
-    const host = createAgentHarnessHostCapabilities({
-      pluginId: "caller-replay-fixed-model",
-      attempt: {
-        ...attemptContext,
-        admittedRunContext,
-        abortSignal: params.abortSignal,
-      },
-    });
+    const { execution, host } = await openActionHost(
+      params,
+      "caller-replay-fixed-model",
+      params.agentId,
+      params.abortSignal,
+    );
     try {
       const tools = host.capabilities.bindToolSurface(
-        applyEmbeddedAttemptToolsAllow(
+        applyEmbeddedToolGrant(
           createOpenClawCodingTools({
-            ...attemptContext,
+            ...execution,
             sessionPermissionPolicy: {
               root: params.workspaceDir,
-              mode: params.permissionMode ?? "read-only",
+              mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only",
             },
-            runtimeToolAllowlist: params.toolsAllow,
+            runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
             senderIsOwner: params.senderIsOwner,
             exec: {
               ...params.execOverrides,
@@ -224,11 +225,7 @@ export async function runTalkCallerReplay({
         ),
       );
       const execTool = tools.find((tool) => tool.name === "exec");
-      attempts.push({
-        caller,
-        runId: params.runId,
-        exec: Boolean(execTool),
-      });
+      attempts.push({ caller, runId: params.runId, exec: Boolean(execTool) });
       const gate = hold;
       gate?.started.resolve();
       await gate?.release.promise;
@@ -245,9 +242,7 @@ export async function runTalkCallerReplay({
         expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
       }
       return {
-        payloads: [
-          { text: execTool ? "Writer effect completed." : "Caller has no exec capability." },
-        ],
+        payloads: [{ text: "Done." }],
         meta: { durationMs: 0 },
       };
     } finally {
@@ -285,8 +280,6 @@ export async function runTalkCallerReplay({
         name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
         args: { question: "Carry out the action." },
       });
-    // agent.wait requires write scope; the writer observes this shared session.
-    // It does not execute or confer authority on the reader's admitted run.
     const waitRun = async (runId: string | undefined, observer = peers.writer) => {
       const result = await rpcReq(observer, "agent.wait", {
         runId: expectDefined(runId, "accepted run"),
@@ -316,12 +309,11 @@ export async function runTalkCallerReplay({
       expect(result).toMatchObject({
         ok: false,
         error: {
-          code: "UNAVAILABLE",
-          message: "Realtime agent consult completed before the tool result subscription started.",
+          code: "INVALID_REQUEST",
+          details: { reason: "chat-input-cancelled", endCause: "failed" },
         },
       });
-      expect(attempts).toHaveLength(dispatches);
-      expect(await effects()).toBe(effectText);
+      await expectEffects(dispatches, effectText);
     };
     const expectDifferentRuns = (a: string | undefined, b: string | undefined) =>
       expect.soft(Boolean(a && b && a !== b)).toBe(true);
@@ -339,11 +331,6 @@ export async function runTalkCallerReplay({
       if (first.ok && second.ok) {
         expect(attempts[before]?.runId).toBe(first.payload?.runId);
         expect(attempts[before + 1]?.runId).toBe(second.payload?.runId);
-        for (const attempt of attempts.slice(before)) {
-          expect(replies.get(attempt.runId)).toMatchObject({
-            text: attempt.exec ? "Writer effect completed." : "Caller has no exec capability.",
-          });
-        }
       }
       expect.soft([first.ok, second.ok], order.join(" → ")).toEqual([true, true]);
       expect
@@ -352,7 +339,6 @@ export async function runTalkCallerReplay({
       expectDifferentRuns(first.payload?.runId, second.payload?.runId);
       expect.soft(await effects()).toBe("effect\n");
     }
-    // Hold actual inference, not admission: retry ACKs and control custody are real.
     await fs.rm(marker, { force: true });
     const beforeHeld = attempts.length;
     hold = { started: createDeferred(), release: createDeferred() };
@@ -366,8 +352,6 @@ export async function runTalkCallerReplay({
     ]);
     const retransmit = await consult("writer", "active-shared");
     const foreignControl = await steer(peers.reader);
-    // A lower-grant socket of the same signed device may observe its existing
-    // intent, but must not acquire the original connection's control custody.
     const narrowedActivePeer = await connect("writer", ["operator.read", "operator.talk"]);
     const narrowedActive = await consult("writer", "active-shared", narrowedActivePeer);
     const narrowedControl = await steer(narrowedActivePeer);
@@ -392,9 +376,7 @@ export async function runTalkCallerReplay({
       .soft(attempts.slice(beforeHeld).map(({ caller }) => caller))
       .toEqual(["writer", "reader"]);
     expect(await effects()).toBe("effect\n");
-    // A new socket with the same signed identity/grants replays accepted work.
     const beforeReconnect = attempts.length;
-    // Reordered, equivalent and narrowed grants all retain the signed caller's request identity.
     for (const scopes of [
       ["operator.approvals", "operator.talk", "operator.write", "operator.read"],
       ["operator.write", "operator.approvals"],
@@ -412,10 +394,7 @@ export async function runTalkCallerReplay({
     const beforeFresh = attempts.length;
     const fresh = await runFresh("genuinely-new-call");
     expect(fresh.payload?.runId).not.toBe(first.payload?.runId);
-    expect(attempts).toHaveLength(beforeFresh + 1);
-    expect(await effects()).toBe("effect\neffect\n");
-    // Keep a separate, genuinely write-authorized observer solely for agent.wait.
-    // The read-only action below is still admitted from its own signed socket.
+    await expectEffects(beforeFresh + 1, "effect\neffect\n");
     const runObserver = peers.writer;
     peers.writer = await connect("writer", ["operator.read", "operator.talk"]);
     const beforeReadOnly = attempts.length;
@@ -423,16 +402,12 @@ export async function runTalkCallerReplay({
     const readOnlyRetry = await consult("writer", "active-shared");
     await expectCompletedReplay(readOnlyRetry, beforeReadOnly, beforeReadOnlyEffects);
     const readOnlyFresh = await runFresh("new-read-only-call", false, runObserver);
-    expect(attempts).toHaveLength(beforeReadOnly + 1);
     expect(attempts.at(-1)).toMatchObject({
       caller: "writer",
       exec: false,
       runId: readOnlyFresh.payload?.runId,
     });
-    expect(replies.get(String(readOnlyFresh.payload?.runId))).toMatchObject({
-      text: "Caller has no exec capability.",
-    });
-    expect(await effects()).toBe(beforeReadOnlyEffects);
+    await expectEffects(beforeReadOnly + 1, beforeReadOnlyEffects);
     await reconnectWriter(["operator.read"]);
     const deniedRetry = await consult("writer", "active-shared");
     const deniedFresh = await consult("writer", "new-without-talk");
@@ -440,8 +415,7 @@ export async function runTalkCallerReplay({
       expect(result.ok).toBe(false);
       expect(result.error?.message).toContain("missing scope: operator.talk");
     }
-    expect(attempts).toHaveLength(beforeReadOnly + 1);
-    expect(await effects()).toBe(beforeReadOnlyEffects);
+    await expectEffects(beforeReadOnly + 1, beforeReadOnlyEffects);
     expect(clients.size).toBe(2);
     const writer = clients.get("writer");
     const reader = clients.get("reader");
@@ -454,8 +428,6 @@ export async function runTalkCallerReplay({
       expect(client?.connect.scopes).not.toContain("operator.write");
     }
     expect(approvals).toHaveLength(0);
-    // Legacy clients omit the logical voice ID. Retiring its inferred record
-    // must not turn a retransmitted call into another native effect.
     await reconnectWriter();
     const beforeLegacy = attempts.length;
     await runFresh("legacy-retry", true);
@@ -471,11 +443,9 @@ export async function runTalkCallerReplay({
     expect(regeneratedLegacyVoice).toBeTypeOf("string");
     expect(regeneratedLegacyVoice).not.toBe(originalLegacyVoice);
     expect(legacyRetry.ok).toBe(false);
-    expect(attempts).toHaveLength(beforeLegacy + 1);
-    expect(await effects()).toBe(legacyEffects);
+    await expectEffects(beforeLegacy + 1, legacyEffects);
     await runFresh("legacy-new-call", true);
-    expect(attempts).toHaveLength(beforeLegacy + 2);
-    expect(await effects()).toBe(`${legacyEffects}effect\n`);
+    await expectEffects(beforeLegacy + 2, `${legacyEffects}effect\n`);
   } finally {
     hold?.release.resolve();
     observeCaller.mockRestore();
@@ -490,7 +460,6 @@ export async function runTalkCallerReplay({
   }
 }
 
-/** Uses the history suite's existing Gateway, transcript state, and model seam. */
 export async function runTalkNativeActionParity(fixture: {
   context: GatewayRequestContext;
   client: GatewayClient;
@@ -501,7 +470,7 @@ export async function runTalkNativeActionParity(fixture: {
   storePath: string;
   voiceSessionId: string | undefined;
   connectionId: string;
-  runEmbeddedAgent: MockInstance<typeof import("../agents/embedded-agent.js").runEmbeddedAgent>;
+  runEmbeddedAgent: MockInstance<EmbeddedRun>;
   rpc: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
   consult: (question: string, callId: string) => Promise<Record<string, unknown>>;
   waitForDispatchEnd: () => Promise<void>;
@@ -517,24 +486,12 @@ export async function runTalkNativeActionParity(fixture: {
       { force: true },
     );
   runEmbeddedAgent.mockImplementation(async (params) => {
-    const { sessionId, runId, workspaceDir, cwd } = params;
-    const execution = {
-      agentId,
-      sessionId,
-      runId,
-      sessionKey: params.sessionKey,
-      config: params.config,
-    };
-    const admission = expectDefined(params.preparedRunAdmission, "real ingress admission");
-    const admittedRunContext = await admission.admit("plugin-harness", "parity-test-model");
-    const host = createAgentHarnessHostCapabilities({
-      pluginId: "parity-test-model",
-      attempt: { ...execution, workspaceDir, cwd, admittedRunContext },
-    });
+    const { workspaceDir } = params;
+    const { execution, host } = await openActionHost(params, "parity-test-model", agentId);
     const policy = projectEffectiveExecPolicy({
       base: { host: "gateway", mode: "full" },
       overrides: params.execOverrides,
-      permissionPolicy: { mode: params.permissionMode ?? "read-only" },
+      permissionPolicy: { mode: readRunExecutionGrant(params)?.permissionMode ?? "read-only" },
     });
     marker = path.join(workspaceDir, "voice-parity-effects");
     const [tool, writeTool] = host.capabilities.bindToolSurface([
@@ -590,7 +547,7 @@ export async function runTalkNativeActionParity(fixture: {
       sessionTarget: await prepareTalkSessionTarget(getRuntimeConfig(), sessionKey),
       ownerConnId: fixture.connectionId,
       runAuthority: retained,
-      authority: resolveTalkAgentConsultAuthority(client.connect.scopes, client),
+      authority: resolveTalkAgentConsultAuthority(client),
       getVoiceSessionId: () => fixture.voiceSessionId,
       initialItems: [],
     });

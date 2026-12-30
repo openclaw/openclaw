@@ -7,6 +7,7 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { resolveArchiveKind } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { pathExists, root as fsRoot } from "../infra/fs-safe.js";
@@ -19,7 +20,7 @@ import { isPathInside } from "../infra/path-guards.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import type { InstallPolicySource } from "../security/install-policy.js";
 import { resolveUserPath } from "../utils.js";
-import { isImmutableGitCommitRef } from "./git-install.js";
+import { isImmutableGitCommitRef } from "./git-source-spec.js";
 import type { InstallSafetyOverrides } from "./install-security-scan.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
 import type {
@@ -83,17 +84,6 @@ type KnownMarketplaceRecord = {
   source?: unknown;
 };
 
-type MarketplacePluginListResult =
-  | {
-      ok: true;
-      manifest: MarketplaceManifest;
-      sourceLabel: string;
-    }
-  | {
-      ok: false;
-      error: string;
-    };
-
 type MarketplaceInstallResult =
   | ({
       ok: true;
@@ -102,18 +92,6 @@ type MarketplaceInstallResult =
       marketplaceSource: string;
     } & Extract<InstallPluginResult, { ok: true }>)
   | Extract<InstallPluginResult, { ok: false }>;
-
-type MarketplaceShortcutResolution =
-  | {
-      ok: true;
-      plugin: string;
-      marketplaceSource: string;
-    }
-  | {
-      ok: false;
-      error: string;
-    }
-  | null;
 
 function isGitUrl(value: string): boolean {
   return (
@@ -454,10 +432,8 @@ async function cloneMarketplaceRepo(params: {
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-marketplace-"));
   const repoDir = path.join(tmpDir, "repo");
-  const cleanup = async () => {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-  };
-  params.logger?.info?.(`Cloning marketplace source ${normalized.label}...`);
+  const cleanup = () => fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  params.logger?.info?.(terminalText`Cloning marketplace source ${normalized.label}...`);
   const acquired = await acquireGitSource({
     ...normalized,
     repoDir,
@@ -499,9 +475,6 @@ async function loadMarketplace(params: {
   }): Promise<{ ok: true; marketplace: LoadedMarketplace } | { ok: false; error: string }> => {
     let raw: string;
     try {
-      // Resolve symlinks so a marketplace.json that points to a regular file
-      // keeps working, while the bounded regular-file read still rejects
-      // directories, FIFOs, and oversized targets.
       const resolvedManifestPath = await fs.realpath(paramsLocal.manifestPath);
       const { buffer } = await readRegularFile({
         filePath: resolvedManifestPath,
@@ -511,9 +484,6 @@ async function loadMarketplace(params: {
     } catch (err) {
       await paramsLocal.cleanup?.();
       const message = err instanceof Error ? err.message : String(err);
-      // readRegularFile rejects symlinks/non-files and caps file size. Only the
-      // size cap should be reported as an oversize manifest; other read failures
-      // need their own diagnostic so users don't chase the wrong problem.
       if (message.startsWith("File exceeds")) {
         return { ok: false, error: "Marketplace manifest too large" };
       }
@@ -547,7 +517,6 @@ async function loadMarketplace(params: {
     };
   };
 
-  // Resolve aliases against one snapshot so a cycle cannot retain a plugin lifecycle lease.
   const knownMarketplaces = await readClaudeKnownMarketplaces();
   const visitedKnownMarketplaces = new Set<string>();
   let source = params.source;
@@ -732,7 +701,7 @@ async function downloadUrlToTempFile(
         },
       };
     } finally {
-      await response.body?.cancel().catch(() => undefined);
+      void response.body?.cancel().catch(() => undefined);
       await release().catch(() => undefined);
     }
   } catch (error) {
@@ -767,8 +736,6 @@ async function ensureInsideMarketplaceRoot(
 
     const rootRealPath = await fs.realpath(options.canonicalRootDir);
     let existingPath = resolved;
-    // Dangling symlinks are treated as missing; live symlinks stop the ancestor
-    // search here and are canonicalized below.
     while (!(await pathExists(existingPath))) {
       const parentPath = path.dirname(existingPath);
       if (parentPath === existingPath) {
@@ -913,7 +880,7 @@ export async function listMarketplacePlugins(params: {
   marketplace: string;
   logger?: MarketplaceLogger;
   timeoutMs?: number;
-}): Promise<MarketplacePluginListResult> {
+}) {
   const loaded = await loadMarketplace({
     source: params.marketplace,
     logger: params.logger,
@@ -924,7 +891,7 @@ export async function listMarketplacePlugins(params: {
   }
   try {
     return {
-      ok: true,
+      ok: true as const,
       manifest: loaded.marketplace.manifest,
       sourceLabel: loaded.marketplace.sourceLabel,
     };
@@ -933,9 +900,7 @@ export async function listMarketplacePlugins(params: {
   }
 }
 
-export async function resolveMarketplaceInstallShortcut(
-  raw: string,
-): Promise<MarketplaceShortcutResolution> {
+export async function resolveMarketplaceInstallShortcut(raw: string) {
   const trimmed = raw.trim();
   const atIndex = trimmed.lastIndexOf("@");
   if (atIndex <= 0 || atIndex >= trimmed.length - 1) {
@@ -958,14 +923,14 @@ export async function resolveMarketplaceInstallShortcut(
     const normalizedSource = normalizeEntrySource(known.source);
     if (!normalizedSource.ok) {
       return {
-        ok: false,
+        ok: false as const,
         error: `known Claude marketplace "${marketplaceName}" has an invalid source: ${normalizedSource.error}`,
       };
     }
   }
 
   return {
-    ok: true,
+    ok: true as const,
     plugin,
     marketplaceSource: marketplaceName,
   };
@@ -978,6 +943,7 @@ export async function installPluginFromMarketplace(
       plugin: string;
       extensionsDir?: string;
       expectedPluginId?: string;
+      onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
       onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
       beforePersistentApply?: () => void;
     },
@@ -1037,6 +1003,7 @@ export async function installPluginFromMarketplace(
         workTimeoutMs: params.workTimeoutMs,
         dryRun: params.dryRun,
         expectedPluginId: params.expectedPluginId,
+        onPluginArtifactAccept: params.onPluginArtifactAccept,
         onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
         beforePersistentApply: params.beforePersistentApply,
         installPolicyRequest: marketplaceInstallPolicyRequest({
@@ -1062,4 +1029,3 @@ export async function installPluginFromMarketplace(
     await loaded.marketplace.cleanup?.();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

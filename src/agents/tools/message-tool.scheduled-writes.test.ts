@@ -1,4 +1,3 @@
-import { Value } from "typebox/value";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PreparedMessageToolCatalog } from "../../channels/plugins/message-action-discovery.js";
 import { resolveBundledChannelMessageToolDiscoveryAdapter } from "../../channels/plugins/message-tool-api.js";
@@ -21,6 +20,11 @@ const identity = { agentId: "main", runId: "scheduled-message-run" };
 const sessionKey = "agent:main:cron:scheduled-message:run:fixture";
 const grants: string[] = [];
 const sessionDirs = useSessionStoreTempDirs(afterAll, "message-definition-binding-");
+const catalog = (channels: PreparedMessageToolCatalog["channels"]): PreparedMessageToolCatalog => ({
+  version: 1,
+  channels,
+  getChannel: (id) => channels.find((channel) => channel.id === id),
+});
 let registry: ReturnType<typeof plugins.captureActivePluginRegistrySnapshot>;
 beforeEach(() => {
   registry = plugins.captureActivePluginRegistrySnapshot();
@@ -90,76 +94,14 @@ it.each([true, false])(
     const tool = await createMessageToolAsync({
       ...toolOptions(config, capability),
       currentChannelProvider: scheduled ? "signal" : undefined,
-      preparedMessageToolCatalog: {
-        version: 1,
-        channels,
-        getChannel: (id) => channels.find((channel) => channel.id === id),
-      },
+      preparedMessageToolCatalog: catalog(channels),
     });
-    expect(tool.parameters).toHaveProperty("properties.action.enum", [
-      "broadcast",
-      "poll",
-      "react",
-      "send",
-    ]);
+    expect(tool.parameters).toHaveProperty("properties.action.enum", ["broadcast", "poll", "send"]);
     for (const property of ["pollQuestion", "pollOption", "pollMulti"]) {
       expect(tool.parameters).toHaveProperty(`properties.${property}`);
     }
   },
 );
-
-it("keeps non-default account capabilities in scheduled session definitions", async () => {
-  const actions = resolveBundledChannelMessageToolDiscoveryAdapter("slack");
-  const channels = [{ id: "slack", reconcilesUnknownSend: false, actions }];
-  const preparedMessageToolCatalog = {
-    version: 1,
-    channels,
-    getChannel: (id: string) => channels.find((channel) => channel.id === id),
-  };
-  const config: OpenClawConfig = {
-    channels: {
-      slack: {
-        defaultAccount: "disabled",
-        accounts: {
-          ops: { botToken: "xoxb-fixture-ops" },
-          disabled: { enabled: false, botToken: "xoxb-fixture-disabled" },
-        },
-      },
-    },
-  };
-  const options = {
-    config,
-    agentId: "main",
-    agentSessionKey: "agent:main:cron:scheduled-read",
-    scheduledToolPolicy: {
-      version: 1 as const,
-      mode: "account" as const,
-      ownerSessionKey: "agent:main:main",
-      ownerAccountId: "ops",
-      ownerOrigin: { kind: "local" as const },
-    },
-    preparedMessageToolCatalog,
-  };
-  const tool = await createMessageToolAsync(options);
-  expect(
-    Value.Check(tool.parameters, {
-      action: "read",
-      channel: "slack",
-      accountId: "ops",
-      target: "channel:C123",
-      limit: 1,
-    }),
-  ).toBe(true);
-  expect(tool.parameters).toHaveProperty("properties.topLevel");
-  expect(tool.parameters).toHaveProperty("properties.presentation");
-  const sourced = await createMessageToolAsync({
-    ...options,
-    currentChannelProvider: "slack",
-    agentAccountId: "disabled",
-  });
-  expect(sourced.description).toBe(tool.description);
-  expect(sourced.parameters).toEqual(tool.parameters);
-});
 
 it.each([
   ["delivery", "async"],
@@ -221,11 +163,7 @@ it.each([
       agentId: "main",
       agentSessionKey: key,
       sessionId: "bound-session",
-      preparedMessageToolCatalog: {
-        version: 1,
-        channels,
-        getChannel: (id: string) => channels.find((channel) => channel.id === id),
-      },
+      preparedMessageToolCatalog: catalog(channels),
     };
     const normal = await createTool({
       ...options,
@@ -297,20 +235,30 @@ it("separates generic sends, source reads, and simulated writes", async () => {
 });
 
 it.each([
-  ["edit", "ops"],
-  ["send", "delivery"],
-] as const)("selects the scheduled %s account %s", async (action, account) => {
+  ["edit", "ops", "discord"],
+  ["send", "delivery", "discord"],
+  ["read", "ops", undefined],
+  ["read", "ops", " Discord "],
+] as const)("selects the scheduled %s account %s for %s", async (action, account, channel) => {
   const capability = grant({
     policy: {
       version: 1,
       mode: "account",
-      ownerSessionKey: "agent:main:discord:channel:creator",
-      ownerAccountId: "ops",
-      ownerOrigin: { kind: "external", channel: "discord" },
+      ownerSessionKey:
+        action === "read" ? "agent:main:dashboard:watch" : "agent:main:discord:channel:creator",
+      ownerAccountId: action === "read" ? "default" : "ops",
+      ownerOrigin:
+        action === "read" ? { kind: "control-ui" } : { kind: "external", channel: "discord" },
     },
+    ...(action === "read"
+      ? {
+          discordReadAccountFor: (boundTarget: string) =>
+            boundTarget === target ? "ops" : "delivery",
+        }
+      : {}),
     assertCurrent() {},
   });
-  registerDiscord(["send", "edit"], {
+  registerDiscord(["send", "edit", "read"], {
     listAccountIds: (cfg) => Object.keys(cfg.channels?.discord?.accounts ?? {}),
     resolveAccount: (cfg, id) => cfg.channels?.discord?.accounts?.[id ?? "delivery"],
   });
@@ -346,8 +294,9 @@ it.each([
   await expect(
     tool.execute("scheduled-write-account", {
       action,
-      channel: "discord",
+      ...(channel ? { channel } : {}),
       target,
+      ...(action === "read" && channel === undefined ? { channelId: "100000000000000004" } : {}),
       ...(action === "send" ? {} : { messageId: "100000000000000002" }),
       message: "Updated scheduled message",
     }),

@@ -1,6 +1,6 @@
 import { zstdDecompressSync } from "node:zlib";
-import { getAiTransportHost } from "@openclaw/ai";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installPrivateUpdateHandoffStore } from "../../test/helpers/private-update-handoff-store.js";
 import { disposeAllSessionMcpRuntimes } from "../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
@@ -15,13 +15,12 @@ import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-loc
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import "../llm/ai-transport-host.js";
+import "../agents/ai-transport-runtime-host.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
-import { captureCronInferenceBinding } from "./inference-binding.runtime.js";
 import { runCronIsolatedAgentTurn } from "./isolated-agent/run.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
@@ -170,20 +169,9 @@ function completedResponse(model: string): Response {
     content: [{ type: "output_text", text: "same authorized account", annotations: [] }],
   };
   const response = { id: "resp_synthetic", model, status: "in_progress", output: [] };
-  const position = { item_id: item.id, output_index: 0, content_index: 0 };
   const events = [
     { type: "response.created", response },
     { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
-    {
-      type: "response.content_part.added",
-      ...position,
-      part: { type: "output_text", text: "", annotations: [] },
-    },
-    {
-      type: "response.output_text.delta",
-      ...position,
-      delta: "same authorized account",
-    },
     { type: "response.output_item.done", output_index: 0, item },
     {
       type: "response.completed",
@@ -200,6 +188,8 @@ function completedResponse(model: string): Response {
   });
 }
 
+const originalTransportHost = getAiTransportHost();
+
 beforeEach(bindSessionMcpRuntimeTestScheduler);
 
 afterEach(async () => {
@@ -207,182 +197,143 @@ afterEach(async () => {
   await resetPreparedModelRuntimeSnapshotsForTest();
   clearRuntimeAuthProfileStoreSnapshots();
   vi.restoreAllMocks();
+  configureAiTransportHost(originalTransportHost);
 });
 
-describe("persisted cron inference identity through the real embedded runner", () => {
-  it.each([
-    {
-      mode: "API key",
-      profileId: platformId,
-      api: "openai-responses",
-      baseUrl: "https://api.openai.com/v1",
-      credential: platformKey,
-      scheduledModel: false,
-    },
-    {
-      mode: "OAuth",
-      profileId: subscriptionId,
-      api: "openai-chatgpt-responses",
-      baseUrl: "https://chatgpt.com/backend-api/codex",
-      credential: subscriptionToken,
-      scheduledModel: false,
-    },
-    {
-      mode: "scheduled-model OAuth",
-      profileId: subscriptionId,
-      api: "openai-chatgpt-responses",
-      baseUrl: "https://chatgpt.com/backend-api/codex",
-      credential: subscriptionToken,
-      scheduledModel: true,
-    },
-  ] as const)(
-    "keeps the selected $mode account across fresh runs and default changes",
-    async ({ profileId, api, baseUrl, credential, scheduledModel }) => {
-      await withAuthState("cron-real-auth-continuity", async (state) => {
-        // Only provider HTTP is substituted; unexpected network requests fail closed.
-        const requests: Array<{
-          url: string;
-          authorization: string | null;
-          account: string | null;
-          model: unknown;
-        }> = [];
-        const providerFetch: typeof fetch = async (input, init) => {
-          const request = new Request(input, init);
-          if (request.url !== `${baseUrl}/responses` || request.method !== "POST") {
-            throw new Error(`Unexpected external I/O in cron credential fixture: ${request.url}`);
-          }
-          const bytes = Buffer.from(await request.arrayBuffer());
-          const json =
-            request.headers.get("content-encoding") === "zstd"
-              ? zstdDecompressSync(bytes).toString("utf8")
-              : bytes.toString("utf8");
-          const body: unknown = JSON.parse(json);
-          if (
-            !body ||
-            typeof body !== "object" ||
-            !("model" in body) ||
-            typeof body.model !== "string"
-          ) {
-            throw new Error("Expected a serialized provider model request");
-          }
-          requests.push({
-            url: request.url,
-            authorization: request.headers.get("authorization"),
-            account: request.headers.get("chatgpt-account-id"),
-            model: body.model,
-          });
-          return completedResponse(body.model);
-        };
-        interceptProvider(providerFetch);
-        const other = profileId === platformId ? otherPlatformId : otherSubscriptionId;
-        function config(model: string, selected?: string): OpenClawConfig {
-          const preferred = selected ?? profileId;
-          return configure(
-            state,
-            {
-              model: scheduledModel
-                ? `openai/gpt-4.1@${other}`
-                : `openai/${model}${selected ? `@${selected}` : ""}`,
-              ...(scheduledModel ? { subagents: { model: `openai/${model}@${preferred}` } } : {}),
-              models: runtimeModels("openai/gpt-4.1", "openai/gpt-4o"),
-            },
-            { openai: provider(baseUrl, api, modelIds) },
-            {
-              profiles: {
-                [platformId]: { provider: "openai", mode: "api_key" },
-                [subscriptionId]: { provider: "openai", mode: "oauth" },
-                [otherPlatformId]: { provider: "openai", mode: "api_key" },
-                [otherSubscriptionId]: { provider: "openai", mode: "oauth" },
-              },
-              order: {
-                openai: [preferred, preferred === platformId ? subscriptionId : platformId],
-              },
-            },
-          );
+it.each(["API key", "OAuth"] as const)(
+  "keeps an explicit legacy %s account pin across fresh runs and default changes",
+  async (mode) => {
+    const isApiKey = mode === "API key";
+    const profileId = isApiKey ? platformId : subscriptionId;
+    const credential = isApiKey ? platformKey : subscriptionToken;
+    const api = isApiKey ? "openai-responses" : "openai-chatgpt-responses";
+    const baseUrl = isApiKey
+      ? "https://api.openai.com/v1"
+      : "https://chatgpt.com/backend-api/codex";
+    await withAuthState("cron-real-auth-continuity", async (state) => {
+      const requests: Array<{
+        url: string;
+        authorization: string | null;
+        account: string | null;
+        model: unknown;
+      }> = [];
+      const providerFetch: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (request.url !== `${baseUrl}/responses` || request.method !== "POST") {
+          throw new Error(`Unexpected external I/O in cron credential fixture: ${request.url}`);
         }
-        await persistAuthProfileBatch({
-          profiles: [
-            keyProfile(platformId, platformKey),
-            keyProfile(otherPlatformId, "synthetic-other-platform-key"),
-            oauthProfile(otherSubscriptionId, "other-token", "other-refresh", "other-account"),
-            oauthProfile(subscriptionId, subscriptionToken),
-          ],
-        });
-        const originalConfig = config("gpt-4.1");
-        await writeConfig(state, originalConfig);
-        const binding = await captureCronInferenceBinding({
-          cfg: originalConfig,
-          agentId: "main",
-          sessionEntry: {
-            sessionId: "creator",
-            updatedAt: 1,
-            modelProvider: "openai",
-            model: "gpt-4.1",
-            authProfileOverride: scheduledModel ? other : profileId,
-            authProfileOverrideSource: "auto",
-          },
-        });
-        expect(binding).toMatchObject({ profileId, source: scheduledModel ? "user" : "auto" });
-        const job: CronStoredJob = {
-          ...storedJob("real-auth-continuity", "Reply with the account continuity result."),
-          inferenceBinding: binding,
-        };
-        const storePath = state.statePath("cron", "jobs.json");
-        await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
-        await setAuthProfileOrder({
-          agentDir: state.agentDir(),
-          provider: "openai",
-          order: [other, profileId],
-        });
-        await updateAuthProfileStoreWithLock({
-          agentDir: state.agentDir(),
-          updater(store) {
-            store.lastGood = { openai: other };
-            return true;
-          },
-        });
-        const sessionIds: string[] = [];
-        try {
-          for (const model of modelIds) {
-            await resetPreparedModelRuntimeSnapshotsForTest();
-            clearRuntimeAuthProfileStoreSnapshots();
-            await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
-            const reloaded = (await loadCronJobsStore(storePath)).jobs[0];
-            expect(reloaded?.inferenceBinding).toEqual(binding);
-            if (!reloaded) {
-              throw new Error("Persisted automation missing");
-            }
-            const changed = config(model, other);
-            await writeConfig(state, changed);
-            const result = await runStoredTurn(changed, reloaded);
-            expect(result.status, result.error).toBe("ok");
-            expect(result.summary).toContain("same authorized account");
-            expect(result.sessionId).toBeTruthy();
-            sessionIds.push(result.sessionId!);
-          }
-          expect(new Set(sessionIds).size).toBe(2);
-          expect(requests).toEqual(
-            modelIds.map((model) => ({
-              url: `${baseUrl}/responses`,
-              model,
-              authorization: `Bearer ${credential}`,
-              account: profileId === subscriptionId ? "synthetic-account" : null,
-            })),
-          );
-        } finally {
-          await resetPreparedModelRuntimeSnapshotsForTest();
+        const bytes = Buffer.from(await request.arrayBuffer());
+        const json =
+          request.headers.get("content-encoding") === "zstd"
+            ? zstdDecompressSync(bytes).toString("utf8")
+            : bytes.toString("utf8");
+        const body: unknown = JSON.parse(json);
+        if (
+          !body ||
+          typeof body !== "object" ||
+          !("model" in body) ||
+          typeof body.model !== "string"
+        ) {
+          throw new Error("Expected a serialized provider model request");
         }
+        requests.push({
+          url: request.url,
+          authorization: request.headers.get("authorization"),
+          account: request.headers.get("chatgpt-account-id"),
+          model: body.model,
+        });
+        return completedResponse(body.model);
+      };
+      interceptProvider(providerFetch);
+      const other = profileId === platformId ? otherPlatformId : otherSubscriptionId;
+      function config(model: string, selected?: string): OpenClawConfig {
+        const preferred = selected ?? profileId;
+        return configure(
+          state,
+          {
+            model: `openai/${model}${selected ? `@${selected}` : ""}`,
+            models: runtimeModels("openai/gpt-4.1", "openai/gpt-4o"),
+          },
+          { openai: provider(baseUrl, api, modelIds) },
+          {
+            profiles: {
+              [platformId]: { provider: "openai", mode: "api_key" },
+              [subscriptionId]: { provider: "openai", mode: "oauth" },
+              [otherPlatformId]: { provider: "openai", mode: "api_key" },
+              [otherSubscriptionId]: { provider: "openai", mode: "oauth" },
+            },
+            order: {
+              openai: [preferred, preferred === platformId ? subscriptionId : platformId],
+            },
+          },
+        );
+      }
+      await persistAuthProfileBatch({
+        profiles: [
+          keyProfile(platformId, platformKey),
+          keyProfile(otherPlatformId, "synthetic-other-platform-key"),
+          oauthProfile(otherSubscriptionId, "other-token", "other-refresh", "other-account"),
+          oauthProfile(subscriptionId, subscriptionToken),
+        ],
       });
-    },
-  );
-});
+      const originalConfig = config("gpt-4.1");
+      await writeConfig(state, originalConfig);
+      const binding = { source: "user", provider: "openai", profileId };
+      const job: CronStoredJob = {
+        ...storedJob("real-auth-continuity"),
+        inferenceBinding: binding ?? undefined,
+      };
+      const storePath = state.statePath("cron", "jobs.json");
+      await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
+      await setAuthProfileOrder({
+        agentDir: state.agentDir(),
+        provider: "openai",
+        order: [other, profileId],
+      });
+      await updateAuthProfileStoreWithLock({
+        agentDir: state.agentDir(),
+        updater(store) {
+          store.lastGood = { openai: other };
+          return true;
+        },
+      });
+      const sessionIds: string[] = [];
+      try {
+        for (const model of modelIds) {
+          await resetPreparedModelRuntimeSnapshotsForTest();
+          clearRuntimeAuthProfileStoreSnapshots();
+          await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
+          const reloaded = (await loadCronJobsStore(storePath)).jobs[0];
+          expect(reloaded?.inferenceBinding).toEqual(binding);
+          if (!reloaded) {
+            throw new Error("Persisted automation missing");
+          }
+          const changed = config(model, other);
+          await writeConfig(state, changed);
+          const result = await runStoredTurn(changed, reloaded);
+          expect(result.status, result.error).toBe("ok");
+          expect(result.summary).toContain("same authorized account");
+          expect(result.sessionId).toBeTruthy();
+          sessionIds.push(result.sessionId!);
+        }
+        expect(new Set(sessionIds).size).toBe(2);
+        expect(requests).toEqual(
+          modelIds.map((model) => ({
+            url: `${baseUrl}/responses`,
+            model,
+            authorization: `Bearer ${credential}`,
+            account: profileId === subscriptionId ? "synthetic-account" : null,
+          })),
+        );
+      } finally {
+        await resetPreparedModelRuntimeSnapshotsForTest();
+      }
+    });
+  },
+);
 
-it.each([
-  ["configured key", undefined],
-  ["unadopted stored account", "Automation has no recorded inference account"],
-  ["replacement", "inference account was replaced"],
-  ["revocation", "was removed or signed out"],
-] as const)("enforces %s before provider HTTP through the real runner", async (kind, error) => {
+const accountCases = ["configured key", "stored account", "replacement", "revocation"] as const;
+it.each(accountCases)("handles %s before provider HTTP through the real runner", async (kind) => {
   await withAuthState("cron-legacy-account", async (state) => {
     const openaiUrl = "https://api.openai.com/v1";
     const requests: Array<{ url: string; authorization: string | null }> = [];
@@ -417,12 +368,7 @@ it.each([
     await writeConfig(state, cfg);
     const job = storedJob("legacy-account");
     if (kind === "replacement" || kind === "revocation") {
-      job.inferenceBinding = await captureCronInferenceBinding({
-        cfg,
-        agentId: "main",
-        model: `openai/gpt-4.1@${platformId}`,
-      });
-      expect(job.inferenceBinding).toMatchObject({ profileId: platformId, source: "user" });
+      job.inferenceBinding = { source: "user", provider: "openai", profileId: platformId };
     }
     const storePath = state.statePath("cron", "jobs.json");
     await saveCronJobsStore(storePath, { version: 1, jobs: [job] });
@@ -437,15 +383,27 @@ it.each([
     const reloaded = (await loadCronJobsStore(storePath)).jobs[0]!;
     expect(reloaded.inferenceBinding).toEqual(job.inferenceBinding);
     try {
+      if (kind === "revocation") {
+        const result = await runStoredTurn(cfg, reloaded);
+        expect(result.status, result.error).toBe("ok");
+        expect(requests.map(({ url }) => url)).toEqual(["http://127.0.0.1:11434/v1/responses"]);
+        return;
+      }
       const result = await runStoredTurn(cfg, reloaded);
-      if (error) {
-        expect(result.status).toBe("error");
-        expect(result.error).toContain(error);
-        expect(requests).toEqual([]);
+      if (kind === "replacement") {
+        expect(result.status, result.error).toBe("ok");
+        expect(requests[0]).toEqual({
+          url: `${openaiUrl}/responses`,
+          authorization: "Bearer synthetic-replacement-key",
+        });
       } else {
         expect(result.status, result.error).toBe("ok");
         expect(requests).toEqual([
-          { url: `${openaiUrl}/responses`, authorization: "Bearer synthetic-config-key" },
+          {
+            url: `${openaiUrl}/responses`,
+            authorization:
+              kind === "configured key" ? "Bearer synthetic-config-key" : `Bearer ${platformKey}`,
+          },
         ]);
       }
     } finally {
@@ -491,6 +449,7 @@ it.each([
       await writeConfig(state, cfg);
       const { CronService } = await import("./service.js");
       const { createNoopLogger } = await import("./service.test-harness.js");
+      const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
       const { createTestGatewayScheduler } =
         await import("../test-utils/gateway-scheduler-clock.js");
       const { createDirectChatContext } =
@@ -509,6 +468,8 @@ it.each([
           defaultAgentId: "main",
           log: createNoopLogger(),
           enqueueSystemEvent() {},
+          admitScheduledOccurrence: ({ job }) =>
+            admitScheduledOccurrence({ cfg, job, agentId: "main", trigger: "cron" }),
           onEvent(event) {
             if (event.action === "finished") {
               finished.push(event);
@@ -575,7 +536,6 @@ it.each([
                 ...(refresh === undefined ? {} : { refresh }),
                 expires: Date.now() + 3_600_000,
                 accountId: "synthetic-account",
-                // Persisted access-only input intentionally lacks the writer type's refresh field.
               } as OAuthCredential,
             },
           ],
@@ -596,9 +556,8 @@ it.each([
         await closeOpenClawStateDatabaseAsync();
         cron = makeCron();
         const [reloaded] = (await loadCronJobsStore(storePath)).jobs;
-        expect(reloaded?.inferenceBinding).toMatchObject({
-          profileId: subscriptionId,
-          source: "user",
+        expect(reloaded?.payload).toMatchObject({
+          model: `openai/gpt-4.1@${subscriptionId}`,
         });
         await expect(cron.run(before!.id, "force")).resolves.toEqual({ ok: true, ran: true });
         expect(finished).toHaveLength(1);

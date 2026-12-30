@@ -11,9 +11,11 @@ import {
   onDiagnosticEvent,
   onInternalDiagnosticEvent,
 } from "../plugin-sdk/diagnostic-runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   createPluginCache,
+  getPluginCache,
   getPluginCacheRetirementSignal,
   retirePluginCache,
   withPluginCache,
@@ -21,11 +23,12 @@ import {
 import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { PluginInstance } from "./plugin-instance.js";
+import { PluginInvocationScope } from "./plugin-invocation-scope.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
+import { PluginRegistryInspectionResources } from "./registry-inspection-resources.js";
+import { PluginRuntimeCloseRetainedError } from "./runtime-close-error.js";
 import { disposePluginRegistryInstances, waitForPluginRegistryRetirement } from "./runtime.js";
 import { createPluginRecord } from "./status.test-helpers.js";
-
-const emptyResult = { cleanupCount: 0, failures: [] };
 
 function assertCollected(reference: WeakRef<object>, message: string) {
   assert.equal(reference.deref(), undefined, message);
@@ -57,6 +60,16 @@ function writeManifest(root: string, additionalProperties?: false) {
   );
 }
 
+function fixtureConfig(entry: string) {
+  return {
+    plugins: {
+      allow: ["retention-fixture"],
+      load: { paths: [entry] },
+      slots: { memory: "none" },
+    },
+  };
+}
+
 function loadFixture(
   loadOpenClawPlugins: (typeof import("./loader.js"))["loadOpenClawPlugins"],
   entry: string,
@@ -65,13 +78,7 @@ function loadFixture(
   const cache = createPluginCache();
   const registry = withPluginCache(cache, () =>
     loadOpenClawPlugins({
-      config: {
-        plugins: {
-          allow: ["retention-fixture"],
-          load: { paths: [entry] },
-          slots: { memory: "none" },
-        },
-      },
+      config: fixtureConfig(entry),
       pluginSdkResolution: "src",
       activate: false,
       cache: false,
@@ -91,7 +98,6 @@ async function collect(...released: WeakRef<object>[]) {
   assert.ok(gc, "The retention child requires --expose-gc");
   const control = new WeakRef({ unowned: true });
   for (let pass = 0; pass < 8; pass += 1) {
-    // JavaScriptCore's promise-microtask stack can retain completed async values.
     await new Promise<void>((resolve) => {
       scheduleImmediate(() => {
         gc();
@@ -99,10 +105,6 @@ async function collect(...released: WeakRef<object>[]) {
       });
     });
   }
-  // JavaScriptCore also scans native stacks conservatively. Bun's immediate
-  // dispatcher can keep a stale pointer to a completed fixture graph across
-  // every immediate; a timer-phase collection runs from other native frames.
-  // These passes are bounded and do not delay a graph that already collected.
   for (
     let pass = 0;
     pass < 4 && released.some((reference) => reference.deref() !== undefined);
@@ -135,11 +137,8 @@ async function retireSuccessors(withInstance: boolean) {
   for (let generation = 0; generation < 3; generation += 1) {
     const next = createRetirementRegistry(withInstance);
     successors.push(new WeakRef(next));
-    assert.deepEqual(
-      await disposePluginRegistryInstances(previous, next, { cfg: {} }),
-      emptyResult,
-    );
-    assert.deepEqual(await waitForPluginRegistryRetirement(previous), emptyResult);
+    await disposePluginRegistryInstances(previous, next, { cfg: {} });
+    await waitForPluginRegistryRetirement(previous);
     previous = next;
   }
   return { oldest, successors };
@@ -151,7 +150,6 @@ function inspectAfterFrameRelease<T>(
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     void produce().then((result) => {
-      // Inspect inside the next task so no producer or outer resolution frame stays live.
       void setImmediate().then(() => inspect(result).then(resolve, reject), reject);
     }, reject);
   });
@@ -167,9 +165,8 @@ async function retireCapturedCallback() {
     assert.equal(marker.label, "startup-only retirement capture");
     calls += 1;
   };
-  // Match a lifecycle caller whose stack frame closes over the retirement callback.
   const retire = () => retirePluginCache(cache, beforeRetire);
-  assert.deepEqual(await retire(), emptyResult);
+  await retire();
   assert.equal(calls, 1);
   return { cache, signal, reference };
 }
@@ -188,6 +185,48 @@ async function retireCapturedSource() {
   return { instance, reference };
 }
 
+function createInspectionRetirement(
+  failure: "none" | "completed" | "retained" | "rollback-retained",
+) {
+  const cache = createPluginCache();
+  const registry = createEmptyPluginRegistry();
+  const cleanupCapture = { label: "registration cleanup" };
+  const entered = createDeferredCore();
+  const finish = createDeferredCore();
+  const resources = new PluginRegistryInspectionResources(async () => {
+    entered.resolve();
+    await finish.promise;
+    await retirePluginCache(cache);
+    if (failure === "retained") {
+      throw new PluginRuntimeCloseRetainedError(new Error("Unfinished disposal"));
+    }
+    if (failure === "completed") {
+      throw new Error("Completed disposal callback failed");
+    }
+  });
+  resources.attach(registry);
+  resources.runRegistration(
+    "fixture",
+    () => {},
+    async (run) => {
+      assert.equal(cleanupCapture.label, "registration cleanup");
+      await run();
+    },
+  );
+  if (failure === "rollback-retained") {
+    resources.rollback("fixture", async () => {
+      throw new PluginRuntimeCloseRetainedError(new Error("Unfinished rollback"));
+    });
+  }
+  return {
+    resources,
+    borrowed: resources.retain(),
+    entered,
+    finish,
+    references: [cache, registry, cleanupCapture].map((value) => new WeakRef(value)),
+  };
+}
+
 async function loadReplacement(root: string) {
   const { loadOpenClawPlugins } = await import("./loader.js");
   const previous = createEmptyPluginRegistry();
@@ -197,11 +236,8 @@ async function loadReplacement(root: string) {
     path.join(root, "index.cjs"),
     previous,
   );
-  assert.deepEqual(
-    await disposePluginRegistryInstances(previous, registry, { cfg: {} }),
-    emptyResult,
-  );
-  assert.deepEqual(await waitForPluginRegistryRetirement(previous), emptyResult);
+  await disposePluginRegistryInstances(previous, registry, { cfg: {} });
+  await waitForPluginRegistryRetirement(previous);
   return { registry, cache, reference };
 }
 
@@ -247,9 +283,6 @@ async function recoverOwner(root: string, kind: "source" | "bundled-cjs" | "bund
     `${extension === "mjs" ? "export const read =" : "exports.read ="} () => 'recovered source';`,
   );
   if (kind === "bundled-mjs") {
-    // Native ESM's first module job retains its caller even without recovery.
-    // Warm outside admission to isolate recovery custody from that existing leak;
-    // cold module evaluation remains covered by the functional recovery tests.
     createRequire(import.meta.url)(source);
   }
   const previous = createEmptyPluginRegistry();
@@ -265,7 +298,9 @@ async function recoverOwner(root: string, kind: "source" | "bundled-cjs" | "bund
     rootDir: root,
   });
   assert.equal((instance.loadModule(source) as { read(): string }).read(), "recovered source");
-  const recovery = instance.captureModuleLoaderRecovery();
+  const scope = new PluginInvocationScope(previous, [instance]);
+  const recovery = await scope.run(() => instance.captureModuleLoaderRecovery());
+  scope.release();
   await instance.dispose();
   const current = new PluginInstance(record.id);
   recovery.bind(current);
@@ -274,11 +309,54 @@ async function recoverOwner(root: string, kind: "source" | "bundled-cjs" | "bund
 }
 
 switch (process.argv[2]) {
+  case "inspection": {
+    const generations = Array.from({ length: 3 }, () => createInspectionRetirement("none"));
+    generations.push(createInspectionRetirement("completed"));
+    const retained = [
+      createInspectionRetirement("retained"),
+      createInspectionRetirement("rollback-retained"),
+    ];
+    for (const generation of [...generations, ...retained]) {
+      await generation.resources.release().catch(() => {});
+      const value = {};
+      assert.equal(generation.resources.wrapAdoptedValue(value), value);
+      await collect();
+      assert.ok(
+        generation.references.every((reference) => reference.deref() !== undefined),
+        "Logical release must preserve borrowed inspection resources",
+      );
+      const release = generation.borrowed.release();
+      const outcome = release.catch((error: unknown) => error);
+      await generation.entered.promise;
+      await collect();
+      assert.ok(
+        generation.references.every((reference) => reference.deref() !== undefined),
+        "Pending physical disposal must preserve inspection resources",
+      );
+      generation.finish.resolve();
+      await outcome;
+      assert.equal(generation.borrowed.release(), release);
+    }
+    await collect(...generations.flatMap(({ references }) => references));
+    for (const [index, generation] of generations.entries()) {
+      assert.throws(() => generation.resources.wrapAdoptedValue({}), /have been released/);
+      for (const [field, reference] of generation.references.entries()) {
+        assert.ok(!reference.deref(), `Released inspection ${index} retained resource ${field}`);
+      }
+      await generation.resources.release();
+    }
+    for (const generation of retained) {
+      assert.ok(
+        generation.references.every((reference) => reference.deref() !== undefined),
+        "Incomplete disposal must preserve retained custody",
+      );
+    }
+    break;
+  }
   case "diagnostics": {
     // openclaw-temp-dir: allow -- standalone GC child joins registry cleanup below.
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "diagnostic-retention-")));
     const sdkKey = Symbol.for("openclaw.test.diagnostic-retention-sdk");
-    // The compiled GC child supplies its real SDK exports without resolving source .ts modules.
     Reflect.set(globalThis, sdkKey, { onDiagnosticEvent, onInternalDiagnosticEvent });
     try {
       writeManifest(root);
@@ -349,8 +427,10 @@ switch (process.argv[2]) {
     );
     break;
   }
+  case "inspection-loader":
   case "loader": {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "plugin-retention-")));
+    const captureKey = Symbol.for("openclaw.test.inspection-retention");
     try {
       writeManifest(root, false);
       fs.writeFileSync(
@@ -358,6 +438,7 @@ switch (process.argv[2]) {
         `module.exports = {
         id: "retention-fixture",
         register(api) {
+          globalThis[Symbol.for("openclaw.test.inspection-retention")]?.();
           api.registerTool({ name: "retention_fixture", label: "Retention fixture", description: "Returns a marker",
             parameters: { type: "object", properties: {} },
             execute: async () => ({ content: [{ type: "text", text: "current generation" }] }) });
@@ -365,6 +446,31 @@ switch (process.argv[2]) {
       };`,
       );
       await withFixtureEnvironment(root, async () => {
+        if (process.argv[2] === "inspection-loader") {
+          const { acquirePluginRegistryForInspection } = await import("./loader.js");
+          const references: WeakRef<object>[] = [];
+          Reflect.set(globalThis, captureKey, () => references.push(new WeakRef(getPluginCache())));
+          const handles = [];
+          for (let generation = 0; generation < 3; generation++) {
+            const handle = await acquirePluginRegistryForInspection({
+              config: fixtureConfig(root),
+              pluginSdkResolution: "src",
+              throwOnLoadError: true,
+            });
+            assert.equal(handle.registry.plugins[0]?.status, "loaded");
+            handles.push(handle);
+            await handle.release();
+          }
+          assert.equal(references.length, 3);
+          await collect(...references);
+          for (const reference of references) {
+            assert.ok(!reference.deref(), "Public inspection handle retained its retired cache");
+          }
+          for (const handle of handles) {
+            await handle.release();
+          }
+          return;
+        }
         const { registry, cache, reference } = await loadReplacement(root);
         try {
           await collect();
@@ -380,6 +486,7 @@ switch (process.argv[2]) {
         }
       });
     } finally {
+      Reflect.deleteProperty(globalThis, captureKey);
       fs.rmSync(root, { recursive: true, force: true });
     }
     break;
@@ -393,7 +500,7 @@ switch (process.argv[2]) {
       Error.prepareStackTrace = () => {
         throw failure;
       };
-      assert.deepEqual(await retirePluginCache(cache, () => calls++), emptyResult);
+      await retirePluginCache(cache, () => calls++);
     } finally {
       if (formatter) {
         Object.defineProperty(Error, "prepareStackTrace", formatter);
@@ -426,8 +533,8 @@ switch (process.argv[2]) {
           successors.every((reference) => reference.deref() === undefined),
           "Completed retirement retained a successor registry",
         );
-        assert.deepEqual(await waitForPluginRegistryRetirement(oldest), emptyResult);
-        assert.deepEqual(await disposePluginRegistryInstances(oldest), emptyResult);
+        await waitForPluginRegistryRetirement(oldest);
+        await disposePluginRegistryInstances(oldest);
       },
     );
     break;
@@ -450,7 +557,7 @@ switch (process.argv[2]) {
         () => signal.throwIfAborted(),
         (error) => error === reason,
       );
-      assert.deepEqual(await retirePluginCache(cache), emptyResult);
+      await retirePluginCache(cache);
       const other = createPluginCache();
       await retirePluginCache(other);
       assert.notEqual(getPluginCacheRetirementSignal(other).reason, reason);

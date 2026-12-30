@@ -1,9 +1,10 @@
 export type RecoveryCleanupArtifact = {
-  /** Absent for session migration originals; captures are whole update-capture directories. */
-  kind?: "update-capture";
+  kind?: "update-capture" | "displaced-database" | "database-snapshot";
+  captureSource?: "update" | "doctor";
   path: string;
   runs: string[];
   bytes: number;
+  modifiedAt?: string;
   outcome:
     | "candidate"
     | "verification-required"

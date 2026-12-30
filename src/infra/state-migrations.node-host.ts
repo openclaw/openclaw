@@ -1,4 +1,3 @@
-// Doctor-only import for the retired node-host JSON config.
 import path from "node:path";
 import { root } from "@openclaw/fs-safe";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -26,7 +25,6 @@ import {
   type LegacyMigrationSourceSnapshot as LegacySourceSnapshot,
 } from "./state-migrations.source-snapshot.js";
 import type { LegacyStateDetection, MigrationMessages } from "./state-migrations.types.js";
-import { decodeUtf8Input } from "./utf8-input.js";
 
 const LEGACY_NODE_HOST_MAX_BYTES = 64 * 1024;
 const CONFIG_KEYS = new Set(["version", "nodeId", "token", "displayName", "gateway"]);
@@ -39,7 +37,6 @@ type CanonicalNodeHostState = {
   updatedAtMs: number;
 };
 
-/** Detect retired node-host state only when an explicit Doctor flow opts in. */
 export function detectLegacyNodeHostConfig(params: {
   stateDir: string;
   doctorOnlyStateMigrations?: boolean;
@@ -99,14 +96,13 @@ function parseLegacyGateway(value: unknown): NodeHostGatewayConfig | undefined {
       value.tlsFingerprint,
       "legacy node-host gateway tlsFingerprint",
     ),
-    // The retired runner persisted an empty string when operators cleared this option.
     contextPath: optionalLegacyContextPath(value.contextPath),
   };
   return Object.values(gateway).some((entry) => entry !== undefined) ? gateway : undefined;
 }
 
 function parseLegacyNodeHostConfig(snapshot: LegacySourceSnapshot): CanonicalNodeHostState {
-  const parsed = JSON.parse(decodeUtf8Input(snapshot.buffer, "Legacy node-host config")) as unknown;
+  const parsed = JSON.parse(snapshot.raw) as unknown;
   if (!isRecord(parsed)) {
     throw new Error("legacy node-host config must be an object");
   }
@@ -283,7 +279,6 @@ function migrateIntoDatabase(params: { env: NodeJS.ProcessEnv; legacy: Canonical
   return { imported, preservedCanonical };
 }
 
-/** Import retired node-host state while excluding active Gateway/state maintenance owners. */
 export async function migrateLegacyNodeHostConfig(params: {
   detected: LegacyStateDetection["nodeHost"];
   stateDir: string;

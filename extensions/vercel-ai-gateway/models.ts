@@ -11,6 +11,7 @@ import {
   asPositiveSafeInteger,
   isRecord,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
 
 export const VERCEL_AI_GATEWAY_PROVIDER_ID = "vercel-ai-gateway";
 export const VERCEL_AI_GATEWAY_BASE_URL = "https://ai-gateway.vercel.sh";
@@ -94,16 +95,6 @@ function toPerMillionCost(value: unknown): number {
   return Number.isFinite(price) && price >= 0 ? price : 0;
 }
 
-function normalizeCost(value: unknown): ModelDefinitionConfig["cost"] {
-  const pricing = asOptionalObjectRecord(value);
-  return {
-    input: toPerMillionCost(pricing?.input),
-    output: toPerMillionCost(pricing?.output),
-    cacheRead: toPerMillionCost(pricing?.input_cache_read),
-    cacheWrite: toPerMillionCost(pricing?.input_cache_write),
-  };
-}
-
 function buildStaticModelDefinition(model: StaticVercelGatewayModel): ModelDefinitionConfig {
   return {
     ...model,
@@ -119,7 +110,6 @@ function getStaticFallbackModel(id: string): ModelDefinitionConfig | undefined {
   return fallback ? buildStaticModelDefinition(fallback) : undefined;
 }
 
-/** Builds runtime metadata for models returned by the live gateway catalog. */
 export function resolveVercelAiGatewayDynamicModel(modelId: string): ModelDefinitionConfig {
   return (
     getStaticFallbackModel(modelId) ?? {
@@ -157,18 +147,29 @@ function buildDiscoveredModelDefinition(value: unknown): ModelDefinitionConfig |
     asPositiveSafeInteger(model.max_tokens) ??
     fallback?.maxTokens ??
     VERCEL_AI_GATEWAY_DEFAULT_MAX_TOKENS;
-  const normalizedCost = normalizeCost(model.pricing);
+  const pricing = asOptionalObjectRecord(model.pricing);
+  const normalizedCost = {
+    input: toPerMillionCost(pricing?.input),
+    output: toPerMillionCost(pricing?.output),
+    cacheRead: toPerMillionCost(pricing?.input_cache_read),
+    cacheWrite: toPerMillionCost(pricing?.input_cache_write),
+  };
   const tags = Array.isArray(model.tags) ? model.tags : undefined;
+  const vendorRow = tags
+    ? undefined
+    : resolveVendorModelRow({ provider: VERCEL_AI_GATEWAY_PROVIDER_ID, modelId: id });
 
   return {
     id,
     name: (typeof model.name === "string" ? model.name.trim() : "") || fallback?.name || id,
-    reasoning: tags?.includes("reasoning") ? true : (fallback?.reasoning ?? false),
+    reasoning: tags?.includes("reasoning")
+      ? true
+      : (fallback?.reasoning ?? vendorRow?.reasoning ?? false),
     input: tags
       ? tags.includes("vision")
         ? ["text", "image"]
         : ["text"]
-      : (fallback?.input ?? ["text"]),
+      : (fallback?.input ?? (vendorRow?.input.includes("image") ? ["text", "image"] : ["text"])),
     contextWindow,
     maxTokens,
     cost:

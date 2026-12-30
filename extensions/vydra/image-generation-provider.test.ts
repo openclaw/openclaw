@@ -1,3 +1,4 @@
+import { jsonResponse, withServer } from "openclaw/plugin-sdk/test-env";
 import { bufferedOversizedJsonResponse as oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +9,8 @@ describe("vydra image-generation provider", () => {
   const { imageProvider: provider } = vydra.registerVydraProviders();
   const request = { provider: "vydra", model: "grok-imagine", prompt: "draw a cat", cfg: {} };
   const imageUrl = "https://cdn.vydra.ai/generated/test.png";
-  const completed = () => vydra.jsonResponse({ jobId: "job-123", status: "completed", imageUrl });
-  const queuedJob = () => vydra.jsonResponse({ jobId: "job-123", status: "queued" });
+  const completed = () => jsonResponse({ jobId: "job-123", status: "completed", imageUrl });
+  const queuedJob = () => jsonResponse({ jobId: "job-123", status: "queued" });
   const png = (body = "png-data") => vydra.binaryResponse(body, "image/png");
   const headersAt = (mock: ReturnType<typeof vi.fn>, index: number) => {
     const call = mock.mock.calls[index];
@@ -62,7 +63,7 @@ describe("vydra image-generation provider", () => {
     const resultUrl = "https://198.18.0.11/generated/test.png";
     const fetchMock = vydra.stubFetch(
       queuedJob(),
-      vydra.jsonResponse({ jobId: "job-123", status: "completed", resultUrls: [resultUrl] }),
+      jsonResponse({ jobId: "job-123", status: "completed", resultUrls: [resultUrl] }),
       png(),
     );
     await provider.generateImage({
@@ -89,4 +90,41 @@ describe("vydra image-generation provider", () => {
       "Vydra job status request failed: JSON response exceeds 16777216 bytes",
     );
   });
+});
+
+it("closes an in-flight job status request when image generation is cancelled", async () => {
+  const { imageProvider } = vydra.registerVydraProviders();
+  const controller = new AbortController();
+  const disconnected = Promise.withResolvers<boolean>();
+  await withServer(
+    (request, response) => {
+      if (request.method === "POST") {
+        response.setHeader("Content-Type", "application/json");
+        response.end(JSON.stringify({ jobId: "fixture", status: "queued" }));
+        return;
+      }
+      response.setTimeout(3_000, () => {
+        disconnected.resolve(false);
+        response.destroy();
+      });
+      response.once("close", () => disconnected.resolve(true));
+      controller.abort(new Error("cancelled while polling"));
+    },
+    async (origin) => {
+      await expect(
+        imageProvider.generateImage({
+          provider: "vydra",
+          model: "grok-imagine",
+          prompt: "draw a cat",
+          cfg: {
+            models: { providers: { vydra: { baseUrl: origin, apiKey: "fixture", models: [] } } },
+          },
+          ssrfPolicy: { allowedOrigins: [origin] },
+          signal: controller.signal,
+          timeoutMs: 30_000,
+        }),
+      ).rejects.toThrow("cancelled while polling");
+      expect(await disconnected.promise).toBe(true);
+    },
+  );
 });

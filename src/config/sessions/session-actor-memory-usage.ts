@@ -5,7 +5,7 @@ import {
 import type { SessionTranscriptCorpusEntry } from "../../../packages/memory-host-sdk/src/host/session-transcript-corpus.types.js";
 import {
   decodeUsageCostRollupEnvelope,
-  type UsageCostFreshnessCheckpoint,
+  readUsageCostDeferredMetadata,
 } from "../../infra/session-cost-usage-rollup-codec.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import {
@@ -54,7 +54,6 @@ function windows(context: SessionActorMemoryStorageContext) {
     if (!state.hot.entry) {
       continue;
     }
-    // get() applies the disclosure policy once to each selected session owner.
     context.get(sessionKey);
     result.push({ sessionKey, window: state, historical: false });
     for (const window of state.historicalWindows.values()) {
@@ -137,7 +136,6 @@ export function readSessionActorMemoryUsage(
         const bodyAllowed =
           !budget || (bodyBytes <= 1024 * 1024 && headerBytes + bodyBytes <= remainingBytes);
         if (budget && (!headerAllowed || !bodyAllowed)) {
-          // Validate the owner's envelope before treating an omitted body as a current cache hit.
           const envelope =
             Buffer.byteLength(cached.valueJson) <= 64 * 1024
               ? decodeUsageCostRollupEnvelope(cached.valueJson, budget.pricingFingerprint)
@@ -149,31 +147,8 @@ export function readSessionActorMemoryUsage(
             !headerAllowed &&
             metadataCount < budget.metadataLimit
           ) {
-            const source = envelope.checkpoint;
-            const checkpoint: UsageCostFreshnessCheckpoint =
-              source.kind === "jsonl"
-                ? {
-                    kind: source.kind,
-                    observedSize: source.observedSize,
-                    observedMtimeMs: source.observedMtimeMs,
-                    device: source.device,
-                    inode: source.inode,
-                  }
-                : {
-                    kind: source.kind,
-                    maxSeq: source.maxSeq,
-                    eventCount: source.eventCount,
-                    size: source.size,
-                    mtimeMs: source.mtimeMs,
-                  };
-            if (
-              Object.entries(checkpoint).every(
-                ([key, value]) =>
-                  key === "kind" || (typeof value === "number" && Number.isFinite(value)),
-              ) &&
-              Number.isFinite(envelope.scannedAt)
-            ) {
-              deferredRollupMetadata = { checkpoint, scannedAt: envelope.scannedAt };
+            deferredRollupMetadata = readUsageCostDeferredMetadata(envelope);
+            if (deferredRollupMetadata) {
               metadataCount += 1;
             }
           }

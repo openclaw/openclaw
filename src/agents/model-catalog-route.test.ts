@@ -1,22 +1,32 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveThinkingProfile } from "../auto-reply/thinking.js";
-import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import * as providerPolicy from "../plugins/provider-policy-surface.js";
 import * as activeThinkingPolicy from "../plugins/provider-thinking-active.js";
-import { prepareModelCatalogThinkingPolicies } from "../plugins/provider-thinking.js";
+import { PREPARED_THINKING_POLICY } from "../plugins/provider-thinking-catalog.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
-import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   platformRoute,
   subscriptionRoute as chatGPTRoute,
 } from "./model-auth-availability.test-support.js";
-import { model, providerConfig, snapshot } from "./model-catalog-fixtures.test-support.js";
+import { model, providerConfig } from "./model-catalog-fixtures.test-support.js";
 import {
+  isLocalBaseUrl,
   projectModelCatalogEntryForRoute,
   createConfiguredModelCatalogOverridesResolver,
 } from "./model-catalog-route.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import { createModelVisibilityPolicy } from "./model-visibility-policy.js";
 import { openAIModelCatalogRoutePolicy } from "./openai-model-routes.js";
+
+it.each([
+  ["localhost.", true],
+  ["inference.local.", true],
+  ["localhost", true],
+  ["inference.local.example.", false],
+  ["localhost..", false],
+])("classifies model endpoint %s with an optional DNS root dot", (host, local) => {
+  expect(isLocalBaseUrl(`http://${host}:8080/v1`)).toBe(local);
+});
 
 beforeEach(() => {
   vi.spyOn(openAIModelCatalogRoutePolicy, "resolveIdentity").mockImplementation((entry) => ({
@@ -34,7 +44,6 @@ const platformEntry: ModelCatalogEntry = {
   name: "GPT-5.5",
   api: platformRoute.api,
   baseUrl: platformRoute.baseUrl,
-  contextWindow: 1_000_000,
   params: { platformOnly: true },
   compat: { supportsTools: false },
 };
@@ -43,15 +52,8 @@ const chatGPTEntry: ModelCatalogEntry = {
   ...platformEntry,
   api: chatGPTRoute.api,
   baseUrl: chatGPTRoute.baseUrl,
-  contextWindow: 400_000,
-  contextTokens: 300_000,
-  reasoning: true,
-  thinkingLevelMap: { off: null, xhigh: null, max: "max" },
-  input: ["text"],
-  params: { chatGPTOnly: true },
-  compat: { supportsTools: true },
 };
-const project = (params: Partial<Parameters<typeof projectModelCatalogEntryForRoute>[0]> = {}) =>
+const project = (params: Partial<Parameters<typeof projectModelCatalogEntryForRoute>[0]>) =>
   projectModelCatalogEntryForRoute({
     entry: platformEntry,
     projection: { kind: "selected", route: chatGPTRoute },
@@ -59,20 +61,21 @@ const project = (params: Partial<Parameters<typeof projectModelCatalogEntryForRo
   });
 
 afterEach(() => vi.restoreAllMocks());
-it("prefers the exact physical donor over the platform row", () => {
-  const windows = [{ id: "native", label: "Native", contextWindow: 400_000 }];
-  const { entry: publicEntry, runtimeEntry } = project({
+it("keeps a selected non-chat route out of chat choices despite a chat-capable sibling", () => {
+  const { entry } = project({
+    entry: { ...platformEntry, inference: { chat: true } },
     catalog: [
-      platformEntry,
-      { ...chatGPTEntry, contextWindows: windows, contextWindowDefault: "native" },
+      { ...platformEntry, inference: { chat: true } },
+      { ...chatGPTEntry, inference: { chat: false } },
     ],
   });
-  expect(runtimeEntry.params).toEqual({ chatGPTOnly: true });
-  expect(runtimeEntry.compat).toEqual({ supportsTools: true });
-  expect(runtimeEntry).toMatchObject({ contextWindow: 400_000, contextWindowDefault: "native" });
-  expect(publicEntry).not.toHaveProperty("params");
-  expect(publicEntry).not.toHaveProperty("compat");
-  expect(publicEntry.contextWindows).toEqual(windows);
+  const policy = createModelVisibilityPolicy({
+    cfg: {},
+    catalog: [entry],
+    defaultProvider: entry.provider,
+    defaultModel: entry.id,
+  });
+  expect(policy.allowedCatalog).toEqual([]);
 });
 
 it.each([
@@ -87,30 +90,26 @@ it.each([
           defaultLevel: "ultra",
         } as const),
   );
-  const entry = { ...platformEntry, thinkingPolicyProvider: "fixture-platform" };
-  const catalog = snapshot([entry], {
-    routeVariants: [entry, { ...chatGPTEntry, thinkingPolicyProvider: "fixture-subscription" }],
-  });
-  prepareModelCatalogThinkingPolicies({
-    catalog,
-    metadataSnapshot: createPluginMetadataSnapshotFixture(),
-    pluginRegistry: {
-      ...createEmptyPluginRegistry(),
-      providers: ["fixture-platform", "fixture-subscription"].map((id) => ({
-        pluginId: id,
-        source: "test",
-        provider: { id, label: id, auth: [], resolveThinkingProfile: resolvePolicy },
-      })),
-    },
-  });
+  const entry = {
+    ...platformEntry,
+    thinkingPolicyProvider: "fixture-platform",
+    [PREPARED_THINKING_POLICY]: { resolve: resolvePolicy },
+  };
+  const donor = {
+    ...chatGPTEntry,
+    thinkingPolicyProvider: "fixture-subscription",
+    [PREPARED_THINKING_POLICY]: { resolve: resolvePolicy },
+  };
   const ambient = vi
     .spyOn(activeThinkingPolicy, "resolveActiveProviderThinkingProfile")
     .mockReturnValue({ levels: [{ id: "off" }], defaultLevel: "off" });
   const { entry: projected } = project({
-    entry: expectDefined(catalog.entries[0], "prepared route test entry"),
+    entry,
     projection: route ? { kind: "selected", route } : { kind: "unresolved" },
-    catalog: catalog.routeVariants,
+    catalog: [entry, donor],
   });
+  expect(projected).not.toHaveProperty("params");
+  expect(projected).not.toHaveProperty("compat");
   expect(
     resolveThinkingProfile({
       provider: projected.provider,
@@ -130,8 +129,58 @@ it.each([
   }
 });
 
-it("returns the physical row unchanged for unmanaged models", () => {
-  expect(project({ projection: { kind: "unmanaged" } }).entry).toBe(platformEntry);
+it.each(["api-key", "subscription"] as const)(
+  "retains Google route capabilities when only the %s auth class differs",
+  (authRequirement) => {
+    vi.mocked(openAIModelCatalogRoutePolicy.resolveIdentity).mockRestore();
+    vi.mocked(openAIModelCatalogRoutePolicy.matchesRoute).mockRestore();
+    const route = {
+      api: "google-interactions",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      authRequirement,
+      requestTransportOverrides: "none",
+    } as const;
+    const source: ModelCatalogEntry = {
+      provider: "google",
+      id: "gemini-3.5-flash-lite",
+      name: "Gemini Flash Lite",
+      api: route.api,
+      baseUrl: route.baseUrl,
+      contextWindow: 1_000_000,
+      reasoning: true,
+      input: ["text", "image"],
+      compat: { supportsTools: true },
+    };
+    const { entry, runtimeEntry } = projectModelCatalogEntryForRoute({
+      entry: source,
+      projection: { kind: "selected", route },
+    });
+    expect(entry).toMatchObject({
+      contextWindow: 1_000_000,
+      reasoning: true,
+      input: ["text", "image"],
+    });
+    expect(entry).not.toHaveProperty("authRequirement");
+    expect(entry).not.toHaveProperty("compat");
+    expect(runtimeEntry.compat).toEqual({ supportsTools: true });
+  },
+);
+
+it("keeps captured private metadata when a provider route owner returns no routes", () => {
+  vi.spyOn(providerPolicy, "resolveDirectBundledProviderPolicySurface").mockReturnValue({
+    resolveModelRoutes: () => null,
+  });
+  const captured: ModelCatalogEntry = {
+    ...platformEntry,
+    provider: "route-fixture",
+    params: { captured: true },
+  };
+  const { runtimeEntry } = project({
+    entry: { ...captured, params: { captured: true, configured: true } },
+    catalog: [captured],
+    projection: { kind: "selected", route: platformRoute },
+  });
+  expect(runtimeEntry.params).toEqual({ captured: true });
 });
 
 it("selects logical overrides from a legacy fallback", () => {
@@ -148,9 +197,7 @@ it("selects logical overrides from a legacy fallback", () => {
     return { id, key: `${entry.provider}/${id}` };
   });
 
-  const resolveOverrides = createConfiguredModelCatalogOverridesResolver({
-    cfg,
-  });
+  const resolveOverrides = createConfiguredModelCatalogOverridesResolver({ cfg });
   for (const id of ["gpt-5.5", "openai/gpt-5.5", "gpt-5.5"]) {
     expect(resolveOverrides({ ...platformEntry, id })).toEqual({
       name: "Legacy row",
@@ -161,4 +208,24 @@ it("selects logical overrides from a legacy fallback", () => {
       contextTokens: 500_000,
     });
   }
+});
+
+it("clears catalog-derived effort provenance when overrides author a thinking map", () => {
+  const cfg = providerConfig("openai", {
+    baseUrl: platformRoute.baseUrl,
+    models: [model("gpt-5.5", "GPT-5.5", { thinkingLevelMap: { off: "none", high: "high" } })],
+  });
+  const overrides = createConfiguredModelCatalogOverridesResolver({ cfg })(platformEntry);
+  const catalogDonor: ModelCatalogEntry = { ...chatGPTEntry, catalogReasoningEfforts: true };
+
+  const { entry: projected } = project({
+    catalog: [catalogDonor],
+    ...(overrides ? { overrides } : {}),
+  });
+
+  expect(projected.thinkingLevelMap).toEqual({ off: "none", high: "high" });
+  expect(projected.catalogReasoningEfforts).toBeUndefined();
+
+  const { entry: markerOnly } = project({ entry: catalogDonor, catalog: [catalogDonor] });
+  expect(markerOnly.catalogReasoningEfforts).toBe(true);
 });

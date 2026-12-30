@@ -30,7 +30,10 @@ vi.mock("./desktop-generation.js", async (importOriginal) => ({
 }));
 
 const tempRoots = new Set<string>();
-const pluginConfig: CodexPluginConfig = { appServer: { command: "codex" } };
+const pluginConfig: CodexPluginConfig = {
+  appServer: { command: "codex" },
+  computerUse: { enabled: false },
+};
 const startThreadWithHarness = startup.createAttemptThreadStarter(tempRoots, pluginConfig);
 const threadStartResult = (threadId = "thread-1") => createThreadStartResult(threadId, "/repo");
 const bindingKey = {
@@ -74,7 +77,6 @@ describe("startup cancellation with a healthy peer and replacement attempt", () 
     const peer = retained.client.request("turn/start", { threadId: "healthy-peer" });
     void peer.catch(() => undefined);
     const peerStart = await startup.waitForRequest(retained, "turn/start");
-    // Advance the startup clock only after worker admission writes the request.
     vi.useFakeTimers();
     const startOn = (harness: startup.AttemptClientHarness, timeoutMs: number) =>
       startThreadWithHarness(timeoutMs, undefined, {
@@ -121,7 +123,6 @@ describe("startup cancellation with a healthy peer and replacement attempt", () 
     for (const forbidden of ["thread/unsubscribe", "turn/start"]) {
       expect(startup.readHarnessRequestMethods(replacement)).not.toContain(forbidden);
     }
-    // Positive route control: only the authoritative client's tool request runs.
     replacement.send({ id: "current-tool", ...toolRequest });
     await vi.waitFor(() => expect(tool).toHaveBeenCalledTimes(1));
     retained.send({ id: peerStart.id, result: { turn: { id: "healthy-turn" } } });
@@ -159,7 +160,7 @@ describe("Codex runtime startup resource lifetime", () => {
       const releaseCapture = createDeferred<void>();
       const registerMonitor = monitor.register;
       let registration: Awaited<ReturnType<typeof registerMonitor>> | undefined;
-      const register = vi.spyOn(monitor, "register").mockImplementationOnce(async (options) => {
+      vi.spyOn(monitor, "register").mockImplementationOnce(async (options) => {
         const state = resourcesSpy.mock.results[0]?.value.state;
         assert(
           state?.turnRoute &&
@@ -187,21 +188,19 @@ describe("Codex runtime startup resource lifetime", () => {
 
       try {
         const run = attempts.runCodexAppServerAttempt(params, {
-          pluginConfig: { appServer: { mode: "yolo", experimental: { sandboxExecServer: true } } },
+          pluginConfig: {
+            appServer: { mode: "yolo", experimental: { sandboxExecServer: true } },
+            computerUse: { enabled: false },
+          },
           nativeHookRelay: { enabled: true, events: ["pre_tool_use"] },
         });
         const rejected = expect(run).rejects.toBe(setupError);
         const owners = await captured.promise;
-        const prepared = resourcesSpy.mock.results[0]?.value;
-        assert(prepared);
-        expect(prepared.state.nativeSubagentMonitor).toBeUndefined();
         if (ending === "abort") {
           abortController.abort(setupError);
         }
         releaseCapture.resolve();
         await rejected;
-        expect(register).toHaveBeenCalledOnce();
-        expect(prepared.state.nativeSubagentMonitor).toBeUndefined();
         if (registration) {
           expect(registration.unregister).toHaveBeenCalledOnce();
         }

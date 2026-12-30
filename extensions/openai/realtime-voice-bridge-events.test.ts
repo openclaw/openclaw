@@ -7,7 +7,10 @@ const mocks = await vi.hoisted(async () => {
   const { createOpenAIRealtimeMockState } = await import("./realtime-voice-test-support.js");
   return createOpenAIRealtimeMockState();
 });
-vi.mock("ws", () => ({ default: mocks.FakeWebSocket }));
+vi.mock("openclaw/plugin-sdk/websocket-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/websocket-runtime")>()),
+  WebSocket: mocks.FakeWebSocket,
+}));
 
 // mock-isolation: Playback event tests use synthetic credentials; host auth storage is outside this transport fixture.
 vi.mock("openclaw/plugin-sdk/provider-auth", () => ({
@@ -124,7 +127,7 @@ describe("OpenAI realtime voice bridge events", () => {
     bridge.setMediaTimestamp(1500);
     bridge.handleBargeIn?.();
     expectTruncations(secondSocket, ["replacement-audio", 500]);
-    currentAck(); // The cleared mark is harmless too.
+    currentAck();
     await bridge.close();
   });
 

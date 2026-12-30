@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { UpdateFinalizationLifecycle } from "../cli/update-cli/update-finalization-lifecycle.js";
 import { GatewayServiceStopUnsafeError } from "../daemon/service-inspection-error.js";
 import { resolveGatewayService } from "../daemon/service.js";
@@ -20,7 +21,10 @@ import {
   writeUpdatePostInstallDoctorResult,
 } from "../infra/update-doctor-result.js";
 import { projectPublicUpdateFailureIdentifiers } from "../infra/update-failure-public-identifiers.js";
-import { readUpdatePhysicalDatabaseGenerations } from "../infra/update-physical-database-generations.js";
+import {
+  readUpdatePhysicalDatabaseGenerationPair,
+  readUpdatePhysicalDatabaseGenerations,
+} from "../infra/update-physical-database-generations.js";
 import { redactPublicSupportDiagnosticLine } from "../logging/diagnostic-support-redaction.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -32,6 +36,40 @@ import * as nocow from "./doctor-sqlite-nocow.js";
 
 const settlement = await import("./doctor-maintenance.settlement.test-support.js");
 const { begin, boundary, cleanupBarrier, root, tempDirs } = settlement;
+
+it.each([false, true])(
+  "settles interrupted original-state capture (restart fails: %s)",
+  async (restartFails) => {
+    let drain: Promise<unknown> | undefined;
+    let stoppedOutput = "";
+    const runtimeError = vi.fn();
+    if (restartFails) {
+      boundary.restart.mockRejectedValueOnce(new Error("synthetic service start failure"));
+    }
+    const admission = beginDoctorMaintenance({
+      root,
+      options: { repair: true, nonInteractive: true },
+      runtime: { log: boundary.log, error: runtimeError, exit: vi.fn() },
+      beforeStateMutation: async ({ signal }) => {
+        stoppedOutput = boundary.log.mock.calls.flat().join("\n");
+        drain = waitForSignalExitBarriers("SIGINT").catch((error: unknown) => error);
+        signal.throwIfAborted();
+      },
+    });
+    await expect(admission).rejects.toThrow(
+      restartFails ? "synthetic service start failure" : "Doctor interrupted by SIGINT",
+    );
+    await drain;
+    expect(stoppedOutput).toMatch(
+      /repair children have exited.*openclaw doctor --fix.*After repair succeeds.*openclaw gateway status --deep.*openclaw gateway start/s,
+    );
+    expect(boundary.restart).toHaveBeenCalledOnce();
+    expect(boundary.health).toHaveBeenCalledTimes(restartFails ? 0 : 1);
+    if (restartFails) {
+      expect(runtimeError).toHaveBeenCalledWith(expect.stringContaining("openclaw gateway start"));
+    }
+  },
+);
 
 type BoundaryMock = Exclude<keyof typeof boundary, "scopeAssert">;
 
@@ -66,10 +104,9 @@ function executeEvidence(pathname: string, sql: string) {
 }
 
 function fingerprintReads() {
-  // These SQLite fixtures exercise generation settlement without native engine inspection.
   vi.spyOn(databaseBackup, "readBackupEngine").mockReturnValue({ engine: "sqlite" });
-  vi.spyOn(updateState, "readUpdateDatabaseGenerationsIsolated").mockImplementation(async (paths) =>
-    readUpdatePhysicalDatabaseGenerations(paths),
+  vi.spyOn(updateState, "readUpdateDatabaseGenerationPairIsolated").mockImplementation(
+    async (paths) => readUpdatePhysicalDatabaseGenerationPair(paths),
   );
 }
 
@@ -158,8 +195,6 @@ it("refuses automatic restore after a NOCOW physical replacement during Doctor m
   await maintenance!.repairSqliteNoCow([pathname]);
   await maintenance!.release();
   expect(rewrite).toHaveBeenCalledOnce();
-  // Independent SQLite writers are not excluded during the rewrite, so even this
-  // Doctor-owned replacement cannot be attributed and must not be auto-restored.
   expect(maintenance!.databaseWrites).toEqual({
     unchanged: false,
     fromGenerations: generations,
@@ -195,13 +230,20 @@ it.each([
     const barrier = cleanupBarrier();
     const databaseGenerations = { "/synthetic/doctor-state/state/openclaw.sqlite": null };
     let reads = 0;
-    vi.spyOn(updateState, "readUpdateDatabaseGenerationsIsolated").mockImplementation(async () => {
-      reads++;
-      if (reads === (phase === "admission" ? 1 : 2)) {
-        barrier.retain();
-      }
-      return databaseGenerations;
-    });
+    vi.spyOn(updateState, "readUpdateDatabaseGenerationPairIsolated").mockImplementation(
+      async () => {
+        reads++;
+        if (reads === (phase === "admission" ? 1 : 2)) {
+          barrier.retain();
+        }
+        return {
+          committed: databaseGenerations,
+          physical: databaseGenerations,
+          emptyReaderAlternates: {},
+          rebuiltIndexAlternates: {},
+        };
+      },
+    );
     let maintenance: Awaited<ReturnType<typeof beginDoctorMaintenance>>;
     const work = (async () => {
       maintenance = await beginWithGenerations(databaseGenerations, root);
@@ -257,12 +299,17 @@ it.each(["persistent", "transient"] as const)(
   "settles %s resource close failure before restoration",
   async (mode) => {
     const failure = new Error(`${mode} resource close failure`);
+    const runtimeError = vi.fn();
     if (mode === "persistent") {
       boundary.close.mockRejectedValue(failure);
     } else {
       boundary.close.mockRejectedValueOnce(failure);
     }
-    const maintenance = await begin();
+    const maintenance = await beginDoctorMaintenance({
+      root,
+      options: { repair: true, nonInteractive: true },
+      runtime: { log: boundary.log, error: runtimeError, exit: vi.fn() },
+    });
     const finish = expect(maintenance!.finish({})).rejects;
     if (mode === "transient") {
       await finish.toBe(failure);
@@ -273,29 +320,13 @@ it.each(["persistent", "transient"] as const)(
     expectCalls(mode === "transient" ? 1 : 0, "release", "restart", "health");
     if (mode === "persistent") {
       expect(maintenance!.databaseWrites).toBeUndefined();
+      const output = runtimeError.mock.calls.flat().join("\n");
+      expect(output).toMatch(
+        /repair children have exited.*openclaw doctor --fix.*After repair succeeds.*openclaw gateway status --deep.*openclaw gateway start/s,
+      );
     }
   },
 );
-
-it("does not restart a Gateway already activated by config repair", async () => {
-  const events: string[] = [];
-  const read = boundary.read.getMockImplementation()!;
-  boundary.repair.mockImplementation(async () => {
-    expect(boundary.release).toHaveBeenCalled();
-    events.push("repair");
-    boundary.read.mockImplementation(async (...args) => ({
-      ...(await read(...args)),
-      running: true,
-      runtime: { status: "running" },
-    }));
-    return {};
-  });
-  boundary.restart.mockImplementation(async () => events.push("restart"));
-  const maintenance = await begin();
-  await maintenance!.finish({}, async (config) => config);
-  expect(events).toEqual(["repair"]);
-  expect(boundary.health).toHaveBeenCalledOnce();
-});
 
 it("does not suggest an unsafe manual stop after a reported write-custody refusal", async () => {
   const refusal = new GatewayServiceStopUnsafeError(
@@ -428,7 +459,7 @@ it.each([
       expectCalls(2, "read", "revalidate");
       expectCalls(1, "repair");
       expect(boundary.log).toHaveBeenCalledWith(
-        "Gateway restarted and verified after Doctor repair.",
+        "Gateway restarted and verified after Doctor maintenance.",
       );
       return;
     }
@@ -449,7 +480,7 @@ it.each([
     expectCalls(releases, "release");
     expectCalls(0, "restart", "health");
     expect(boundary.log).not.toHaveBeenCalledWith(
-      "Gateway restarted and verified after Doctor repair.",
+      "Gateway restarted and verified after Doctor maintenance.",
     );
   },
 );
@@ -486,6 +517,73 @@ it("waits for the stopped Gateway to release lifecycle ownership", async () => {
   await maintenance!.finish({});
   expect(loaded).toBe(true);
   expect(boundary.restart).toHaveBeenCalledOnce();
+});
+
+it("releases ownership acquired after the parent deadline without starting repair", async () => {
+  let elapsedMs = 0;
+  vi.spyOn(Date, "now").mockReturnValue(1_000);
+  vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+  const acquire = boundary.gatewayAcquire.getMockImplementation()!;
+  boundary.gatewayAcquire.mockImplementationOnce(async () => {
+    elapsedMs = 501;
+    return acquire();
+  });
+  const prepare = vi.fn();
+
+  const refusal = await beginDoctorMaintenance({
+    root,
+    options: { repair: true, nonInteractive: true },
+    runtime: { log: boundary.log, error: vi.fn(), exit: vi.fn() },
+    serviceInspectionDeadlineAtMs: 1_500,
+    beforeStateMutation: prepare,
+  }).catch((error: unknown) => error);
+
+  expect(prepare).not.toHaveBeenCalled();
+  expect(String(refusal)).toContain("Doctor service-inspection deadline has expired.");
+  expect(boundary.release).toHaveBeenCalledOnce();
+  expect(boundary.stop).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ phase: "inspect" }),
+  );
+  expectCalls(0, "repair", "restart", "health");
+});
+
+it("restores a stopped service when post-stop ownership admission exceeds the parent deadline", async () => {
+  let wallNow = 1_000;
+  let elapsedMs = 0;
+  const deadlineAtMs = wallNow + 500;
+  vi.spyOn(Date, "now").mockImplementation(() => wallNow);
+  vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+  boundary.owner.mockReturnValue({ state: "live", mode: "supervised" });
+  const acquire = boundary.gatewayAcquire.getMockImplementation()!;
+  boundary.gatewayAcquire
+    .mockImplementationOnce(() => {
+      throw new GatewayStateOwnerContentionError("/synthetic/doctor-state/state/openclaw.sqlite");
+    })
+    .mockImplementationOnce(() => {
+      throw new GatewayStateOwnerContentionError("/synthetic/doctor-state/state/openclaw.sqlite");
+    })
+    .mockImplementationOnce(acquire);
+  boundary.sleep.mockImplementation(async () => {
+    elapsedMs = 501;
+    wallNow -= 90_000;
+  });
+  let prepared = false;
+
+  const refusal = await beginDoctorMaintenance({
+    root,
+    options: { repair: true, nonInteractive: true },
+    runtime: { log: boundary.log, error: vi.fn(), exit: vi.fn() },
+    serviceInspectionDeadlineAtMs: deadlineAtMs,
+    beforeStateMutation: async () => {
+      prepared = true;
+    },
+  }).catch((error: unknown) => error);
+
+  expect(String(refusal)).toContain("Doctor service-inspection deadline has expired.");
+  expect(prepared).toBe(false);
+  expect(boundary.repair).not.toHaveBeenCalled();
+  expect(boundary.restart).toHaveBeenCalledOnce();
+  expect(boundary.health).toHaveBeenCalledOnce();
 });
 
 it("restores a service after state ownership fails without retaining a partial maintenance scope", async () => {
@@ -571,7 +669,6 @@ it.each(["acquired", "native-revoked", "install-drift"] as const)(
       return await stop(params);
     });
     boundary.resume.mockImplementation(async () => {
-      // Windows autostart recovery retains the caller assertion supplied at stop.
       capturedStopAdmission?.();
     });
     boundary.authority.mockImplementation(() => {
@@ -641,13 +738,37 @@ it.each([false, true])(
   },
 );
 
-it("leaves an already stopped Gateway with its legacy update parent after repair", async () => {
-  vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
-  boundary.stop.mockImplementation(async () => ({ ...settlement.stopped, stopped: false }));
+it("leaves the local Gateway stopped when repairing a remote profile", async () => {
+  boundary.stop.mockResolvedValue({ ...settlement.stopped, stopped: false });
+  boundary.read.mockResolvedValue({
+    ...(await boundary.read(resolveGatewayService())),
+    loadState: { status: "not-loaded" },
+  });
   const maintenance = await begin();
-  await maintenance!.finish({});
+  await maintenance!.finish({ gateway: { mode: "remote" } });
   expectCalls(0, "restart", "health");
 });
+
+it.each([false, true])(
+  "leaves an already stopped Gateway stopped after update repair (public repair: %s)",
+  async (reportStoppedService) => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+    boundary.stop.mockImplementation(async () => ({ ...settlement.stopped, stopped: false }));
+    const maintenance = await beginDoctorMaintenance({
+      root,
+      options: { repair: true, nonInteractive: true },
+      runtime: { log: boundary.log, error: vi.fn(), exit: vi.fn() },
+      reportStoppedService,
+    });
+    await maintenance!.finish({});
+    expectCalls(0, "restart", "health");
+    expect(maintenance!.warnings).toEqual(
+      reportStoppedService
+        ? [expect.stringMatching(/already stopped when this repair ran.*openclaw gateway start/)]
+        : [],
+    );
+  },
+);
 
 const leaseGuidance =
   "Doctor could not enter maintenance. An agent database is in use. Stop the Gateway and other OpenClaw processes or reboot, then rerun openclaw doctor --fix.";
@@ -658,23 +779,25 @@ const privateCause =
 
 it("refuses an external active agent lease before serving-Gateway coordinator contention", async () => {
   boundary.external.mockReturnValue(true);
-  boundary.readLeases.mockReturnValue([
-    {
+  boundary.readLeases.mockResolvedValue(
+    [4242, 4242, 4243, 4244, 4245].map((owner_pid) => ({
       agent_id: "private-agent",
       lease_id: "private-lease",
-      owner_pid: 4242,
+      owner_pid,
       owner_start_time: 123,
       opened_at: 1,
       provenance: null,
       path: "/synthetic/private-state/private.db",
-    },
-  ]);
+    })),
+  );
   boundary.gatewayAcquire.mockImplementation(() => {
     throw new Error("another OpenClaw process owns gateway-lifecycle");
   });
   const refusal: unknown = await begin().catch((error: unknown) => error);
   expect(refusal).toBeInstanceOf(UpdateDoctorError);
-  expect(refusal).toMatchObject({ message: leaseGuidance });
+  expect(refusal).toMatchObject({
+    message: `${leaseGuidance} Observed lease holder PIDs 4242, 4243, 4244, ...`,
+  });
   const facts = collectUpdateDoctorFailureFacts(refusal);
   expect(facts).toEqual([leaseFact]);
   expect(await projectPublicUpdateFailureIdentifiers(facts[0]!)).toEqual({
@@ -740,7 +863,7 @@ it.each(["unknown", "unreadable"] as const)(
     const refusal: unknown = await begin().catch((error: unknown) => error);
     if (schema === "unreadable") {
       expect(refusal).toBeInstanceOf(DoctorUnreadableStateDatabaseError);
-      expect(String(refusal)).toContain("restore this file from a verified backup");
+      expect(String(refusal)).toContain("state database inspection was interrupted");
     } else {
       expect(refusal).toBeInstanceOf(DoctorMaintenanceRefusalError);
       expect(refusal).toMatchObject({
@@ -787,7 +910,6 @@ it("carries an actual typed lease refusal through Doctor IPC, finalization and p
   if (!result?.failureFacts) {
     throw new Error("Missing Doctor refusal result");
   }
-  // Model the existing parent conversion after reading the child's error result.
   const parentError = new UpdateDoctorError(leaseGuidance, result.failureFacts, { exitCode: 1 });
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   const lifecycle = new UpdateFinalizationLifecycle(false, 5_000, () => {});
@@ -802,6 +924,7 @@ it("carries an actual typed lease refusal through Doctor IPC, finalization and p
     "typed-refusal-run",
     { status: "failed" },
     expect.anything(),
+    expect.any(Function),
   );
   const failed = boundary.step.mock.calls
     .map((call) => call[1])

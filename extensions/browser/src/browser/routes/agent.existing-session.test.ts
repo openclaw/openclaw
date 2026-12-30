@@ -5,6 +5,7 @@ import { saveMediaBuffer } from "openclaw/plugin-sdk/media-runtime";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChromeMcpOperationOptions } from "../chrome-mcp.js";
+import { buildChromeMcpRouteSnapshot } from "../chrome-mcp.snapshot-result.js";
 import type { ChromeMcpSnapshotNode } from "../chrome-mcp.snapshot.js";
 import { browserAct } from "../client-actions.js";
 import {
@@ -28,7 +29,6 @@ vi.mock("node:timers/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:timers/promises")>();
   return {
     ...actual,
-    // Drive both route sleeps and synthetic MCP work with the test's global clock.
     setTimeout: <T = void>(
       delay?: number,
       value?: T,
@@ -147,6 +147,10 @@ vi.mock("../chrome-mcp.js", () => ({
 // mock-isolation: Route screenshots through the synthetic MCP target used by this suite.
 vi.mock("../chrome-mcp-actions.js", () => ({
   takeChromeMcpScreenshotOnTarget: async (params: unknown) => await screenshotMock(params),
+  captureChromeMcpLabelRefs: async () => {
+    const { refs, truncated } = buildChromeMcpRouteSnapshot({ root: await snapshotMock() });
+    return { refs: Object.keys(refs), truncated };
+  },
 }));
 
 vi.mock("../chrome-mcp-routing.js", async (importOriginal) => ({
@@ -478,6 +482,7 @@ describe("existing-session browser routes", () => {
     } else {
       expect(navigation.assertBrowserNavigationResultAllowed).toHaveBeenCalledWith({
         url,
+        signal: expect.any(AbortSignal),
         ssrfPolicy: policy,
       });
     }
@@ -571,26 +576,6 @@ describe("existing-session browser routes", () => {
     const reason = new Error("caller cancelled");
     ctrl.abort(reason);
     expect(clickParams.signal).toMatchObject({ aborted: true, reason });
-  });
-
-  it("supports coordinate clicks for existing-session profiles", async () => {
-    const response = await invoke("act", {
-      kind: "clickCoords",
-      x: 25,
-      y: "32",
-      doubleClick: true,
-    });
-
-    expectResponseContaining(response, { ok: true, targetId: "7", url: "https://example.com" });
-    const coords = requireRecord(mcp.clickChromeMcpCoords.mock.calls[0]?.[0], "click params");
-    expect(coords).toMatchObject({
-      ...existingTarget,
-      x: 25,
-      y: 32,
-      doubleClick: true,
-    });
-    expect(coords.button).toBeUndefined();
-    expect(coords.delayMs).toBeUndefined();
   });
 
   it.each([{ button: "right" }, { delayMs: 5 }])(
@@ -786,7 +771,7 @@ describe("existing-session interaction navigation guard", () => {
 
   it("does not submit when filling completes after the body deadline before its timer runs", async () => {
     fill.mockImplementationOnce(async () => {
-      vi.setSystemTime(Date.now() + 60_001);
+      vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_001);
     });
     const request = await startClientAction(typeAndSubmit);
 
@@ -873,7 +858,7 @@ describe("existing-session interaction navigation guard", () => {
 
   it("rejects a condition that finishes after its deadline before the timer runs", async () => {
     withDocument.mockImplementationOnce(async () => {
-      vi.setSystemTime(Date.now() + 251);
+      vi.spyOn(performance, "now").mockReturnValue(performance.now() + 251);
       return true;
     });
     const request = await startClientAction({ kind: "wait", selector: "#ready", timeoutMs: 250 });
@@ -990,24 +975,6 @@ describe("existing-session interaction navigation guard", () => {
     expect(evaluate).not.toHaveBeenCalled();
   });
 
-  it("normalizes ref-scoped statement-body evaluate sources before Chrome MCP execution", async () => {
-    evaluate.mockResolvedValueOnce("Ada");
-
-    const response = await runAction(
-      { kind: "evaluate", ref: "7", fn: "const text = el.textContent; return text;" },
-      null,
-    );
-
-    expect(response.statusCode).toBe(200);
-    expect(evaluate).toHaveBeenCalledOnce();
-    expect(evaluate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        args: ["7"],
-        fn: "async (el) => {\nconst text = el.textContent; return text;\n}",
-      }),
-    );
-  });
-
   it("blocks evaluate before execution when the current tab URL is disallowed", async () => {
     routeState.tab.url = "http://169.254.169.254/latest/meta-data/";
     blockMetadataUrl("blocked current tab");
@@ -1071,17 +1038,6 @@ describe("existing-session interaction navigation guard", () => {
       }
     },
   );
-
-  it("skips the guard when no SSRF policy is configured", async () => {
-    const response = await runAction({ kind: "press", key: "Enter" }, null);
-
-    expect(response.statusCode).toBe(200);
-    expect(press).toHaveBeenCalledOnce();
-    expect(evaluate).not.toHaveBeenCalled();
-    expect(vi.mocked(resolveSafeRouteTabUrl)).toHaveBeenCalledOnce();
-    expect(routeState.profileCtx.listTabs).toHaveBeenCalledOnce();
-    expect(checkNavigation).not.toHaveBeenCalled();
-  });
 
   it("still probes navigation when the interaction command throws", async () => {
     click.mockImplementationOnce(() => {

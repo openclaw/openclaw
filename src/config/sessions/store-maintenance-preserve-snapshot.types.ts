@@ -2,9 +2,9 @@ export type SessionMaintenancePreservationSnapshot = {
   providerKeys: string[];
   workIdentities: string[];
   lifecycleIdentities: string[];
+  archivingDeferred?: true;
 };
 
-/** Candidate identities needed by the final live-protection check. */
 export type SessionMaintenancePreservationPlan = {
   archivedEntries: readonly { sessionKey: string; sessionId?: string }[];
   entryRemovals: readonly {

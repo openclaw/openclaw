@@ -17,10 +17,10 @@ import {
   INSTALLED_CODEX_PROBE_TIMEOUT_MS as PROBE_TIMEOUT,
   rejectInstalledCodexAppServer as rejectInstalled,
   resolveManagedCodexAppServerStartOptions as resolveOptions,
-  resolveManagedCodexClientVersion as resolveVersion,
   resolveManagedCodexNativeCommand as nativeCommand,
   setManagedCodexPluginRoot as setPluginRoot,
 } from "./managed-binary.js";
+import { resolveCodexAppServerSpawnInvocation } from "./transport-stdio.js";
 import { CODEX_APP_SERVER_VERSION as VERSION } from "./version.js";
 
 // mock-isolation: Selection owns the synthetic handshake; native probe proof stays separate.
@@ -33,6 +33,7 @@ beforeEach(() => {
   root = tempDirs.make("openclaw-codex-");
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   setPluginRoot(undefined);
   vi.restoreAllMocks();
 });
@@ -95,6 +96,28 @@ async function writePackageLauncher(owner: string): Promise<string> {
 }
 
 describe("managed Codex app-server binary", () => {
+  it.each(["/host/node", undefined])(
+    "resolves the standalone Codex launcher with host Node %s",
+    async (node) => {
+      const launcher = await writePackageLauncher(root);
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+      const probe = vi.spyOn(runner, "resolveNodeRuntimeExecutableAsync").mockResolvedValue(node);
+      const start = await resolveStart({ preferInstalled: false });
+      expect(probe).toHaveBeenCalledOnce();
+      const invocation = () => resolveCodexAppServerSpawnInvocation(start, {});
+      if (!node) {
+        expect(invocation).toThrow(launcher);
+        expect(invocation).toThrow(/Install Node\.js or a native Codex/u);
+        return;
+      }
+      expect(invocation()).toMatchObject({
+        resolution: "node-entrypoint",
+        command: node,
+        argv: [launcher, ...start.args],
+      });
+      expect(probe).toHaveBeenCalledOnce();
+    },
+  );
   it("resolves native dependencies from the real package behind an isolated install shim", async () => {
     const platform = process.platform === "win32" ? "win32" : "linux";
     const modulesDir = path.join(root, "node_modules");
@@ -156,7 +179,6 @@ describe("managed Codex app-server binary", () => {
     const pluginRoot = path.join(generation, "node_modules", "@openclaw", "codex");
     await mkdir(pluginRoot, { recursive: true });
     const launcher = await writePackageLauncher(generation);
-    // The flat project and an ancestor shim do not own this plugin's dependency.
     await writePackageLauncher(path.join(root, "npm", "projects", "openclaw-codex-fixture"));
     await writeExecutable(managedCommandPath(root, platform));
 
@@ -253,7 +275,6 @@ describe("managed Codex app-server binary", () => {
   });
 });
 
-// Same slot test/setup.shared.ts seeds; managed-binary.ts captured this object.
 const installedState = (globalThis as Record<PropertyKey, unknown>)[
   Symbol.for("openclaw.codexInstalledAppServer")
 ] as {
@@ -275,8 +296,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
   beforeEach(async () => {
     bin = path.join(root, "prefix", "bin");
     await mkdir(bin, { recursive: true });
-    vi.spyOn(log, "info").mockImplementation(() => undefined);
-    // Each case makes this process's first decision.
     delete installedState.selection;
   });
   afterEach(() => {
@@ -290,7 +309,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     delete installedState.rejected;
   });
 
-  /** npm global layout: bin/codex -> lib/node_modules/@openai/codex/bin/codex.js. */
   async function installNpmCodex(versionScript = `echo "codex-cli ${NEWER}"`) {
     const target = `${process.platform}-${process.arch}`;
     const packageRoot = path.join(root, "prefix", "lib", "node_modules", "@openai", "codex");
@@ -303,7 +321,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     return { launcher, native };
   }
 
-  /** Makes this process's decision: what discovery reports and what managed starts use. */
   async function select(
     probes: {
       probeHandshake?: (command: string) => Promise<string | undefined>;
@@ -322,12 +339,12 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
         return { stdout, stderr: "", code: 0, signal: null, killed: false, termination: "exit" };
       });
     }
-    const clientVersion = await resolveVersion("package-first", { selectionTimeoutMs });
-    return { clientVersion, selected: installedState.selected };
+    await writePackageLauncher(root);
+    await resolveStart({ selectionTimeoutMs });
+    return installedState.selected;
   }
-  const BUNDLED = { clientVersion: VERSION, selected: undefined };
   const expectBundled = (probes?: Parameters<typeof select>[0]) =>
-    expect(select(probes)).resolves.toEqual(BUNDLED);
+    expect(select(probes)).resolves.toBeUndefined();
 
   function selectInstalled(command = "/opt/codex/bin/codex", nativePath = command) {
     const selected = { command, nativeCommand: nativePath, version: NEWER };
@@ -336,22 +353,16 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     return selected;
   }
 
-  function expectChoice(message: string) {
-    expect(log.info).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message));
-  }
-
   it("selects a newer npm-installed Codex after its version and handshake probes", async () => {
     const { launcher, native } = await installNpmCodex(`echo "codex-cli ${NEWER}"`);
     const probeHandshake = vi.fn(async () => NEWER);
 
     await expect(select({ probeHandshake })).resolves.toEqual({
-      clientVersion: NEWER,
-      selected: { command: launcher, nativeCommand: native, version: NEWER },
+      command: launcher,
+      nativeCommand: native,
+      version: NEWER,
     });
     expect(probeHandshake).toHaveBeenCalledExactlyOnceWith(launcher);
-    expectChoice(
-      `Codex app-server: using installed ${path.join(bin, "codex")} ${NEWER} (newer than bundled ${VERSION})`,
-    );
   });
 
   it.each([
@@ -361,25 +372,19 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     { output: 'echo "codex-cli 1.0.0"', reason: "1.0.0 is a different major version" },
     { output: 'echo "garbage"', reason: "did not report a parseable version" },
     { output: "exit 3", reason: "--version failed: Version check failed (3)" },
-  ])("keeps the bundled package when the installed Codex $reason", async ({ output, reason }) => {
+  ])("keeps the bundled package when the installed Codex $reason", async ({ output }) => {
     await installNpmCodex(output);
     const probeHandshake = vi.fn(async () => NEWER);
 
     await expectBundled({ probeHandshake });
     expect(probeHandshake).not.toHaveBeenCalled();
-    expectChoice(`Codex app-server: using bundled ${VERSION} (installed `);
-    expectChoice(reason);
   });
 
   it("keeps the bundled package without a codex on PATH", async () => {
     await expectBundled();
-    expectChoice(`Codex app-server: using bundled ${VERSION} (no codex on PATH)`);
   });
 
-  it.each([
-    ["timeout", "failed the app-server handshake: timed out after 15000 ms"],
-    ["mismatch", `reported ${VERSION} from app-server`],
-  ])("keeps the bundled package on handshake %s", async (failure, reason) => {
+  it.each(["timeout", "mismatch"])("keeps the bundled package on handshake %s", async (failure) => {
     await installNpmCodex();
     await expectBundled({
       probeHandshake: async () => {
@@ -389,7 +394,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
         throw new Error("timed out after 15000 ms");
       },
     });
-    expectChoice(reason);
   });
 
   it("reserves bundled startup time across the complete cold selection", async () => {
@@ -404,7 +408,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       probeHandshake,
     });
     expect(probeHandshake).not.toHaveBeenCalled();
-    expectChoice("selection timed out before the app-server handshake");
   });
 
   it("returns the bundled pin within a caller's shorter selection budget and ignores late success", async () => {
@@ -425,10 +428,9 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
       );
       await entered.promise;
       await vi.advanceTimersByTimeAsync(100);
-      await expect(selected).resolves.toEqual(BUNDLED);
+      await expect(selected).resolves.toBeUndefined();
       completed.resolve(NEWER);
       await expectBundled();
-      expectChoice("installed Codex selection exceeded its startup budget");
     } finally {
       completed.resolve(NEWER);
     }
@@ -438,7 +440,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     await writeExecutable(path.join(bin, "codex"), `#!/bin/sh\necho "codex-cli ${NEWER}"\n`);
 
     await expectBundled();
-    expectChoice("is not a native Codex executable or the official @openai/codex launcher");
   });
 
   it("accepts a standalone native Codex as its own native artifact", async () => {
@@ -450,8 +451,9 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     const runVersion = vi.fn(async () => `codex-cli ${NEWER}\n`);
 
     await expect(select({ runVersion })).resolves.toEqual({
-      clientVersion: NEWER,
-      selected: { command: standalone, nativeCommand: standalone, version: NEWER },
+      command: standalone,
+      nativeCommand: standalone,
+      version: NEWER,
     });
     expect(runVersion).toHaveBeenCalledExactlyOnceWith(standalone);
   });
@@ -468,115 +470,63 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     vi.stubEnv("PATH", bin);
     Object.defineProperty(process, "platform", { value: "darwin" });
 
-    await expect(
-      resolveVersion("package-only", {
-        platform: "darwin",
-      }),
-    ).resolves.toBe(VERSION);
+    await writePackageLauncher(root);
+    await resolveStart({ platform: "darwin" });
+    expect(installedState.selected).toBeUndefined();
     expect(runVersion).not.toHaveBeenCalled();
     expect(probeHandshake).not.toHaveBeenCalled();
-    expectChoice("belongs to a macOS desktop app");
   });
 
-  it.each(["available", "missing"])(
-    "starts the selected installed binary when %s, otherwise the package",
-    async (availability) => {
-      const packaged = await writePackageLauncher(root);
-      const selected = selectInstalled("/opt/codex/launcher", "/opt/codex/native");
-      const missing = availability === "missing";
-      const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
-      const pathExists = async (command: string) => !missing || command !== selected.nativeCommand;
-      vi.spyOn(pathExistence, "canAccess").mockImplementation(pathExists);
-      await expect(resolveStart()).resolves.toMatchObject(
-        missing
-          ? { command: packaged }
-          : {
-              command: selected.command,
-              commandSource: "resolved-managed",
-              managedFallbackCommandPaths: [packaged],
-            },
-      );
-      if (missing) {
-        await expect(resolveVersion("package-first")).resolves.toBe(VERSION);
-        expect(warn).toHaveBeenCalledExactlyOnceWith(
-          expect.stringContaining(
-            `installed ${selected.command} ${NEWER} failed to start (executable`,
-          ),
-        );
-      } else {
-        expect(nativeCommand(selected.command)).toBe(selected.nativeCommand);
-        await expect(resolveStart({ preferInstalled: false })).resolves.toMatchObject({
-          command: packaged,
-        });
-      }
-    },
-  );
+  it("starts the selected installed binary unless the caller pins the package", async () => {
+    const packaged = await writePackageLauncher(root);
+    const selected = selectInstalled("/opt/codex/launcher", "/opt/codex/native");
+    vi.spyOn(pathExistence, "canAccess").mockResolvedValue(true);
+    await expect(resolveStart()).resolves.toMatchObject({
+      command: selected.command,
+      commandSource: "resolved-managed",
+      managedFallbackCommandPaths: [packaged],
+    });
+    expect(nativeCommand(selected.command)).toBe(selected.nativeCommand);
+    await expect(resolveStart({ preferInstalled: false })).resolves.toMatchObject({
+      command: packaged,
+    });
+  });
 
   it("starts and reports the desktop app for desktop-first without probing PATH", async () => {
     const packaged = await writePackageLauncher(root);
-    const desktopInstalled = async (command: string) =>
-      command.includes("Codex.app") || command === packaged;
-    const accessPath = vi.spyOn(pathExistence, "canAccess").mockImplementation(desktopInstalled);
+    const accessPath = vi
+      .spyOn(pathExistence, "canAccess")
+      .mockImplementation(async (command) => command.includes("Codex.app") || command === packaged);
 
-    await expect(
-      resolveStart(
-        {
-          platform: "darwin",
-        },
-        "desktop-first",
-      ),
-    ).resolves.toMatchObject({
+    await expect(resolveStart({ platform: "darwin" }, "desktop-first")).resolves.toMatchObject({
       command: expect.stringContaining("Codex.app"),
       managedFallbackCommandPaths: expect.arrayContaining([packaged]),
     });
-    await expect(
-      resolveVersion("desktop-first", {
-        platform: "darwin",
-      }),
-    ).resolves.toBe(VERSION);
-    // Neither the start nor discovery began a PATH selection.
     expect(installedState.selection).toBeUndefined();
 
-    // Without the desktop app, desktop-first starts reach the installed Codex.
-    await installNpmCodex();
+    const { launcher, native } = await installNpmCodex();
     vi.stubEnv("PATH", bin);
     vi.spyOn(installedProbe, "probeCodexAppServerHandshake").mockResolvedValue(NEWER);
-    accessPath.mockResolvedValue(false);
-    await expect(
-      resolveVersion("desktop-first", {
-        platform: "darwin",
-      }),
-    ).resolves.toBe(NEWER);
+    accessPath.mockImplementation(async (command) =>
+      [packaged, launcher, native].includes(command),
+    );
+    await expect(resolveStart({ platform: "darwin" }, "desktop-first")).resolves.toMatchObject({
+      command: launcher,
+    });
   });
 
   it.each(["launcher", "native executable"])(
     "drops an installed Codex whose %s disappeared after selection",
     async (missing) => {
-      const pluginRoot = path.join(root, "plugin");
-      const packaged = await writePackageLauncher(pluginRoot);
-      const selected = {
-        command: "/opt/codex/lib/node_modules/@openai/codex/bin/codex.js",
-        nativeCommand: "/opt/codex/lib/node_modules/@openai/codex-linux-x64/vendor/codex",
-        version: NEWER,
-      };
-      installedState.selection = Promise.resolve(selected);
-      installedState.selected = selected;
-      const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+      const packaged = await writePackageLauncher(root);
+      const selected = selectInstalled(
+        "/opt/codex/lib/node_modules/@openai/codex/bin/codex.js",
+        "/opt/codex/lib/node_modules/@openai/codex-linux-x64/vendor/codex",
+      );
       const gone = missing === "launcher" ? selected.command : selected.nativeCommand;
       vi.spyOn(pathExistence, "canAccess").mockImplementation(async (command) => command !== gone);
 
-      await expect(
-        resolveOptions(startOptions(), {
-          platform: "linux",
-          pluginRoot,
-        }),
-      ).resolves.toMatchObject({ command: packaged });
-      await expect(resolveVersion("package-first")).resolves.toBe(VERSION);
-      expect(warn).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining(
-          `installed ${selected.command} ${NEWER} failed to start (executable`,
-        ),
-      );
+      await expect(resolveStart()).resolves.toMatchObject({ command: packaged });
     },
   );
 
@@ -588,7 +538,6 @@ describe.skipIf(process.platform === "win32")("installed Codex selection", () =>
     expect(rejectInstalled(selected.command, new Error("spawn EACCES"))).toBe(true);
     expect(rejectInstalled("/usr/bin/other-codex", new Error("boom"))).toBe(false);
     expect(warn).toHaveBeenCalledOnce();
-    // A concurrent start of the same launcher that initializes cleanly still yields.
     expect(() => assertVersion(selected.command, NEWER)).toThrow(
       "another start already rejected this installed Codex",
     );

@@ -1,28 +1,12 @@
-/**
- * SQLite-backed store for Bot Framework OAuth SSO tokens.
- *
- * Tokens are keyed by (connectionName, userId). `userId` should be the
- * stable AAD object ID (`activity.from.aadObjectId`) when available,
- * falling back to the Bot Framework `activity.from.id`.
- */
-
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getMSTeamsRuntime } from "./runtime.js";
-import {
-  resolveMSTeamsAccountStateNamespace,
-  toPluginJsonValue,
-  withMSTeamsSqliteMutationLock,
-} from "./sqlite-state.js";
+import { resolveMSTeamsAccountStateNamespace, toPluginJsonValue } from "./sqlite-state.js";
 
 type MSTeamsSsoStoredToken = {
-  /** Connection name from the Bot Framework OAuth connection setting. */
   connectionName: string;
-  /** Stable user identifier (AAD object ID preferred). */
   userId: string;
   token: string;
-  /** Expiration (ISO 8601) when the Bot Framework user token service reports one. */
   expiresAt?: string;
-  /** ISO 8601 timestamp for the last successful exchange. */
   updatedAt: string;
 };
 
@@ -58,18 +42,14 @@ export function createMSTeamsSsoTokenStoreFs(params?: {
     },
 
     async save(token) {
-      await withMSTeamsSqliteMutationLock(namespace, async () => {
-        await tokenStore.register(
-          makeMSTeamsSsoTokenStoreKey(token.connectionName, token.userId),
-          toPluginJsonValue(token),
-        );
-      });
+      await tokenStore.register(
+        makeMSTeamsSsoTokenStoreKey(token.connectionName, token.userId),
+        toPluginJsonValue(token),
+      );
     },
 
     async remove({ connectionName, userId }) {
-      return withMSTeamsSqliteMutationLock(namespace, () =>
-        tokenStore.delete(makeMSTeamsSsoTokenStoreKey(connectionName, userId)),
-      );
+      return tokenStore.delete(makeMSTeamsSsoTokenStoreKey(connectionName, userId));
     },
   };
 }

@@ -18,7 +18,6 @@ type MatrixProfileLoadResult = {
 };
 
 export type MatrixProfileSyncResult = {
-  skipped: boolean;
   displayNameUpdated: boolean;
   avatarUpdated: boolean;
   resolvedAvatarUrl: string | null;
@@ -81,7 +80,6 @@ export async function syncMatrixOwnProfile(params: {
 
   if (!desiredDisplayName && !desiredAvatarUrl) {
     return {
-      skipped: true,
       displayNameUpdated: false,
       avatarUpdated: false,
       ...avatar,
@@ -95,9 +93,7 @@ export async function syncMatrixOwnProfile(params: {
     const currentProfile = await params.client.getUserProfile(params.userId);
     currentDisplayName = normalizeOptionalString(currentProfile.displayname);
     currentAvatarUrl = normalizeOptionalString(currentProfile.avatar_url);
-  } catch {
-    // If profile fetch fails, attempt writes directly.
-  }
+  } catch {}
 
   let displayNameUpdated = false;
   let avatarUpdated = false;
@@ -112,7 +108,6 @@ export async function syncMatrixOwnProfile(params: {
   }
 
   return {
-    skipped: false,
     displayNameUpdated,
     avatarUpdated,
     ...avatar,

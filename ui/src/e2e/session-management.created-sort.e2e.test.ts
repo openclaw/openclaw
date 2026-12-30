@@ -16,12 +16,11 @@ suite.define(() =>
           ...sessionRow(key, label, createdAt),
           createdAt,
         });
-        const olderRows = Array.from({ length: 10 }, (_, i) =>
+        const olderRows = Array.from({ length: 15 }, (_, i) =>
           createdRow(`agent:main:older-${i}`, `Older session ${i}`, baseTime - i * 1_000),
         );
         const newestKey = "agent:main:external-new";
         const newestRow = createdRow(newestKey, "External newest", baseTime + 1_000);
-        // Sticky membership preserves the full prior page when a newer session enters.
         const expectedVisibleKeys = [newestKey, ...olderRows.map((row) => row.key)];
         const gateway = await ui.installSessionRows(page, olderRows, {
           sessionKey: olderRows[0]?.key,
@@ -29,7 +28,7 @@ suite.define(() =>
 
         await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, olderRows[0]!.key));
         const rows = page.locator(".sidebar-recent-session");
-        await expect.poll(() => rows.count(), { timeout: 10_000 }).toBe(10);
+        await expect.poll(() => rows.count(), { timeout: 10_000 }).toBe(15);
         const retainedSessionKey = olderRows[5]!.key;
         await rows.nth(5).evaluate((row) => Reflect.set(row, "__retainedSessionRow", true));
         await support.captureUiProof(suite, page, "sidebar-created-sort-before-refresh.png");
@@ -48,7 +47,6 @@ suite.define(() =>
           sessionKey: newestKey,
           updatedAt: newestRow.updatedAt,
         });
-        // Cross the full refresh window and deliver its nested mock response timer.
         await page.clock.runFor(5_001);
         await expect
           .poll(() => ui.requestCount(gateway, "sessions.list"))

@@ -23,10 +23,6 @@ function normalizeSlackUserId(raw?: string | null): string {
   return value.replace(/^(slack:|user:)/, "");
 }
 
-function isSlackStableUserId(value: string): boolean {
-  return /^[ubw][a-z0-9_]+$/i.test(value);
-}
-
 function normalizeSlackWorkspaceUserEntry(entry: string): string | null {
   const normalized = entry.trim().toLowerCase();
   if (!normalized) {
@@ -49,10 +45,10 @@ function normalizeSlackBareUserEntry(entry: string): string | null {
     return null;
   }
   const userId = normalizeSlackUserId(normalized);
-  return isSlackStableUserId(userId) ? userId : null;
+  return /^[ubw][a-z0-9_]+$/i.test(userId) ? userId : null;
 }
 
-function normalizeSlackStableEntry(entry: string): string | null {
+export function normalizeSlackStableEntry(entry: string): string | null {
   return normalizeSlackBareUserEntry(entry) ?? normalizeSlackWorkspaceUserEntry(entry);
 }
 
@@ -94,7 +90,6 @@ export const slackIngressIdentity = defineStableChannelIngressIdentity({
   },
   key: "senderId",
   kind: "stable-id",
-  // Per-event transport evidence overrides this conservative shared declaration.
   authentication: "asserted",
   normalizeEntry: normalizeSlackBareUserEntry,
   normalizeSubject: normalizeSlackUserId,
@@ -135,7 +130,6 @@ export function createSlackIngressSubject(params: {
   const senderName = params.senderName?.trim().toLowerCase();
   const senderNameSlug = senderName ? normalizeSlackSlug(senderName) : undefined;
   return {
-    // Host admission binds the native ID exactly; allowlist normalizers own casing.
     stableId: params.senderId,
     authentication: {
       senderId: params.senderAuthentication ?? "asserted",

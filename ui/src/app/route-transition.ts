@@ -25,7 +25,6 @@ const SESSION_ROUTE_ENTER_OPTIONS: KeyframeAnimationOptions = {
   easing: "cubic-bezier(0.16, 1, 0.3, 1)",
 };
 
-// Route transitions observe Chat's nodes across page lifetimes; they do not render those nodes.
 function waitForChatRouteReady(document: Document, outlet: ControlUiReadinessOutlet | undefined) {
   if (
     outlet
@@ -41,8 +40,12 @@ function waitForChatRouteReady(document: Document, outlet: ControlUiReadinessOut
   };
 }
 
-async function navigateAndAnimate(options: RouteTransitionOptions) {
-  const { document, navigate, prefersReducedMotion, router, signal, to } = options;
+export async function navigateWithRouteTransition(options: RouteTransitionOptions): Promise<void> {
+  const { document, from, navigate, prefersReducedMotion, router, signal, to } = options;
+  if (from !== "new-session" || to !== "chat") {
+    return navigate();
+  }
+
   const outlet = options.getOutlet();
   const chatReady = waitForChatRouteReady(document, outlet);
   let canceled = false;
@@ -67,7 +70,6 @@ async function navigateAndAnimate(options: RouteTransitionOptions) {
     const checkOwner = () => {
       const state = router.getState();
       const target = state.pendingMatches[0] ?? state.matches[0];
-      // Same-path replacements remove one-shot focus hints while Chat renders.
       if (target?.routeId !== to || state.location.pathname !== pathname) {
         cancel();
       }
@@ -92,15 +94,4 @@ async function navigateAndAnimate(options: RouteTransitionOptions) {
     stopAbort?.();
     chatReady.cancel();
   }
-}
-
-export async function navigateWithRouteTransition(options: RouteTransitionOptions): Promise<void> {
-  const { from, navigate, to } = options;
-  if (from !== "new-session" || to !== "chat") {
-    return navigate();
-  }
-
-  // Navigation commits the URL while the outlet keeps the submitted prompt live.
-  // Only the entrance animation waits for the rendered chat composer.
-  return navigateAndAnimate(options);
 }

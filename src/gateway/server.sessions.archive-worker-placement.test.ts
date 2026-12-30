@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -7,6 +8,7 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import {
   placementReader,
   workerPlacement,
@@ -20,11 +22,11 @@ import {
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
 import { createWorkerInferenceDrainService } from "./worker-environments/inference-control.test-helpers.js";
-import { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
 import {
   ACTIVE_PLACEMENT,
-  createCoordinatorTestService,
+  coordinate,
   LOCAL_PLACEMENT,
+  preparedReclaim,
 } from "./worker-environments/placement-dispatch-coordinator.test-support.js";
 import {
   REQUEST,
@@ -44,8 +46,9 @@ const archivedAt = (storePath: string, key = sessionKey) =>
 function expectUnavailableArchive(
   result: Awaited<ReturnType<typeof directSessionReq>>,
   storePath: string,
+  retryable: boolean,
 ) {
-  expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable: true } });
+  expect(result).toMatchObject({ ok: false, error: { code: "UNAVAILABLE", retryable } });
   expect(archivedAt(storePath)).toBeUndefined();
 }
 
@@ -98,7 +101,6 @@ const waitForPhase = (phase: Promise<unknown>, archive: Promise<unknown>) =>
   ]);
 
 afterEach(async () => {
-  // Join gated requests even when a runner timeout leaves the test body suspended.
   for (const cleanup of pendingArchiveCleanups) {
     await cleanup();
   }
@@ -118,7 +120,7 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     environmentId: "worker-environment",
     providerId: "fixture",
     profileId: "fixture",
-    profileSnapshot: {},
+    profileSnapshot: { settings: {} },
     provisionOperationId: "fixture-provision",
   });
   const unexpectedWorkerWork = async (): Promise<never> => {
@@ -132,11 +134,9 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     prepareInstallation: unexpectedWorkerWork,
     bootstrapWorker: unexpectedWorkerWork,
   });
-  const reclaimStarted = createDeferredCore();
-  const releaseReclaim = createDeferredCore();
+  const reclaimGate = createEnteredGate();
   const reclaim = vi.fn(async () => {
-    reclaimStarted.resolve();
-    await releaseReclaim.promise;
+    await reclaimGate.hold();
     if (reclaim.mock.calls.length === 1) {
       throw new Error("provider cleanup pending");
     }
@@ -144,32 +144,22 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     fixture.placement = local;
     return local;
   });
-  const dispatchEntered = createDeferredCore();
-  const releaseDispatch = createDeferredCore();
+  const dispatchGate = createEnteredGate();
   const reconcile = vi.fn(async () => {});
-  const coordinated = coordinateWorkerPlacementDispatch(
-    createCoordinatorTestService({
-      dispatch: async (request) => {
-        dispatchEntered.resolve();
-        await releaseDispatch.promise;
-        return { ...ACTIVE_PLACEMENT, ...request };
-      },
-      reconcile,
-      reclaim: async (_request, _authorize, _beforeDrain, serialize) => {
-        if (!serialize) {
-          throw new Error("Archive fixture requires reclaim serialization");
-        }
-        return await serialize(reclaim);
-      },
-    }),
-    (_request, run) => run(),
-  );
+  const coordinated = coordinate({
+    dispatch: async (request) => {
+      await dispatchGate.hold();
+      return { ...ACTIVE_PLACEMENT, ...request };
+    },
+    reconcile,
+    reclaim: preparedReclaim(reclaim),
+  });
   const dispatch = coordinated.dispatch({
     ...REQUEST,
     sessionId: "unrelated-session",
     sessionKey: "agent:main:unrelated-session",
   });
-  await dispatchEntered.promise;
+  await dispatchGate.entered;
   const sweep = coordinated.reconcile();
   const archive = () =>
     fixture.patch({
@@ -178,28 +168,25 @@ test("sessions.patch retries failed cleanup during unrelated dispatch and reject
     });
   const first = archive();
   try {
-    await waitForPhase(reclaimStarted.promise, first);
+    await waitForPhase(reclaimGate.entered, first);
     expect(reclaim).toHaveBeenCalledOnce();
     const duplicate = await archive();
-    expect(duplicate).toMatchObject({
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        retryable: true,
-        message: expect.stringContaining("already being stopped by another archive or delete"),
-      },
+    expectRpcFailure(duplicate, {
+      code: "UNAVAILABLE",
+      retryable: true,
+      message: expect.stringContaining("already being stopped by another archive or delete"),
     });
     expect(reclaim).toHaveBeenCalledOnce();
     expect(archivedAt(storePath)).toBeUndefined();
-    releaseReclaim.resolve();
+    reclaimGate.release();
     expect(await first).toMatchObject({ ok: false });
     expect(await archive()).toMatchObject({ ok: true });
     expect(reclaim).toHaveBeenCalledTimes(2);
     expect(archivedAt(storePath)).toEqual(expect.any(Number));
     expect(reconcile).toHaveBeenCalledOnce();
   } finally {
-    releaseReclaim.resolve();
-    releaseDispatch.resolve();
+    reclaimGate.release();
+    dispatchGate.release();
     await Promise.all([first, dispatch, sweep]);
     await environments.stop();
   }
@@ -217,14 +204,11 @@ test.each([false, true])(
       entries: { [REQUEST.sessionKey]: sessionStoreEntry(REQUEST.sessionId) },
     });
     const destroy = vi.mocked(harness.environments.destroy).getMockImplementation()!;
-    const destroying = createDeferredCore();
-    const release = createDeferredCore();
+    const destroyingGate = createEnteredGate();
     vi.mocked(harness.environments.destroy).mockImplementation(async (environmentId) => {
-      destroying.resolve();
-      await release.promise;
+      await destroyingGate.hold();
       return await destroy(environmentId);
     });
-    // Keep the runtime read in flight through our own cleanup publication.
     const reclaimed = createDeferredCore();
     const reclaim = harness.service.reclaim.bind(harness.service);
     vi.spyOn(harness.service, "reclaim").mockImplementation(async (...args) => {
@@ -271,9 +255,9 @@ test.each([false, true])(
       },
     );
     try {
-      await waitForPhase(destroying.promise, archive);
+      await waitForPhase(destroyingGate.entered, archive);
       expect(archivedAt(storePath, REQUEST.sessionKey)).toBeUndefined();
-      release.resolve();
+      destroyingGate.release();
       if (destroyFails) {
         await expect(archive).resolves.toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
         expect(placements.get(REQUEST.sessionId)?.state).toBe("failed");
@@ -286,7 +270,7 @@ test.each([false, true])(
       expect(harness.environments.get(harness.ready.environmentId)?.state).toBe("destroyed");
       expect(archivedAt(storePath, REQUEST.sessionKey)).toEqual(expect.any(Number));
     } finally {
-      release.resolve();
+      destroyingGate.release();
       await archive;
     }
   },
@@ -306,7 +290,7 @@ test.each(["rejected", "unavailable"] as const)(
       workerPlacementDispatchService,
     });
 
-    expectUnavailableArchive(archived, fixture.storePath);
+    expectUnavailableArchive(archived, fixture.storePath, false);
     expect(release).toHaveBeenCalledOnce();
     expect(reclaim).toHaveBeenCalledTimes(failure === "rejected" ? 1 : 0);
   },
@@ -319,7 +303,7 @@ test.each(["agent:main:wrong-session", sessionKey])(
     fixture.reclaim.mockResolvedValue(
       workerPlacement({ sessionId, sessionKey: returnedKey, state: "reclaimed" }),
     );
-    expectUnavailableArchive(await fixture.patch(), fixture.storePath);
+    expectUnavailableArchive(await fixture.patch(), fixture.storePath, false);
     expect(fixture.reclaim).toHaveBeenCalledOnce();
   },
 );
@@ -360,7 +344,7 @@ test("sessions.patch rejects a failed placement identity changed during the runt
     });
     drainGate.resolve();
 
-    expectUnavailableArchive(await archive, storePath);
+    expectUnavailableArchive(await archive, storePath, false);
     expect(reclaim).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledOnce();
   } finally {
@@ -372,7 +356,7 @@ test("sessions.patch rejects a failed placement identity changed during the runt
 test("sessions.patch keeps reconciliation pending before cancellation", async () => {
   const fixture = await preparePlacement("reconciling");
   embeddedRunMock.activeIds.add(sessionId);
-  expectUnavailableArchive(await fixture.patch(), fixture.storePath);
+  expectUnavailableArchive(await fixture.patch(), fixture.storePath, true);
   expect(fixture.reclaim).not.toHaveBeenCalled();
   expect(embeddedRunMock.abortCalls).toEqual([]);
   expectNoSessionQueueCleanup();

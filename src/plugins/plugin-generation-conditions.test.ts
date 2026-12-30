@@ -5,9 +5,9 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { writeTree as write } from "./plugin-generation-capture.test-support.js";
 import { loadPluginFixture } from "./plugin-generation-module.test-support.js";
 import type { PluginInstance } from "./plugin-instance.js";
+import { writeArtifacts as write } from "./public-surface.test-support.js";
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const nativeRequire = createRequire(import.meta.url);
@@ -274,7 +274,6 @@ const computedFixtures: ComputedFixture[] = [
     },
     links: { "node_modules/legacy-dependency/entry.cjs": "real.cjs" },
     edits: { "node_modules/legacy-dependency/real.cjs": "exports.value = 84;" },
-    // Selecting the physical alias first must promote the retained package too.
     reads: [
       ["#direct", 42],
       ["#selected", 42],
@@ -288,7 +287,6 @@ const computedFixtures: ComputedFixture[] = [
       "broad.cjs": "exports.value = 'broad';",
       "specific.cjs": "exports.value = 'specific';",
     },
-    // Retain both local branches before testing native wildcard precedence.
     prelude: {
       import: "import './broad.cjs'; import './specific.cjs';",
       require: "require('./broad.cjs'); require('./specific.cjs');",
@@ -335,7 +333,6 @@ it.each(
       fs.symlinkSync(target, path.join(root, filename));
     }
     const entry = mode === "import" ? (tsconfig ? "index.ts" : "index.mjs") : "index.cjs";
-    // Legacy operands stay opaque to the static reference collector.
     const parameter = legacy ? "" : tsconfig && mode === "import" ? "name: string" : "name";
     const source =
       mode === "import"
@@ -385,7 +382,6 @@ it.each(
     };
     const expected = await outcome(nativeRequire(path.join(root, "index.cjs")));
     if (Array.isArray(target)) {
-      // Built-in URL targets in arrays retain Node's fallback semantics.
       expect(expected).toEqual({ value: "string" });
     } else if (target !== "bun:sqlite") {
       expect(expected).toEqual({ code: "ERR_INVALID_PACKAGE_TARGET" });
@@ -457,7 +453,6 @@ it("scopes observed package-map absences to the target selected by custom condit
   expect(JSON.parse(result.stdout)).toEqual([42, 42]);
 });
 
-// Native erasure keeps specifier-only empty requests; the existing Node/Jiti adapter removes them.
 const erasedSpecifier = process.versions.bun ? "before" : "after";
 it.each([
   ["import type { Shape } from '#selected';", "after"],
@@ -474,7 +469,6 @@ it.each([
   const dependency = path.join(root, "node_modules", "selected-dependency");
   write(root, {
     "package.json": '{"imports":{"#selected":"selected-dependency"}}',
-    // A computed import exercises Bun's native TypeScript adapter.
     "index.ts": `${declaration}
       export const read = () => require('#selected').value;
       export const load = async (name: string) => import(name);`,

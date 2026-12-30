@@ -1,4 +1,3 @@
-/** Fast-path module mocks for doctor command tests that do not need full integrations. */
 import { vi } from "vitest";
 
 vi.mock("./doctor-completion.js", () => ({
@@ -101,9 +100,9 @@ vi.mock("./doctor-gateway-health.js", () => ({
     .mockResolvedValue({ checked: false, ready: false, skipped: false }),
 }));
 
-vi.mock("./doctor-memory-recall.js", () => ({
+vi.mock("./doctor-memory-recall.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-memory-recall.js")>()),
   maybeRepairMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
-  noteMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("./doctor-memory-search.js", () => ({
@@ -125,8 +124,9 @@ vi.mock("./doctor-platform-notes.js", async (importOriginal) => ({
   noteMacGatewayPlatformWarnings: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("./doctor-sandbox.js", () => ({
-  maybeRepairSandboxImages: vi.fn(async (cfg: unknown) => cfg),
+vi.mock("./doctor-sandbox.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-sandbox.js")>()),
+  maybeRepairSandboxImages: vi.fn(async () => []),
   noteCodexBwrapNamespaceWarnings: vi.fn(),
   maybeRepairSandboxRegistryFiles: vi.fn().mockResolvedValue(undefined),
   noteSandboxScopeWarnings: vi.fn(),
@@ -179,8 +179,13 @@ vi.mock("../flows/doctor-startup-channel-maintenance.js", () => ({
   maybeRunDoctorStartupChannelMaintenance: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock("./doctor-heartbeat-cadence-migration.js", () => ({
+vi.mock("./doctor-heartbeat-cadence-migration.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-heartbeat-cadence-migration.js")>()),
   collectHeartbeatCadenceMigrationFindings: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock("./doctor-heartbeat-retirement.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./doctor-heartbeat-retirement.js")>()),
   maybeMigrateHeartbeatCadenceToCron: vi.fn().mockResolvedValue({ changes: [], warnings: [] }),
 }));
 

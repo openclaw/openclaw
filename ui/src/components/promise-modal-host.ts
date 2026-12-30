@@ -2,16 +2,13 @@ import { render, type JSX } from "@solidjs/web";
 import { ensureCustomElementDefined } from "../app/lazy-custom-element.ts";
 import { listen } from "../lib/reactive/listener.ts";
 
-type PromiseModalHost<T> = {
-  finish: (value: T) => void;
-  render: (content: () => JSX.Element) => void;
-  readonly settled: boolean;
-};
-
-/** Owns one imperative modal host; dismissal and reentrancy stay with its dialog. */
 export function withPromiseModalHost<T>(
   abort: { signal?: AbortSignal; value: T } | undefined,
-  initialize: (modal: PromiseModalHost<T>) => void | Promise<void>,
+  initialize: (modal: {
+    finish: (value: T) => void;
+    render: (content: () => JSX.Element) => void;
+    readonly settled: boolean;
+  }) => void | Promise<void>,
 ): Promise<T> {
   if (abort?.signal?.aborted) {
     return Promise.resolve(abort.value);
@@ -56,11 +53,12 @@ export function withPromiseModalHost<T>(
         modal.settled = true;
         cleanup();
         reject(
-          error instanceof Error ? error : new Error("Unable to open dialog", { cause: error }),
+          error instanceof Error
+            ? error
+            : new Error("Couldn’t open this dialog. Try opening it again.", { cause: error }),
         );
       }
     };
-    // Initializers publish caller-owned reentrancy state before any asynchronous work.
     try {
       void Promise.resolve(initialize(modal)).catch(fail);
     } catch (error) {

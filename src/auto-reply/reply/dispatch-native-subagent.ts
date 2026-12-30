@@ -1,12 +1,14 @@
 import { readChannelContextAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { withNativeSubagentRequest } from "../../plugins/runtime/native-subagent-context.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import {
   type CommandUserTurn,
   prepareChannelCommandUserTurn,
 } from "./channel-command-user-turn.js";
 import type { PrepareDispatchOperationReadyState } from "./dispatch-from-config.prepare-operation.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
 import { withRequesterNativeSubagents } from "./request-native-subagent.js";
 
@@ -51,7 +53,7 @@ function requesterState(state: NativeSubagentDispatchState, turn?: CommandUserTu
         sessionEntry: entry,
         senderIsOwner: owner.senderIsOwner,
         operatorAuthority: replyOptions?.operatorAuthority,
-        toolsAllow: replyOptions?.toolsAllow,
+        toolsAllow: readToolGrant(replyOptions),
         disableTools: replyOptions?.disableTools === true,
       }),
     messageChannel: state.ctx.OriginatingChannel ?? state.ctx.Provider ?? state.ctx.Surface,
@@ -98,7 +100,6 @@ function requesterState(state: NativeSubagentDispatchState, turn?: CommandUserTu
   };
 }
 
-/** Legacy hook and command invocations share the same requester/admission producer. */
 export async function runWithReplyNativeSubagents<T>(
   state: NativeSubagentDispatchState,
   run: () => Promise<T>,
@@ -116,20 +117,13 @@ export async function runWithReplyNativeSubagents<T>(
 
 export const runWithCommandNativeSubagents = async <T>(
   state: NativeSubagentDispatchState & { getDispatchAbortSignal: () => AbortSignal | undefined },
-  binding: {
-    agentId: string;
-    sessionKey: string;
-    entry: import("../../config/sessions/types.js").SessionEntry;
-    storePath?: string;
-    commandBody?: string;
-  },
+  binding: Parameters<NonNullable<InternalGetReplyOptions["withCommandNativeSubagents"]>>[0],
   run: (
     create:
       | import("../../plugins/runtime/native-subagent-context.js").NativeSubagentCommandFactory
       | undefined,
   ) => Promise<T>,
 ): Promise<T> => {
-  // Internal/suggested text is not a fresh external command, even if it resembles one.
   const provenance = state.ctx.InputProvenance;
   const replyOptions = state.params.replyOptions;
   if (
@@ -140,8 +134,6 @@ export const runWithCommandNativeSubagents = async <T>(
   ) {
     return await run(undefined);
   }
-  // Gateway chat supplies its run and recorder; channel ingress gets a host-minted pair
-  // bound to the same operator authority. Either way, the gate below is unchanged.
   const turn: CommandUserTurn | undefined =
     replyOptions.runId && replyOptions.userTurnTranscriptRecorder
       ? {

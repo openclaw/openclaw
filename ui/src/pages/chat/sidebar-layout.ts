@@ -51,7 +51,14 @@ function createSidebarColumn(): SidebarColumn {
   };
 }
 
-/** Logical presentation, independent of responsive/narrow viewport projection. */
+function editSidebarLayout(layout: SidebarLayout): SidebarLayout {
+  return {
+    ...layout,
+    columns: layout.columns.map((column) => ({ ...column, panels: [...column.panels] })),
+    ...(layout.newTab ? { newTab: { ...layout.newTab } } : {}),
+  };
+}
+
 export function sidebarDashboardPresentation(
   layout: SidebarLayout,
 ): "split" | "expanded" | undefined {
@@ -61,7 +68,6 @@ export function sidebarDashboardPresentation(
   return layout.expanded || layout.open !== true ? "expanded" : "split";
 }
 
-/** Open without changing panel identities, docking, dimensions, or other panel state. */
 export function openDashboardPresentation(
   layout: SidebarLayout,
   presentation: "split" | "expanded",
@@ -93,7 +99,6 @@ function nextPanelId(layout: SidebarLayout, slot: string): string {
   return `${slot}-${suffix}`;
 }
 
-/** Ordered side tab identities; resource enumeration stays in sidebarSidePanels. */
 export function sidebarSideTabIds(layout: SidebarLayout): string[] {
   const ids = sidebarSidePanels(layout).map((panel) => panel.id);
   if (layout.newTab) {
@@ -124,7 +129,7 @@ function removePanel(layout: SidebarLayout, panelId: string, sideIds: string[]):
 }
 
 export function ensureSidebarConversation(layout: SidebarLayout): SidebarLayout {
-  const next = structuredClone(layout);
+  const next = editSidebarLayout(layout);
   const column = (next.columns[0] ??= createSidebarColumn());
   let conversation = column.panels.find((panel) => panel.slot === "conversation");
   if (!conversation) {
@@ -141,7 +146,7 @@ export function ensureSidebarConversation(layout: SidebarLayout): SidebarLayout 
 export function promoteSidebarPanel(layout: SidebarLayout, panelId: string): SidebarLayout {
   const target = layout.columns[0]?.panels.find((panel) => panel.id === panelId);
   if (!target || sidebarMainPanel(layout)?.id === panelId) {
-    return structuredClone(layout);
+    return layout;
   }
   const next = ensureSidebarConversation(layout);
   const previousMainId = next.mainPanelId!;
@@ -162,7 +167,6 @@ function selectPanel(layout: SidebarLayout, column: SidebarColumn, panelId: stri
   }
 }
 
-/** Explicit + action only; an empty open container does not create a tab. */
 export function openSidebarNewTab(
   layout: SidebarLayout,
   options?: { returnPanelId?: string },
@@ -172,8 +176,6 @@ export function openSidebarNewTab(
     id: nextPanelId(next, "new-tab"),
     index: sidebarSidePanels(next).length,
   };
-  // A retained launcher can be reopened from another real panel. Repeated + on
-  // the launcher itself keeps its last origin rather than making a self-return.
   const origin = next.columns[0]!.panels.find((panel) => panel.id === options?.returnPanelId);
   if (origin) {
     next.newTab.returnPanelId = origin.id;
@@ -183,7 +185,7 @@ export function openSidebarNewTab(
 }
 
 export function closeSidebarNewTab(layout: SidebarLayout): SidebarLayout {
-  const next = structuredClone(layout);
+  const next = editSidebarLayout(layout);
   const tab = next.newTab;
   if (!tab) {
     return next;
@@ -206,13 +208,12 @@ export function closeSidebarNewTab(layout: SidebarLayout): SidebarLayout {
   return next;
 }
 
-/** Finish a successful native open; existing panels keep their own identity/order. */
 export function replaceSidebarNewTab(
   before: SidebarLayout,
   opened: SidebarLayout,
   slot: SidebarSlotId,
 ): SidebarLayout {
-  const next = structuredClone(opened);
+  const next = editSidebarLayout(opened);
   const tab = before.newTab;
   const column = next.columns[0];
   const panel = column?.panels.find((entry) => entry.slot === slot);
@@ -228,7 +229,6 @@ export function replaceSidebarNewTab(
   return next;
 }
 
-/** Called only after native close guards settle. Never discard a remaining resource. */
 export function finishSidebarCloseAll(layout: SidebarLayout): SidebarLayout | null {
   if (sidebarSidePanels(layout).some((panel) => panel.slot !== "conversation")) {
     return null;
@@ -237,7 +237,7 @@ export function finishSidebarCloseAll(layout: SidebarLayout): SidebarLayout | nu
 }
 
 export function openSlot(layout: SidebarLayout, slot: SidebarSlotId): SidebarLayout {
-  const next = structuredClone(layout);
+  const next = editSidebarLayout(layout);
   if ((sidebarMainPanel(next)?.slot ?? "conversation") === slot) {
     return next.expandedSide ? setSidebarExpanded(next, false) : next;
   }
@@ -252,7 +252,12 @@ export function openSlot(layout: SidebarLayout, slot: SidebarSlotId): SidebarLay
 }
 
 export function closeSlot(layout: SidebarLayout, slot: SidebarSlotId): SidebarLayout {
-  let next = structuredClone(layout);
+  if (!layout.columns[0]?.panels.some((panel) => panel.slot === slot)) {
+    return layout.columns.length === 0 && layout.open !== false
+      ? { ...layout, open: false }
+      : layout;
+  }
+  let next = editSidebarLayout(layout);
   const panel = next.columns[0]?.panels.find((entry) => entry.slot === slot);
   if (panel) {
     if (next.expandedSide && panel.id === sidebarActivePanel(next)?.id) {
@@ -264,7 +269,6 @@ export function closeSlot(layout: SidebarLayout, slot: SidebarSlotId): SidebarLa
       }
       return next;
     }
-    // Capture side order before Chat becomes main and leaves the tab strip.
     const sideIds = sidebarSideTabIds(next);
     if (panel.id === next.mainPanelId) {
       next = ensureSidebarConversation(next);
@@ -286,7 +290,7 @@ export function closeSlot(layout: SidebarLayout, slot: SidebarSlotId): SidebarLa
 }
 
 export function activatePanel(layout: SidebarLayout, panelId: string): SidebarLayout {
-  const next = structuredClone(layout);
+  const next = editSidebarLayout(layout);
   const column = next.columns[0];
   if (
     column &&
@@ -304,7 +308,7 @@ export function reorderPanel(
   targetPanelId: string,
   placement: "before" | "after",
 ): SidebarLayout {
-  const next = structuredClone(layout);
+  const next = editSidebarLayout(layout);
   const panels = next.columns[0]?.panels;
   if (!panels || panelId === targetPanelId) {
     return next;
@@ -338,7 +342,7 @@ export function reorderPanel(
 }
 
 export function setSidebarOpen(layout: SidebarLayout, open: boolean): SidebarLayout {
-  const next = structuredClone(layout);
+  const next = { ...layout, columns: [...layout.columns] };
   if (open) {
     next.columns[0] ??= createSidebarColumn();
   }
@@ -351,23 +355,18 @@ export function setSidebarOpen(layout: SidebarLayout, open: boolean): SidebarLay
 }
 
 export function setSidebarExpanded(layout: SidebarLayout, expanded: boolean): SidebarLayout {
-  // Restore split must reveal the side even when focus began with that panel closed.
-  const next = structuredClone(layout);
+  const next = { ...layout };
   delete next.expandedSide;
-  return { ...next, expanded, ...(expanded ? { open: true } : {}) };
+  return { ...next, expanded, open: true };
 }
 
-/**
- * Focus in place without swapping main and side views. Omit panelId to expand
- * the container, including its empty launcher, without changing the selection.
- */
 export function toggleSidebarPanelExpanded(layout: SidebarLayout, panelId?: string): SidebarLayout {
   if (
     panelId !== undefined &&
     panelId !== layout.newTab?.id &&
     !sidebarSidePanels(layout).some((panel) => panel.id === panelId)
   ) {
-    return structuredClone(layout);
+    return layout;
   }
   if (
     layout.expanded &&
@@ -388,20 +387,12 @@ export function toggleSidebarPanelExpanded(layout: SidebarLayout, panelId?: stri
 
 const narrowPresentations = new WeakMap<SidebarLayout, SidebarLayout>();
 
-/**
- * How a narrow pane shows a layout. It can only stack its side panel under the
- * main view, which leaves a list-and-detail panel too little room, so an open
- * Subagents or Processes panel is shown focused in place. Mobile chrome uses
- * this presentation for every panel. The saved layout is unchanged, so a wider
- * pane shows the original split again.
- */
 export function presentNarrowSidebarLayout(
   layout: SidebarLayout,
   options?: { allPanels: boolean },
 ): SidebarLayout {
   const slot =
     layout.open === true && !layout.expanded ? sidebarActivePanel(layout)?.slot : undefined;
-  // Phone layouts show the selected side view, including Chat beside a page.
   if (!slot || (!options?.allPanels && slot !== "subagents" && slot !== "processes")) {
     return layout;
   }
@@ -414,7 +405,7 @@ export function presentNarrowSidebarLayout(
 }
 
 export function setSidebarDock(layout: SidebarLayout, dock: SidebarDock): SidebarLayout {
-  return { ...structuredClone(layout), dock };
+  return { ...layout, dock };
 }
 
 export function resizeSidebarPanel(
@@ -422,17 +413,23 @@ export function resizeSidebarPanel(
   columnId: string,
   size: number,
 ): SidebarLayout {
-  const next = structuredClone(layout);
-  const column = next.columns.find((entry) => entry.id === columnId);
-  if (column && Number.isFinite(size)) {
-    if (sidebarDock(next) === "bottom") {
-      column.height = clampHeight(size);
-    } else {
-      column.width = clampWidth(size);
-      delete column.browserWidthPending;
-    }
+  if (!Number.isFinite(size)) {
+    return layout;
   }
-  return next;
+  return {
+    ...layout,
+    columns: layout.columns.map((column) => {
+      if (column.id !== columnId) {
+        return column;
+      }
+      if (sidebarDock(layout) === "bottom") {
+        return { ...column, height: clampHeight(size) };
+      }
+      const next = { ...column, width: clampWidth(size) };
+      delete next.browserWidthPending;
+      return next;
+    }),
+  };
 }
 
 export { normalizeSidebarLayout } from "./sidebar-layout-normalize.ts";

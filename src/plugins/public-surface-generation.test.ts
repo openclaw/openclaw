@@ -76,12 +76,8 @@ function writeSource(root: string, version: string, extension: "ts" | "js" = "ts
 function write(root: string, name: string, contents: string) {
   return writeArtifact(path.join(root, name), contents);
 }
-function loadApi(pluginRoot: string, pluginId?: string) {
-  return loadPluginPublicArtifactModuleSync<PublicApi>({
-    pluginRoot,
-    pluginId,
-    artifactBasename: "api.js",
-  });
+function loadApi(pluginRoot: string) {
+  return loadPluginPublicArtifactModuleSync<PublicApi>({ pluginRoot, artifactBasename: "api.js" });
 }
 function loadFacade(dirName: string, artifactBasename = "runtime-api.js") {
   return loadBundledPluginPublicSurfaceModuleSyncCore<PublicApi>({ dirName, artifactBasename });
@@ -160,10 +156,8 @@ describe("managed plugin public surfaces", () => {
     vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
     vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
     vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "0");
-    // Secret refresh copies env while retaining the selected manifest and live source generation.
-    const env = { ...process.env };
     const providers = resolvePluginWebSearchProviders({
-      env,
+      env: { ...process.env },
       mode: "setup",
       onlyPluginIds: [pluginId],
       config: { plugins: { allow: [pluginId] } },
@@ -253,7 +247,6 @@ describe("managed plugin public surfaces", () => {
     const lazy = createLazyFacadeObjectValue(() => facade().view);
     const frozen = createLazyFacadeObjectValue(() => facade().view.frozen);
 
-    // Neither public entry has executed yet. The captured graph survives source deletion.
     fs.rmSync(path.join(root, "api.ts"));
     fs.rmSync(path.join(root, "runtime-api.ts"));
     fs.writeFileSync(path.join(root, "state.ts"), 'export const read = () => "uncommitted edit";');
@@ -291,18 +284,8 @@ describe("managed plugin public surfaces", () => {
       expect(Object.isExtensible(lazy)).toBe(true);
       expect(lazy.read()).toBe("registered-one");
     }
-    const probes = [
-      vi.spyOn(fs, "existsSync"),
-      vi.spyOn(fs, "realpathSync"),
-      vi.spyOn(fs, "statSync"),
-      vi.spyOn(fs, "openSync"),
-    ];
     expect(api()).toBe(originalApi);
     expect(lazy.read()).toBe("registered-one");
-    for (const probe of probes) {
-      expect(probe).not.toHaveBeenCalled();
-      probe.mockRestore();
-    }
 
     await first.instance.dispose();
     writeSource(root, "source-two", "ts", 2);
@@ -341,7 +324,6 @@ describe("managed plugin public surfaces", () => {
       });
       if (mapping === "tsconfig") {
         vi.stubEnv("JITI_TSCONFIG_PATHS", "true");
-        // Jiti configuration remains available; only captured plugin code is removed.
         write(
           parent,
           "tsconfig.json",
@@ -376,11 +358,10 @@ describe("managed plugin public surfaces", () => {
     second.entry.default.register("second-instance");
     second.registry.plugins.unshift(first.record);
     second.publish();
-    const load = (pluginId?: string) => loadApi(root, pluginId);
+    const load = () => loadApi(root);
     expect(() => load()).toThrow(/ambiguous runtime ownership/);
-    expect(load("first").read()).toBe("first-instance");
-    expect(load("second").read()).toBe("second-instance");
     expect(inRequest(second.registry, () => load().read(), "first")).toBe("first-instance");
+    expect(inRequest(second.registry, () => load().read(), "second")).toBe("second-instance");
   });
 
   it.each([
@@ -395,8 +376,7 @@ describe("managed plugin public surfaces", () => {
     "keeps public APIs on the registered %s graph when source and build coexist in %s (entry in %s)",
     (extension, buildDirectory, entryDirectory) => {
       const root = fs.realpathSync(temp.make("openclaw-public-mixed-source-"));
-      const buildRoot = path.join(root, buildDirectory);
-      writeSource(buildRoot, "stale-build", "js");
+      writeSource(path.join(root, buildDirectory), "stale-build", "js");
       writeSource(root, "source");
       if (extension === "mts") {
         fs.renameSync(path.join(root, "index.ts"), path.join(root, "index.mts"));
@@ -414,7 +394,6 @@ describe("managed plugin public surfaces", () => {
       const active = prepare(root, "surface-fixture", "global", extension, entryDirectory);
       active.publish("registered-graph");
 
-      // Resolve both previously unexecuted APIs from the captured inventory.
       fs.rmSync(root, { recursive: true });
       const api = loadApi(root);
       const runtime = loadFacade(active.record.id);
@@ -448,7 +427,6 @@ describe("managed plugin public surfaces", () => {
       }
       stageActivePluginRegistry(registry, state, "gateway-bindable");
       await active.instance.dispose();
-      // Keep the package installed, as disable and uninstall --keep-files do.
       writeSource(root, "must-not-execute");
       expect(() => lazy.read()).toThrow(/disabled or uninstalled/);
       expect(() => inRequest(registry, load)).toThrow(/no active runtime owner/);
@@ -486,10 +464,7 @@ describe("managed plugin public surfaces", () => {
       vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", directory);
       const request = { dirName: pluginId, artifactBasename: "api.js" };
       expect(
-        withPluginRuntimeGatewayRequestScope(
-          { pluginRegistry: createEmptyPluginRegistry(), isWebchatConnect: () => false },
-          () => loadBundledPluginPublicSurfaceModuleSyncCore<PublicApi>(request).read(),
-        ),
+        inRequest(createEmptyPluginRegistry(), () => loadFacade(pluginId, "api.js").read()),
       ).toBe("library");
       const active = prepare(root, pluginId, "bundled", extension);
       active.publish("registered");

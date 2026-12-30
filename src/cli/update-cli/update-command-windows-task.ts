@@ -2,6 +2,7 @@ import {
   resumeScheduledTaskAutoStartAfterUpdate,
   suspendScheduledTaskAutoStartForUpdate,
 } from "../../daemon/schtasks-control.js";
+import { sendUpdateResultTelemetry } from "../../infra/update-result-telemetry.js";
 import { finishUpdateRun } from "../../infra/update-run-ledger.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -20,6 +21,24 @@ export class UpdateCommandAbort extends Error {
 }
 
 export type WindowsTaskAutoStartRecovery = ReturnType<typeof createWindowsTaskAutoStartRecovery>;
+
+export async function abortWindowsTaskUpdateIfInterrupted(
+  recovery: WindowsTaskAutoStartRecovery,
+): Promise<void> {
+  if (!recovery.interrupted()) {
+    return;
+  }
+  await restoreAndCompleteWindowsTask(recovery);
+  throw new UpdateCommandAbort();
+}
+
+export async function restoreAndCompleteWindowsTask(recovery: WindowsTaskAutoStartRecovery) {
+  try {
+    await recovery.restore();
+  } finally {
+    await recovery.complete();
+  }
+}
 
 export function createWindowsTaskAutoStartRecovery(params: {
   serviceEnv: NodeJS.ProcessEnv;
@@ -88,13 +107,10 @@ export function createWindowsTaskAutoStartRecovery(params: {
           assertCurrent: () => params.assertCurrent?.("restore"),
           beforeMutation: async () => {
             await assertCurrentService("restore");
-            // Repair cancellation fences activation, while compensation retains its service guard.
             assertCurrent?.();
             if (closed || !restoreAllowed) {
               throw new Error("Windows task restoration authority has closed.");
             }
-            // A failed /ENABLE may already have committed. Keep compensation until
-            // the entire activation and verification outcome is settled.
             restorationAttempted = true;
           },
         });
@@ -107,8 +123,6 @@ export function createWindowsTaskAutoStartRecovery(params: {
   };
   const complete = (restartSafe = true, options?: { preserveState?: true }) => {
     if (settlement) {
-      // The settling owner reports native failure once; retained cleanup handles
-      // still drain it without replacing that already-reported outcome.
       return settlement.catch(() => undefined);
     }
     const recordInterruption =
@@ -132,8 +146,6 @@ export function createWindowsTaskAutoStartRecovery(params: {
           await suspendScheduledTaskAutoStartForUpdate(params.serviceEnv, {
             assertCurrent: () => params.assertCurrent?.("restore"),
             beforeMutation: () => assertCurrentService("restore"),
-            // Failed verification removed the original safety proof. A timed-out
-            // /DISABLE must never be compensated by enabling that installation.
             restoreOnFailure: false,
           });
         }
@@ -156,6 +168,7 @@ export function createWindowsTaskAutoStartRecovery(params: {
                   : "cancelled",
             },
             params.updateRun,
+            (payload) => void sendUpdateResultTelemetry(payload, { env: params.updateRun?.env }),
           );
         }
       } catch (cause) {
@@ -171,8 +184,6 @@ export function createWindowsTaskAutoStartRecovery(params: {
             )
           : settlementFailure;
       } finally {
-        // Repeated signals remain with this accepted drain until the enclosing
-        // command and all sibling recovery owners have released their gates.
         if (shutdown) {
           void shutdown.then(removeSignalHandlers, removeSignalHandlers);
         } else {
@@ -185,16 +196,12 @@ export function createWindowsTaskAutoStartRecovery(params: {
         throw failure;
       }
     })();
-    // complete may itself run inside a retained compensation. It releases this
-    // gate; joining the global signal drain here would wait on that same caller.
     return settlement;
   };
   process.on("SIGINT", onSigint);
   process.on("SIGTERM", onSigterm);
   process.on("SIGBREAK", onSigint);
   unregisterSignalExitBarrier = registerSignalExitBarrier(restore);
-  // The parent retains failed-handoff compensation; the fresh worker adopts
-  // this observed suspension and enables only at its activation boundary.
   const suspensionPromise = params.alreadySuspended
     ? Promise.resolve(true)
     : suspendScheduledTaskAutoStartForUpdate(params.serviceEnv, {
@@ -205,14 +212,12 @@ export function createWindowsTaskAutoStartRecovery(params: {
     suspended: suspensionPromise,
     assertRecoveryCurrent: () => {
       params.assertCurrent?.("restore");
-      // Interruption can still recover the original runtime; transferred or settled owners cannot.
       if (closed || delegated) {
         throw new Error("Windows task recovery authority has closed or transferred.");
       }
     },
     beginMutation: () => {
       params.assertCurrent?.();
-      // Async preflight cannot admit mutation after interruption or settlement.
       if (interrupted || closed || delegated) {
         throw new UpdateCommandAbort();
       }

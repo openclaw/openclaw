@@ -18,6 +18,8 @@ export type FailedDeliveryQueueHealth = Array<{
   queueName: string;
   count: number;
   oldestFailedAt?: number;
+  retainedCount?: number;
+  oldestUnresolvedAt?: number;
 }>;
 
 export const failedDeliveryQueueHealthAdmission: SqliteDatabaseAdmissionKey<

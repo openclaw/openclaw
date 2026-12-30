@@ -16,7 +16,7 @@ import {
   holdMemoryTestOperation as hold,
 } from "./manager-index.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 type QueryRuntime = { inlineQueryTimeoutMs?: number };
 type LifecycleFields = {
@@ -28,7 +28,7 @@ type LifecycleFields = {
   db: DatabaseSync;
   computeProviderKey: () => string;
   ensureProviderInitialized: () => Promise<void>;
-  markLocalEmbeddingProviderDegraded: (err: unknown) => void;
+  markEmbeddingProviderFailure: (err: unknown) => void;
   activateFallbackProvider: (reason: string) => Promise<boolean>;
   beginSyncProviderGeneration: () => void;
   endSyncProviderGeneration: () => void;
@@ -45,10 +45,7 @@ type LifecycleFields = {
   ensureVectorReady: () => Promise<boolean>;
 };
 describe("memory index", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   const { provider: providerFixture } = fixture;
   const { createConfig: createCfg, getFreshManager, getPersistentManager } = fixture;
   async function open(
@@ -72,7 +69,7 @@ describe("memory index", () => {
     assert.ok(fields.provider, "Expected a test embedding provider");
     fields.provider.id = "local";
     fields.providerKey = fields.computeProviderKey();
-    fields.markLocalEmbeddingProviderDegraded(providerFixture.createLocalWorkerExitError());
+    fields.markEmbeddingProviderFailure(providerFixture.createLocalWorkerExitError());
     await vi.waitFor(() => {
       expect(fields.provider).toBeNull();
       expect(providerFixture.providerCloseCalls).toBe(1);
@@ -236,17 +233,10 @@ describe("memory index", () => {
   });
 
   it("fails closed when fallback initialization fails for an explicit provider", async () => {
-    const cfg = createCfg({
-      provider: "openai",
-      fallback: "fallback-provider",
-    });
-    const manager = await getPersistentManager(cfg);
-    await manager.sync({ reason: "test" });
-    const fields = manager as unknown as {
-      provider: {
-        embed: (text: string) => Promise<number[]>;
-      } | null;
-    };
+    const { manager, fields } = await open(
+      { provider: "openai", fallback: "fallback-provider" },
+      true,
+    );
     if (!fields.provider) {
       throw new Error("Expected a test embedding provider");
     }
@@ -264,17 +254,7 @@ describe("memory index", () => {
   });
 
   it("retries the optional primary after fallback initialization fails", async () => {
-    const cfg = createCfg({
-      fallback: "fallback-provider",
-    });
-    const manager = await getPersistentManager(cfg);
-    await manager.sync({ reason: "test" });
-    const fields = manager as unknown as {
-      provider: {
-        id: string;
-        embed: (text: string) => Promise<number[]>;
-      } | null;
-    };
+    const { manager, fields } = await open({ fallback: "fallback-provider" }, true);
     if (!fields.provider) {
       throw new Error("Expected a test embedding provider");
     }
@@ -314,14 +294,7 @@ describe("memory index", () => {
   });
 
   it("retries an optional primary after a null fallback result", async () => {
-    const cfg = createCfg({
-      fallback: "fallback-provider",
-    });
-    const manager = await getPersistentManager(cfg);
-    await manager.sync({ reason: "test" });
-    const fields = manager as unknown as {
-      provider: { id: string; embed: (text: string) => Promise<number[]> } | null;
-    };
+    const { manager, fields } = await open({ fallback: "fallback-provider" }, true);
     if (!fields.provider) {
       throw new Error("Expected a test embedding provider");
     }

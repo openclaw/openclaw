@@ -3,6 +3,7 @@ import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema, quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { ensureColumn, readTableColumns, tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { withLegacyLocalWorkspaceCas } from "./openclaw-state-db-schema-v35-workspace-cas.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const projectionTable = "local_workspace_projections";
@@ -10,7 +11,6 @@ const nodeTable = "local_workspace_manifest_nodes";
 const legacyBaselineCheck = "CHECK ((baseline_json IS NULL) = (baseline_ref IS NULL))";
 const incrementalBaselineCheck = "CHECK (baseline_json IS NULL OR baseline_ref IS NOT NULL)";
 
-/** The schema transaction preserves legacy bytes; the projection owner converts each baseline. */
 function migrateLocalWorkspaceManifests(db: DatabaseSync, previousVersion: number): boolean {
   if (previousVersion >= 31 || !tableExists(db, projectionTable)) {
     return false;
@@ -27,8 +27,6 @@ function migrateLocalWorkspaceManifests(db: DatabaseSync, previousVersion: numbe
     const columns = [...readTableColumns(db, projectionTable)]
       .map(quoteSqliteIdentifier)
       .join(", ");
-    // Preserve added columns and the table's own indexes/triggers while relaxing
-    // the legacy JSON requirement. The schema owner has disabled foreign keys.
     const declaration = create
       .slice(create.indexOf("("))
       .replace(legacyBaselineCheck, incrementalBaselineCheck);
@@ -61,9 +59,8 @@ export const stateLocalWorkspaceManifestMigration = {
   applied: "Prepared resumable per-path local workspace baselines and checkpoint deltas (v31)",
 };
 
-/** Keep exact predecessor declarations for SQLite admission and PostgreSQL backups. */
 export function withLegacyLocalWorkspaceManifests(schema: string): string {
-  return schema
+  return withLegacyLocalWorkspaceCas(schema)
     .replace(/\n {2}(?:checkpoint_json TEXT|"checkpoint_json" text COLLATE "C"),/gu, "")
     .replace(/^ {2}CHECK \([^\n]*baseline_json[^\n]*baseline_ref[^\n]*\),$/gmu, (check) =>
       check.includes('"')

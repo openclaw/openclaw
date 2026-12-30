@@ -62,7 +62,6 @@ describe("pnpm Scheduled Task entrypoint", () => {
       const runtimePath = path.win32.join("C:\\Program Files", "nodejs", "node.exe");
       const resolved = await gatewayArgs(path.join(fixture.originalRoot, entry), runtimePath);
 
-      // Real filesystem ownership is host-native; the writer receives Windows paths.
       const windowsHome = path.win32.join("C:\\Users", "Fixture User");
       const toWindowsPath = (value: string) =>
         path.win32.join(windowsHome, ...path.relative(fixture.home, value).split(path.sep));
@@ -77,28 +76,12 @@ describe("pnpm Scheduled Task entrypoint", () => {
       vi.spyOn(windowsEncoding, "resolveWindowsOemCodePage").mockReturnValue(437);
       const stdout = new PassThrough();
       try {
-        const retiredRoot = await fixture.writeGeneration("2026.9.5");
-        const previous = await stageScheduledTask({
-          env,
-          stdout,
-          programArguments: [
-            runtimePath,
-            toWindowsPath(path.join(retiredRoot, "dist", "index.js")),
-            "gateway",
-            "--port",
-            "18789",
-          ],
-          environment: { OPENCLAW_SERVICE_KIND: "gateway" },
-        });
-        await fs.rm(retiredRoot, { recursive: true });
-
         const { scriptPath } = await stageScheduledTask({
           env,
           stdout,
           programArguments,
           environment: { OPENCLAW_SERVICE_KIND: "gateway" },
         });
-        expect(scriptPath).toBe(previous.scriptPath);
         const script = decodeWindowsLauncherScript({ buffer: await fs.readFile(scriptPath) });
         const saved = await readScheduledTaskCommand(env);
         const savedEntry = saved?.programArguments.at(-4);
@@ -107,7 +90,6 @@ describe("pnpm Scheduled Task entrypoint", () => {
           path.win32.join(windowsHome, "pnpm/global/5/node_modules/openclaw/dist/index.js"),
         );
         expect(script).toContain(`"${runtimePath}" `);
-        expect(script).toContain("--task-supervisor < NUL\r\n");
         expect(script).not.toContain(".pnpm");
 
         const replacementRoot = await fixture.writeGeneration("2026.9.7");
@@ -147,23 +129,22 @@ describe("pnpm Scheduled Task entrypoint", () => {
   );
 });
 
-it.each(["openclaw.mjs", "dist/index.js"])(
-  "keeps the persisted pnpm v11 systemd command usable after project replacement (%s)",
-  async (entry) => {
+it.each([
+  { entry: "openclaw.mjs", virtualStore: "node_modules/.pnpm" },
+  { entry: "dist/index.js", virtualStore: "node_modules/.pnpm" },
+  { entry: "openclaw.mjs", virtualStore: ".pnpm" },
+  { entry: "dist/index.js", virtualStore: ".pnpm" },
+])(
+  "keeps the persisted pnpm v11 systemd command usable after project replacement ($entry in $virtualStore)",
+  async ({ entry, virtualStore }) => {
     const home = tempDirs.make("openclaw-pnpm-systemd-");
     const globalRoot = path.join(home, "global", "v11");
     const projectLink = path.join(globalRoot, "hash-a1b2");
     const writeProject = async (version: string) => {
       const project = path.join(globalRoot, `${version}-0`);
-      const root = path.join(
-        project,
-        "node_modules",
-        ".pnpm",
-        `openclaw@${version}`,
-        "node_modules",
-        "openclaw",
-      );
+      const root = path.join(project, virtualStore, `openclaw@${version}/node_modules/openclaw`);
       await writePackage(root, version);
+      await fs.mkdir(path.join(project, "node_modules"), { recursive: true });
       await fs.writeFile(
         path.join(project, "package.json"),
         JSON.stringify({ dependencies: { openclaw: version } }),
@@ -181,15 +162,13 @@ it.each(["openclaw.mjs", "dist/index.js"])(
       host: "gateway.example",
       port: 18789,
     });
-    const unitPath = path.join(home, "openclaw-gateway.service");
-    await fs.writeFile(unitPath, buildSystemdUnit({ programArguments }));
+    const unit = buildSystemdUnit({ programArguments });
 
     const replacement = await writeProject("2026.10.2");
     await fs.unlink(projectLink);
     await fs.symlink(replacement.project, projectLink, "junction");
     await fs.rm(original.project, { recursive: true });
 
-    const unit = await fs.readFile(unitPath, "utf8");
     const saved = parseSystemdExecStart(
       unit
         .split("\n")

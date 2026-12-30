@@ -5,7 +5,6 @@ type StreamState = {
   disconnectTimer?: ReturnType<typeof setTimeout>;
 };
 
-/** Track the current carrier stream and expire disconnected calls after reconnect grace. */
 export class StreamDisconnectGrace {
   private readonly streams = new Map<string, StreamState>();
 
@@ -27,12 +26,10 @@ export class StreamDisconnectGrace {
       return;
     }
 
-    const disconnectTimer = setTimeout(() => {
+    current.disconnectTimer = setTimeout(() => {
       this.streams.delete(providerCallId);
       this.onGraceExpired({ providerCallId, streamId });
-    }, STREAM_DISCONNECT_GRACE_MS);
-    disconnectTimer.unref?.();
-    current.disconnectTimer = disconnectTimer;
+    }, STREAM_DISCONNECT_GRACE_MS).unref();
   }
 
   retire(providerCallId: string, streamId: string): void {

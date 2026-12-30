@@ -1,4 +1,3 @@
-// Public Gateway operations against task-owned hooks, repositories, and local speech fixtures.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -28,7 +27,6 @@ const runFile = promisify(execFile);
 async function startSpeechFixture() {
   const requests: Array<{ path: string; input: string; voice: string; response_format: string }> =
     [];
-  // A valid, silent PCM WAV lets the real provider return and decode an inline audio clip.
   const wav = Buffer.alloc(364);
   wav.write("RIFF");
   wav.writeUInt32LE(wav.length - 8, 4);
@@ -183,7 +181,6 @@ export async function proveHotReloadPolicy({
       path.join(root, "broken", "policy-recorder", "handler.js"),
       `throw new Error(${JSON.stringify(rejectedImportMarker)});\nexport default function() {}\n`,
     );
-    // General session handlers run before the specific patch witness, including after entry disable.
     await hook("common", "policy-witness", "session:patch", "W");
     const configure = (directory: string, enabled = true, recorder = true) =>
       patch(
@@ -432,9 +429,20 @@ export async function proveHotReloadChannelPolicy({
       senderId,
       text,
     });
-    const cursor = state.getSnapshot().cursor;
-    await waitForHotReloadFact("channel policy turn consumed", () =>
-      state.getAcknowledgedPollCursor("default") >= cursor ? true : undefined,
+    const event = state
+      .getSnapshot()
+      .events.find(
+        (candidate) =>
+          candidate.kind === "inbound-message" &&
+          candidate.accountId === message.accountId &&
+          candidate.message.id === message.id &&
+          candidate.message.conversation.kind === message.conversation.kind &&
+          candidate.message.conversation.id === message.conversation.id,
+      );
+    assert(event);
+    await waitForHotReloadFact(
+      "channel policy turn consumed",
+      () => state.hasCompletedInboundEvent(message.accountId, event.cursor) || undefined,
     );
     return message;
   };
@@ -551,7 +559,6 @@ export async function proveHotReloadChannelPolicy({
         const guidance = 'If no response is needed, reply with exactly "NO_REPLY"';
         assert.equal(requests[0]?.allInputText.includes(guidance), policy === "allow");
       }
-      // Deliberate NO_REPLY stays intentional even under disallow; this setting changes guidance.
       await verifyContinuity(
         "surfaces",
         "Real group turns gained→lost→regained silent-reply guidance in their model request and delivered their requested ordinary replies",

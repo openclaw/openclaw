@@ -3,9 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assert, describe, expect, it, vi } from "vitest";
-import { nodeRuntimeFailure, SQLITE_CAPABILITY_PROBE } from "../../../node-sqlite.mjs";
+import { nodeRuntimeFailure } from "../../../node-sqlite.mjs";
+import { createRuntimeProcessScriptFile } from "../../../runtime-process-scripts.generated.mjs";
 import { resolveWindowsPowerShellPath } from "../../../scripts/windows-cmd-helpers.mjs";
 import { createFixtureLifetime } from "../../../test/helpers/fixture-lifetime.js";
+import type { readRuntimeProbeInfo } from "../../infra/daemon-runtime-probe.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 
@@ -16,8 +18,6 @@ describeLive("private Node provisioning live", () => {
   it(
     "installs through the admitted owner, releases both leases, and reuses the native runtime",
     async () => {
-      // Failed or uncertain child cleanup must retain the private owner and its evidence.
-      // Delete this fixture only after the real executor and lease checks have settled.
       const fixture = createFixtureLifetime();
       const base = fs.realpathSync(fixture.createTempDir("private-node-owner-"));
       try {
@@ -126,12 +126,11 @@ describeLive("private Node provisioning live", () => {
                   expect(path.isAbsolute(relative)).toBe(false);
                   expect(relative).not.toMatch(/^\.\.(?:[/\\]|$)/);
                   expect(realNode).not.toBe(fs.realpathSync(process.execPath));
+                  const script = createRuntimeProcessScriptFile("daemonRuntimeProbe", {
+                    parentDirectory: temporary,
+                  });
                   const probe = await runUtf8CommandWithTimeout(
-                    [
-                      node,
-                      "-e",
-                      `process.stdout.write(JSON.stringify({ version: process.versions.node, probe: ${SQLITE_CAPABILITY_PROBE} }));`,
-                    ],
+                    [node, fileURLToPath(script.url), "node"],
                     {
                       baseEnv: {},
                       env,
@@ -140,6 +139,7 @@ describeLive("private Node provisioning live", () => {
                       requireProcessTreeExtinction: true,
                     },
                   );
+                  script.dispose();
                   expect(probe).toMatchObject({
                     code: 0,
                     termination: "exit",
@@ -147,9 +147,12 @@ describeLive("private Node provisioning live", () => {
                     killed: false,
                   });
                   expect(["normal", "cooperative"]).toContain(probe.cleanup);
-                  const native = JSON.parse(probe.stdout);
-                  expect(native.version).toBe(nodeVersion);
-                  expect(nodeRuntimeFailure(native.version, native.probe)).toBeNull();
+                  const native: Awaited<ReturnType<typeof readRuntimeProbeInfo>> = JSON.parse(
+                    probe.stdout,
+                  );
+                  expect(native.nodeVersion).toBe(nodeVersion);
+                  expect(native.bunVersion).toBeNull();
+                  expect(nodeRuntimeFailure(native.nodeVersion, native.sqliteProbe)).toBeNull();
                   releaseUpdateCommandPreflightForHandoff(fence);
                   expect(() => fence.assertCurrent()).toThrow();
                   return realNode;
@@ -182,8 +185,6 @@ describeLive("private Node provisioning live", () => {
             },
           );
         });
-        // Cleanup joins fixture.run, so call it only after that complete body returns.
-        // Windows proves this invocation's join, not custody of escaped dead-root descendants.
         await fixture.cleanup();
         expect(fs.existsSync(base)).toBe(false);
       } catch (cause) {

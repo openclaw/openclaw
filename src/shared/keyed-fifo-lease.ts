@@ -6,22 +6,16 @@ export type KeyedFifoLease = {
   release(): void;
 };
 
-type KeyedFifoLeaseState = {
-  tails: Map<string, Promise<void>>;
-  releases: Set<() => void>;
-};
-
-type KeyedFifoLeaseRegistry = {
+export function createKeyedFifoLeaseRegistry(globalKey: symbol): {
   reserve(keys: readonly string[]): KeyedFifoLease | undefined;
-};
-
-/** Creates a close-owned FIFO registry shared by every runtime chunk using globalKey. */
-export function createKeyedFifoLeaseRegistry(globalKey: symbol): KeyedFifoLeaseRegistry {
-  const state = resolveGlobalSingleton<KeyedFifoLeaseState>(
+} {
+  const state = resolveGlobalSingleton<{
+    tails: Map<string, Promise<void>>;
+    releases: Set<() => void>;
+  }>(
     globalKey,
     () => ({ tails: new Map(), releases: new Set() }),
     (current) => {
-      // Full close must unblock every predecessor chain before forgetting its tails.
       for (const release of current.releases) {
         release();
       }
@@ -44,7 +38,6 @@ export function createKeyedFifoLeaseRegistry(globalKey: symbol): KeyedFifoLeaseR
         if (predecessor) {
           predecessors.push(predecessor);
         }
-        // Early release must not couple an idle key to another key's busy predecessor.
         const tail = predecessor?.then(() => completed) ?? completed;
         state.tails.set(key, tail);
         return { key, tail };

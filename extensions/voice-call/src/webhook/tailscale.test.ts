@@ -8,24 +8,13 @@ vi.mock("openclaw/plugin-sdk/process-runtime", () => ({
   runCommandWithTimeout: runCommandMock,
 }));
 
+import { commandResult } from "../../../test-support/command-result.test-support.js";
 import {
   cleanupTailscaleExposure,
   getTailscaleSelfInfo,
   setupTailscaleExposure,
   setupTailscaleExposureRoutes,
 } from "./tailscale.js";
-
-function commandResult(overrides: Record<string, unknown> = {}) {
-  return {
-    stdout: "",
-    stderr: "",
-    code: 0,
-    signal: null,
-    killed: false,
-    termination: "exit",
-    ...overrides,
-  };
-}
 
 const dnsResult = () =>
   commandResult({
@@ -61,7 +50,7 @@ describe("voice-call tailscale helpers", () => {
       { stdout: "{not-json" },
       { code: null, termination: "timeout" },
       { code: null, termination: "signal", outputLimitExceeded: true },
-    ]) {
+    ] as const) {
       runCommandMock.mockResolvedValueOnce(commandResult(result));
       await expect(getTailscaleSelfInfo()).resolves.toBeNull();
     }
@@ -86,7 +75,7 @@ describe("voice-call tailscale helpers", () => {
     await cleanupTailscaleExposure(config(mode));
     expect(commands().slice(1)).toEqual([
       ["tailscale", mode, "--bg", "--yes", "--set-path", route.path, route.localUrl],
-      ["tailscale", mode, "off", route.path],
+      ["tailscale", mode, "--bg", "--yes", "--set-path", route.path, "off"],
     ]);
   });
 
@@ -119,8 +108,8 @@ describe("voice-call tailscale helpers", () => {
     await cleanupTailscaleExposure(voiceCallConfig);
 
     expectCommand([...funnel, "/voice/stream", "http://127.0.0.1:8787/voice/stream"]);
-    expectCommand(["tailscale", "funnel", "off", "/voice/stream"]);
-    expect(commands().filter((command) => command[5] === "/voice/stream")).toHaveLength(1);
+    expectCommand([...funnel, "/voice/stream", "off"]);
+    expect(commands().filter((command) => command[5] === "/voice/stream")).toHaveLength(2);
   });
 
   it("uses HTTPS 8443 for legacy webhook and realtime routes and cleanup", async () => {
@@ -154,6 +143,6 @@ describe("voice-call tailscale helpers", () => {
     const voiceCallConfig = config("funnel", 443, true);
 
     await expect(setupTailscaleExposure(voiceCallConfig)).resolves.toBeNull();
-    expectCommand(["tailscale", "funnel", "off", "/voice/webhook"]);
+    expectCommand([...funnel, "/voice/webhook", "off"]);
   });
 });

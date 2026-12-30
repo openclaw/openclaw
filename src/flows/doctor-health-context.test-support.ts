@@ -1,25 +1,33 @@
 import { vi } from "vitest";
 import type { DoctorPrompter } from "../commands/doctor-prompter.js";
-import type { DoctorHealthFlowContext as Context } from "./doctor-health-contribution-types.js";
+import type {
+  DoctorHealthContribution,
+  DoctorHealthFlowContext as Context,
+} from "./doctor-health-contribution-types.js";
 
 type ContextFixture = Partial<Omit<Context, "configResult">> & {
   configResult?: Partial<Context["configResult"]>;
 };
 
-export function createDoctorPrompterFixture(shouldRepair = false): DoctorPrompter {
+export function createDoctorPrompterFixture(
+  shouldRepair = false,
+  interactive = false,
+): DoctorPrompter {
   return {
     confirm: vi.fn(async () => shouldRepair),
     confirmAutoFix: vi.fn(async () => shouldRepair),
     confirmAggressiveAutoFix: vi.fn(async () => shouldRepair),
     confirmRuntimeRepair: vi.fn(async () => shouldRepair),
     select: vi.fn(async (_params, fallback) => fallback),
+    requestRepairText: vi.fn(async () => undefined),
+    selectRuntimeRepair: vi.fn(async (_params, fallback) => fallback),
     shouldRepair,
     shouldForce: false,
     repairMode: {
       shouldRepair,
       shouldForce: false,
-      nonInteractive: true,
-      canPrompt: false,
+      nonInteractive: !interactive,
+      canPrompt: interactive,
       updateInProgress: false,
     },
   };
@@ -44,4 +52,15 @@ export function createDoctorHealthFlowContext(overrides: ContextFixture = {}): C
     configPath,
     ...contextOverrides,
   };
+}
+
+export async function decideDoctorContributionPending(
+  contribution: DoctorHealthContribution,
+  ctx: Context,
+) {
+  const { pending } = contribution;
+  if (typeof pending !== "function") {
+    throw new Error(`${contribution.id} has no owner check`);
+  }
+  return pending(ctx);
 }

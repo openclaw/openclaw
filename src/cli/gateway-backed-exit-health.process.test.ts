@@ -1,18 +1,10 @@
 import { createHash } from "node:crypto";
-import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { WebSocketServer } from "ws";
 import type { ChannelsStatusResult } from "../../packages/gateway-protocol/src/schema/channels.js";
-import {
-  buildMinimalGatewayHelloOkPayload,
-  closeMinimalGatewayServer,
-  parseMinimalGatewayRequestFrame,
-  sendMinimalGatewayConnectChallenge,
-  sendMinimalGatewayResponse,
-} from "../gateway/minimal-gateway.test-helpers.js";
+import { sendMinimalGatewayResponse } from "../gateway/minimal-gateway.test-helpers.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getFreePort } from "../test-utils/ports.js";
@@ -26,7 +18,11 @@ import {
   tempDirs,
   UNREACHABLE_GATEWAY_URL,
 } from "./gateway-backed-exit.process.test-support.js";
-import { expectCliResult, startRateLimitedGateway } from "./gateway-backed-exit.test-helpers.js";
+import {
+  expectCliResult,
+  startGateway,
+  startRateLimitedGateway,
+} from "./gateway-backed-exit.test-helpers.js";
 
 function expectUnreachableGatewayTransportFailure(
   result: Awaited<ReturnType<typeof runIsolatedGatewayCli>>,
@@ -51,7 +47,6 @@ function expectUnreachableGatewayTransportFailure(
   );
 }
 
-// This real-child custody proof includes SQLite auth startup; call.test.ts owns deadline timing.
 const STATE_CUSTODY_RPC_BUDGET_MS = 10_000;
 const CHANNEL_PROBE_TIMEOUT_MS = 2_000;
 
@@ -70,84 +65,11 @@ it.each<[string, string[]]>([
   ],
 ])("reads %s through %j while another process owns state maintenance", async (method, args) => {
   const root = tempDirs.make("openclaw-status-state-custody-");
-  const gateway = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   let stateOwner: ReturnType<typeof acquireGatewayStateOwner> | undefined;
+  let close: (() => Promise<void>) | undefined;
   try {
-    await once(gateway, "listening");
-    const address = gateway.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Expected a TCP Gateway fixture");
-    }
-    const url = `ws://127.0.0.1:${address.port}`;
-    const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
-      mode: "remote",
-      auth: { mode: "none" },
-      remote: { url },
-    });
-    const { identity, env } = seedDeviceAuth(root, stateDir, url, "synthetic-stored-device-token");
-    const expectedAfter = await snapshotDirectoryContents(stateDir);
-    const canonicalStateDir = await fs.realpath(stateDir);
-    const channelStatus = {
-      ts: 1_800_000_000_000,
-      channelOrder: [],
-      channelLabels: {},
-      channels: {},
-      channelAccounts: {},
-      channelDefaultAccountId: {},
-    } satisfies ChannelsStatusResult;
-    const payload =
-      method === "channels.status"
-        ? channelStatus
-        : { pid: 123, runtimeVersion: "synthetic-runtime" };
-    const calls: string[] = [];
-
-    gateway.on("connection", (ws) => {
-      sendMinimalGatewayConnectChallenge(ws);
-      ws.on("message", (data) => {
-        const frame = parseMinimalGatewayRequestFrame(data);
-        if (frame.type !== "req" || !frame.id) {
-          return;
-        }
-        if (frame.method === "connect") {
-          expect(frame.params?.auth).toEqual({ deviceToken: "synthetic-stored-device-token" });
-          expect(frame.params?.device).toMatchObject({
-            id: identity.deviceId,
-            nonce: "test-nonce",
-          });
-          // Auth loading has finished; hold native custody before the hello can trigger storage.
-          stateOwner ??= acquireGatewayStateOwner({
-            databasePath: resolveOpenClawStateSqlitePath(env),
-          });
-          const ownerPath = path.relative(canonicalStateDir, stateOwner.path);
-          if (
-            ownerPath &&
-            ownerPath !== ".." &&
-            !ownerPath.startsWith(`..${path.sep}`) &&
-            !path.isAbsolute(ownerPath)
-          ) {
-            // Preserve the pre-CLI snapshot; add only the parent's actual custody artifacts.
-            expectedAfter[ownerPath] = `file:${createHash("sha256")
-              .update(readFileSync(stateOwner.path))
-              .digest("hex")}`;
-            for (let directory = path.dirname(ownerPath); directory !== ".";) {
-              expectedAfter[directory] ??= "directory";
-              directory = path.dirname(directory);
-            }
-          }
-          sendMinimalGatewayResponse(
-            ws,
-            frame.id,
-            buildMinimalGatewayHelloOkPayload({
-              methods: [method],
-              auth: {
-                role: "operator",
-                scopes: ["operator.read"],
-                deviceToken: "synthetic-issued-device-token",
-              },
-            }),
-          );
-          return;
-        }
+    const gateway = await startGateway(
+      (ws, frame) => {
         stateOwner!.assertCurrent();
         expect(frame.method).toBe(method);
         if (method === "channels.status") {
@@ -160,10 +82,66 @@ it.each<[string, string[]]>([
             expect(timeoutMs).toBe(CHANNEL_PROBE_TIMEOUT_MS);
           }
         }
-        calls.push(method);
         sendMinimalGatewayResponse(ws, frame.id, payload);
-      });
+      },
+      (frame) => {
+        expect(frame.params?.auth).toEqual({ deviceToken: "synthetic-stored-device-token" });
+        expect(frame.params?.device).toMatchObject({ id: identity.deviceId, nonce: "test-nonce" });
+        stateOwner ??= acquireGatewayStateOwner({
+          databasePath: resolveOpenClawStateSqlitePath(env),
+        });
+        const ownerPath = path.relative(canonicalStateDir, stateOwner.path);
+        if (
+          ownerPath &&
+          ownerPath !== ".." &&
+          !ownerPath.startsWith(`..${path.sep}`) &&
+          !path.isAbsolute(ownerPath)
+        ) {
+          expectedAfter[ownerPath] =
+            `file:${createHash("sha256").update(readFileSync(stateOwner.path)).digest("hex")}`;
+          for (
+            let directory = path.dirname(ownerPath);
+            directory !== ".";
+            directory = path.dirname(directory)
+          ) {
+            expectedAfter[directory] ??= "directory";
+          }
+        }
+        return {
+          methods: [method],
+          auth: {
+            role: "operator",
+            scopes: ["operator.read"],
+            deviceToken: "synthetic-issued-device-token",
+          },
+        };
+      },
+    );
+    close = gateway.close;
+    const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
+      mode: "remote",
+      auth: { mode: "none" },
+      remote: { url: gateway.url },
     });
+    const { identity, env } = await seedDeviceAuth(
+      root,
+      stateDir,
+      gateway.url,
+      "synthetic-stored-device-token",
+    );
+    const expectedAfter = await snapshotDirectoryContents(stateDir);
+    const canonicalStateDir = await fs.realpath(stateDir);
+    const payload =
+      method === "channels.status"
+        ? ({
+            ts: 1_800_000_000_000,
+            channelOrder: [],
+            channelLabels: {},
+            channels: {},
+            channelAccounts: {},
+            channelDefaultAccountId: {},
+          } satisfies ChannelsStatusResult)
+        : { pid: 123, runtimeVersion: "synthetic-runtime" };
     const result = await runIsolatedGatewayCli({
       args: [...args, "--json", "--timeout", String(STATE_CUSTODY_RPC_BUDGET_MS)],
       root,
@@ -171,19 +149,18 @@ it.each<[string, string[]]>([
       configPath,
     });
     expect(expectCliResult(result)).toEqual(payload);
-    expect(calls).toEqual([method]);
+    expect(gateway.calls).toEqual([method]);
     stateOwner!.assertCurrent();
     expect(await snapshotDirectoryContents(stateDir)).toEqual(expectedAfter);
   } finally {
     try {
       stateOwner?.release();
     } finally {
-      await closeMinimalGatewayServer(gateway);
+      await close?.();
     }
   }
 });
 
-// Keep absent and seeded state for each real command entry point.
 it.each(
   (
     [
@@ -217,6 +194,44 @@ it.each(
     expect(await snapshotSharedStateArtifacts(fixture.stateDir)).toEqual(before);
   },
 );
+
+it.each([
+  { mode: "local", override: "none", hint: true },
+  { mode: "local", override: "same", hint: true },
+  { mode: "local", override: "different", hint: false },
+  { mode: "remote", override: "same", hint: false },
+  { mode: undefined, override: "none", hint: false },
+])("startup advice: mode=$mode port=$override", async ({ mode, override, hint }) => {
+  const root = tempDirs.make("openclaw-gateway-local-refused-");
+  const port = await getFreePort();
+  const { stateDir, configPath } = await prepareGatewayCliFixture(root, {
+    mode,
+    auth: { mode: "none" },
+    port: override === "different" ? port - 1 : port,
+  });
+  const result = await runIsolatedGatewayCli({
+    args: [
+      "gateway",
+      "health",
+      "--timeout",
+      "250",
+      ...(override === "none" ? [] : ["--port", String(port)]),
+    ],
+    root,
+    stateDir,
+    configPath,
+  });
+  if (!hint) {
+    expectUnreachableGatewayTransportFailure(result, "text");
+    return;
+  }
+  expect(result).toMatchObject({ code: 1, signal: null });
+  expect(result.stderr).toBe(
+    "Couldn't connect to OpenClaw.\n" +
+      "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.\n" +
+      "Check the Control UI or run `openclaw gateway status` in your terminal.\n",
+  );
+});
 
 it("keeps gateway auth failures machine-readable through the real health entry point", async () => {
   const root = tempDirs.make("openclaw-gateway-auth-json-");

@@ -1,9 +1,13 @@
 import { For, Show } from "solid-js";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { QuestionMessage } from "./chat-question-message.tsx";
 import type { QuestionPanelQuestion } from "./chat-question-types.ts";
 
-export function terminalAnswer(prompt: QuestionPrompt, question: QuestionPanelQuestion): string {
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
+
+function terminalAnswer(prompt: QuestionPrompt, question: QuestionPanelQuestion): string {
   if (prompt.status === "cancelled") {
     return t("chat.questions.skipped");
   }
@@ -16,7 +20,11 @@ export function terminalAnswer(prompt: QuestionPrompt, question: QuestionPanelQu
   if (question.isSecret) {
     return t("chat.questions.answered");
   }
-  const answer = prompt.answers?.answers[question.questionId]?.join(", ");
+  const values = prompt.answers?.answers[question.questionId];
+  if (question.allowEmpty && values?.length === 0) {
+    return t("chat.questions.leftBlank");
+  }
+  const answer = values?.join(", ");
   return (
     answer ||
     t(prompt.answeredElsewhere ? "chat.questions.answeredElsewhere" : "chat.questions.answered")
@@ -27,13 +35,16 @@ export function ChatQuestionSummary(props: { prompt: QuestionPrompt }) {
   return (
     <Show when={props.prompt.status !== "pending"}>
       <div class="chat-question-summary" aria-label={t("chat.questions.summaryLabel")}>
-        <For each={props.prompt.questions}>
+        <QuestionMessage message={props.prompt.message} />
+        <For each={props.prompt.questions} keyed={(question) => question.questionId}>
           {(question) => (
             <div class="chat-question-summary__item">
-              <div class="chat-question-summary__prompt">{question.question}</div>{" "}
+              {question().question !== props.prompt.message && (
+                <div class="chat-question-summary__prompt">{question().question}</div>
+              )}{" "}
               <div class="chat-question-summary__line">
-                <strong>{question.header}:</strong>{" "}
-                <span>{terminalAnswer(props.prompt, question)}</span>
+                <strong>{question().header}:</strong>{" "}
+                <span>{terminalAnswer(props.prompt, question())}</span>
               </div>
             </div>
           )}

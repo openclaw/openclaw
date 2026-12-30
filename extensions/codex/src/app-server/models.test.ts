@@ -108,11 +108,36 @@ describe("listCodexAppServerModels", () => {
     harness.close();
   });
 
+  it("preserves explicit account access programs without guessing missing metadata", () => {
+    const result = readModelListResult({
+      data: [
+        {
+          ...validModelListEntry,
+          availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
+        },
+        { ...validModelListEntry, availableAccessPrograms: { cyber: [] } },
+        { ...validModelListEntry, availableAccessPrograms: null },
+      ],
+    });
+    expect(result.models.map((model) => Reflect.get(model, "availableAccessPrograms"))).toEqual([
+      { cyber: ["standard", "daybreak_blue"] },
+      { cyber: [] },
+      undefined,
+    ]);
+  });
+
   it("defaults omitted model modalities at model admission", () => {
     const result = readModelListResult({ data: [validModelListEntry] });
 
     expect(result.models[0]?.inputModalities).toEqual(["text", "image"]);
     expect(validModelListEntry).not.toHaveProperty("inputModalities");
+  });
+
+  it("distinguishes explicitly empty service tiers from missing metadata", () => {
+    const { models } = readModelListResult({
+      data: [validModelListEntry, { ...validModelListEntry, serviceTiers: [] }],
+    });
+    expect(models.map((model) => model.serviceTiers)).toEqual([undefined, []]);
   });
 
   it("lists app-server models through the typed helper", async () => {
@@ -149,7 +174,6 @@ describe("listCodexAppServerModels", () => {
           hidden: false,
           inputModalities: ["text", "image"],
           supportedReasoningEfforts: ["low", "xhigh"],
-          serviceTiers: [],
           defaultReasoningEffort: "medium",
           multiAgentVersion: "v2",
           isDefault: true,

@@ -1,18 +1,16 @@
 import { expect, it } from "vitest";
-import { createApiKeyCredential } from "./credential-fixtures.test-support.js";
+import {
+  createApiKeyCredential,
+  createOAuthRefreshCredential,
+  dpopCredential,
+} from "./credential-fixtures.test-support.js";
 import {
   buildPortableAuthProfileStoreForAgentCopy,
   resolveAuthProfilePortability,
 } from "./portability.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 
-const oauth = {
-  type: "oauth",
-  provider: "openai",
-  access: "access-token",
-  refresh: "refresh-token",
-  expires: Date.now() + 60_000,
-} satisfies AuthProfileCredential;
+const oauth = createOAuthRefreshCredential();
 const key = createApiKeyCredential("openai", "sk-test");
 const token = { type: "token", provider: "github-copilot", token: "gho-test" } as const;
 
@@ -45,6 +43,21 @@ it.each([
   ["static opt-out", { ...key, copyToAgents: false }, false, "credential-opted-out"],
 ] as const)("honors %s", (_name, credential, portable, reason) => {
   expect(resolveAuthProfilePortability(credential)).toEqual({ portable, reason });
+});
+
+it("never copies a device-bound OAuth credential despite provider opt-in", () => {
+  const bound = { ...oauth, dpop: dpopCredential, copyToAgents: true };
+  expect(
+    buildPortableAuthProfileStoreForAgentCopy({
+      version: 1,
+      profiles: { bound },
+      order: { openai: ["bound"] },
+    }),
+  ).toEqual({
+    store: { version: 1, profiles: {} },
+    copiedProfileIds: [],
+    skippedProfileIds: ["bound"],
+  });
 });
 
 it("does not copy empty OAuth profiles even when they opt in", () => {

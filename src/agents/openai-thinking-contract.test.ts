@@ -1,4 +1,3 @@
-// Verifies session thinking levels reach OpenAI and Codex Responses transports.
 import { createLlmRuntime } from "@openclaw/ai";
 import { Agent, type StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
@@ -14,7 +13,9 @@ import {
   resolveThinkingProfile,
 } from "../auto-reply/thinking.js";
 import { resolveProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
+import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js";
 import { resolveEmbeddedAgentStream } from "./embedded-agent-runner/stream-resolution.js";
+import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const openaiModel = {
   api: "openai-responses",
@@ -41,19 +42,17 @@ describe("OpenAI thinking contract", () => {
     { name: "disabled scalar effort", scalar: { supportsReasoningEffort: false } },
     { name: "empty scalar efforts", scalar: { supportedReasoningEfforts: [] } },
   ])("keeps registered binary controls with $name", async ({ scalar }) => {
-    const model: Model<"openai-completions"> = {
+    const model = makeProviderModelFixture<"openai-completions">({
       id: "binary-model",
       name: "Binary model",
       provider: "openai",
       api: "openai-completions",
       baseUrl: "https://reasoning.example/v1",
       reasoning: true,
-      input: ["text"],
       contextWindow: 32000,
       maxTokens: 1024,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       compat: { thinkingFormat: "qwen-chat-template", ...scalar },
-    };
+    });
     const profile = resolveThinkingProfile({
       provider: "openai",
       model: model.id,
@@ -161,7 +160,6 @@ describe("OpenAI thinking contract", () => {
     },
   );
 
-  // Qwen 3.8 templates accept low, medium, and xhigh; the map keeps high at the deepest tier.
   const qwen38ChatTemplateEfforts = {
     supportedReasoningEfforts: ["low", "medium", "xhigh"],
     reasoningEffortMap: { high: "xhigh" },
@@ -262,7 +260,6 @@ describe("OpenAI thinking contract", () => {
     },
   );
 
-  // GPT-family ids infer scalar effort lists; only an explicit declaration enables tiers.
   it.each(
     (["managed", "direct"] as const).flatMap((transport) =>
       ["qwen3.6-27b", "gpt-5.5"].map((modelId) => ({ transport, modelId })),
@@ -317,6 +314,37 @@ describe("OpenAI thinking contract", () => {
       ...params,
     });
   }
+
+  it.each(["direct", "managed"] as const)(
+    "preserves compatible V4 wire intent over %s HTTP",
+    async (transport) => {
+      for (const [provider, modelId] of [
+        ["qianfan", "deepseek-v4-pro"],
+        ["volcengine-plan", "deepseek-v4-pro"],
+        ["volcengine-plan", "deepseek-v4-flash"],
+      ] as const) {
+        for (const [thinkingLevel, type, effort] of [
+          [undefined, "enabled", "high"],
+          ["medium", "enabled", "high"],
+          ["off", "disabled", undefined],
+          ["xhigh", "enabled", "max"],
+        ] as const) {
+          const body = await captureHttpProviderPayload({
+            api: "openai-completions",
+            provider,
+            modelId,
+            transport,
+            thinkingLevel,
+            mode: thinkingLevel === undefined ? "standalone" : "agent",
+          });
+          expect(body.model).toBe(modelId);
+          expect(body.thinking).toEqual({ type });
+          expect(body.reasoning_effort).toBe(effort);
+          expect(body).not.toHaveProperty("reasoning");
+        }
+      }
+    },
+  );
 
   it("retains standalone managed defaults when no reasoning option is supplied", async () => {
     const completions = await captureHttpProviderPayload({
@@ -389,6 +417,7 @@ function openAIThinkingPolicyRegistry() {
 }
 
 async function captureHttpProviderPayload(params: {
+  provider?: string;
   api: "openai-completions" | "openai-responses";
   thinkingFormat?: "qwen" | "qwen-chat-template";
   reasoningCompat?: {
@@ -431,18 +460,15 @@ async function captureHttpProviderPayload(params: {
       });
     },
     async (baseUrl) => {
-      const model: Model = {
+      const model = makeProviderModelFixture<"openai-completions" | "openai-responses">({
         id: params.modelId ?? (params.api === "openai-completions" ? "qwen3.6-27b" : "gpt-5.5"),
         name: "Thinking contract model",
         api: params.api,
-        provider: "local-thinking",
+        provider: params.provider ?? "local-thinking",
         baseUrl: `${baseUrl}/v1`,
         reasoning: true,
         thinkingLevelMap: params.thinkingLevelMap,
-        input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: 128_000,
-        maxTokens: 4_096,
         ...(params.thinkingFormat || params.reasoningCompat
           ? {
               compat: {
@@ -452,7 +478,7 @@ async function captureHttpProviderPayload(params: {
               },
             }
           : {}),
-      };
+      });
       const providerStream =
         params.transport === "direct"
           ? streamSimple
@@ -472,15 +498,29 @@ async function captureHttpProviderPayload(params: {
           apiKey: "synthetic-test-key",
           ...(params.reasoningSummary ? { reasoningSummary: params.reasoningSummary } : {}),
         } as SimpleStreamOptions & { openclawThinkingExplicit?: boolean });
+      const wrapped = { streamFn };
+      if (params.provider) {
+        applyExtraParamsToAgent(
+          wrapped,
+          {},
+          model.provider,
+          model.id,
+          undefined,
+          params.thinkingLevel,
+          undefined,
+          undefined,
+          model,
+        );
+      }
       if (params.mode === "agent") {
         const agent = new Agent({
           initialState: { model, thinkingLevel: params.thinkingLevel },
-          streamFn,
+          streamFn: wrapped.streamFn,
         });
         await agent.prompt("hello");
         expect(agent.state.errorMessage).toBeUndefined();
       } else {
-        const stream = await streamFn(model, {
+        const stream = await wrapped.streamFn(model, {
           messages: [{ role: "user", content: "hello", timestamp: 0 }],
         });
         expect((await stream.result()).stopReason).toBe("stop");

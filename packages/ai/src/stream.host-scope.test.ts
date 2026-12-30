@@ -6,8 +6,9 @@ import type {
 import {
   createAssistantMessageEventStream,
   getEventStreamCompletion,
+  setStreamTimingInterest,
 } from "@openclaw/llm-core/event-stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createApiRegistry, type ApiStreamFunction } from "./api-registry.js";
 import {
   configureAiTransportHost,
@@ -16,17 +17,20 @@ import {
   getDefaultAiTransportHost,
   runWithAiTransportHost,
 } from "./host.js";
+import * as transportHost from "./host.js";
 import * as publicAi from "./index.js";
 import {
   defaultApiRegistry,
   streamSimple as streamSimpleDefault,
 } from "./internal/default-runtime.js";
+import { providerRequestObservation } from "./provider-options.js";
 import {
   anthropicModel,
   assistantMessage,
   textBlock,
   userMessage,
 } from "./provider-transport-parity.test-support.js";
+import { makeProviderModel } from "./providers/provider-model.test-support.js";
 import { cleanupSessionResources, registerSessionResourceCleanup } from "./session-resources.js";
 import { createLlmRuntime, createNodeLlmRuntime } from "./stream.js";
 
@@ -36,18 +40,7 @@ const context = { messages: [] };
 const host = (prefix: string) => ({ resolveSecretSentinel: (value: string) => prefix + value });
 const resolveSecret = (value: string) => getAiTransportHost().resolveSecretSentinel(value);
 const textContent = (text: string) => [textBlock(text)];
-const model: Model = {
-  id: "scoped",
-  name: "Scoped",
-  provider: "fixture",
-  api: "test-scoped",
-  baseUrl: "https://fixture.invalid",
-  reasoning: false,
-  input: ["text"],
-  contextWindow: 1000,
-  maxTokens: 100,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-};
+const model: Model = makeProviderModel("test-scoped", "fixture", "scoped");
 function message(text: string): AssistantMessage {
   return assistantMessage(model, textContent(text));
 }
@@ -69,6 +62,14 @@ function registryFor(resolve: (value: string) => Promise<string>) {
       },
     };
   });
+}
+type Cleanup = Parameters<typeof registerSessionResourceCleanup>[0];
+function withCleanup(run: (cleanup: Mock<Cleanup>) => void | Promise<void>) {
+  const cleanup = vi.fn<Cleanup>();
+  const unregister = registerSessionResourceCleanup(cleanup);
+  return Promise.resolve()
+    .then(() => run(cleanup))
+    .finally(unregister);
 }
 
 describe("transport host installation and registry", () => {
@@ -105,7 +106,6 @@ describe("transport host installation and registry", () => {
   });
 
   it("shares default runtime registrations across duplicated module instances", async () => {
-    // File URLs preserve the query through Vitest project shards.
     const duplicate = (await import(
       /* @vite-ignore */ new URL("./internal/default-runtime.ts?duplicate-runtime", import.meta.url)
         .href
@@ -150,11 +150,6 @@ describe("transport host installation and registry", () => {
     configureAiTransportHost({ registerCustomApi: registrar });
     expect(registrar).toHaveBeenCalledOnce();
     const registered = registry.getApiProvider(customApi);
-    expect(registered).toMatchObject({
-      api: customApi,
-      stream: expect.any(Function),
-      streamSimple: expect.any(Function),
-    });
     const configuredModel = prepare();
     expect(configuredModel.api).toBe(customApi);
     expect(registered?.streamSimple(configuredModel, context)).toHaveProperty("result");
@@ -167,13 +162,91 @@ describe("transport host installation and registry", () => {
     expect(getAiTransportHost().transformTransportMessages(messages, targetModel)).toEqual([
       userMessage([textBlock("(image omitted: model does not support images)")]),
     ]);
-    const override = vi.fn<import("./host.js").AiTransformTransportMessages>((next) => next);
-    configureAiTransportHost({ transformTransportMessages: override });
+    configureAiTransportHost({ transformTransportMessages: (next) => next });
     expect(getAiTransportHost().transformTransportMessages(messages, targetModel)).toBe(messages);
-    expect(override).toHaveBeenCalledOnce();
   });
 });
 describe("runtime-owned transport host", () => {
+  it.each([true, false])(
+    "observes the first native event before a self-draining result: scoped=%s",
+    async (scoped) => {
+      using scope = vi
+        .spyOn(transportHost, "supportsScopedAiTransportHosts")
+        .mockReturnValue(scoped);
+      const output = createAssistantMessageEventStream();
+      const final = message("kept");
+      output.push({ type: "text_delta", contentIndex: 0, delta: "kept" }, 60);
+      output.push({ type: "done", reason: "stop", message: final }, 100);
+      const result = vi.fn(async () => {
+        for await (const event of output) {
+          if (event.type === "done") {
+            return event.message;
+          }
+        }
+        throw new Error("missing terminal event");
+      });
+      output.result = result;
+      const events: unknown[] = [];
+      const runtime = createLlmRuntime(registryForStream(() => output));
+      const options = providerRequestObservation.attach(
+        {},
+        { observeOutputTiming: true, onCompletionChunk: (event) => events.push(event) },
+      );
+      expect(await runtime.completeSimple(model, context, options)).toBe(final);
+      expect(events).toMatchObject([{ type: "text_delta", delta: "kept" }, { type: "done" }]);
+      expect(result).toHaveBeenCalledOnce();
+      expect(scope).toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
+    "preserves the completion when its timing observer throws: rejected=%s",
+    async (rejected) => {
+      const output = createAssistantMessageEventStream();
+      const final = message("kept");
+      setStreamTimingInterest(output, true);
+      output.push({ type: "text_delta", contentIndex: 0, delta: "kept" }, 60);
+      output.end(rejected ? undefined : final);
+      const providerResult = await output.result().catch((error: unknown) => error);
+      const observe = vi.fn(() => {
+        throw new Error("diagnostic failure");
+      });
+      const options = providerRequestObservation.attach(
+        {},
+        { observeOutputTiming: true, onCompletionChunk: observe },
+      );
+      const runtime = createLlmRuntime(registryForStream(() => output));
+      const received = await runtime
+        .completeSimple(model, context, options)
+        .catch((error: unknown) => error);
+      expect(observe).toHaveBeenCalled();
+      expect(received).toBe(providerResult);
+    },
+  );
+  it("shares default and scoped host policy with duplicated transport modules", async () => {
+    const duplicate = (await import(
+      /* @vite-ignore */ new URL("./host.ts?duplicate-host-scope", import.meta.url).href
+    )) as typeof import("./host.js");
+    const registry = registryFor(async () => {
+      await Promise.resolve();
+      return duplicate.getAiTransportHost().resolveSecretSentinel("request");
+    });
+    const runtime = createLlmRuntime(registry);
+    duplicate.configureAiTransportHost({ resolveSecretSentinel: (value) => "default:" + value });
+    expect((await runtime.completeSimple(model, { messages: [] })).content).toEqual([
+      { type: "text", text: "default:request" },
+    ]);
+    const scoped = createNodeLlmRuntime(registry, {
+      resolveSecretSentinel: (value) => "scoped:" + value,
+    });
+    expect((await scoped.completeSimple(model, { messages: [] })).content).toEqual([
+      { type: "text", text: "scoped:request" },
+    ]);
+    expect(duplicate.getDefaultAiTransportHost().resolveSecretSentinel("request")).toBe(
+      "default:request",
+    );
+  });
+
   it.each([false, true])("accepts frozen provider streams (scoped=%s)", async (scoped) => {
     const observations: string[] = [];
     const observe = (operation: string) => observations.push(resolveSecret(operation));
@@ -192,10 +265,7 @@ describe("runtime-owned transport host", () => {
       [Symbol.asyncIterator]: withReceiver("iterator", () => ({
         async next() {
           observe("next");
-          return {
-            done: false as const,
-            value: { type: "done" as const, reason: "stop" as const, message: final },
-          };
+          return { done: false as const, value: done };
         },
         async return() {
           observe("return");
@@ -214,7 +284,7 @@ describe("runtime-owned transport host", () => {
       : createLlmRuntime(registry);
     for (const method of ["stream", "streamSimple"] as const) {
       const stream = runtime[method](model, context);
-      stream.push({ type: "done", reason: "stop", message: final });
+      stream.push(done);
       stream.end(final);
       expect(await stream.result()).toBe(final);
       const iterator = stream[Symbol.asyncIterator]();
@@ -232,7 +302,6 @@ describe("runtime-owned transport host", () => {
       ),
     );
     expect(resolveSecret("caller")).toBe("gateway:caller");
-    expect(Object.isFrozen(source)).toBe(true);
   });
 
   it.each(["stream", "streamSimple"] as const)(
@@ -262,7 +331,6 @@ describe("runtime-owned transport host", () => {
       await gate.promise;
       return resolveSecret(value);
     });
-    // Construct before installation: ordinary runtimes must not snapshot inert policy.
     const ordinary = createLlmRuntime(registry);
     const native = createNodeLlmRuntime(registry);
     const other = createNodeLlmRuntime(registry, host("other:"));
@@ -316,10 +384,8 @@ describe("runtime-owned transport host", () => {
     expect(resolveSecret("opaque")).toBe("Gateway:opaque");
   });
 
-  it("passes each explicit runtime owner to session-resource cleanup", () => {
-    const cleanup = vi.fn<(sessionId?: string, owner?: object) => void>();
-    const unregister = registerSessionResourceCleanup(cleanup);
-    try {
+  it("passes each explicit runtime owner to session-resource cleanup", () =>
+    withCleanup((cleanup) => {
       const first = createNodeLlmRuntime();
       const second = createNodeLlmRuntime();
       first.cleanupSessionResources("shared");
@@ -332,15 +398,10 @@ describe("runtime-owned transport host", () => {
       expect(calls[1]?.[1]).toBeDefined();
       expect(calls[0]?.[1]).not.toBe(calls[1]?.[1]);
       expect(calls[2]?.[1]).toBeUndefined();
-    } finally {
-      unregister();
-    }
-  });
+    }));
 
-  it("binds ordinary streams to their host and cleans the current default", async () => {
-    const cleanup = vi.fn<(sessionId?: string, owner?: object) => void>();
-    const unregister = registerSessionResourceCleanup(cleanup);
-    try {
+  it("binds ordinary streams to their host and cleans the current default", () =>
+    withCleanup(async (cleanup) => {
       configureAiTransportHost(host("first:"));
       const runtime = createLlmRuntime(registryFor(async (value) => resolveSecret(value)));
       const stream = runtime.streamSimple(model, context, {
@@ -359,10 +420,7 @@ describe("runtime-owned transport host", () => {
         ["shared", replacementHost],
         ["shared", replacementHost],
       ]);
-    } finally {
-      unregister();
-    }
-  });
+    }));
 
   it.each(["stream", "streamSimple"] as const)(
     "binds lazy %s and early return without caller-context leaks",

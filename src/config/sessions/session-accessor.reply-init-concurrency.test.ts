@@ -20,6 +20,7 @@ import {
 } from "./session-accessor.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { ReplySessionInitializationCommitResult } from "./session-accessor.types.js";
+import { messageEvent } from "./transcript-message.test-support.js";
 
 vi.mock("../config.js", async () => ({
   ...(await vi.importActual<typeof import("../config.js")>("../config.js")),
@@ -57,7 +58,6 @@ type ConcurrencyWorkerMessage =
   | { phase: "ready"; requestId: number; value: unknown }
   | { phase: "result"; requestId: number; value: unknown };
 
-// Module compilation belongs to invocation preparation; retain native startup and handshake guards.
 const WORKER_BOOT_TIMEOUT_MS = 30_000;
 const SCENARIO_TIMEOUT_MS = 10_000;
 const SESSION_KEY = "agent:main:main";
@@ -308,12 +308,8 @@ async function runConcurrencyScenario<TRequest extends ConcurrencyWorkerRequest>
   );
 }
 
-const message = (id: string, content: string) => ({
-  type: "message",
-  id,
-  parentId: null,
-  message: { role: "assistant", content },
-});
+const message = (id: string, content: string) =>
+  messageEvent(id, null, { role: "assistant", content });
 const transcriptEvents = (
   sessionId: string,
   id = "rewrite-target",
@@ -334,7 +330,6 @@ async function waitForChild(child: ReturnType<typeof spawn>, label: string): Pro
       output[stream] += String(chunk);
     });
   }
-  // Honor an already-observed exit instead of waiting for a spent event.
   if (child.exitCode === null && child.signalCode === null) {
     await once(child, "exit");
   }
@@ -427,7 +422,7 @@ describe("session accessor cross-process concurrency", () => {
       expect(result).toMatchObject({
         ok: false,
         name: "SqliteTranscriptMutationConflictError",
-        message: `SQLite transcript changed while preparing rewrite for ${sessionId}`,
+        message: `Transcript changed while preparing rewrite for ${sessionId}`,
       });
       await expect(loadTranscriptEvents(scope)).resolves.toEqual([
         ...initial,

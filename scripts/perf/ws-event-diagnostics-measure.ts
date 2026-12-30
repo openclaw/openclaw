@@ -185,7 +185,6 @@ async function allocation(count: number, deadline = 0) {
   if (deadline) {
     const waitMs = deadline - Date.now();
     assert(waitMs > 0, "allocation preparation missed --start-at");
-    // Arm sampling before the deadline; both sides include this idle timer's allocation.
     await delay(waitMs);
   }
   const startedAtEpochMs = Date.now();

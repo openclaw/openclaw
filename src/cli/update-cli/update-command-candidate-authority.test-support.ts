@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { vitestWorkerRuntimeAssets } from "../../../scripts/lib/vitest-worker-declarations.mts";
+import { vitestWorkerRuntimeAssets } from "../../../scripts/lib/package-root-modules.mts";
 import { fixtureReceiptClientSource } from "../../../test/helpers/fixture-receipts.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
@@ -11,7 +11,6 @@ const sourceWorker = resolveRuntimeWorkerUrl(workerDeclaration);
 
 export async function prepareCandidateAuthorityRuntime(root: string) {
   let installedRoot: string | undefined;
-  // Standalone Vitest/watch keeps its documented source execution path.
   if (!sourceWorker.pathname.endsWith(".ts")) {
     const preparedRoot = fileURLToPath(new URL("../../", sourceWorker));
     await fs.promises.cp(path.join(preparedRoot, "dist"), path.join(root, "dist"), {
@@ -38,8 +37,6 @@ export async function prepareCandidateAuthorityRuntime(root: string) {
       await link(source, entry.name, (await fs.promises.stat(source)).isDirectory());
     }
     await link(root, "openclaw", true);
-    // Doctor resolves its loaded module's package before argv/cwd. A package
-    // boundary prevents it from finding and rebuilding the source checkout's UI.
     await fs.promises.copyFile(path.resolve("package.json"), path.join(root, "package.json"));
     installedRoot = root;
   }
@@ -54,15 +51,19 @@ export async function prepareCandidateAuthorityRuntime(root: string) {
     "../../extensions/memory-core/doctor-health-api",
     "extensions/memory-core/doctor-health-api.js",
   );
+  const installedIndexReader = sibling(
+    "../plugins/test-helpers/installed-plugin-index",
+    "plugins/test-helpers/installed-plugin-index.js",
+  );
   return {
     worker: resolveRuntimeWorkerUrl({ ...workerDeclaration, root: installedRoot }),
     cli: sibling("../entry", "entry.js"),
     doctorResult: sibling("update-doctor-result", "infra/update-doctor-result.js"),
+    installedIndexReader,
     bundledPluginsDir: path.dirname(path.dirname(fileURLToPath(doctorHealth))),
   };
 }
 
-/** The installed-package adapters load real candidate owners; only their I/O is observed. */
 export function writeCandidateAuthorityEntrypoints(params: {
   runtime: Awaited<ReturnType<typeof prepareCandidateAuthorityRuntime>>;
   root: string;
@@ -73,7 +74,12 @@ export function writeCandidateAuthorityEntrypoints(params: {
   boundary: "candidate" | "doctor";
 }): string {
   const workerPath = path.join(params.root, "dist", workerDeclaration.distWorkerPath);
-  const { worker: candidateAuthorityWorker, cli, doctorResult } = params.runtime;
+  const {
+    worker: candidateAuthorityWorker,
+    cli,
+    doctorResult,
+    installedIndexReader,
+  } = params.runtime;
   const bootstrap = `
     import fs from 'node:fs';
     import fsp from 'node:fs/promises';
@@ -93,12 +99,17 @@ export function writeCandidateAuthorityEntrypoints(params: {
         const {getUpdateDoctorConfigWriteAuthority}=await import(${JSON.stringify(doctorResult.href)});
         const observation={event:'config-backup',role,pid:process.pid,ppid:process.ppid,source,
           doctorAuthority:!!getUpdateDoctorConfigWriteAuthority(process.env.OPENCLAW_CONFIG_PATH)};
-        event(observation);
         if(role===${JSON.stringify(params.boundary)}) {
-          fs.writeFileSync(${JSON.stringify(params.ready + ".tmp")},JSON.stringify(observation));
+          const {readPersistedInstalledPluginIndexRowSync}=await import(${JSON.stringify(installedIndexReader.href)});
+          const boundaryObservation={...observation,
+            index:readPersistedInstalledPluginIndexRowSync({env:process.env,artifactPreservingReadOnly:true})};
+          event(boundaryObservation);
+          fs.writeFileSync(${JSON.stringify(params.ready + ".tmp")},JSON.stringify(boundaryObservation));
           fs.renameSync(${JSON.stringify(params.ready + ".tmp")},${JSON.stringify(params.ready)});
           sendReceipt(${JSON.stringify(params.ready)},'config-backup');
           while(!fs.existsSync(${JSON.stringify(params.proceed)})) await setTimeout(10);
+        } else {
+          event(observation);
         }
       }
       return handle;

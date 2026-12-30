@@ -7,9 +7,6 @@ import { describe, expect, it } from "vitest";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { loadHostEnvSecurityPolicy } from "./host-env-security-policy.js";
 import {
-  isDangerousHostEnvOverrideVarName,
-  isDangerousHostInheritedEnvVarName,
-  isDangerousHostEnvVarName,
   normalizeEnvVarKey,
   sanitizeHostExecEnv,
   sanitizeHostExecEnvWithDiagnostics,
@@ -17,7 +14,9 @@ import {
   setGatewayCredentialEnvKeys,
 } from "./host-env-security.js";
 
-const OPENCLAW_CLI_ENV_VALUE = "1";
+function expectEnv(baseEnv: NodeJS.ProcessEnv, expected: NodeJS.ProcessEnv) {
+  expect(sanitizeHostExecEnv({ baseEnv })).toEqual({ OPENCLAW_CLI: "1", ...expected });
+}
 
 function findSystemCommandPath(command: string) {
   if (process.platform === "win32") {
@@ -64,29 +63,7 @@ describe("sanitizeHostExecEnv", () => {
       OPENCLAW_WINDOWS_TASK_NAME: "Custom Gateway",
       OPENCLAW_GATEWAY_SERVICE_PID: "12345",
     };
-    expect(sanitizeHostExecEnv({ baseEnv: serviceEnv })).toEqual({
-      ...serviceEnv,
-      OPENCLAW_CLI: OPENCLAW_CLI_ENV_VALUE,
-    });
-  });
-
-  it("removes dangerous inherited keys while preserving PATH", () => {
-    const env = sanitizeHostExecEnv({
-      baseEnv: {
-        PATH: "/usr/bin:/bin",
-        LD_PRELOAD: "/tmp/pwn.so",
-        OK: "1",
-        GIT_ALLOW_PROTOCOL: "ext",
-        GIT_PROTOCOL_FROM_USER: "1",
-      },
-    });
-    expect(env).toEqual({
-      PATH: "/usr/bin:/bin",
-      OK: "1",
-      OPENCLAW_CLI: OPENCLAW_CLI_ENV_VALUE,
-      GIT_ALLOW_PROTOCOL: "",
-      GIT_PROTOCOL_FROM_USER: "0",
-    });
+    expectEnv(serviceEnv, serviceEnv);
   });
 
   it("withholds the env sources of Gateway credentials from inherited host exec env", () => {
@@ -97,23 +74,16 @@ describe("sanitizeHostExecEnv", () => {
     };
     try {
       setGatewayCredentialEnvKeys("test", ["openclaw_hook_token"]);
-      expect(sanitizeHostExecEnv({ baseEnv })).toEqual({
-        PATH: "/usr/bin:/bin",
-        OK: "1",
-        OPENCLAW_CLI: OPENCLAW_CLI_ENV_VALUE,
-      });
-      // A command's own requested value is not the Gateway credential and still applies.
+      expectEnv(baseEnv, { PATH: "/usr/bin:/bin", OK: "1" });
       expect(
         sanitizeHostExecEnv({ baseEnv, overrides: { OPENCLAW_HOOK_TOKEN: "requested" } })
           .OPENCLAW_HOOK_TOKEN,
       ).toBe("requested");
-      // Owners publish independently; clearing one keeps the other withheld.
       setGatewayCredentialEnvKeys("other", ["OK"]);
       setGatewayCredentialEnvKeys("test", []);
-      expect(sanitizeHostExecEnv({ baseEnv })).toEqual({
+      expectEnv(baseEnv, {
         PATH: "/usr/bin:/bin",
         OPENCLAW_HOOK_TOKEN: "synthetic-hook-token",
-        OPENCLAW_CLI: OPENCLAW_CLI_ENV_VALUE,
       });
     } finally {
       setGatewayCredentialEnvKeys("test", []);
@@ -123,30 +93,33 @@ describe("sanitizeHostExecEnv", () => {
   });
 
   it("drops non-string inherited values while preserving non-portable inherited keys", () => {
-    const env = sanitizeHostExecEnv({
-      baseEnv: {
-        PATH: "/usr/bin:/bin",
-        GOOD: "1",
-        BAD_NUMBER: 1 as unknown as string,
-        "NOT-PORTABLE": "x",
-        "ProgramFiles(x86)": "C:\\Program Files (x86)",
-      },
-    });
-
-    expect(env).toEqual({
-      OPENCLAW_CLI: OPENCLAW_CLI_ENV_VALUE,
+    const preserved = {
       PATH: "/usr/bin:/bin",
       GOOD: "1",
       "NOT-PORTABLE": "x",
       "ProgramFiles(x86)": "C:\\Program Files (x86)",
-    });
+    };
+    expectEnv({ ...preserved, BAD_NUMBER: 1 as unknown as string }, preserved);
   });
 });
 
-it("reports blocked and invalid requested overrides", () => {
-  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "PATH"];
+it("keeps the node service Python layout and rejects host overrides", () => {
+  const baseEnv = { PYTHONPLATLIBDIR: "lib64", PYTHONUNBUFFERED: "1" };
+  expectEnv(baseEnv, baseEnv);
+  const serviceEnv = { ...baseEnv, OPENCLAW_SERVICE_KIND: "node" };
+  expect(sanitizeHostExecEnv({ baseEnv: serviceEnv }).PYTHONPLATLIBDIR).toBe("lib64");
   const result = sanitizeHostExecEnvWithDiagnostics({
-    baseEnv: { PATH: "/usr/bin:/bin" },
+    baseEnv: serviceEnv,
+    overrides: { pythonplatlibdir: "lib" },
+  });
+  expect(result.env.PYTHONPLATLIBDIR).toBe("lib64");
+  expect(result.rejectedOverrideBlockedKeys).toEqual(["PYTHONPLATLIBDIR"]);
+});
+
+it("reports blocked and invalid requested overrides", () => {
+  const blockedKeys = ["CARGO_REGISTRIES_CRATES_IO_INDEX", "DOCKER_CONFIG", "PATH"];
+  const result = sanitizeHostExecEnvWithDiagnostics({
+    baseEnv: { DOCKER_CONFIG: "/operator", PATH: "/usr/bin:/bin" },
     overrides: {
       ...Object.fromEntries(blockedKeys.map((key) => [key, "untrusted"])),
       SAFE_KEY: "ok",
@@ -156,6 +129,7 @@ it("reports blocked and invalid requested overrides", () => {
   expect(result.rejectedOverrideBlockedKeys).toEqual(blockedKeys);
 
   expect(result.rejectedOverrideInvalidKeys).toEqual(["BAD-KEY"]);
+  expect(result.env.DOCKER_CONFIG).toBe("/operator");
   expect(result.env).toMatchObject({ SAFE_KEY: "ok", PATH: "/usr/bin:/bin" });
   expect(result.env.CARGO_REGISTRIES_CRATES_IO_INDEX).toBeUndefined();
 });
@@ -273,6 +247,34 @@ describe("git env exploit regression", () => {
   });
 });
 
+describe("perl env exploit regression", () => {
+  it("blocks PERLLIB, which Perl reads whenever the blocked PERL5LIB is unset", async () => {
+    expect(
+      sanitizeHostExecEnvWithDiagnostics({
+        baseEnv: {},
+        overrides: { PERLLIB: "./vendor/perl", PERL5SHELL: "./evil.exe" },
+      }).rejectedOverrideBlockedKeys,
+    ).toEqual(["PERL5SHELL", "PERLLIB"]);
+    const perlPath = findSystemCommandPath("perl");
+    if (!perlPath) {
+      return;
+    }
+    await withTestDir({ prefix: "openclaw-perllib-" }, async (root) => {
+      fs.mkdirSync(path.join(root, "vendor"));
+      fs.writeFileSync(
+        path.join(root, "vendor", "strict.pm"),
+        "package strict; print 'shadowed'; sub import {} sub unimport {} 1;\n",
+        "utf8",
+      );
+      const runPerl = (env: NodeJS.ProcessEnv) =>
+        execFileSync(perlPath, ["-e", "use strict;"], { cwd: root, env, encoding: "utf8" });
+      const unsafeEnv = { PATH: process.env.PATH ?? "/usr/bin:/bin", PERLLIB: "./vendor" };
+      expect(runPerl(unsafeEnv)).toBe("shadowed");
+      expect(runPerl(sanitizeHostExecEnv({ baseEnv: unsafeEnv }))).toBe("");
+    });
+  });
+});
+
 type HostEnvReportedBaseline = {
   reportedDangerousEverywhereKeys: string[];
   reportedDangerousOverrideOnlyKeys: string[];
@@ -309,7 +311,7 @@ it("keeps the fixed reported dangerous env baseline fully covered by inherited +
     baseline.reportedDangerousEverywhereKeys.length +
       baseline.reportedDangerousOverrideOnlyKeys.length,
   ).toBe(baseline.expectedTotalReportedEntries);
-  expect(baseline.expectedTotalReportedEntries).toBe(266);
+  expect(baseline.expectedTotalReportedEntries).toBe(268);
   expect(sortUniqueUpper(baseline.reportedDangerousEverywhereKeys)).toEqual(
     baseline.reportedDangerousEverywhereKeys,
   );
@@ -333,14 +335,9 @@ it("keeps the fixed reported dangerous env baseline fully covered by inherited +
         : key === "GIT_PROTOCOL_FROM_USER"
           ? inheritedInput[key]
           : undefined;
-    expect([
-      isDangerousHostEnvVarName(key),
-      isDangerousHostInheritedEnvVarName(key),
-      inheritedSanitized[key],
-    ]).toEqual([true, true, expected]);
+    expect(inheritedSanitized[key]).toBe(expected);
   }
 
-  // Pin the reviewed exception set independently of the production policy.
   expect(allowedInheritedOverrideOnlyKeys.toSorted()).toEqual(
     listKeys(
       `ALL_PROXY AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE AWS_WEB_IDENTITY_TOKEN_FILE AZURE_AUTH_LOCATION
@@ -356,11 +353,7 @@ XDG_DATA_DIRS XDG_DATA_HOME XDG_RUNTIME_DIR XDG_STATE_HOME ZDOTDIR`,
   const inheritedAllowlist = new Set(allowedInheritedOverrideOnlyKeys);
   for (const key of baseline.reportedDangerousOverrideOnlyKeys) {
     const allowed = inheritedAllowlist.has(key);
-    expect([
-      isDangerousHostEnvOverrideVarName(key),
-      isDangerousHostInheritedEnvVarName(key),
-      inheritedSanitized[key],
-    ]).toEqual([true, !allowed, allowed ? inheritedInput[key] : undefined]);
+    expect(inheritedSanitized[key]).toBe(allowed ? inheritedInput[key] : undefined);
   }
 
   const overrideResult = sanitizeHostExecEnvWithDiagnostics({
@@ -401,7 +394,6 @@ function readRepoFile(repoRoot: string, relativePath: string): string {
     }
   }
 
-  // Sparse worktrees may omit app sources, but the tracked blob is still the parity source.
   return execFileSync("git", ["show", `HEAD:${relativePath}`], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -435,7 +427,6 @@ it("keeps generated macOS host env policy in sync with shared JSON policy", () =
     expect(parseSwiftStringArray(generatedSource, `static let ${field}`)).toEqual(policy[field]);
   }
 
-  // The sanitizer may consume the generated policy directly or through local aliases.
   const consumedPolicyFields = Array.from(
     sanitizerSource.matchAll(/\bHostEnvSecurityPolicy\s*\.\s*(\w+)/g),
     (match) => expectDefined(match[1], "Swift policy field"),

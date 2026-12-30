@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   asNonArrayRecord,
@@ -55,23 +56,16 @@ export function normalizeDiscordBindingChannelId(raw?: string | null): string | 
 }
 
 export function summarizeDiscordError(err: unknown): string {
-  if (err instanceof Error) {
-    return err.message;
-  }
   if (
-    typeof err === "string" ||
-    typeof err === "number" ||
-    typeof err === "boolean" ||
-    typeof err === "bigint" ||
-    typeof err === "symbol"
+    err instanceof Error ||
+    (err != null && typeof err !== "object" && typeof err !== "function")
   ) {
-    return String(err);
+    return coerceErrorMessage(err);
   }
   return "error";
 }
 
 export function isDiscordThreadGoneError(err: unknown): boolean {
-  // 404: deleted/unknown channel. 403: bot no longer has access.
   return (
     err instanceof DiscordError &&
     (err.discordCode === DISCORD_UNKNOWN_CHANNEL_ERROR_CODE ||
@@ -204,8 +198,6 @@ export async function resolveChannelIdForBinding(params: {
     const channelId = normalizeOptionalString(channelInfo.id) ?? "";
     const type = channelInfo.type;
     const parentId = normalizeOptionalString(channelInfo.parentId) ?? "";
-    // Only thread channels should resolve to their parent channel.
-    // Non-thread channels (text/forum/media) must keep their own ID.
     if (parentId && isDiscordThreadChannelType(type)) {
       return parentId;
     }

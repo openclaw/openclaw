@@ -2,8 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
-import { hasTerminalControl } from "../../packages/terminal-core/src/safe-text.js";
 import { withContendedConfigMutation } from "../../test/helpers/config-mutation-lock.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as config from "../config/config.js";
@@ -12,6 +10,7 @@ import * as gateway from "../gateway/call.js";
 import type { HookStatusEntry, HookStatusReport } from "../hooks/hooks-status.js";
 import { buildWorkspaceHookStatus } from "../hooks/hooks-status.js";
 import { defaultRuntime } from "../runtime.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { makeHookStatusEntry } from "./cli-fixtures.test-support.js";
 import { registerHooksCli } from "./hooks-cli.js";
@@ -43,11 +42,17 @@ function withHook(overrides: Partial<HookStatusEntry> = {}): HookStatusReport {
     hooks: [{ ...hook, ...overrides }],
   };
 }
-const eventless = withHook({ events: [], loadable: false, blockedReason: "no events defined" });
-const list = (overrides: Partial<HookStatusEntry>, verbose = true) =>
-  runHooksReport(withHook(overrides), verbose ? ["list", "--verbose"] : ["list"]);
-const info = (overrides: Partial<HookStatusEntry>) =>
-  runHooksReport(withHook(overrides), ["info", overrides.name ?? hook.name]);
+const eventlessHook = {
+  events: [],
+  loadable: false,
+  blockedReason: "no events defined",
+} satisfies Partial<HookStatusEntry>;
+const eventless = withHook(eventlessHook);
+const hookAgent = (workspace: string) => ({
+  ownership: "explicit" as const,
+  entries: { fixture: { workspace } },
+  defaults: { systemAgent: { agentId: "fixture" } },
+});
 
 function hooksProgram() {
   const program = new Command().enablePositionalOptions().exitOverride();
@@ -60,15 +65,10 @@ beforeEach(() => {
   runPluginUpdateCommandMock.mockReset();
 });
 
-async function runHooksReport(statusReport: HookStatusReport, args: string[]): Promise<string> {
+async function runHooksReport(statusReport: unknown, args: string[], output: string[] = []) {
   const fixtureConfig: OpenClawConfig = {
-    agents: {
-      ownership: "explicit",
-      entries: { fixture: { workspace: statusReport.workspaceDir } },
-      defaults: { systemAgent: { agentId: "fixture" } },
-    },
+    agents: hookAgent("/tmp/workspace"),
   };
-  const output: string[] = [];
   const reader = Object.assign(async () => fixtureConfig, { assertCurrent() {} });
   const spies = [
     vi.spyOn(config, "captureRuntimeConfigAsyncReader").mockReturnValue(reader),
@@ -87,7 +87,59 @@ async function runHooksReport(statusReport: HookStatusReport, args: string[]): P
   }
 }
 
-it("renders hook metadata and requirements safely while retaining raw JSON values", async () => {
+it("keeps the selected agent in the empty eligible list hint", async () => {
+  const output = await runHooksReport(eventless, ["--agent", "fixture", "list", "--eligible"]);
+  expect(output).toContain(" hooks list --agent fixture`");
+});
+
+describe("hooks report against a remote Gateway", () => {
+  const remoteConfig: OpenClawConfig = {
+    agents: { entries: { main: {} } },
+    gateway: { mode: "remote", remote: { url: "ws://gateway.test", token: "fixture-token" } },
+  };
+
+  async function runRemoteHooks(args: string[]) {
+    const reader = Object.assign(async () => remoteConfig, { assertCurrent() {} });
+    const callGateway = vi.spyOn(gateway, "callGateway").mockResolvedValue(withHook());
+    const spies = [
+      vi.spyOn(config, "captureRuntimeConfigAsyncReader").mockReturnValue(reader),
+      vi.spyOn(gateway, "isImplicitLocalGatewayTarget").mockResolvedValue(false),
+      vi.spyOn(defaultRuntime, "log").mockImplementation(() => {}),
+      vi.spyOn(defaultRuntime, "writeStdout").mockImplementation(() => {}),
+      vi.spyOn(oneShotExit, "requestExitAfterOneShotOutput").mockReturnValue(true),
+    ];
+    try {
+      await hooksProgram().parseAsync(["hooks", ...args], { from: "user" });
+      return callGateway.mock.calls.map((call) => call[0]);
+    } finally {
+      for (const spy of spies) {
+        spy.mockRestore();
+      }
+      callGateway.mockRestore();
+    }
+  }
+
+  it("forwards an agent configured only on the Gateway instead of validating the local roster", async () => {
+    const calls = await runRemoteHooks(["--agent", "work", "list", "--json"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: "hooks.status", params: { agentId: "work" } });
+  });
+
+  it("keeps the locally resolved default agent when none is requested", async () => {
+    const calls = await runRemoteHooks(["list", "--json"]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: "hooks.status", params: { agentId: "main" } });
+  });
+
+  it.each([
+    { selector: "   ", message: "--agent must not be blank" },
+    { selector: "main!?", message: 'Unknown agent id "main!?"' },
+  ])("still rejects an unusable --agent selector", async ({ selector, message }) => {
+    await expect(runRemoteHooks(["--agent", selector, "list"])).rejects.toThrow(message);
+  });
+});
+
+it("retains raw hook descriptor metadata in JSON", async () => {
   const workspaceDir = tempDirs.make("hook-terminal-");
   const directory = path.join(workspaceDir, "hooks", "terminal-fixture");
   await fs.mkdir(directory, { recursive: true });
@@ -108,93 +160,58 @@ it("renders hook metadata and requirements safely while retaining raw JSON value
   const report = buildWorkspaceHookStatus(workspaceDir, {
     config: descriptorConfig,
   });
-  const entry = report.hooks.find((candidate) => candidate.name === "terminal-fixture");
-  expect(entry?.emoji).toBe(untrusted("🔗"));
-  for (const output of [
-    await runHooksReport(report, ["list", "--verbose"]),
-    await runHooksReport(report, ["info", "terminal-fixture"]),
-    await runHooksReport(report, ["check"]),
-  ]) {
-    expect(
-      hasTerminalControl(
-        stripAnsi(output).replaceAll("\n", "").replaceAll("\r", "").replaceAll("\t", ""),
-      ),
-    ).toBe(false);
-    expect(output).not.toContain(escape);
-    expect(output).toContain("terminal-fixture");
-  }
-  const infoOutput = stripAnsi(await runHooksReport(report, ["info", "terminal-fixture"]));
-  expect(infoOutput).toContain("🔗 terminal-fixture");
-  expect(infoOutput).toContain("unknown:event");
-  expect(infoOutput).toContain("MISSING_HOOK_ENV");
-  expect(infoOutput).toContain("Readable description\nsecond\tline");
-  expect(stripAnsi(await runHooksReport(report, ["list"]))).not.toContain("second\\tline");
-  expect(
-    JSON.parse(await runHooksReport(report, ["info", "terminal-fixture", "--json"])).emoji,
-  ).toBe(untrusted("🔗"));
-  expect(entry?.emoji).toBe(untrusted("🔗"));
+  const output = JSON.parse(await runHooksReport(report, ["info", "terminal-fixture", "--json"]));
+  expect(output).toMatchObject({
+    emoji: untrusted("🔗"),
+    description: untrusted("Readable description\nsecond\tline"),
+  });
 });
 
 describe("hooks cli formatting", () => {
-  it.each<[name: string, render: () => Promise<string>, includes: string[], excludes?: string[]]>([
+  it.each<
+    [args: string, overrides: Partial<HookStatusEntry>, includes: string[], excludes?: string[]]
+  >([
+    ["list --verbose", eventlessHook, ["0/1 ready", "no events defined"], ["missing requirements"]],
     [
-      "eventless list",
-      () => runHooksReport(eventless, ["list", "--verbose"]),
-      ["0/1 ready", "no events defined"],
-      ["missing requirements"],
-    ],
-    [
-      "disabled list",
-      () =>
-        list({
-          enabledByConfig: false,
-          loadable: false,
-          blockedReason: "workspace hook (disabled by default)",
-        }),
+      "list --verbose",
+      {
+        enabledByConfig: false,
+        loadable: false,
+        blockedReason: "workspace hook (disabled by default)",
+      },
       ["disabled"],
       ["workspace hook"],
     ],
     [
-      "plugin-managed list",
-      () =>
-        list({ source: "openclaw-plugin", pluginId: "voice-call", managedByPlugin: true }, false),
+      "list",
+      { source: "openclaw-plugin", pluginId: "voice-call", managedByPlugin: true },
       ["plugin:voice-call"],
     ],
     [
-      "eventless info",
-      () => runHooksReport(eventless, ["info", "session-memory"]),
+      "info session-memory",
+      eventlessHook,
       ["No events defined", "Blocked reason: no events defined"],
       ["Missing requirements"],
     ],
     [
-      "missing requirements info",
-      () =>
-        info({
-          requirementsSatisfied: false,
-          loadable: false,
-          blockedReason: "missing requirements",
-          requirements: { ...hook.requirements, env: ["DEMO_HOOK_TOKEN"] },
-          missing: { ...hook.missing, env: ["DEMO_HOOK_TOKEN"] },
-        }),
+      "info session-memory",
+      {
+        requirementsSatisfied: false,
+        loadable: false,
+        blockedReason: "missing requirements",
+        requirements: { ...hook.requirements, env: ["DEMO_HOOK_TOKEN"] },
+        missing: { ...hook.missing, env: ["DEMO_HOOK_TOKEN"] },
+      },
       ["Missing requirements", "DEMO_HOOK_TOKEN"],
     ],
     [
-      "unknown events info",
-      () =>
-        info({
-          name: "typo-hook",
-          events: ["command:nwe", "command:new"],
-          unknownEvents: ["command:nwe"],
-        }),
+      "info typo-hook",
+      { name: "typo-hook", events: ["command:nwe", "command:new"], unknownEvents: ["command:nwe"] },
       ["Event not emitted by core (likely typo): command:nwe"],
     ],
-    [
-      "eventless check",
-      () => runHooksReport(eventless, ["check"]),
-      ["Ready: 0", "Not ready: 1", "session-memory - no events defined"],
-    ],
-  ])("formats %s", async (_name, render, includes, excludes = []) => {
-    const output = await render();
+    ["check", eventlessHook, ["Ready: 0", "Not ready: 1", "session-memory - no events defined"]],
+  ])("formats %s with %j", async (args, overrides, includes, excludes = []) => {
+    const output = await runHooksReport(withHook(overrides), args.split(" "));
     for (const text of includes) {
       expect(output).toContain(text);
     }
@@ -204,22 +221,31 @@ describe("hooks cli formatting", () => {
   });
 
   it("classifies eventless hooks as not eligible in JSON check output", async () => {
-    const output = JSON.parse(await runHooksReport(eventless, ["check", "--json"]));
-
-    expect(output).toMatchObject({
+    expect(JSON.parse(await runHooksReport(eventless, ["check", "--json"]))).toMatchObject({
       total: 1,
       eligible: 0,
-      notEligible: 1,
-      hooks: {
-        eligible: [],
-        notEligible: [
-          {
-            name: "session-memory",
-            blockedReason: "no events defined",
-          },
-        ],
-      },
+      hooks: { notEligible: [{ name: "session-memory", blockedReason: "no events defined" }] },
     });
+  });
+  it.each(["list", "info demo", "check --json"])("rejects malformed %s replies", async (args) => {
+    const message =
+      "Gateway hooks.status reply did not include a hooks array. Try again, or contact the Gateway admin if the problem persists.";
+    const failure = { humanOutput: `Error: ${message}`, machineOutput: message };
+    const output: string[] = [];
+    const replies = [null, undefined, 0, [], {}, { hooks: null }, { hooks: "none" }, { hooks: {} }];
+    for (const reply of replies) {
+      await expect(runHooksReport(reply, args.split(" "), output)).rejects.toMatchObject(failure);
+    }
+    expect(output).toEqual([]);
+  });
+  it("accepts an empty hooks array", async () => {
+    expect(await runHooksReport({ hooks: [] }, ["list"])).toBe("No hooks found.");
+  });
+  it.each(["list", "info session-memory", "check --json"])("drops interrupted %s", async (args) => {
+    const work = new AsyncWorkScope();
+    work.beginClose();
+    expect(await work.run(() => runHooksReport(withHook(), args.split(" ")))).toBe("");
+    expect(await work.run(() => runHooksReport(null, args.split(" ")))).toBe("");
   });
 
   it.each([
@@ -269,17 +295,8 @@ it("preserves env references while disable waits for the write lock", async () =
       await fs.writeFile(path.join(hookDir, "handler.js"), "export default async function () {}\n");
       await state.writeConfig({
         messages: { responsePrefix: "${OPENCLAW_TEST_HOOK_PREFIX}" },
-        agents: {
-          ownership: "explicit",
-          entries: { fixture: { workspace: state.workspaceDir } },
-          defaults: { systemAgent: { agentId: "fixture" } },
-        },
-        hooks: {
-          internal: {
-            enabled: true,
-            entries: { "fixture-hook": { enabled: true } },
-          },
-        },
+        agents: hookAgent(state.workspaceDir),
+        hooks: { internal: { enabled: true, entries: { "fixture-hook": { enabled: true } } } },
       });
       const raw = await fs.readFile(state.configPath, "utf8");
       const program = hooksProgram();

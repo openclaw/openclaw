@@ -8,6 +8,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validateAgentIdInput } from "../../agents/agent-create.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
+import { resolveAgentIdForDeletion } from "../../agents/agent-delete-safety.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   createAgentIdentityConfig,
@@ -28,13 +29,14 @@ import {
 } from "../../config/runtime-write-application.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { redactToolDetail } from "../../logging/redact.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runWithGatewayDetachedWorkContinuation,
 } from "../../process/gateway-work-admission.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../server-reload-agent-databases.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
@@ -55,7 +57,6 @@ import {
   buildIdentityMarkdownOrRespondUnsafe,
   writeWorkspaceFileOrRespond,
 } from "./agents-files.js";
-import { agentListHandler } from "./agents-list.js";
 import {
   prepareAgentOnboarding,
   completeAgentOnboarding,
@@ -73,9 +74,10 @@ function respondAgentNotFound(respond: RespondFn, agentId: string): void {
   respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, `agent "${agentId}" not found`));
 }
 
-function createAgentConfigApplication(respond: RespondFn) {
+function createAgentConfigApplication(respond: RespondFn, allowDeferredAcknowledgement = false) {
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    { allowDeferredAcknowledgement },
   );
   return {
     attach: <T extends object>(options: T) =>
@@ -85,11 +87,28 @@ function createAgentConfigApplication(respond: RespondFn) {
       if (outcome === "applied") {
         return true;
       }
-      const message = `Agent configuration was saved but its application to the active Gateway was not confirmed (${outcome}); run config.get, then apply the saved config or restart the Gateway.`;
-      if (onUnconfirmed) {
-        onUnconfirmed(message);
+      let failure;
+      if (typeof outcome === "object") {
+        const deferred = {
+          ...outcome,
+          reason: redactToolDetail(outcome.reason),
+          appliesWhen: redactToolDetail(outcome.appliesWhen),
+        };
+        failure = errorShape(
+          ErrorCodes.UNAVAILABLE,
+          `Agent configuration saved but deferred: ${deferred.reason} ${deferred.appliesWhen}`,
+          { details: { application: deferred } },
+        );
       } else {
-        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message));
+        failure = errorShape(
+          ErrorCodes.UNAVAILABLE,
+          `Agent configuration was saved but its application to the active Gateway was not confirmed (${outcome}); run config.get, then apply the saved config or restart the Gateway.`,
+        );
+      }
+      if (onUnconfirmed) {
+        onUnconfirmed(failure.message);
+      } else {
+        respond(false, undefined, failure);
       }
       return false;
     },
@@ -98,7 +117,6 @@ function createAgentConfigApplication(respond: RespondFn) {
 
 export const agentsHandlers: GatewayRequestHandlers = {
   "agents.avatar.generate": agentAvatarGenerateHandler,
-  "agents.list": agentListHandler,
   "agents.create": async (options) => {
     const { params, respond, client, context } = options;
     using diagnostics = startSlowRequestDiagnostics<
@@ -140,7 +158,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
         return;
       }
     }
-    const application = createAgentConfigApplication(respond);
+    const application = createAgentConfigApplication(respond, !preparation);
     try {
       diagnostics?.mark("persistAgent");
       const result = await createAgentConfigEntry(
@@ -153,9 +171,14 @@ export const agentsHandlers: GatewayRequestHandlers = {
           avatar: params.avatar,
           beforePersistentApply: () => {
             assertOwnerCurrent?.();
-            preparation?.assertCurrent();
+            preparation?.assertAuthorityCurrent();
           },
-          ...(preparation ? { expectedConfigHash: preparation.expectedConfigHash } : {}),
+          ...(preparation
+            ? {
+                expectedConfigHash: preparation.expectedConfigHash,
+                assertBeforePublish: preparation.assertCurrent,
+              }
+            : {}),
           assertIdentityInputAllowed: captureGatewayClientUploadCommitGuard({
             method: "agents.create",
             requestParams: params,
@@ -166,7 +189,17 @@ export const agentsHandlers: GatewayRequestHandlers = {
         application.attach({}),
       );
       if (result.status === "error") {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, result.message));
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            result.message,
+            result.reason === "invalid-workspace"
+              ? { details: { mutationAccepted: false } }
+              : undefined,
+          ),
+        );
         return;
       }
       diagnostics?.mark("reviveDatabases");
@@ -198,14 +231,14 @@ export const agentsHandlers: GatewayRequestHandlers = {
               }),
               error: applicationError,
             }
-          : await completeAgentOnboarding(options, result.agentId, result.name)
+          : await completeAgentOnboarding(options, result.agentId)
         : undefined;
       let onboardingOperatorAuthority:
-        | Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>
+        | Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>
         | undefined;
       if (onboarding?.status === "completed" && client) {
         try {
-          onboardingOperatorAuthority = await captureGatewayOperatorRunAuthority({
+          onboardingOperatorAuthority = await prepareGatewayOperatorRunAuthority({
             client,
             context,
             hasCurrentClientAuthority: options.hasCurrentClientAuthority,
@@ -291,7 +324,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       }
     };
     const cfg = context.getRuntimeConfig();
-    const normalized = normalizeAgentIdStrict(params.agentId);
+    const normalized = normalizeAgentIdSelectorStrict(params.agentId);
     if (!normalized.ok) {
       respondAgentNotFound(respond, params.agentId);
       return;
@@ -354,8 +387,6 @@ export const agentsHandlers: GatewayRequestHandlers = {
           workspaceDir && identityWorkspaceDir !== previousWorkspaceDir
             ? previousWorkspaceDir
             : undefined;
-        // A workspace service may be replaced while the identity read is awaiting I/O.
-        // Keep both the source and destination pinned for this read/merge/write.
         const workspaceAccess = [
           identityWorkspaceDir,
           ...(fallbackWorkspaceDir ? [fallbackWorkspaceDir] : []),
@@ -391,8 +422,6 @@ export const agentsHandlers: GatewayRequestHandlers = {
         ) {
           return;
         }
-        // The write accepted these exact bytes. Settle their config projection,
-        // without retiring workspace authority or admitting another upload.
         identityPublished = true;
         assertWorkspaceAccessCurrent();
       }
@@ -429,12 +458,11 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const normalized = normalizeAgentIdStrict(params.agentId);
-    if (!normalized.ok) {
+    const agentId = resolveAgentIdForDeletion(params.agentId);
+    if (!agentId) {
       respondAgentNotFound(respond, params.agentId);
       return;
     }
-    const agentId = normalized.value;
 
     const requestedDeleteFiles = params.deleteFiles ?? true;
     const application = createAgentConfigApplication(respond);
@@ -442,7 +470,6 @@ export const agentsHandlers: GatewayRequestHandlers = {
       const result = await deleteGatewayAgent(agentId, requestedDeleteFiles, context, {
         writeOptions: application.attach({}),
       });
-      // Reload may need the mutation/deletion leases; wait only after they settle.
       if (!(await application.confirm())) {
         return;
       }
@@ -456,7 +483,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
           result,
           errorShape(
             ErrorCodes.UNAVAILABLE,
-            `Agent "${agentId}" was removed from configuration, but deletion cleanup is still pending: ${failures.join("; ")}. Resolve the cleanup failure, then retry agents.delete.`,
+            `Agent "${agentId}" is no longer configured, but deletion cleanup is still pending: ${failures.join("; ")}. Resolve the cleanup failure, then retry agents.delete.`,
           ),
         );
         return;

@@ -1,39 +1,27 @@
-import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   type ApprovalGetResult,
   type ApprovalHistoryResult,
   type ApprovalResolveResult,
+  type ExecApprovalsSnapshot,
   validateApprovalGetResult,
   validateApprovalHistoryResult,
   validateApprovalResolveResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
+import { removeGatewayTempHome, setupGatewayTempHome } from "./gateway.test-support.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE, READ_SCOPE } from "./method-scopes.js";
 import { withOperatorApprovalsGatewayClient } from "./operator-approvals-client.js";
 import { startGatewayServer } from "./server.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 import { acquireGatewayE2ePortBlock, startClaimedGateway } from "./test-helpers.listener.js";
-import {
-  configureManualGatewayBackgroundEnv,
-  MANUAL_GATEWAY_ENV_KEYS,
-} from "./test-helpers.manual-gateway-env.js";
 
-const TEST_ENV_KEYS = [
-  "HOME",
-  ...MANUAL_GATEWAY_ENV_KEYS,
-  "OPENCLAW_STATE_DIR",
-  "OPENCLAW_CONFIG_PATH",
-  "OPENCLAW_GATEWAY_URL",
-  "OPENCLAW_GATEWAY_TOKEN",
-  "OPENCLAW_GATEWAY_PASSWORD",
-];
+const TEST_ENV_KEYS = ["OPENCLAW_GATEWAY_URL", "OPENCLAW_GATEWAY_PASSWORD"];
 
 type Cleanup = () => Promise<void> | void;
 type Client = Awaited<ReturnType<typeof connectGatewayClient>>;
@@ -47,7 +35,6 @@ async function requestExecApproval(requester: Client, id: string): Promise<void>
       host: "local",
       ask: "always",
       twoPhase: true,
-      // Devices resolve by ID, without a legacy event-delivery route.
       requireDeliveryRoute: false,
       timeoutMs: 60_000,
     }),
@@ -62,30 +49,22 @@ describe("operator approval gateway client e2e", () => {
       await step();
     }
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
   });
 
   async function gatewayFixture(prefix: string) {
     const envSnapshot = captureEnv(TEST_ENV_KEYS);
     cleanup.push(() => envSnapshot.restore());
-    for (const key of [
-      "OPENCLAW_CONFIG_PATH",
-      "OPENCLAW_GATEWAY_URL",
-      "OPENCLAW_GATEWAY_TOKEN",
-      "OPENCLAW_GATEWAY_PASSWORD",
-    ]) {
+    for (const key of TEST_ENV_KEYS) {
       deleteTestEnvValue(key);
     }
-
-    const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
-    cleanup.push(() => fs.rm(tempHome, { recursive: true, force: true, maxRetries: 5 }));
-
+    const { envSnapshot: homeEnv, tempHome } = await setupGatewayTempHome({ prefix });
+    cleanup.push(
+      () => homeEnv.restore(),
+      () => removeGatewayTempHome(tempHome),
+    );
+    deleteTestEnvValue("OPENCLAW_GATEWAY_TOKEN");
     const stateDir = path.join(tempHome, ".openclaw");
-    await fs.mkdir(stateDir, { recursive: true });
-    setTestEnvValue("HOME", tempHome);
-    setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
-    configureManualGatewayBackgroundEnv(tempHome);
 
     const claim = await acquireGatewayE2ePortBlock();
     const token = "approval-e2e-token";
@@ -126,6 +105,82 @@ describe("operator approval gateway client e2e", () => {
     return { stateDir, url, localConfig, connect };
   }
 
+  it("enforces permanent-grant policy through real settings and approval RPCs", async () => {
+    const { connect } = await gatewayFixture("openclaw-permanent-grant-policy-e2e-");
+    const client = await connect([ADMIN_SCOPE]);
+    const getPolicy = () => client.request<ExecApprovalsSnapshot>("exec.approvals.get", {});
+    const initial = await getPolicy();
+    const file = {
+      ...initial.file,
+      defaults: {
+        ...initial.file.defaults,
+        security: "allowlist",
+        ask: "on-miss",
+        allowAlways: false,
+      },
+      agents: { ...initial.file.agents, main: { allowlist: [{ pattern: "/usr/bin/printf" }] } },
+    };
+    await client.request("exec.approvals.set", { file, baseHash: initial.hash });
+    const saved = await getPolicy();
+    expect(saved.file.defaults?.allowAlways).toBe(false);
+    const request = async (id: string) => {
+      await client.request("exec.approval.request", {
+        id,
+        command: "printf policy-proof",
+        host: "gateway",
+        agentId: "main",
+        ask: "on-miss",
+        twoPhase: true,
+        requireDeliveryRoute: false,
+        timeoutMs: 60_000,
+      });
+      return client.request<ApprovalGetResult>("approval.get", { id });
+    };
+    expect((await request("policy-once")).approval.presentation.allowedDecisions).toEqual([
+      "allow-once",
+      "deny",
+    ]);
+    await expect(
+      client.request("exec.approval.resolve", { id: "policy-once", decision: "allow-always" }),
+    ).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+      details: { reason: "APPROVAL_ALLOW_ALWAYS_UNAVAILABLE" },
+    });
+    expect(
+      (await client.request<ApprovalGetResult>("approval.get", { id: "policy-once" })).approval
+        .status,
+    ).toBe("pending");
+    expect((await getPolicy()).hash).toBe(saved.hash);
+    await client.request("approval.resolve", {
+      id: "policy-once",
+      kind: "exec",
+      decision: "allow-once",
+    });
+    expect((await getPolicy()).hash).toBe(saved.hash);
+    await request("policy-forged");
+    const denied = await client.request<ApprovalResolveResult>("approval.resolve", {
+      id: "policy-forged",
+      kind: "exec",
+      decision: "allow-always",
+    });
+    expect(denied.approval.status).toBe("denied");
+    expect((await getPolicy()).hash).toBe(saved.hash);
+    await client.request("exec.approvals.set", {
+      file: { ...saved.file, defaults: { ...saved.file.defaults, allowAlways: true } },
+      baseHash: saved.hash,
+    });
+    expect((await request("policy-enabled")).approval.presentation.allowedDecisions).toEqual([
+      "allow-once",
+      "allow-always",
+      "deny",
+    ]);
+    await client.request("approval.resolve", {
+      id: "policy-enabled",
+      kind: "exec",
+      decision: "deny",
+    });
+  }, 120_000);
+
   it("uses runtime authority only for generated local gateway URLs", async () => {
     const { url, localConfig, connect } = await gatewayFixture("openclaw-approval-client-e2e-");
     const admin = await connect([ADMIN_SCOPE]);
@@ -133,13 +188,12 @@ describe("operator approval gateway client e2e", () => {
     const resolve = (config: OpenClawConfig, id: string) =>
       withOperatorApprovalsGatewayClient(
         { config, clientDisplayName: "approval resolver" },
-        async (client) => {
-          await client.request(
+        (client) =>
+          client.request(
             "exec.approval.resolve",
             { id, decision: "allow-once" },
             { timeoutMs: 10_000 },
-          );
-        },
+          ),
       );
 
     await requestExecApproval(requester, "local-source-approval");
@@ -180,12 +234,10 @@ describe("operator approval gateway client e2e", () => {
       });
     const requesterIdentity = identity("requester");
     const reviewerIdentity = identity("reviewer");
-    const underscopedIdentity = identity("underscoped");
     expect(requesterIdentity.deviceId).not.toBe(reviewerIdentity.deviceId);
-
     const requester = await connect([APPROVALS_SCOPE], requesterIdentity);
     const reviewer = await connect([APPROVALS_SCOPE], reviewerIdentity);
-    const underscoped = await connect([READ_SCOPE], underscopedIdentity);
+    const underscoped = await connect([READ_SCOPE], identity("underscoped"));
 
     const approvalId = "multi-surface-first-answer-wins";
     await requestExecApproval(requester, approvalId);

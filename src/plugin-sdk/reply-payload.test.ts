@@ -11,6 +11,7 @@ import {
   markReplyPayloadAsTtsSupplement,
   resolveAskUserQuestionOptionIndex,
   resolveAskUserQuestionOptionIndices,
+  resolveOutboundMediaUrls,
   sendPayloadMediaSequence,
   sendPayloadMediaSequenceOrFallback,
   sendTextMediaPayload,
@@ -21,6 +22,8 @@ import {
 
 const sent = (messageId: string) => ({ channel: "test", messageId });
 const sendTextResult = () => vi.fn(async ({ text }: { text: string }) => sent(text));
+const image = "https://example.com/image.png";
+const mediaPair = ["https://a", "https://b"];
 
 it("reads bounded owner order and matches presented values case-insensitively", () => {
   const questionId = "ask_0123456789abcdef0123456789abcdef";
@@ -104,48 +107,33 @@ it("detects numeric target IDs", () => {
 
 it("sends multiple text chunks in sequence", async () => {
   const chunks = ["one", "two"];
-  const calls: Array<[string, number, boolean]> = [];
-  const results: string[] = [];
+  const send = vi.fn(async ({ text }: { text: string; index: number; isFirst: boolean }) => text);
+  const onResult = vi.fn();
   const result = await sendPayloadTextChunkSequence({
     chunks,
-    send: async ({ text, index, isFirst }) => {
-      calls.push([text, index, isFirst]);
-      return text;
-    },
-    onResult: (value) => {
-      results.push(value);
-    },
+    send,
+    onResult,
   });
-
-  expect(calls).toEqual([
-    ["one", 0, true],
-    ["two", 1, false],
+  expect(send.mock.calls).toEqual([
+    [{ text: "one", index: 0, isFirst: true }],
+    [{ text: "two", index: 1, isFirst: false }],
   ]);
-  expect(results).toEqual(chunks);
+  expect(onResult.mock.calls).toEqual(chunks.map((chunk) => [chunk]));
   expect(result).toBe("two");
 });
 
 it("treats the first non-empty URL as the first media send", async () => {
-  const calls: Array<{ text: string; mediaUrl: string; index: number; isFirst: boolean }> = [];
-
+  const send = vi.fn(async (input: { mediaUrl: string }) => input.mediaUrl);
   const result = await sendPayloadMediaSequence({
     text: "caption",
-    mediaUrls: ["", "https://example.com/image.png"],
-    send: async (input) => {
-      calls.push(input);
-      return input.mediaUrl;
-    },
+    mediaUrls: ["", image],
+    send,
   });
 
-  expect(calls).toEqual([
-    {
-      text: "caption",
-      mediaUrl: "https://example.com/image.png",
-      index: 1,
-      isFirst: true,
-    },
+  expect(send.mock.calls).toEqual([
+    [{ text: "caption", mediaUrl: image, index: 1, isFirst: true }],
   ]);
-  expect(result).toBe("https://example.com/image.png");
+  expect(result).toBe(image);
 });
 
 it.each([false, true])("separates fallback from media sends (hasMedia=%s)", async (hasMedia) => {
@@ -155,7 +143,7 @@ it.each([false, true])("separates fallback from media sends (hasMedia=%s)", asyn
   await expect(
     sendPayloadMediaSequenceOrFallback({
       text: "caption",
-      mediaUrls: hasMedia ? ["https://example.com/image.png"] : ["", ""],
+      mediaUrls: hasMedia ? [image] : ["", ""],
       send,
       sendNoMedia,
       fallbackResult: hasMedia ? undefined : "fallback-result",
@@ -186,11 +174,7 @@ it("does not duplicate a caption when a media sender returns undefined", async (
   >;
 
   await expect(
-    sendPayload(
-      { text: "caption", mediaUrl: "https://example.com/image.png" },
-      { sendMedia, sendText },
-      { text: "caption" },
-    ),
+    sendPayload({ text: "caption", mediaUrl: image }, { sendMedia, sendText }, { text: "caption" }),
   ).resolves.toBeUndefined();
   expect(sendMediaMock).toHaveBeenCalledOnce();
   expect(sendText).not.toHaveBeenCalled();
@@ -260,9 +244,7 @@ it("does not report callback-aware media sends twice", async () => {
 });
 
 it("preserves audioAsVoice on media fallback sends", async () => {
-  const sendMedia = vi.fn<
-    NonNullable<Parameters<typeof sendTextMediaPayload>[0]["adapter"]["sendMedia"]>
-  >(async () => sent("media"));
+  const sendMedia = vi.fn<NonNullable<Options["adapter"]["sendMedia"]>>(async () => sent("media"));
 
   await sendPayload(
     {
@@ -303,24 +285,37 @@ it("keeps the normalized deliverer from forwarding trustedLocalMedia", async () 
   });
 });
 
+it.each([
+  [{ mediaUrl: " \t", mediaUrls: [null, "", " \n"] }, [], ["caption"]],
+  [{ mediaUrl: null, mediaUrls: ["", image, " \t", null] }, [image], []],
+] as const)(
+  "delivers normalized replies without blank attachments: %j",
+  async (media, urls, texts) => {
+    const sendText = sendTextResult();
+    const sendMedia = vi.fn<NonNullable<Options["adapter"]["sendMedia"]>>(async () =>
+      sent("media"),
+    );
+    const deliver = createNormalizedOutboundDeliverer(async (payload) => {
+      await sendPayload(payload, { sendText, sendMedia });
+    });
+
+    await deliver({ text: "caption", ...media });
+
+    expect(sendMedia.mock.calls.map(([payload]) => payload.mediaUrl)).toEqual(urls);
+    expect(sendText.mock.calls.map(([payload]) => payload.text)).toEqual(texts);
+  },
+);
+
 it("marks media payloads as TTS supplements without treating spokenText alone as enough", () => {
-  const explicitTtsCommandPayload = {
-    mediaUrl: "file:///tmp/tts.mp3",
+  const payload = { mediaUrl: "file:///tmp/tts.mp3", spokenText: "read this" };
+  const mark = (options?: { visibleTextAlreadyDelivered: boolean }) =>
+    getReplyPayloadTtsSupplement(markReplyPayloadAsTtsSupplement(payload, "read this", options));
+  expect(getReplyPayloadTtsSupplement(payload)).toBeUndefined();
+  expect(mark()).toEqual({ spokenText: "read this" });
+  expect(mark({ visibleTextAlreadyDelivered: true })).toEqual({
     spokenText: "read this",
-  };
-
-  expect(getReplyPayloadTtsSupplement(explicitTtsCommandPayload)).toBeUndefined();
-
-  const marked = markReplyPayloadAsTtsSupplement(explicitTtsCommandPayload, "read this");
-
-  expect(getReplyPayloadTtsSupplement(marked)).toEqual({ spokenText: "read this" });
-  expect(
-    getReplyPayloadTtsSupplement(
-      markReplyPayloadAsTtsSupplement(explicitTtsCommandPayload, "read this", {
-        visibleTextAlreadyDelivered: true,
-      }),
-    ),
-  ).toEqual({ spokenText: "read this", visibleTextAlreadyDelivered: true });
+    visibleTextAlreadyDelivered: true,
+  });
 });
 
 it("strips visible content while keeping TTS supplement media fallback text", () => {
@@ -352,8 +347,58 @@ it("still reports content when trimmed text is blank but media exists", () => {
   ).toBe(true);
 });
 
+it.each(
+  [
+    { label: "empty", blank: "" },
+    { label: "space", blank: " " },
+    { label: "tab", blank: "\t" },
+    { label: "LF", blank: "\n" },
+    { label: "CRLF", blank: "\r\n" },
+    { label: "NBSP", blank: "\u00a0" },
+  ].flatMap(({ label, blank }) =>
+    ["single", "repeated", "mixed"].flatMap((shape) =>
+      [false, true].map((hasCaption) => ({ label, blank, shape, hasCaption })),
+    ),
+  ),
+)(
+  "delivers usable media for $label $shape (caption=$hasCaption)",
+  async ({ blank, shape, hasCaption }) => {
+    const first = "https://example.com/first.png";
+    const second = "https://example.com/second.png";
+    const mediaUrls =
+      shape === "single"
+        ? [blank]
+        : shape === "repeated"
+          ? [blank, blank]
+          : [blank, ` ${first} `, blank, ` ${first} `, ` ${second} `];
+    const originalUrls = [...mediaUrls];
+    const text = hasCaption ? "caption" : "";
+    const payload = { text, mediaUrl: ` ${image} `, mediaUrls };
+    const selected = resolveOutboundMediaUrls(payload);
+    if (shape === "mixed") {
+      expect(selected).toBe(mediaUrls);
+    } else {
+      expect(selected).toEqual([` ${image} `]);
+    }
+    const sendMedia = vi.fn(async () => undefined);
+    const sendText = vi.fn(async () => undefined);
+
+    await expect(deliverTextOrMediaReply({ payload, text, sendMedia, sendText })).resolves.toBe(
+      "media",
+    );
+
+    const expectedUrls = shape === "mixed" ? [first, first, second] : [image];
+    expect(sendMedia.mock.calls).toEqual(
+      expectedUrls.map((mediaUrl, index) => [
+        { mediaUrl, caption: index === 0 ? text : undefined },
+      ]),
+    );
+    expect(sendText).not.toHaveBeenCalled();
+    expect(mediaUrls).toEqual(originalUrls);
+  },
+);
+
 it.each([
-  ["media", "hello", ["https://a", "https://b"]],
   ["text", "visible reply", []],
   ["empty", "   ", []],
 ] as const)("deliverTextOrMediaReply: %s", async (result, text, mediaUrls) => {
@@ -368,14 +413,7 @@ it.each([
       sendMedia,
     }),
   ).resolves.toBe(result);
-  expect(sendMedia.mock.calls).toEqual(
-    result === "media"
-      ? [
-          [{ mediaUrl: "https://a", caption: "hello" }],
-          [{ mediaUrl: "https://b", caption: undefined }],
-        ]
-      : [],
-  );
+  expect(sendMedia).not.toHaveBeenCalled();
   expect(sendText.mock.calls).toEqual(result === "text" ? [["visible reply"]] : []);
 });
 
@@ -388,7 +426,7 @@ it("passes leading-caption metadata to async error handlers", async () => {
 
   await expect(
     sendMediaWithLeadingCaption({
-      mediaUrls: ["https://example.com/a.png", "https://example.com/b.png"],
+      mediaUrls: mediaPair,
       caption: "hello",
       send,
       onError,
@@ -397,14 +435,14 @@ it("passes leading-caption metadata to async error handlers", async () => {
 
   expect(onError).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
-      mediaUrl: "https://example.com/a.png",
+      mediaUrl: mediaPair[0],
       caption: "hello",
       index: 0,
       isFirst: true,
     }),
   );
   expect(send).toHaveBeenNthCalledWith(2, {
-    mediaUrl: "https://example.com/b.png",
+    mediaUrl: mediaPair[1],
     caption: undefined,
   });
 });
@@ -416,7 +454,7 @@ it("combines attachment links and forwards replyToId", async () => {
     deliverFormattedTextWithAttachments({
       payload: {
         text: "hello",
-        mediaUrls: ["https://example.com/a.png", "https://example.com/b.png"],
+        mediaUrls: mediaPair,
         replyToId: "r1",
       },
       send,
@@ -424,7 +462,7 @@ it("combines attachment links and forwards replyToId", async () => {
   ).resolves.toBe(true);
 
   expect(send).toHaveBeenCalledWith({
-    text: "hello\n\nAttachment: https://example.com/a.png\nAttachment: https://example.com/b.png",
+    text: "hello\n\nAttachment: https://a\nAttachment: https://b",
     replyToId: "r1",
   });
 });

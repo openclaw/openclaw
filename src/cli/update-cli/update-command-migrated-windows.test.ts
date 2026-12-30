@@ -19,9 +19,11 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
+import { writeFixtureJson } from "../cli-fixtures.test-support.js";
 import { createUpdateCliBaseSnapshot } from "./update-cli-config.test-support.js";
 import { createUpdateCommandExecutionGuards } from "./update-command-execution-guards.js";
 import { finishParams, updateResult } from "./update-command-maintenance-fixtures.test-support.js";
+import { withMigratedTerminalResult } from "./update-command-migrated-package.test-support.js";
 import type { MigratedUpdateFinalizationInput } from "./update-command-migrated-types.js";
 import { continueMigratedUpdateInFreshProcess } from "./update-command-migrated.js";
 import { readMigratedUpdateRunRow } from "./update-command-migrated.test-support.js";
@@ -30,7 +32,6 @@ import {
   UpdateCommandPendingRecoveryFailure,
 } from "./update-command-result.js";
 import { maybeStopManagedServiceBeforeMutableUpdate } from "./update-command-service-maintenance.js";
-import { withUpdateCommandTerminalResult } from "./update-command-terminal.js";
 
 const mocks = vi.hoisted(() => ({
   service: vi.fn<() => GatewayService>(),
@@ -71,7 +72,6 @@ beforeEach(() => {
   mockSystemAccountHome();
   mocks.enabled = true;
   const platform = vi.spyOn(process, "platform", "get").mockReturnValue(nativePlatform);
-  // The service is Windows-shaped; SQLite still opens files on the real host.
   for (const name of ["resolveExistingSqliteFileUri", "resolveImmutableSqliteFileUri"] as const) {
     const resolveUri = nodeSqlite[name];
     vi.spyOn(nodeSqlite, name).mockImplementation((pathname) =>
@@ -167,7 +167,6 @@ it.each([
       }
       recovery?.beginMutation();
       expect({ running, enabled: mocks.enabled }).toEqual({ running: false, enabled: false });
-      // Candidate Doctor publishes a schema the retained updater cannot open.
       await closeStateDatabaseForTest();
       const database = new DatabaseSync(resolveOpenClawStateSqlitePath());
       database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
@@ -201,26 +200,21 @@ it.each([
         expect(input.params.preManagedServiceStop).not.toHaveProperty(
           "windowsTaskAutoStartRecovery",
         );
-        await fs.writeFile(
-          input.resultPath,
-          JSON.stringify({
-            result: {
-              ...input.params.result,
-              ...(succeeded
-                ? { postUpdate: { plugins: { status: "warning" } } }
-                : { status: "error", reason: "plugin-convergence-failed" }),
-            },
-            terminalRunId: runId,
-            exitCode: succeeded ? 0 : 1,
-          }),
-        );
+        await writeFixtureJson(input.resultPath, {
+          result: {
+            ...input.params.result,
+            ...(succeeded
+              ? { postUpdate: { plugins: { status: "warning" } } }
+              : { status: "error", reason: "plugin-convergence-failed" }),
+          },
+          terminalRunId: runId,
+          exitCode: succeeded ? 0 : 1,
+        });
         if (succeeded) {
           mocks.enabled = true;
           running = true;
         }
         if (compensationRefusal) {
-          // The candidate restored autostart, but another owner replaced the
-          // task before the parent can compensate the failed terminal result.
           mocks.enabled = true;
           programArguments = [
             process.execPath,
@@ -269,17 +263,7 @@ it.each([
       const refusesBeforeReceipt = outcome === "launch failure" || replaced;
       const operation = refusesBeforeReceipt
         ? continueUpdate()
-        : withUpdateCommandTerminalResult(
-            async (registerRun) => {
-              registerRun(run);
-              const continued = await continueUpdate();
-              if (continued.preparedFailure) {
-                throw continued.preparedFailure;
-              }
-              return continued;
-            },
-            { json: true, onResult },
-          );
+        : withMigratedTerminalResult(run, continueUpdate, onResult);
       try {
         if (compensationRefusal) {
           const failure = await operation.catch((error: unknown) => error);
@@ -320,7 +304,6 @@ it.each([
       } finally {
         await recovery?.complete(false);
       }
-      // Windows cannot remove the fixture home while native state handles are open.
       expect(databases.filter((connection) => connection.isOpen)).toEqual([]);
     },
   );

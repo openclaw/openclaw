@@ -1,4 +1,3 @@
-// Tests queue policy parsing and admission decisions.
 import { describe, expect, it } from "vitest";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 
@@ -42,19 +41,16 @@ describe("resolveActiveRunQueueAction", () => {
     ).toBe("run-now");
   });
 
-  it.each(["steer", "followup", "collect"] as const)(
-    "enqueues %s turns behind queued followups",
-    (mode) => {
-      expect(
-        resolveActiveRunQueueAction({
-          hasQueuedFollowups: true,
-          isActive: true,
+  it("enqueues turns behind queued followups", () => {
+    expect(
+      resolveActiveRunQueueAction({
+        hasQueuedFollowups: true,
+        isActive: true,
 
-          shouldFollowup: mode === "steer" || mode === "followup" || mode === "collect",
-        }),
-      ).toBe("enqueue-followup");
-    },
-  );
+        shouldFollowup: true,
+      }),
+    ).toBe("enqueue-followup");
+  });
 
   it("runs reset-triggered turns immediately while another run is active", () => {
     expect(

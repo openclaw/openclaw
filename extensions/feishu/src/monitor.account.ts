@@ -3,26 +3,32 @@ import type * as Lark from "@larksuiteoapi/node-sdk";
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
 import {
   isRecord,
+  normalizeOptionalLowercaseString,
   normalizeOptionalString,
   readStringValue as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ClawdbotConfig, PluginRuntime, RuntimeEnv, HistoryEntry } from "../runtime-api.js";
 import { raceWithTimeoutAndAbort } from "./async.js";
-import {
-  handleFeishuMessage,
-  parseFeishuMessageEvent,
-  type FeishuMessageEvent,
-  type FeishuBotAddedEvent,
-} from "./bot.js";
+import { handleFeishuMessage } from "./bot.js";
 import { handleFeishuCardAction, type FeishuCardActionEvent } from "./card-action.js";
-import { maybeHandleFeishuQuickActionMenu } from "./card-ux-launcher.js";
-import { createEventDispatcher } from "./client.js";
+import { createFeishuCardInteractionEnvelope } from "./card-interaction.js";
+import { FEISHU_APPROVAL_REQUEST_ACTION } from "./card-ux-approval.js";
+import {
+  buildFeishuActionCard,
+  buildFeishuCardButton,
+  buildFeishuCardInteractionContext,
+} from "./card-ux-shared.js";
+import { resolveFeishuChatType } from "./chat-type.js";
+import { getChatInfo } from "./chat.js";
+import { createEventDispatcher, createFeishuClient } from "./client.js";
 import {
   claimUnprocessedFeishuMessage,
   hasProcessedFeishuMessage,
   warmupDedupFromPluginState,
 } from "./dedup.js";
+import type { FeishuBotAddedEvent, FeishuMessageEvent } from "./event-types.js";
 import { createFeishuDurableIngress } from "./feishu-ingress.js";
+import { parseFeishuMessageEvent } from "./message-content.js";
 import { applyBotIdentityState, startBotIdentityRecovery } from "./monitor.bot-identity.js";
 import { createFeishuDriveCommentNoticeHandler } from "./monitor.comment-notice-handler.js";
 import type { FeishuStatusSink } from "./monitor.js";
@@ -32,10 +38,14 @@ import { botOpenIds } from "./monitor.state.js";
 import { monitorWebhook, monitorWebSocket } from "./monitor.transport.js";
 import { createFeishuVcMeetingInvitedHandler } from "./monitor.vc-meeting-invited-handler.js";
 import { getFeishuRuntime } from "./runtime.js";
-import { getMessageFeishu } from "./send.js";
+import { getMessageFeishu, sendCardFeishu } from "./send.js";
 import { getFeishuSequentialKey } from "./sequential-key.js";
 import { createFeishuThreadBindingManager } from "./thread-bindings.js";
 import { normalizeFeishuEventChatType, type ResolvedFeishuAccount } from "./types.js";
+
+const FEISHU_QUICK_ACTION_CARD_TTL_MS = 10 * 60_000;
+
+const QUICK_ACTION_MENU_KEYS = new Set(["quick-actions", "quick_actions", "launcher"]);
 
 const FEISHU_REACTION_VERIFY_TIMEOUT_MS = 1_500;
 
@@ -75,15 +85,12 @@ export async function resolveReactionSyntheticEvent(
   const { resolveFeishuAccount } = await import("./accounts.js");
   const account = resolveFeishuAccount({ cfg, accountId });
   const reactionNotifications = account.config.reactionNotifications;
-  if (reactionNotifications === "off") {
-    return null;
-  }
-
-  if (event.operator_type === "app" || senderId === botOpenId) {
-    return null;
-  }
-
-  if (emoji === "Typing") {
+  if (
+    reactionNotifications === "off" ||
+    event.operator_type === "app" ||
+    senderId === botOpenId ||
+    emoji === "Typing"
+  ) {
     return null;
   }
 
@@ -96,9 +103,7 @@ export async function resolveReactionSyntheticEvent(
 
   const reactedMsg = await raceWithTimeoutAndAbort(
     getMessageFeishu({ cfg, messageId, accountId }),
-    {
-      timeoutMs: FEISHU_REACTION_VERIFY_TIMEOUT_MS,
-    },
+    { timeoutMs: FEISHU_REACTION_VERIFY_TIMEOUT_MS },
   )
     .then((result) => (result.status === "resolved" ? result.value : null))
     .catch(() => null);
@@ -111,7 +116,16 @@ export async function resolveReactionSyntheticEvent(
     return null;
   }
 
-  const resolvedChatType = normalizeFeishuEventChatType(event.chat_type) ?? reactedMsg.chatType;
+  const syntheticChatIdRaw = event.chat_id?.trim() || reactedMsg.chatId?.trim();
+  let resolvedChatType = normalizeFeishuEventChatType(event.chat_type) ?? reactedMsg.chatType;
+  if (!resolvedChatType && syntheticChatIdRaw) {
+    const chatInfo = await raceWithTimeoutAndAbort(
+      getChatInfo(createFeishuClient(account), syntheticChatIdRaw),
+      { timeoutMs: FEISHU_REACTION_VERIFY_TIMEOUT_MS },
+    ).catch(() => null);
+    resolvedChatType =
+      chatInfo?.status === "resolved" ? resolveFeishuChatType(chatInfo.value) : undefined;
+  }
   if (!resolvedChatType) {
     logger?.(
       `feishu[${accountId}]: skipping reaction ${emoji} on ${messageId} without chat type context`,
@@ -119,8 +133,6 @@ export async function resolveReactionSyntheticEvent(
     return null;
   }
 
-  const syntheticChatIdRaw = event.chat_id ?? reactedMsg.chatId;
-  const syntheticChatId = syntheticChatIdRaw?.trim() ? syntheticChatIdRaw : `p2p:${senderId}`;
   return {
     sender: {
       sender_id: {
@@ -131,12 +143,11 @@ export async function resolveReactionSyntheticEvent(
     },
     message: {
       message_id: `${messageId}:reaction:${emoji}:${crypto.randomUUID()}`,
-      // Synthetic IDs are local-only; replies and topic routing must retain the real message facts.
       reply_target_message_id: messageId,
       typing_target_message_id: messageId,
       ...(reactedMsg.rootId ? { root_id: reactedMsg.rootId } : {}),
       ...(reactedMsg.threadId ? { thread_id: reactedMsg.threadId } : {}),
-      chat_id: syntheticChatId,
+      chat_id: syntheticChatIdRaw || `p2p:${senderId}`,
       chat_type: resolvedChatType,
       message_type: "text",
       content: JSON.stringify({
@@ -200,8 +211,6 @@ function parseFeishuCardActionEventPayload(value: unknown): FeishuCardActionEven
   const unionId = firstString(operator.union_id, operatorUserId?.union_id);
   const tag = readString(action.tag);
   const actionValue = action.value;
-  // Prefer context.open_message_id (original card message) over value.open_message_id
-  // which may be a temporary card-action-c-* ID that is not a valid Feishu message ID.
   const openMessageId = firstString(context.open_message_id, value.open_message_id);
   const contextOpenId = firstString(context.open_id, openId);
   const contextUserId = firstString(context.user_id, userId);
@@ -246,11 +255,6 @@ type MonitorSingleAccountParams = {
   abortSignal?: AbortSignal;
   botOpenIdSource?: BotOpenIdSource;
   fireAndForget?: boolean;
-  /**
-   * Optional status sink for Feishu channel health. When provided, it is
-   * propagated to the event dispatcher for message recency and the transport
-   * layer for lifecycle status.
-   */
   statusSink?: FeishuStatusSink;
 };
 
@@ -472,36 +476,94 @@ export async function monitorSingleAccount(params: MonitorSingleAccountParams): 
             processingClaim: claim.kind === "claimed" ? claim.handle : undefined,
           });
 
-        const promise = maybeHandleFeishuQuickActionMenu({
-          cfg,
-          eventKey,
-          operatorOpenId,
-          runtime,
-          accountId,
-        })
-          .then(async (handledMenu) => {
-            if (handledMenu) {
-              if (claim.kind === "claimed") {
-                await claim.handle.commit();
-              }
-              return;
+        const promise = (async () => {
+          let handledMenu = false;
+          if (QUICK_ACTION_MENU_KEYS.has(normalizeOptionalLowercaseString(eventKey) ?? "")) {
+            const expiresAt = Date.now() + FEISHU_QUICK_ACTION_CARD_TTL_MS;
+            try {
+              const launcherContext = buildFeishuCardInteractionContext({
+                operatorOpenId,
+                expiresAt,
+                chatType: "p2p",
+              });
+              const approvalActions = [
+                {
+                  label: "New session",
+                  type: "primary",
+                  command: "/new",
+                  prompt: "Start a fresh session? This will reset the current chat context.",
+                },
+                {
+                  label: "Reset",
+                  type: "danger",
+                  command: "/reset",
+                  prompt: "Reset this session now? Any active conversation state will be cleared.",
+                },
+              ] as const;
+              await sendCardFeishu({
+                cfg,
+                to: `user:${operatorOpenId}`,
+                card: buildFeishuActionCard({
+                  title: "Quick actions",
+                  template: "indigo",
+                  content: "Run common actions without typing raw commands.",
+                  actions: [
+                    buildFeishuCardButton({
+                      label: "Help",
+                      value: createFeishuCardInteractionEnvelope({
+                        k: "quick",
+                        a: "feishu.quick_actions.help",
+                        q: "/help",
+                        c: launcherContext,
+                      }),
+                    }),
+                    ...approvalActions.map(({ label, type, command, prompt }) =>
+                      buildFeishuCardButton({
+                        label,
+                        type,
+                        value: createFeishuCardInteractionEnvelope({
+                          k: "meta",
+                          a: FEISHU_APPROVAL_REQUEST_ACTION,
+                          m: { command, prompt },
+                          c: launcherContext,
+                        }),
+                      }),
+                    ),
+                  ],
+                }),
+                accountId,
+              });
+              handledMenu = true;
+            } catch (err) {
+              runtime?.log(
+                `feishu[${accountId ?? "default"}]: failed to open quick-action launcher for ${operatorOpenId}: ${String(err)}`,
+              );
             }
-            if (!context.isAccountActive()) {
-              if (claim.kind === "claimed") {
-                claim.handle.release({
-                  error: new Error("feishu account stopped before menu dispatch"),
-                });
-              }
-              return;
-            }
-            return handleLegacyMenu();
-          })
-          .catch(async (err: unknown) => {
+          }
+          if (handledMenu) {
+            runtime?.log(
+              `feishu[${accountId ?? "default"}]: opened quick-action launcher for ${operatorOpenId}`,
+            );
             if (claim.kind === "claimed") {
               await claim.handle.commit();
             }
-            throw err;
-          });
+            return;
+          }
+          if (!context.isAccountActive()) {
+            if (claim.kind === "claimed") {
+              claim.handle.release({
+                error: new Error("feishu account stopped before menu dispatch"),
+              });
+            }
+            return;
+          }
+          return handleLegacyMenu();
+        })().catch(async (err: unknown) => {
+          if (claim.kind === "claimed") {
+            await claim.handle.commit();
+          }
+          throw err;
+        });
         context.trackTask(promise);
         if (fireAndForget) {
           promise.catch((err: unknown) => {
@@ -520,17 +582,13 @@ export async function monitorSingleAccount(params: MonitorSingleAccountParams): 
         ...context,
         handleMessage: handleFeishuMessage,
         resolveDebounceText: ({ event, botOpenId: messageBotOpenId }) =>
-          parseFeishuMessageEvent(event, messageBotOpenId).content,
+          parseFeishuMessageEvent(event, messageBotOpenId).commandSource!,
         hasProcessedMessage: hasProcessedFeishuMessage,
         getBotOpenId: (id) => botOpenIds.get(id),
         resolveSequentialKey: getFeishuSequentialKey,
       }),
-      "im.message.message_read_v1": async () => {
-        // Ignore read receipts
-      },
-      "im.chat.access_event.bot_p2p_chat_entered_v1": async () => {
-        // Ignore p2p chat entry notifications — no action needed
-      },
+      "im.message.message_read_v1": async () => {},
+      "im.chat.access_event.bot_p2p_chat_entered_v1": async () => {},
       "im.chat.member.bot.added_v1": (data) => handleBotMembership(data, "added"),
       "im.chat.member.bot.deleted_v1": (data) => handleBotMembership(data, "removed"),
       "drive.notice.comment_add_v1": createFeishuDriveCommentNoticeHandler(context),
@@ -596,7 +654,6 @@ export async function monitorSingleAccount(params: MonitorSingleAccountParams): 
       try {
         await durableIngress.stop();
       } finally {
-        // A claim can register its detached settlement while the account is closing.
         while (pendingTasks.size > 0) {
           await Promise.allSettled(pendingTasks);
         }

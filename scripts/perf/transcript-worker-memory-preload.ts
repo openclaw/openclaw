@@ -1,8 +1,7 @@
-// Benchmark-only observation: never loaded by the normal Gateway launcher.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmdirSync, writeFileSync } from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
-import { GCProfiler, getHeapStatistics } from "node:v8";
+import { GCProfiler, getHeapStatistics, writeHeapSnapshot } from "node:v8";
 import workerThreads, {
   isMainThread,
   MessagePort,
@@ -46,8 +45,6 @@ if (baselineOwners) {
   });
 }
 
-// Retained workers launch through another worker. Carry this private preload
-// through that owner too; do not modify production worker factories or limits.
 const NativeWorker = workerThreads.Worker;
 workerThreads.Worker = class extends NativeWorker {
   constructor(
@@ -56,7 +53,6 @@ workerThreads.Worker = class extends NativeWorker {
   ) {
     super(filename, {
       ...options,
-      // Native inheritance includes this preload and permits V8 flags rejected in explicit argv.
       execArgv:
         options.execArgv === undefined
           ? undefined
@@ -67,6 +63,10 @@ workerThreads.Worker = class extends NativeWorker {
           : {
               ...(options.env ?? process.env),
               ...(output ? { OPENCLAW_BENCH_WORKER_MEMORY_DIR: output } : {}),
+              ...(output ? { OPENCLAW_BENCH_WORKER_STARTED_AT: String(Date.now()) } : {}),
+              ...(process.env.OPENCLAW_BENCH_WORKER_SNAPSHOTS === "1"
+                ? { OPENCLAW_BENCH_WORKER_SNAPSHOTS: "1" }
+                : {}),
               ...(baselineOwners ? { OPENCLAW_BENCH_TRANSCRIPT_BASELINE_OWNERS: "1" } : {}),
             },
     });
@@ -114,6 +114,49 @@ if (
     "session-entries",
     "usage-cost",
   ]);
+  let lastKind = "";
+  let observedFirstTask = false;
+  const diagnosticStarted = Date.now();
+  if (process.env.OPENCLAW_BENCH_WORKER_SNAPSHOTS === "1") {
+    setInterval(() => {
+      if (Date.now() - diagnosticStarted < 90_000 || active || !lastKind) {
+        return;
+      }
+      const category =
+        lastKind === "usage-cost"
+          ? "usage"
+          : lastKind === "history-page"
+            ? "history"
+            : lastKind === "model-context" || lastKind === "transcript-hydration"
+              ? "context"
+              : "other";
+      const receipt = path.join(output, `snapshot-${category}.json`);
+      if (existsSync(receipt)) {
+        return;
+      }
+      const lock = path.join(output, ".snapshot-lock");
+      try {
+        mkdirSync(lock);
+      } catch {
+        return;
+      }
+      try {
+        if (existsSync(receipt)) {
+          return;
+        }
+        const before = sample();
+        const snapshot = writeHeapSnapshot(
+          path.join(output, `snapshot-${category}-${threadId}.heapsnapshot`),
+        );
+        writeFileSync(
+          receipt,
+          JSON.stringify({ threadId, lastKind, before, after: sample(), snapshot }),
+        );
+      } finally {
+        rmdirSync(lock);
+      }
+    }, 5_000).unref();
+  }
   let active:
     | {
         taskId: number;
@@ -172,6 +215,15 @@ if (
       ) {
         return;
       }
+      if (!observedFirstTask) {
+        observedFirstTask = true;
+        write({
+          kind: "startup",
+          startupElapsedMs: Date.now() - Number(process.env.OPENCLAW_BENCH_WORKER_STARTED_AT),
+          firstTaskKind: input.kind,
+          memory: sample(),
+        });
+      }
       drainGc();
       const before = sample();
       active = {
@@ -214,13 +266,12 @@ if (
           majorGcCount: active.majorGcCount,
           postMajorGcOldGenerationBytes: active.postMajorGcOldGenerationBytes,
         });
+        lastKind = active.kind;
         active = undefined;
       }
       return Reflect.apply(post, undefined, args);
     };
   };
-  // Observe the startup port before the worker entry attaches its listener, then
-  // follow the task port it transfers. Each native method keeps its own receiver.
   if (parentPort) {
     observePort(parentPort);
     parentPort.on("message", (message: unknown) => {

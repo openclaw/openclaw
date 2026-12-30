@@ -1,16 +1,21 @@
-// Auto-reply trigger harness builds trigger handling scenarios for tests.
 import { rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
-import { clearRuntimeAuthProfileStoreSnapshots } from "../../../src/agents/auth-profiles.js";
+import {
+  type AuthProfileStore,
+  clearRuntimeAuthProfileStoreSnapshots,
+} from "../../../src/agents/auth-profiles.js";
+import { saveAuthProfileStore } from "../../../src/agents/auth-profiles/store-runtime.js";
+import { bindPreparedModelRuntimeAuth } from "../../../src/agents/prepared-model-runtime-auth.js";
+import { createModelsTestOwner } from "../../../src/auto-reply/reply/commands-models.test-support.js";
 import { withFastReplyConfig } from "../../../src/auto-reply/reply/get-reply-fast-path.test-support.js";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../src/state/openclaw-agent-db-lifecycle.js";
+import { closeOpenClawStateDatabaseAsync } from "../../../src/state/openclaw-state-db-cache.js";
 import { captureEnv } from "../../../src/test-utils/env.js";
 
-// Avoid exporting vitest mock types (TS2742 under pnpm + d.ts emit).
 type AnyMock = any;
 type AnyMocks = Record<string, any>;
 
@@ -96,6 +101,7 @@ const DEFAULT_MODEL_CATALOG = [
     name: "Claude Opus 4.7 (OpenRouter)",
     contextWindow: 200000,
   },
+  { provider: "openai", id: "gpt-5.4", name: "GPT-5.4" },
   { provider: "openai", id: "gpt-5.5-mini", name: "GPT-5.5 mini" },
   { provider: "openai", id: "gpt-5.5", name: "GPT-5.5" },
   { provider: "openai", id: "gpt-5.5", name: "GPT-5.5 (Codex)" },
@@ -103,6 +109,7 @@ const DEFAULT_MODEL_CATALOG = [
 ];
 
 const modelCatalogMocks = getSharedMocks("openclaw.trigger-handling.model-catalog-mocks", () => ({
+  getPublishedOwner: vi.fn<() => ReturnType<typeof createModelsTestOwner> | undefined>(),
   loadManifestModelCatalog: vi.fn(() => DEFAULT_MODEL_CATALOG),
   readPreparedModelCatalog: vi.fn().mockResolvedValue(DEFAULT_MODEL_CATALOG),
 }));
@@ -112,8 +119,26 @@ const installModelCatalogMock = () =>
 
 installModelCatalogMock();
 
+export function seedTriggerAuthProfiles(
+  home: string,
+  cfg: OpenClawConfig,
+  store: AuthProfileStore,
+) {
+  const agentDir = join(home, ".openclaw", "agents", "main", "agent");
+  saveAuthProfileStore(store, agentDir);
+  const owner = createModelsTestOwner(cfg, DEFAULT_MODEL_CATALOG, {
+    agentDir,
+    workspaceDir: cfg.agents?.defaults?.workspace,
+  });
+  bindPreparedModelRuntimeAuth(owner, { store });
+  modelCatalogMocks.getPublishedOwner.mockReturnValue(owner);
+}
+
+// mock-isolation: Validate account selection against the test home's profiles without starting discovery.
 vi.doMock("../../../src/agents/prepared-model-catalog.js", () => ({
   getPreparedModelCatalogOwnerSnapshot: () => undefined,
+  getPublishedPreparedModelCatalogOwnerSnapshot: modelCatalogMocks.getPublishedOwner,
+  loadPublishedPreparedModelCatalogOwnerSnapshot: async () => modelCatalogMocks.getPublishedOwner(),
   materializePreparedModelCatalogOwner: (owner: object) => owner,
   readPreparedModelCatalog: (...args: unknown[]) =>
     modelCatalogMocks.readPreparedModelCatalog(...args),
@@ -221,11 +246,10 @@ afterAll(async () => {
     return;
   }
   await closeOpenClawAgentDatabasesAsync(suiteTempHomeRoot);
+  await closeOpenClawStateDatabaseAsync();
   try {
     rmSync(suiteTempHomeRoot, { recursive: true, force: true });
-  } catch {
-    // Best-effort temp cleanup only.
-  }
+  } catch {}
   suiteTempHomeRoot = "";
   suiteTempHomeId = 0;
 });
@@ -244,7 +268,6 @@ export async function withTempHome<T>(fn: (home: string) => Promise<T>): Promise
   setTempHomeEnv(home);
 
   try {
-    // Hard reset shared mocks so non-isolated runs don't inherit prior behavior.
     embeddedAgentMocks.runEmbeddedAgent.mockReset();
     embeddedAgentMocks.abortEmbeddedAgentRun.mockReset().mockReturnValue(false);
     embeddedAgentMocks.compactEmbeddedAgentSession.mockReset();
@@ -253,6 +276,7 @@ export async function withTempHome<T>(fn: (home: string) => Promise<T>): Promise
     modelFallbackMocks.runWithModelFallback.mockClear();
     return await fn(home);
   } finally {
+    modelCatalogMocks.getPublishedOwner.mockReset();
     snapshot.restore();
   }
 }
@@ -265,14 +289,11 @@ export function makeCfg(home: string): OpenClawConfig {
         models: {
           "anthropic/claude-haiku-4-5-20251001": {},
           "anthropic/claude-opus-4-7": {},
-          // Model selections execute through this harness's embedded runner.
           "openai/gpt-4.1-mini": { agentRuntime: { id: "openclaw" } },
           "openai/gpt-5.4": { agentRuntime: { id: "openclaw" } },
         },
         workspace: join(home, "openclaw"),
-        // Test harness: avoid 1s coalescer idle sleeps that dominate trigger suites.
         blockStreamingCoalesce: { idleMs: 1 },
-        // Trigger tests assert routing/authorization behavior, not delivery pacing.
         humanDelay: { mode: "off" },
       },
       entries: { main: {} },
@@ -345,36 +366,6 @@ export async function expectInlineCommandHandledAndStripped(params: {
   const prompt = lastCall?.[0]?.prompt ?? "";
   expect(prompt).not.toContain(params.stripToken);
   expect(text).toBe("ok");
-}
-
-export async function expectBareNewOrResetAcknowledged(params: {
-  home: string;
-  body: "/new" | "/reset";
-  getReplyFromConfig: typeof import("../../../src/auto-reply/reply/get-reply.js").getReplyFromConfig;
-}) {
-  const runEmbeddedAgentMock = getRunEmbeddedAgentMock();
-  runEmbeddedAgentMock.mockClear();
-  runEmbeddedAgentMock.mockResolvedValue({
-    payloads: [{ text: "hello" }],
-    meta: {
-      durationMs: 1,
-      agentMeta: { sessionId: "s", provider: "p", model: "m" },
-    },
-  });
-
-  const res = await params.getReplyFromConfig(
-    {
-      Body: params.body,
-      From: "+1003",
-      To: "+2000",
-      CommandAuthorized: true,
-    },
-    {},
-    makeCfg(params.home),
-  );
-  const text = Array.isArray(res) ? res[0]?.text : res?.text;
-  expect(text).toBe(params.body === "/reset" ? "✅ Session reset." : "✅ New session started.");
-  expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
 }
 
 function installTriggerHandlingE2eTestHooks() {

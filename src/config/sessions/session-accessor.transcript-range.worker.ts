@@ -9,6 +9,10 @@ import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-
 import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import { assertSqliteJsonlReadBudget } from "../../infra/sqlite-jsonl-budget.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import {
+  selectActiveTranscriptEventRows,
+  selectActiveTranscriptIdentityRows,
+} from "./session-accessor.sqlite-projection-read.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import type { TranscriptEntryAnchor, TranscriptTurnBoundary } from "./transcript-entry-anchor.js";
 import { transcriptEventJsonSql, transcriptEventNavigationSql } from "./transcript-payload.js";
@@ -76,7 +80,6 @@ function validateTerminalAncestry(params: {
   }
   const db = getSessionKysely(params.database);
   const depthLimit = Math.ceil(params.maxDepth);
-  // Bound anchor IDs must not normalize lone surrogates into a different stored ID.
   const admissionIsSqlText = toUSVString(params.admissionEntryId) === params.admissionEntryId;
   const terminalIsSqlText = toUSVString(params.terminalEntryId) === params.terminalEntryId;
   const postgres = isPostgresSqlConnection(params.database);
@@ -86,7 +89,6 @@ function validateTerminalAncestry(params: {
       .select(["event_id", "parent_id"])
       .where("session_id", "=", params.sessionId)
       .where("event_id", "=", params.terminalParentId)
-      // UNION deduplicates identities so cycles terminate within the existing depth budget.
       .union(
         query
           .selectFrom("transcript_event_identities as identity")
@@ -101,10 +103,10 @@ function validateTerminalAncestry(params: {
           ),
       )
       .$if(!postgres, (parents) =>
+        /* pg-sqlite-only: The !postgres branch bounds SQLite recursive CTEs. */
         parents.limit(Number.isSafeInteger(depthLimit) ? depthLimit : -1),
       ),
   );
-  // PostgreSQL bounds recursive consumption through its caller, not inside the CTE.
   const bounded = postgres
     ? ancestors.selectFrom((eb) =>
         eb
@@ -135,14 +137,12 @@ function validateTerminalAncestry(params: {
         .as("found"),
     ]),
   )!;
-  // The original walk checks a fetched parent at the start of its next iteration.
   if (ancestry.depth >= depthLimit) {
     return "too-large";
   }
   return ancestry.found === 1 ? "descendant" : "non-descendant";
 }
 
-/** Reads a closed turn through the caller's connection, such as an agent database worker's. */
 export function readClosedTranscriptTurnInDatabase(
   connection: EngineConnection,
   params: {
@@ -198,13 +198,7 @@ export function readClosedTranscriptTurnInDatabase(
       const readAnchor = (anchor: TranscriptEntryAnchor) =>
         executeSqliteQueryTakeFirstSync(
           connection,
-          db
-            .selectFrom("transcript_event_identities as identity")
-            .innerJoin("session_transcript_active_events as active", (join) =>
-              join
-                .onRef("active.session_id", "=", "identity.session_id")
-                .onRef("active.event_seq", "=", "identity.seq"),
-            )
+          selectActiveTranscriptIdentityRows({ db: connection })
             .innerJoin("transcript_rewrite_watermarks as rewrite", (join) =>
               join.onRef("rewrite.session_id", "=", "identity.session_id"),
             )
@@ -250,19 +244,12 @@ export function readClosedTranscriptTurnInDatabase(
       if (ancestry !== "descendant") {
         return { kind: ancestry } as const;
       }
-      const selected = db
-        .selectFrom("session_transcript_active_events as active")
-        .innerJoin("transcript_events as event", (join) =>
-          join
-            .onRef("event.session_id", "=", "active.session_id")
-            .onRef("event.seq", "=", "active.event_seq"),
-        )
+      const selected = selectActiveTranscriptEventRows({ db: connection })
         .where("active.session_id", "=", target.sessionId)
         .where("active.message_position", "is not", null)
         .where("active.message_position", ">=", params.boundary.admission.activeMessagePosition)
         .where("active.message_position", "<=", params.boundary.terminal.activeMessagePosition)
         .orderBy("active.message_position", "asc");
-      // Admit count and bytes in this snapshot before acquiring any selected body.
       try {
         assertSqliteJsonlReadBudget(
           connection,

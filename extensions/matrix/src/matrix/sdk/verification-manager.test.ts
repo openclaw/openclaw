@@ -99,7 +99,6 @@ describe("MatrixVerificationManager", () => {
       client: { getCrypto: () => crypto, getUserId: () => "@bot:example.org" },
       verificationManager: manager,
       recoveryKeyStore,
-      isRoomEncrypted: async () => false,
       downloadContent: async () => Buffer.alloc(0),
     });
     return { facade, recoveryKeyStore };
@@ -306,7 +305,6 @@ describe("MatrixVerificationManager", () => {
       confirmResolved = true;
     });
 
-    // Finish confirmation and trust while the protocol completion remains pending.
     await Promise.resolve();
     await Promise.resolve();
     expect(confirm).toHaveBeenCalledTimes(1);

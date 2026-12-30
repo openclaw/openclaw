@@ -2,9 +2,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  gatewayRequestError,
+  retryableGatewayError,
+} from "../../test-helpers/gateway-errors.test-support.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createGatewayHarness, sessionsResult } from "./session-capability.test-support.ts";
 import {
@@ -14,6 +19,7 @@ import {
   listRequest,
   queuedLists,
   rosterFixture,
+  rosterPage,
 } from "./session-roster-refresh.test-support.ts";
 
 const requireRecord = createRequireRecord("object", "expected-label");
@@ -29,12 +35,143 @@ function message(payload: Record<string, unknown>) {
 function resultFor(agentId: string, ts: number) {
   return sessionsResult([{ key: `agent:${agentId}:main`, kind: "direct", updatedAt: ts }], ts);
 }
-
 describe("session roster refresh", () => {
+  it("keeps the chat stream live and catches up the global roster after the reconnect reply", async () => {
+    const calls: string[] = [];
+    const h = coordinated((method) => {
+      calls.push(method);
+      return method === "sessions.list"
+        ? resultFor("main", 42)
+        : { subscribed: true, key: "agent:main:active" };
+    });
+    h.publish(false);
+    const release = holdReconnectReply(h.client, h.coordinator);
+    h.publish(true);
+    await h.sessions.subscribeMessages("agent:main:active");
+    expect(calls).toEqual(["sessions.messages.subscribe"]);
+    release();
+    await waitForFast(() => expect(h.sessions.state.result?.ts).toBe(42));
+    expect(calls).toEqual(["sessions.messages.subscribe", "sessions.subscribe", "sessions.list"]);
+  });
+
+  it("retires a held observer on disconnect even without a shared bootstrap queue", async () => {
+    const request = vi.fn(async (method: string) =>
+      method === "sessions.list" ? resultFor("main", 1) : { subscribed: true },
+    );
+    const client = createTestGatewayClient(request);
+    const { gateway, publish } = createGatewayHarness(client);
+    const { sessions } = ownRoster(gateway);
+    publish(false);
+    const release = holdReconnectReply(client);
+    publish(true);
+    await sessions.refresh({ agentId: "main", force: true });
+    expect(request.mock.calls).toHaveLength(1);
+    expect(request.mock.calls[0]?.[0]).toBe("sessions.list");
+    publish(false);
+    release();
+    await Promise.resolve();
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("holds an observer retry until the foreground reply releases", async () => {
+    vi.useFakeTimers();
+    let subscriptions = 0;
+    const h = coordinated((method) => {
+      if (method === "sessions.subscribe" && ++subscriptions === 1) {
+        throw retryableGatewayError("Observer temporarily unavailable");
+      }
+      return method === "sessions.list" ? resultFor("main", 1) : { subscribed: true };
+    });
+    h.coordinator.setForegroundRoute(null);
+    h.publish(false);
+    h.publish(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(subscriptions).toBe(1);
+    const release = holdReconnectReply(h.client, h.coordinator);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(subscriptions).toBe(1);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(subscriptions).toBe(2);
+  });
+
+  it("omits key filters on a one-shot read without support", async () => {
+    const request = vi.fn().mockResolvedValue(resultFor("main", 1));
+    const { sessions } = rosterFixture(request);
+    await sessions.list({ agentId: "main", excludeSubagentKeys: true, excludeCronKeys: true });
+    expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeCronKeys");
+    expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
+  });
+
+  it.each(["foreground", "managed"])(
+    "refreshes the %s list when an older Gateway moves a worker to the front",
+    async (mode) => {
+      vi.useFakeTimers();
+      const parent = { ...resultFor("main", 1).sessions[0]!, sessionId: "parent", updatedAt: 1 };
+      const worker = {
+        ...parent,
+        key: "agent:main:subagent:recent",
+        sessionId: "worker",
+        spawnedBy: parent.key,
+        updatedAt: 10,
+      };
+      const request = vi.fn().mockResolvedValue(rosterPage([parent], 2, 1));
+      const { sessions, watch, emitEvent, listRows, rows } = rosterFixture(request);
+      const query = { agentId: "main", limit: 1, excludeSubagentKeys: true };
+      const managed = { ...query, archivedFilter: "all" as const };
+      if (mode === "managed") {
+        watch(managed);
+        await sessions.refreshList({ ...managed, force: true });
+      } else {
+        await sessions.refresh({ ...query, force: true });
+      }
+      expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
+      request.mockResolvedValue(rosterPage([worker], 2, 1));
+      emitEvent(
+        changed({
+          reason: "patch",
+          sessionKey: worker.key,
+          session: worker,
+          ancestorSessions: [{ ...parent, updatedAt: 2 }],
+        }),
+      );
+      await advance(5000);
+      expect((mode === "managed" ? listRows(managed) : rows())?.[0]?.key).toBe(worker.key);
+    },
+  );
+
+  it("settles a rejected paged refresh without a subscriber", async () => {
+    const { sessions } = rosterFixture(vi.fn().mockRejectedValue(new Error("Read failed")));
+    const query = { archivedFilter: "all" as const, limit: 1, pageSize: 1 };
+    await sessions.refreshList({ ...query, force: true });
+    expect(sessions.listSnapshot(query)).toMatchObject({ loading: false, error: "Read failed" });
+  });
+
+  it.each([true, false])(
+    "retries the failed operation without mixing pages (replacement=%s)",
+    async (replacement) => {
+      const query = { agentId: "main", archivedFilter: "all" as const, limit: 1 };
+      const request = vi.fn().mockResolvedValue(rosterPage(resultFor("main", 1).sessions, 2, 1));
+      const { sessions, watch, listRows } = rosterFixture(request);
+      watch(query);
+      await sessions.refreshList({ ...query, force: true });
+      request.mockRejectedValueOnce(new Error("Fixture refresh failed"));
+      await sessions.refreshList({ ...query, append: !replacement, force: replacement });
+      expect(sessions.listSnapshot(query).error).toBe("Fixture refresh failed");
+      const last = { key: "agent:main:last", kind: "direct" as const };
+      request.mockResolvedValue({ ...sessionsResult([last], 2), hasMore: false, nextOffset: null });
+      await sessions.refreshList({ ...query, append: true });
+      expect(request.mock.lastCall?.[1]?.offset).toBe(replacement ? undefined : 1);
+      expect(listRows(query)?.map((row) => row.key)).toEqual(
+        replacement ? [last.key] : ["agent:main:main", last.key],
+      );
+      expect(sessions.listSnapshot(query).error).toBeNull();
+    },
+  );
+
   it("shares the initial child list across sidebar and chat observers", async () => {
     const initial = createDeferred<SessionsListResult>();
-    const row = { key: "agent:main:child", kind: "direct" as const };
-    const result = sessionsResult([row]);
+    const result = sessionsResult([{ key: "agent:main:child", kind: "direct" }]);
     const request = vi.fn().mockReturnValueOnce(initial.promise).mockResolvedValue(result);
     const { sessions, watch, resolveOnCleanup } = rosterFixture(request);
     resolveOnCleanup([initial, result]);
@@ -61,9 +198,9 @@ describe("session roster refresh", () => {
   it("reuses conditional sidebar rows while accepting fresh facets and query replacements", async () => {
     const row = {
       key: "agent:main:one",
+      kind: "direct" as const,
       sessionId: "one",
       label: "Original",
-      kind: "direct" as const,
     };
     const request = vi
       .fn()
@@ -72,25 +209,23 @@ describe("session roster refresh", () => {
     const query = { agentId: "main", rowMode: "sidebar" as const, archivedFilter: "all" as const };
     watch(query);
     await sessions.refreshList({ ...query, force: true });
+    const facets = {
+      totalCount: 17,
+      owners: [{ actor: { type: "human", id: "owner" }, label: "Fresh facet" }],
+    };
     request.mockResolvedValue({
       ...sessionsResult([], 2),
       count: 1,
       rowsRevision: "first",
       rowsUnchanged: true,
-      totalCount: 17,
-      owners: [{ actor: { type: "human", id: "owner" }, label: "Fresh facet" }],
+      ...facets,
     });
     await sessions.refreshList({ ...query, force: true });
     expect(request).toHaveBeenLastCalledWith(
       "sessions.list",
       expect.objectContaining({ ifRowsRevision: "delta:first" }),
     );
-    expect(listResult(query)).toMatchObject({
-      sessions: [row],
-      count: 1,
-      totalCount: 17,
-      owners: [{ actor: { type: "human", id: "owner" }, label: "Fresh facet" }],
-    });
+    expect(listResult(query)).toMatchObject({ sessions: [row], count: 1, ...facets });
     request.mockResolvedValue({
       ...sessionsResult([{ ...row, label: "Renamed" }], 3),
       rowsRevision: "next",
@@ -106,9 +241,7 @@ describe("session roster refresh", () => {
     "keeps the %s startup retry alive past three minutes and cancels it on disposal",
     async (owner) => {
       vi.useFakeTimers();
-      const pending = new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Agent is preparing its database",
+      const pending = gatewayRequestError("UNAVAILABLE", "Agent is preparing its database", {
         retryable: true,
         retryAfterMs: 7_000,
         details: { code: "agent-database-inspection-pending", agentId: "main" },
@@ -152,9 +285,7 @@ describe("session roster refresh", () => {
         async (method) => {
           if (method === "sessions.subscribe") {
             if (++subscriptions === 1 && recover) {
-              throw new GatewayRequestError({
-                code: "UNAVAILABLE",
-                message: "observer unavailable",
+              throw gatewayRequestError("UNAVAILABLE", "observer unavailable", {
                 retryable: true,
                 retryAfterMs: 100,
               });
@@ -186,6 +317,55 @@ describe("session roster refresh", () => {
       await advance();
       expect(reads).toBe(2);
       expect(sessions.state.result?.ts).toBe(2);
+    },
+  );
+
+  it.each(["same-client", "replacement-client", "new-profile"])(
+    "recovers %s with history only for an established scope",
+    async (kind) => {
+      vi.useFakeTimers();
+      const refreshed = createDeferred<SessionsListResult>();
+      let reads = 0;
+      const request = listRequest(() => (++reads === 1 ? resultFor("main", 1) : refreshed.promise));
+      const { client, coordinator, publish, update, hold, release, sessions, resolveOnCleanup } =
+        coordinated(request);
+      resolveOnCleanup([refreshed, resultFor("main", 2)]);
+      hold("agent:main:chat");
+      update({ selfUser: { id: "initial-profile" } });
+      await advance();
+      expect(reads).toBe(0);
+      release("agent:main:chat");
+      await advance();
+      expect(reads).toBe(1);
+      expect(sessions.canonicalListReady).toBe(true);
+
+      publish(false);
+      coordinator.synchronize({ client, connected: false });
+      const nextClient = kind === "same-client" ? client : createTestGatewayClient(request);
+      coordinator.synchronize({ client: nextClient, connected: true });
+      if (kind === "new-profile") {
+        update({ selfUser: { id: "different-profile" }, client: nextClient, phase: "connected" });
+      } else {
+        publish(true, nextClient);
+      }
+      await advance();
+      expect(coordinator.foregroundReady).toBe(false);
+      if (kind === "new-profile") {
+        expect(reads).toBe(1);
+        coordinator.setForegroundPane(
+          {},
+          { sessionKey: "agent:main:chat", client: nextClient, ready: true },
+        );
+        await advance();
+      }
+      expect(reads).toBe(2);
+      expect(sessions.canonicalListReady).toBe(false);
+      expect(sessions.presentation.result?.ts).toBe(kind === "same-client" ? 1 : undefined);
+      refreshed.resolve(resultFor("main", 2));
+      await advance();
+      expect(sessions.canonicalListReady).toBe(true);
+      expect(sessions.presentation.result?.ts).toBe(2);
+      expect(coordinator.foregroundReady).toBe(kind === "new-profile");
     },
   );
 
@@ -278,7 +458,6 @@ describe("session roster refresh", () => {
       }
       await explicitRefresh;
       await delayedExplicit;
-      // An explicit read subsumes an event still waiting for background admission.
       const revision = explicit === "readmission" ? 2 : 3;
       expect(reads).toBe(revision);
       expect(current).toMatchObject({
@@ -293,23 +472,22 @@ describe("session roster refresh", () => {
     async (owner) => {
       const managed = owner === "All";
       const archivedKey = "agent:main:archived-overlap";
-      const primaryRow = {
-        key: "agent:main:primary-only",
-        agentId: "main",
-        sessionId: "primary-only-session",
-        kind: "direct" as const,
-        archived: false,
-        updatedAt: 1,
-      };
+      const identity = { agentId: "main", kind: "direct" as const };
       const oldRow = {
+        ...identity,
         key: archivedKey,
-        agentId: "main",
         sessionId: "archived-overlap-session",
-        kind: "direct" as const,
         archived: managed,
         ...(managed ? { archivedAt: 5 } : {}),
         updatedAt: 10,
         label: "Earlier archived label",
+      };
+      const primaryRow = {
+        ...identity,
+        key: "agent:main:primary-only",
+        sessionId: "primary-only-session",
+        archived: false,
+        updatedAt: 1,
       };
       const newerRow = { ...oldRow, updatedAt: 20, label: "Newer archived label" };
       const latestRow = { ...oldRow, updatedAt: 30, label: "Latest All-query label" };
@@ -327,12 +505,7 @@ describe("session roster refresh", () => {
         includeDerivedTitles: false,
         includeLastMessage: false,
       };
-      const oldAll = {
-        ...sessionsResult([{ ...oldRow }, { ...primaryRow }], 10),
-        totalCount: 2,
-        hasMore: false,
-        nextOffset: null,
-      };
+      const oldAll = sessionsResult([{ ...oldRow }, { ...primaryRow }], 10);
       const delayed = createDeferred<typeof oldAll>();
       const allDispatched = createDeferred();
       let holdAll = true;
@@ -379,14 +552,7 @@ describe("session roster refresh", () => {
 
       delayed.resolve(oldAll);
       await older;
-      expect(listResult(completingQuery)).toMatchObject({
-        ts: 10,
-        count: 2,
-        totalCount: 2,
-        hasMore: false,
-        nextOffset: null,
-        sessions: [newerRow, primaryRow],
-      });
+      expect(listResult(completingQuery)?.sessions).toEqual([newerRow, primaryRow]);
       expect(listResult(searchQuery)).toBe(searchResult);
       if (managed) {
         expect(sessions.state.result).toBe(primary);
@@ -430,23 +596,22 @@ describe("session roster refresh", () => {
   });
 
   it.each([
-    { weakKind: "append", weakOptions: { offset: 25, append: true }, outcome: "rows" },
-    { weakKind: "background", weakOptions: { backgroundHydrate: true }, outcome: "error" },
+    ["append", { offset: 25, append: true }, false, "rows"],
+    ["background", { backgroundHydrate: true }, false, "error"],
+    ["append", { offset: 25, append: true }, true, "rows"],
+    ["background", { backgroundHydrate: true }, true, "rows"],
   ] as const)(
-    "keeps a queued Research replacement ahead of a later Work $weakKind after stale Work $outcome",
-    async ({ weakOptions, outcome }) => {
-      const workList = createDeferred<SessionsListResult>();
-      const researchList = createDeferred<SessionsListResult>();
-      const workResult = resultFor("work", 1);
+    "prioritizes Research over Work %s (options: %j, weak first: %s, stale outcome: %s)",
+    async (_weakKind, weakOptions, weakFirst, outcome) => {
+      const active = createDeferred<SessionsListResult>();
+      const replacement = createDeferred<SessionsListResult>();
       const researchResult = resultFor("research", 2);
-      const { request, sessions, watch, resolveOnCleanup, settle } = queuedLists({
-        work: workList,
-        research: researchList,
+      const { request, sessions, watch, settle, resolveOnCleanup } = queuedLists({
+        work: active,
+        research: replacement,
       });
-      const observed: Array<{
-        result: SessionsListResult | null;
-        error: string | null;
-      }> = [];
+      resolveOnCleanup([active, resultFor("work", 1)], [replacement, researchResult]);
+      const observed: Array<{ result: SessionsListResult | null; error: string | null }> = [];
       const unsubscribe = sessions.subscribe(({ result, error }) => {
         observed.push({ result, error });
       });
@@ -454,17 +619,20 @@ describe("session roster refresh", () => {
       const researchSettled = vi.fn();
       const weakSettled = vi.fn();
       const work = sessions.refresh({ agentId: "work", force: true }).then(workSettled);
-      const research = sessions.refresh({ agentId: "research", force: true }).then(researchSettled);
-      const weak = sessions
-        .refresh({ agentId: "work", limit: 25, force: true, ...weakOptions })
-        .then(weakSettled);
-      resolveOnCleanup([workList, workResult], [researchList, researchResult]);
+      const refreshResearch = () =>
+        sessions.refresh({ agentId: "research", force: true }).then(researchSettled);
+      const refreshWeak = () =>
+        sessions
+          .refresh({ agentId: "work", limit: 25, force: true, ...weakOptions })
+          .then(weakSettled);
+      const first = weakFirst ? refreshWeak() : refreshResearch();
+      const second = weakFirst ? refreshResearch() : refreshWeak();
       watch(unsubscribe);
-      settle(() => Promise.all([work, research, weak]));
+      settle(() => Promise.all([work, first, second]));
       if (outcome === "rows") {
-        workList.resolve(workResult);
+        active.resolve(resultFor("work", 1));
       } else {
-        workList.reject(new Error("stale Work failure"));
+        active.reject(new Error("stale Work failure"));
       }
       await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
       await waitForFast(() => expect(workSettled).toHaveBeenCalledOnce());
@@ -479,13 +647,15 @@ describe("session roster refresh", () => {
       ).toBe(false);
       expect(observed.some(({ error }) => error === "stale Work failure")).toBe(false);
 
-      researchList.resolve(researchResult);
-      await Promise.all([research, weak]);
+      replacement.resolve(researchResult);
+      await Promise.all([first, second]);
       expect(researchSettled).toHaveBeenCalledOnce();
       expect(weakSettled).toHaveBeenCalledOnce();
-      expect(sessions.state.agentId).toBe("research");
-      expect(sessions.state.result).toStrictEqual(researchResult);
-      expect(sessions.state.error).toBeNull();
+      expect(sessions.state).toMatchObject({
+        agentId: "research",
+        result: researchResult,
+        error: null,
+      });
     },
   );
 
@@ -511,43 +681,11 @@ describe("session roster refresh", () => {
       initialList.resolve(sessionsResult([], 1));
       await Promise.all([active, queued, remembered]);
       expect(request).toHaveBeenCalledTimes(2);
-      expect(sessions.state.loading).toBe(false);
-      expect(sessions.state.result?.sessions).toEqual(refreshed.sessions);
-      expect(sessions.state.error).toBeNull();
-    },
-  );
-
-  it.each([
-    { weakKind: "append", weakOptions: { offset: 25, append: true } },
-    { weakKind: "background", weakOptions: { backgroundHydrate: true } },
-  ] as const)(
-    "lets a foreground replacement supersede an already queued $weakKind",
-    async ({ weakOptions }) => {
-      const activeList = createDeferred<SessionsListResult>();
-      const researchList = createDeferred<SessionsListResult>();
-      const researchResult = resultFor("research", 2);
-      const { request, sessions, resolveOnCleanup, settle } = queuedLists({
-        work: activeList,
-        research: researchList,
+      expect(sessions.state).toMatchObject({
+        loading: false,
+        result: { sessions: refreshed.sessions },
+        error: null,
       });
-      const active = sessions.refresh({ agentId: "work", force: true });
-      const weak = sessions.refresh({
-        agentId: "work",
-        limit: 25,
-        force: true,
-        ...weakOptions,
-      });
-      const research = sessions.refresh({ agentId: "research", force: true });
-      resolveOnCleanup([activeList, sessionsResult([], 1)], [researchList, researchResult]);
-      settle(() => Promise.all([active, weak, research]));
-      activeList.resolve(sessionsResult([], 1));
-      await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
-      expect(request.mock.calls[1]?.[1]).toMatchObject({ agentId: "research" });
-
-      researchList.resolve(researchResult);
-      await Promise.all([active, weak, research]);
-      expect(sessions.state.agentId).toBe("research");
-      expect(sessions.state.result).toStrictEqual(researchResult);
     },
   );
 
@@ -558,10 +696,8 @@ describe("session roster refresh", () => {
     const initialList = createDeferred<SessionsListResult>();
     const replacementList = createDeferred<SessionsListResult>();
     const initialResult = resultFor("initial", 1);
-    const writerResult = resultFor("writer", 2);
-    const researchResult = resultFor("research", 3);
-    const replacementResult = superseded ? researchResult : writerResult;
     const normalizedAgentId = nextAgentId.trim();
+    const replacementResult = resultFor(normalizedAgentId, superseded ? 3 : 2);
     const { request, sessions, resolveOnCleanup, settle } = queuedLists({
       initial: initialList,
       [normalizedAgentId]: replacementList,
@@ -575,16 +711,36 @@ describe("session roster refresh", () => {
     initialList.resolve(initialResult);
     await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
     replacementList.resolve(replacementResult);
-    const [writerOutcome, replacementOutcome] = await Promise.all([writer, replacement]);
-
-    expect(writerOutcome).toBeUndefined();
-    expect(replacementOutcome).toBeUndefined();
-    expect(sessions.state.agentId).toBe(normalizedAgentId);
-    expect(sessions.state.result).toStrictEqual(replacementResult);
+    await expect(Promise.all([writer, replacement])).resolves.toEqual([undefined, undefined]);
+    expect(sessions.state).toMatchObject({ agentId: normalizedAgentId, result: replacementResult });
     expect(request.mock.calls.map(([, params]) => params?.agentId)).toEqual([
       "initial",
       normalizedAgentId,
     ]);
+  });
+
+  it("settles a confirmed settings change while the open chat holds background reads", async () => {
+    const key = "agent:main:chat";
+    const row = { key, kind: "direct" as const, sessionId: "chat-session", updatedAt: 1 };
+    const list = vi.fn(() => sessionsResult([{ ...row, model: "next", updatedAt: 2 }], 2));
+    list.mockReturnValueOnce(sessionsResult([{ ...row, model: "previous" }], 1));
+    const { hold, sessions } = coordinated((method) => {
+      if (method === "sessions.patch") {
+        return { ok: true, key, path: "", entry: { ...row, updatedAt: 2 } };
+      }
+      return method === "sessions.list" ? list() : { subscribed: true };
+    });
+    await sessions.refresh({ agentId: "main", force: true });
+    // No pane reports ready, as when the chat moves to the dock or loses its presented slot.
+    hold(key);
+
+    const settled = vi.fn();
+    void sessions.patch(key, { model: "example/next" }, { agentId: "main" }).then(settled, settled);
+
+    await waitForFast(() => expect(settled).toHaveBeenCalledOnce());
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: true, key }));
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(sessions.state.result?.sessions[0]?.model).toBe("next");
   });
 
   it("settles coalesced refresh callers without waiting for a later replacement", async () => {
@@ -620,8 +776,7 @@ describe("session roster refresh", () => {
     await waitForFast(() => expect(coalescedSettled).toHaveBeenCalledTimes(2));
 
     expect(coalescedSettled.mock.calls).toEqual([[undefined], [undefined]]);
-    expect(sessions.state.result).toBeNull();
-    expect(sessions.state.loading).toBe(true);
+    expect(sessions.state).toMatchObject({ result: null, loading: true });
     expect(request.mock.calls.map(([, params]) => params?.agentId)).toEqual([
       "initial",
       "coalesced",
@@ -630,8 +785,7 @@ describe("session roster refresh", () => {
     const laterResult = sessionsResult([], 3);
     laterList.resolve(laterResult);
     await expect(later).resolves.toBeUndefined();
-    expect(sessions.state.result?.ts).toBe(3);
-    expect(sessions.state.loading).toBe(false);
+    expect(sessions.state).toMatchObject({ result: { ts: 3 }, loading: false });
   });
 
   it.each(["disconnect", "same-client reconnect", "replacement-client reconnect", "dispose"])(

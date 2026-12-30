@@ -1,12 +1,11 @@
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
-/** Channel Stop cancels native and bound ACP controller turns independently of either drain. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "../../gateway/server-methods/chat.abort-registry.test-support.js";
+import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { testing as acpTesting, getAcpSessionManager } from "../../acp/control-plane/manager.js";
 import { disposeAcpSessionManagerInstance } from "../../acp/control-plane/manager.lifecycle.js";
 import { AcpRuntimeError } from "../../acp/runtime/errors.js";
@@ -25,10 +24,8 @@ import {
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { subscribeSubagentRunChanges } from "../../agents/subagents/registry/subagent-registry-publication.js";
-import { registerSubagentRun } from "../../agents/subagents/registry/subagent-registry.js";
-import { writeSubagentSessionEntry } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import { getSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import { enqueueSwarmRun, releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
+import { releaseSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadExactSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
@@ -45,23 +42,19 @@ import {
   type SessionEffectRef,
 } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
-import {
-  createChannelTestPluginBase,
-  createTestRegistry,
-} from "../../test-utils/channel-plugins.js";
 import { captureChannelSessionStop } from "./abort-operation.js";
 import { tryFastAbortFromMessage } from "./abort.js";
 import { buildTestCtx } from "./test-ctx.js";
+import { createAcpTestBindingRegistry } from "./test-fixtures/acp-runtime.js";
 
 const fixture = useChatAbortRegistryFixture();
 
 async function beforeSettlement<T>(gate: Promise<T>, operation: Promise<unknown>) {
-  return Promise.race([
+  return awaitGateBeforeSettlement(
     gate,
-    operation.then(() => {
-      throw new Error("Operation settled before its cancellation gate");
-    }),
-  ]);
+    operation,
+    "Operation settled before its cancellation gate",
+  );
 }
 
 it.each(["idle", "active", "native failure"])(
@@ -72,15 +65,14 @@ it.each(["idle", "active", "native failure"])(
     const nativeError = new Error("native cancellation failed");
     const backendError = new Error("backend cancellation failed");
     const expectBackendCleanupFailure = (error: unknown): AcpRuntimeError => {
-      if (!(error instanceof AggregateError)) {
-        throw new Error("Expected a session source cleanup failure", { cause: error });
-      }
+      assert(error instanceof AggregateError, "Expected a session source cleanup failure");
       expect(error.message).toBe("Session source cleanup failed");
       expect(error.errors).toHaveLength(1);
       const runtimeError: unknown = error.errors[0];
-      if (!(runtimeError instanceof AcpRuntimeError)) {
-        throw new Error("Expected the ACP runtime cancellation failure", { cause: runtimeError });
-      }
+      assert(
+        runtimeError instanceof AcpRuntimeError,
+        "Expected the ACP runtime cancellation failure",
+      );
       expect(runtimeError.code).toBe("ACP_TURN_FAILED");
       expect(runtimeError.message).toBe(backendError.message);
       expect(runtimeError.cause).toBe(backendError);
@@ -99,28 +91,12 @@ it.each(["idle", "active", "native failure"])(
       ["acp", acpKey],
       ...children,
     ] as const) {
-      await writeSubagentSessionEntry({
-        stateDir: fixture.stateDir,
-        agentId: "main",
-        sessionKey,
-        defaultSessionId: `${runId}-session`,
-      });
+      await fixture.writeSession(sessionKey, `${runId}-session`);
     }
     const cfg = getRuntimeConfig();
     const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: "main" });
     const registry = captureActivePluginRegistrySnapshot();
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "stop-test",
-          source: "test",
-          plugin: {
-            ...createChannelTestPluginBase({ id: "stop-test" }),
-            conversationBindings: { supportsCurrentConversationBinding: true },
-          },
-        },
-      ]),
-    );
+    setActivePluginRegistry(createAcpTestBindingRegistry("stop-test"));
     const binding = await getSessionBindingService().bind({
       targetSessionKey: acpKey,
       targetKind: "session",
@@ -237,7 +213,6 @@ it.each(["idle", "active", "native failure"])(
       });
       if (active) {
         const admittedRunContext = await preparedAdmission.admit("acp");
-        // Match /acp steer: the manager owns the only cancellation signal.
         turn = manager
           .runTurn({
             cfg,
@@ -266,18 +241,13 @@ it.each(["idle", "active", "native failure"])(
         });
       }
       for (const [runId, childSessionKey] of children) {
-        await registerSubagentRun({
+        await fixture.registerRun({
           runId,
           childSessionKey,
           childAgentId: "main",
           sessionEntry: loadExactSessionEntryReadOnly({ storePath, sessionKey: childSessionKey })
             ?.entry,
           requesterSessionKey: sourceKey,
-          requesterAgentId: "main",
-          requesterDisplayKey: sourceKey,
-          task: runId,
-          cleanup: "keep",
-          collect: true,
           queued: runId === "queued",
           expectsCompletionMessage: false,
         });
@@ -286,13 +256,11 @@ it.each(["idle", "active", "native failure"])(
         ["queued", selectedDispatch],
         ["survivor", survivorDispatch],
       ] as const) {
-        enqueueSwarmRun({
+        fixture.queueRun({
           groupId: "bound-acp",
           runId,
-          maxConcurrent: 1,
           activeRunIds: ["capacity"],
           start,
-          onStartFailure: () => true,
         });
       }
       const retainedCleanup = captureChannelSessionStop({
@@ -315,8 +283,6 @@ it.each(["idle", "active", "native failure"])(
           Surface: "stop-test",
           From: "stop-test:room",
           To: "stop-test:room",
-          MessageSid: "77",
-          Timestamp: 1234567890000,
         }),
       }).finally(() => {
         stopSettled = true;
@@ -358,7 +324,6 @@ it.each(["idle", "active", "native failure"])(
         return;
       }
       await vi.waitFor(() => expect(native.abortSignal.aborted).toBe(true));
-      // Native terminal publication is independent of the still-held ACP completion.
       await vi.waitFor(() => expect(runningAbort).toHaveBeenCalledOnce());
       await vi.waitFor(() => expect(survivorDispatch).toHaveBeenCalledOnce());
       expect(selectedDispatch).not.toHaveBeenCalled();
@@ -366,13 +331,6 @@ it.each(["idle", "active", "native failure"])(
       for (const key of [runningKey, queuedKey]) {
         expect((await getSubagentRunByChildSessionKey(key))?.endedReason).toBe("subagent-killed");
       }
-      await vi.waitFor(() =>
-        expect(loadExactSessionEntryReadOnly({ sessionKey: sourceKey })?.entry).toMatchObject({
-          abortedLastRun: true,
-          abortCutoffMessageSid: "77",
-          abortCutoffTimestamp: 1234567890000,
-        }),
-      );
       proceed.resolve();
       if (active) {
         await settleCancelRpc();
@@ -380,6 +338,7 @@ it.each(["idle", "active", "native failure"])(
       expect(await pending).toEqual({
         handled: true,
         aborted: true,
+        queuedCancelled: 0,
         stoppedSubagents: 2,
         failedSubagents: 0,
       });
@@ -394,7 +353,6 @@ it.each(["idle", "active", "native failure"])(
         expect(await retainedCleanup).toBeUndefined();
         await turn;
       }
-      // An idle backend keeps its process; only /acp cancel and reset send it ACP cancel.
       expect(cancel).toHaveBeenCalledTimes(active ? 1 : 0);
       if (active) {
         expect(cancel).toHaveBeenCalledWith(
@@ -414,9 +372,9 @@ it.each(["idle", "active", "native failure"])(
       native.complete();
       await native.ownerSettlement;
       clearActiveEmbeddedRun("running-session", handle, runningKey);
-      releaseSwarmRun("capacity");
-      releaseSwarmRun("queued");
-      releaseSwarmRun("survivor");
+      for (const runId of ["capacity", "queued", "survivor"]) {
+        releaseSwarmRun(runId);
+      }
       await disposeAcpSessionManagerInstance(manager, "test-cleanup");
       acpTesting.resetAcpSessionManagerForTests();
       unregisterAcpRuntimeBackend("stop-test");

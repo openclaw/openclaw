@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-/** Prepares and submits bounded issue content to openclaw/openclaw. */
 import { createHash } from "node:crypto";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 
@@ -52,7 +51,6 @@ export type GithubIssueReconcileHooks = {
 
 export type GithubIssueSubmitHooks = GithubIssueReconcileHooks & {
   afterAuthPreflight?: () => Promise<void> | void;
-  /** Prepare asynchronously, then return the synchronous authority and submission claim. */
   beforeIssueCreate?: () => Promise<() => undefined> | (() => undefined);
 };
 
@@ -76,7 +74,6 @@ function boundUtf8(value: string, maxBytes: number): string {
   return `${truncateUtf8Prefix(value, Math.max(0, maxBytes - suffixBytes))}${GITHUB_BODY_TRUNCATED_SUFFIX}`;
 }
 
-/** Builds an exact browser fallback when its encoded request stays within a safe bound. */
 function prepareGithubIssueBrowserFallback(
   title: string,
   body: string,
@@ -89,7 +86,6 @@ function prepareGithubIssueBrowserFallback(
   return { status: "available", url };
 }
 
-/** Bounds sanitized content and adds the stable marker used for reconciliation. */
 export function prepareGithubIssue(input: { body: string; title: string }) {
   const title = boundUtf8(input.title, GITHUB_ISSUE_TITLE_MAX_BYTES);
   const boundedBody = boundUtf8(input.body, GITHUB_ISSUE_BODY_MAX_BYTES);
@@ -134,13 +130,10 @@ function createdIssueUrl(value: unknown): string | undefined {
     ) {
       return url.toString();
     }
-  } catch {
-    // Callers only receive validated issue URLs.
-  }
+  } catch {}
   return undefined;
 }
 
-/** Looks up one exact prepared issue without creating or mutating remote state. */
 export async function reconcileGithubIssue(
   issue: PreparedGithubIssue,
   runGh: RunGithubCli = runGithubCli,
@@ -214,8 +207,11 @@ async function submitGithubIssueOnce(
         : "authentication-unavailable",
     );
   }
+  const existing = await reconcileGithubIssue(issue, runGh, hooks);
+  if (existing.status === "created") {
+    return existing;
+  }
   const commitIssueCreate = await hooks.beforeIssueCreate?.();
-  // The caller's live authority and durable claim must not yield before child creation.
   commitIssueCreate?.();
   const created = await runGh(
     [
@@ -258,8 +254,6 @@ async function submitGithubIssueOnce(
       httpStatus === 401 ? "authentication-unavailable" : "transport-unavailable",
     );
   }
-  // Once creation starts, a lost response can still hide a created issue. Only exact marker
-  // reconciliation may resolve that ambiguity; a browser fallback could duplicate the report.
   const reconciled = await reconcileGithubIssue(issue, runGh, hooks).catch(() => ({
     status: "unavailable" as const,
   }));
@@ -268,14 +262,11 @@ async function submitGithubIssueOnce(
     : { reason: "creation-outcome-unknown", status: "outcome-unknown" };
 }
 
-/** Coalesces unguarded callers; guarded callers own a durable pre-create reservation. */
 export function submitGithubIssue(
   issue: PreparedGithubIssue,
   runGh: RunGithubCli = runGithubCli,
   hooks: GithubIssueSubmitHooks = {},
 ): Promise<GithubIssueSubmitResult> {
-  // A successor reservation must execute its own guard, never inherit an expired
-  // owner's in-flight promise. The caller's pre-create CAS owns deduplication.
   if (hooks.beforeIssueCreate) {
     return submitGithubIssueOnce(issue, runGh, hooks);
   }
@@ -333,9 +324,7 @@ async function runGithubCli(
       errorCode = error.code ?? "SPAWN_FAILED";
     });
     child.on("close", settle);
-    child.stdin.on("error", () => {
-      // Process status owns the closed failure reason.
-    });
+    child.stdin.on("error", () => {});
     const timeout = setTimeout(() => {
       errorCode = "ETIMEDOUT";
       child.kill("SIGKILL");
@@ -343,8 +332,7 @@ async function runGithubCli(
       child.stdout.destroy();
       child.unref();
       settle(null);
-    }, GITHUB_ISSUE_CREATE_TIMEOUT_MS);
-    timeout.unref?.();
+    }, GITHUB_ISSUE_CREATE_TIMEOUT_MS).unref();
     child.stdin.end(options.input);
   });
 }

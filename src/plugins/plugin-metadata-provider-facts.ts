@@ -4,9 +4,11 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import officialExternalProviderCatalog from "../../scripts/lib/official-external-provider-catalog.json" with { type: "json" };
+import { MANIFEST_KEY } from "../compat/legacy-names.js";
+import { normalizeManifestProviderEndpoints } from "./manifest-capability-normalizers.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginManifestProviderEndpoint } from "./manifest.js";
-import { listOfficialExternalProviderEndpointManifests } from "./official-external-provider-endpoints.js";
 import type {
   PluginProviderAuthAliasCandidate,
   PluginProviderAuthContribution,
@@ -37,30 +39,6 @@ export function normalizePluginProviderBaseUrl(value: string): string | undefine
   return normalizeOptionalLowercaseString(url.toString().replace(/\/+$/, ""));
 }
 
-function hostMatchesSuffix(host: string, suffix: string): boolean {
-  if (!suffix) {
-    return false;
-  }
-  return suffix.startsWith(".") || suffix.startsWith("-")
-    ? host.endsWith(suffix)
-    : host === suffix || host.endsWith(`.${suffix}`);
-}
-
-/** Matches endpoint facts normalized by their metadata or catalog preparation owner. */
-export function matchesPluginProviderEndpoint(
-  endpoint: PluginManifestProviderEndpoint,
-  params: {
-    host: string;
-    normalizedBaseUrl?: string;
-  },
-): boolean {
-  return (
-    (endpoint.hosts ?? []).includes(params.host) ||
-    (endpoint.hostSuffixes ?? []).some((suffix) => hostMatchesSuffix(params.host, suffix)) ||
-    Boolean(params.normalizedBaseUrl && endpoint.baseUrls?.includes(params.normalizedBaseUrl))
-  );
-}
-
 export function prepareProviderEndpoints(
   value: readonly PluginManifestProviderEndpoint[] | undefined,
 ): PluginManifestProviderEndpoint[] {
@@ -82,7 +60,6 @@ export function prepareProviderEndpoints(
   return endpoints;
 }
 
-/** Prepares package alias candidates without capturing current workspace trust. */
 export function buildPluginMetadataProviderAuthAliases(plugins: readonly PluginManifestRecord[]) {
   const aliases = new Map<string, PluginProviderAuthAliasCandidate[]>();
   let order = 0;
@@ -127,7 +104,14 @@ export function buildPluginMetadataProviderFacts(
   plugins: readonly PluginManifestRecord[],
   enabledPluginIds?: ReadonlySet<string>,
 ) {
-  const providerEndpoints = [...plugins, ...listOfficialExternalProviderEndpointManifests()]
+  const providerEndpoints = [
+    ...plugins,
+    ...officialExternalProviderCatalog.entries.flatMap((entry) => {
+      const manifest = entry[MANIFEST_KEY];
+      const catalogEndpoints = normalizeManifestProviderEndpoints(manifest.providerEndpoints);
+      return catalogEndpoints ? [{ ...manifest, providerEndpoints: catalogEndpoints }] : [];
+    }),
+  ]
     .flatMap((plugin) => prepareProviderEndpoints(plugin.providerEndpoints))
     .filter((endpoint) => isPluginProviderEndpointClass(endpoint.endpointClass));
   const providerRequests = new Map(
@@ -137,9 +121,26 @@ export function buildPluginMetadataProviderFacts(
     ]),
   );
   const providerAuthContributions: PluginProviderAuthContribution[] = [];
+  const providerNames = new Map<string, string>();
   const providersManagingOwnAvailability = new Set<string>();
   const selectedProviders = new Set<string>();
   for (const plugin of plugins) {
+    const declared = new Set(
+      [
+        ...plugin.providers,
+        ...plugin.cliBackends,
+        ...Object.keys(plugin.modelCatalog?.providers ?? {}),
+        ...(plugin.contracts?.decisionProviders ?? []),
+        ...(plugin.contracts?.mediaUnderstandingProviders ?? []),
+        ...(plugin.contracts?.realtimeTranscriptionProviders ?? []),
+      ].map(normalizeProviderId),
+    );
+    for (const [rawProvider, name] of Object.entries(plugin.providerNames ?? {})) {
+      const provider = normalizeProviderId(rawProvider);
+      if (declared.has(provider) && !providerNames.has(provider)) {
+        providerNames.set(provider, name);
+      }
+    }
     if (enabledPluginIds?.has(plugin.id)) {
       for (const rawProvider of plugin.providers) {
         const provider = normalizeProviderId(rawProvider);
@@ -152,7 +153,6 @@ export function buildPluginMetadataProviderFacts(
         }
       }
     }
-    // Package declarations are stable; readers still decide eligibility against current config.
     const envProviders = (plugin.setup?.providers ?? []).filter(
       (provider) => provider.envVars?.length,
     );
@@ -176,6 +176,7 @@ export function buildPluginMetadataProviderFacts(
     providerEndpoints,
     providerRequests,
     providerAuthContributions,
+    providerNames,
     providersManagingOwnAvailability,
     modelIdNormalizationPolicies: collectManifestModelIdNormalizationPolicies(plugins),
     providerAuthAliases: buildPluginMetadataProviderAuthAliases(plugins),

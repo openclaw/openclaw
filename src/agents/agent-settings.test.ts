@@ -1,13 +1,8 @@
-/** Tests agent compaction settings and small-context auto-compaction guards. */
 import { describe, expect, it, vi } from "vitest";
-import { shouldCompact } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { AgentCompactionConfig } from "../config/types.agent-defaults.js";
 import {
-  applyAgentAutoCompactionGuard as applyGuard,
   applyAgentCompactionSettingsFromConfig as applySettings,
   DEFAULT_AGENT_COMPACTION_RESERVE_TOKENS_FLOOR as reserveFloor,
-  isSilentOverflowProneModel,
-  resolveEffectiveCompactionMode,
 } from "./agent-settings.js";
 import { SettingsManager } from "./sessions/settings-manager.js";
 
@@ -47,36 +42,6 @@ describe("applyAgentCompactionSettingsFromConfig", () => {
     expect(settingsManager.getCompactionEnabled()).toBe(configuredEnabled);
   });
 
-  const forcedDisableCases: Array<
-    [string, Omit<Parameters<typeof applyGuard>[0], "settingsManager">]
-  > = [
-    ["safeguard mode", { compactionMode: "safeguard" }],
-    [
-      "context-engine ownership",
-      {
-        contextEngineInfo: {
-          id: "third-party",
-          name: "Third-party",
-          version: "0.1.0",
-          ownsCompaction: true,
-        },
-      },
-    ],
-    ["silent-overflow protection", { silentOverflowProneProvider: true }],
-    ["compaction-forbidden operation", { compactionForbidden: true }],
-  ];
-
-  it.each(forcedDisableCases)(
-    "keeps the %s safety guard authoritative over explicit enabled=true",
-    (_label, guardParams) => {
-      const settingsManager = settingsWithReserve(20_000, false);
-
-      applySettings({ settingsManager, cfg: compactionConfig({ enabled: true }) });
-      applyGuard({ settingsManager, ...guardParams });
-      expect(settingsManager.getCompactionEnabled()).toBe(false);
-    },
-  );
-
   it("preserves the embedded project setting when compaction.enabled is omitted", () => {
     const settingsManager = settingsWithReserve(20_000, false);
     const setCompactionEnabled = vi.spyOn(settingsManager, "setCompactionEnabled");
@@ -97,10 +62,8 @@ describe("applyAgentCompactionSettingsFromConfig", () => {
     expect(settingsManager.getCompactionReserveTokens()).toBe(reserveFloor);
   });
 
-  it("does not override when already above floor and not in safeguard mode", () => {
-    const { settingsManager, applyOverrides } = applyReserve(32_000, undefined, {
-      mode: "default",
-    });
+  it("does not override when already above floor", () => {
+    const { settingsManager, applyOverrides } = applyReserve(32_000, undefined, {});
     expect(settingsManager.getCompactionReserveTokens()).toBe(32_000);
     expect(applyOverrides).not.toHaveBeenCalled();
   });
@@ -115,10 +78,8 @@ describe("applyAgentCompactionSettingsFromConfig", () => {
     });
   });
 
-  it("preserves current keepRecentTokens when safeguard mode leaves it unset", () => {
-    const { settingsManager, applyOverrides } = applyReserve(25_000, undefined, {
-      mode: "safeguard",
-    });
+  it("preserves current keepRecentTokens when it is unset", () => {
+    const { settingsManager, applyOverrides } = applyReserve(25_000, undefined, {});
     expect(settingsManager.getCompactionKeepRecentTokens()).toBe(20_000);
     expect(applyOverrides).not.toHaveBeenCalled();
   });
@@ -133,7 +94,6 @@ describe("applyAgentCompactionSettingsFromConfig", () => {
       reserveTokens: 4_096,
       keepRecentTokens: 20_000,
     });
-    expect(shouldCompact(1, 16_384, settingsManager.getCompactionSettings())).toBe(false);
   });
 
   it.each<[number | undefined, number | undefined, number]>([
@@ -144,141 +104,5 @@ describe("applyAgentCompactionSettingsFromConfig", () => {
     const { settingsManager, applyOverrides } = applyReserve(initial, budget);
     expect(settingsManager.getCompactionReserveTokens()).toBe(expected);
     expect(applyOverrides).toHaveBeenCalledWith({ compaction: { reserveTokens: expected } });
-  });
-
-  it("keeps a fresh 32K tool turn out of compaction until the conversation grows", () => {
-    const settingsManager = SettingsManager.inMemory();
-    applySettings({ settingsManager, contextTokenBudget: 32_768 });
-    const settings = settingsManager.getCompactionSettings();
-
-    // Live local-model proof used 12,824 prompt tokens on its first successful tool turn.
-    expect(shouldCompact(12_824, 32_768, settings)).toBe(false);
-    expect(shouldCompact(24_576, 32_768, settings)).toBe(false);
-    expect(shouldCompact(24_577, 32_768, settings)).toBe(true);
-  });
-});
-
-describe("resolveEffectiveCompactionMode", () => {
-  it.each<[AgentCompactionConfig | undefined, "default" | "safeguard"]>([
-    [undefined, "default"],
-    [{}, "default"],
-    [{ mode: "default" }, "default"],
-    [{ mode: "safeguard" }, "safeguard"],
-    [{ provider: "deepseek" }, "safeguard"],
-    [{ mode: "default", provider: "deepseek" }, "safeguard"],
-  ])("resolves %j to %s", (compaction, expected) => {
-    expect(resolveEffectiveCompactionMode(compaction && compactionConfig(compaction))).toBe(
-      expected,
-    );
-  });
-});
-
-describe("isSilentOverflowProneModel", () => {
-  // Reporter's repro shape: openrouter routing to z-ai/glm. Both the bare
-  // `z-ai/...` form and the `openrouter/z-ai/...` qualified form must hit.
-  it("flags z-ai-prefixed model ids regardless of qualifier", () => {
-    expect(isSilentOverflowProneModel({ provider: "openrouter", modelId: "z-ai/glm-5.1" })).toBe(
-      true,
-    );
-    expect(
-      isSilentOverflowProneModel({ provider: "openrouter", modelId: "openrouter/z-ai/glm-5" }),
-    ).toBe(true);
-  });
-
-  it("flags a config-set z.ai provider regardless of model id", () => {
-    expect(isSilentOverflowProneModel({ provider: "z.ai", modelId: "glm-5.1" })).toBe(true);
-    expect(isSilentOverflowProneModel({ provider: "z-ai", modelId: "glm-5.1" })).toBe(true);
-  });
-
-  it("flags a direct api.z.ai baseUrl via endpointClass", () => {
-    expect(
-      isSilentOverflowProneModel({
-        provider: "openai",
-        modelId: "glm-5.1",
-        baseUrl: "https://api.z.ai/api/coding/paas/v4",
-      }),
-    ).toBe(true);
-  });
-
-  // #75799: gateways relabel bare GLM models; the secondary compaction guard must survive.
-  it("flags bare glm- model ids without a namespace prefix, regardless of provider", () => {
-    expect(isSilentOverflowProneModel({ provider: "custom", modelId: "glm-5.1" })).toBe(true);
-    expect(isSilentOverflowProneModel({ provider: "custom", modelId: "glm-4.7" })).toBe(true);
-    expect(isSilentOverflowProneModel({ provider: "openai", modelId: "glm-5.1" })).toBe(true);
-    expect(isSilentOverflowProneModel({ provider: "openrouter", modelId: "glm-5.1" })).toBe(true);
-  });
-
-  // Detection is intentionally narrow to z.ai-style accounting. Namespaced GLM
-  // ids that route through providers with their own overflow accounting must
-  // NOT be flagged — those hosts may not exhibit the z.ai silent-overflow
-  // shape, and disabling embedded auto-compaction for them would over-broaden the
-  // kill surface beyond the reproducible repro.
-  it("does not flag namespaced GLM ids routed through non-z.ai hosts", () => {
-    expect(
-      isSilentOverflowProneModel({ provider: "ollama", modelId: "ollama/glm-5.1:cloud" }),
-    ).toBe(false);
-    expect(
-      isSilentOverflowProneModel({ provider: "opencode-go", modelId: "opencode-go/glm-5.1" }),
-    ).toBe(false);
-  });
-
-  // shared model runtime's overflow.ts only documents z.ai as the silent-overflow style. We
-  // intentionally do NOT extend the guard to anthropic/openai/google/openrouter-
-  // anthropic routes — adding them without a reproducible repro would broaden
-  // the kill surface and regress baseline behavior for those providers.
-  it("does not flag anthropic, openai, google or other routes", () => {
-    expect(
-      isSilentOverflowProneModel({ provider: "anthropic", modelId: "claude-sonnet-4.6" }),
-    ).toBe(false);
-    expect(isSilentOverflowProneModel({ provider: "openai", modelId: "gpt-5.5" })).toBe(false);
-    expect(
-      isSilentOverflowProneModel({
-        provider: "openrouter",
-        modelId: "anthropic/claude-sonnet-4.6",
-      }),
-    ).toBe(false);
-    expect(isSilentOverflowProneModel({ provider: "google", modelId: "gemini-2.5-pro" })).toBe(
-      false,
-    );
-  });
-
-  it("treats missing fields as not silent-overflow-prone", () => {
-    expect(isSilentOverflowProneModel({})).toBe(false);
-    expect(
-      isSilentOverflowProneModel({ provider: undefined, modelId: undefined, baseUrl: null }),
-    ).toBe(false);
-  });
-});
-
-describe("applyAgentAutoCompactionGuard", () => {
-  it("preserves configured reserve tokens when disabling embedded auto-compaction", () => {
-    const settingsManager = settingsWithReserve(50_000, true);
-    applyGuard({ settingsManager, compactionMode: "safeguard" });
-
-    expect(settingsManager.getCompactionSettings()).toEqual({
-      enabled: false,
-      reserveTokens: 50_000,
-      keepRecentTokens: 20_000,
-    });
-  });
-
-  it("leaves embedded auto-compaction alone for non-z.ai providers without engine ownership", () => {
-    const settingsManager = SettingsManager.inMemory({
-      compaction: { enabled: true, reserveTokens: 20_000, keepRecentTokens: 4_000 },
-    });
-    const setCompactionEnabled = vi.spyOn(settingsManager, "setCompactionEnabled");
-
-    applyGuard({
-      settingsManager,
-      contextEngineInfo: {
-        id: "legacy",
-        name: "Legacy Context Engine",
-        version: "1.0.0",
-      },
-      silentOverflowProneProvider: false,
-    });
-
-    expect(settingsManager.getCompactionEnabled()).toBe(true);
-    expect(setCompactionEnabled).not.toHaveBeenCalled();
   });
 });

@@ -10,26 +10,6 @@ import { setFeishuSyntheticDirectPreDispatchTarget } from "./synthetic-event-tar
 
 const FEISHU_MEETING_NUMBER_PATTERN = /^\d{9}$/;
 
-type FeishuVcIdentity = {
-  open_id?: string | null;
-  user_id?: string | null;
-  union_id?: string | null;
-};
-
-type FeishuVcMeetingInvitedEvent = {
-  event_id?: string;
-  call_id?: string;
-  meeting?: {
-    meeting_no?: string;
-    topic?: string;
-  };
-  inviter?: {
-    id?: FeishuVcIdentity;
-    user_name?: string;
-  };
-  invite_time?: string;
-};
-
 function parseInviteTimestamp(value: string | undefined): number {
   const parsed = Number.parseInt(value ?? "", 10);
   if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -57,14 +37,28 @@ export function createFeishuVcMeetingInvitedHandler(params: {
     if (params.abortSignal?.aborted || params.isAccountActive?.() === false) {
       return;
     }
-    // Meeting invitations represent remote intent, but joining changes the bot's live presence.
-    // Keep the event inert unless this account explicitly opts into unattended joins.
     if (!autoJoin) {
       log(`feishu[${accountId}]: ignoring vc meeting invite (vcAutoJoin=false)`);
       return;
     }
     try {
-      const invite = data as FeishuVcMeetingInvitedEvent;
+      const invite = data as {
+        event_id?: string;
+        call_id?: string;
+        meeting?: {
+          meeting_no?: string;
+          topic?: string;
+        };
+        inviter?: {
+          id?: {
+            open_id?: string | null;
+            user_id?: string | null;
+            union_id?: string | null;
+          };
+          user_name?: string;
+        };
+        invite_time?: string;
+      };
       const meetingNo = pickString(invite.meeting?.meeting_no);
       const id = invite.inviter?.id;
       const openId = pickString(id?.open_id);
@@ -136,7 +130,6 @@ export function createFeishuVcMeetingInvitedHandler(params: {
         abortSignal?.removeEventListener("abort", abandon);
         const abandonReason =
           abortSignal?.reason ?? new Error("Feishu VC invitation abandoned before adoption");
-        // Cancel queued ownership before making this logical identity available again.
         cancellation.abort(abandonReason);
         processingClaim.release({ error: abandonReason });
         settled.resolve();
@@ -157,7 +150,6 @@ export function createFeishuVcMeetingInvitedHandler(params: {
           }
           cancellation.signal.throwIfAborted();
           handedOff = true;
-          // Adoption retires source cancellation; a started commit owns its completion.
           abortSignal?.removeEventListener("abort", abandon);
           adoption = Promise.resolve()
             .then(async () => {

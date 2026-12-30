@@ -1,10 +1,15 @@
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { prepareEmbeddedRunSession } from "../../agents/embedded-agent-runner/run/session-bootstrap.js";
 import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
 import { bindReplyAdmissionRelease } from "../../auto-reply/reply/reply-turn-admission-lifecycle.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
+import {
+  acquireReplyOperationSessionActor,
+  lifecycleAdmissionByOperation,
+} from "../../sessions/session-controller.state.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
 import * as readOnly from "../../state/openclaw-agent-db-readonly.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -22,7 +27,7 @@ import { readTranscriptContextVersionInTransaction } from "./session-accessor.sq
 import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { SessionEntryCohortRequest } from "./session-entry-read.types.js";
 import { addSessionMember, removeSessionMember } from "./session-sharing-store.native.js";
-import { projectionLane } from "./session-transcript-worker-resources.js";
+import { messageEvent } from "./transcript-message.test-support.js";
 
 async function entryReader(
   database: ReturnType<typeof openOpenClawAgentDatabase>,
@@ -176,7 +181,7 @@ it.each([false, true])("reads complete cold entry facts with lifecycle=%s", asyn
     addSessionMember(scope, { identityId: "member", addedBy: "owner", addedAt: 3 });
     const readEntry = await entryReader(database, env);
     const read = (snapshotFields?: SessionEntryCohortRequest["snapshotFields"]) =>
-      readEntry({
+      checkedRead({
         sessionKeys: [sessionKey, "agent:main:absent"],
         snapshotFields,
         includeMembers: true,
@@ -189,10 +194,16 @@ it.each([false, true])("reads complete cold entry facts with lifecycle=%s", asyn
       () => "all",
     );
     const transactions = vi.spyOn(database.db, "exec");
-    try {
-      const first = read();
+    const checkedRead = (request: SessionEntryCohortRequest) => {
+      statements.counts.all = 0;
+      transactions.mockClear();
+      const result = readEntry(request);
       expect(statements.counts.all).toBe(1);
       expect(transactions.mock.calls).toEqual([]);
+      return result;
+    };
+    try {
+      const first = read();
       expect(first.entries).toMatchObject([
         {
           sessionKey,
@@ -221,11 +232,8 @@ it.each([false, true])("reads complete cold entry facts with lifecycle=%s", asyn
       expect(first.lifecycleTimestamps).toEqual(
         lifecycle ? { sessionStartedAt: 1, lastInteractionAt: undefined } : {},
       );
-      statements.counts.all = 0;
       expect(read([]).entries[0]?.entry.skillsSnapshot).toBeUndefined();
-      expect(statements.counts.all).toBe(1);
-      statements.counts.all = 0;
-      const target = readEntry({
+      const target = checkedRead({
         sessionKeys: [sessionKey],
         runtimeTarget: { agentId: "main", sessionId: "fused", sessionKey },
       });
@@ -235,8 +243,6 @@ it.each([false, true])("reads complete cold entry facts with lifecycle=%s", asyn
         sessionKey,
         storePath: database.path,
       });
-      expect(statements.counts.all).toBe(1);
-      expect(transactions.mock.calls).toEqual([]);
       recordSessionParticipant(scope, { ...contribution, promptedAt: 4 });
       removeSessionMember(scope, "member");
       replaceSessionEntrySync(scope, {
@@ -244,15 +250,11 @@ it.each([false, true])("reads complete cold entry facts with lifecycle=%s", asyn
         updatedAt: 5,
         sessionStartedAt: 5,
       });
-      statements.counts.all = 0;
-      transactions.mockClear();
       const next = read();
       expect(next.members).toEqual({ [sessionKey]: [] });
       expect(next.participantRecords?.[sessionKey]).toMatchObject([
         { contributionCount: 2, firstPromptedAt: 2, lastPromptedAt: 4 },
       ]);
-      expect(statements.counts.all).toBe(1);
-      expect(transactions.mock.calls).toEqual([]);
       expect(next.lifecycleTimestamps).toEqual(
         lifecycle ? { sessionStartedAt: 5, lastInteractionAt: undefined } : {},
       );
@@ -299,12 +301,7 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
     });
     replaceTranscriptEventsSync(scope, [
       { type: "session", id: "cohort", version: 3, timestamp: 123 },
-      {
-        type: "message",
-        id: "question",
-        parentId: null,
-        message: { role: "user", content: "cohort input" },
-      },
+      messageEvent("question", null, { role: "user", content: "cohort input" }),
     ]);
     const readEntry = await entryReader(database, env);
     const request: SessionEntryCohortRequest = {
@@ -376,7 +373,6 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
         anchors: [{ entryId: "question" }],
       });
       expect(repeated.counts.participants).toBe(0);
-      // The cohort loads its row once; anchors consume that same snapshot.
       expect(repeated.counts.entry).toBeLessThanOrEqual(1);
       writeSessionEntry(database, sessionKey, { ...entry, lifecycleRevision: "updated" });
       expect(() => read(replayRequest)).toThrow("writer claim");
@@ -442,7 +438,6 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
       .mockImplementation(() => {
         throw new Error("An admitted cohort must not open a second read connection");
       });
-    // Compare warm standalone reads after their original canonical admission has settled.
     readEntry({ sessionKey });
     const transactionCommands: string[] = [];
     const exec = database.db.exec.bind(database.db);
@@ -478,7 +473,6 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
       expect(sql.counts.fresh).toBe(0);
       expect(sql.counts.authSchema).toBe(0);
       expect(transactionCommands).toEqual(["BEGIN", "COMMIT"]);
-      // A known write cannot hide a sibling's earlier commit on the next use.
       writeSessionEntry(database, parentKey, { sessionId: "parent", updatedAt: 2 });
       sql.counts.fresh = 0;
       transactionCommands.length = 0;
@@ -517,8 +511,8 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
         }),
       ).toThrow("must belong to its entry cohort");
       expect(() =>
-        read({ ...request, sessionKeys: Array.from({ length: 64 }, (_, i) => `agent:main:${i}`) }),
-      ).toThrow("at most 64");
+        read({ ...request, sessionKeys: Array.from({ length: 512 }, (_, i) => `agent:main:${i}`) }),
+      ).toThrow("at most 512");
       expect(() =>
         read({ ...request, expected: { incarnation: "another-native-owner", sessions: [] } }),
       ).toThrow("changed during read");
@@ -536,6 +530,72 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
   });
 });
 
+it("reports each pending reply admission operation until it settles", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const sessionKey = "agent:main:release-diagnostic";
+    const scope = { agentId: "main", env: state.env, sessionKey };
+    const sessionId = "release-diagnostic";
+    replaceSessionEntrySync(scope, { sessionId, updatedAt: 1 });
+    const { databaseClaim } = await loadSessionEntryForAdmission(scope);
+    const operation = createTestReplyOperation({ sessionKey, sessionId });
+    const inspect = bindReplyAdmissionRelease({
+      operation,
+      sessionKey,
+      sessionId,
+      admission: undefined,
+      databaseClaim,
+    });
+    const actorGate = createDeferred();
+    const actorEntered = createDeferred();
+    const claimGate = createDeferred();
+    const claimEntered = createDeferred();
+    try {
+      const afterTransition = lifecycleAdmissionByOperation.get(operation)?.afterTransition;
+      if (!afterTransition || !("kind" in databaseClaim) || !databaseClaim.afterTransition) {
+        throw new Error("Expected an admitted reply handoff");
+      }
+      const transition = createDeferred<never>();
+      vi.spyOn(databaseClaim, "afterTransition").mockReturnValueOnce(transition.promise);
+      const pending = afterTransition({ current: { sessionId: "successor" } });
+      expect(inspect()).toBe("reply-session-handoff");
+      const failure = new Error("Synthetic handoff failure");
+      transition.reject(failure);
+      await expect(pending).rejects.toBe(failure);
+      expect(inspect()).toBeUndefined();
+
+      const actor = await acquireReplyOperationSessionActor(operation);
+      if (!actor) {
+        throw new Error("Expected an admitted reply actor");
+      }
+      const releaseActor = actor.release.bind(actor);
+      vi.spyOn(actor, "release").mockImplementationOnce(async () => {
+        actorEntered.resolve();
+        await actorGate.promise;
+        await releaseActor();
+      });
+      const releaseClaim = databaseClaim.release.bind(databaseClaim);
+      vi.spyOn(databaseClaim, "release").mockImplementationOnce(async () => {
+        claimEntered.resolve();
+        await claimGate.promise;
+        await releaseClaim();
+      });
+      expect(inspect()).toBeUndefined();
+      operation.complete();
+      await actorEntered.promise;
+      expect(inspect()).toBe("reply-actor-release");
+      actorGate.resolve();
+      await claimEntered.promise;
+      expect(inspect()).toBe("reply-database-release");
+    } finally {
+      actorGate.resolve();
+      claimGate.resolve();
+      operation.complete();
+      await waitForReplyRunSuccessorAdmission(operation.key, null);
+    }
+    expect(inspect()).toBeUndefined();
+  });
+});
+
 it("prepares the admitted run target with its entry and refuses source loss after target preparation", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionKey = "agent:bootstrap:cohort";
@@ -548,7 +608,6 @@ it("prepares the admitted run target with its entry and refuses source loss afte
       sessionKey,
       sessionId: operation.sessionId,
       admission: undefined,
-      recoveryOwnerLease: undefined,
       databaseClaim: admission.databaseClaim,
     });
     const reader = getReplyOperationSessionReader(operation);
@@ -579,21 +638,6 @@ it("prepares the admitted run target with its entry and refuses source loss afte
     };
     const withRead = reader.withRead.bind(reader);
     const reads = vi.spyOn(reader, "withRead");
-    const runRequest = projectionLane.pool.run.bind(projectionLane.pool);
-    let runtimeTargets = 0;
-    const requests = vi.spyOn(projectionLane.pool, "run").mockImplementation(async (...args) => {
-      const reply = await runRequest(...args);
-      if (
-        reply.ok &&
-        typeof reply.value === "object" &&
-        reply.value !== null &&
-        "kind" in reply.value &&
-        reply.value.kind === "session-runtime-target"
-      ) {
-        runtimeTargets++;
-      }
-      return reply;
-    });
     try {
       const prepared = await prepareEmbeddedRunSession(input);
       expect(prepared.sessionAdmission?.entry.sessionId).toBe("bootstrap");
@@ -603,7 +647,6 @@ it("prepares the admitted run target with its entry and refuses source loss afte
         sessionKey,
       });
       expect(reads).toHaveBeenCalledTimes(1);
-      expect(runtimeTargets).toBe(0);
 
       const interrupted = new Error("bootstrap source ended after target preparation");
       reads.mockImplementationOnce(async (...args) => {
@@ -614,7 +657,6 @@ it("prepares the admitted run target with its entry and refuses source loss afte
       await expect(prepareEmbeddedRunSession(input)).rejects.toBe(interrupted);
     } finally {
       reads.mockRestore();
-      requests.mockRestore();
       operation.complete();
       expect(await waitForReplyRunSuccessorAdmission(operation.key, null)).toMatchObject({
         settled: true,

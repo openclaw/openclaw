@@ -1,6 +1,3 @@
-/**
- * Process-local aliases for durable storage keys and non-durable tab rows.
- */
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { normalizeTrimmedStringList } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { browserSessionTabRouteKey, type BrowserSessionTabRoute } from "./session-tab-route.js";
@@ -10,11 +7,6 @@ type AliasIdentity = {
   targetId: string;
   route?: BrowserSessionTabRoute;
   profile?: string;
-};
-
-type VolatileAliasTarget = {
-  sessionKey: string;
-  tabKey: string;
 };
 
 function interactionKey(identity: AliasIdentity): string {
@@ -102,7 +94,7 @@ export const clearDurableTabAliases = durableAliases.clear;
 export const rememberDurableTabAliases = durableAliases.remember;
 export const readDurableTabAlias = durableAliases.read;
 
-function volatileAliasTargetKey(target: VolatileAliasTarget): string {
+function volatileAliasTargetKey(target: { sessionKey: string; tabKey: string }): string {
   return JSON.stringify([target.sessionKey, target.tabKey]);
 }
 

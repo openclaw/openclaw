@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, assert, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   readOpenClawAgentDatabaseIdentity,
@@ -13,11 +13,13 @@ import {
   withSessionEntryCreationPublication as withPublication,
 } from "./session-accessor.sqlite-entry-cache-publication.js";
 
-// A shared worker may already hold the identity owner with its real filesystem imports.
 vi.hoisted(() => vi.resetModules());
 vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, statSync: vi.fn(actual.statSync) };
+  const actual = await importOriginal<
+    typeof import("node:fs") & { default: typeof import("node:fs") }
+  >();
+  const overrides = { statSync: vi.fn(actual.statSync) };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
 });
 const directories = createTempDirTracker();
 let databasePath: string;
@@ -55,7 +57,6 @@ it.each([
     };
     if (runtimePath) {
       const metadata = statSync(databasePath, { bigint: true });
-      // On Windows, path and path.win32 share the method that spyOn replaces.
       const resolveWindowsPath = path.win32.resolve;
       mockProcessPlatform("win32");
       vi.spyOn(path, "resolve").mockImplementation(resolveWindowsPath);
@@ -67,9 +68,10 @@ it.each([
     }
     registerOpenClawAgentDatabaseIdentity(db);
     const identity = readOpenClawAgentDatabaseIdentity({ db });
-    if (typeof identity.identity !== "string") {
-      throw new Error("Expected a file-backed creation publication fixture");
-    }
+    assert(
+      typeof identity.identity === "string",
+      "Expected a file-backed creation publication fixture",
+    );
     const file = {
       path: identity.canonicalPath,
       agentId: scope.agentId,
@@ -79,26 +81,22 @@ it.each([
     const source = runtimePath
       ? { file }
       : { database: { agentId: scope.agentId, path: databasePath, db } };
+    const valid = runtimePath
+      ? target
+      : {
+          ...target,
+          paths: new Set<string>(),
+          databaseIdentity: `file:${identity.identity}`,
+        };
+    const invalid = runtimePath
+      ? {
+          ...target,
+          paths: new Set([path.win32.join(path.win32.dirname(runtimePath), "other.sqlite")]),
+        }
+      : { ...target, databaseIdentity: "file:0:0" };
     const operation = await withPublication({ ...source, ...scope }, async (current) => {
-      publication(
-        current,
-        runtimePath
-          ? target
-          : {
-              ...target,
-              paths: new Set(),
-              databaseIdentity: `file:${identity.identity}`,
-            },
-      ).not.toThrow();
-      publication(
-        current,
-        runtimePath
-          ? {
-              ...target,
-              paths: new Set([path.win32.join(path.win32.dirname(runtimePath), "other.sqlite")]),
-            }
-          : { ...target, databaseIdentity: "file:0:0" },
-      ).toThrow(expired);
+      publication(current, valid).not.toThrow();
+      publication(current, invalid).toThrow(expired);
       return current;
     });
     publication(operation, target).toThrow(expired);

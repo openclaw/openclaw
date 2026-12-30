@@ -1,7 +1,11 @@
 // @vitest-environment node
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -20,7 +24,9 @@ function wireCall(action: "subscribe" | "unsubscribe", params: Record<string, un
   return [
     `sessions.messages.${action}`,
     { ...params, subscriptionId: expect.any(String) },
-    subscriptionRequestOptions,
+    params.initialHistory
+      ? { ...subscriptionRequestOptions, initialHistoryResponseWindow: true }
+      : subscriptionRequestOptions,
   ];
 }
 
@@ -28,19 +34,69 @@ function createGateway(request: (method: string, params?: Params) => Promise<unk
   return createGatewayHarness({ request } as unknown as GatewayBrowserClient).gateway;
 }
 
-function observerRequest(reply: (params?: Params) => unknown) {
-  return vi.fn(async (method: string, params?: Params) => {
-    if (method === "sessions.messages.subscribe") {
-      return reply(params);
-    }
-    if (method === "sessions.messages.unsubscribe") {
-      return {};
-    }
-    throw new Error(`Unexpected request: ${method}`);
+function observerRequest<P = Params>(reply: (params?: P) => unknown) {
+  return sessionRequest<P>({
+    "sessions.messages.subscribe": reply,
+    "sessions.messages.unsubscribe": () => ({}),
   });
 }
 
 describe("createSessionCapability message subscriptions", () => {
+  it.each([
+    { applied: false, reopen: false },
+    { applied: true, reopen: false },
+    { applied: false, reopen: true },
+    { applied: true, reopen: true },
+  ])(
+    "retries abandoned cleanup on disposal (unsubscribe applied: $applied, peer reopened: $reopen)",
+    async ({ applied, reopen }) => {
+      const admission = createDeferred();
+      const sent = createDeferred();
+      const observers = new Set<unknown>();
+      const failure = new Error("unsubscribe reply unavailable");
+      let unsubscribes = 0;
+      const request = vi.fn(async (method: string, params?: Params) => {
+        const id = params?.subscriptionId;
+        if (method === "sessions.messages.subscribe") {
+          observers.add(id);
+          sent.resolve();
+          await admission.promise;
+          return { key: params?.key };
+        }
+        unsubscribes++;
+        if (unsubscribes === 1 && !applied) {
+          throw failure;
+        }
+        observers.delete(id);
+        if (unsubscribes === 1) {
+          throw failure;
+        }
+        return {};
+      });
+      const gateway = createGateway(request);
+      const original = createTestSessionCapability(gateway);
+      const view = new AbortController();
+      const opening = original.subscribeMessages("main", { signal: view.signal });
+      await sent.promise;
+      view.abort();
+      admission.resolve();
+      await expect(opening).rejects.toBe(failure);
+      const peer = reopen ? createTestSessionCapability(gateway) : undefined;
+      if (peer) {
+        await peer.subscribeMessages("main");
+      }
+      original.dispose();
+      if (peer) {
+        expect(unsubscribes).toBe(1);
+        expect(observers.size).toBe(1);
+        peer.dispose();
+      }
+      await vi.waitFor(() => expect(unsubscribes).toBe(2));
+      expect(observers.size).toBe(0);
+      expect(new Set(request.mock.calls.map(([, params]) => params?.subscriptionId)).size).toBe(1);
+    },
+  );
+
   it("retains the requested subscription intent while admission is pending", async () => {
     await preloadSessionMessageSubscriptions();
     const request = vi.fn(async (_method: string, params?: Params) => ({
@@ -67,10 +123,10 @@ describe("createSessionCapability message subscriptions", () => {
         key: params?.key,
       }));
       const client = { request } as unknown as GatewayBrowserClient;
+      const gateway = createGatewayHarness(client).gateway;
       let scope = { client, epoch: 0 };
       const operations = createSessionScopedOperations({
-        notifyCreated: vi.fn(),
-        reportError: vi.fn(),
+        gateway,
         connection: { capture: () => scope, isCurrent: (captured) => captured === scope },
         reconcileMutation: async () => ({ status: "stale" }),
       });
@@ -95,6 +151,83 @@ describe("createSessionCapability message subscriptions", () => {
         await operations.unsubscribeMessages(current);
       }
       operations.dispose();
+    },
+  );
+
+  it.each(["accepted", "connect denied", "hello denied", "client replaced", "socket replaced"])(
+    "pipelines selected history after connect dispatch and fences %s admission",
+    async (admission) => {
+      await preloadSessionMessageSubscriptions();
+      const dispatch = createDeferred<boolean>();
+      let connectSent = dispatch.promise;
+      const sent = createDeferred();
+      const initialHistory = { ok: true as const, payload: { messages: [] } };
+      const response = createDeferred<{ key: string; initialHistory: typeof initialHistory }>();
+      const request = observerRequest<unknown>(() => {
+        sent.resolve();
+        return response.promise;
+      });
+      const client = createTestGatewayClient(request);
+      Object.defineProperty(client, "connectSent", { get: () => connectSent });
+      const { gateway, publish } = createGatewayHarness(client, undefined, {
+        initial: { phase: "reconnecting" },
+      });
+      const connection = createGatewayConnectionLifecycle(gateway.snapshot);
+      const stopGateway = gateway.subscribe(connection.transition);
+      const operations = createSessionScopedOperations({
+        gateway,
+        connection,
+        reconcileMutation: async () => ({ status: "stale" }),
+      });
+      onTestFinished(() => {
+        operations.dispose();
+        stopGateway();
+      });
+      const key = "agent:main:selected";
+      const options = { initialHistory: { limit: 80 } };
+      const acquisition = operations.subscribeMessages(key, options, { beforeHello: true });
+      const settled = acquisition.then(
+        (subscription) => ({ subscription, error: null }),
+        (error: unknown) => ({ subscription: null, error }),
+      );
+      const rejectedResult = {
+        subscription: null,
+        error: expect.objectContaining({
+          message: expect.stringContaining("replaced Gateway connection"),
+        }),
+      };
+      expect(request).not.toHaveBeenCalled();
+
+      dispatch.resolve(admission !== "connect denied");
+      if (admission === "connect denied") {
+        expect(await settled).toEqual(rejectedResult);
+        expect(request).not.toHaveBeenCalled();
+        return;
+      }
+      await sent.promise;
+      expect(gateway.snapshot.phase).toBe("reconnecting");
+      expect(request.mock.calls).toEqual([wireCall("subscribe", { key, ...options })]);
+
+      if (admission === "socket replaced") {
+        connectSent = Promise.resolve(true);
+      }
+      if (admission !== "hello denied") {
+        publish(true, admission === "client replaced" ? createTestGatewayClient(request) : client);
+      }
+      response.resolve({ key, initialHistory });
+      const result = await settled;
+      if (admission === "accepted") {
+        expect(result).toEqual({
+          subscription: { key, agentId: null, initialHistory },
+          error: null,
+        });
+        if (result.subscription) {
+          await operations.unsubscribeMessages(result.subscription);
+        }
+      } else {
+        expect(result).toEqual(rejectedResult);
+      }
+      expect(request.mock.calls.at(-1)).toEqual(wireCall("unsubscribe", { key }));
     },
   );
 
@@ -193,3 +326,36 @@ describe("createSessionCapability message subscriptions", () => {
     },
   );
 });
+
+it.each(["agent:main:main:thread:", "agent:main:matrix:direct:@alice:example.org:thread:"])(
+  "keeps simultaneous opaque subscriptions and histories separate for %s",
+  async (prefix) => {
+    const firstKey = `${prefix}$Ab`;
+    const secondKey = `${prefix}$ab`;
+    const request = observerRequest((params) => ({
+      key: params?.key,
+      initialHistory: { ok: true, payload: { messages: [{ id: params?.key }] } },
+    }));
+    const gateway = createGateway(request);
+    const first = createTestSessionCapability(gateway);
+    const second = createTestSessionCapability(gateway);
+    onTestFinished(() => {
+      first.dispose();
+      second.dispose();
+    });
+    const options = { initialHistory: { limit: 80 } };
+    const leases = await Promise.all([
+      first.subscribeMessages(firstKey, options),
+      second.subscribeMessages(secondKey, options),
+    ]);
+    const calls = request.mock.calls.filter(([method]) => method === "sessions.messages.subscribe");
+    expect(calls.map(([, params]) => params?.key)).toEqual([firstKey, secondKey]);
+    expect(new Set(calls.map(([, params]) => params?.subscriptionId)).size).toBe(2);
+    expect(leases.map((lease) => lease.key)).toEqual([firstKey, secondKey]);
+    expect(leases.map((lease) => lease.initialHistory)).toEqual(
+      [firstKey, secondKey].map((id) => ({ ok: true, payload: { messages: [{ id }] } })),
+    );
+    await first.unsubscribeMessages(leases[0]!);
+    await second.unsubscribeMessages(leases[1]!);
+  },
+);

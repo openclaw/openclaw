@@ -1,4 +1,4 @@
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   mockExtractMessageContent,
@@ -40,29 +40,24 @@ function download(message: Record<string, unknown>, maxBytes?: number) {
   return downloadInboundMedia({ message } as never, mockSock as never, maxBytes);
 }
 
+function trackOutcome(promise: Promise<unknown>) {
+  const outcome: { error?: string; saved?: boolean } = {};
+  promise.then(
+    () => {
+      outcome.saved = true;
+    },
+    (error: unknown) => {
+      outcome.error = error instanceof Error ? error.name : String(error);
+    },
+  );
+  return outcome;
+}
+
 describe("downloadInboundMedia", () => {
   beforeEach(() => {
-    downloadMediaMessage.mockClear();
-    downloadMediaMessage.mockImplementation(() => Readable.from([Buffer.from("fake-media-data")]));
-    saveMediaStream.mockClear();
-    saveMediaStream.mockImplementation(
-      async (
-        stream: AsyncIterable<Buffer>,
-        contentType: string | undefined,
-        _subdir: string,
-        maxBytes: number,
-      ) => {
-        let total = 0;
-        for await (const chunk of stream) {
-          total += chunk.byteLength;
-          if (total > maxBytes) {
-            throw new Error("Media exceeds limit");
-          }
-        }
-        return { ...SAVED, size: total, contentType };
-      },
-    );
-    mockSock.updateMediaMessage.mockClear();
+    downloadMediaMessage.mockReset().mockImplementation(() => Readable.from([Buffer.alloc(15)]));
+    saveMediaStream.mockReset();
+    saveMediaStream.mockImplementation(async (_stream, contentType) => ({ ...SAVED, contentType }));
   });
 
   it("returns undefined for messages without media", async () => {
@@ -70,31 +65,75 @@ describe("downloadInboundMedia", () => {
   });
 
   it.each([
-    [{ audioMessage: {} }, "audio/ogg; codecs=opus", undefined],
-    [{ imageMessage: {} }, "image/jpeg", undefined],
-    [{ videoMessage: {} }, "video/mp4", undefined],
-    [{ ptvMessage: {} }, "video/mp4", undefined],
-    [{ stickerMessage: {} }, "image/webp", undefined],
-    [
-      { documentMessage: { mimetype: "application/pdf", fileName: "report.pdf" } },
-      "application/pdf",
-      "report.pdf",
-    ],
-  ] as const)("downloads %j with MIME %s and file name %s", async (message, mimetype, fileName) => {
+    [{ audioMessage: {} }, "audio/ogg; codecs=opus"],
+    [{ imageMessage: {} }, "image/jpeg"],
+    [{ videoMessage: {} }, "video/mp4"],
+    [{ ptvMessage: {} }, "video/mp4"],
+    [{ stickerMessage: {} }, "image/webp"],
+  ] as const)("downloads %j with MIME %s", async (message, mimetype) => {
     expect(await download(message)).toEqual({
       saved: { ...SAVED, contentType: mimetype },
       mimetype,
-      fileName,
+      fileName: undefined,
     });
   });
 
-  it("downloads in stream mode and rejects over the configured cap", async () => {
-    downloadMediaMessage.mockImplementationOnce(() =>
-      Readable.from([Buffer.alloc(4), Buffer.alloc(4)]),
-    );
-
-    await expect(download(IMAGE, 7)).rejects.toThrow(/Media exceeds/i);
+  it("forwards streams and the configured cap, propagating store rejection", async () => {
+    const stream = Readable.from([Buffer.alloc(4), Buffer.alloc(4)]);
+    const error = new Error("Media exceeds limit");
+    downloadMediaMessage.mockReturnValueOnce(stream);
+    saveMediaStream.mockRejectedValueOnce(error);
+    await expect(download(IMAGE, 7)).rejects.toBe(error);
     expect(downloadMediaMessage.mock.calls[0]?.[1]).toBe("stream");
+    expect(saveMediaStream).toHaveBeenCalledWith(stream, "image/jpeg", "inbound", 7, undefined);
+  });
+
+  describe("download deadline", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      return () => vi.useRealTimers();
+    });
+
+    it("stops a download that is still streaming after four minutes", async () => {
+      const stream = new PassThrough();
+      stream.write(Buffer.alloc(1));
+      downloadMediaMessage.mockResolvedValueOnce(stream);
+      saveMediaStream.mockImplementationOnce(async (source: AsyncIterable<unknown>) => {
+        // Drain like the media store does.
+        for await (const chunk of source) {
+          expect(chunk).toBeInstanceOf(Buffer);
+        }
+        return SAVED;
+      });
+
+      const outcome = trackOutcome(download(IMAGE));
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(outcome).toEqual({});
+      expect(stream.destroyed).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(outcome).toEqual({ error: "TimeoutError" });
+      expect(stream.destroyed).toBe(true);
+    });
+
+    it("discards a stream that only arrives after the deadline", async () => {
+      const stream = new PassThrough();
+      let respond!: (value: PassThrough) => void;
+      downloadMediaMessage.mockReturnValueOnce(
+        new Promise((resolve) => {
+          respond = resolve;
+        }),
+      );
+
+      const outcome = trackOutcome(download(IMAGE));
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(outcome).toEqual({ error: "TimeoutError" });
+
+      respond(stream);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stream.destroyed).toBe(true);
+      expect(saveMediaStream).not.toHaveBeenCalled();
+    });
   });
 
   it.each([

@@ -34,18 +34,15 @@ export function forObserve(
     : undefined;
 }
 
-type DesktopConnectionAuthentication = {
+export function forConnection(
+  observed: DesktopObserveResult,
+  saved: DesktopCredentials | undefined,
+): {
   credentials: DesktopCredentials | undefined;
 } & (
   | { phase: "credentials"; auth: "vnc-password" }
   | { phase: "ready"; auth: "ard-account" | undefined }
-);
-
-export function forConnection(
-  observed: DesktopObserveResult,
-  saved: DesktopCredentials | undefined,
-): DesktopConnectionAuthentication {
-  // Worker responses can carry a password without an auth discriminator.
+) {
   const credentials = observed.preauthenticated
     ? undefined
     : observed.vncPassword
@@ -67,7 +64,6 @@ export function forConnection(
   };
 }
 
-/** Reads the host-observe retry contract without exposing credential material. */
 export function desktopCredentialRequirement(
   error: unknown,
 ): "vnc-password" | "ard-account" | null {

@@ -13,6 +13,7 @@ import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { openRootFileSync, readFileDescriptorBoundedSync } from "./boundary-file-read.js";
 import { FsSafeError } from "./fs-safe.js";
 import { resolveOpenClawPackageRoot, resolveOpenClawPackageRootSync } from "./openclaw-root.js";
+import { resolveExternalPackageRuntimeEntrypointUrl } from "./runtime-process-url.js";
 
 export function formatControlUiSourceCommand(root: string, action: "build" | "dev"): string {
   const directory = process.platform === "win32" ? quotePowerShellArg(root) : quoteCliArg(root);
@@ -37,26 +38,6 @@ export async function resolveControlUiAssetHealth(opts: {
   return inspectControlUiAssetHealth(indexPath, opts.expectedBuildId);
 }
 
-function resolveControlUiRepoRoot(opts: { root?: string; moduleUrl?: string }): string | null {
-  const cwd = process.cwd();
-  const roots = opts.root
-    ? [path.resolve(opts.root)]
-    : [
-        resolveOpenClawPackageRootSync({
-          argv1: process.argv[1],
-          moduleUrl: opts.moduleUrl ?? import.meta.url,
-          cwd,
-        }),
-        resolveOpenClawPackageRootSync({ cwd }),
-      ];
-  return (
-    roots.find(
-      (root): root is string =>
-        root !== null && fs.existsSync(path.join(root, "ui", "vite.config.ts")),
-    ) ?? null
-  );
-}
-
 function tryRealpath(value: string): string | null {
   try {
     return fs.realpathSync(value);
@@ -79,8 +60,6 @@ async function resolveControlUiDistIndexPath(opts: { moduleUrl?: string }): Prom
   }
   const entrypointCandidates = resolveControlUiEntrypointPaths(argv1);
 
-  // Case 1: entrypoint is directly inside dist/ (e.g., dist/entry.js).
-  // Include symlink-resolved argv1 so global wrappers (e.g. Bun) still map to dist/control-ui.
   for (const entrypoint of entrypointCandidates) {
     const distDir = path.dirname(entrypoint);
     if (path.basename(distDir) === "dist") {
@@ -141,15 +120,12 @@ export function resolveControlUiRootSync(opts: ControlUiRootResolveOptions = {})
     cwd,
   });
 
-  // Support legacy packaged runtimes that place assets alongside the executable.
   addCandidate(execPath ? path.join(path.dirname(execPath), "control-ui") : null);
   if (moduleDir) {
-    // Bundle, nested Gateway bundle, then source Gateway module.
     for (const relative of ["control-ui", "../control-ui", "../../dist/control-ui"]) {
       addCandidate(path.join(moduleDir, relative));
     }
   }
-  // Keep the lexical launcher before its target for symlinked global wrappers.
   for (const entrypoint of entrypointPaths) {
     const directory = path.dirname(entrypoint);
     addCandidate(path.join(directory, "dist", "control-ui"));
@@ -188,16 +164,6 @@ export function isPackageProvenControlUiRootSync(
 type EnsureControlUiAssetsResult =
   | { ok: true; assets: Extract<ControlUiAssetHealth, { kind: "ready" }> }
   | { ok: false; message: string };
-
-type EnsureControlUiAssetsOptions = {
-  moduleUrl?: string;
-  root?: string;
-  assetRoot?: string;
-  expectedBuildId?: string | null;
-  force?: boolean;
-  signal?: AbortSignal;
-  onBuildStart?: () => void;
-};
 
 export const CONTROL_UI_ASSETS_BUILD_TIMEOUT_MS = 10 * 60_000;
 
@@ -242,8 +208,6 @@ function inspectControlUiAssetHealth(
     }
     return { kind: "missing-index", indexPath };
   }
-  // Route templates are mutually exclusive. Inspect the same documents the
-  // Gateway serves, retaining the reference limit and integrity checks per page.
   const documents = new Set(
     ([null, "chat", "new"] as const).map((route) => selectControlUiRoutePreloads(html, route)),
   );
@@ -275,8 +239,6 @@ function inspectControlUiAssetHealth(
   const publicAssetBuildId = new RegExp(
     `${CONTROL_UI_BUILD_ID_ATTRIBUTE}="([a-zA-Z0-9._-]{1,161})"`,
   ).exec(html)?.[1];
-  // Vite appends a public-file digest to the runtime ID; the cache namespace
-  // must not substitute for the identity used by same-origin admission.
   const buildId = publicAssetBuildId?.match(/^([a-zA-Z0-9._-]{1,96})-[a-f0-9]{64}$/u)?.[1] ?? null;
   if (expectedBuildId && buildId !== "dev" && buildId !== expectedBuildId) {
     return { kind: "stale", indexPath, buildId };
@@ -300,7 +262,6 @@ function summarizeCommandOutput(text: string): string | undefined {
   if (!lines.length) {
     return undefined;
   }
-  // Keep the error and its context, not a warning preamble or a stack/object tail.
   const errorIndex = lines.findIndex((line) =>
     /^(?:\[[^\]]+\]\s*)?(?:\w*error|fatal)\b/iu.test(line),
   );
@@ -310,7 +271,15 @@ function summarizeCommandOutput(text: string): string | undefined {
 
 export async function ensureControlUiAssetsBuilt(
   runtime: RuntimeEnv = defaultRuntime,
-  opts: EnsureControlUiAssetsOptions = {},
+  opts: {
+    moduleUrl?: string;
+    root?: string;
+    assetRoot?: string;
+    expectedBuildId?: string | null;
+    force?: boolean;
+    signal?: AbortSignal;
+    onBuildStart?: () => void;
+  } = {},
 ): Promise<EnsureControlUiAssetsResult> {
   const assetRoot =
     opts.assetRoot ??
@@ -325,10 +294,23 @@ export async function ensureControlUiAssetsBuilt(
     return { ok: true, assets: health };
   }
 
-  const repoRoot = resolveControlUiRepoRoot(opts);
+  const cwd = process.cwd();
+  const roots = opts.root
+    ? [path.resolve(opts.root)]
+    : [
+        resolveOpenClawPackageRootSync({
+          argv1: process.argv[1],
+          moduleUrl: opts.moduleUrl ?? import.meta.url,
+          cwd,
+        }),
+        resolveOpenClawPackageRootSync({ cwd }),
+      ];
+  const repoRoot =
+    roots.find(
+      (root): root is string =>
+        root !== null && fs.existsSync(path.join(root, "ui", "vite.config.ts")),
+    ) ?? null;
   const indexPath = repoRoot ? resolveControlUiDistIndexPathForRoot(repoRoot) : null;
-  // Only the selected source tree owns its output. A healthy checkout beside a
-  // damaged app's Resources directory cannot repair the assets that app serves.
   if (
     !repoRoot ||
     !indexPath ||
@@ -346,7 +328,9 @@ export async function ensureControlUiAssetsBuilt(
     );
   }
 
-  const uiScript = path.join(repoRoot, "scripts", "ui.js");
+  const uiScript = fileURLToPath(
+    resolveExternalPackageRuntimeEntrypointUrl("sourceUiBuild", repoRoot),
+  );
   if (!fs.existsSync(uiScript)) {
     return controlUiAssetsFailure(`Control UI assets missing but ${uiScript} is unavailable.`);
   }
@@ -371,6 +355,7 @@ export async function ensureControlUiAssetsBuilt(
     build = await runCommandWithTimeout([process.execPath, uiScript, "build"], {
       cwd: repoRoot,
       timeoutMs: CONTROL_UI_ASSETS_BUILD_TIMEOUT_MS,
+      killGraceMs: 15_000,
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
   } catch (error) {

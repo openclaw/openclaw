@@ -9,11 +9,18 @@ import {
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MSTeamsConfig, OpenClawConfig } from "../../runtime-api.js";
+import { resolveMSTeamsAccountConfig, withAccountScopedMSTeamsConfig } from "../accounts.js";
 import type { GraphThreadMessage } from "../graph-thread.js";
+import { createMSTeamsActivityHandler } from "../monitor-handler.js";
 import type { MSTeamsTurnContext } from "../sdk-types.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { getRuntimeApiMockState } from "./message-handler-mock-support.test-support.js";
+import {
+  keepConfiguredMSTeamsAllowlistActive,
+  projectStableMSTeamsGroupAllowlist,
+  projectStableMSTeamsTeamsConfig,
+} from "../resolve-allowlist.js";
 import { createMSTeamsMessageHandler } from "./message-handler.js";
 import {
   buildChannelActivity,
@@ -63,6 +70,12 @@ function accountHandler(cfg: OpenClawConfig, listenerAccount: string, peer: stri
       agentId: "main",
       accountId,
     }),
+  });
+  fixture.deps.accountPolicyCfg = cfg;
+  fixture.deps.cfg = withAccountScopedMSTeamsConfig({
+    cfg,
+    accountId: listenerAccount,
+    accountConfig: resolveMSTeamsAccountConfig(cfg, listenerAccount),
   });
   return { ...fixture, handler: createMSTeamsMessageHandler(fixture.deps) };
 }
@@ -227,6 +240,10 @@ describe("msteams message authorization and supplemental context", () => {
       setRuntimeConfigSnapshot(cfg);
       const support = accountHandler(cfg, "support", `channel:${channelId}`);
       const { handler: salesHandler } = accountHandler(cfg, "sales", `channel:${channelId}`);
+      setRuntimeConfigSnapshot({
+        ...structuredClone(cfg),
+        agents: { defaults: { userTimezone: "UTC" } },
+      });
       const started = createDeferred<void>();
       const replies = createDeferred<GraphThreadMessage[]>();
       graph.fetchThreadReplies.mockImplementationOnce(() => {
@@ -306,7 +323,7 @@ describe("msteams message authorization and supplemental context", () => {
       const support = botHandler("support");
       const sales = botHandler("sales");
       graph.fetchChannelMessage.mockImplementation(async (token) => {
-        if (token === "fixture-support-token") {
+        if (token.accessToken === "fixture-support-token") {
           return firstCanRead ? threadMessage(parentId, "Support-only parent") : undefined;
         }
         return firstCanRead ? undefined : threadMessage(parentId, "Sales-only parent");
@@ -328,7 +345,7 @@ describe("msteams message authorization and supplemental context", () => {
           ]);
         }
       }
-      expect(graph.fetchChannelMessage.mock.calls.map(([token]) => token)).toEqual([
+      expect(graph.fetchChannelMessage.mock.calls.map(([token]) => token.accessToken)).toEqual([
         "fixture-support-token",
         "fixture-sales-token",
       ]);
@@ -347,6 +364,101 @@ describe("msteams message authorization and supplemental context", () => {
     });
     await handle({ channelData: { team: { id: "team123" } } });
     expect(readAllowFromStore).not.toHaveBeenCalled();
+    expectBlocked(conversationStore);
+  });
+
+  it.each([
+    {
+      name: "name-keyed teams allowlist that did not resolve",
+      raw: {
+        groupPolicy: "open",
+        requireMention: false,
+        teams: { Engineering: {} },
+      } as MSTeamsConfig,
+    },
+    {
+      name: "name-only channels under a conversation-id team",
+      raw: {
+        groupPolicy: "open",
+        requireMention: false,
+        teams: { "19:product@thread.tacv2": { channels: { Roadmap: {} } } },
+      } as MSTeamsConfig,
+      probe: { teamId: "19:product@thread.tacv2", channelId: "19:product-random@thread.tacv2" },
+    },
+    {
+      name: "name-only channels under a wildcard team",
+      raw: {
+        groupPolicy: "open",
+        requireMention: false,
+        teams: { "*": { channels: { Roadmap: {} } } },
+      } as MSTeamsConfig,
+    },
+    {
+      name: "names-only groupAllowFrom with open DMs",
+      raw: {
+        dmPolicy: "open",
+        allowFrom: ["*"],
+        groupPolicy: "allowlist",
+        requireMention: false,
+        groupAllowFrom: ["Bob Builder"],
+      } as MSTeamsConfig,
+    },
+  ])("does not admit an unlisted channel for a $name", async ({ raw, probe }) => {
+    const projected: MSTeamsConfig = {
+      ...raw,
+      teams: projectStableMSTeamsTeamsConfig(raw.teams),
+      groupAllowFrom: keepConfiguredMSTeamsAllowlistActive(
+        raw.groupAllowFrom,
+        projectStableMSTeamsGroupAllowlist(raw.groupAllowFrom),
+      ),
+    };
+    const { handle, conversationStore } = setup(projected);
+    await handle({
+      conversation: {
+        id: probe?.channelId ?? "19:outsider-random@thread.tacv2",
+        conversationType: "channel",
+      },
+      channelData: { team: { id: probe?.teamId ?? "19:outsider-general@thread.tacv2" } },
+    });
+    expectBlocked(conversationStore);
+  });
+
+  it("does not let an operator-defined access group grant a names-only groupAllowFrom", async () => {
+    const raw: MSTeamsConfig = {
+      dmPolicy: "allowlist",
+      allowFrom: ["11111111-1111-1111-1111-111111111111"],
+      groupPolicy: "allowlist",
+      requireMention: false,
+      groupAllowFrom: ["Bob Builder"],
+    };
+    const projected: MSTeamsConfig = {
+      ...raw,
+      groupAllowFrom: keepConfiguredMSTeamsAllowlistActive(
+        raw.groupAllowFrom,
+        projectStableMSTeamsGroupAllowlist(raw.groupAllowFrom),
+      ),
+    };
+    const { handle, conversationStore } = setup(
+      projected,
+      {},
+      {
+        accessGroups: {
+          "openclaw-msteams-unresolved-allowlist": {
+            type: "message.senders",
+            members: { msteams: ["22222222-2222-2222-2222-222222222222"] },
+          },
+        },
+      },
+    );
+    await handle({
+      from: {
+        id: "29:second",
+        aadObjectId: "22222222-2222-2222-2222-222222222222",
+        name: "Second",
+      },
+      conversation: { id: "19:outsider-random@thread.tacv2", conversationType: "channel" },
+      channelData: { team: { id: "19:outsider-general@thread.tacv2" } },
+    });
     expectBlocked(conversationStore);
   });
 
@@ -460,10 +572,18 @@ describe("msteams message authorization and supplemental context", () => {
       expect.any(Object),
     );
     expect(context().BodyForAgent).toBe("please check the build");
-    expect(dispatch.mock.calls[0]![0].cfg).not.toBe(deps.cfg);
-    expect(dispatch.mock.calls[0]![0].cfg.agents).toEqual({
-      defaults: { userTimezone: "America/New_York" },
+    expect(context().SenderTimeZone).toBe("America/New_York");
+    expect(dispatch.mock.calls[0]![0].cfg).toBe(deps.cfg);
+  });
+
+  it("keeps the configured clock for a personal chat even when the sender reports a zone", async () => {
+    const { handle } = setup({ dmPolicy: "open", allowFrom: ["*"] });
+    await handle({
+      conversation: { id: "a:personal-chat", conversationType: "personal" },
+      entities: [{ type: "clientInfo", timezone: "America/Los_Angeles" }],
     });
+    expect(context().ChatType).toBe("direct");
+    expect(context().SenderTimeZone).toBeUndefined();
   });
 
   it("filters thread senders while keeping supplemental history out of command text", async () => {
@@ -545,7 +665,7 @@ describe("msteams message authorization and supplemental context", () => {
     });
     expect(deps.tokenProvider.getAccessToken).toHaveBeenCalledWith("https://graph.microsoft.com");
     expect(graph.fetchChatMessageText).toHaveBeenCalledWith(
-      "token",
+      { accessToken: "token", origin: "https://graph.microsoft.com" },
       "19:dm@thread.v2",
       "message-1",
       expect.objectContaining({ label: "MS Teams inbound preprocessing", timeoutMs: 10_000 }),
@@ -621,14 +741,14 @@ describe("msteams message authorization and supplemental context", () => {
       ],
     ]);
     expect(graph.fetchChannelMessage).toHaveBeenCalledExactlyOnceWith(
-      "token",
+      { accessToken: "token", origin: "https://graph.microsoft.com" },
       "group-1",
       channelConversationId,
       parentId,
       expect.objectContaining({ label: "MS Teams inbound preprocessing" }),
     );
     expect(graph.fetchThreadReplies).toHaveBeenCalledWith(
-      "token",
+      { accessToken: "token", origin: "https://graph.microsoft.com" },
       "group-1",
       channelConversationId,
       parentId,
@@ -678,8 +798,76 @@ describe("msteams message authorization and supplemental context", () => {
         );
     }
 
+    it.each(["groupChat", "channel"])(
+      "uses a live correction for a queued %s question without starting another turn",
+      async (conversationType) => {
+        const dir = tempDirs.make("teams-edit-");
+        const { deps } = setup(
+          { groupPolicy: "open", requireMention: true },
+          {
+            runPrepared: runPreparedInboundReply,
+            resolveStorePath: () => path.join(dir, "sessions.json"),
+          },
+        );
+        const receive = createMSTeamsActivityHandler(deps);
+        const conversation = { id: channelId, conversationType };
+        const thread =
+          conversationType === "channel"
+            ? { id: `${channelId};messageid=${parentId}`, conversationType }
+            : conversation;
+        await receive(activity({ id: parentId, conversation, text: "Tuesday" }));
+        graph.fetchChannelMessage.mockResolvedValue(threadMessage(parentId, "Tuesday"));
+        await receive(
+          activity({
+            ...buildChannelActivity(),
+            conversation: thread,
+            text: "Which day?",
+            channelData: threadActivity().activity.channelData,
+          }),
+        );
+        const { ctx, replyOptions } = dispatch.mock.calls[0]![0];
+        const rows = ctx.InboundHistory ?? [];
+        const until = new AbortController();
+        const read = replyOptions?.pendingGroupHistory?.retainQueuedRows?.(
+          () => rows,
+          until.signal,
+        );
+        const edit = {
+          id: parentId,
+          type: "messageUpdate",
+          channelData: { eventType: "editMessage" },
+          conversation: thread,
+          text: "Wednesday",
+        };
+        await receive(activity(edit));
+        await receive(activity({ ...edit, from: { id: "other" }, text: "Friday" }));
+        expect(rows.map((row) => read?.(row) ?? row.body)).toEqual(["Wednesday"]);
+        expect(ctx.ChannelStructuredContext ?? []).toEqual([]);
+        expect(ctx.CommandBody).toBe("Which day?");
+        expect(dispatch).toHaveBeenCalledOnce();
+        until.abort();
+        await receive(activity({ ...edit, text: "Thursday" }));
+        expect(read?.(rows[0]!)).toBe("Wednesday");
+      },
+    );
+
+    it("keeps the Graph parent outside the pending prompt window", async () => {
+      const { handle, handler } = setup({ groupPolicy: "open", requireMention: true });
+      await handle({ id: parentId, text: "Project Beacon" });
+      for (let i = 0; i < 20; i++) {
+        await handle({ id: `reply-${i}`, replyToId: parentId, text: `Local note ${i}` });
+      }
+      graph.fetchChannelMessage.mockResolvedValue(threadMessage(parentId, "Project Beacon"));
+      graph.fetchThreadReplies.mockResolvedValue([threadMessage("reply-0", "Stale copy")]);
+      const question = threadActivity();
+      question.activity.entities = buildChannelActivity().entities;
+      await handler(question);
+      expectThreadContext([{ message_id: parentId, sender: "Alice", body: "Project Beacon" }]);
+    });
+
     it("isolates pending history and cleanup per channel thread", async () => {
       const send = historyHandler();
+      await send("root-a");
       await send("note in A", "root-a", "nested-a");
       await send("note in B", undefined, "root-b");
       expect(dispatch).not.toHaveBeenCalled();
@@ -698,12 +886,11 @@ describe("msteams message authorization and supplemental context", () => {
       }
       expect(inB?.SessionKey).toContain("root-b");
 
-      // Consuming B must leave A pending, then consume A exactly once.
       await send("question in A", "root-a", "other-a", true);
       const inA = dispatch.mock.calls.at(-1)?.[0].ctx;
       expect(inA?.Body).toContain("note in A");
       expect(inA?.Body).not.toContain("note in B");
-      expect(inA?.InboundHistory).toEqual([expect.objectContaining({ body: "note in A" })]);
+      expect(inA?.InboundHistory?.map((row) => row.body)).toEqual(["root-a", "note in A"]);
       await send("follow-up in A", "root-a", "last-a", true);
       expect(dispatch.mock.calls.at(-1)?.[0].ctx.Body).not.toContain("note in A");
       expect(dispatch.mock.calls.at(-1)?.[0].ctx.InboundHistory).toEqual([]);

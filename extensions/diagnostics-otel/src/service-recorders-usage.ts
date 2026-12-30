@@ -5,6 +5,7 @@ import type {
   DiagnosticEventPayload,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
+import { cronJobSpanAttributes } from "./service-attributes.js";
 import { assignOtelContentAttr } from "./service-content-normalization.js";
 import type { DiagnosticHandlers } from "./service-events.js";
 import {
@@ -74,7 +75,13 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         "gen_ai.request.model": normalizeDiagnosticValue(evt.model),
       };
 
-      const usage = evt.usage;
+      const unavailable = evt.usageReport?.state === "unavailable";
+      const usage: typeof evt.usage = unavailable ? {} : evt.usage;
+      // GenAI input tokens include cached prompt tokens on both the span and the metric.
+      const genAiInputTokens = unavailable
+        ? undefined
+        : (usage.promptTokens ??
+          (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0));
       for (const [tokenType, field] of [
         ["input", "input"],
         ["output", "output"],
@@ -88,7 +95,12 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
           continue;
         }
         runtime.tokensCounter.add(amount, { ...attrs, "openclaw.token": tokenType });
-        if (tokenType === "input" || tokenType === "output") {
+      }
+      for (const [tokenType, amount] of [
+        ["input", genAiInputTokens],
+        ["output", usage.output],
+      ] as const) {
+        if (amount) {
           runtime.genAiTokenUsageHistogram.record(amount, {
             ...genAiAttrs,
             "gen_ai.token.type": tokenType,
@@ -96,7 +108,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         }
       }
 
-      if (evt.costUsd) {
+      if (!unavailable && evt.costUsd) {
         runtime.costCounter.add(evt.costUsd, attrs);
       }
       if (evt.durationMs) {
@@ -112,15 +124,18 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (!runtime.tracesEnabled) {
         return;
       }
-      const genAiInputTokens =
-        usage.promptTokens ?? (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
       const spanAttrs: Record<string, string | number> = {
         ...attrs,
-        "openclaw.tokens.input": usage.input ?? 0,
-        "openclaw.tokens.output": usage.output ?? 0,
-        "openclaw.tokens.cache_read": usage.cacheRead ?? 0,
-        "openclaw.tokens.cache_write": usage.cacheWrite ?? 0,
-        "openclaw.tokens.total": usage.total ?? 0,
+        ...(evt.usageReport ? { "openclaw.usage.state": evt.usageReport.state } : {}),
+        ...(!unavailable
+          ? {
+              "openclaw.tokens.input": usage.input ?? 0,
+              "openclaw.tokens.output": usage.output ?? 0,
+              "openclaw.tokens.cache_read": usage.cacheRead ?? 0,
+              "openclaw.tokens.cache_write": usage.cacheWrite ?? 0,
+              "openclaw.tokens.total": usage.total ?? 0,
+            }
+          : {}),
       };
       if (metadata.trusted && metadata.internal && hostPluginId) {
         spanAttrs["openclaw.plugin"] = normalizeDiagnosticValue(hostPluginId);
@@ -221,7 +236,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
         evt,
         metadata,
         runtime.spanWithDuration("openclaw.message.processed", attrs, undefined, {
-          parentContext: runtime.internalOrTrustedExplicitParentContext(evt, metadata),
+          parentContext: runtime.resolvedParentContext(evt, metadata),
           startTimeMs: evt.ts,
         }),
       );
@@ -248,7 +263,10 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (!runtime.tracesEnabled) {
         return;
       }
-      const spanAttrs: Record<string, string | number> = { ...attrs };
+      const spanAttrs: Record<string, string | number> = {
+        ...attrs,
+        ...cronJobSpanAttributes(privateData.cronJob),
+      };
       runtime.addRunAttrs(spanAttrs, evt);
       if (evt.reason) {
         spanAttrs["openclaw.reason"] = normalizeDiagnosticValue(evt.reason, "unknown");
@@ -261,7 +279,7 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       const span =
         trackedSpan ??
         runtime.spanWithDuration("openclaw.message.processed", spanAttrs, evt.durationMs, {
-          parentContext: runtime.internalOrTrustedExplicitParentContext(evt, metadata),
+          parentContext: runtime.resolvedParentContext(evt, metadata),
           endTimeMs: evt.ts,
         });
       runtime.setSpanAttrs(span, spanAttrs);

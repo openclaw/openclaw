@@ -1,11 +1,15 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createDoctorPrompterFixture } from "../flows/doctor-health-context.test-support.js";
 import { CONTROL_UI_BUILD_ID_ATTRIBUTE } from "../gateway/control-ui-root-assets.js";
-import type { RuntimeEnv } from "../runtime.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
+import {
+  createTestRuntime,
+  MACOS_APP_INSTALL_OWNER_MARKER,
+} from "./test-runtime-config-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   root: "",
@@ -32,7 +36,8 @@ vi.mock("../infra/control-ui-assets.js", async (importOriginal) => ({
 
 import { maybeRepairUiProtocolFreshness } from "./doctor-ui.js";
 
-const runtime: RuntimeEnv = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+const runtime = createTestRuntime();
+const tempRoots = useAutoCleanupTempDirTracker(afterEach);
 let prompter: DoctorPrompter;
 
 async function writeIndex(html: string) {
@@ -44,13 +49,8 @@ async function writeIndex(html: string) {
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  prompter = {
-    confirmAutoFix: vi.fn(async () => true),
-    confirmAggressiveAutoFix: vi.fn(async () => true),
-  } as unknown as DoctorPrompter;
-  mocks.root = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-doctor-ui-repair-")),
-  );
+  prompter = createDoctorPrompterFixture(true);
+  mocks.root = await fs.realpath(tempRoots.make("openclaw-doctor-ui-repair-"));
   await fs.mkdir(path.join(mocks.root, "ui"), { recursive: true });
   await fs.writeFile(path.join(mocks.root, "ui", "package.json"), "{}");
   mocks.ensureControlUiAssetsBuilt.mockImplementation(async (_runtime, opts) => {
@@ -62,19 +62,10 @@ beforeEach(async () => {
   );
 });
 
-afterEach(async () => {
-  await fs.rm(mocks.root, { recursive: true, force: true });
-});
-
 it("routes missing app-owned assets to the host without package or git commands", async () => {
   await fs.writeFile(
     path.join(mocks.root, "openclaw-install-owner.json"),
-    JSON.stringify({
-      schemaVersion: 1,
-      owner: "macos-app",
-      displayName: "OpenClaw.app",
-      updateHint: "Update OpenClaw.app to update this Gateway.",
-    }),
+    MACOS_APP_INSTALL_OWNER_MARKER,
   );
   await maybeRepairUiProtocolFreshness(runtime, prompter);
 

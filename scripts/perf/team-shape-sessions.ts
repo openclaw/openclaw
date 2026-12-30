@@ -6,9 +6,13 @@ import { writeSessionEntry } from "../../src/config/sessions/session-accessor.sq
 import { replaceSessionOwnerInTransaction } from "../../src/config/sessions/session-accessor.sqlite-owner.js";
 import { recordSessionParticipantFromWorker } from "../../src/config/sessions/session-accessor.sqlite-participants.native.js";
 import { appendTranscriptEventsInTransaction } from "../../src/config/sessions/session-accessor.sqlite-transcript-store.js";
+import { mutatePendingInput } from "../../src/config/sessions/session-pending-input-operations.kernel.js";
 import type { InternalSessionEntry } from "../../src/config/sessions/types.js";
 import { executeSqliteQuerySync } from "../../src/infra/kysely-sync.js";
-import { runOpenClawAgentWriteTransaction } from "../../src/state/openclaw-agent-db.js";
+import {
+  runOpenClawAgentWriteTransaction,
+  type OpenClawAgentDatabase,
+} from "../../src/state/openclaw-agent-db.js";
 import { runOpenClawStateWriteTransaction } from "../../src/state/openclaw-state-db.js";
 import { userProfilesDb } from "../../src/state/user-profiles-internal.js";
 import { ensureUserProfilesSchema } from "../../src/state/user-profiles-schema.js";
@@ -17,14 +21,17 @@ type TeamShapeSession = { sessionKey: string; sessionId: string };
 
 export type TeamShapeSessionsOptions = {
   stateDir: string;
+  agentId?: string;
   sessions: number;
   retainedRuns: number;
   seed: number | string;
   now: number;
-  /** Total message text bytes before transcript compression and envelope overhead. */
   transcriptBytes?: number;
   longTranscriptEntries?: number;
   longTranscriptSessions?: number;
+  chatStartupSessions?: number;
+  sessionKeys?: readonly string[];
+  teamStress?: boolean;
 };
 
 const MESSAGE_BYTES = 64 * 1024;
@@ -35,6 +42,19 @@ export const TEAM_SHAPE_RUN_SLOT_MS = 3 * 60_000;
 
 export function teamShapeRootSessionCount(sessions: number): number {
   return Math.max(1, Math.ceil(sessions / 5));
+}
+
+function teamShapeStressUnarchivedRootCounts(sessions: number) {
+  return {
+    dashboard: Math.floor((sessions * 400) / 10_800),
+    explicit: Math.floor((sessions * 200) / 10_800),
+  };
+}
+
+/** Team-stress roots seeded unarchived (active dashboards, then explicit sessions). */
+export function teamShapeStressUnarchivedRootCount(sessions: number): number {
+  const { dashboard, explicit } = teamShapeStressUnarchivedRootCounts(sessions);
+  return dashboard + explicit;
 }
 
 /** Sequential fixture writes share a filesystem with production on the benchmark host. */
@@ -54,18 +74,19 @@ export async function waitForTeamShapeWriteBudget() {
   }
 }
 
-/** Offline fixture writer: the caller owns an empty, isolated state directory and closes it. */
 export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
   const started = performance.now();
   const transcriptBytes = options.transcriptBytes ?? 64 * 1024 * 1024;
   const longTranscriptEntries = options.longTranscriptEntries ?? 0;
   const longTranscriptSessions = Math.min(options.longTranscriptSessions ?? 4, options.sessions);
+  const chatStartupSessions = options.chatStartupSessions ?? 0;
   for (const [label, value] of Object.entries({
     sessions: options.sessions,
     retainedRuns: options.retainedRuns,
     transcriptBytes,
     longTranscriptEntries,
     longTranscriptSessions,
+    chatStartupSessions,
     now: options.now,
   })) {
     if (!Number.isSafeInteger(value) || value < 0) {
@@ -75,12 +96,15 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
   if (options.sessions === 0 && transcriptBytes !== 0) {
     throw new Error("transcriptBytes requires at least one session");
   }
+  if (chatStartupSessions > options.sessions) {
+    throw new Error("chatStartupSessions must not exceed sessions");
+  }
   const env = { ...process.env, OPENCLAW_STATE_DIR: options.stateDir };
-  const databaseOptions = { agentId: "main", env };
+  const agentId = options.agentId ?? "main";
+  const databaseOptions = { agentId, env };
   ensureUserProfilesSchema({ env });
   runOpenClawStateWriteTransaction(
     ({ db }) => {
-      // Fixed fixture identities keep owner/participant lookups populated and reproducible.
       executeSqliteQuerySync(
         db,
         userProfilesDb(db)
@@ -96,7 +120,8 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
               created_at: options.now,
               updated_at: options.now,
             })),
-          ),
+          )
+          .onConflict((conflict) => conflict.column("id").doNothing()),
       );
     },
     { env },
@@ -107,7 +132,6 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
     randomState = (Math.imul(randomState, 1664525) + 1013904223) >>> 0;
     return randomState / 0x1_0000_0000;
   };
-  // Repeated padding compresses to almost nothing. A deterministic stream keeps large fixtures real.
   const content = createCipheriv("aes-256-ctr", digest, Buffer.alloc(16));
   const zeros = Buffer.alloc(Math.ceil((MESSAGE_BYTES * 3) / 4));
   const sessions: TeamShapeSession[] = [];
@@ -119,6 +143,17 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
   let archivedCount = 0;
   let totalWeight = 0;
   const rootCount = teamShapeRootSessionCount(options.sessions);
+  const stressCounts = options.teamStress
+    ? {
+        subagent: options.retainedRuns,
+        archivedDashboard: Math.floor((options.sessions * 4_400) / 10_800),
+        ...teamShapeStressUnarchivedRootCounts(options.sessions),
+        channel: 0,
+        cron: 0,
+        other: 0,
+      }
+    : undefined;
+  const stressTargets: Array<{ sessionKey: string; agentId: string }> = [];
   const latestCreation =
     options.retainedRuns > 0
       ? options.now - 60_000 - options.retainedRuns * TEAM_SHAPE_RUN_SLOT_MS
@@ -127,13 +162,58 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
     runOpenClawAgentWriteTransaction((database) => {
       for (let index = offset; index < Math.min(offset + 100, options.sessions); index++) {
         const sessionId = `team-shape-session-${index}`;
-        const sessionKey = `agent:main:${sessionId}`;
-        const updatedAt = options.now - Math.floor(random() ** 2 * 30 * DAY_MS);
+        const startupUuid = `${(index + 1).toString(16).padStart(8, "0")}-1659-4000-8000-000000000001`;
+        const startupTarget = index < chatStartupSessions;
+        const isChild = index >= rootCount && index < rootCount + options.retainedRuns;
+        const rootIndex = index < rootCount ? index : index - options.retainedRuns;
+        const stressCategory = !stressCounts
+          ? undefined
+          : isChild
+            ? "subagent"
+            : rootIndex < stressCounts.dashboard
+              ? "dashboard"
+              : rootIndex < stressCounts.dashboard + stressCounts.explicit
+                ? "explicit"
+                : rootIndex <
+                    stressCounts.dashboard + stressCounts.explicit + stressCounts.archivedDashboard
+                  ? "archivedDashboard"
+                  : index % 25 === 0
+                    ? "channel"
+                    : index % 25 === 1
+                      ? "cron"
+                      : "other";
+        const sessionKey =
+          options.sessionKeys?.[index] ??
+          (stressCategory === "dashboard" || stressCategory === "archivedDashboard"
+            ? `agent:${agentId}:dashboard:${startupUuid}`
+            : stressCategory === "subagent"
+              ? `agent:${agentId}:subagent:${startupUuid}`
+              : stressCategory === "channel"
+                ? `agent:${agentId}:discord:channel:synthetic-${index}`
+                : stressCategory === "cron"
+                  ? `agent:${agentId}:cron:synthetic-${index}`
+                  : startupTarget
+                    ? `agent:${agentId}:dashboard:${startupUuid}`
+                    : `agent:${agentId}:${sessionId}`);
+        const ageDays = stressCategory === "dashboard" ? 6 : stressCategory ? 29 : 30;
+        const updatedAt = options.now - Math.floor(random() ** 2 * ageDays * DAY_MS);
         const createdAt = Math.min(updatedAt - Math.floor(random() * 7 * DAY_MS), latestCreation);
         const profileId = `team-shape-profile-${index % 24}`;
-        const visibility = VISIBILITIES[index % 10 < 7 ? 0 : (index % 10) - 6]!;
-        const archived = index % 5 === 0;
-        const isChild = index >= rootCount && index < rootCount + options.retainedRuns;
+        const visibility = startupTarget
+          ? "shared"
+          : VISIBILITIES[index % 10 < 7 ? 0 : (index % 10) - 6]!;
+        const archived = stressCategory
+          ? stressCategory === "archivedDashboard"
+          : !startupTarget && index % 5 === 0;
+        if (
+          stressCounts &&
+          (stressCategory === "channel" || stressCategory === "cron" || stressCategory === "other")
+        ) {
+          stressCounts[stressCategory]++;
+        }
+        if (stressCategory && !archived && !isChild && stressTargets.length < 64) {
+          stressTargets.push({ sessionKey, agentId });
+        }
         const entry: InternalSessionEntry = {
           sessionId,
           updatedAt,
@@ -146,10 +226,13 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
           displayName: `Team fixture session ${index}`,
           createdVia: isChild ? "spawn" : "operator",
           createdActor: isChild
-            ? { type: "agent", id: "main" }
+            ? { type: "agent", id: agentId }
             : { type: "human", source: "profile", id: profileId },
           visibility,
           status: index % 13 === 0 ? "failed" : "done",
+          ...(startupTarget && index % 2 === 1
+            ? { providerOverride: "openai", modelOverride: "gpt-4.1" }
+            : {}),
           ...(archived ? { archivedAt: updatedAt } : {}),
           ...(index % 31 === 0 ? { pinnedAt: updatedAt } : {}),
         };
@@ -165,7 +248,7 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
           recordSessionParticipantFromWorker(database, scope, {
             identity: { type: "profile", id: `team-shape-profile-${(index + participant) % 24}` },
             promptedAt: createdAt + participant,
-            sessionAgentId: "main",
+            sessionAgentId: agentId,
           });
           participantCount++;
         }
@@ -173,7 +256,6 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
         timestamps.push(updatedAt);
         visibilityCounts[visibility]++;
         archivedCount += Number(archived);
-        // Most sessions are short; a small retained tail owns most transcript bytes.
         const bucket = random();
         const weight = bucket < 0.8 ? 1 : bucket < 0.97 ? 16 : 128;
         weights.push(weight);
@@ -182,11 +264,55 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
     }, databaseOptions);
     await yieldTurn();
   }
+  for (const [index, session] of sessions.slice(0, chatStartupSessions).entries()) {
+    for (let input = 0; input < 2; input++) {
+      const id = `startup-pending-${index}-${input}`;
+      const identity = {
+        ...session,
+        inputId: id,
+        runId: id,
+        idempotencyKey: id,
+        requestHash: createHash("sha256").update(id).digest("hex"),
+        lifecycleGeneration: "synthetic-prior-process",
+      };
+      const owner = {
+        writeTransaction: <T>(
+          operationLabel: string,
+          _owner: string,
+          write: (database: OpenClawAgentDatabase) => T,
+        ) => runOpenClawAgentWriteTransaction(write, databaseOptions, { operationLabel }),
+        admit: () => {},
+      };
+      mutatePendingInput(
+        {
+          ...identity,
+          kind: "stage",
+          expected: { kind: "stage", current: true },
+          trackCompletion: false,
+          messageJson: JSON.stringify({
+            role: "user",
+            content: `Synthetic interrupted chat input ${index}/${input}`,
+            timestamp: options.now,
+            idempotencyKey: id,
+          }),
+        },
+        owner,
+        () => {},
+      );
+      mutatePendingInput(
+        { ...identity, kind: "finish", disposition: "interrupted", endCause: "failed" },
+        owner,
+        () => {},
+      );
+    }
+    await yieldTurn();
+  }
   let logicalTranscriptBytes = 0;
   let baselineTranscriptBytes = 0;
   let thinkingSignatureBytes = 0;
   let transcriptMessages = 0;
   let cumulativeWeight = 0;
+  let bytesSinceCheckpoint = 0;
   for (const [index, session] of sessions.entries()) {
     cumulativeWeight += weights[index]!;
     const target = Math.floor((cumulativeWeight / totalWeight) * transcriptBytes);
@@ -204,11 +330,17 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
     ];
     let batchBytes = 0;
     const flush = () => {
-      runOpenClawAgentWriteTransaction(
-        (database) =>
-          appendTranscriptEventsInTransaction(database, { ...databaseOptions, ...session }, events),
-        databaseOptions,
-      );
+      const maintenance = runOpenClawAgentWriteTransaction((database) => {
+        appendTranscriptEventsInTransaction(database, { ...databaseOptions, ...session }, events);
+        return database.walMaintenance;
+      }, databaseOptions);
+      bytesSinceCheckpoint += batchBytes;
+      if (bytesSinceCheckpoint >= 64 * 1024 * 1024) {
+        if (!maintenance.checkpoint()) {
+          throw new Error("Fixture transcript WAL checkpoint did not complete");
+        }
+        bytesSinceCheckpoint = 0;
+      }
       events = [];
       batchBytes = 0;
     };
@@ -281,11 +413,29 @@ export async function seedTeamShapeSessions(options: TeamShapeSessionsOptions) {
     transcriptMessages,
     longTranscriptEntries,
     longTranscriptSessions: longTranscriptEntries > 0 ? longTranscriptSessions : 0,
+    ...(chatStartupSessions
+      ? {
+          chatStartupTargets: sessions
+            .slice(0, chatStartupSessions)
+            .map((session, index) =>
+              Object.assign(
+                { sessionKey: session.sessionKey, minimumPendingInputs: 2 },
+                index % 2 === 0
+                  ? { shortId: (index + 1).toString(16).padStart(8, "0") }
+                  : { requireMetadata: true },
+                index < longTranscriptSessions && longTranscriptEntries > 0
+                  ? { minimumMessages: 1 }
+                  : {},
+              ),
+            ),
+        }
+      : {}),
     thinkingSignatureBytes,
     visibilityCounts,
     ownerCount,
     participantCount,
     archivedCount,
+    ...(stressCounts ? { stressCounts, stressTargets } : {}),
     generationMs: performance.now() - started,
   };
 }

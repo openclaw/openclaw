@@ -26,7 +26,6 @@ type NodePendingWorkState = {
 
 type DrainOptions = {
   maxItems?: number;
-  nowMs?: number;
   pairingGeneration?: string;
 };
 
@@ -51,7 +50,6 @@ const stateByNodeId = new Map<string, NodePendingWorkState>();
 function getOrCreateState(nodeId: string, pairingGeneration?: string): NodePendingWorkState {
   let state = stateByNodeId.get(nodeId);
   if (!state || state.pairingGeneration !== pairingGeneration) {
-    // A newly admitted pairing replaces work that its retired predecessor cannot consume.
     state = { pairingGeneration, revision: 0, itemsById: new Map() };
     stateByNodeId.set(nodeId, state);
   }
@@ -59,7 +57,6 @@ function getOrCreateState(nodeId: string, pairingGeneration?: string): NodePendi
 }
 
 function pruneExpired(state: NodePendingWorkState, nowMs: number): void {
-  // Expiry pruning bumps revision so polling nodes can observe that work changed.
   let changed = false;
   for (const [id, item] of state.itemsById) {
     if (item.expiresAtMs !== null && !isFutureDateTimestampMs(item.expiresAtMs, { nowMs })) {
@@ -79,7 +76,6 @@ function pruneStateIfEmpty(nodeId: string, state: NodePendingWorkState) {
 }
 
 function sortedItems(state: NodePendingWorkState): NodePendingWorkItem[] {
-  // Higher priority wins, then older work, then id for deterministic paging.
   return [...state.itemsById.values()].toSorted(
     (a, b) =>
       PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority] ||
@@ -104,8 +100,6 @@ export function enqueueNodePendingWork(params: {
   const nowMs = resolveDateTimestampMs(rawNowMs);
   const state = getOrCreateState(nodeId, params.pairingGeneration);
   pruneExpired(state, nowMs);
-  // Keep one outstanding item per type so repeated status/location requests
-  // collapse until the node has a chance to drain them.
   const existing = [...state.itemsById.values()].find((item) => item.type === params.type);
   if (existing) {
     return { revision: state.revision, item: existing, deduped: true };
@@ -126,7 +120,6 @@ export function enqueueNodePendingWork(params: {
   return { revision: state.revision, item, deduped: false };
 }
 
-/** Clears explicit pending work owned by a removed node pairing. */
 export function clearNodePendingWork(nodeId: string, pairingGeneration?: string): boolean {
   const normalizedNodeId = nodeId.trim();
   if (!normalizedNodeId) {
@@ -138,7 +131,6 @@ export function clearNodePendingWork(nodeId: string, pairingGeneration?: string)
     : false;
 }
 
-/** Removes one exact item without disturbing concurrent work in the same generation. */
 export function removeNodePendingWorkItem(params: {
   nodeId: string;
   itemId: string;
@@ -161,13 +153,12 @@ export function removeNodePendingWorkItem(params: {
   return true;
 }
 
-/** Drains pending work for a node, including a baseline status request. */
 export function drainNodePendingWork(nodeId: string, opts: DrainOptions = {}): DrainResult {
   const normalizedNodeId = nodeId.trim();
   if (!normalizedNodeId) {
     return { revision: 0, items: [], hasMore: false };
   }
-  const nowMs = resolveDateTimestampMs(opts.nowMs ?? Date.now());
+  const nowMs = resolveDateTimestampMs(Date.now());
   const retained = stateByNodeId.get(normalizedNodeId);
   if (retained) {
     pruneExpired(retained, nowMs);

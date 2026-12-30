@@ -36,8 +36,62 @@ const { prepare, preparePlan, expectAuthError } = createPreparationFixture(prepa
 type Params = Parameters<typeof prepare>[0];
 const xaiKey = (key: string) => createApiKeyCredential("xai", key);
 const pair = () => ({ "openai:platform": apiKey(), "openai:chatgpt": oauth() });
+const routedAlias = {
+  config: providerConfig("arcee", { baseUrl: "https://api.openai.com/v1" }),
+  metadataSnapshot: createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: "arcee",
+        origin: "bundled",
+        providerAuthAliases: {
+          arcee: { provider: "openai", baseUrls: ["https://api.openai.com/v1"] },
+        },
+      },
+    ],
+  }),
+};
 
-// Provider-hook behavior is covered by its owner suites.
+it.each(["anthropic", "openai", "arcee"])(
+  "resolves fallback auth with a session pin owned by %s",
+  async (provider) => {
+    const store = authStore(
+      {
+        "session:work": createApiKeyCredential(provider, "synthetic-pinned-key"),
+        "openai:default": apiKey("synthetic-fallback-key"),
+      },
+      { openai: ["openai:default", "session:work"] },
+    );
+    const { plan, attempts } = prepare({
+      ...platform,
+      ...routedAlias,
+      ...userPin("session:work"),
+      authProfileStore: store,
+      allowAuthProfileFallback: false,
+    });
+    const auth = await getApiKeyForModelCore({
+      model: authModel(plan),
+      cfg: {},
+      store,
+      profileId: attempts[0]?.profileId,
+      lockedProfile: plan.forwardedAuthProfileSource === "user",
+    });
+    expect(auth).toMatchObject({
+      profileId: provider === "openai" ? "session:work" : "openai:default",
+      apiKey: provider === "openai" ? "synthetic-pinned-key" : "synthetic-fallback-key",
+    });
+    expect(plan.forwardedAuthProfileSource).toBe(provider === "openai" ? "user" : "auto");
+  },
+);
+
+it("keeps a same-provider pin strict when an endpoint alias changes its credential realm", () => {
+  expectAuthError({
+    ...routedAlias,
+    provider: " Arcee ",
+    ...userPin("session:work"),
+    profiles: oneProfile("session:work", createApiKeyCredential("arcee", "synthetic-pin")),
+  }).toThrow(/not configured/u);
+});
+
 vi.mock("../../plugins/provider-runtime.js", () => ({
   buildProviderMissingAuthMessageWithPlugin: () => undefined,
   resolveProviderDeprecatedAuthProfileIds: () => [],
@@ -237,6 +291,111 @@ it("does not defer identity-only login to native Codex", () => {
 });
 
 it.each([
+  ["observed", false, false],
+  ["observed", true, false],
+  ["authored", false, true],
+  ["authored", true, true],
+] as const)(
+  "explains incompatible Codex auth for %s route (explicit order=%s)",
+  (_name, explicitOrder, authored) => {
+    const message = `${
+      explicitOrder
+        ? "Explicit auth order for openai has no usable profiles."
+        : "No route-compatible authentication source is configured for openai."
+    } Selected model route requires api-key authentication (openai-responses); configured profiles support subscription authentication. Select a model route compatible with the configured account, or select a compatible account.`;
+    expectAuthError({
+      ...codexHarness,
+      harnessAuthBootstrap: "harness",
+      modelId: "fixture-account-only-model",
+      profiles: oneProfile("openai:private-account", oauth({ access: "private-access-token" })),
+      ...(explicitOrder ? { order: { openai: ["openai:private-account"] } } : {}),
+      ...(authored
+        ? {
+            config: openAIConfig({
+              api: "openai-responses",
+              baseUrl: "https://private.example/v1",
+            }),
+          }
+        : {
+            observedRoutes: [{}, { api: "openai-responses", baseUrl: "https://api.openai.com/v1" }],
+          }),
+    }).toThrow(expect.objectContaining({ message, reason: "auth", userMessage: message }));
+  },
+);
+
+it.each([
+  [
+    "chat-latest",
+    oauth(),
+    "This model route requires an API key, but this run requires a subscription account. Choose a compatible model route or change the account for this run.",
+  ],
+  [
+    "chat-latest",
+    oauth({ authFlow: "chatgpt-identity" }),
+    "This account can't run models. Choose another account.",
+  ],
+  [
+    "gpt-5.3-codex-spark",
+    oauth({ authFlow: "chatgpt-identity" }),
+    "This account can't run models. Choose another account.",
+  ],
+] as const)(
+  "keeps the required account private in route mismatch guidance for %s",
+  (modelId, credential, userMessage) => {
+    const profileId = "openai:private-account";
+    expectAuthError({
+      modelId,
+      requiredAuthProfileId: profileId,
+      profiles: oneProfile(profileId, credential),
+    }).toThrow(
+      expect.objectContaining({
+        message: expect.stringContaining(profileId),
+        reason: "auth",
+        status: 401,
+        userMessage,
+      }),
+    );
+  },
+);
+
+it.each(["chat-latest", "gpt-5.3-codex-spark"])(
+  "explains a saved identity-only account on %s without requiring that account",
+  (modelId) => {
+    const profileId = "openai:identity";
+    expectAuthError({
+      modelId,
+      ...userPin(profileId),
+      profiles: oneProfile(profileId, oauth({ authFlow: "chatgpt-identity" })),
+    }).toThrow(
+      expect.objectContaining({
+        reason: "auth",
+        userMessage: "This account can't run models. Choose another account.",
+      }),
+    );
+  },
+);
+
+it("still forwards the selected OAuth profile on an observed subscription route", () => {
+  expect(
+    preparePlan({
+      ...codexHarness,
+      harnessAuthBootstrap: "harness",
+      modelId: "fixture-account-only-model",
+      observedRoutes: [
+        {},
+        { api: "openai-chatgpt-responses", baseUrl: "https://chatgpt.com/backend-api/codex" },
+      ],
+      profiles: oneProfile("openai:chatgpt", oauth()),
+      order: { openai: ["openai:chatgpt"] },
+    }),
+  ).toMatchObject({
+    forwardedAuthProfileId: "openai:chatgpt",
+    selectedAuthMode: "oauth",
+    modelRoute: { api: "openai-chatgpt-responses", authRequirement: "subscription" },
+  });
+});
+
+it.each([
   { provider: "anthropic", mode: "api_key" as const },
   { provider: "openai", mode: "oauth" as const },
 ])("rejects conflicting binding metadata $provider/$mode", ({ mode, provider }) => {
@@ -318,6 +477,50 @@ it.each(["cooldown", "missing"] as const)("fails closed for generic %s profiles"
     cooldown
       ? expect.objectContaining({ code: AUTH_PROFILE_COOLDOWN_ERROR_CODE })
       : /explicit auth order.*no usable profiles/iu,
+  );
+});
+
+it("numbers saved accounts with the caller's auth alias context", () => {
+  const model = "grok-4";
+  const now = Date.now();
+  const soon = now + 600_000;
+  const last = now + 3_600_000;
+  const limited = (at: number) => ({
+    cooldownUntil: at,
+    cooldownReason: "rate_limit" as const,
+    cooldownModel: model,
+    rateLimitReset: { at, model },
+  });
+  const store = authStore(
+    {
+      "xai:a": createApiKeyCredential("fixture-legacy", "synthetic"),
+      "xai:b": xaiKey("synthetic-b"),
+      "xai:c": xaiKey("synthetic-c"),
+    },
+    { xai: ["xai:b", "xai:c"] },
+  );
+  store.usageStats = { "xai:b": limited(last), "xai:c": limited(soon) };
+  expectAuthError({
+    provider: "xai",
+    modelId: model,
+    authProfileStore: store,
+    config: { plugins: { allow: ["fixture-alias"] } },
+    metadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture-alias",
+          origin: "workspace",
+          providerAuthAliases: { "fixture-legacy": "xai" },
+        },
+      ],
+    }),
+  }).toThrow(
+    expect.objectContaining({
+      rateLimitAccounts: {
+        earliest: { account: 3, at: soon },
+        latest: { account: 2, at: last },
+      },
+    }),
   );
 });
 
@@ -428,6 +631,12 @@ it.each(["profile", "secret-ref"] as const)(
       vi.stubEnv("OPENAI_API_KEY", "");
       vi.stubEnv("OPENAI_PLATFORM_KEY", "secret-ref-platform-key");
     }
+    const readAmbientKey = vi.fn(() => undefined);
+    const env = Object.defineProperty(
+      { OPENAI_PLATFORM_KEY: "secret-ref-platform-key" },
+      "OPENAI_API_KEY",
+      { get: readAmbientKey },
+    );
     const config = openAIConfig({
       apiKey: profile
         ? "configured-platform-key"
@@ -441,13 +650,14 @@ it.each(["profile", "secret-ref"] as const)(
       ...subscription,
       config,
       authProfileStore: store,
-      env: profile ? {} : process.env,
+      env,
     });
     expect(plan).toMatchObject({
       selectedAuthMode: profile ? "api_key" : "api-key",
       modelRoute: apiRoute,
     });
     if (profile) {
+      expect(readAmbientKey).toHaveBeenCalled();
       expect(plan).toMatchObject({
         forwardedAuthProfileId: id,
         forwardedAuthProfileCandidateIds: [id],
@@ -475,6 +685,7 @@ it.each(["profile", "secret-ref"] as const)(
         { kind: "direct", evidence: "provider-config", authorization: "declared" },
       ]);
     } else {
+      expect(readAmbientKey).not.toHaveBeenCalled();
       expect(attempts).toEqual([
         {
           kind: "direct",
@@ -537,6 +748,46 @@ it("does not unlock direct fallback when profiles cool down before dispatch", ()
   ).toEqual([false, true]);
 });
 
+it("resumes a declared direct fallback after overlapping cooldowns only for the attempted profile", () => {
+  const store = authStore({ "openai:cooling": apiKey("earlier"), "openai:used": apiKey("used") });
+  const now = Date.now();
+  store.usageStats = {
+    "openai:cooling": { cooldownUntil: now + 60_000 },
+    "openai:used": { cooldownUntil: now + 300_000 },
+  };
+  const input = {
+    config: openAIConfig({ apiKey: "configured-platform-key" }),
+    authProfileStore: store,
+  };
+  const rateLimitRotation = {
+    provider: "openai",
+    modelId: "gpt-5.5",
+    previousProfileId: "openai:used",
+    source: { kind: "direct", evidence: "provider-config", authorization: "declared" },
+  } as const;
+  expectAuthError(input).toThrow();
+  const resumed = prepare({ ...input, rateLimitRotation });
+  expect(resumed.attempts.map((attempt) => attempt.kind)).toEqual(["direct"]);
+  expect(resumed.resumedRotation).toEqual({ priorProfileAttempted: true });
+  expectAuthError({
+    ...input,
+    rateLimitRotation: { ...rateLimitRotation, previousProfileId: "openai:gone" },
+  }).toThrow();
+  expectAuthError({
+    ...input,
+    rateLimitRotation: {
+      ...rateLimitRotation,
+      source: { ...rateLimitRotation.source, authorization: "ambient" },
+    },
+  }).toThrow();
+  expectAuthError({ ...input, rateLimitRotation, allowAuthProfileFallback: false }).toThrow();
+  expectAuthError({
+    ...input,
+    rateLimitRotation,
+    authProfileStore: authStore({}),
+  }).toThrow("no longer available");
+});
+
 it("preserves explicit environment endpoints", () => {
   expect(
     preparePlan({
@@ -570,12 +821,13 @@ it("keeps retries behind virtual Codex user pins", () => {
   ]);
 });
 
-it.each(["incompatible", "missing"] as const)("rejects %s virtual Codex pins", (failure) => {
+it.each(["incompatible", "missing"] as const)("rejects %s virtual Codex selections", (failure) => {
   const incompatible = failure === "incompatible",
     profileId = incompatible ? "amazon-bedrock:default" : "openai:missing";
   expectAuthError({
     ...nativeCodex,
     ...userPin(profileId),
+    ...(incompatible ? { requiredAuthProfileId: profileId } : {}),
     config: {
       auth: {
         profiles: {

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
+import { Match, Show, Switch, createMemo } from "solid-js";
 import type {
   SessionParticipant,
   SessionParticipantIdentity,
@@ -12,6 +12,7 @@ import { resolveToolDisplayIcon } from "../../lib/chat/tool-display-icon.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../../lib/session-owner.ts";
 import {
+  childShowsParentWorking,
   summarizeSidebarSessionAttention,
   type SidebarRecentSession,
   type SidebarSessionAttention,
@@ -19,31 +20,26 @@ import {
 import {
   sessionAttentionTooltipParts,
   sessionAttentionIconName,
-  resolveSessionIdleBadge,
 } from "../session-attention-presentation.ts";
+import { resolveSessionYieldWaitLabel } from "../session-leading-indicator.ts";
 import {
   resolveSessionRowBadges,
   type SessionRowBadgesParams,
 } from "../session-row-badge-presentation.ts";
 import type { resolveSidebarSessionSubtitle } from "../session-row-subtitle.ts";
-import { createSessionRunVisibility as sessionRunVisibility } from "../session-run-visibility-controller.ts";
 import { ChannelAvatar } from "./channel-avatar.tsx";
-import { Icon } from "./icon.tsx";
-import { SessionOwnerAvatar, SessionOwnerChip } from "./session-owner-chip.tsx";
 import "../tooltip.ts";
+import { Icon, sessionIcon, sessionIconMask } from "./icon.tsx";
+import { SessionOwnerAvatar, SessionOwnerChip } from "./session-owner-chip.tsx";
 
-type SessionRunVisibility = typeof sessionRunVisibility;
-export { sessionRunVisibility };
-
-function SessionAttentionIcon(props: { attention: SidebarSessionAttention }) {
+function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size: number }) {
   const parts = createMemo(() => sessionAttentionTooltipParts(props.attention, t));
   const label = () =>
     [parts().status, parts().preview, parts().more].filter(Boolean).join("\n") || undefined;
   const icon = () => sessionAttentionIconName(props.attention);
   return (
     <Show when={props.attention.kind !== "none"}>
-      {/* Sidebar rows sit against the app rail; open inline to the right so the
-          tooltip never clamps over the rail or the row's own title. */}
+      {}
       <openclaw-tooltip
         prop:content={parts().preview ? "" : parts().status}
         prop:placement="right"
@@ -71,7 +67,7 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention }) {
             }
           }}
         >
-          <Icon name={icon()} />
+          {sessionIcon(icon(), props.size, 1.75)}
         </span>
         <Show when={parts().preview}>
           <span slot="content" class="sidebar-session-attention-tooltip">
@@ -86,20 +82,16 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention }) {
     </Show>
   );
 }
-type SessionGlyphRing = "circle" | "pair";
-
-const PAIR_TRACE_PATH = "M0,-9.798A11,11 0 1 1 0,9.798A11,11 0 1 1 0,-9.798Z";
-type SessionGlyphOptions = {
+const PAIR_TRACE_PATH = "M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z";
+export function SessionGlyph(props: {
   content: JSX.Element;
   running: boolean;
   queued?: boolean;
   runningLabel?: string;
   circular?: boolean;
   badge?: JSX.Element;
-  ring?: SessionGlyphRing;
-  runVisibility?: SessionRunVisibility;
-};
-export function SessionGlyph(props: SessionGlyphOptions) {
+  ring?: "circle" | "pair";
+}) {
   const label = () =>
     props.runningLabel ?? t(props.queued ? "sessionsView.statusQueued" : "sessionsView.activeRun");
   const glyph = () => (
@@ -114,23 +106,91 @@ export function SessionGlyph(props: SessionGlyphOptions) {
       ]}
     >
       <span class="session-glyph__content">{props.content}</span>
-      <Show when={props.running && (props.runVisibility ?? true)} keyed>
-        {(createVisibility) =>
-          renderSessionGlyphRun(
-            {
-              get pair() {
-                return props.ring === "pair";
-              },
-              get queued() {
-                return props.queued;
-              },
-              get label() {
-                return label();
-              },
-            },
-            typeof createVisibility === "function" ? createVisibility : undefined,
-          )
-        }
+      <Show when={props.running}>
+        <Show
+          when={props.ring === "pair"}
+          fallback={
+            <span
+              class={[
+                "spinner-art",
+                "session-glyph__ring",
+                { "session-glyph__ring--queued": props.queued },
+              ]}
+              role="img"
+              aria-label={label()}
+            />
+          }
+        >
+          <span
+            class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
+            role="img"
+            aria-label={label()}
+          >
+            <svg viewBox="-16 -11 32 22" aria-hidden="true">
+              <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
+              <Show when={props.queued}>
+                <path
+                  class="session-glyph__trace-run"
+                  d={PAIR_TRACE_PATH}
+                  pathLength="100"
+                  stroke-dasharray="42 58"
+                  stroke-linecap="round"
+                />
+              </Show>
+            </svg>
+            <Show when={!props.queued}>
+              <span class="session-glyph__trace-run" style="left:16px;top:0">
+                <svg
+                  viewBox="-11 -11 22 22"
+                  style="margin:0 0 0 -7px;rotate:-113.578deg;animation-delay:-0.8647s"
+                >
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="session-glyph__trace-run" style="left:16px;top:11px">
+                <svg viewBox="-11 -11 22 22" style="margin:-11px 0 0 -7px;animation-delay:-0.3647s">
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="session-glyph__trace-run" style="left:0;top:11px">
+                <svg
+                  viewBox="-11 -11 22 22"
+                  style="margin:-11px 0 0 1px;rotate:66.422deg;animation-delay:-1.8647s"
+                >
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="session-glyph__trace-run" style="left:0;top:0">
+                <svg
+                  viewBox="-11 -11 22 22"
+                  style="margin:0 0 0 1px;rotate:180deg;animation-delay:-1.3647s"
+                >
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+            </Show>
+          </span>
+        </Show>
       </Show>
       {props.badge}
     </span>
@@ -144,45 +204,11 @@ export function SessionGlyph(props: SessionGlyphOptions) {
   );
 }
 
-function renderSessionGlyphRun(
-  props: { pair: boolean; queued?: boolean; label: string },
-  createVisibility: SessionRunVisibility | undefined,
-) {
-  const [offscreen, setOffscreen] = createSignal(false);
-  const observe = createVisibility?.(setOffscreen);
+export function SessionMessageWaitIcon() {
   return (
-    <Show
-      when={props.pair}
-      fallback={
-        <span
-          ref={(element) => observe?.(element)}
-          class={[
-            "session-glyph__ring",
-            {
-              "session-glyph__ring--queued": props.queued,
-              "session-run-indicator--offscreen": offscreen(),
-            },
-          ]}
-          role="img"
-          aria-label={props.label}
-        />
-      }
-    >
-      <svg
-        class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
-        viewBox="-16 -11 32 22"
-        role="img"
-        aria-label={props.label}
-      >
-        <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
-        <path
-          ref={(element) => observe?.(element)}
-          class={["session-glyph__trace-run", { "session-run-indicator--offscreen": offscreen() }]}
-          d={PAIR_TRACE_PATH}
-          pathLength="100"
-        />
-      </svg>
-    </Show>
+    <span role="img" aria-label={t("chat.waitingForMessage")}>
+      {sessionIcon("pause", 15, 1.75)}
+    </span>
   );
 }
 
@@ -197,41 +223,49 @@ export function renderSessionUnreadBadge(): JSX.Element {
 }
 
 export function SessionRowBadges(props: SessionRowBadgesParams) {
-  const badges = createMemo(() => resolveSessionRowBadges(props, t));
-  return (
-    <Show when={badges().length}>
-      <span class="session-row-badges">
-        <For each={badges()} keyed={(badge) => badge.modifier}>
-          {(badge) => (
-            <openclaw-tooltip prop:content={badge().label}>
-              <span
-                class={["session-row-badge", `session-row-badge--${badge().modifier}`]}
-                data-pull-request-state={badge().pullRequestState}
-                data-placement-state={badge().placementState}
-                data-disk-space-status={badge().diskSpaceStatus}
-                data-workspace-conflicts={
-                  badge().workspaceConflictCount
-                    ? String(badge().workspaceConflictCount)
-                    : undefined
-                }
-                role="img"
-                aria-label={badge().label}
-              >
-                <Icon name={badge().icon} />
-                <Show when={badge().count}>
-                  <span aria-hidden="true">{badge().count}</span>
-                </Show>
-              </span>
-            </openclaw-tooltip>
-          )}
-        </For>
-      </span>
-    </Show>
-  );
+  const rendered = createMemo<{ facts: string; node?: HTMLElement }>((previous) => {
+    const badges = resolveSessionRowBadges(props, t);
+    const facts = JSON.stringify(badges);
+    if (previous?.facts === facts) {
+      return previous;
+    }
+    if (!badges.length) {
+      return { facts };
+    }
+    const group = document.createElement("span");
+    group.className = "session-row-badges";
+    for (const badge of badges) {
+      const element = document.createElement("span");
+      element.classList.add("session-row-badge", `session-row-badge--${badge.modifier}`);
+      element.title = badge.label;
+      element.setAttribute("role", "img");
+      element.setAttribute("aria-label", badge.label);
+      for (const [key, value] of Object.entries({
+        "pull-request-state": badge.pullRequestState,
+        "placement-state": badge.placementState,
+        "disk-space-status": badge.diskSpaceStatus,
+        "workspace-conflicts": badge.workspaceConflictCount || undefined,
+      })) {
+        if (value !== undefined) {
+          element.setAttribute(`data-${key}`, String(value));
+        }
+      }
+      element.append(sessionIcon(badge.icon, 14, 1.6));
+      const countText = badge.countLabel ?? (badge.count ? String(badge.count) : undefined);
+      if (countText) {
+        const count = document.createElement("span");
+        count.setAttribute("aria-hidden", "true");
+        count.textContent = countText;
+        element.append(count);
+      }
+      group.append(element);
+    }
+    return { facts, node: group };
+  });
+  return <>{rendered().node}</>;
 }
 
-type SidebarSessionSubtitle = ReturnType<typeof resolveSidebarSessionSubtitle>;
-export function SidebarSessionSubtitle(props: SidebarSessionSubtitle) {
+export function SidebarSessionSubtitle(props: ReturnType<typeof resolveSidebarSessionSubtitle>) {
   const label = () =>
     props.toolName ? `${t("chat.toolCards.tool")}: ${props.toolName}` : undefined;
   return (
@@ -280,36 +314,6 @@ export function renderSessionOwnerAvatar(
   return <SessionOwnerAvatar owner={owner} />;
 }
 
-function SessionIdleState(props: { session: SidebarRecentSession }) {
-  const state = () => resolveSessionIdleBadge(props.session.status, t);
-  return (
-    <Show
-      when={props.session.isChild}
-      fallback={
-        props.session.unread ? (
-          <span class="session-unread-dot" role="img" aria-label={t("sessionsView.unread")} />
-        ) : undefined
-      }
-    >
-      <Show when={state()}>
-        {(current) => (
-          <span
-            class={[
-              "sidebar-child-session__status",
-              `sidebar-child-session__status--${props.session.status}`,
-            ]}
-            role="img"
-            aria-label={current().label}
-            title={current().label}
-          >
-            <Icon name={current().icon} />
-          </span>
-        )}
-      </Show>
-    </Show>
-  );
-}
-
 export function summarizeTeamSessionSlots(
   rows: readonly SidebarRecentSession[],
   includeChildren: boolean,
@@ -331,11 +335,10 @@ export function summarizeTeamSessionSlots(
   for (const row of rows) {
     const children = includeChildren ? row : row.subagentSummary;
     const visuallyActive = row.isRunVisuallyActive ?? row.hasActiveRun;
-    active += Number(visuallyActive) + (children?.runningChildCount ?? 0);
+    active += Number(childShowsParentWorking(row)) + (children?.runningChildCount ?? 0);
     queued += Number(visuallyActive && row.status === "queued") + (children?.queuedChildCount ?? 0);
     unread += Number(row.unread) + (children?.unreadChildCount ?? 0);
-    failed ||=
-      row.status === "failed" || row.status === "timeout" || (children?.failedChildCount ?? 0) > 0;
+    failed ||= row.status === "failed" || row.status === "timeout";
   }
   return { attention, active, queued, unread, failed };
 }
@@ -345,25 +348,17 @@ export type TeamSessionSlotsProps = {
   includeChildren: boolean;
   childCount: number;
   groupConflicts?: number;
-  runVisibility?: SessionRunVisibility;
   statusOnly?: boolean;
 };
 
 export function TeamSessionSlots(props: TeamSessionSlotsProps) {
   const summary = createMemo(() => summarizeTeamSessionSlots(props.rows, props.includeChildren));
-  const idleChild = createMemo(() =>
-    props.rows.length === 1 &&
-    props.rows[0]?.isChild &&
-    resolveSessionIdleBadge(props.rows[0].status, t)
-      ? props.rows[0]
-      : undefined,
-  );
   const hasState = createMemo(
     () =>
       summary().attention.kind !== "none" ||
       summary().failed ||
       Boolean(props.groupConflicts) ||
-      (!props.statusOnly && (summary().active > 0 || Boolean(idleChild()))),
+      (!props.statusOnly && summary().active > 0),
   );
   return (
     <Show
@@ -378,7 +373,7 @@ export function TeamSessionSlots(props: TeamSessionSlotsProps) {
                 role="img"
                 aria-label={t("sessionsView.childSessions") + ": " + props.childCount}
               >
-                <Icon name="gitFork" />
+                {sessionIcon("gitFork")}
                 {props.childCount}
               </span>
             </Show>
@@ -400,15 +395,15 @@ export function TeamSessionSlots(props: TeamSessionSlotsProps) {
           <span class="sidebar-session-team-state__status">
             <Switch>
               <Match when={summary().attention.kind !== "none"}>
-                <SessionAttentionIcon attention={summary().attention} />
+                <SessionAttentionIcon attention={summary().attention} size={12} />
               </Match>
               <Match when={summary().failed}>
                 <span
-                  class="sidebar-child-session__status--failed"
+                  class="sidebar-session-team-state__failure"
                   role="img"
                   aria-label={t("sessionsView.statusFailed")}
                 >
-                  <Icon name="alertTriangle" />
+                  {sessionIcon("alertTriangle")}
                 </span>
               </Match>
               <Match when={props.groupConflicts}>
@@ -418,7 +413,7 @@ export function TeamSessionSlots(props: TeamSessionSlotsProps) {
                     count: String(props.groupConflicts),
                   })}
                 >
-                  <Icon name="globe" />
+                  {sessionIcon("globe")}
                 </span>
               </Match>
               <Match when={!props.statusOnly && summary().active > 0}>
@@ -426,11 +421,7 @@ export function TeamSessionSlots(props: TeamSessionSlotsProps) {
                   content={undefined}
                   running={true}
                   queued={summary().active === summary().queued}
-                  runVisibility={props.runVisibility}
                 />
-              </Match>
-              <Match when={!props.statusOnly && idleChild()}>
-                {(row) => <SessionIdleState session={row()} />}
               </Match>
             </Switch>
           </span>
@@ -440,7 +431,7 @@ export function TeamSessionSlots(props: TeamSessionSlotsProps) {
   );
 }
 
-function SessionIcon(props: { icon: string }) {
+export function SessionIcon(props: { icon: string; inlineGlyph?: boolean }) {
   const glyph = createMemo(() => SESSION_ICON_GLYPH_IDS.find((id) => id === props.icon));
   const image = createMemo(() => props.icon.startsWith(SESSION_ICON_SVG_DATA_URL_PREFIX));
   return (
@@ -452,13 +443,25 @@ function SessionIcon(props: { icon: string }) {
         <Match when={image()}>
           <img src={props.icon} alt="" aria-hidden="true" />
         </Match>
-        <Match when={glyph()}>{(name) => <Icon name={name()} />}</Match>
+        <Match when={glyph()}>
+          {(name) =>
+            props.inlineGlyph ? (
+              <Icon name={name()} />
+            ) : (
+              <i
+                class="session-css-icon"
+                aria-hidden="true"
+                style={{ "mask-image": sessionIconMask(name(), 1.75) }}
+              />
+            )
+          }
+        </Match>
       </Switch>
     </span>
   );
 }
 
-type SessionLeadingStateProps = {
+export function renderSessionLeadingState(props: {
   session: SidebarRecentSession;
   ownerActor?: SessionCreatedActor | null;
   attribution: "created" | "owned" | "archived";
@@ -466,32 +469,43 @@ type SessionLeadingStateProps = {
   avatarAuth?: { authTokens: readonly string[]; authReady: boolean };
   trailingState?: boolean;
   icon?: JSX.Element;
-  runVisibility?: SessionRunVisibility;
-};
-
-export function renderSessionLeadingState(props: SessionLeadingStateProps) {
+}) {
   const session = () => props.session;
   const subagentsWorking = createMemo(
-    () => !props.trailingState && session().runningChildCount > 0,
+    () =>
+      !props.trailingState &&
+      (session().subagentSummary?.runningChildCount ?? session().runningChildCount) > 0,
   );
   const ownRunActive = () => session().isRunVisuallyActive ?? session().hasActiveRun;
-  const running = createMemo(() => ownRunActive() || subagentsWorking());
+  const waitLabel = createMemo(() => resolveSessionYieldWaitLabel(session().yieldWaitReasons));
+  const pausedForMessage = () =>
+    !ownRunActive() &&
+    !props.trailingState &&
+    session().attention.kind === "none" &&
+    session().yieldWaitReasons?.includes("message");
+  const running = createMemo(
+    () => ownRunActive() || (!pausedForMessage() && (Boolean(waitLabel()) || subagentsWorking())),
+  );
   const ownRunQueued = createMemo(() => ownRunActive() && session().status === "queued");
   const showRun = createMemo(
     () => running() && !props.trailingState && session().attention.kind !== "question",
   );
-  const runningLabel = createMemo(() =>
-    subagentsWorking() && (!ownRunActive() || ownRunQueued())
-      ? t("sessionsView.subagentsWorking")
-      : undefined,
-  );
+  const runningLabel = createMemo(() => {
+    const label = waitLabel();
+    return !ownRunActive() && label
+      ? t(label)
+      : subagentsWorking() && (!ownRunActive() || ownRunQueued())
+        ? t("sessionsView.subagentsWorking")
+        : undefined;
+  });
   const icon = createMemo(() => session().icon);
   const attentionIcon = createMemo(
     () => session().attention.kind !== "none" && !props.trailingState,
   );
-  const hasIcon = createMemo(() => attentionIcon() || props.icon != null || Boolean(icon()));
-  const child = createMemo(() => session().isChild && !props.trailingState);
-  const hasOwner = createMemo(() => !child() && Boolean(props.ownerActor?.id?.trim()));
+  const hasIcon = createMemo(
+    () => attentionIcon() || pausedForMessage() || props.icon != null || Boolean(icon()),
+  );
+  const hasOwner = createMemo(() => Boolean(props.ownerActor?.id?.trim()));
   const OwnerChip = () => (
     <Show when={hasOwner()}>
       <SessionOwnerChip
@@ -517,18 +531,21 @@ export function renderSessionLeadingState(props: SessionLeadingStateProps) {
       stackedParticipants() === 1 ? session().participants?.[0]?.identity : undefined,
     ].filter((identity): identity is SessionParticipantIdentity => identity !== undefined);
   });
-  const hasContent = createMemo(() => hasIcon() || Boolean(channelAvatarUrl()) || hasOwner());
-  const showGlyph = createMemo(
+  const hasContent = createMemo(
     () =>
-      hasIcon() ||
-      (child() && !channelAvatarUrl()
-        ? running()
-        : Boolean(channelAvatarUrl()) || hasOwner() || showRun()),
+      (attentionIcon() || props.icon !== false) &&
+      (hasIcon() || Boolean(channelAvatarUrl()) || hasOwner()),
+  );
+  const showGlyph = createMemo(
+    () => hasIcon() || Boolean(channelAvatarUrl()) || hasOwner() || showRun(),
   );
   const content = (
     <Switch fallback={<OwnerChip />}>
       <Match when={attentionIcon()}>
-        <SessionAttentionIcon attention={session().attention} />
+        <SessionAttentionIcon attention={session().attention} size={15} />
+      </Match>
+      <Match when={pausedForMessage()}>
+        <SessionMessageWaitIcon />
       </Match>
       <Match when={props.icon != null}>{props.icon}</Match>
       <Match when={Boolean(icon())}>
@@ -545,31 +562,21 @@ export function renderSessionLeadingState(props: SessionLeadingStateProps) {
       </Match>
     </Switch>
   );
-  const unreadBadge = createMemo(
-    () =>
-      session().unread &&
-      !running() &&
-      !props.trailingState &&
-      !(!hasIcon() && child() && !channelAvatarUrl()),
-  );
-  // Keep the glyph mounted while session facts change so its CSS animation keeps its timeline.
+  const unreadBadge = createMemo(() => session().unread && !running() && !props.trailingState);
   const leadingIndicator = (
     <Show
       when={showGlyph()}
       fallback={
-        <Show when={!props.trailingState}>
-          <SessionIdleState session={session()} />
+        <Show when={unreadBadge()}>
+          <span class="session-unread-dot" role="img" aria-label={t("sessionsView.unread")} />
         </Show>
       }
     >
       <SessionGlyph
-        content={
-          hasContent() ? (!attentionIcon() && props.icon === false ? false : content) : undefined
-        }
+        content={hasContent() ? content : undefined}
         running={showRun()}
         queued={ownRunQueued() && !subagentsWorking()}
         runningLabel={runningLabel()}
-        runVisibility={props.runVisibility}
         circular={!hasIcon() && Boolean(channelAvatarUrl() || hasOwner())}
         ring={
           !hasIcon() && !channelAvatarUrl() && hasOwner() && stackedParticipants() > 0

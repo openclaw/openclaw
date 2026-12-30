@@ -7,8 +7,8 @@ import { formatAudioTranscriptForAgent } from "../plugin-sdk/media-understanding
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { applyMediaUnderstanding } from "./apply.js";
 import { transcribeAudioAttachments, transcribeFirstAudio } from "./audio-preflight.js";
+import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { createSafeAudioFixtureBuffer } from "./runner.test-utils.js";
-import type { MediaUnderstandingProvider } from "./types.js";
 
 type AudioConfig = NonNullable<NonNullable<NonNullable<OpenClawConfig["tools"]>["media"]>["audio"]>;
 type SelectionOptions = {
@@ -81,14 +81,13 @@ describe("audio preflight attachment handoff", () => {
   it("forwards the selected workspace through preflight to the provider request", async () => {
     await withTestDir({ prefix: "openclaw-audio-preflight-workspace-" }, async (dir) => {
       const media = await audioFiles(dir, ["voice.wav"]);
-      let providerWorkspaceDir: string | undefined;
       const providers: Record<string, MediaUnderstandingProvider> = {
         fixture: {
           id: "fixture",
           capabilities: ["audio"],
           defaultModels: { audio: "fixture-audio" },
           transcribeAudioWithContext: async (request) => {
-            providerWorkspaceDir = request.workspaceDir;
+            expect(request.workspaceDir).toBe("/workspaces/support");
             return { ok: true, value: { text: "The meeting starts at nine." } };
           },
         },
@@ -104,7 +103,6 @@ describe("audio preflight attachment handoff", () => {
         providers,
         activeModel: { provider: "fixture", model: "chat-model" },
       });
-      expect(providerWorkspaceDir).toBe("/workspaces/support");
       expect(transcript).toBe("The meeting starts at nine.");
     });
   });
@@ -162,13 +160,14 @@ process.stdout.write(process.argv[3] === "empty" && name === "first.wav" ? "  \\
         expect(await fs.readFile(callsPath, "utf8")).toBe(
           emptyFirst ? "first.wav\nfirst.wav\nsecond.wav\n" : "first.wav\nsecond.wav\n",
         );
-        expect(ctx.MediaUnderstanding).toEqual([
-          expect.objectContaining({
-            kind: "audio.transcription",
-            attachmentIndex: 3,
-            text: "heard second.wav",
-          }),
+        expect(ctx.MediaUnderstanding).toMatchObject([
+          { kind: "audio.transcription", attachmentIndex: 3, text: "heard second.wav" },
         ]);
+        expect(ctx.MediaUnderstandingTranscriptText).toBe(
+          emptyFirst
+            ? "Transcript:\nheard second.wav\n\ntyped caption"
+            : "Transcript:\nheard first.wav\n\nheard second.wav\n\ntyped caption",
+        );
         expect(ctx.Body).toContain("heard second.wav");
         expect(ctx.agentText).toContain("heard second.wav");
         expect(ctx.BodyForAgent).toBe(ctx.agentText);
@@ -260,12 +259,12 @@ process.stdout.write(process.argv[3] === "empty" && name === "first.wav" ? "  \\
           ];
         }
         const transcript = await transcribeAudioAttachments({ ctx, cfg });
-        const heard = expected.filter((name) => !emptyFirst || name !== "first.wav");
-        const expectedTranscript =
-          heard.length > 1
-            ? heard.map((name, index) => `Audio ${index + 1}:\nheard ${name}`).join("\n\n")
-            : heard[0] && `heard ${heard[0]}`;
-        expect(transcript).toBe(expectedTranscript);
+        const canonicalTranscript = ctx.MediaUnderstandingTranscriptText;
+        if (transcript) {
+          expect(canonicalTranscript).toBe(`Transcript:\n${transcript}\n\n${caption}`);
+        } else {
+          expect(canonicalTranscript).toBeUndefined();
+        }
         expect(ctx.media?.map((fact) => fact.transcribed === true)).toEqual([
           false,
           ...media.map(
@@ -281,6 +280,9 @@ process.stdout.write(process.argv[3] === "empty" && name === "first.wav" ? "  \\
         const agentText = [preparedText, ...markers].join("\n\n");
         expect(ctx).toMatchObject({ ...captionFields, agentText, BodyForAgent: agentText });
         expect(ctx.MediaUnderstanding).toBeUndefined();
+        if (transcript) {
+          expect(ctx.MediaUnderstandingTranscriptText).toBe(canonicalTranscript);
+        }
       });
     },
   );

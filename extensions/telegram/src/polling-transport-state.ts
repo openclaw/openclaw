@@ -29,11 +29,6 @@ export class TelegramPollingTransportState {
       this.#transportDirty || !previous
         ? (this.opts.createTelegramTransport?.() ?? previous)
         : previous;
-    // When the dirty flag triggered a rebuild, release the old transport's
-    // dispatchers. Without this, each network stall / recoverable error
-    // leaves a full pool of keep-alive sockets to api.telegram.org dangling
-    // forever — which over long-running sessions accumulates into the
-    // hundreds of ESTABLISHED connections that choke per-IP upstream quotas.
     if (this.#transportDirty && previous && nextTransport !== previous) {
       this.opts.log("[telegram][diag] closing stale transport before rebuild");
       void previous.close().catch((err: unknown) => {
@@ -51,9 +46,6 @@ export class TelegramPollingTransportState {
   }
 
   async dispose(): Promise<void> {
-    if (this.#disposed) {
-      return;
-    }
     this.#disposed = true;
     const transport = this.#telegramTransport;
     this.#telegramTransport = undefined;

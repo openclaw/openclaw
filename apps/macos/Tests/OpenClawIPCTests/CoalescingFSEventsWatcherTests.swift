@@ -12,19 +12,27 @@ struct CoalescingFSEventsWatcherTests {
         let file = dir.appendingPathComponent("watched.txt")
         let accepted = AsyncTestGate()
         let delivered = AsyncTestGate()
+        let releaseFirstEvent = DispatchSemaphore(value: 0)
+        let holdFirstEvent = OSAllocatedUnfairLock(initialState: true)
+        let pastDeadline = AsyncTestGate()
+        let queue = DispatchQueue(label: "ai.openclaw.tests.coalescing-watcher")
         let notifications = OSAllocatedUnfairLock(initialState: 0)
         let enabled = OSAllocatedUnfairLock(initialState: true)
         let watcher = CoalescingFSEventsWatcher(
             paths: [dir.path],
-            queue: DispatchQueue(label: "ai.openclaw.tests.coalescing-watcher"),
+            queue: queue,
             coalesceDelay: 1,
-            shouldNotify: { _, eventPaths in
-                guard enabled.withLock({ $0 }), let eventPaths else { return false }
-                let paths = unsafeBitCast(eventPaths, to: NSArray.self)
-                guard paths.contains(where: { ($0 as? String)?.hasSuffix("/watched.txt") == true }) else {
-                    return false
+            shouldNotify: { path, _ in
+                guard enabled.withLock({ $0 }), path.hasSuffix("/watched.txt") else { return false }
+                let hold = holdFirstEvent.withLock { first in
+                    let hold = first
+                    first = false
+                    return hold
                 }
-                accepted.open()
+                if hold {
+                    accepted.open()
+                    releaseFirstEvent.wait()
+                }
                 return true
             },
             onChange: {
@@ -32,20 +40,27 @@ struct CoalescingFSEventsWatcherTests {
                 delivered.open()
             })
         watcher.start()
-        defer { watcher.stop() }
+        defer {
+            releaseFirstEvent.signal()
+            watcher.stop()
+        }
         try "first".write(to: file, atomically: false, encoding: .utf8)
         try await accepted.wait("accepted file event")
         let sawEvent = !Task.isCancelled
         try #require(sawEvent)
         #expect(notifications.withLock { $0 } == 0)
 
-        watcher.stop()
-        enabled.withLock { $0 = false }
-        if restartImmediately {
-            watcher.start()
+        // Queue stop before the handler resumes and schedules its pending notification.
+        queue.async {
+            watcher.stop()
+            enabled.withLock { $0 = false }
+            if restartImmediately {
+                watcher.start()
+            }
+            queue.asyncAfter(deadline: .now() + 1.2) { pastDeadline.open() }
         }
-        // Wait beyond the old stream's coalescing deadline, including after restart.
-        try await Task.sleep(for: .milliseconds(1200))
+        releaseFirstEvent.signal()
+        try await pastDeadline.wait("old stream coalescing deadline")
         #expect(notifications.withLock { $0 } == 0)
 
         if !restartImmediately {

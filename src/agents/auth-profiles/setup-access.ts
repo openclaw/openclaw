@@ -18,7 +18,6 @@ type SetupCredentialAccess = {
 
 const setupCredentialAccess = new AsyncLocalStorage<SetupCredentialAccess>();
 
-/** Detached runtime work must not inherit a writer's temporary credential access. */
 export function runOutsideSetupCredentialAccess<T>(run: () => T): T {
   return setupCredentialAccess.exit(run);
 }
@@ -39,7 +38,6 @@ export function isSetupCredentialAccessible(params: {
   );
 }
 
-/** Reads only the exact, still-owned SecretRef materialization for the current setup operation. */
 export function getSetupCredentialRuntimeProfile(params: {
   profileId: string;
   profile: AuthProfileCredential;
@@ -60,13 +58,11 @@ export function getSetupCredentialRuntimeProfile(params: {
     runtime.credentialsRevision !== getRuntimeAuthProfileStoreCredentialsRevision() ||
     !isDeepStrictEqual(runtime.source, params.profile)
   ) {
-    // A revoked scoped owner cannot borrow a replacement global materialization.
     return null;
   }
   return structuredClone(runtime.materialized);
 }
 
-/** Allows the selected replacement only while its setup operation remains active. */
 export async function withSetupCredentialAccess<T>(
   params: {
     profileId: string;

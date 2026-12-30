@@ -1,11 +1,18 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it } from "vitest";
+import { prepareEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-preparation.js";
+import {
+  attemptResult,
+  createTerminalPreparationInput,
+} from "../../agents/embedded-agent-runner/run/terminal-preparation.test-support.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import type { ChannelThreadingAdapter } from "../../channels/plugins/types.public.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { expectObjectFields as expectFields } from "../../test-utils/mock-call-assertions.js";
 import {
   getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
@@ -61,16 +68,6 @@ async function expectBuiltPayloads({
   expected.forEach((payload, index) => expectFields(replyPayloads[index], payload));
 }
 
-function expectFields(value: unknown, expected: Record<string, unknown>): void {
-  if (!value || typeof value !== "object") {
-    throw new Error("expected fields object");
-  }
-  const payload = value as Record<string, unknown>;
-  for (const [key, expectedValue] of Object.entries(expected)) {
-    expect(payload[key], key).toEqual(expectedValue);
-  }
-}
-
 function withMirror(text: string, visibleText = text) {
   return setReplyPayloadMetadata(
     { text: visibleText },
@@ -78,7 +75,14 @@ function withMirror(text: string, visibleText = text) {
   );
 }
 
-function expectMirroredText(payload: ReplyPayload | undefined, text: string) {
+async function expectMirroredText(
+  input: ReplyPayload,
+  text: string,
+  params: Omit<TestReplyPayloadParams, "payloads"> = {},
+) {
+  const { replyPayloads } = await buildTestReplyPayloads({ payloads: [input], ...params });
+  expect(replyPayloads).toHaveLength(1);
+  const [payload] = replyPayloads;
   expect(payload?.text).toBe(text);
   expect(
     getReplyPayloadMetadata(expectDefined(payload, "expected reply"))?.sourceReplyTranscriptMirror
@@ -129,7 +133,6 @@ describe("buildReplyPayloads media filter integration", () => {
       createTestRegistry([
         channelPlugin("slack", ({ threadId, replyToId, replyToIsExplicit, replyDelivery }) => {
           const allowedReply = replyDelivery?.replyToMode === "off" ? undefined : replyToId;
-          // Slack uses the known root for inherited replies, but explicit targets win.
           const resolved =
             replyToIsExplicit === false ? (threadId ?? allowedReply) : (allowedReply ?? threadId);
           return {
@@ -172,34 +175,27 @@ describe("buildReplyPayloads media filter integration", () => {
     mediaUrls: ["file:///tmp/unsent-a.ogg", "file:///tmp/unsent-b.ogg"],
     audioAsVoice: true,
   };
-  it.each<{
-    name: string;
-    payload: ReplyPayload;
-    sentMediaUrls?: string[];
-    expected?: ReplyPayload[];
-  }>([
-    {
-      name: "unsent media after the legacy media URL was already sent",
-      payload: { ...voiceRemainder, mediaUrl: "file:///tmp/sent.ogg" },
-      sentMediaUrls: ["file:///tmp/sent.ogg"],
-      expected: [
-        { ...voiceRemainder, mediaUrl: undefined, mediaUrls: [...voiceRemainder.mediaUrls] },
-      ],
+  const pinnedReply = { text: "already sent", delivery: { pin: { enabled: true } } };
+  it.each<[string, ReplyPayload, ReplyPayload, string[]?]>([
+    [
+      "unsent media after the legacy media URL was already sent",
+      { ...voiceRemainder, mediaUrl: "file:///tmp/sent.ogg" },
+      { ...voiceRemainder, mediaUrl: undefined, mediaUrls: [...voiceRemainder.mediaUrls] },
+      ["file:///tmp/sent.ogg"],
+    ],
+    ["an enabled configured delivery operation", pinnedReply, pinnedReply],
+  ])(
+    "preserves %s when only the reply text was sent",
+    async (_name, payload, expected, messagingToolSentMediaUrls) => {
+      const { replyPayloads } = await buildTestReplyPayloads({
+        payloads: [payload],
+        messagingToolSentTexts: ["already sent"],
+        messagingToolSentMediaUrls,
+      });
+      expect(replyPayloads).toHaveLength(1);
+      expect(replyPayloads[0]).toMatchObject(expected);
     },
-    {
-      name: "an enabled configured delivery operation",
-      payload: { text: "already sent", delivery: { pin: { enabled: true } } },
-    },
-  ])("preserves $name when only the reply text was sent", async (testCase) => {
-    const { replyPayloads } = await buildTestReplyPayloads({
-      payloads: [testCase.payload],
-      messagingToolSentTexts: ["already sent"],
-      messagingToolSentMediaUrls: testCase.sentMediaUrls,
-    });
-    const expected = testCase.expected ?? [testCase.payload];
-    expect(replyPayloads).toHaveLength(expected.length);
-    expected.forEach((payload, index) => expect(replyPayloads[index]).toMatchObject(payload));
-  });
+  );
 
   it("shares first-reply threading across staged payload builds", async () => {
     const applyReplyToMode = createReplyToModeFilterForChannel("first", "whatsapp");
@@ -260,22 +256,18 @@ describe("buildReplyPayloads media filter integration", () => {
   });
 
   it.each([
-    { name: "text alone", media: false, delivered: false, visible: false },
-    { name: "already-delivered media", media: true, delivered: true, visible: false },
-    { name: "unsent media", media: true, delivered: false, visible: true },
-  ])(
-    "filters internal formatting after media dedupe: $name",
-    async ({ media, delivered, visible }) => {
+    ["text alone", false, false, false],
+    ["already-delivered media", true, true, false],
+    ["unsent media", true, false, true],
+  ] as const)(
+    "filters internal formatting after media dedupe: %s",
+    async (_name, media, delivered, visible) => {
       const mediaUrl = "file:///tmp/result.png";
-      const { replyPayloads } = await buildTestReplyPayloads({
+      await expectBuiltPayloads({
         payloads: [{ text: "───", ...(media ? { mediaUrl } : {}) }],
+        expected: visible ? [{ mediaUrl }] : [],
         directBlockDeliveries: delivered ? [{ payload: { mediaUrl }, outcome: "delivered" }] : [],
       });
-
-      expect(replyPayloads).toHaveLength(visible ? 1 : 0);
-      if (visible) {
-        expect(replyPayloads[0]?.mediaUrl).toBe(mediaUrl);
-      }
     },
   );
 
@@ -284,14 +276,10 @@ describe("buildReplyPayloads media filter integration", () => {
     async (visibleAlreadyClean) => {
       const text =
         'Visible\n<function_response>\nSearching for: "what skills matter most in the age of AI"\n...\n</function_response>\nDone';
-      const payload = withMirror(text, visibleAlreadyClean ? "Visible\n\nDone" : text);
-
-      const { replyPayloads } = await buildTestReplyPayloads({
-        payloads: [payload],
-      });
-
-      expect(replyPayloads).toHaveLength(1);
-      expectMirroredText(replyPayloads[0], "Visible\n\nDone");
+      await expectMirroredText(
+        withMirror(text, visibleAlreadyClean ? "Visible\n\nDone" : text),
+        "Visible\n\nDone",
+      );
     },
   );
 
@@ -304,15 +292,13 @@ describe("buildReplyPayloads media filter integration", () => {
       '<function_calls><invoke name="exec">private XML</invoke></function_calls>',
       "private inbound paragraph",
     ].join("\n");
-    const text = `${conversationContext}\n\nVisible answer.`;
-    const payload = withMirror(text);
-
-    const { replyPayloads } = await buildTestReplyPayloads({
-      payloads: [payload],
-      conversationContext,
-    });
-
-    expectMirroredText(replyPayloads[0], "Visible answer.");
+    await expectMirroredText(
+      withMirror(`${conversationContext}\n\nVisible answer.`),
+      "Visible answer.",
+      {
+        conversationContext,
+      },
+    );
   });
 
   it("dedupes final media only against message-tool media sent to the same route", async () => {
@@ -339,6 +325,100 @@ describe("buildReplyPayloads media filter integration", () => {
     });
   });
 
+  it.each([
+    {
+      name: "answers a repeated question with the text sent for the first one",
+      first: "Anything else?",
+      sentAfterSecond: 0,
+      expected: ["Anything else?", "The code is 4711."],
+    },
+    {
+      name: "drops an answer already sent for the second question",
+      first: "Anything else?",
+      sentAfterSecond: 1,
+      expected: ["Anything else?"],
+    },
+    {
+      name: "drops a first answer already sent for the first question",
+      first: "The code is 4711.",
+      sentAfterSecond: 0,
+      expected: ["The code is 4711."],
+    },
+    {
+      name: "keeps a file sent for the first question off the second answer",
+      first: "",
+      file: "/tmp/chart.png",
+      caption: "Your chart.",
+      sentAfterSecond: 0,
+      expected: ["The code is 4711."],
+    },
+    {
+      name: "answers with the caption of a file sent for the first question",
+      first: "",
+      file: "/tmp/chart.png",
+      sentAfterSecond: 0,
+      expected: ["The code is 4711."],
+    },
+  ])("$name", async ({ first, file, caption, sentAfterSecond, expected }) => {
+    const text = "The code is 4711.";
+    const sent = caption ?? text;
+    const [firstAssistant, assistant] = [first, text].map((answer) =>
+      makeAgentAssistantMessage({ content: [{ type: "text", text: answer }] }),
+    );
+    const sends = {
+      messagingToolSentTexts: [sent],
+      messagingToolSentMediaUrls: file ? [file] : [],
+      messagingToolSentTargets: [
+        {
+          tool: "message",
+          provider: "slack",
+          to: "channel:C1",
+          text: sent,
+          ...(file ? { mediaUrls: [file] } : {}),
+        },
+      ],
+    };
+    const { payloadsWithToolMedia } = prepareEmbeddedRunTerminal({
+      ...createTerminalPreparationInput({
+        attempt: attemptResult(
+          {
+            ...sends,
+            assistantTexts: first ? [first, text] : [text],
+            toolMediaUrls: file ? [file] : [],
+            lastAssistantTextMessageIndex: 1,
+            answerSegments: [
+              {
+                textEnd: first ? 1 : 0,
+                messageEnd: 0,
+                finalMessageStart: 0,
+                lastAssistant: firstAssistant,
+                followingInputSends: {
+                  targets: sentAfterSecond,
+                  texts: sentAfterSecond,
+                  media: 0,
+                  sourceReplies: 0,
+                },
+              },
+            ],
+          },
+          assistant,
+        ),
+      }),
+      currentAttemptCompletedAssistant: assistant,
+    });
+    await expectBuiltPayloads({
+      ...sends,
+      payloads: payloadsWithToolMedia ?? [],
+      messageProvider: "slack",
+      originatingTo: "channel:C1",
+      expected: expected.map((answer) => ({
+        text: answer,
+        mediaUrl: undefined,
+        mediaUrls: undefined,
+      })),
+    });
+  });
+
   it("delivers distinct same-target replies when message tool target provider is generic", async () => {
     await expectBuiltPayloads({
       payloads: [{ text: "hello world!" }],
@@ -350,6 +430,33 @@ describe("buildReplyPayloads media filter integration", () => {
       expected: [{ text: "hello world!" }],
     });
   });
+
+  it.each<[string, string, boolean, boolean]>([
+    ["Done", "Done", false, false],
+    ["Done", "Done", true, true],
+    ["✅", "✅", true, true],
+    ["already delivered", "already delivered", false, false],
+    [
+      'Sent "Deploy started, checking logs now". Logs clean.',
+      "Deploy started, checking logs now",
+      true,
+      false,
+    ],
+  ])(
+    "dedupes %s after send %s with routed evidence=%s: %s",
+    async (text, sent, routed, suppressed) => {
+      await expectBuiltPayloads({
+        payloads: [{ text }],
+        messageProvider: "slack",
+        originatingTo: "channel:C1",
+        messagingToolSentTexts: [sent],
+        messagingToolSentTargets: routed
+          ? [{ tool: "message", provider: "slack", to: "channel:C1", text: sent }]
+          : undefined,
+        expected: suppressed ? [] : [{ text }],
+      });
+    },
+  );
 
   it.each<ReplyRouteDedupeCase>([
     {
@@ -617,7 +724,7 @@ describe("buildReplyPayloads media filter integration", () => {
       originatingChannel: "telegram",
       originatingTo: "268300329",
       accountId: "personal",
-      messagingToolSentTexts: ["different message"],
+      messagingToolSentTexts: ["hello world!"],
       messagingToolSentTargets: [
         {
           tool: "telegram",

@@ -1,10 +1,11 @@
 import { requireTranscriptEventAppendSnapshot } from "../../config/sessions/session-accessor.sqlite-transcript-append-result.js";
+import type { TranscriptAppendCursor } from "../../config/sessions/session-accessor.sqlite-transcript-append.types.js";
 import type { PreparedTranscriptMessageAppend } from "../../config/sessions/session-accessor.sqlite-transcript-message-append.js";
 import { canRebasePreparedAssistantInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-parent.js";
 import {
   appendTranscriptEventSnapshotSync,
   appendTranscriptMessageSnapshotSync,
-} from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
+} from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import { isReadableSessionMessage } from "../../config/sessions/session-entry-codec.js";
 import type { SessionMetadataOperations } from "../../config/sessions/session-manager-write-contract.js";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
@@ -48,18 +49,19 @@ export function prepareSessionMetadataAppend(
   };
 }
 
-/** Both SessionManager adapters lend their exact transaction to this append owner. */
 export function applySessionMetadataAppendInTransaction(
   database: OpenClawAgentDatabase,
   input: SessionMetadataOperations["session.metadata.append"]["input"],
   beforeFreshMessageCommit: () => void,
   preparation?: PreparedSessionManagerAppend,
   persistActorMutation = true,
+  cursor?: TranscriptAppendCursor,
 ): SessionMetadataOperations["session.metadata.append"]["output"] {
   const event = preparation?.event ?? decodeMetadataAppendEvent(input);
   let projectionNeedsReconcile = false;
   const projection = {
     persistActorMutation,
+    cursor,
     scheduleProjectionReconcile: false,
     onProjectionReconcileNeeded: () => {
       projectionNeedsReconcile = true;
@@ -84,7 +86,6 @@ export function applySessionMetadataAppendInTransaction(
       ) {
         throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
       }
-      // Rebase validation and append now share this write reservation.
       options.expectedMutationAt = undefined;
     }
     const snapshot = appendTranscriptMessageSnapshotSync<
@@ -99,6 +100,7 @@ export function applySessionMetadataAppendInTransaction(
         now: Date.parse(event.timestamp),
         cwd: message.cwd,
         idempotencyLookup: message.idempotencyLookup,
+        mentionInvitation: message.mentionInvitation,
         ...(message.freshMessageCheck ? { beforeFreshMessageCommit } : {}),
       },
       prepared,
@@ -107,7 +109,6 @@ export function applySessionMetadataAppendInTransaction(
       database,
     );
     if (snapshot.ok && snapshot.value.result?.message === prepared.persistedMessage) {
-      // Fresh bytes stay in host custody; replay and accepted-input receipts retain theirs.
       snapshot.value.result.message = undefined;
     }
     return { snapshot, projectionNeedsReconcile };
@@ -165,6 +166,7 @@ export function applySessionDirectMessageInTransaction(
     {
       message,
       cwd: input.cwd,
+      mentionInvitation: input.mentionInvitation,
       ...(input.freshMessageCheck && beforeFreshMessageCommit ? { beforeFreshMessageCommit } : {}),
     },
     { messageJson: input.messageJson, persistedMessage: message },

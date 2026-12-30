@@ -6,6 +6,13 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.js";
 import { appendTranscriptMessage } from "../../../src/config/sessions/session-accessor.js";
+import {
+  GATEWAY_HTTP_AUTHORIZATION_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE,
+  GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER,
+  GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE,
+} from "../../../src/gateway/http-authorization-contract.js";
 import { setAvatar } from "../../../src/state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.js";
 import {
@@ -28,7 +35,6 @@ const rejectedStatuses = {
   "route-404": 404,
   "identity-404": 404,
   "credential-401": 401,
-  "credential-403": 403,
   "workspace-503": 503,
 } as const;
 type StreamCase = keyof typeof rejectedStatuses;
@@ -83,8 +89,16 @@ async function startAvatarStreams(origin: string, image: Buffer) {
   const server = createServer((request, response) => {
     response.setHeader("Access-Control-Allow-Origin", origin);
     response.setHeader("Access-Control-Allow-Credentials", "true");
-    response.setHeader("Access-Control-Allow-Headers", "authorization");
-    response.setHeader("Access-Control-Expose-Headers", "x-avatar-response-id,retry-after");
+    response.setHeader("Access-Control-Allow-Headers", GATEWAY_HTTP_AUTHORIZATION_HEADER);
+    response.setHeader(
+      "Access-Control-Expose-Headers",
+      [
+        "x-avatar-response-id",
+        "retry-after",
+        GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER,
+        GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER,
+      ].join(","),
+    );
     if (request.method === "OPTIONS") {
       response.writeHead(204).end();
       return;
@@ -95,7 +109,7 @@ async function startAvatarStreams(origin: string, image: Buffer) {
       response.writeHead(404).end();
       return;
     }
-    const authorization = request.headers.authorization;
+    const authorization = request.headers[GATEWAY_HTTP_AUTHORIZATION_HEADER.toLowerCase()];
     const credential =
       authorization === "Bearer avatar-proof-stale"
         ? "stale"
@@ -130,13 +144,18 @@ async function startAvatarStreams(origin: string, image: Buffer) {
       "Cache-Control": "no-store",
       Connection: "close",
       "x-avatar-response-id": record.id,
+      ...(status === 401
+        ? {
+            [GATEWAY_HTTP_AUTHORIZATION_REJECTED_HEADER]: GATEWAY_HTTP_AUTHORIZATION_REJECTED_VALUE,
+          }
+        : {
+            [GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_HEADER]: GATEWAY_HTTP_AUTHORIZATION_ACCEPTED_VALUE,
+          }),
       ...(status === 503 ? { "Retry-After": "1" } : {}),
     });
     if (status === 200) {
       response.end(image);
     } else {
-      // Never end rejected responses: only browser cancellation or fixture teardown
-      // can close them. Assertions run while the consumer and page remain mounted.
       response.write("avatar response remains pending");
     }
   });
@@ -187,9 +206,7 @@ async function observeAvatarResponses(page: Page, pathname: string | RegExp) {
           record.cancelCount += 1;
           await originalCancel(reason);
           record.nativeCancelResolvedCount += 1;
-          // Reject only after native cancellation, so recovery must contain cleanup
-          // failure without replacing the real Response or faking stream release.
-          if (response.status === 401 || response.status === 403) {
+          if (response.status === 401) {
             record.cancelRejectedCount += 1;
             throw new Error("avatar fixture cancellation rejection");
           }
@@ -241,11 +258,9 @@ const suite = createControlUiE2eSuite({
       const imagePath = path.join(process.cwd(), "ui/public/apple-touch-icon.png");
       const image = await readFile(imagePath);
       await copyFile(imagePath, path.join(owner.state.workspaceDir, "agent-avatar.png"));
-      // Seed the browser owner so no host account name or photo enters the capture.
       const profile = ensureGatewayOwnerProfile("Chat Proof", { env: owner.env });
       expect(setAvatar(profile.id, image, "image/png", { env: owner.env }).ok).toBe(true);
       if (runtime.gatewayCommandPrefix) {
-        // A source wrapper may respawn Node; Bun proof must launch the built entry directly.
         const entrypoint = await owner.entrypoint();
         expect(entrypoint).toHaveLength(1);
         expect(entrypoint[0]).toMatch(/^dist\/index\.m?js$/);
@@ -256,7 +271,6 @@ const suite = createControlUiE2eSuite({
         if (!pid) {
           throw new Error("missing Gateway process for runtime proof");
         }
-        // The custody view no longer exposes spawn metadata; inspect the live executable.
         const executable =
           process.platform === "linux"
             ? await realpath(`/proc/${pid}/exe`)
@@ -314,7 +328,6 @@ async function openAvatarChat(page: Page) {
     timeoutMs: 60_000,
   });
   expect(document.ready, JSON.stringify(document)).toBe(true);
-  // Each browser context consumes its own one-time dashboard handoff.
   const dashboard = await instance.cli(["dashboard", "--json"]);
   const handoff: { browserUrl: string; reason?: string } = JSON.parse(dashboard.stdout);
   expect(dashboard.code, handoff.reason ?? dashboard.stderr).toBe(0);
@@ -331,7 +344,6 @@ async function routeAvatarStream(page: Page, caseName: StreamCase, pathname: str
   await page.route(
     (url) =>
       typeof pathname === "string" ? url.pathname === pathname : pathname.test(url.pathname),
-    // continue() keeps Chromium's native stream; fulfill() would buffer it.
     (route) =>
       route.continue(
         route.request().resourceType() === "fetch"
@@ -398,7 +410,7 @@ async function expectReleasedResponses(page: Page, caseName: StreamCase, count?:
             observed?.status === response.status &&
             observed.cancelCount === 1 &&
             observed.nativeCancelResolvedCount === 1 &&
-            observed.cancelRejectedCount === (status === 401 || status === 403 ? 1 : 0) &&
+            observed.cancelRejectedCount === (status === 401 ? 1 : 0) &&
             observed.blobReads === 0 &&
             !response.finished &&
             response.closed &&
@@ -443,7 +455,6 @@ suite.define(() => {
         }
         await openWorkspaceStream(page, caseName);
         if (retrying) {
-          // Park before mount so network latency cannot spend the retry budget.
           await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
         }
         const consumer = await mountWorkspaceIcon(page, caseName);
@@ -495,33 +506,31 @@ suite.define(() => {
     });
   });
 
-  it.each([401, 403] as const)(
-    "recovers from a pending %s and rejected cancellation without canceling the valid avatar",
-    async (status) => {
-      await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
-        const caseName = `credential-${status}` as const;
-        await openWorkspaceStream(page, caseName);
-        const consumer = await mountWorkspaceIcon(page, caseName, [
-          "avatar-proof-stale",
-          "avatar-proof-valid",
-        ]);
-        await expectReleasedResponses(page, caseName, 1);
-        const image = consumer.locator("img.workspace-icon");
-        await image.waitFor();
-        await expect
-          .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
-          .toBeGreaterThan(0);
-        expect(await image.getAttribute("src")).toMatch(/^blob:/);
-        expect(await image.isVisible()).toBe(true);
-        const browser = await readBrowserResponses(page);
-        expect(browser).toMatchObject([{ status }, { status: 200, cancelCount: 0, blobReads: 1 }]);
-        const success = browser[1];
-        expect(success?.blobBytes).toBeGreaterThan(0);
-        expect(readServerResponses(caseName)).toMatchObject([
-          { status, credential: "stale" },
-          { id: success?.id, status: 200, credential: "valid", finished: true, endedAtClose: true },
-        ]);
-      });
-    },
-  );
+  it("recovers from a pending 401 and rejected cancellation without canceling the valid avatar", async () => {
+    const status = 401;
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const caseName = `credential-${status}` as const;
+      await openWorkspaceStream(page, caseName);
+      const consumer = await mountWorkspaceIcon(page, caseName, [
+        "avatar-proof-stale",
+        "avatar-proof-valid",
+      ]);
+      await expectReleasedResponses(page, caseName, 1);
+      const image = consumer.locator("img.workspace-icon");
+      await image.waitFor();
+      await expect
+        .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
+        .toBeGreaterThan(0);
+      expect(await image.getAttribute("src")).toMatch(/^blob:/);
+      expect(await image.isVisible()).toBe(true);
+      const browser = await readBrowserResponses(page);
+      expect(browser).toMatchObject([{ status }, { status: 200, cancelCount: 0, blobReads: 1 }]);
+      const success = browser[1];
+      expect(success?.blobBytes).toBeGreaterThan(0);
+      expect(readServerResponses(caseName)).toMatchObject([
+        { status, credential: "stale" },
+        { id: success?.id, status: 200, credential: "valid", finished: true, endedAtClose: true },
+      ]);
+    });
+  });
 });

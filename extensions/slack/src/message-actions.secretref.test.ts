@@ -1,4 +1,3 @@
-// Slack tests cover account-isolated message-tool discovery.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
 import { listSlackMessageActions } from "./message-actions.js";

@@ -1,7 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration";
-import { resolveLaunchableNodePath } from "openclaw/plugin-sdk/process-runtime";
+import {
+  resolveLaunchableNodePath,
+  trySpawnDetachedBrokerStdio,
+} from "openclaw/plugin-sdk/process-runtime";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,
@@ -10,9 +12,14 @@ import {
 import { appendCodexGitConfigParameters } from "./config-utils.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { normalizeCodexAppServerArgs } from "./launch-args.js";
-import { resolveManagedCodexNativeCommand } from "./managed-binary.js";
+import {
+  isManagedCodexScript,
+  needsHostNode,
+  resolveManagedCodexNativeCommand,
+} from "./managed-binary.js";
 import { observeManagedCodexLauncherFailure } from "./managed-launcher-failure.js";
 import { getCodexAppServerSpawnFailure, recordCodexAppServerSpawnFailure } from "./spawn-error.js";
+import { spawnCodexStdio, type CodexStdioChild } from "./stdio-worker.js";
 import { prepareCodexAppServerProcessRegistration } from "./transport-process-registration.js";
 import { closeCodexAppServerTransportAndWait, type CodexAppServerTransport } from "./transport.js";
 
@@ -23,8 +30,8 @@ const RUNTIME_INJECTION_ENVIRONMENT_KEYS = new Set([
   "LD_LIBRARY_PATH",
   "LD_PRELOAD",
 ]);
+let reportedMissingBroker = false;
 
-/** Resolves the concrete command/argv/shell settings used to spawn Codex app-server. */
 export function resolveCodexAppServerSpawnInvocation(
   options: CodexAppServerStartOptions,
   env: NodeJS.ProcessEnv,
@@ -44,13 +51,16 @@ export function resolveCodexAppServerSpawnInvocation(
   if (
     options.commandSource === "resolved-managed" &&
     resolved.resolution === "direct" &&
-    [".cjs", ".js", ".mjs"].includes(path.extname(resolved.command).toLowerCase())
+    isManagedCodexScript(resolved.command)
   ) {
-    // Keep upstream's package/architecture selection and environment markers, but
-    // never let its env shebang choose another Node architecture from PATH.
+    if (!options.managedNodePath && needsHostNode(resolved.command)) {
+      throw new Error(
+        `OpenClaw couldn’t find a supported Node.js runtime for ${resolved.command}. Install Node.js or a native Codex binary.`,
+      );
+    }
     return {
       ...resolved,
-      command: resolveLaunchableNodePath(),
+      command: options.managedNodePath ?? resolveLaunchableNodePath(),
       argv: [resolved.command, ...resolved.argv],
       resolution: "node-entrypoint",
     };
@@ -58,9 +68,11 @@ export function resolveCodexAppServerSpawnInvocation(
   return resolved;
 }
 
-/** Merges app-server environment overrides while honoring clearEnv and unsafe key filtering. */
 export function resolveCodexAppServerSpawnEnv(
-  options: Pick<CodexAppServerStartOptions, "env" | "clearEnv" | "managedGitConfigParameters">,
+  options: Pick<
+    CodexAppServerStartOptions,
+    "env" | "clearEnv" | "managedGitConfigParameters" | "managedNodePath"
+  >,
   baseEnv: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
@@ -81,10 +93,11 @@ export function resolveCodexAppServerSpawnEnv(
     const runtimeInjection =
       RUNTIME_INJECTION_ENVIRONMENT_KEYS.has(upperKey) || upperKey.startsWith("DYLD_");
     if (keysToClear.has(normalizeKey(key)) || runtimeInjection) {
-      // Package managers and agent hosts may inject loader paths into their children. Codex does
-      // not need them, so strip them before attestation and spawn instead of self-failing setup.
       delete env[key];
     }
+  }
+  if (options.managedNodePath) {
+    delete env.BUN_BE_BUN;
   }
   if (options.managedGitConfigParameters !== undefined) {
     env.GIT_CONFIG_PARAMETERS = options.managedGitConfigParameters;
@@ -92,13 +105,11 @@ export function resolveCodexAppServerSpawnEnv(
   return env;
 }
 
-/** Keep inherited Git settings in the private process environment, outside thread config. */
 export function withCodexAppServerGitConfig(
   options: CodexAppServerStartOptions,
   parameters: string,
 ): CodexAppServerStartOptions {
   const env = resolveCodexAppServerSpawnEnv(options);
-  // Node selects the first sorted casing when Windows receives duplicate environment keys.
   const key =
     process.platform === "win32"
       ? Object.keys(env)
@@ -112,13 +123,12 @@ export function withCodexAppServerGitConfig(
   };
 }
 
-/** Spawns the Codex app-server process and returns the shared transport interface. */
 export async function createStdioTransport(
   options: CodexAppServerStartOptions,
   baseEnv: NodeJS.ProcessEnv = process.env,
   assertCurrent?: () => void | Promise<void>,
-  onSpawn?: (child: ChildProcessWithoutNullStreams) => void,
-): Promise<ChildProcessWithoutNullStreams> {
+  onSpawn?: (child: CodexStdioChild) => void,
+): Promise<CodexStdioChild> {
   const isHostedGateway = baseEnv.OPENCLAW_GATEWAY_HOST_LIFELINE?.trim() === "stdin";
   const env = resolveCodexAppServerSpawnEnv(options, baseEnv);
   const invocation = resolveCodexAppServerSpawnInvocation(options, env);
@@ -140,7 +150,9 @@ export async function createStdioTransport(
   }
   const register = await prepareCodexAppServerProcessRegistration();
   await assertCurrent?.();
+  const reason = options.launchReason ?? "direct";
   embeddedAgentLog.debug("Codex app-server spawn", {
+    reason,
     command: invocation.command,
     launcher: options.command,
     ...(options.cwd ? { cwd: options.cwd } : {}),
@@ -148,27 +160,53 @@ export async function createStdioTransport(
     platform: process.platform,
     arch: process.arch,
   });
-  let child: ChildProcessWithoutNullStreams & Pick<CodexAppServerTransport, "startupFailure">;
+  let child: CodexStdioChild & Pick<CodexAppServerTransport, "startupFailure">;
   try {
-    child = spawn(invocation.command, invocation.argv, {
-      // Preserve the shipped Supervisor endpoint contract: relative commands and
-      // config discovery may depend on the endpoint's process working directory.
+    const spawnOptions = {
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
       env,
-      // Child environment overrides cannot change the Gateway's containment boundary.
-      detached: process.platform !== "win32" && !isHostedGateway,
-      shell: invocation.shell,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: invocation.windowsHide,
-    });
+    };
+    const brokerEligible = process.platform === "linux" && !isHostedGateway;
+    const brokerChild = brokerEligible
+      ? await trySpawnDetachedBrokerStdio(
+          invocation.command,
+          invocation.argv,
+          spawnOptions,
+          assertCurrent,
+        )
+      : undefined;
+    if (brokerEligible && !brokerChild && !reportedMissingBroker) {
+      reportedMissingBroker = true;
+      embeddedAgentLog.warn("Codex app-server spawn broker unavailable; using the stdio worker.");
+    }
+    child =
+      brokerChild ??
+      spawnCodexStdio(
+        invocation.command,
+        invocation.argv,
+        {
+          ...spawnOptions,
+          detached: process.platform !== "win32" && !isHostedGateway,
+          shell: invocation.shell,
+          windowsHide: invocation.windowsHide,
+        },
+        assertCurrent,
+      );
   } catch (error) {
     throw recordCodexAppServerSpawnFailure(error, invocation.command, launchKey);
   }
   try {
+    const admission = options.boundedTurnAdmission;
+    if (admission) {
+      child.once("spawn", () => {
+        embeddedAgentLog.info(
+          `Codex bounded app-server started purpose=${reason} admission=${admission}`,
+        );
+      });
+    }
     if (nativeCommand && invocation.resolution === "node-entrypoint") {
       observeManagedCodexLauncherFailure(child, nativeCommand);
     }
-    // Attach lifecycle observers before inspection can yield to an early exit.
     onSpawn?.(child);
     await register(child);
     await assertCurrent?.();

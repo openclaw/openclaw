@@ -15,8 +15,6 @@ type TerminalOpenDeadline = {
   controller: AbortController;
 };
 
-/** Seeds the terminal-open deadline on the monotonic clock so an NTP step
- *  cannot inflate or shrink the remaining open budget. */
 export function createTerminalOpenDeadline(): TerminalOpenDeadline {
   return {
     expiresAtMs: performance.now() + TERMINAL_OPEN_DEADLINE_MS,
@@ -29,9 +27,7 @@ export async function waitForTerminalOpenDeadline<T>(
   deadline: TerminalOpenDeadline,
 ): Promise<T> {
   const expire = () => {
-    if (!deadline.controller.signal.aborted) {
-      deadline.controller.abort(new TerminalOpenDeadlineError());
-    }
+    deadline.controller.abort(new TerminalOpenDeadlineError());
     throw toErrorObject(deadline.controller.signal.reason, "Terminal open timed out");
   };
   const assertCurrent = () => {

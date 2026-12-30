@@ -12,7 +12,7 @@ import { getFreePort } from "../../../src/test-utils/ports.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { expectDefined } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { deviceGatewayEnv } from "./device-gateway.test-support.ts";
+import { deviceGatewayEnv } from "./device-gateway-env.test-support.ts";
 import { catalogList } from "./sidebar-assertions.test-support.ts";
 
 type ProgressRequest = { outcome: "pending" | "ok"; sessionKey: string };
@@ -57,7 +57,6 @@ suite.define(() => {
             [routeAgentId]: { name: "Writer", workspace: writerWorkspace },
           },
         },
-        // Keep the injected registry active without loading unrelated runtime plugins.
         plugins: { allow: ["codex"], entries: { codex: { enabled: false } } },
         gateway: {
           auth: { mode: "none" },
@@ -93,7 +92,6 @@ suite.define(() => {
           items: [],
         }),
       };
-      // Minimal startup adopts the explicit fixture registry before requests can observe it.
       registry.sessionCatalogs.push({ pluginId: "codex", provider, source: import.meta.url });
       setActivePluginRegistry(registry);
       const { startGatewayServer } = await import("../../../src/gateway/server.js");

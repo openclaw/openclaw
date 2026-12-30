@@ -4,14 +4,13 @@ import * as authStore from "../agents/auth-profiles/store-runtime.js";
 import { extractToolResultText } from "../agents/embedded-agent-tool-results.js";
 import { createSystemAgentTool } from "../agents/tools/system-agent-tool.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
-import type { SystemAgentTurnRunner } from "./agent-turn.js";
+import type { SystemAgentTurnDirective, SystemAgentTurnRunner } from "./agent-turn.js";
 import {
   operationMocks,
+  hashSystemAgentOperation,
   fakeOverviewLoader,
   createChatEngine,
-  inferenceConfig,
   sharedVerifiedInferenceConfig,
-  classifySystemAgentApprovalText,
   mocks,
   useTempStateDir,
   configSnapshot,
@@ -23,12 +22,10 @@ import {
 } from "./chat-engine.test-support.js";
 import * as hostedSetup from "./hosted-setup.runtime.js";
 import { createInferenceConfigFixture } from "./inference-config.test-support.js";
-import type { SystemAgentOperation } from "./operation-types.js";
 import { SystemAgentOperationExitError } from "./operations-execution-helpers.js";
-import { describeSystemAgentPersistentOperation } from "./operations.js";
 import * as operations from "./operations.js";
 
-const createEngine = (options: Parameters<typeof createChatEngine>[0] = {}) =>
+const createEngine = (options: Parameters<typeof createChatEngine>[0]) =>
   createChatEngine(options, true);
 
 const nativeExecuteOperation = operations.executeSystemAgentOperation;
@@ -40,6 +37,144 @@ function mockApprovedOperation(execute: typeof nativeExecuteOperation) {
 }
 
 describe("SystemAgentChatEngine operations", () => {
+  it.each(["yes", "no"])(
+    "requires confirmation for an exact operator reference (%s)",
+    async (answer) => {
+      useTempStateDir();
+      const runAgentTurn = vi.fn(async () => ({ text: "model must not run" }));
+      const engine = createEngine({ runAgentTurn });
+      const path = "models.providers.fireworks.apiKey";
+      const id = "providers/test/key";
+      const proposed = await engine.handle(`config set-ref ${path} exec ${id} provider fixture`);
+      expect(proposed.question?.question).toContain("exec SecretRef <redacted>");
+      expect(JSON.stringify(proposed)).not.toContain(id);
+      expect(engine.getPendingOperatorProposal()?.operation).toEqual({
+        kind: "config-set-ref",
+        path,
+        source: "exec",
+        provider: "fixture",
+        id,
+      });
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+
+      const result = await engine.handle(answer);
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      expect(JSON.stringify([result, engine.historySince(0)])).not.toContain(id);
+      if (answer === "yes") {
+        expect(operationMocks.runConfigSet).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            path,
+            cliOptions: { refSource: "exec", refProvider: "fixture", refId: id },
+          }),
+        );
+      } else {
+        expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("retains a host-seeded proposal through a conversational follow-up", async () => {
+    const engine = createEngine({
+      runAgentTurn: async () => ({ text: "This changes the Gateway port." }),
+    });
+    engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
+    const pending = engine.getPendingOperatorProposal();
+
+    const reply = await engine.handle("what does this setting do?");
+
+    expect(reply.text).toContain("This changes the Gateway port");
+    expect(reply.question?.question).toBe(
+      "Apply this operation: set config gateway.port to 19001?",
+    );
+    expect(engine.getPendingOperatorProposal()).toEqual(pending);
+    expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+  });
+
+  it.each(["config get gateway.port", "config schema gateway.port"])(
+    "retains the approval controls after a typed read: %s",
+    async (input) => {
+      const runAgentTurn = vi.fn(async () => ({ text: "model must not run" }));
+      const engine = createEngine({ runAgentTurn });
+      engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
+      const pending = engine.getPendingOperatorProposal();
+
+      const reply = await engine.handle(input);
+
+      expect(reply.question?.question).toBe(
+        "Apply this operation: set config gateway.port to 19001?",
+      );
+      expect(engine.getPendingOperatorProposal()).toEqual(pending);
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the original approval through a named provider lookup", async () => {
+    const runAgentTurn = vi.fn(async () => ({ text: "model must not run" }));
+    const engine = createEngine({ runAgentTurn });
+    const staged = await engine.handle("config set gateway.port 19001");
+    const pending = engine.getPendingOperatorProposal();
+    expect(staged.question?.question).toContain("gateway.port");
+    expect(pending?.hash).toBe(
+      hashSystemAgentOperation({ kind: "config-set", path: "gateway.port", value: "19001" }),
+    );
+
+    const reply = await engine.handle("configure model provider fireworks");
+    expect(reply.text).toContain("Fireworks");
+    expect(reply.question).toEqual(staged.question);
+    expect(engine.getPendingOperatorProposal()).toEqual(pending);
+    expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+    await engine.handle("yes");
+    expect(operationMocks.runConfigSet).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ path: "gateway.port", value: "19001" }),
+    );
+    expect(engine.getPendingOperatorProposal()).toBeNull();
+    expect(runAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(["host", "tool"])(
+    "retires a %s proposal when the assistant starts unnamed model setup",
+    async (origin) => {
+      const apply = vi.fn<typeof nativeExecuteOperation>(async () => ({ applied: false }));
+      mockApprovedOperation(apply);
+      const runAgentTurn = vi.fn<SystemAgentTurnRunner>(
+        async ({ surface, session, approvalArmed }) => {
+          const directiveRef: { current?: SystemAgentTurnDirective } = {};
+          const tool = createSystemAgentTool({
+            surface,
+            approvalArmed,
+            directiveRef,
+            proposalRef: session.proposalRef,
+          });
+          await tool.execute("setup", { action: "configure_model_provider" });
+          return { text: "Here are your choices.", directive: directiveRef.current };
+        },
+      );
+      const engine = createEngine({ runAgentTurn });
+      if (origin === "host") {
+        engine.propose({ kind: "gateway-stop" });
+      } else {
+        runAgentTurn.mockImplementationOnce(async ({ surface, session }) => {
+          const tool = createSystemAgentTool({ surface, proposalRef: session.proposalRef });
+          await tool.execute("stage", { action: "gateway_stop" });
+          return { text: "Please review the change." };
+        });
+        await engine.handle("prepare a change");
+      }
+      expect(engine.getPendingOperatorProposal()?.operation.kind).toBe("gateway-stop");
+      const reply = await engine.handle("show me the provider choices");
+      expect(reply.question).toBeUndefined();
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      expect(reply.text).toContain("Settings → Models");
+      expect(engine.decorateRejoinReply({ text: "", action: "none" }).question).toBeUndefined();
+      runAgentTurn.mockResolvedValueOnce({ text: "No pending change." });
+      expect((await engine.handle("yes")).text).toContain("No pending change");
+      expect(runAgentTurn.mock.calls.at(-1)?.[0].approvalArmed).toBe(false);
+      expect(apply).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps a utility-only agent handoff in setup", async () => {
     const agentId = "helper";
     const engine = createEngine({
@@ -67,114 +202,188 @@ describe("SystemAgentChatEngine operations", () => {
   });
 
   it.each([
-    {
-      args: { action: "create_agent", agentId: "coordinator", role: "coordinator" },
-      operation: { kind: "create-agent", agentId: "coordinator", role: "coordinator" },
-      description: "Chief of staff",
-    },
-    {
-      args: { action: "create_team", prefix: "docs" },
-      operation: { kind: "create-team", prefix: "docs" },
-      description: "team of 4: chief of staff, researcher, writer, reviewer",
-    },
+    'config set --batch-json [{"path":"models.providers.fireworks.apiKey","value":"fixture-key"}]',
+    "config set models.providers.fireworks.apiKey --ref-source store --ref-id fixture-key",
+    "config set models.providers.fireworks.apiKey --dry-run --ref-source store --ref-id fixture-key",
+    "config set env.vars.LABEL release candidate --dry-run",
   ])(
-    "requires operator approval for the model's $args.action choice",
-    async ({ args, operation, description }) => {
-      const requesterAgentId = args.action === "create_team" ? "planner" : undefined;
-      const executeOperation = vi.fn(async () => ({ applied: true }));
-      mockApprovedOperation(executeOperation);
-      const engine = createEngine({
-        surface: "gateway",
-        operatorApprovalOnly: true,
-        ...(requesterAgentId ? { requesterAgentId } : {}),
-        runAgentTurn: async (params) => {
-          const tool = createSystemAgentTool({
-            surface: params.surface,
-            approvalArmed: params.approvalArmed,
-            operatorApprovalOnly: params.operatorApprovalOnly,
-            proposalRef: params.session.proposalRef,
-          });
-          return { text: extractToolResultText(await tool.execute("create", args)) ?? "" };
-        },
-      });
-      await engine.handle("I want that option");
-      const proposal = expectDefined(engine.getPendingOperatorProposal(), "creation proposal");
-      expect(proposal.operation).toEqual(operation);
-      expect(describeSystemAgentPersistentOperation(proposal.operation)).toContain(description);
-      expect(executeOperation).not.toHaveBeenCalled();
-      expect(await engine.resolveOperatorApproval("allow-once", proposal.hash)).toMatchObject({
-        applied: true,
-      });
-      expect(executeOperation).toHaveBeenCalledWith(
-        operation,
-        expect.anything(),
-        expect.objectContaining({
-          approved: true,
-          ...(requesterAgentId ? { requesterAgentId } : {}),
-        }),
-      );
-      expect(await engine.resolveOperatorApproval("allow-once", proposal.hash)).toBeNull();
+    "keeps CLI flags out of delegated history and explains the supported operation for %s",
+    async (input) => {
+      const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async () => ({ text: "should not run" }));
+      const engine = createEngine({ operatorApprovalOnly: true, runAgentTurn });
+      const reply = await engine.handle(input);
+      expect(reply.text).toContain("config set-ref");
+      expect(reply.text).toContain("configure model provider");
+      expect(JSON.stringify([reply, engine.historySince(0)])).not.toContain("fixture-key");
+      expect(runAgentTurn).not.toHaveBeenCalled();
+      expect(engine.getPendingOperatorProposal()).toBeNull();
     },
   );
 
   it.each([
-    {
-      source: "typed",
-      command: "connect telegram",
-      directive: { kind: "channel-setup", channel: "telegram" },
-    },
-    { source: "typed", command: "model setup", directive: { kind: "model-setup" } },
-    {
-      source: "typed",
-      command: "open channel wizard",
-      directive: { kind: "open-setup", target: "channels" },
-    },
-    {
-      source: "tool",
-      command: "connect telegram",
-      directive: { kind: "channel-setup", channel: "telegram" },
-    },
-  ] satisfies Array<{
-    source: "typed" | "tool";
-    command: string;
-    directive: SystemAgentOperation;
-  }>)(
-    "keeps delegated $source $command with the operator",
-    async ({ source, command, directive }) => {
-      const startWizard = vi.fn(async () => "applied" as const);
-      const importMemory = vi.fn(async () => ({
-        status: "workspace-missing" as const,
-        providers: [] as [],
-        workspace: "/tmp/openclaw-no-workspace",
-      }));
-      vi.spyOn(hostedSetup, "runHostedChannelSetup").mockImplementationOnce(startWizard);
-      vi.spyOn(hostedSetup, "runHostedSkillsSetup").mockImplementationOnce(startWizard);
-      vi.spyOn(hostedSetup, "runHostedSearchSetup").mockImplementationOnce(startWizard);
-      vi.spyOn(hostedSetup, "runHostedGatewaySetup").mockImplementationOnce(startWizard);
-      vi.spyOn(hostedSetup, "runHostedMemoryImport").mockImplementationOnce(importMemory);
-      const engine = createEngine({
-        operatorApprovalOnly: true,
-        runAgentTurn: async () =>
-          source === "tool" ? { text: "Opening setup.", directive } : null,
-      });
+    ["model setup", 0, "select Connect", undefined],
+    ["show me the provider choices", 1, "select Connect", undefined],
+    ["configure model provider fireworks", 0, "Fireworks", undefined],
+    ["help me set up Fireworks AI", 1, "Fireworks", "fireworks-ai"],
+    ["connect kilo", 0, "--provider kilocode ", undefined],
+    ["help me connect Together AI", 1, "--provider together ", "togetherai"],
+  ] as const)(
+    "returns protected provider guidance in delegated chat for %s",
+    async (message, turns, expected, provider) => {
+      const runAgentTurn = vi.fn<SystemAgentTurnRunner>(
+        async ({ surface, operatorApprovalOnly }) => {
+          const directiveRef: { current?: SystemAgentTurnDirective } = {};
+          const tool = createSystemAgentTool({ surface, operatorApprovalOnly, directiveRef });
+          const result = await tool.execute("provider", {
+            action: "configure_model_provider",
+            provider,
+          });
+          return { text: extractToolResultText(result) ?? "", directive: directiveRef.current };
+        },
+      );
+      const engine = createEngine({ operatorApprovalOnly: true, runAgentTurn });
+      const reply = await engine.handle(message);
 
-      const reply = await engine.handle(source === "typed" ? command : "help me set up");
-
+      expect(runAgentTurn).toHaveBeenCalledTimes(turns);
+      expect(reply.text).toContain(expected);
+      expect(reply.text).toContain("Settings → Models");
+      expect(reply.text).toContain("Nothing has changed");
       expect(reply.action).toBe("none");
       expect(reply.handoff).toBeUndefined();
       expect(reply.step).toBeUndefined();
-      expect(reply.text).toContain("cannot run from a delegated agent request");
-      expect(startWizard).not.toHaveBeenCalled();
-      expect(importMemory).not.toHaveBeenCalled();
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    [true, "before", "env"],
+    [true, "after", "store"],
+    [false, "before", "store"],
+    [false, "after", "env"],
+  ] as const)(
+    "keeps the exact proposal (delegated %s, help %s the %s proposal)",
+    async (operatorApprovalOnly, order, source) => {
+      const path = "models.providers.fireworks.apiKey";
+      const ref = { source, provider: "default", id: "SAVED_PROVIDER_KEY" };
+      const operation = { kind: "config-set-ref", path, ...ref } as const;
+      const engine = createEngine({
+        operatorApprovalOnly,
+        runAgentTurn: async ({ surface, session }) => {
+          const directiveRef: { current?: SystemAgentTurnDirective } = {};
+          const tool = createSystemAgentTool({
+            surface,
+            operatorApprovalOnly,
+            directiveRef,
+            proposalRef: session.proposalRef,
+          });
+          const help = () =>
+            tool.execute("help", { action: "configure_model_provider", provider: "fireworks" });
+          const propose = () => tool.execute("ref", { action: "config_set_ref", path, ref });
+          if (order === "after") {
+            await propose();
+          }
+          const helpResult = await help();
+          if (order === "before") {
+            await propose();
+          }
+          return { text: extractToolResultText(helpResult) ?? "", directive: directiveRef.current };
+        },
+      });
+      const reply = await engine.handle("help me connect Fireworks with my saved key");
+      expect(engine.getPendingOperatorProposal()).toMatchObject({
+        operation,
+        hash: hashSystemAgentOperation(operation),
+      });
+      expect(reply.text).toContain("Settings → Models");
+      if (operatorApprovalOnly) {
+        expect(reply.question).toBeUndefined();
+      } else {
+        expect(reply.question?.question).toContain(JSON.stringify(ref));
+        expect(engine.decorateRejoinReply({ text: "", action: "none" }).question).toEqual(
+          reply.question,
+        );
+      }
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { source: "file", provider: "mounted", id: "/synthetic/credential", action: "config_set_ref" },
+    { source: "exec", provider: "vault", id: "providers/test/key", action: "config_set_ref" },
+    { source: "exec", provider: "vault", id: "providers/test/key", action: "config_set" },
+  ])(
+    "refuses a model-selected private $source reference through $action in direct chat",
+    async ({ action, ...ref }) => {
+      const armed: boolean[] = [];
+      const engine = createEngine({
+        runAgentTurn: async ({ surface, session, approvalArmed }) => {
+          armed.push(approvalArmed);
+          if (armed.length === 1) {
+            await createSystemAgentTool({ surface, proposalRef: session.proposalRef }).execute(
+              "ref",
+              {
+                action,
+                path: "models.providers.fireworks.apiKey",
+                ...(action === "config_set" ? { value: JSON.stringify(ref) } : { ref }),
+              },
+            );
+          }
+          return { text: armed.length === 1 ? `I will use ${ref.id}.` : "No change." };
+        },
+      });
+      const reply = await engine.handle("use my private provider reference");
+      expect(reply.text).toContain("configure model provider");
+      expect(reply.text).toContain("openclaw config set locally");
+      expect(reply.text).toContain("--ref-source, --ref-provider, and --ref-id");
+      expect(reply.text).not.toContain(ref.id);
+      expect(reply.question).toBeUndefined();
+      expect(engine.getPendingOperatorProposal()).toBeNull();
+      await engine.handle("yes");
+      expect(armed).toEqual([false, false]);
+      expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+      expect(JSON.stringify(engine.historySince(0))).not.toContain(ref.id);
+    },
+  );
+
+  it.each([
+    ["typed", "connect telegram"],
+    ["typed", "model accounts"],
+    ["typed", "open channel wizard"],
+    ["tool", "connect telegram"],
+  ] as const)("keeps delegated %s %s with the operator", async (source, command) => {
+    const startWizard = vi.fn(async () => "applied" as const);
+    const importMemory = vi.fn(async () => ({
+      status: "workspace-missing" as const,
+      providers: [] as [],
+      workspace: "/tmp/openclaw-no-workspace",
+    }));
+    vi.spyOn(hostedSetup, "runHostedChannelSetup").mockImplementationOnce(startWizard);
+    vi.spyOn(hostedSetup, "runHostedSkillsSetup").mockImplementationOnce(startWizard);
+    vi.spyOn(hostedSetup, "runHostedSearchSetup").mockImplementationOnce(startWizard);
+    vi.spyOn(hostedSetup, "runHostedGatewaySetup").mockImplementationOnce(startWizard);
+    vi.spyOn(hostedSetup, "runHostedMemoryImport").mockImplementationOnce(importMemory);
+    const engine = createEngine({
+      operatorApprovalOnly: true,
+      runAgentTurn: async () =>
+        source === "tool"
+          ? { text: "Opening setup.", directive: { kind: "channel-setup", channel: "telegram" } }
+          : null,
+    });
+
+    const reply = await engine.handle(source === "typed" ? command : "help me set up");
+
+    expect(reply.action).toBe("none");
+    expect(reply.handoff).toBeUndefined();
+    expect(reply.step).toBeUndefined();
+    expect(reply.text).toContain("cannot run from a delegated agent request");
+    expect(startWizard).not.toHaveBeenCalled();
+    expect(importMemory).not.toHaveBeenCalled();
+  });
 
   it("retires an agent proposal before a reusable Gateway handoff", async () => {
     const armed: boolean[] = [];
     let turn = 0;
-    const classifyApproval = vi.fn(async ({ message }: { message: string }) =>
-      classifySystemAgentApprovalText(message),
-    );
     const engine = createEngine({
       runAgentTurn: async (params) => {
         turn += 1;
@@ -189,7 +398,6 @@ describe("SystemAgentChatEngine operations", () => {
             }
           : { text: "Agent reply." };
       },
-      classifyApproval: classifyApproval as never,
     });
 
     await engine.handle("prepare a change");
@@ -199,7 +407,8 @@ describe("SystemAgentChatEngine operations", () => {
     expect(handoff.action).toBe("open-tui");
     expect(handoff.handoff).toMatchObject({ kind: "open-tui", agentId: "work" });
     expect(handoff.text).toContain("Handing you over");
-    expect(classifyApproval).toHaveBeenCalledOnce();
+    expect(handoff.question).toBeUndefined();
+    expect(engine.getPendingOperatorProposal()).toBeNull();
     expect(armed).toEqual([false, false, false]);
   });
 
@@ -219,40 +428,24 @@ describe("SystemAgentChatEngine operations", () => {
     expect(reply.text).toContain("wizard exploded");
   });
 
-  it("rejects an agent directive when the verified route changes during its turn", async () => {
-    const baseConfig = inferenceConfig();
-    const changedConfig = {
-      agents: { defaults: { model: "anthropic/claude-opus-4-8" } },
-    } satisfies OpenClawConfig;
-    const configFixture = await createInferenceConfigFixture(baseConfig);
-    const snapshot = configFixture.snapshot;
-    const verifiedInference = await createAmbientVerifiedBinding(
-      snapshot.runtimeConfig ?? snapshot.config,
-      snapshot,
-    );
-    let reads = 0;
-    mocks.readConfigFileSnapshot.mockImplementation(async () => {
-      reads += 1;
-      if (reads === 3) {
-        await configFixture.write(changedConfig);
-      }
-      return configFixture.read();
+  it("reports the host outcome of an approved operation instead of the model's claim", async () => {
+    mockApprovedOperation(async () => {
+      throw new Error("setup requires working inference");
     });
-    const runChannelSetupWizard = vi
-      .spyOn(hostedSetup, "runHostedChannelSetup")
-      .mockResolvedValueOnce("applied");
-    const engine = createChatEngine({
-      verifiedInference,
+    const engine = createEngine({
       runAgentTurn: async () => ({
-        text: "Telegram it is.",
-        directive: { kind: "channel-setup" as const, channel: "telegram" },
+        text: "Done — the session goal is set.",
+        directive: { kind: "approved-operation" as const, operation: { kind: "setup" as const } },
       }),
     });
 
-    await expect(engine.handle("please connect a messaging channel")).rejects.toBeInstanceOf(
-      SystemAgentInferenceUnavailableError,
-    );
-    expect(runChannelSetupWizard).not.toHaveBeenCalled();
+    const reply = await engine.handle("yes");
+
+    expect(reply.applied).toBe(false);
+    expect(reply.text).toContain("That did not go through: setup requires working inference");
+    expect(reply.text).not.toContain("Done");
+    expect(reply.question).toBeUndefined();
+    expect(engine.getPendingOperatorProposal()).toBeNull();
   });
 
   it.each([false, true])(
@@ -290,7 +483,6 @@ describe("SystemAgentChatEngine operations", () => {
       };
       let authReads = 0;
       vi.spyOn(authStore, "loadAuthProfileStoreForRuntimeAsync").mockImplementation(async () => {
-        // Without stable identity, rotate only at the fourth (persistent-apply) guard.
         if (++authReads === 4 && !stableIdentity) {
           rotate();
         }
@@ -418,13 +610,13 @@ describe("SystemAgentChatEngine operations", () => {
       },
     );
     mockApprovedOperation(executeOperation);
-    const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async (params) => {
-      return { text: `using ${params.session.verifiedInference.execution.modelLabel}` };
-    });
+    const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async ({ session }) => ({
+      text: `using ${session.verifiedInference.execution.modelLabel}`,
+    }));
     const engine = createChatEngine({
       verifiedInference,
       runAgentTurn,
-      classifyApproval: async () => "approve",
+
       deps: {
         loadOverview: fakeOverviewLoader({ defaultModel: "openai/gpt-5.5" }),
       },
@@ -436,7 +628,6 @@ describe("SystemAgentChatEngine operations", () => {
 
     expect(changed.text).toContain("Default model: openai/gpt-5.6-sol");
     expect(next.text).toBe("using openai/gpt-5.6-sol");
-    expect(executeOperation).toHaveBeenCalledOnce();
     expect(runAgentTurn).toHaveBeenLastCalledWith(
       expect.objectContaining({
         session: expect.objectContaining({ verifiedInference: reboundInference }),
@@ -444,162 +635,131 @@ describe("SystemAgentChatEngine operations", () => {
     );
   });
 
-  it("returns a failed operator config unset to one repair turn", async () => {
-    useTempStateDir();
-    const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async () => ({
-      text: "Proposed correction.",
-    }));
-    const runConfigUnset = operationMocks.runConfigUnset.mockImplementation(async () => {
-      throw new Error("fixture schema error");
-    });
-    const engine = createChatEngine({
-      operatorApprovalOnly: true,
-      runAgentTurn,
-    });
-    await engine.handle("config unset agents.defaults.fastModeDefault");
-    const reply = expectDefined(
-      await engine.resolveOperatorApproval(
-        "allow-once",
-        expectDefined(engine.getPendingOperatorProposal(), "config proposal").hash,
-      ),
-      "operator reply",
-    );
-    expect(reply.applied).toBe(false);
-    expect(reply.text).toContain("The config write failed");
-    expect(runConfigUnset).toHaveBeenCalledOnce();
-    expect(runAgentTurn).toHaveBeenCalledOnce();
-    expect(runAgentTurn.mock.calls[0]?.[0]?.input).toContain("fixture schema error");
-    expect(runAgentTurn.mock.calls[0]?.[0]?.approvalArmed).toBe(false);
-  });
-
-  it("preserves the captured CLI error while proposing a repair", async () => {
-    const validationError =
-      "Config validation failed: gateway.port: Invalid input: expected number, received string";
-    const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async () => ({
-      text: "Proposed correction.",
-    }));
-    mockApprovedOperation(async (_operation, runtime) => {
-      runtime.error(validationError);
-      throw new SystemAgentOperationExitError(1);
-    });
-    const engine = createEngine({ yes: true, runAgentTurn });
-    const reply = await engine.handle("config set gateway.port banana");
-    expect(reply.text).toContain(validationError);
-    expect(reply.text).not.toContain("operation exited");
-    expect(runAgentTurn).toHaveBeenCalledOnce();
-    expect(runAgentTurn.mock.calls[0]?.[0]?.input).toContain(validationError);
-    expect(runAgentTurn.mock.calls[0]?.[0]?.approvalArmed).toBe(false);
-  });
-
-  it("reports a config write's post-publication failure without claiming no write occurred", async () => {
-    useTempStateDir();
-    const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async () => ({
-      text: "Proposed correction.",
-    }));
-    const writerError = new ConfigWritePostCommitError({
-      configPath: "/tmp/fixture-openclaw.json",
-      rollbackStatus: "not-restored",
-      cause: new Error("fixture refresh failed"),
-    });
-    operationMocks.runConfigSet.mockImplementation(async () => {
-      mocks.readConfigFileSnapshot.mockResolvedValue({
-        ...configSnapshot({
-          ...structuredClone(sharedVerifiedInferenceConfig),
-          gateway: { port: 18789 },
-        }),
-        path: "/tmp/fixture-openclaw.json",
-        hash: "published",
+  it.each(["operator-unset", "cli-error", "published-error"] as const)(
+    "returns a model-generated %s to one unarmed repair turn",
+    async (failure) => {
+      useTempStateDir();
+      const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async (params) => {
+        const tool = createSystemAgentTool({
+          surface: params.surface,
+          approvalArmed: params.approvalArmed,
+          proposalRef: params.session.proposalRef,
+        });
+        if (runAgentTurn.mock.calls.length === 1) {
+          if (unset) {
+            const proposal = await tool.execute("initial-proposal", {
+              action: "config_unset",
+              path: "agents.defaults.fastModeDefault",
+            });
+            return { text: expectDefined(extractToolResultText(proposal), "proposal text") };
+          }
+          return {
+            text: "Applying the approved change.",
+            directive: {
+              kind: "approved-operation",
+              operation: {
+                kind: "config-set",
+                path: "gateway.port",
+                value: published ? "18789" : "banana",
+              },
+            },
+          };
+        }
+        const result = await tool.execute("repair-proposal", {
+          action: "config_set",
+          path: "gateway.port",
+          value: "18789",
+        });
+        return {
+          text: `That port was not a number — here is the fix.\n${extractToolResultText(result)}`,
+        };
       });
-      throw writerError;
-    });
-    const engine = createChatEngine({
-      yes: true,
-      runAgentTurn,
-    });
-    const reply = await engine.handle("config set gateway.port 18789");
-    expect(reply.applied).toBe(false);
-    expect(reply.text).toContain(writerError.message);
-    expect(reply.text).not.toContain("not applied");
-    expect(reply.text).not.toContain("No change");
-    expect(runAgentTurn).toHaveBeenCalledOnce();
-    expect(runAgentTurn.mock.calls[0]?.[0]?.input).toContain(writerError.message);
-    expect(runAgentTurn.mock.calls[0]?.[0]?.approvalArmed).toBe(false);
-  });
-
-  it("SystemAgentChatEngine.handle returns a rejected config write to the model for a repair proposal", async () => {
-    useTempStateDir();
-    const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async (params) => {
-      const tool = createSystemAgentTool({
-        surface: params.surface,
-        approvalArmed: params.approvalArmed,
-        proposalRef: params.session.proposalRef,
+      const published = failure === "published-error";
+      const unset = failure === "operator-unset";
+      const error = published
+        ? new ConfigWritePostCommitError({
+            configPath: "/tmp/fixture-openclaw.json",
+            rollbackStatus: "not-restored",
+            cause: new Error("fixture refresh failed"),
+          })
+        : new Error(
+            unset ? "fixture schema error" : "gateway.port: Expected number, received string",
+          );
+      if (failure === "cli-error") {
+        mockApprovedOperation(async (_operation, runtime) => {
+          runtime.error(error.message);
+          throw new SystemAgentOperationExitError(1);
+        });
+      } else {
+        (unset ? operationMocks.runConfigUnset : operationMocks.runConfigSet).mockImplementation(
+          async () => {
+            if (published) {
+              mocks.readConfigFileSnapshot.mockResolvedValue({
+                ...configSnapshot({
+                  ...structuredClone(sharedVerifiedInferenceConfig),
+                  gateway: { port: 18789 },
+                }),
+                path: "/tmp/fixture-openclaw.json",
+                hash: "published",
+              });
+            }
+            throw error;
+          },
+        );
+      }
+      const engine = createChatEngine({
+        runAgentTurn,
+        operatorApprovalOnly: unset,
+        yes: failure === "cli-error" || published,
       });
-      const result = await tool.execute("repair-proposal", {
-        action: "config_set",
+      let reply = await engine.handle("Apply this configuration change.");
+      if (unset) {
+        reply = expectDefined(
+          await engine.resolveOperatorApproval(
+            "allow-once",
+            expectDefined(engine.getPendingOperatorProposal(), "config proposal").hash,
+          ),
+          "operator reply",
+        );
+        expect(operationMocks.runConfigUnset).toHaveBeenCalledOnce();
+      }
+      expect(reply.text).toContain("The config write failed");
+      expect(reply.text).toContain(error.message);
+      expect(reply.text).toContain("That port was not a number");
+      if (unset || published) {
+        expect(reply.applied).toBe(false);
+      }
+      if (failure === "cli-error") {
+        expect(reply.text).not.toContain("operation exited");
+      }
+      if (published) {
+        expect(reply.text).not.toContain("not applied");
+        expect(reply.text).not.toContain("No change");
+      }
+      expect(engine.getPendingOperatorProposal()?.operation).toEqual({
+        kind: "config-set",
         path: "gateway.port",
         value: "18789",
       });
-      return {
-        text: `That port was not a number — here is the fix.\n${extractToolResultText(result)}`,
-      };
-    });
-    const validationError = "gateway.port: Expected number, received string";
-    operationMocks.runConfigSet.mockImplementation(async () => {
-      throw new Error(validationError);
-    });
-    const engine = createChatEngine({
-      runAgentTurn,
-    });
-    engine.propose({ kind: "config-set", path: "gateway.port", value: "banana" });
+      expect(runAgentTurn).toHaveBeenCalledTimes(2);
+      expect(runAgentTurn.mock.calls[1]?.[0]?.input).toContain(error.message);
+      expect(runAgentTurn.mock.calls[1]?.[0]?.approvalArmed).toBe(false);
+      expect(runAgentTurn.mock.calls[1]?.[0]?.input).toContain("[config-verify]");
+    },
+  );
 
-    const reply = await engine.handle("yes");
-
-    expect(reply.text).toContain("The config write failed");
-    expect(reply.text).toContain(validationError);
-    expect(reply.text).toContain("That port was not a number");
-    // The corrective write is proposed, not auto-applied.
-    expect(engine.getPendingOperatorProposal()?.operation).toEqual({
-      kind: "config-set",
-      path: "gateway.port",
-      value: "18789",
-    });
-    expect(runAgentTurn).toHaveBeenCalledOnce();
-    expect(runAgentTurn.mock.calls[0]?.[0]?.input).toContain(validationError);
-    expect(runAgentTurn.mock.calls[0]?.[0]?.input).toContain("[config-verify]");
-  });
-
-  it("warns when invalid written config prevents repair inference", async () => {
-    useTempStateDir();
-    const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async () => ({ text: "unused" }));
-    const executeOperation = vi.fn<typeof nativeExecuteOperation>(async () => {
-      mocks.readConfigFileSnapshot.mockResolvedValue({
-        ...configSnapshot({}),
-        valid: false,
-        issues: [{ path: "gateway.port", message: "Expected number, received string" }],
-      });
-      return { applied: true };
-    });
-    mockApprovedOperation(executeOperation);
-    const engine = createEngine({ yes: true, runAgentTurn });
-
-    const reply = await engine.handle("config set gateway.port 18789");
-
-    expect(reply.applied).toBe(true);
-    expect(reply.text).toContain("openclaw doctor --fix");
-    expect(reply.text).toContain("failed validation");
-    expect(reply.text).toContain("gateway.port: Expected number, received string");
-    expect(reply.text).toContain("The write was applied");
-    expect(reply.text).toContain("could not propose a repair");
-    expect(executeOperation).toHaveBeenCalledOnce();
-    expect(runAgentTurn).not.toHaveBeenCalled();
-  });
-
-  it.each(["missing", "unreadable"] as const)(
+  it.each(["invalid", "missing", "unreadable"] as const)(
     "warns when written config is %s",
     async (failure) => {
       useTempStateDir();
-      const executeOperation = vi.fn<typeof nativeExecuteOperation>(async () => {
-        if (failure === "missing") {
+      mockApprovedOperation(async () => {
+        if (failure === "invalid") {
+          mocks.readConfigFileSnapshot.mockResolvedValue({
+            ...configSnapshot({}),
+            valid: false,
+            issues: [{ path: "gateway.port", message: "Expected number, received string" }],
+          });
+        } else if (failure === "missing") {
           mocks.readConfigFileSnapshot.mockResolvedValue({
             ...configSnapshot({}),
             exists: false,
@@ -610,21 +770,27 @@ describe("SystemAgentChatEngine operations", () => {
         }
         return { applied: true };
       });
-      mockApprovedOperation(executeOperation);
       const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async () => ({ text: "unused" }));
       const engine = createEngine({ yes: true, runAgentTurn });
 
       const reply = await engine.handle("config set gateway.port 18789");
 
       expect(reply.applied).toBe(true);
-      expect(executeOperation).toHaveBeenCalledOnce();
       expect(runAgentTurn).not.toHaveBeenCalled();
       expect(reply.text).toContain("The write was applied");
-      expect(reply.text).toContain("post-write verification is unavailable");
-      expect(reply.text).toContain(
-        failure === "missing" ? "openclaw.json was not found" : "openclaw.json could not be read",
-      );
-      expect(reply.text).toContain("openclaw doctor --fix");
+      if (failure === "invalid") {
+        expect(reply.text).toContain("failed validation");
+        expect(reply.text).toContain("gateway.port: Expected number, received string");
+        expect(reply.text).toContain("submit a new exact config command");
+      } else {
+        expect(reply.text).toContain("post-write verification is unavailable");
+        expect(reply.text).toContain(
+          failure === "missing" ? "openclaw.json was not found" : "openclaw.json could not be read",
+        );
+      }
+      if (failure !== "invalid") {
+        expect(reply.text).toContain("openclaw doctor --fix");
+      }
     },
   );
 });

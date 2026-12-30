@@ -23,20 +23,6 @@ import {
   renderMatrixMarkdownTables,
 } from "../format.js";
 
-type MatrixPreparedSingleText = {
-  trimmedText: string;
-  convertedText: string;
-  preparedBody: string;
-  singleEventLimit: number;
-  eventTextLength: number;
-  fitsInSingleEvent: boolean;
-  tableMode: MarkdownTableMode;
-};
-
-type MatrixPreparedChunkedText = MatrixPreparedSingleText & {
-  chunks: string[];
-};
-
 function normalizeMatrixEventLimit(limit: number): number {
   if (!Number.isFinite(limit) || limit <= 0) {
     return limit;
@@ -48,7 +34,6 @@ function resolveMatrixChunkOverflow(chunk: string, limit: number): number {
   const body = markdownToMatrixBody(chunk);
   const renderedLength = Math.max(chunk.length, body.length);
   if (limit === 1 && Array.from(chunk).length === 1 && Array.from(body).length === 1) {
-    // One astral code point occupies two UTF-16 units but cannot be split into a valid event.
     return 0;
   }
   return Math.max(0, renderedLength - limit);
@@ -181,7 +166,7 @@ export function prepareMatrixSingleText(
     accountId?: string;
     tableMode?: MarkdownTableMode;
   },
-): MatrixPreparedSingleText {
+) {
   const trimmedText = text.replace(/\r\n?/gu, "\n");
   const cfg = requireRuntimeConfig(opts.cfg, "Matrix text preparation") as CoreConfig;
   const tableMode =
@@ -219,7 +204,7 @@ export function chunkMatrixText(
     accountId?: string;
     tableMode?: MarkdownTableMode;
   },
-): MatrixPreparedChunkedText {
+) {
   const preparedText = prepareMatrixSingleText(text, opts);
   if (preparedText.fitsInSingleEvent) {
     return {

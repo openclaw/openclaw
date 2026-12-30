@@ -1,6 +1,9 @@
 import { createMemo, For } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS } from "../../../src/gateway/control-ui-contract.js";
+import {
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
+  CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS,
+} from "../../../src/gateway/control-ui-contract.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
@@ -8,10 +11,7 @@ import {
   createGatewayHarness as createPullRequestGateway,
   createHello,
 } from "../lib/session-pull-requests.test-support.ts";
-import {
-  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-  sessionPullRequestsForGateway,
-} from "../lib/session-pull-requests.ts";
+import { sessionPullRequestsForGateway } from "../lib/session-pull-requests.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { createTestSessionCapability } from "../lib/sessions/session-capability.test-support.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
@@ -105,12 +105,12 @@ if (!customElements.get(LIFECYCLE_HOST_TAG)) {
 
 function mountLifecycleHost(
   gateway: ApplicationGateway,
-  readRows: IndicatorOptions["getRows"],
-  getSessions: IndicatorOptions["getSessions"] = () => undefined,
+  rows: readonly SidebarRecentSession[] | IndicatorOptions["getRows"],
+  sessions?: SessionCapability,
 ): LifecycleTestHost {
   const host = new LifecycleTestHost();
-  host.setInputs({ gateway, getSessions });
-  host.readRows = readRows;
+  host.setInputs({ gateway, getSessions: () => sessions });
+  host.readRows = typeof rows === "function" ? rows : () => rows;
   document.body.append(host);
   return host;
 }
@@ -139,7 +139,7 @@ function createGatewayHarness(scopes = ["operator.read"]) {
 
 function mountRow(row = sessionRow("agent:main:demo", "wt-demo"), scopes?: string[]) {
   const harness = createGatewayHarness(scopes);
-  return { harness, row, host: mountLifecycleHost(harness.gateway, () => [row]) };
+  return { harness, row, host: mountLifecycleHost(harness.gateway, [row]) };
 }
 
 function expectSubscription(
@@ -162,26 +162,21 @@ function summary(
   return host.indicators.summary(row.key, row.worktreeId ?? "", initial);
 }
 
+function setScopes(host: LifecycleTestHost, scopes: string[]) {
+  host.gateway.snapshot.hello = {
+    ...host.gateway.snapshot.hello!,
+    auth: { role: "operator", scopes },
+  };
+  host.setInputs({ gateway: host.gateway });
+  return host.updateComplete;
+}
+
 afterEach(() => {
   document.querySelectorAll(LIFECYCLE_HOST_TAG).forEach((host) => host.remove());
   vi.useRealTimers();
 });
 
-it("does not subscribe to PR status for session-only sidebar viewers", async () => {
-  vi.useFakeTimers();
-  const { harness, row, host } = mountRow(undefined, [
-    "operator.sessions.read",
-    "operator.sessions.write",
-  ]);
-  await host.updateComplete;
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(harness.request).not.toHaveBeenCalled();
-  expect(summary(host, row)).toBeUndefined();
-  const initial = { numbers: [42], state: "open" as const };
-  expect(host.indicators.summary(row.key, "", initial)).toEqual(initial);
-  expect(host.indicators.summary(row.key, row.worktreeId ?? "", initial)).toBeUndefined();
-});
-it("shows and clears the badge from the session-only reader's own conversation read", async () => {
+it("keeps session-only viewers passive and shows only their own conversation's confirmed badge", async () => {
   vi.useFakeTimers();
   const other = sessionRow("agent:main:other", "wt-other", {
     pullRequest: { numbers: [9], state: "open" },
@@ -192,7 +187,12 @@ it("shows and clears the badge from the session-only reader's own conversation r
   ]);
   host.readRows = () => [row, other];
   await settle(host);
+  await vi.advanceTimersByTimeAsync(60_000);
   expect(harness.request).not.toHaveBeenCalled();
+  expect(summary(host, row)).toBeUndefined();
+  const initial = { numbers: [42], state: "open" as const };
+  expect(host.indicators.summary(row.key, "", initial)).toEqual(initial);
+  expect(summary(host, row, initial)).toBeUndefined();
 
   const store = sessionPullRequestsForGateway(harness.gateway);
   const conversation = {};
@@ -206,19 +206,13 @@ it("shows and clears the badge from the session-only reader's own conversation r
   );
   harness.publish(row.key, { pullRequests: [{ number: 7, state: "open" }] });
   await host.updateComplete;
-  expect(host.indicators.summary(row.key, row.worktreeId ?? "")).toEqual({
-    numbers: [7],
-    state: "open",
-  });
+  expect(summary(host, row)).toEqual({ numbers: [7], state: "open" });
   expect(host.indicators.count(row.key)).toBe(1);
-  // Another checkout row keeps its catalog summary hidden: no own read confirmed it.
-  expect(
-    host.indicators.summary(other.key, other.worktreeId ?? "", other.pullRequest),
-  ).toBeUndefined();
+  expect(summary(host, other, other.pullRequest)).toBeUndefined();
 
   harness.publish(row.key, { status: "unavailable", discardPrevious: true });
   await host.updateComplete;
-  expect(host.indicators.summary(row.key, row.worktreeId ?? "")).toBeUndefined();
+  expect(summary(host, row)).toBeUndefined();
   expect(host.indicators.count(row.key)).toBe(0);
 });
 it("keeps empty rows idle across sidebar updates", async () => {
@@ -275,9 +269,7 @@ it("observes visible rows and keeps the pushed merged summary through backoff", 
   expect(store.get(row.key)?.pullRequests).toEqual([]);
   expect(host.textContent).toBe("");
   expect(host.indicators.count(row.key)).toBe(0);
-  expect(
-    host.indicators.summary(row.key, row.worktreeId ?? "", { numbers: [99], state }),
-  ).toBeUndefined();
+  expect(summary(host, row, { numbers: [99], state })).toBeUndefined();
 
   harness.publish(row.key);
   await host.updateComplete;
@@ -352,16 +344,11 @@ it("clears a structural session's indicator while replacement data is pending", 
   const row = sessionRow("agent:main:demo", "wt-demo");
   const epoch = {};
   const setPullRequestSummary = vi.fn();
-  const host = mountLifecycleHost(
-    harness.gateway,
-    () => [row],
-    () =>
-      ({
-        subscribe: () => () => {},
-        capturePullRequestEpoch: vi.fn(() => epoch),
-        setPullRequestSummary,
-      }) as unknown as SessionCapability,
-  );
+  const host = mountLifecycleHost(harness.gateway, [row], {
+    subscribe: () => () => {},
+    capturePullRequestEpoch: vi.fn(() => epoch),
+    setPullRequestSummary,
+  } as unknown as SessionCapability);
   await settle(host);
   harness.publish(row.key, { pullRequests: [{ number: 1, state: "open" }] });
   await host.updateComplete;
@@ -380,11 +367,7 @@ it.each(["agent", "client", "permissions", "sessions"] as const)(
     const harness = createGatewayHarness();
     const sessions = createTestSessionCapability(harness.gateway);
     const row = sessionRow("global", "wt-global");
-    const host = mountLifecycleHost(
-      harness.gateway,
-      () => [row],
-      () => sessions,
-    );
+    const host = mountLifecycleHost(harness.gateway, [row], sessions);
     await host.updateComplete;
     harness.publish("agent:main:global", { pullRequests: [{ number: 7, state: "open" }] });
     await host.updateComplete;
@@ -433,26 +416,15 @@ it("hides the row's saved PR summary after a same-client read-scope revocation",
   const row = sessionRow("agent:main:demo", "wt-demo", {
     pullRequest: { numbers: [42], state: "open" },
   });
-  const { harness, host } = mountRow(row);
+  const { host } = mountRow(row);
   await host.updateComplete;
   expect(host.textContent).toContain("42");
 
-  const snapshot = harness.gateway.snapshot;
-  snapshot.hello = {
-    ...snapshot.hello!,
-    auth: { role: "operator", scopes: ["operator.sessions.read", "operator.sessions.write"] },
-  };
-  host.setInputs({ gateway: harness.gateway });
-  await host.updateComplete;
+  await setScopes(host, ["operator.sessions.read", "operator.sessions.write"]);
   expect(host.textContent).not.toContain("42");
   expect(host.indicators.summary(row.key, row.worktreeId!, row.pullRequest)).toBeUndefined();
 
-  snapshot.hello = {
-    ...snapshot.hello,
-    auth: { role: "operator", scopes: ["operator.read"] },
-  };
-  host.setInputs({ gateway: harness.gateway });
-  await host.updateComplete;
+  await setScopes(host, ["operator.read"]);
   expect(host.textContent).toContain("42");
 });
 
@@ -462,7 +434,7 @@ it("retains sidebar snapshots while only the viewed checkout drives subscription
   const rows = Array.from({ length: 40 }, (_, index) =>
     sessionRow(`agent:main:demo-${index}`, `wt-demo-${index}`),
   );
-  const host = mountLifecycleHost(harness.gateway, () => rows);
+  const host = mountLifecycleHost(harness.gateway, rows);
 
   await settle(host);
 
@@ -496,6 +468,73 @@ it("retains sidebar snapshots while only the viewed checkout drives subscription
   expect(harness.request).not.toHaveBeenCalled();
 });
 
+it("keeps rows flipping at the edge of the sidebar watched and ages them out on the next new row", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const harness = createGatewayHarness();
+  const a = sessionRow("agent:main:a", "wt-a");
+  const b = sessionRow("agent:main:b", "wt-b");
+  const c = sessionRow("agent:main:c", "wt-c");
+  const d = sessionRow("agent:main:d", "wt-d");
+  const e = sessionRow("agent:main:e", "wt-e");
+  let rows = [a, b];
+  const host = mountLifecycleHost(harness.gateway, () => rows);
+  const show = async (next: SidebarRecentSession[]) => {
+    rows = next;
+    host.setInputs({});
+    await settle(host);
+  };
+  await settle(host);
+  expectSubscription(harness, [a.key, b.key]);
+
+  await show([a, c]);
+  expectSubscription(harness, [a.key, c.key, b.key]);
+  harness.publish(b.key, { pullRequests: [{ number: 7, state: "open" }] });
+  harness.request.mockClear();
+
+  await show([a, b]);
+  await show([a, c]);
+  await show([a, b]);
+  expect(harness.request).not.toHaveBeenCalled();
+  expect(host.querySelector(`[data-session-key="${b.key}"]`)?.textContent).toBe("7");
+
+  await show([a, d]);
+  expectSubscription(harness, [a.key, d.key, b.key, c.key]);
+
+  await show([a, e]);
+  expectSubscription(harness, [a.key, e.key, d.key]);
+});
+
+it("keeps a returning row's badge when the watch limit drops a lingering row", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const harness = createGatewayHarness();
+  const foregroundKeys = Array.from(
+    { length: CONTROL_UI_SESSION_PULL_REQUESTS_MAX_KEYS - 2 },
+    (_, index) => `agent:main:0-foreground-${index}`,
+  );
+  const foregroundOwner = {};
+  const store = sessionPullRequestsForGateway(harness.gateway);
+  store.watch(foregroundOwner, foregroundKeys, { foreground: true });
+  onTestFinished(() => store.unwatch(foregroundOwner));
+  const a = sessionRow("agent:main:a", "wt-a");
+  const y = sessionRow("agent:main:y", "wt-y");
+  const z = sessionRow("agent:main:z", "wt-z");
+  let rows = [y, z];
+  const host = mountLifecycleHost(harness.gateway, () => rows);
+  const show = async (next: SidebarRecentSession[]) => {
+    rows = next;
+    host.setInputs({});
+    await settle(host);
+  };
+  await settle(host);
+  harness.publish(z.key, { pullRequests: [{ number: 7, state: "open" }] });
+  await show([y]);
+
+  await show([z, a]);
+
+  expectSubscription(harness, [a.key, z.key], foregroundKeys.toSorted());
+  expect(host.querySelector(`[data-session-key="${z.key}"]`)?.textContent).toBe("7");
+});
+
 it("clears a rendered fallback after the visible snapshot leaves the bounded watch union", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const harness = createGatewayHarness();
@@ -507,7 +546,7 @@ it("clears a rendered fallback after the visible snapshot leaves the bounded wat
   const host = mountLifecycleHost(
     harness.gateway,
     () => [sessionRow(key, "wt-demo", { pullRequest: sessions.pullRequestSummary(key) })],
-    () => sessions,
+    sessions,
   );
   host.setInputs({ rowsSource: sessions });
   await settle(host);

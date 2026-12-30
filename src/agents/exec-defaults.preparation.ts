@@ -1,3 +1,8 @@
+import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
+import {
+  captureOpenClawStateWorkerContext,
+  prepareOpenClawStateReadSource,
+} from "../state/openclaw-state-worker-context.js";
 import {
   prepareExecDefaults,
   resolveExecConfigState,
@@ -8,20 +13,39 @@ import {
 import { withSandboxRuntimeStatusInWorker } from "./sandbox/runtime-status.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 
-/** Keep classification and approval preparation inside the consuming construction's lifetime. */
 export async function withPreparedExecDefaults<T>(
   params: ResolveExecDefaultsParams,
   shared: PreparedToolConstruction,
-  consume: (defaults: ResolvedExecDefaults) => Promise<T>,
+  consume: (
+    defaults: ResolvedExecDefaults,
+    prepareCurrentRead: () => Promise<() => ResolvedExecDefaults>,
+  ) => Promise<T>,
 ): Promise<T> {
   const { agentId } = resolveExecConfigState(params);
   const scope = { cfg: params.cfg, agentId, sessionKey: params.sessionKey };
   return await withSandboxRuntimeStatusInWorker(scope, shared, async (sandbox) => {
-    const defaults = await resolvePreparedExecDefaultsAsync(
-      prepareExecDefaults(params, sandbox),
-      shared.loadExecApprovals,
-    );
+    const preparation = prepareExecDefaults(params, sandbox);
+    const defaults = await resolvePreparedExecDefaultsAsync(preparation, shared.loadExecApprovals);
     shared.assertCurrent();
-    return await consume(defaults);
+    const context =
+      preparation.kind === "needs-approvals"
+        ? captureOpenClawStateWorkerContext({ env: shared.env })
+        : undefined;
+    const source =
+      context &&
+      prepareOpenClawStateReadSource({
+        path: context.admission.databasePath,
+        env: context.environment,
+      });
+    return await consume(defaults, async () => {
+      if (preparation.kind === "resolved") {
+        return () => preparation.defaults;
+      }
+      if (!source) {
+        throw new Error("Exec approval source is unavailable");
+      }
+      const read = await source.withCurrent(prepareExecApprovalsCurrentRead);
+      return () => preparation.resolve(read());
+    });
   });
 }

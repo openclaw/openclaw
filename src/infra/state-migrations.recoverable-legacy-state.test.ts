@@ -16,6 +16,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { writeFixtureTree as writeFiles } from "./fixture-tree.test-support.js";
 import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 import {
   detectLegacyStateMigrations,
@@ -33,7 +34,6 @@ import {
   expectFiles,
   expectMissing,
   runPluginMigrations,
-  writeFiles,
 } from "./state-migrations.store.test-support.js";
 import type { MigrationMessages } from "./state-migrations.types.js";
 
@@ -98,12 +98,8 @@ function failUnlink(source: string, message: string) {
 }
 
 function walRows(file: string) {
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
-    return db.prepare("SELECT value FROM wal_proof").all();
-  } finally {
-    db.close();
-  }
+  using db = new DatabaseSync(file, { readOnly: true });
+  return db.prepare("SELECT value FROM wal_proof").all();
 }
 
 const expectWarning = (result: MigrationMessages, text: string) =>
@@ -166,24 +162,55 @@ it.each([false, true])(
       expect(receipts).toContainEqual(
         expect.objectContaining({ id: "discord-legacy-state", outcome: "warning" }),
       );
+      expect(() => throwIfDoctorStateMigrationRefused(receipts)).not.toThrow();
+      expect(warnings).toContain("openclaw doctor --fix");
       if (retiredState) {
-        expect(() => throwIfDoctorStateMigrationRefused(receipts)).toThrow(
-          "Doctor stopped because a state migration refused",
+        await expectMissing(retiredPath);
+        await expectFile(
+          path.join(discordDir, "retired-before-july-2026", "thread-bindings.json"),
+          "{}",
         );
-        expect(warnings).toContain(
-          `Discord retired model preferences and thread bindings uses a retired pre-July 2026 format: ${retiredPath}. Install OpenClaw 2026.9.5. Run openclaw doctor --fix before upgrading to latest. Retired files were left untouched.`,
-        );
-        await expectFile(retiredPath, "{}");
-      } else {
-        expect(() => throwIfDoctorStateMigrationRefused(receipts)).not.toThrow();
-        expect(warnings).toContain("openclaw doctor --fix");
       }
       vi.restoreAllMocks();
-      if (!retiredState) {
-        expect((await migrate()).flatMap((receipt) => receipt.warnings)).toEqual([]);
-        await expectMissing(sourcePath);
-      }
+      expect((await migrate()).flatMap((receipt) => receipt.warnings)).toEqual([]);
+      await expectMissing(sourcePath);
     }),
+);
+
+it.each([
+  ["device-pair", "device-pair-notify.json"],
+  ["imessage", "imessage/reply-cache.jsonl"],
+])("starts the Gateway with retired %s files while Doctor still refuses", (pluginId, file) =>
+  withOpenClawTestState({ label: "retired-start" }, async ({ stateDir, env }) => {
+    const source = path.join(stateDir, file);
+    await fs.mkdir(path.dirname(source), { recursive: true });
+    await fs.writeFile(source, "{}");
+    const receipts = async (invocationPurpose: "startup" | "doctor") =>
+      (
+        await runPluginMigrations(pluginId, {
+          invocationPurpose,
+          config: {},
+          env,
+          stateDir,
+          oauthDir: path.join(stateDir, "credentials"),
+          context: createPluginDoctorStateMigrationContext({ pluginId, env, config: {} }),
+        })
+      ).map(({ id, result }) => migrationReceipt(id, result));
+
+    const startup = await receipts("startup");
+    expect(startup).toContainEqual(
+      expect.objectContaining({
+        outcome: "warning",
+        warnings: [expect.stringContaining(source)],
+      }),
+    );
+    expect(() => throwIfDoctorStateMigrationRefused(startup)).not.toThrow();
+    const doctor = await receipts("doctor");
+    expect(() => throwIfDoctorStateMigrationRefused(doctor)).toThrow(
+      "Doctor stopped because a state migration refused",
+    );
+    await expectFile(source, "{}");
+  }),
 );
 
 it("keeps a shared source blocked when another cleanup owner does not opt in", () =>
@@ -303,8 +330,6 @@ it.each<{
         copy(from, to, mode);
       });
       if (copyFailure) {
-        // The fixture needs a successful copy before its controlled failure;
-        // filesystem enumeration has no ordering guarantee.
         const readDirectory = fsSync.readdirSync;
         vi.spyOn(fsSync, "readdirSync").mockImplementation((directory, options) => {
           const entries = readDirectory.call(fsSync, directory, options);

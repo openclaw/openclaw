@@ -1,3 +1,4 @@
+import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildManifestBuiltInModelSuppressionResolver } from "../plugins/manifest-model-suppression.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -6,6 +7,7 @@ export function resolveBuiltInModelSuppressionFromManifest(params: {
   provider?: string | null;
   id?: string | null;
   baseUrl?: string | null;
+  api?: ModelApi;
   config?: OpenClawConfig;
   unconditionalOnly?: boolean;
   workspaceDir?: string;
@@ -19,11 +21,6 @@ export function resolveBuiltInModelSuppressionFromManifest(params: {
   })(params);
 }
 
-/**
- * Return true only for unconditional manifest suppressions.
- * Inline model entries may override conditional suppressions, but not absolute
- * provider capability blocks.
- */
 export function shouldUnconditionallySuppress(params: {
   provider?: string | null;
   id?: string | null;
@@ -48,6 +45,7 @@ export function buildSuppressedBuiltInModelError(params: {
 
 export function buildShouldSuppressBuiltInModelCore(params: {
   config?: OpenClawConfig;
+  metadataSnapshot?: PluginMetadataSnapshot;
 }): (input: { provider?: string | null; id?: string | null; baseUrl?: string | null }) => boolean {
   const resolver = buildManifestBuiltInModelSuppressionResolver({
     env: process.env,

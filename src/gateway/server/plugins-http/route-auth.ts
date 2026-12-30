@@ -33,7 +33,6 @@ function findRoutesOutsideProtectedPaths(
   return findMatchingPluginHttpRoutes(registry, pathContext);
 }
 
-/** Returns true when a plugin path must pass gateway auth before routing. */
 export function shouldEnforceGatewayAuthForPluginPath(
   registry: PluginRegistry,
   pathnameOrContext: string | PluginRoutePathContext,
@@ -42,7 +41,6 @@ export function shouldEnforceGatewayAuthForPluginPath(
   return routes === undefined || matchedPluginRoutesRequireGatewayAuth(routes);
 }
 
-/** Returns true only when an existing route owns authentication entirely inside its plugin. */
 export function isPluginAuthenticatedRoutePath(
   registry: PluginRegistry,
   pathnameOrContext: string | PluginRoutePathContext,

@@ -44,6 +44,7 @@ import {
 } from "./bash-tools.lifecycle.test-support.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 // mock-isolation: Only model inference is synthetic; Stop, reply admission and processes are real.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
@@ -52,11 +53,12 @@ await import("../auto-reply/reply/get-reply-from-config.runtime.js").then((runti
   runtime.prewarmConfigDrivenReplyRuntime(),
 );
 
-function captureCancellation(
+async function cancelRequest(
   target: Parameters<typeof captureExecRequestCancellation>[0],
   deviceId: string,
+  allowed: boolean,
 ) {
-  return captureExecRequestCancellation(target, (identity) =>
+  const cancellation = captureExecRequestCancellation(target, (identity) =>
     canRequesterAbortChatRun(
       {
         ...identity,
@@ -65,15 +67,18 @@ function captureCancellation(
       { deviceId, isAdmin: false },
     ),
   );
+  expect(cancellation.cancel()).toBe(allowed);
+  await cancellation.settle();
 }
 
 test.for([
-  { sessionScope: "per-sender", stopAt: "origin" },
-  { sessionScope: "global", stopAt: "origin" },
-  { sessionScope: "per-sender", stopAt: "active destination" },
+  { sessionScope: "per-sender", stopAt: "origin", background: false },
+  { sessionScope: "per-sender", stopAt: "origin", background: true },
+  { sessionScope: "global", stopAt: "origin", background: false },
+  { sessionScope: "per-sender", stopAt: "active destination", background: false },
 ] as const)(
-  "stops the ordinary $sessionScope completion from $stopAt after process-record eviction",
-  async ({ sessionScope, stopAt }, { signal, onTestFinished }) => {
+  "stops the $sessionScope completion from $stopAt after process-record eviction (background=$background)",
+  async ({ sessionScope, stopAt, background }, { signal, onTestFinished }) => {
     const work = withOpenClawTestState(
       { label: "ordinary-exec-request-stop", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
@@ -119,8 +124,7 @@ test.for([
             context: { channel: "telegram", to: "synthetic-stop-target" },
           }),
         });
-        const entered = createDeferred();
-        const releaseModel = createDeferred();
+        const modelGate = createEnteredGate();
         const completionCreated =
           createDeferred<ReturnType<typeof sessionEvents.enqueueSessionEventForHost>>();
         const enqueue = sessionEvents.enqueueSessionEventForHost;
@@ -137,7 +141,6 @@ test.for([
           .spyOn(routedReplies, "routeReply")
           .mockResolvedValue({ ok: true, delivered: true });
         const dispatchActual = dispatch.dispatchInboundMessageWithRoutedChannelDispatcher;
-        // Model the Gateway's admitted destination actor scope, without replacing reply execution.
         const admittedDestination = vi
           .spyOn(dispatch, "dispatchInboundMessageWithRoutedChannelDispatcher")
           .mockImplementation((params) =>
@@ -181,8 +184,7 @@ test.for([
               "continued process",
             );
           }
-          entered.resolve();
-          await releaseModel.promise;
+          await modelGate.hold();
           return {
             payloads: [
               {
@@ -196,7 +198,7 @@ test.for([
         });
         let predecessor: ReturnType<typeof enqueue> | undefined;
         let completion: ReturnType<typeof enqueue> | undefined;
-        const onAbort = () => releaseModel.resolve();
+        const onAbort = () => modelGate.release();
         signal.addEventListener("abort", onAbort, { once: true });
         try {
           if (stopAt === "origin") {
@@ -208,7 +210,7 @@ test.for([
               abortSignal: signal,
             });
             await expect(predecessor.accepted).resolves.toEqual({ ok: true });
-            await withinTest(entered.promise, signal);
+            await withinTest(modelGate.entered, signal);
           }
           const command = nodeCommand(`
             const fs = require("node:fs");
@@ -227,7 +229,11 @@ test.for([
               scopeKey: origin.sessionKey,
               eventRouting: { sessionScope, dmScope: "main", allowFrom: ["owner"] },
             });
-            return exec.execute("routed-completion", { command, yieldMs: 10, timeoutSeconds: 60 });
+            return exec.execute("routed-completion", {
+              command,
+              ...(background ? { background } : { yieldMs: 10 }),
+              timeoutSeconds: 60,
+            });
           });
           const { sessionId } = runningSession(started.details);
           await fs.writeFile(releasePath, "release");
@@ -245,15 +251,11 @@ test.for([
             "neighbor occurrence",
           );
           if (stopAt === "active destination") {
-            await withinTest(entered.promise, signal);
-            const denied = captureCancellation(continuation, "foreign-device");
-            expect(denied.cancel()).toBe(false);
-            await denied.settle();
+            await withinTest(modelGate.entered, signal);
+            await cancelRequest(continuation, "foreign-device", false);
             expect(continuedProcess?.exited).toBe(false);
             expect(continuedProcess?.cancellationRequested).not.toBe(true);
-            const cancellation = captureCancellation(continuation, "destination-device");
-            expect(cancellation.cancel()).toBe(true);
-            await cancellation.settle();
+            await cancelRequest(continuation, "destination-device", true);
             expect(continuedProcess).toMatchObject({ exited: true, exitReason: "manual-cancel" });
             expect(continuedProcess?.finalizationFailed).not.toBe(true);
             expect(continuedProcess?.cleanupUncertain).not.toBe(true);
@@ -263,14 +265,10 @@ test.for([
             );
             expect(routed).toHaveLength(1);
             expect(readExecRequestOwners(routed[0]!)).toHaveLength(1);
-            const denied = captureCancellation(origin, "foreign-device");
-            expect(denied.cancel()).toBe(false);
-            await denied.settle();
-            const cancellation = captureCancellation(origin, "origin-device");
-            expect(cancellation.cancel()).toBe(true);
-            await cancellation.settle();
+            await cancelRequest(origin, "foreign-device", false);
+            await cancelRequest(origin, "origin-device", true);
           }
-          releaseModel.resolve();
+          modelGate.release();
           await Promise.all([completion.settled, predecessor?.settled]);
           expect(await completion.settled).toMatchObject({ status: "cancelled", delivered: false });
           expect(continuationRuns).toBe(stopAt === "origin" ? 0 : 1);
@@ -297,7 +295,7 @@ test.for([
           expect(continuationRuns).toBe(stopAt === "origin" ? 0 : 1);
           expect(send).not.toHaveBeenCalled();
         } finally {
-          releaseModel.resolve();
+          modelGate.release();
           await fs.writeFile(releasePath, "release");
           getProcessSupervisor().cancelScope(origin.sessionKey, "manual-cancel");
           getProcessSupervisor().cancelScope(continuationScope, "manual-cancel");

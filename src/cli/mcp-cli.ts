@@ -1,27 +1,23 @@
 import path from "node:path";
-import {
-  asPositiveFiniteNumber,
-  parseStrictFiniteNumber,
-} from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  normalizeLowercaseStringOrEmpty,
   normalizeStringifiedOptionalString,
+  readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeCsvOrLooseStringList } from "@openclaw/normalization-core/string-normalization";
 import { Command } from "commander";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { readMcpOAuthStoreReadOnly } from "../agents/mcp-oauth-store.js";
 import {
-  clearMcpOAuthCredentials,
   countMcpOAuthPrincipals,
   readMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "../agents/mcp-oauth.js";
+import { resolveStdioTraceTarget } from "../agents/mcp-trace-target.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { parseConfigValue } from "../auto-reply/reply/config-value.js";
 import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-substitution.js";
-import { listConfiguredMcpServers } from "../config/mcp-config.js";
+import { listConfiguredMcpServers, redactMcpServersForDisplay } from "../config/mcp-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { executableFileExists, safeStat } from "../infra/path-existence.js";
@@ -31,17 +27,31 @@ import { createLazyRuntimeMethod } from "../shared/lazy-runtime.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { formatCliCommand } from "./command-format.js";
 import { formatCliJsonFailure } from "./failure-output.js";
-import { resolveGatewayAuthOptions } from "./gateway-secret-options.js";
-import { loginMcpServer } from "./mcp-cli-oauth.js";
-import { probeMcpServers, resolveMcpProbeIssue } from "./mcp-cli-probe.js";
+import { registerMcpOAuthCommands } from "./mcp-cli-oauth.js";
+import {
+  formatMcpProbeIssues,
+  probeMcpServers,
+  probeMcpServersOrFail,
+  resolveMcpProbeIssue,
+} from "./mcp-cli-probe.js";
+import { resolveMcpServeOptions } from "./mcp-cli-serve-options.js";
+import {
+  applyMcpConfigureControls,
+  applyMcpHttpControls,
+  applyMcpServerControls,
+  parseCsvList,
+  setOptionalField,
+  type McpServerControlOptions,
+} from "./mcp-cli-server-controls.js";
 import {
   offlineMcpAction,
-  setMcpServerOffline,
-  unsetMcpServerOffline,
-  configureMcpServerOffline,
-  updateMcpToolsOffline,
+  setMcpServer,
+  unsetMcpServer,
+  configureMcpServer,
+  updateMcpTools,
 } from "./mcp-cli-state-owner.js";
 import { exitCliAfterOutput, requestExitAfterOneShotOutput } from "./one-shot-exit.js";
+import { parseKeyValueEntries } from "./parse-key-value-entries.js";
 import { collectOption } from "./program/helpers.js";
 import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
@@ -50,11 +60,37 @@ const disposeAllSessionMcpRuntimes = createLazyRuntimeMethod(
   (runtime) => runtime.disposeAllSessionMcpRuntimes,
 );
 
+const traceTargetHints = {
+  launcher:
+    "Launchers such as env can select another program. Set the trusted executable's absolute path as command and pass its arguments in args. Local MCP spans are still available.",
+  "non-native":
+    "OpenClaw cannot verify this command as a native executable. For scripts, set the interpreter's absolute path as command and pass the script in args, then run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
+  unreadable:
+    "Cannot inspect the executable for trace sharing. Check its file permissions. Local MCP spans are still available.",
+  "empty-path":
+    "Bun can use a different search path when PATH is empty. Set command to the absolute path of the executable you trust. Local MCP spans are still available.",
+  ambiguous:
+    "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
+  docker:
+    "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available.",
+  shell:
+    "OpenClaw cannot verify the program started by this shell command. Automatic trace sharing is off. Local MCP spans are still available.",
+  "windows-cwd":
+    "Windows trace sharing needs an absolute working directory. Set cwd to the full directory path and run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
+  "windows-suffix":
+    "Windows launchers can resolve this command differently. Set command to the absolute path of the trusted executable, including its .exe or .com extension. Local MCP spans are still available.",
+  "windows-wrapper":
+    "Windows command wrappers and script entrypoints cannot share trace context automatically. Local MCP spans are still available.",
+};
+
+const PROBE_ONLINE_ALTERNATIVE =
+  "Probing a server needs the Gateway stopped. Save without probing (mcp add --no-probe, or mcp configure without --probe) to use the running Gateway.";
+
 function fail(message: string, json?: boolean): never {
   if (json) {
     defaultRuntime.writeJson(formatCliJsonFailure(message));
   } else {
-    defaultRuntime.error(message);
+    defaultRuntime.error(terminalText`${message}`);
   }
   exitCliAfterOutput(defaultRuntime, 1);
 }
@@ -96,157 +132,6 @@ function selectMcpServers(
   return name ? { [name]: requireMcpServer(loaded, name, opts) } : loaded.mcpServers;
 }
 
-type McpServerControlOptions = {
-  auth?: string;
-  oauthScope?: string;
-  oauthRedirectUrl?: string;
-  oauthClientMetadataUrl?: string;
-  include?: string;
-  exclude?: string;
-  timeout?: string;
-  connectTimeout?: string;
-  parallel?: boolean;
-  approval?: string;
-  sslVerify?: string;
-  clientCert?: string;
-  clientKey?: string;
-  probe?: boolean;
-  clearTools?: boolean;
-  clearTimeouts?: boolean;
-  clearAuth?: boolean;
-  clearTls?: boolean;
-};
-
-function parseCsvList(value: string | undefined): string[] | undefined {
-  const entries = normalizeCsvOrLooseStringList(value);
-  return entries.length > 0 ? entries : undefined;
-}
-
-function parseKeyValueEntries(values: readonly string[] | undefined, label: string) {
-  const entries: Record<string, string> = {};
-  for (const raw of values ?? []) {
-    const separatorIndex = raw.indexOf("=");
-    if (separatorIndex <= 0) {
-      fail(`${label} entries must use KEY=VALUE.`);
-    }
-    const key = raw.slice(0, separatorIndex).trim();
-    const value = raw.slice(separatorIndex + 1);
-    if (!key) {
-      fail(`${label} entries must use a non-empty key.`);
-    }
-    entries[key] = value;
-  }
-  return Object.keys(entries).length > 0 ? entries : undefined;
-}
-
-function setOptionalField(target: Record<string, unknown>, key: string, value: unknown): void {
-  if (value !== undefined) {
-    target[key] = value;
-  }
-}
-
-function applyMcpServerControls(
-  server: Record<string, unknown>,
-  opts: McpServerControlOptions,
-): void {
-  const include = parseCsvList(opts.include);
-  const exclude = parseCsvList(opts.exclude);
-  if (opts.clearTools) {
-    delete server.toolFilter;
-  } else if (include || exclude) {
-    server.toolFilter = {
-      ...asRecord(server.toolFilter),
-      ...(include ? { include } : {}),
-      ...(exclude ? { exclude } : {}),
-    };
-  }
-  if (opts.clearTimeouts) {
-    delete server.requestTimeoutMs;
-    delete server.connectionTimeoutMs;
-  }
-  for (const [option, field, label] of [
-    ["timeout", "requestTimeoutMs", "--timeout"],
-    ["connectTimeout", "connectionTimeoutMs", "--connect-timeout"],
-  ] as const) {
-    const value = opts[option];
-    if (value === undefined) {
-      continue;
-    }
-    const seconds = parseStrictFiniteNumber(value);
-    if (seconds === undefined || seconds <= 0) {
-      fail(`${label} must be a positive number.`);
-    }
-    server[field] = seconds * 1_000;
-  }
-  if (opts.parallel === true) {
-    server.supportsParallelToolCalls = true;
-  } else if (opts.parallel === false) {
-    delete server.supportsParallelToolCalls;
-    delete server.supports_parallel_tool_calls;
-  }
-  const approval = opts.approval;
-  if (approval !== undefined) {
-    const approvalMode = normalizeLowercaseStringOrEmpty(approval);
-    if (approvalMode !== "auto" && approvalMode !== "prompt" && approvalMode !== "approve") {
-      fail('--approval must be "auto", "prompt", or "approve".');
-    }
-    server.codex = { ...asRecord(server.codex), defaultToolsApprovalMode: approvalMode };
-  }
-}
-
-function applyMcpHttpControls(
-  server: Record<string, unknown>,
-  opts: McpServerControlOptions,
-): void {
-  if (opts.clearAuth) {
-    delete server.auth;
-    delete server.oauth;
-  }
-  const auth = normalizeLowercaseStringOrEmpty(normalizeStringifiedOptionalString(opts.auth) ?? "");
-  if (auth && auth !== "oauth") {
-    fail('Invalid --auth value. Use "oauth".');
-  }
-  if (auth) {
-    server.auth = auth;
-  }
-  const oauth: Record<string, string> = {};
-  for (const [field, input] of [
-    ["scope", opts.oauthScope],
-    ["redirectUrl", opts.oauthRedirectUrl],
-    ["clientMetadataUrl", opts.oauthClientMetadataUrl],
-  ] as const) {
-    const value = input?.trim();
-    if (value) {
-      oauth[field] = value;
-    }
-  }
-  if (Object.keys(oauth).length > 0) {
-    server.oauth = { ...asRecord(server.oauth), ...oauth };
-  }
-  if (opts.clearTls) {
-    for (const field of [
-      "sslVerify",
-      "ssl_verify",
-      "clientCert",
-      "client_cert",
-      "clientKey",
-      "client_key",
-    ]) {
-      delete server[field];
-    }
-  }
-  if (opts.sslVerify !== undefined) {
-    const sslVerify = normalizeLowercaseStringOrEmpty(opts.sslVerify);
-    if (sslVerify !== "true" && sslVerify !== "false") {
-      fail("--ssl-verify must be true or false.");
-    }
-    server.sslVerify = sslVerify === "true";
-  }
-  setOptionalField(server, "clientCert", normalizeStringifiedOptionalString(opts.clientCert));
-  setOptionalField(server, "clientKey", normalizeStringifiedOptionalString(opts.clientKey));
-}
-
-/** Documented `mcp status --json` shape: legacy booleans stay additive to `state`. */
 type McpStatusAuthStatusJson = McpOAuthPrincipalStatus & {
   hasTokens: boolean;
   requiresAuthorization: boolean;
@@ -320,8 +205,12 @@ function resolveConfiguredPath(filePath: string, cwd: unknown): string {
   if (path.isAbsolute(filePath)) {
     return filePath;
   }
-  const base = typeof cwd === "string" && cwd.trim() ? cwd.trim() : process.cwd();
-  return path.resolve(base, filePath);
+  if (process.platform === "win32") {
+    const base = typeof cwd === "string" && cwd.trim() ? cwd.trim() : process.cwd();
+    return path.resolve(base, filePath);
+  }
+  const base = readNonBlankString(cwd) ?? process.cwd();
+  return base.endsWith("/") ? `${base}${filePath}` : `${base}/${filePath}`;
 }
 
 function executableCandidates(command: string): string[] {
@@ -358,7 +247,11 @@ async function commandExists(
       ? pathEntry
       : resolveConfiguredPath(pathEntry, cwd);
     for (const candidate of executableCandidates(command)) {
-      if (await executableFileExists(path.join(resolvedPathEntry, candidate))) {
+      const candidatePath =
+        process.platform === "win32"
+          ? path.join(resolvedPathEntry, candidate)
+          : resolveConfiguredPath(candidate, resolvedPathEntry);
+      if (await executableFileExists(candidatePath)) {
         return true;
       }
     }
@@ -532,8 +425,6 @@ async function buildMcpStatusEntries(
         asRecord(server.oauth)?.identity !== "per-requester"
       ) {
         const identity = operatorMcpOAuthIdentity(name, resolved.url);
-        // Documented `mcp status --json` contract: the six legacy authStatus
-        // booleans stay for existing scripts; `state` is the additive shape.
         const store = await readMcpOAuthStoreReadOnly(identity.storeKey);
         entry.authStatus = {
           hasTokens: Boolean(store.tokens),
@@ -551,28 +442,6 @@ async function buildMcpStatusEntries(
       return entry;
     }),
   );
-}
-
-const DEFAULT_MCP_PROBE_INITIALIZE_TIMEOUT_MS = 5_000;
-
-async function probeMcpServersOrFail(params: {
-  config: OpenClawConfig;
-  servers: Record<string, Record<string, unknown>>;
-  path: string;
-}): Promise<void> {
-  const probeServers = Object.fromEntries(
-    Object.entries(params.servers).map(([name, server]) => [
-      name,
-      asPositiveFiniteNumber(server.connectionTimeoutMs) !== undefined
-        ? server
-        : { ...server, connectionTimeoutMs: DEFAULT_MCP_PROBE_INITIALIZE_TIMEOUT_MS },
-    ]),
-  );
-  const result = await probeMcpServers("openclaw-cli-mcp-probe", params.config, probeServers);
-  const probeIssue = resolveMcpProbeIssue({ result, servers: params.servers, path: params.path });
-  if (probeIssue) {
-    fail(`${probeIssue}\nConfiguration was not saved.`);
-  }
 }
 
 const OPENCLAW_MCP_REGISTRY_SCOPE_NOTE =
@@ -598,29 +467,19 @@ export function registerMcpCli(program: Command) {
     )
     .option("-v, --verbose", "Verbose logging to stderr", false)
     .action(async (opts) => {
+      let serveOptions: ReturnType<typeof resolveMcpServeOptions>;
       try {
-        const { gatewayToken, gatewayPassword } = resolveGatewayAuthOptions(opts);
-        const claudeChannelMode = normalizeLowercaseStringOrEmpty(
-          normalizeStringifiedOptionalString(opts.claudeChannelMode) ?? "auto",
-        );
-        if (
-          claudeChannelMode !== "auto" &&
-          claudeChannelMode !== "on" &&
-          claudeChannelMode !== "off"
-        ) {
-          throw new Error('Invalid --claude-channel-mode value. Use "auto", "on", or "off".');
-        }
-        const { serveOpenClawChannelMcp } = await import("../mcp/channel-server.js");
-        await serveOpenClawChannelMcp({
-          gatewayUrl: opts.url as string | undefined,
-          gatewayToken,
-          gatewayPassword,
-          claudeChannelMode,
-          verbose: Boolean(opts.verbose),
-        });
+        serveOptions = resolveMcpServeOptions(opts);
       } catch (err) {
+        fail(formatErrorMessage(err));
+      }
+      try {
+        const { serveOpenClawChannelMcp } = await import("../mcp/channel-server.js");
+        await serveOpenClawChannelMcp(serveOptions);
+      } catch (err) {
+        const reason = formatErrorMessage(err).replace(/\.+$/u, "");
         defaultRuntime.error(
-          `MCP server failed to start: ${formatErrorMessage(err)}. Run ${formatCliCommand("openclaw gateway status --deep --require-rpc")} to inspect Gateway health.`,
+          terminalText`MCP server failed to start: ${reason}. Run ${formatCliCommand("openclaw gateway status --deep --require-rpc")} to inspect Gateway health.`,
         );
         exitCliAfterOutput(defaultRuntime, 1);
       }
@@ -633,25 +492,25 @@ export function registerMcpCli(program: Command) {
     .action(async (opts: { json?: boolean }) => {
       const loaded = await loadMcpConfig(opts);
       if (opts.json) {
-        defaultRuntime.writeJson(loaded.mcpServers);
+        defaultRuntime.writeJson(redactMcpServersForDisplay(loaded.mcpServers));
         return;
       }
       const entries = Object.entries(loaded.mcpServers).toSorted(([a], [b]) => a.localeCompare(b));
       if (entries.length === 0) {
         defaultRuntime.log(
-          `No OpenClaw-managed MCP servers configured in ${loaded.path}. Add one with ${formatCliCommand('openclaw mcp set <name> \'{"command":"uvx","args":["context7-mcp"]}\'')}.`,
+          terminalText`No OpenClaw-managed MCP servers configured in ${loaded.path}. Add one with ${formatCliCommand('openclaw mcp set <name> \'{"command":"uvx","args":["context7-mcp"]}\'')}.`,
         );
         defaultRuntime.log(OPENCLAW_MCP_REGISTRY_SCOPE_NOTE);
         return;
       }
-      defaultRuntime.log(`OpenClaw-managed MCP servers (${loaded.path}):`);
+      defaultRuntime.log(terminalText`OpenClaw-managed MCP servers (${loaded.path}):`);
       for (const [name, server] of entries) {
         const connectedPrincipals = await countConnectedMcpPrincipals(name, server);
         const connected =
           connectedPrincipals === undefined
             ? ""
             : ` (${connectedPrincipals} connected principal${connectedPrincipals === 1 ? "" : "s"})`;
-        defaultRuntime.log(`- ${name}${connected}`);
+        defaultRuntime.log(terminalText`- ${name}${connected}`);
       }
       defaultRuntime.log("");
       defaultRuntime.log(OPENCLAW_MCP_REGISTRY_SCOPE_NOTE);
@@ -662,17 +521,48 @@ export function registerMcpCli(program: Command) {
     .description("Show one OpenClaw-managed MCP server or the full mcp.servers config")
     .argument("[name]", "MCP server name")
     .option("--json", "Print JSON")
-    .action(async (name: string | undefined, opts: { json?: boolean }) => {
+    .option("--trace-target", "Print the trace-sharing target for one configured MCP server")
+    .action(async (name: string | undefined, opts: { json?: boolean; traceTarget?: boolean }) => {
       const loaded = await loadMcpConfig(opts);
-      const value = name ? requireMcpServer(loaded, name, opts) : loaded.mcpServers;
+      if (opts.traceTarget) {
+        if (!name) {
+          fail("Supply a server name: openclaw mcp show <name> --trace-target", opts.json);
+        }
+        if (!Object.hasOwn(loaded.mcpServers, name)) {
+          failUnknownMcpServer(name, loaded.path, opts);
+        }
+        const server = requireMcpServer(loaded, name, opts);
+        const launch = resolveMcpTransportConfig(name, server, { logWarnings: false });
+        const resolved =
+          launch?.kind === "http"
+            ? { target: new URL(launch.url).origin }
+            : resolveStdioTraceTarget(name, server);
+        if (resolved && "reason" in resolved) {
+          fail(traceTargetHints[resolved.reason], opts.json);
+        }
+        const target = resolved?.target;
+        if (!target) {
+          fail(
+            "Cannot determine a trace target. Check the command or URL with openclaw mcp doctor <name>.",
+            opts.json,
+          );
+        }
+        if (opts.json) {
+          defaultRuntime.writeJson(target);
+        } else {
+          defaultRuntime.log(target);
+        }
+        return;
+      }
+      const value = redactMcpServersForDisplay(selectMcpServers(loaded, name, opts));
       if (!opts.json) {
         defaultRuntime.log(
           name
-            ? `OpenClaw-managed MCP server "${name}" (${loaded.path}):`
-            : `OpenClaw-managed MCP servers (${loaded.path}):`,
+            ? terminalText`OpenClaw-managed MCP server "${name}" (${loaded.path}):`
+            : terminalText`OpenClaw-managed MCP servers (${loaded.path}):`,
         );
       }
-      defaultRuntime.writeJson(value ?? {});
+      defaultRuntime.writeJson(name ? value[name] : value);
     });
 
   mcp
@@ -688,10 +578,10 @@ export function registerMcpCli(program: Command) {
         return;
       }
       if (status.length === 0) {
-        defaultRuntime.log(`No MCP servers configured in ${loaded.path}.`);
+        defaultRuntime.log(terminalText`No MCP servers configured in ${loaded.path}.`);
         return;
       }
-      defaultRuntime.log(`MCP server status (${loaded.path}):`);
+      defaultRuntime.log(terminalText`MCP server status (${loaded.path}):`);
       for (const entry of status) {
         const transport = entry.enabled ? (entry.transport ?? "invalid") : "disabled";
         const auth = entry.auth === "oauth" ? " oauth" : "";
@@ -708,22 +598,22 @@ export function registerMcpCli(program: Command) {
             ? ""
             : ` ${entry.connectedPrincipals}-principal${entry.connectedPrincipals === 1 ? "" : "s"}-connected`;
         defaultRuntime.log(
-          `- ${entry.name}: ${transport}${auth}${oauth}${connected}${filters}${parallel}`,
+          terminalText`- ${entry.name}: ${transport}${auth}${oauth}${connected}${filters}${parallel}`,
         );
         if (opts.verbose) {
-          defaultRuntime.log(`  launch: ${entry.launch ?? "n/a"}`);
+          defaultRuntime.log(terminalText`  launch: ${entry.launch ?? "n/a"}`);
           defaultRuntime.log(
-            `  timeouts: connect=${entry.connectionTimeoutMs ?? "n/a"}ms request=${entry.requestTimeoutMs ?? "n/a"}ms`,
+            terminalText`  timeouts: connect=${entry.connectionTimeoutMs ?? "n/a"}ms request=${entry.requestTimeoutMs ?? "n/a"}ms`,
           );
           if (entry.auth === "oauth") {
             defaultRuntime.log(
               entry.connectedPrincipals === undefined
-                ? `  oauth: ${entry.authStatus?.state ?? "unauthenticated"}`
-                : `  oauth: per-requester, connected principals: ${entry.connectedPrincipals}`,
+                ? terminalText`  oauth: ${entry.authStatus?.state ?? "unauthenticated"}`
+                : terminalText`  oauth: per-requester, connected principals: ${entry.connectedPrincipals}`,
             );
           }
           if (entry.toolFilter) {
-            defaultRuntime.log(`  tools: ${JSON.stringify(entry.toolFilter)}`);
+            defaultRuntime.log(terminalText`  tools: ${JSON.stringify(entry.toolFilter)}`);
           }
         }
       }
@@ -746,11 +636,9 @@ export function registerMcpCli(program: Command) {
               opts.json,
             );
           }
-          // Empty and disabled-only registries have no live probe rows to print.
-          // Explain the intentional non-outcome; JSON keeps its existing empty envelope.
           if (!opts.json && Object.values(servers).every((server) => server.enabled === false)) {
             defaultRuntime.log(
-              `No enabled MCP servers in ${loaded.path}. Add one with ${formatCliCommand("openclaw mcp add <name> --command <command>")} or enable one with ${formatCliCommand("openclaw mcp configure <name> --enable")}.`,
+              terminalText`No enabled MCP servers in ${loaded.path}. Add one with ${formatCliCommand("openclaw mcp add <name> --command <command>")} or enable one with ${formatCliCommand("openclaw mcp configure <name> --enable")}.`,
             );
             return;
           }
@@ -758,25 +646,25 @@ export function registerMcpCli(program: Command) {
           if (opts.json) {
             defaultRuntime.writeJson(result);
           } else {
-            defaultRuntime.log(`MCP check (${loaded.path}):`);
+            defaultRuntime.log(terminalText`MCP check (${loaded.path}):`);
             for (const [serverName, server] of Object.entries(result.servers)) {
               defaultRuntime.log(
-                `- ${serverName}: ${server.tools} tools${server.resources ? ", resources" : ""}${server.prompts ? ", prompts" : ""}, Codex approval ${server.codexApprovalMode}`,
+                terminalText`- ${serverName}: ${server.tools} tools${server.resources ? ", resources" : ""}${server.prompts ? ", prompts" : ""}, Codex approval ${server.codexApprovalMode}`,
               );
               if (server.approvalHint) {
-                defaultRuntime.log(`  i ${server.approvalHint}`);
+                defaultRuntime.log(terminalText`  i ${server.approvalHint}`);
               }
             }
             for (const diagnostic of result.diagnostics) {
-              defaultRuntime.log(`! ${diagnostic.serverName}: ${diagnostic.message}`);
+              defaultRuntime.log(terminalText`! ${diagnostic.serverName}: ${diagnostic.message}`);
             }
             if (result.cleanupError) {
-              defaultRuntime.log(`! cleanup: ${result.cleanupError}`);
+              defaultRuntime.log(terminalText`! cleanup: ${result.cleanupError}`);
             }
           }
-          const probeIssue = resolveMcpProbeIssue({ result, servers, path: loaded.path });
-          if (probeIssue) {
-            defaultRuntime.error(probeIssue);
+          const probeIssues = resolveMcpProbeIssue({ result, servers, path: loaded.path });
+          if (probeIssues.length > 0) {
+            defaultRuntime.error(formatMcpProbeIssues(probeIssues));
             if (!requestExitAfterOneShotOutput(defaultRuntime, 1)) {
               exitCliAfterOutput(defaultRuntime, 1);
             }
@@ -811,8 +699,6 @@ export function registerMcpCli(program: Command) {
               issues,
             };
           });
-        // A probe can start one process or connection per server. Keep large
-        // registries from fanning out every transport at once.
         const {
           results: servers,
           firstError,
@@ -834,16 +720,16 @@ export function registerMcpCli(program: Command) {
         }
         if (servers.length === 0) {
           defaultRuntime.log(
-            `No MCP servers configured in ${loaded.path}. Add one with ${formatCliCommand("openclaw mcp add <name> --command <command>")}.`,
+            terminalText`No MCP servers configured in ${loaded.path}. Add one with ${formatCliCommand("openclaw mcp add <name> --command <command>")}.`,
           );
           return;
         }
-        defaultRuntime.log(`MCP doctor (${loaded.path}):`);
+        defaultRuntime.log(terminalText`MCP doctor (${loaded.path}):`);
         for (const server of servers) {
-          defaultRuntime.log(`- ${server.name}: ${server.ok ? "ok" : "issues"}`);
+          defaultRuntime.log(terminalText`- ${server.name}: ${server.ok ? "ok" : "issues"}`);
           for (const entry of server.issues) {
             const prefix = entry.level === "error" ? "!" : entry.level === "warning" ? "-" : "i";
-            defaultRuntime.log(`  ${prefix} ${entry.level}: ${entry.message}`);
+            defaultRuntime.log(terminalText`  ${prefix} ${entry.level}: ${entry.message}`);
           }
         }
         if (!ok) {
@@ -884,80 +770,76 @@ export function registerMcpCli(program: Command) {
     .option("--client-key <path>", "HTTP mutual TLS client key path")
     .option("--no-probe", "Save without connecting first")
     .action(
-      offlineMcpAction(
-        "add",
-        async (
-          _owner,
-          name: string,
-          opts: McpServerControlOptions & {
-            command?: string;
-            arg?: string[];
-            env?: string[];
-            cwd?: string;
-            url?: string;
-            transport?: string;
-            header?: string[];
-            disabled?: boolean;
-          },
-        ) => {
-          const server: Record<string, unknown> = {};
-          const command = normalizeStringifiedOptionalString(opts.command);
-          const url = normalizeStringifiedOptionalString(opts.url);
-          if (command && url) {
-            fail("Specify either --command for stdio or --url for HTTP, not both.");
+      async (
+        name: string,
+        opts: McpServerControlOptions & {
+          command?: string;
+          arg?: string[];
+          env?: string[];
+          cwd?: string;
+          url?: string;
+          transport?: string;
+          header?: string[];
+          disabled?: boolean;
+        },
+      ) => {
+        const server: Record<string, unknown> = {};
+        const command = readNonBlankString(opts.command);
+        const url = normalizeStringifiedOptionalString(opts.url);
+        if (command && url) {
+          fail("Specify either --command for stdio or --url for HTTP, not both.");
+        }
+        if (!command && !url) {
+          fail("Specify --command for stdio or --url for HTTP.");
+        }
+        if (command) {
+          server.command = command;
+          if (opts.arg && opts.arg.length > 0) {
+            server.args = opts.arg;
           }
-          if (!command && !url) {
-            fail("Specify --command for stdio or --url for HTTP.");
-          }
-          if (command) {
-            server.command = command;
-            if (opts.arg && opts.arg.length > 0) {
-              server.args = opts.arg;
-            }
-            setOptionalField(server, "env", parseKeyValueEntries(opts.env, "--env"));
-            setOptionalField(server, "cwd", normalizeStringifiedOptionalString(opts.cwd));
-          }
-          if (url) {
-            server.url = url;
-            setOptionalField(
-              server,
-              "transport",
-              normalizeStringifiedOptionalString(opts.transport),
-            );
-            setOptionalField(server, "headers", parseKeyValueEntries(opts.header, "--header"));
-            applyMcpHttpControls(server, opts);
-          }
-          if (opts.disabled) {
-            server.enabled = false;
-          }
-          applyMcpServerControls(server, opts);
+          setOptionalField(server, "env", parseKeyValueEntries(opts.env, "--env", fail));
+          setOptionalField(server, "cwd", readNonBlankString(opts.cwd));
+        }
+        if (url) {
+          server.url = url;
+          setOptionalField(server, "transport", normalizeStringifiedOptionalString(opts.transport));
+          setOptionalField(server, "headers", parseKeyValueEntries(opts.header, "--header", fail));
+          applyMcpHttpControls(server, opts, fail);
+        }
+        if (opts.disabled) {
+          server.enabled = false;
+        }
+        applyMcpServerControls(server, opts, fail);
 
+        const probing = opts.probe !== false && server.enabled !== false && server.auth !== "oauth";
+        const save = async () => {
           const loaded = await loadMcpConfig();
           const targetName = name.trim();
           if (targetName && Object.hasOwn(loaded.mcpServers, targetName)) {
             fail(`MCP server ${JSON.stringify(targetName)} already exists.`);
           }
-          const shouldProbe =
-            opts.probe !== false && server.enabled !== false && server.auth !== "oauth";
-          if (shouldProbe) {
+          if (probing) {
             await probeMcpServersOrFail({
               config: loaded.config,
               path: loaded.path,
               servers: { [name]: server },
             });
           }
-          const result = await setMcpServerOffline({ name, server, createOnly: true });
-          if (!result.ok) {
-            fail(result.error);
-          }
-          defaultRuntime.log(`Saved MCP server "${name}" to ${result.path}.`);
-          if (server.auth === "oauth") {
-            defaultRuntime.log(
-              `Run ${formatCliCommand(`openclaw mcp login ${name}`)} to authorize this MCP server.`,
-            );
-          }
-        },
-      ),
+          return setMcpServer({ name, server, createOnly: true });
+        };
+        const result = probing
+          ? await offlineMcpAction("add", save, PROBE_ONLINE_ALTERNATIVE)()
+          : await save();
+        if (!result.ok) {
+          fail(result.error);
+        }
+        defaultRuntime.log(terminalText`Saved MCP server "${name}" to ${result.path}.`);
+        if (server.auth === "oauth") {
+          defaultRuntime.log(
+            terminalText`Run ${formatCliCommand(`openclaw mcp login ${name}`)} to authorize this MCP server.`,
+          );
+        }
+      },
     );
 
   mcp
@@ -970,11 +852,11 @@ export function registerMcpCli(program: Command) {
       if (parsed.error) {
         fail(parsed.error);
       }
-      const result = await setMcpServerOffline({ name, server: parsed.value });
+      const result = await setMcpServer({ name, server: parsed.value });
       if (!result.ok) {
         fail(result.error);
       }
-      defaultRuntime.log(`Saved MCP server "${name}" to ${result.path}.`);
+      defaultRuntime.log(terminalText`Saved MCP server "${name}" to ${result.path}.`);
     });
 
   mcp
@@ -988,14 +870,13 @@ export function registerMcpCli(program: Command) {
       if (!opts.clear && opts.include === undefined && opts.exclude === undefined) {
         fail("Specify --include, --exclude, or --clear.");
       }
-      const result = await updateMcpToolsOffline({
+      const result = await updateMcpTools({
         name,
-        tools: opts.clear
-          ? null
-          : {
-              include: parseCsvList(opts.include),
-              exclude: parseCsvList(opts.exclude),
-            },
+        replace: opts.clear,
+        tools: {
+          include: parseCsvList(opts.include),
+          exclude: parseCsvList(opts.exclude),
+        },
       });
       if (!result.ok) {
         fail(result.error);
@@ -1003,7 +884,7 @@ export function registerMcpCli(program: Command) {
       if (!result.updated) {
         failUnknownMcpServer(name, result.path);
       }
-      defaultRuntime.log(`Updated MCP tool selection for "${name}" in ${result.path}.`);
+      defaultRuntime.log(terminalText`Updated MCP tool selection for "${name}" in ${result.path}.`);
     });
 
   mcp
@@ -1032,30 +913,20 @@ export function registerMcpCli(program: Command) {
     .option("--clear-tls", "Clear TLS verification and mTLS overrides", false)
     .option("--probe", "Check the updated server before saving", false)
     .action(
-      offlineMcpAction(
-        "configure",
-        async (
-          _owner,
-          name: string,
-          opts: McpServerControlOptions & {
-            enable?: boolean;
-            disable?: boolean;
-          },
-        ) => {
-          if (opts.enable && opts.disable) {
-            fail("Specify only one of --enable or --disable.");
-          }
+      async (
+        name: string,
+        opts: McpServerControlOptions & {
+          enable?: boolean;
+          disable?: boolean;
+        },
+      ) => {
+        if (opts.enable && opts.disable) {
+          fail("Specify only one of --enable or --disable.");
+        }
+        const apply = async () => {
           const loaded = await loadMcpConfig();
           const current = requireMcpServer(loaded, name);
-          const next = { ...current };
-          if (opts.enable) {
-            delete next.enabled;
-          }
-          if (opts.disable) {
-            next.enabled = false;
-          }
-          applyMcpServerControls(next, opts);
-          applyMcpHttpControls(next, opts);
+          const next = applyMcpConfigureControls(current, opts, fail);
           if (opts.probe && next.enabled !== false && next.auth !== "oauth") {
             await probeMcpServersOrFail({
               config: loaded.config,
@@ -1064,16 +935,18 @@ export function registerMcpCli(program: Command) {
             });
           }
           if (opts.enable && Object.keys(next).length === 0) {
-            const result = await unsetMcpServerOffline({ name });
+            const result = await unsetMcpServer({ name, expectedServer: current });
             if (!result.ok) {
               fail(result.error);
             }
-            defaultRuntime.log(`Removed disabled MCP override for "${name}" in ${result.path}.`);
+            defaultRuntime.log(
+              terminalText`Removed disabled MCP override for "${name}" in ${result.path}.`,
+            );
             return;
           }
-          const result = await configureMcpServerOffline({
+          const result = await configureMcpServer({
             name,
-            update: () => next,
+            update: (server) => applyMcpConfigureControls(server, opts, fail),
           });
           if (!result.ok) {
             fail(result.error);
@@ -1081,45 +954,18 @@ export function registerMcpCli(program: Command) {
           if (!result.updated) {
             failUnknownMcpServer(name, result.path);
           }
-          defaultRuntime.log(`Updated MCP server "${name}" in ${result.path}.`);
-        },
-      ),
+          defaultRuntime.log(terminalText`Updated MCP server "${name}" in ${result.path}.`);
+        };
+        await (opts.probe
+          ? offlineMcpAction("configure", apply, PROBE_ONLINE_ALTERNATIVE)()
+          : apply());
+      },
     );
 
-  mcp
-    .command("login")
-    .description("Authorize an OAuth MCP server")
-    .argument("<name>", "MCP server name")
-    .option("--code <code>", "Authorization code from the OAuth redirect")
-    .action(
-      offlineMcpAction("login", async (owner, name: string, opts: { code?: string }) => {
-        const loaded = await loadMcpConfig();
-        const server = requireMcpServer(loaded, name);
-        await loginMcpServer({ name, server, code: opts.code, owner, fail });
-      }),
-    );
-
-  mcp
-    .command("logout")
-    .description("Clear stored OAuth credentials for an MCP server")
-    .argument("<name>", "MCP server name")
-    .action(
-      offlineMcpAction("logout", async (_owner, name: string) => {
-        const loaded = await loadMcpConfig();
-        const server = requireMcpServer(loaded, name);
-        if (asRecord(server.oauth)?.identity === "per-requester") {
-          fail(
-            `MCP server "${name}" uses per-requester OAuth. Remove or replace the server to clear requester credentials.`,
-          );
-        }
-        const resolved = resolveMcpTransportConfig(name, server);
-        if (!resolved || resolved.kind !== "http") {
-          fail(`MCP server "${name}" needs a valid HTTP transport for OAuth logout.`);
-        }
-        await clearMcpOAuthCredentials(operatorMcpOAuthIdentity(name, resolved.url));
-        defaultRuntime.log(`MCP OAuth credentials cleared for "${name}".`);
-      }),
-    );
+  registerMcpOAuthCommands(mcp, {
+    fail,
+    loadServer: async (name) => requireMcpServer(await loadMcpConfig(), name),
+  });
 
   mcp
     .command("reload")
@@ -1135,17 +981,21 @@ export function registerMcpCli(program: Command) {
     .command("unset")
     .description("Remove one OpenClaw-managed MCP server")
     .argument("<name>", "MCP server name")
-    .action(async (name: string) => {
-      const result = await unsetMcpServerOffline({ name });
+    .option("--json", "Print JSON", false)
+    .action(async (name: string, opts: { json?: boolean }) => {
+      const result = await unsetMcpServer({ name });
       if (!result.ok) {
-        fail(result.error);
+        fail(result.error, opts.json);
       }
       if (!result.removed) {
-        failUnknownMcpServer(name, result.path);
+        failUnknownMcpServer(name, result.path, opts);
       }
-      defaultRuntime.log(`Removed MCP server "${name}" from ${result.path}.`);
+      if (opts.json) {
+        defaultRuntime.writeJson({ ok: true, name: name.trim(), path: result.path, removed: true });
+        return;
+      }
+      defaultRuntime.log(terminalText`Removed MCP server "${name}" from ${result.path}.`);
     });
 
   applyParentDefaultHelpAction(mcp);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -7,7 +7,7 @@ import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-run
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toGenericTranscriptItem } from "../session-catalog-transcript-item.js";
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
-import type { CodexThread, CodexThreadItem, CodexTurn } from "./protocol.js";
+import type { CodexThread, CodexTurn } from "./protocol.js";
 import { sessionBindingIdentity } from "./session-binding.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
 import { importCodexThreadHistoryToTranscript } from "./transcript-mirror.js";
@@ -37,18 +37,17 @@ afterEach(async () => {
 });
 
 function turn(id: string, texts: string[]): CodexTurn {
-  const user: CodexThreadItem = {
-    ...codexForkTurn(id, "").items[0]!,
-    content: texts.map((text) => ({ type: "text", text, text_elements: [] })),
-  };
-  return {
-    id,
-    status: "completed",
-    items: [
-      user,
-      { ...user, id: `${id}-assistant`, type: "agentMessage", content: [], text: "Answer" },
-    ],
-  };
+  const value = codexForkTurn(id, "");
+  const user = value.items[0]!;
+  user.content = texts.map((text) => ({ type: "text", text, text_elements: [] }));
+  value.items.push({
+    ...user,
+    id: `${id}-assistant`,
+    type: "agentMessage",
+    content: [],
+    text: "Answer",
+  });
+  return value;
 }
 
 async function importHistory(turns: CodexTurn[], name?: string) {
@@ -146,7 +145,6 @@ describe("fork boundaries from imported Codex history", () => {
       const namedResponse = { ...response, thread: { ...response.thread, name } };
       const nativeThreads = new Map<string, CodexThread>([
         [history.thread.id, history.thread],
-        // Injected history is absent from the canonical thread's native projection.
         ["thread-canonical", { id: "thread-canonical", projectId: null, turns: [] }],
         [response.thread.id, { ...namedResponse.thread, turns: turns.slice(0, 1) }],
       ]);
@@ -234,7 +232,6 @@ describe("fork boundaries from imported Codex history", () => {
   ] as const)(
     "selects the original turn after the %s cap drops an identical-text prefix",
     async (_label, count, text, omittedImage) => {
-      // Repeated text makes ordinal misalignment select the wrong valid turn rather than reject.
       const turns = Array.from({ length: count }, (_, index) => turn(`turn-${index}`, [text]));
       if (omittedImage) {
         turns[0]!.items[0]!.content = [

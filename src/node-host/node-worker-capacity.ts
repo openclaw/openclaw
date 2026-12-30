@@ -37,7 +37,6 @@ export class NodeWorkerCapacityExhaustedError extends Error {
   }
 }
 
-/** Owns durable worker slot admission and exact live capacity publication. */
 export class NodeWorkerCapacity {
   private readonly capacity: number;
   private readonly onCapacityChanged?: (capacity: NodeWorkerCapacitySnapshot) => void;
@@ -91,7 +90,7 @@ export class NodeWorkerCapacity {
     signal?: AbortSignal,
     reclaimIdle?: () => Promise<boolean>,
   ): Promise<Exclude<NodeWorkerLaunchClaimResult, { action: "at-capacity" }>> {
-    const deadlineMs = Date.now() + DEFAULT_CAPACITY_WAIT_MS;
+    const deadlineMs = performance.now() + DEFAULT_CAPACITY_WAIT_MS;
     const assertCurrent = () => {
       if (this.closeAbort.signal.aborted) {
         throw new Error("node worker supervisor is closed");
@@ -220,7 +219,7 @@ export class NodeWorkerCapacity {
     signal?: AbortSignal,
     reclaimIdle?: () => Promise<boolean>,
   ): Promise<boolean> {
-    const remainingMs = deadlineMs - Date.now();
+    const remainingMs = deadlineMs - performance.now();
     if (remainingMs <= 0) {
       throw new NodeWorkerCapacityExhaustedError(DEFAULT_CAPACITY_WAIT_MS);
     }
@@ -244,7 +243,7 @@ export class NodeWorkerCapacity {
               ? new Error("node worker supervisor is closed")
               : capacityAbortReason(waiting),
           );
-        } else if (reclaimIdle && Date.now() >= deadlineMs) {
+        } else if (reclaimIdle && performance.now() >= deadlineMs) {
           reject(new NodeWorkerCapacityExhaustedError(DEFAULT_CAPACITY_WAIT_MS));
         } else {
           complete();
@@ -257,7 +256,6 @@ export class NodeWorkerCapacity {
       pollTimer.unref?.();
       const listener = addAbortListener(waiting, () => wake());
       if (reclaimIdle) {
-        // Bound admission's observation; the supervisor retains physical cleanup custody.
         void Promise.resolve()
           .then(() => (waiting.aborted ? false : reclaimIdle()))
           .then(

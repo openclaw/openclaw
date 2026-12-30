@@ -1,8 +1,13 @@
-/** Scans config-like values for SecretRefs and credential-looking fields. */
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isLegacySecretRefWithoutProvider, parseSecretRef } from "../config/types.secrets.js";
 import type { SecretDefaults } from "./runtime-shared.js";
 
-/** Field names treated as credential-bearing even before a value is converted to SecretRef. */
+export function hasPluginConfigValues(entry: unknown): boolean {
+  return (
+    isRecord(entry) && isRecord(entry.config) && Object.getOwnPropertyNames(entry.config).length > 0
+  );
+}
+
 const CREDENTIAL_FIELD_NAMES = new Set(["apikey", "key", "token", "secret", "password"]);
 
 function hasRecursiveSecretValue(
@@ -18,7 +23,6 @@ function hasRecursiveSecretValue(
     return false;
   }
   if (seen.has(value)) {
-    // Config-like objects can be caller-constructed; avoid cycles while scanning recursively.
     return false;
   }
   seen.add(value);
@@ -37,7 +41,6 @@ function hasRecursiveSecretValue(
   );
 }
 
-/** Returns whether a value tree contains anything coercible to a SecretRef. */
 export function hasSecretRefCandidate(
   value: unknown,
   defaults: SecretDefaults | undefined,
@@ -45,10 +48,6 @@ export function hasSecretRefCandidate(
   return hasRecursiveSecretValue(value, defaults, new WeakSet());
 }
 
-/**
- * Returns whether a value tree contains SecretRefs or non-empty credential-looking fields.
- * Used before runtime fast-paths so enabled web tools do not skip secret-aware preparation.
- */
 export function hasCredentialBearingObjectValue(
   value: unknown,
   defaults: SecretDefaults | undefined,

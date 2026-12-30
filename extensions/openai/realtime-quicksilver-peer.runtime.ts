@@ -1,9 +1,9 @@
-// Control-plane facade; codecs, WebRTC sockets and packet clocks live in the worker.
 import type { Worker } from "node:worker_threads";
 import { toErrorObject, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   createCpuTrackedWorker,
+  createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
@@ -49,15 +49,9 @@ type PeerParams = {
 export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerContract {
   static async create(params: PeerParams): Promise<OpenAIQuicksilverAudioPeer> {
     params.signal?.throwIfAborted();
-    const url = resolveRuntimeWorkerUrl({
-      currentModuleUrl: import.meta.url,
-      sourceWorkerName: "realtime-quicksilver-audio.worker",
-      distWorkerPath: "extensions/openai/realtime-quicksilver-audio.worker.js",
-      package: {
-        name: "@openclaw/openai-provider",
-        distWorkerPath: "realtime-quicksilver-audio.worker.js",
-      },
-    });
+    const url = resolveRuntimeWorkerUrl(
+      createPluginRuntimeProcessEntrypoint("openAiRealtimeAudio", import.meta.url),
+    );
     const worker = createCpuTrackedWorker(url, {
       workerData: {
         iceServers: params.iceServers,
@@ -170,8 +164,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       request.reject(error);
     }
     this.requests.clear();
-    // Cooperative cleanup frees Opus and closes sockets. Termination also bounds
-    // shutdown if startup/import or a dependency never yields back to the worker.
     this.closeTimer = setTimeout(() => void this.worker.terminate(), 2_000);
     this.closeTimer.unref();
     this.post({ type: "close" });
@@ -191,8 +183,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
   }
 
   private post(command: QuicksilverAudioWorkerCommand, transfer: ArrayBuffer[] = []): void {
-    // Node Worker messages have no browser targetOrigin. Only freshly allocated
-    // audio storage is transferred; caller-owned and pooled buffers stay attached.
     this.worker.postMessage(command, transfer);
   }
 
@@ -234,8 +224,6 @@ export class OpenAIQuicksilverAudioPeer implements OpenAIQuicksilverAudioPeerCon
       case "media-error":
         try {
           if (message.type === "audio") {
-            // A sideband clear can beat PCM already posted by the worker. Retire
-            // delivery here immediately, but always return its output credit below.
             if (message.generation !== this.outputGeneration) {
               return;
             }

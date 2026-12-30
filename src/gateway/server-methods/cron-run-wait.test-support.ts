@@ -1,12 +1,26 @@
 import { expect, it, vi, type Mock } from "vitest";
+import {
+  bindCronManagementGrant,
+  runWithCronCreatorAuthorityCapability,
+} from "../../agents/cron-creator-authority-context.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as cronDeliveryTarget from "../../cron/isolated-agent/delivery-target.js";
+import {
+  claimAgentRunDelegatedAuthority,
+  releaseAgentRunDelegatedAuthority,
+} from "../../infra/agent-run-registry.js";
+import {
+  createCronCreatorAuthorityRunScope,
+  revokeCronCreatorAuthorityRunScope,
+} from "../cron-creator-authority-grant.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import {
   createCronCallerClient as callerClient,
   createCronJob,
   createCronTestContext,
   createCronTestInvoker,
+  expectCronReply,
 } from "./cron.validation.test-support.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
@@ -18,6 +32,24 @@ export function registerCronRunWaitTests({
   getRuntimeConfig: Mock<() => OpenClawConfig>;
 }) {
   const invokeCron = createCronTestInvoker(handlers, getRuntimeConfig);
+  it("runs a padded exact job ID without caller scope", async () => {
+    const context = createCronTestContext(
+      createCronJob({ id: "cron-1", agentId: "ops" }),
+      getRuntimeConfig,
+    );
+    const { respond } = await invokeCron("cron.run", { id: " cron-1 " }, { context });
+    expect(context.cron.readJob).toHaveBeenCalledWith("cron-1");
+    expect(context.cron.enqueueRun).toHaveBeenCalledWith("cron-1", "force", {
+      commitGuard: expect.any(Function),
+    });
+    expectCronReply(respond, {
+      ok: true,
+      enqueued: true,
+      runId: "run-1",
+      processInstanceId: getGatewayProcessInstanceId(),
+    });
+  });
+
   it.each([
     { name: "main", job: { sessionTarget: "main" }, waits: false },
     {
@@ -55,13 +87,11 @@ export function registerCronRunWaitTests({
       waits: false,
     },
     {
-      // Quiet current jobs run detached and never commit into the conversation.
       name: "quiet current-session",
       job: { sessionTarget: "current", sessionKey: "agent:ops:main", delivery: { mode: "none" } },
       waits: true,
     },
     {
-      // The automations tool stamps the creator's session onto non-isolated jobs.
       name: "other named session created from the caller",
       job: { sessionTarget: "session:reports", sessionKey: "agent:ops:main" },
       waits: true,
@@ -84,8 +114,6 @@ export function registerCronRunWaitTests({
         },
       );
 
-      // The caller's turn holds the main lane and its own session lane, so those runs
-      // only start after this request returns; waiting would just burn the budget.
       expect(context.cron.waitForManualRun).toHaveBeenCalledTimes(waits ? 1 : 0);
       expect(respond).toHaveBeenCalledWith(
         true,
@@ -158,6 +186,68 @@ export function registerCronRunWaitTests({
         );
       } finally {
         resolveTarget.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ["command", "main", "agent:main:main", "session:main", true],
+    ["own global", "ops", "global", "session:global", false],
+    ["other agent's global", "other", "global", "session:global", true],
+    ["other conversation", "ops", "agent:ops:reports", "session:global", true],
+    ["qualified named global", "ops", "global", "session:agent:ops:global", true],
+    ["own main alias", "ops", "global", "session:main", false],
+    ["other agent's main alias", "other", "global", "session:main", true],
+  ] as const)(
+    "waits for an administrator's %s run only when independent",
+    async (name, callerAgentId, callerSessionKey, sessionTarget, waits) => {
+      const command = name === "command";
+      if (!command) {
+        getRuntimeConfig.mockReturnValue({ session: { scope: "global" } });
+      }
+      const client = callerClient(callerAgentId, undefined, callerSessionKey);
+      const identity = client.internal!.agentRuntimeIdentity!;
+      const authority = claimAgentRunDelegatedAuthority(identity.operationalRunInstance);
+      identity.delegatedAuthority = { kind: "local", ...authority };
+      const scope = createCronCreatorAuthorityRunScope(
+        identity.operationalRunInstance.runId,
+        { kind: "local" },
+        { source: "operator" },
+      );
+      const context = createCronTestContext(
+        createCronJob({
+          id: "cron-1",
+          agentId: command ? "main" : "ops",
+          sessionTarget,
+          payload: command
+            ? { kind: "command", argv: ["echo", "report"] }
+            : { kind: "agentTurn", message: "Review the saved plan" },
+          delivery: { mode: "none" },
+        }),
+        getRuntimeConfig,
+      );
+      try {
+        const { respond } = await runWithCronCreatorAuthorityCapability(scope, () =>
+          withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, async () => {
+            identity.cronManagementGrant = bindCronManagementGrant(scope.runId)!.mint("cron.run");
+            return await invokeCron(
+              "cron.run",
+              { id: "cron-1", waitTimeoutMs: 60_000 },
+              { client, context },
+            );
+          }),
+        );
+        expect(context.cron.enqueueRun).toHaveBeenCalledOnce();
+        expect(context.cron.waitForManualRun).toHaveBeenCalledTimes(waits ? 1 : 0);
+        expectCronReply(respond, {
+          ok: true,
+          enqueued: true,
+          runId: "run-1",
+          processInstanceId: getGatewayProcessInstanceId(),
+        });
+      } finally {
+        revokeCronCreatorAuthorityRunScope(scope);
+        releaseAgentRunDelegatedAuthority(authority);
       }
     },
   );

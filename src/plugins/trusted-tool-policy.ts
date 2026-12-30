@@ -1,6 +1,8 @@
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { getRuntimeConfig } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPlainObject } from "../utils.js";
+import { cloneHookIsolationValue } from "./hook-isolation.js";
 import type {
   PluginHookBeforeToolCallEvent,
   PluginHookBeforeToolCallResult,
@@ -19,7 +21,6 @@ import { getActivePluginRegistry } from "./runtime.js";
 import {
   createPluginToolMatcherScope,
   normalizePluginToolMatcher,
-  pluginToolMatcherCoversTool,
   type PluginToolMatcherScope,
 } from "./tool-hook-matcher.js";
 
@@ -94,7 +95,6 @@ function readTrustedPolicy(
   }
 }
 
-// Undefined is a valid unrestricted matcher; null marks an unreadable policy.
 function readTrustedPolicyMatcher(
   policy: PluginTrustedToolPolicyRegistration,
 ): PluginToolMatcher | null | undefined {
@@ -115,7 +115,6 @@ export function getTrustedToolPolicyMatcherScope(
         return undefined;
       }
       const matcher = readTrustedPolicyMatcher(policy);
-      // Relay every tool so malformed trusted policy state reaches the fail-closed runtime check.
       return matcher ?? undefined;
     }),
   );
@@ -185,7 +184,6 @@ function normalizeToolIdentity(
   };
 }
 
-/** Runs trusted tool policies before a tool call and returns the first terminal decision. */
 export async function runTrustedToolPolicies(
   event: PluginHookBeforeToolCallEvent,
   ctx: PluginHookToolContext,
@@ -267,7 +265,7 @@ export async function runTrustedToolPolicies(
     if (matcher === null) {
       return trustedPolicyFailureResult(registration, "policy matcher is unreadable");
     }
-    if (!pluginToolMatcherCoversTool(matcher, event.toolName)) {
+    if (matcher && !matcher.includes(normalizeLowercaseStringOrEmpty(event.toolName))) {
       continue;
     }
 
@@ -287,7 +285,10 @@ export async function runTrustedToolPolicies(
             : undefined,
         );
       }
-      decision = await policy.evaluate(buildEvent(adjustedParams), policyCtx);
+      const policyInputParams = approval
+        ? cloneHookIsolationValue("before_tool_call", adjustedParams)
+        : adjustedParams;
+      decision = await policy.evaluate(buildEvent(policyInputParams), policyCtx);
     } catch {
       return trustedPolicyFailureResult(registration, "policy evaluation failed");
     }
@@ -295,26 +296,19 @@ export async function runTrustedToolPolicies(
       continue;
     }
     try {
-      // Policies run in order; block decisions are terminal, mutations feed later policies.
       if ("allow" in decision && decision.allow === false) {
         return {
           block: true,
           blockReason: decision.reason ?? trustedPolicyDefaultBlockReason(registration),
         };
       }
-      // `block: true` is terminal; normalize a missing blockReason to a deterministic
-      // reason so downstream diagnostics match the `{ allow: false }` path above.
       if ("block" in decision && decision.block === true) {
         return {
           ...decision,
           blockReason: decision.blockReason ?? trustedPolicyDefaultBlockReason(registration),
         };
       }
-      // `block: false` is a no-op (matches the regular `before_tool_call` hook
-      // pipeline) — it does NOT short-circuit the policy chain. Params and
-      // approvals are remembered so later trusted policies can still inspect or
-      // block the final call.
-      if ("params" in decision && isPlainObject(decision.params)) {
+      if ("params" in decision && isPlainObject(decision.params) && !approval) {
         const normalized = options?.normalizeEvent?.(buildEvent(decision.params), policyCtx);
         adjustedParams = normalized?.params ?? decision.params;
         if (normalized?.event) {
@@ -330,8 +324,11 @@ export async function runTrustedToolPolicies(
           await options?.deriveEvent?.(adjustedParams),
         );
       }
-      if ("requireApproval" in decision && decision.requireApproval && !approval) {
-        approval = decision.requireApproval;
+      if ("requireApproval" in decision && isPlainObject(decision.requireApproval) && !approval) {
+        approval = { ...decision.requireApproval, pluginId };
+        if (hasAdjustedParams) {
+          adjustedParams = cloneHookIsolationValue("before_tool_call", adjustedParams);
+        }
       }
     } catch {
       ctx.abortSignal?.throwIfAborted();

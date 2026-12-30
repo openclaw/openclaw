@@ -1,12 +1,14 @@
 export type GatewayRestartIntent = {
   reason?: string;
+  updateRunId?: string | null;
   force?: boolean;
   waitMs?: number;
-  // Process-local only: persisted restart requests cannot delegate successor ownership.
+  requireFreshProcess?: true;
   successorOwner?: {
     kind: "managed-update-handoff";
     handoffId: string;
     installRoot: string;
+    updateRunId?: string;
   };
 };
 

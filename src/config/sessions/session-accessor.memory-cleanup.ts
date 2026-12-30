@@ -19,7 +19,6 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 type ReclaimInput = SessionActorMemoryEntryWrites["session.lifecycle.reclaim"]["input"];
 
-/** Incognito bulk cleanup retains the same actor and companion-deletion owners as single deletes. */
 export function applyMemorySessionEntryCleanup(
   params: SessionEntryLifecycleMutationParams,
   resolved: ResolvedSqliteReadScope & { env: NodeJS.ProcessEnv; path: string },
@@ -41,8 +40,6 @@ export function applyMemorySessionEntryCleanup(
     ) {
       throw new Error("Memory bulk cleanup does not support SQLite repair or upsert callbacks");
     }
-    // cleanupArchivedTranscripts owns published disk archives. Removing a memory entry
-    // already discards its retained windows; archiving an entry preserves them.
     const empty: SessionEntryLifecycleMutationResult = {
       beforeCount: 0,
       removedEntries: 0,
@@ -71,7 +68,7 @@ export function applyMemorySessionEntryCleanup(
     try {
       preservation = params.skipMaintenance
         ? undefined
-        : await prepareSessionMaintenancePreservation(params.storePath);
+        : await prepareSessionMaintenancePreservation(params.storePath, { env: params.env });
       const beforeStore = Object.fromEntries(
         entries.map(({ sessionKey, entry }) => [sessionKey, entry]),
       );
@@ -104,6 +101,7 @@ export function applyMemorySessionEntryCleanup(
           maintenance,
           initialUnarchivedCount: countUnarchivedSessionEntries(store),
           forceMaintenance: params.maintenanceOverride !== undefined,
+          deferArchiving: snapshot.archivingDeferred === true,
           readPreserveKeys: () =>
             resolveSessionMaintenancePreserveKeys({
               store,
@@ -142,6 +140,7 @@ export function applyMemorySessionEntryCleanup(
                   captured.authority.assertCurrent();
                   assertSourceCurrent();
                   assertDeletionCurrent();
+                  preservation?.capture();
                 },
               },
               {

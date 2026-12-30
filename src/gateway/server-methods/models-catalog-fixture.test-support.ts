@@ -133,11 +133,11 @@ export function catalogSessionRpc(client: GatewayClient) {
         message,
         idempotencyKey,
       }),
-    wait: (runId: string) =>
+    wait: (runId: string, timeoutMs = 30_000) =>
       client.request<{ status: string; error?: string }>(
         "agent.wait",
-        { runId, timeoutMs: 30_000 },
-        { timeoutMs: 35_000 },
+        { runId, timeoutMs },
+        { timeoutMs: timeoutMs + 5_000 },
       ),
     history: (sessionKey: string) =>
       client.request<{ messages: unknown[] }>("chat.history", { sessionKey }),
@@ -157,4 +157,19 @@ export function catalogModelIds(
   provider: string,
 ) {
   return result.models.filter((row) => row.provider === provider).map((row) => row.id);
+}
+
+export function catalogTransportModels(
+  provider: string,
+  requestHeader: string,
+): NonNullable<OpenClawConfig["models"]> {
+  return {
+    providers: {
+      [provider]: {
+        baseUrl: "",
+        models: [],
+        request: { allowPrivateNetwork: true, headers: { "X-Dispatch-Request": requestHeader } },
+      },
+    },
+  };
 }

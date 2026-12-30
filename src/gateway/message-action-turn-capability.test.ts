@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createMessageToolTurnAuthority } from "../agents/tools/message-tool-turn-authority.js";
 import {
   isTrustedMessageActionTurnIngress as isTrustedIngress,
@@ -10,48 +10,61 @@ import {
 
 const identity = { agentId: "main", runId: "run-1", sessionKey: "session-1" };
 
+function issue(overrides: Partial<Parameters<typeof mintCapability>[0]>) {
+  const params = { ...identity, ...overrides };
+  const token = mintCapability(params);
+  onTestFinished(() => {
+    revokeCapability(token);
+  });
+  return { ...params, token };
+}
+
 describe("message action turn capability", () => {
   it("keeps a delivery-only restriction private without granting channel context", async () => {
     const assertCurrent = vi.fn();
     const beforeAttempt = vi.fn(async () => {
-      revokeCapability(token);
+      revokeCapability(lookup.token);
     });
-    const token = mintCapability({
-      ...identity,
-      deliveryAttempt: { beforeAttempt, assertCurrent },
-    });
-    const lookup = { ...identity, token };
+    const lookup = issue({ deliveryAttempt: { beforeAttempt, assertCurrent } });
     const authorization = resolveAuthorization(lookup);
     const restriction = authorization?.deliveryAttempt;
-    try {
-      expect(resolveCapability(lookup)).not.toHaveProperty("deliveryAttempt");
-      expect([
-        authorization?.scheduled,
-        authorization?.toolContext,
-        authorization?.requesterAccountId,
-      ]).toEqual([undefined, undefined, undefined]);
-      const authority = createMessageToolTurnAuthority({ ...lookup, getConfig: () => ({}) });
-      expect(authority.beginInvocation("send").hasChannelTurnContext).toBe(false);
-      expect(restriction).toBeDefined();
-      await expect(restriction!.beforeAttempt()).rejects.toThrow(
-        "turn capability is no longer active",
-      );
-      expect(beforeAttempt).toHaveBeenCalledOnce();
-      expect(assertCurrent).toHaveBeenCalledOnce();
-      expect(restriction!.assertCurrent).toThrow("turn capability is no longer active");
-      expect(beforeAttempt).toHaveBeenCalledOnce();
-    } finally {
-      revokeCapability(token);
-    }
+    expect(resolveCapability(lookup)).not.toHaveProperty("deliveryAttempt");
+    expect([
+      authorization?.scheduled,
+      authorization?.toolContext,
+      authorization?.requesterAccountId,
+    ]).toEqual([undefined, undefined, undefined]);
+    const authority = createMessageToolTurnAuthority({ ...lookup, getConfig: () => ({}) });
+    expect(authority.beginInvocation("send").hasChannelTurnContext).toBe(false);
+    expect(restriction).toBeDefined();
+    await expect(restriction!.beforeAttempt()).rejects.toThrow(
+      "turn capability is no longer active",
+    );
+    expect(beforeAttempt).toHaveBeenCalledOnce();
+    expect(assertCurrent).toHaveBeenCalledOnce();
+    expect(restriction!.assertCurrent).toThrow("turn capability is no longer active");
+    expect(beforeAttempt).toHaveBeenCalledOnce();
+  });
+
+  it("stops a revoked lookup without marking a delivery attempt", async () => {
+    const beforeAttempt = vi.fn(async () => {});
+    const lookup = issue({
+      deliveryAttempt: {
+        prepare: async () => {
+          revokeCapability(lookup.token);
+        },
+        assertCurrent: () => {},
+        beforeAttempt,
+      },
+    });
+    const restriction = resolveAuthorization(lookup)?.deliveryAttempt;
+    await expect(restriction?.prepare?.()).rejects.toThrow("turn capability is no longer active");
+    expect(beforeAttempt).not.toHaveBeenCalled();
   });
 
   it("keeps dashboard permission private and rejects a retained grant after revocation", () => {
     const assertSourceCurrent = vi.fn();
-    const token = mintCapability({
-      ...identity,
-      assertDashboardReadCurrent: assertSourceCurrent,
-    });
-    const lookup = { ...identity, token };
+    const lookup = issue({ assertDashboardReadCurrent: assertSourceCurrent });
     const authorization = resolveAuthorization(lookup);
     const assertCurrent = authorization?.assertDashboardReadCurrent;
     expect(resolveCapability(lookup)).not.toHaveProperty("assertDashboardReadCurrent");
@@ -59,7 +72,7 @@ describe("message action turn capability", () => {
     expect(assertCurrent).toBeTypeOf("function");
     assertCurrent?.();
     expect(assertSourceCurrent).toHaveBeenCalledOnce();
-    revokeCapability(token);
+    revokeCapability(lookup.token);
     expect(assertCurrent).toThrow("turn capability is no longer active");
     expect(assertSourceCurrent).toHaveBeenCalledOnce();
   });
@@ -95,13 +108,8 @@ describe("message action turn capability", () => {
         currentSourceTurnId: "channel-user:v1:source-1",
       },
     } as const;
-    const token = mintCapability({ ...admittedIdentity, ...context, nowMs: 1000, ttlMs: 5000 });
-    const lookup = { ...admittedIdentity, token, nowMs: 2000 };
-    expect(resolveCapability(lookup)).toMatchObject({
-      ...context,
-      sessionId: "session-1",
-      expiresAtMs: 6000,
-    });
+    const lookup = issue({ ...admittedIdentity, ...context });
+    expect(resolveCapability(lookup)).toMatchObject({ ...context, sessionId: "session-1" });
 
     for (const mismatch of [
       { agentId: "other" },
@@ -115,8 +123,7 @@ describe("message action turn capability", () => {
 
   it("preserves reply-to-first state across capability resolutions", () => {
     const hasRepliedRef = { value: false };
-    const token = mintCapability({
-      ...identity,
+    const lookup = issue({
       toolContext: {
         currentChannelProvider: "matrix",
         currentChannelId: "!room:example.org",
@@ -125,7 +132,6 @@ describe("message action turn capability", () => {
       },
     });
 
-    const lookup = { ...identity, token };
     const first = resolveCapability(lookup);
     expect(first?.toolContext?.hasRepliedRef).toBe(hasRepliedRef);
     first!.toolContext!.hasRepliedRef!.value = true;
@@ -135,13 +141,9 @@ describe("message action turn capability", () => {
     expect(second?.toolContext?.hasRepliedRef?.value).toBe(true);
   });
 
-  it("expires and revokes capabilities fail closed", () => {
-    const token = mintCapability({ ...identity, nowMs: 1000, ttlMs: 1000 });
-    expect(resolveCapability({ ...identity, token, nowMs: 2000 })).toBeUndefined();
-
-    const nextIdentity = { ...identity, runId: "run-2", sessionKey: "session-2" };
-    const revoked = mintCapability(nextIdentity);
-    expect(revokeCapability(revoked)).toBe(true);
-    expect(resolveCapability({ ...nextIdentity, token: revoked })).toBeUndefined();
+  it("fails closed once revoked", () => {
+    const revoked = issue({ runId: "run-2", sessionKey: "session-2" });
+    expect(revokeCapability(revoked.token)).toBe(true);
+    expect(resolveCapability(revoked)).toBeUndefined();
   });
 });

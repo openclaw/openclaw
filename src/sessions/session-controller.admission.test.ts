@@ -46,7 +46,6 @@ async function releaseInput(
 }
 
 it("runs a turn its own mutation requests ahead of the inputs that mutation keeps waiting", async () => {
-  // Manual compaction requests its turn from inside the idle session's mutation fence.
   const target = targetFor("mutation-owned-turn");
   const order: string[] = [];
   const cancel = new AbortController();
@@ -55,7 +54,7 @@ it("runs a turn its own mutation requests ahead of the inputs that mutation keep
     target,
     kind: "compaction",
     policy: "preempt",
-    preempt: { activeRun: "abort-if-abortable", waitingInputs: "keep" },
+    preempt: { activeRun: "abort-if-abortable", waitingInputs: "keep", cause: "compact" },
     run: async () => {
       const turn = withSessionTurn(
         { ...turnParams(target), abortSignal: cancel.signal },
@@ -65,7 +64,6 @@ it("runs a turn its own mutation requests ahead of the inputs that mutation keep
         },
       );
       void turn.catch(() => {});
-      // The selector claims synchronously, so a refused turn is visible here instead of hanging.
       const selected = getEntry(target.sessionKey, target).mailbox?.claim;
       expect(selected?.inputs.includes(kept)).toBe(false);
       return await turn;
@@ -216,7 +214,6 @@ it("keeps interrupt execution behind a cancelled unclaimed source's raw cleanup"
     started = true;
   });
   try {
-    // The real selector runs synchronously; unresolved native cleanup still owns admission.
     expect(started).toBe(false);
     cleanup.resolve();
     await predecessor.settlement.promise;
@@ -229,12 +226,12 @@ it("keeps interrupt execution behind a cancelled unclaimed source's raw cleanup"
   }
 });
 
-it.each(
-  turnKinds.flatMap((kind) => [
-    { kind, deliveryPending: false },
-    { kind, deliveryPending: true },
-  ]),
-)(
+it.each([
+  { kind: "visible", deliveryPending: true },
+  { kind: "direct", deliveryPending: true },
+  { kind: "queued_followup", deliveryPending: true },
+  { kind: "queued_followup", deliveryPending: false },
+] as const)(
   "makes mailbox and direct creation agree for $kind (delivery pending=$deliveryPending)",
   async ({ kind, deliveryPending }) => {
     const blocked = deliveryPending && kind === "queued_followup";

@@ -2,11 +2,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { withOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -26,7 +28,12 @@ import {
   recordPairedNodeHostStats,
   renamePairedNode,
 } from "./device-pairing-node.js";
-import { getPublishedPairedDeviceBinding } from "./device-pairing-publication.js";
+import {
+  captureDevicePairingPublication,
+  findPublishedNodePairingLifetime,
+  getPublishedPairedDeviceBinding,
+  peekPublishedNodePairingLifetime,
+} from "./device-pairing-publication.js";
 import { readDevicePairingNodeSnapshot } from "./device-pairing-store-readonly.js";
 import { persistDevicePairingStoreState } from "./device-pairing-store.js";
 import { revokeDeviceToken, verifyDeviceToken } from "./device-pairing-tokens.js";
@@ -62,6 +69,11 @@ function persistNodes(
   mode: "both" | "paired" = "paired",
 ) {
   persistDevicePairingStoreState({ pendingById: {}, pairedByDeviceId }, baseDir, mode);
+}
+
+const inState = <T>(run: () => Promise<T>) => withEnvAsync({ OPENCLAW_STATE_DIR: baseDir }, run);
+async function generationFor(id = "node") {
+  return expectDefined(await inState(() => captureNodePairingGeneration(id)), `${id} generation`);
 }
 
 function holdWorker() {
@@ -176,8 +188,26 @@ test("keeps committed node bindings across bootstrap writes and caller-owned row
   expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(binding);
 });
 
+test("preserves device keys and equal-timestamp ordering in the committed publication", async () => {
+  const node = expectDefined(await getPairedDevice("node", baseDir), "paired node");
+  persistNodes(
+    Object.fromEntries(
+      ["__proto__", "constructor", "10", "2"].map((deviceId) => [deviceId, { ...node, deviceId }]),
+    ),
+  );
+  const snapshot = await readDevicePairingNodeSnapshot(baseDir);
+  expect(snapshot.paired.map((device) => device.deviceId)).toEqual([
+    "2",
+    "10",
+    "__proto__",
+    "constructor",
+  ]);
+  expect(await getPairedDevice("__proto__", baseDir)).toMatchObject({ deviceId: "__proto__" });
+  expect(await getPairedDevice("toString", baseDir)).toBeNull();
+});
+
 test("keeps node authority available while retained setup cleanup is pending", async () => {
-  await withEnvAsync({ OPENCLAW_STATE_DIR: baseDir }, async () => {
+  await inState(async () => {
     const snapshot = await readDevicePairingNodeSnapshot(baseDir);
     const binding = getPublishedPairedDeviceBinding("node", baseDir);
     expect(binding).not.toBeNull();
@@ -215,24 +245,16 @@ test.for([
   "retains only usable node authority during %s",
   async ([change, expected], { signal }) => {
     const snapshot = await readDevicePairingNodeSnapshot(baseDir);
-    const generation = await withEnvAsync({ OPENCLAW_STATE_DIR: baseDir }, () =>
-      captureNodePairingGeneration("node"),
-    );
-    if (!generation) {
-      throw new Error("expected paired node generation");
-    }
+    const original = JSON.stringify(snapshot.paired);
+    const generation = await generationFor();
     const binding = getPublishedPairedDeviceBinding("node", baseDir);
     if (change === "metadata after a failed read") {
-      const read = vi
+      using _ = vi
         .spyOn(stateReads, "executeExistingOpenClawStateRead")
         .mockRejectedValueOnce(new Error("pairing read unavailable"));
-      try {
-        await expect(getPendingDevicePairing("unavailable", baseDir)).rejects.toThrow(
-          "pairing read unavailable",
-        );
-      } finally {
-        read.mockRestore();
-      }
+      await expect(getPendingDevicePairing("unavailable", baseDir)).rejects.toThrow(
+        "pairing read unavailable",
+      );
     }
     const { entered: mutationQueued, release: releaseMutation, writer } = holdWorker();
     const mutation = changesFor("node", generation)[change]();
@@ -248,7 +270,6 @@ test.for([
         );
       } else {
         expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(binding);
-        // Discovery must finish while the write is still queued, using committed facts.
         expect(await withinTest(readDevicePairingNodeSnapshot(baseDir), signal)).toBe(snapshot);
       }
       releaseMutation.resolve();
@@ -259,21 +280,82 @@ test.for([
             ? expect.objectContaining({ displayName: "Renamed node" })
             : true,
       );
-      expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(
-        change === "token revocation" ? null : binding,
-      );
+      const committedBinding = change === "token revocation" ? null : binding;
+      expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(committedBinding);
+      using read = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+      using index = vi.spyOn(Object, "fromEntries");
       const updated = await readDevicePairingNodeSnapshot(baseDir);
       expect(updated).not.toBe(snapshot);
       expect(await readDevicePairingNodeSnapshot(baseDir)).toBe(updated);
-      expect(updated.bindings.get("node") ?? null).toEqual(
-        change === "token revocation" ? null : binding,
-      );
+      expect(updated.bindings.get("node") ?? null).toEqual(committedBinding);
       expect(updated.paired[0]).toMatchObject(expected);
+      expect(JSON.stringify(snapshot.paired)).toBe(original);
+      expect(read).not.toHaveBeenCalled();
+      expect(index).not.toHaveBeenCalled();
     } finally {
       releaseMutation.resolve();
       await Promise.allSettled([mutation]);
       writer.mockRestore();
     }
+  },
+);
+
+test.each(["empty", "other device"] as const)(
+  "requires a fresh snapshot for untouched rows after uncertain settlement (%s delta)",
+  async (delta) => {
+    const { node, other } = await seedOther();
+    const changed =
+      delta === "empty"
+        ? []
+        : [
+            {
+              deviceId: other.deviceId,
+              binding: getPublishedPairedDeviceBinding(other.deviceId, baseDir),
+              device: { ...other, lastSeenAtMs: 2 },
+            },
+          ];
+    const { admission } = captureOpenClawStateWorkerContext({
+      env: { ...process.env, OPENCLAW_STATE_DIR: baseDir },
+    });
+    const publication = captureDevicePairingPublication(admission);
+    expect(publication.readDevice("node")).toEqual(node);
+    const lifetimes = () =>
+      inState(async () => [
+        findPublishedNodePairingLifetime("node"),
+        peekPublishedNodePairingLifetime("node"),
+      ]);
+    const [held, cached] = await lifetimes();
+    expect(held).toBeDefined();
+    expect(cached).toBe(held);
+    const stopped = createDeferredCore();
+    publication.beginMutation().finish(false, stopped.promise);
+    const uncertain = await lifetimes();
+    publication.beginMutation().publish({
+      kind: "devicePairing",
+      beforeRevision: "previous",
+      revision: "current",
+      changed,
+    });
+    stopped.resolve();
+    await stopped.promise;
+    if (delta === "other device") {
+      expect(publication.readDevice(other.deviceId)?.lastSeenAtMs).toBe(2);
+    }
+    expect(publication.readDevice("node")).toBeUndefined();
+    expect(publication.readNodes()).toBeUndefined();
+    expect(() => getPublishedPairedDeviceBinding("node", baseDir)).toThrow(
+      /current worker publication/,
+    );
+    const unrelated = await lifetimes();
+    expect({ uncertain, unrelated }).toEqual({
+      uncertain: [undefined, undefined],
+      unrelated: [undefined, undefined],
+    });
+    await readDevicePairingNodeSnapshot(baseDir);
+    expect(getPublishedPairedDeviceBinding("node", baseDir)).not.toBeNull();
+    const [confirmed, confirmedCache] = await lifetimes();
+    expect(confirmed).toBe(held);
+    expect(confirmedCache).toBe(held);
   },
 );
 
@@ -283,7 +365,6 @@ test.each(["lookup", "pending read", "token revocation"] as const)(
     const { node, other } = await seedOther();
     const binding = getPublishedPairedDeviceBinding("node", baseDir);
     expect(binding).not.toBeNull();
-    // Boot and Doctor migrations commit without a worker receipt.
     persistNodes({ node, other: { ...other, lastSeenAtMs: 2 } });
     if (source === "lookup") {
       await getPairedDevice("other", baseDir);
@@ -309,13 +390,8 @@ test.for([
   const otherBinding = getPublishedPairedDeviceBinding("other", baseDir);
   expect(nodeBinding).not.toBeNull();
   expect(otherBinding).not.toBeNull();
-  const generation = expectDefined(
-    await withEnvAsync({ OPENCLAW_STATE_DIR: baseDir }, () =>
-      captureNodePairingGeneration("other"),
-    ),
-    "other generation",
-  );
-  const entered = createDeferredCore();
+  const generation = await generationFor("other");
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   const afterCommit: unknown[] = [];
   const delivery = probe.command(
@@ -338,16 +414,14 @@ test.for([
       expect(await mutation).toEqual({ ok: true });
       await withinTest(entered.promise, signal);
     } else {
-      await awaitGateBeforeSettlement(entered.promise, mutation, "pairing mutation was not held");
+      await entered.waitBefore(mutation, "pairing mutation was not held");
     }
     expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(nodeBinding);
-    // Until COMMIT, the stored row remains authoritative for the changing device too.
     expect(getPublishedPairedDeviceBinding("other", baseDir)).toEqual(otherBinding);
     release.resolve();
     await mutation;
     await withDevicePairingLock(async () => {});
     const committedOther = change === "token revocation" ? null : otherBinding;
-    // The first read after COMMIT drains and installs the receipt itself.
     expect(afterCommit).toEqual([committedOther, nodeBinding]);
     expect(getPublishedPairedDeviceBinding("other", baseDir)).toEqual(committedOther);
     expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(nodeBinding);
@@ -364,7 +438,7 @@ test.each([
   { change: "node token replacement", remainsCurrent: false },
   { change: "node token revocation", remainsCurrent: false },
 ] as const)("refreshes node work authority after $change", async ({ change, remainsCurrent }) => {
-  await withEnvAsync({ OPENCLAW_STATE_DIR: baseDir }, async () => {
+  await inState(async () => {
     const generation = await captureNodePairingGeneration("node");
     expect(generation).not.toBeNull();
     await expect(isNodePairingGenerationCurrent(generation!)).resolves.toBe(true);
@@ -405,10 +479,12 @@ test("keeps inspection snapshot bytes without republishing revoked node authorit
       await removePairedDevice("node", baseDir);
       expect(getPublishedPairedDeviceBinding("node", baseDir)).toBeNull();
       expect(JSON.stringify(await listDevicePairingReadOnly(baseDir))).toBe(historical);
+      using read = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
       const currentNodes = await readDevicePairingNodeSnapshot(baseDir);
       expect(currentNodes).not.toBe(nodes);
       expect(currentNodes.paired).toEqual([]);
       expect(currentNodes.bindings.size).toBe(0);
+      expect(read).not.toHaveBeenCalled();
       expect(getPublishedPairedDeviceBinding("node", baseDir)).toBeNull();
       expect(await getPairedDevice("node", baseDir)).toBeNull();
       expect((await listDevicePairing(baseDir)).paired).toEqual([]);
@@ -423,8 +499,7 @@ test("keeps inspection snapshot bytes without republishing revoked node authorit
 });
 
 test("retains pairing admission through final publication preparation and synchronous start", async () => {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   const order: string[] = [];
   const delivery = withCurrentDevicePairingSnapshot(
     baseDir,
@@ -434,19 +509,16 @@ test("retains pairing admission through final publication preparation and synchr
         order.push("send");
       },
     }),
-    async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    enteredGate.wait,
   );
-  await awaitGateBeforeSettlement(entered.promise, delivery, "Final preparation did not start");
+  await enteredGate.waitForEntry(delivery, "Final preparation did not start");
   const revocation = removePairedDevice("node", baseDir).then(() => {
     order.push("revoked");
   });
   try {
     expect(order).toEqual([]);
   } finally {
-    release.resolve();
+    enteredGate.release();
     await Promise.all([delivery, revocation]);
   }
   expect(order).toEqual(["send", "revoked"]);
@@ -458,7 +530,6 @@ test.each(["worker commit", "native owner commit"] as const)(
   async (commit) => {
     await listDevicePairing(baseDir);
     expect(getPublishedPairedDeviceBinding("node", baseDir)).not.toBeNull();
-    // A native owner's commit retires the resident rows, forcing this read through the worker.
     persistNodes({ node: (await getPairedDevice("node", baseDir))! });
     const releaseRead = createDeferredCore();
     const originalRead = stateReads.executeExistingOpenClawStateRead;
@@ -503,7 +574,6 @@ test.each(["worker commit", "native owner commit"] as const)(
           expect(getPublishedPairedDeviceBinding("node", baseDir)).toBeNull();
           releaseRead.resolve();
           const settled = await delayed;
-          // An obsolete read may refuse or reread; it must never return the old authority.
           if ("device" in settled) {
             expect(settled.device).toBeNull();
           }

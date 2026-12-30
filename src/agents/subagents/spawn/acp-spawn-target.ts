@@ -1,8 +1,21 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { hasAcpAgentAllowlist, resolveAcpAgentPolicyError } from "../../../acp/policy.js";
 import { getAcpRuntimeBackend } from "../../../acp/runtime/registry.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { normalizeAgentIdStrict, normalizeOptionalAgentId } from "../../../routing/session-key.js";
+import {
+  normalizeAgentIdSelectorStrict,
+  normalizeOptionalAgentId,
+} from "../../../routing/session-key.js";
+import {
+  resolveConfiguredAcpHarnessIds,
+  resolveConfiguredAcpSubagentTargetIds,
+} from "../../agent-roster.js";
 import { resolveAgentEntry } from "../../agent-scope-config.js";
+import { resolveAcpSenderSpawnError } from "./acp-spawn-policy.js";
+import {
+  describeTargetIdList,
+  resolveRequesterSpawnTargetPolicy,
+} from "./subagent-target-policy.js";
 
 type ResolvedAcpAgentTarget = {
   ok: true;
@@ -34,7 +47,9 @@ export function resolveTargetAcpAgentId(params: {
   cfg: OpenClawConfig;
 }): ResolvedAcpAgentTarget | { ok: false; error: string } {
   const normalizedRequest =
-    params.requestedAgentId === undefined ? null : normalizeAgentIdStrict(params.requestedAgentId);
+    params.requestedAgentId === undefined
+      ? null
+      : normalizeAgentIdSelectorStrict(params.requestedAgentId);
   if (normalizedRequest && !normalizedRequest.ok) {
     return { ok: false, error: `agentId "${params.requestedAgentId}" was not found` };
   }
@@ -77,4 +92,53 @@ function isExplicitlyAllowedAcpAgent(cfg: OpenClawConfig, agentId: string): bool
   return (cfg.acp?.allowedAgents ?? []).some(
     (entry) => entry.trim() === "*" || normalizeOptionalAgentId(entry) === agentId,
   );
+}
+
+export function describeAcpSpawnTargetParameter(
+  cfg: OpenClawConfig,
+  subagentRequesterId?: string,
+  sender?: Omit<Parameters<typeof resolveAcpSenderSpawnError>[0], "targetAgentId" | "cwd">,
+): string {
+  const senderRestricted = sender?.inheritedToolPolicySource === "sender";
+  const isAccepted = (requestedAgentId?: string) => {
+    const target = resolveTargetAcpAgentId({ requestedAgentId, cfg });
+    if (!target.ok) {
+      return false;
+    }
+    const senderTargetIds = requestedAgentId
+      ? [requestedAgentId, target.agentId]
+      : [target.agentId];
+    return (
+      (!sender ||
+        senderTargetIds.every(
+          (targetAgentId) => !resolveAcpSenderSpawnError({ ...sender, targetAgentId }),
+        )) &&
+      resolveAcpAgentPolicyError(cfg, target.agentId) === null &&
+      (subagentRequesterId === undefined ||
+        resolveRequesterSpawnTargetPolicy({
+          cfg,
+          requesterAgentId: subagentRequesterId,
+          targetAgentId: target.agentId,
+          requestedAgentId,
+          configuredAgentIds: Array.from(resolveConfiguredAcpSubagentTargetIds(cfg)),
+        }).ok)
+    );
+  };
+  const defaultAgentId = normalizeOptionalAgentId(cfg.acp?.defaultAgent);
+  const omitClause =
+    defaultAgentId && isAccepted()
+      ? `Omit to use the configured ACP default ("${defaultAgentId}").`
+      : "agentId is required.";
+  const acceptedIds = Array.from(resolveConfiguredAcpHarnessIds(cfg))
+    .filter((id) => isAccepted(id))
+    .toSorted((a, b) => a.localeCompare(b));
+  if (hasAcpAgentAllowlist(cfg) || subagentRequesterId !== undefined || senderRestricted) {
+    return acceptedIds.length > 0
+      ? `${describeTargetIdList("ACP harness id from", acceptedIds)} ${omitClause}`
+      : `No ACP harness id is allowed. ${omitClause}`;
+  }
+  const examples = acceptedIds.length > 0 ? acceptedIds : ["codex", "claude"].filter(isAccepted);
+  return examples.length > 0
+    ? `${describeTargetIdList("ACP harness id, for example", examples)} ${omitClause}`
+    : `ACP harness id. ${omitClause}`;
 }

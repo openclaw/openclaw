@@ -8,8 +8,8 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "./openclaw-state-db.js";
 import { getOpenClawStateFeatureSchemaSql } from "./openclaw-state-feature-schema.js";
+import { withPostgresSchemaAdmissionRetry } from "./openclaw-state-postgres-admission.js";
 
-/** Prepare canonical DDL without opening a database; admission owns schema presence. */
 export function createOpenClawStateSchemaEnsurer(params: {
   table: string;
   additionalTables?: readonly string[];
@@ -40,7 +40,7 @@ export function createOpenClawStateSchemaEnsurer(params: {
         { operationLabel: params.operationLabel },
       );
     if (isPostgresSqlConnection(db)) {
-      runWrite(ensure);
+      withPostgresSchemaAdmissionRetry(db, () => runWrite(ensure));
     } else {
       ensure(db, runWrite);
     }

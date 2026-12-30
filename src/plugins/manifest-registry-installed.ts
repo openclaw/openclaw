@@ -1,4 +1,3 @@
-/** Builds manifest registry records from installed plugin index snapshots. */
 import path from "node:path";
 import { isRecord, omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import {
@@ -11,6 +10,7 @@ import {
   type ChannelSetupFieldMetadata,
 } from "../channels/plugins/setup-contract.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { resolveBundledPluginsDir } from "./bundled-dir.js";
 import { listBundledSourceOverlayDirs } from "./bundled-source-overlays.js";
 import { recordPluginCandidateInstallOwner } from "./candidate-install-owner.js";
@@ -48,6 +48,7 @@ import {
   pluginCacheRealpathSync,
   readPluginCacheFile,
 } from "./plugin-cache-files.js";
+import { getPluginCache } from "./plugin-cache.js";
 import { tracePluginLifecyclePhase } from "./plugin-lifecycle-trace.js";
 import { normalizePluginDependencySpecs } from "./status-dependencies-core.js";
 import type { PluginDependencySpecMap } from "./status-dependencies.types.js";
@@ -67,8 +68,6 @@ export function resolveInstalledManifestRegistryIndexFingerprint(
   if (cached) {
     return cached;
   }
-  // The immutable installed inventory owns freshness; lifecycle clears publish
-  // a replacement instead of polling manifests or package paths on hot reads.
   const fingerprint = hashStableJson({
     version: index.version,
     hostContractVersion: index.hostContractVersion,
@@ -77,7 +76,6 @@ export function resolveInstalledManifestRegistryIndexFingerprint(
     policyHash: index.policyHash,
     installRecords: index.installRecords,
     diagnostics: index.diagnostics,
-    // Admission receipts and build stamps do not change selection or registration identity.
     plugins: index.plugins.map(
       ({
         doctorContractFile: _doctorContractFile,
@@ -177,6 +175,12 @@ function normalizePackageChannelDoctorCapabilities(
   const normalized: NonNullable<PluginPackageChannel["doctorCapabilities"]> = {};
   const { dmAllowFromMode, groupModel } = doctorCapabilities;
   if (
+    typeof doctorCapabilities.dmAllowFromKey === "string" &&
+    /^[A-Za-z][A-Za-z0-9_]*$/.test(doctorCapabilities.dmAllowFromKey)
+  ) {
+    normalized.dmAllowFromKey = doctorCapabilities.dmAllowFromKey;
+  }
+  if (
     dmAllowFromMode === "topOnly" ||
     dmAllowFromMode === "topOrNested" ||
     dmAllowFromMode === "nestedOnly"
@@ -187,6 +191,7 @@ function normalizePackageChannelDoctorCapabilities(
     normalized.groupModel = groupModel;
   }
   for (const key of [
+    "dmSupportsPairing",
     "openDmRequiresAllowFromWildcard",
     "groupAllowFromFallbackToAllowFrom",
     "warnOnEmptyGroupSenderAllowlist",
@@ -403,7 +408,6 @@ function resolveInstalledPackageMetadata(
   const fallbackPackageManifest = recordPackageChannel
     ? { channel: recordPackageChannel }
     : undefined;
-  // Discovery normalizes absent package metadata to empty dependency maps.
   const fallback = {
     packageDependencies: {},
     packageOptionalDependencies: {},
@@ -483,7 +487,6 @@ function toPluginCandidate(
   );
 }
 
-/** Selects installed owners without projecting unrelated manifest fields. */
 export function selectInstalledPluginManifestRecords(
   index: InstalledPluginIndex,
   registry: PluginManifestRegistry,
@@ -500,14 +503,12 @@ export function selectInstalledPluginManifestRecords(
   );
 }
 
-/** Prepares transient candidates without loading a registry or Doctor artifact bytes. */
 export function prepareInstalledPluginCandidateResolver(params: {
   config?: OpenClawConfig;
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
 }): (plugin: InstalledPluginIndexRecord) => PluginCandidate {
   const env = params.env ?? process.env;
-  // These selections belong to this process, not the persisted installation inventory.
   const sourceRoots = new Set(
     listBundledSourceOverlayDirs({ bundledRoot: resolveBundledPluginsDir(env), env }).map(
       (root) => pluginCacheRealpathSync(root) ?? root,
@@ -527,8 +528,6 @@ export function prepareInstalledPluginCandidateResolver(params: {
   );
   return (plugin) => {
     const candidate = toPluginCandidate(plugin, env);
-    // Explicit managed paths carry the requested workspace during discovery;
-    // restore that same provenance when hydrating the persisted inventory.
     if (
       candidate.origin === "global" &&
       (resolveInstalledPluginIndexInstallOwner(plugin) ||
@@ -575,7 +574,22 @@ export function loadPluginManifestRegistryForInstalledIndex(params: {
           })
         : params.index.diagnostics;
       if (params.manifestRegistry && !params.bundledChannelConfigCollector) {
-        return {
+        const cache = getInstalledPluginIndexFacts(params.index)
+          ? getPluginCache().metadata.preparedManifests
+          : undefined;
+        let selections = cache?.get(params.manifestRegistry);
+        const key = cache
+          ? JSON.stringify([
+              resolveInstalledManifestRegistryIndexFingerprint(params.index),
+              pluginIdSet ? [...pluginIdSet].toSorted() : null,
+              params.includeDisabled === true,
+            ])
+          : undefined;
+        const cached = key ? selections?.get(key) : undefined;
+        if (cached) {
+          return cached;
+        }
+        const prepared = {
           plugins: selectInstalledPluginManifestRecords(
             params.index,
             params.manifestRegistry,
@@ -584,6 +598,14 @@ export function loadPluginManifestRegistryForInstalledIndex(params: {
           ).map(normalizePreparedManifestRecord),
           diagnostics: [...diagnostics],
         };
+        if (cache && key) {
+          if (!selections) {
+            cache.set(params.manifestRegistry, (selections = new Map()));
+          }
+          selections.set(key, prepared);
+          pruneMapToMaxSize(selections, 64);
+        }
+        return prepared;
       }
       const resolveCandidate = prepareInstalledPluginCandidateResolver({
         config: params.config,

@@ -7,7 +7,6 @@ import { rewriteModelRefs } from "./legacy-config-migrations.runtime.models.refs
 import { rewriteProviderModelRef } from "./provider-rename.js";
 import type { ProviderRename } from "./provider-rename.js";
 
-/** Repair persisted definitions across every cron partition, not just the configured store. */
 export async function maybeRepairProviderRenameCronJobs(params: {
   renames: readonly ProviderRename[];
   env?: NodeJS.ProcessEnv;
@@ -62,7 +61,7 @@ export async function maybeRepairProviderRenameCronJobs(params: {
               `Saved pre-repair cron backup: ${result.backupPath}`,
             ]
           : [],
-      warnings: [],
+      warnings: result.warnings ?? [],
     };
   } catch (error) {
     return {

@@ -68,12 +68,10 @@ let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
 let store: ReturnType<typeof createPluginStateSyncKeyedStore<typeof registration>>;
 let kill: MockInstance<typeof process.kill>;
 
-// Real SQLite workers and procfs inspection must observe the same native platform.
 describe.skipIf(process.platform !== "linux")("Codex procfs registration", () => {
   beforeEach(async () => {
     state = await createOpenClawTestState({ prefix: "codex-registration-procfs-" });
     store = createPluginStateSyncKeyedStore("codex", registrationStoreOptions);
-    // Synthetic PIDs must never reach the real signal syscall, even on regression.
     kill = vi.spyOn(process, "kill").mockImplementation(() => {
       throw new Error("unexpected signal");
     });
@@ -210,6 +208,39 @@ describe.skipIf(process.platform !== "linux")("Codex procfs registration", () =>
       expect(kill.mock.calls.some(([, signal]) => signal === "SIGKILL")).toBe(false);
     },
   );
+
+  it("still terminates a detached sibling when a known child is exiting", async () => {
+    const survivor = neighbor + 1;
+    addProcess(child.pid, process.pid);
+    addProcess(neighbor, child.pid);
+    addProcess(survivor, child.pid);
+    kill.mockImplementation((pid, signal) => {
+      if (pid === child.pid && signal === "SIGSTOP") {
+        addProcess(child.pid, process.pid, "T");
+        procfs.files.set(
+          procFile(neighbor),
+          `${neighbor} (exiting) Z 0 -1${" 0".repeat(16)} 12345\n`,
+        );
+      } else if (pid === survivor && signal === "SIGSTOP") {
+        addProcess(survivor, child.pid, "T");
+      } else if (pid === survivor && signal === "SIGKILL") {
+        procfs.files.delete(procFile(survivor));
+      }
+      return true;
+    });
+    const contained = await terminateCodexAppServerDescendants({
+      pid: child.pid,
+      kill: (signal) => process.kill(child.pid, signal),
+    });
+    try {
+      expect(contained).toMatchObject({ root: child });
+      expect(kill).toHaveBeenCalledWith(survivor, "SIGKILL");
+    } finally {
+      if (contained && contained !== "exited") {
+        contained.resume();
+      }
+    }
+  });
 
   it.for(["already dead", "killed"])("retires an orphan that is %s", async (mode) => {
     store.register("orphan", registration);

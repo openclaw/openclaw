@@ -12,7 +12,6 @@ export type SandboxInputStager = (params: {
 const INPUT_STAGER = Symbol.for("openclaw.sandboxInputStager");
 type InputStagingBridge = SandboxFsBridge & { [INPUT_STAGER]?: SandboxInputStager };
 
-/** Prepared host ownership, separate from the guest's file-mutation permissions. */
 export function bindSandboxInputStager(bridge: SandboxFsBridge, stage: SandboxInputStager): void {
   Object.defineProperty(bridge, INPUT_STAGER, { value: stage, configurable: true });
 }
@@ -22,7 +21,6 @@ export function getSandboxInputStager(bridge: SandboxFsBridge): SandboxInputStag
   return (bridge as InputStagingBridge)[INPUT_STAGER];
 }
 
-/** Local backend owners prepare this capability; guest paths never select its root. */
 export function createSandboxInputStager(owner: {
   root: string;
   bridge: SandboxFsBridge;
@@ -42,8 +40,6 @@ export function createSandboxInputStager(owner: {
     const directory = stagedInputDirectory(randomUUID());
     const filePath = `${directory}/${input.prefix}.log`;
     const target = owner.bridge.resolvePath({ filePath, cwd: owner.root });
-    // A nested bind may shadow the input area without granting the producer a
-    // destination outside the workspace its owner prepared.
     if (target.hostPath !== path.join(owner.root, filePath)) {
       throw new Error("Sandbox input staging is shadowed by another mount");
     }

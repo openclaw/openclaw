@@ -10,6 +10,7 @@ import {
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import {
   deliverTextOrMediaReply,
@@ -43,7 +44,6 @@ import {
   registerSignalApprovalReactionTargetForDeliveredPayload,
 } from "./approval-reactions.js";
 import { signalRpcRequest } from "./client-adapter.js";
-import type { SignalTransportKind } from "./client-adapter.js";
 import {
   assertSignalDaemonEndpointAvailable,
   formatSignalDaemonExit,
@@ -124,66 +124,6 @@ function deriveSignalAttachmentRpcMaxResponseBytes(maxBytes: number): number | u
   return base64Bytes + SIGNAL_ATTACHMENT_RPC_RESPONSE_HEADROOM_BYTES;
 }
 
-async function fetchAttachment(
-  params: Parameters<SignalEventHandlerDeps["fetchAttachment"]>[0] & {
-    transportKind?: SignalTransportKind;
-  },
-) {
-  const { attachment } = params;
-  if (!attachment?.id) {
-    return null;
-  }
-  if (typeof attachment.size === "number" && attachment.size > params.maxBytes) {
-    throw new Error(
-      `Signal attachment ${attachment.id} exceeds ${(params.maxBytes / (1024 * 1024)).toFixed(0)}MB limit`,
-    );
-  }
-  const rpcParams: Record<string, unknown> = {
-    id: attachment.id,
-  };
-  if (params.account) {
-    rpcParams.account = params.account;
-  }
-  if (params.groupId) {
-    rpcParams.groupId = params.groupId;
-  } else if (params.sender) {
-    rpcParams.recipient = params.sender;
-  } else {
-    return null;
-  }
-
-  const result = await signalRpcRequest<{ data?: string }>("getAttachment", rpcParams, {
-    baseUrl: params.baseUrl,
-    maxResponseBytes: deriveSignalAttachmentRpcMaxResponseBytes(params.maxBytes),
-    transportKind: params.transportKind,
-  });
-  if (!result?.data) {
-    return null;
-  }
-  if (estimateBase64DecodedBytes(result.data) > params.maxBytes) {
-    throw new Error(
-      `Signal attachment ${attachment.id} exceeds ${(params.maxBytes / (1024 * 1024)).toFixed(0)}MB limit`,
-    );
-  }
-  const canonicalData = canonicalizeBase64(result.data);
-  if (!canonicalData) {
-    throw new Error(`Signal attachment ${attachment.id} returned malformed base64 data`);
-  }
-  const buffer = Buffer.from(canonicalData, "base64");
-  const originalFilename = normalizeOptionalString(attachment.filename ?? undefined);
-  const contentType =
-    normalizeOptionalString(attachment.contentType ?? undefined) ??
-    (await detectMime({ buffer, filePath: originalFilename }));
-  const saved = await saveMediaBuffer(
-    buffer,
-    contentType,
-    "inbound",
-    params.maxBytes,
-    originalFilename,
-  );
-  return { path: saved.path, contentType: saved.contentType };
-}
-
 export async function deliverReplies(
   params: Parameters<SignalEventHandlerDeps["deliverReplies"]>[0] & {
     chunkMode: "length" | "newline";
@@ -237,7 +177,9 @@ export async function deliverReplies(
         account,
         maxBytes,
         accountId,
-        ...(mediaUrl ? { mediaUrl } : {}),
+        ...(mediaUrl
+          ? { mediaUrl, mediaAccess: resolveOutboundMediaAccessForConfig(params.cfg) }
+          : {}),
         ...(replyToId
           ? {
               replyToId,
@@ -247,7 +189,6 @@ export async function deliverReplies(
             }
           : {}),
       });
-      // Failed blocks must leave the shared first-reply slot available to the final reply.
       replyPlan.markSent();
       const messageId = result.messageId.trim();
       if (messageId) {
@@ -372,8 +313,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     const endpointProbeSignal = opts.abortSignal
       ? AbortSignal.any([opts.abortSignal, startupTimeoutSignal])
       : startupTimeoutSignal;
-    // Readiness alone cannot prove ownership: an unrelated service can answer /api/v1/check
-    // while signal-cli exits on EADDRINUSE. Probe the configured bind before starting it.
     try {
       await assertSignalDaemonEndpointAvailable({
         httpHost,
@@ -393,8 +332,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       }
       throw error;
     }
-    // Abort can land after the probe resolves but before this continuation resumes.
-    // Recheck at the spawn boundary so a cancelled monitor never creates a daemon.
     if (opts.abortSignal?.aborted) {
       return;
     }
@@ -487,7 +424,62 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       ignoreAttachments,
       sendReadReceipts,
       readReceiptsViaDaemon,
-      fetchAttachment: (params) => fetchAttachment({ ...params, transportKind }),
+      fetchAttachment: async (attachmentInput) => {
+        const params = { ...attachmentInput, transportKind };
+        const { attachment } = params;
+        if (!attachment?.id) {
+          return null;
+        }
+        if (typeof attachment.size === "number" && attachment.size > params.maxBytes) {
+          throw new Error(
+            `Signal attachment ${attachment.id} exceeds ${(params.maxBytes / (1024 * 1024)).toFixed(0)}MB limit`,
+          );
+        }
+        const rpcParams: Record<string, unknown> = {
+          id: attachment.id,
+        };
+        if (params.account) {
+          rpcParams.account = params.account;
+        }
+        if (params.groupId) {
+          rpcParams.groupId = params.groupId;
+        } else if (params.sender) {
+          rpcParams.recipient = params.sender;
+        } else {
+          return null;
+        }
+
+        const result = await signalRpcRequest<{ data?: string }>("getAttachment", rpcParams, {
+          baseUrl: params.baseUrl,
+          maxResponseBytes: deriveSignalAttachmentRpcMaxResponseBytes(params.maxBytes),
+          transportKind: params.transportKind,
+        });
+        if (!result?.data) {
+          return null;
+        }
+        if (estimateBase64DecodedBytes(result.data) > params.maxBytes) {
+          throw new Error(
+            `Signal attachment ${attachment.id} exceeds ${(params.maxBytes / (1024 * 1024)).toFixed(0)}MB limit`,
+          );
+        }
+        const canonicalData = canonicalizeBase64(result.data);
+        if (!canonicalData) {
+          throw new Error(`Signal attachment ${attachment.id} returned malformed base64 data`);
+        }
+        const buffer = Buffer.from(canonicalData, "base64");
+        const originalFilename = normalizeOptionalString(attachment.filename ?? undefined);
+        const contentType =
+          normalizeOptionalString(attachment.contentType ?? undefined) ??
+          (await detectMime({ buffer, filePath: originalFilename }));
+        const saved = await saveMediaBuffer(
+          buffer,
+          contentType,
+          "inbound",
+          params.maxBytes,
+          originalFilename,
+        );
+        return { path: saved.path, contentType: saved.contentType };
+      },
       deliverReplies: (params) => deliverReplies({ ...params, cfg, chunkMode }),
     });
 
@@ -502,7 +494,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
       account,
       abortSignal,
       runtime,
-      // signal-cli can keep the SSE event endpoint idle until the next inbound event.
       timeoutMs: 0,
       transportKind,
       policy: opts.reconnectPolicy,
@@ -523,8 +514,6 @@ export async function monitorSignalProvider(opts: MonitorSignalOpts = {}): Promi
     throw err;
   } finally {
     await ingressMonitor?.stop();
-    // Daemon attachment finishes before monitor tasks start. Keep teardown open until both the
-    // child has exited and already-started reply work has drained.
     await Promise.all([stopDaemon(), monitorTaskRunner.waitForIdle()]);
     opts.abortSignal?.removeEventListener("abort", onAbort);
   }

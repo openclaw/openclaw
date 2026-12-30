@@ -21,37 +21,6 @@ type DiscordDeployErrorLike = {
   deployTimeoutMs?: unknown;
 };
 
-export function attachDiscordDeployRequestBody(err: unknown, body: unknown) {
-  if (!err || typeof err !== "object" || body === undefined) {
-    return;
-  }
-  const deployErr = err as DiscordDeployErrorLike;
-  if (deployErr.deployRequestBody === undefined) {
-    deployErr.deployRequestBody = body;
-  }
-}
-
-export function attachDiscordDeployRestContext(
-  err: unknown,
-  context: {
-    method: string;
-    path: string;
-    requestMs: number;
-    timeoutMs?: number;
-  },
-) {
-  if (!err || typeof err !== "object") {
-    return;
-  }
-  const deployErr = err as DiscordDeployErrorLike;
-  deployErr.deployRestMethod = context.method;
-  deployErr.deployRestPath = context.path;
-  deployErr.deployRequestMs = context.requestMs;
-  if (typeof context.timeoutMs === "number" && Number.isFinite(context.timeoutMs)) {
-    deployErr.deployTimeoutMs = context.timeoutMs;
-  }
-}
-
 function stringifyDiscordDeployField(value: unknown, depth = 2): string {
   try {
     return JSON.stringify(value);
@@ -194,9 +163,6 @@ function formatDiscordRejectedDeployEntries(params: {
   });
 }
 
-// Discord error envelopes are usually plain {message, code}; both already
-// appear via the error message and the code= detail, so repeating the JSON
-// body would only double the line length without adding information.
 function isRedundantDiscordDeployBody(rawBody: unknown): boolean {
   if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
     return false;
@@ -220,11 +186,13 @@ export function formatDiscordDeployErrorDetails(err: unknown): string {
     deployRequestBody: requestBody,
   } = err as DiscordDeployErrorLike;
   const details: string[] = [];
-  if (typeof status === "number") {
-    details.push(`status=${status}`);
-  }
-  if (typeof discordCode === "number" || typeof discordCode === "string") {
-    details.push(`code=${discordCode}`);
+  if (!(err instanceof DiscordError && err.isInvalidFormBody)) {
+    if (typeof status === "number") {
+      details.push(`status=${status}`);
+    }
+    if (typeof discordCode === "number" || typeof discordCode === "string") {
+      details.push(`code=${discordCode}`);
+    }
   }
   if (rawBody !== undefined && !isRedundantDiscordDeployBody(rawBody)) {
     const bodyText = stringifyDiscordDeployField(rawBody, 3);

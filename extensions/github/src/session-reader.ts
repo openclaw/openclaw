@@ -1,9 +1,4 @@
-import {
-  ControlUiGitHubError,
-  fetchGitHubApi,
-  readGitHubJsonResponse,
-  isRecord,
-} from "./github-api.js";
+import { ControlUiGitHubError, fetchGitHubJsonPage, isRecord } from "./github-api.js";
 import type { ControlUiGitHubPreviewIdentity } from "./preview-contract.js";
 import type { GitHubTarget } from "./targets.js";
 
@@ -13,7 +8,6 @@ export class SessionGitHubAccessError extends ControlUiGitHubError {
   }
 }
 
-/** Prepared by the host's current operator/session and selected-App admission owners. */
 export type SessionGitHubReadIdentity = ControlUiGitHubPreviewIdentity & {
   host: string;
   apiBaseUrl: string;
@@ -38,7 +32,6 @@ function sessionGitHubRepositoryUrl(identity: SessionGitHubReadIdentity): string
   return `${identity.apiBaseUrl}/repos/${encodeURIComponent(identity.repository.owner)}/${encodeURIComponent(identity.repository.repo)}`;
 }
 
-/** A rename/transfer needs a newly admitted session target, never credential forwarding. */
 export function rejectSessionGitHubRedirect(): never {
   throw new SessionGitHubAccessError("GitHub repository target changed; reopen the session link");
 }
@@ -54,18 +47,16 @@ export async function readSessionGitHubRepository(
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
 ) {
-  const value = await readGitHubJsonResponse(
-    await fetchGitHubApi(
-      sessionGitHubRepositoryUrl(identity),
-      fetchImpl,
-      identity.token,
-      rejectSessionGitHubRedirect,
+  const { value } = await fetchGitHubJsonPage(
+    sessionGitHubRepositoryUrl(identity),
+    fetchImpl,
+    identity.token,
+    {
+      beforeRedirect: rejectSessionGitHubRedirect,
       identity,
-      undefined,
       signal,
-      undefined,
-      identity.apiBaseUrl,
-    ),
+      apiBaseUrl: identity.apiBaseUrl,
+    },
   );
   if (
     !isRecord(value) ||

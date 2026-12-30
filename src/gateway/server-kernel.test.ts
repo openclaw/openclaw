@@ -1,6 +1,8 @@
+import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import * as subagentRegistry from "../agents/subagents/registry/subagent-registry.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { waitForAbortSignal } from "../infra/abort-signal.js";
 import * as deviceIdentity from "../infra/device-identity-async.js";
@@ -12,25 +14,40 @@ import {
   stageActivePluginRegistry,
   waitForPluginRegistryRetirement,
 } from "../plugins/runtime.js";
-import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
+import {
+  beginGatewayRestartSignalAdmission,
+  getActiveGatewayRootWorkCount,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { expectCallCount as expectCalls } from "../test-utils/mock-call-assertions.js";
 import { CLI_DEFAULT_OPERATOR_SCOPES } from "./method-scopes.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import { closeKernelFixture, createKernelFixture } from "./server-kernel.fixture-test-support.js";
-import { createGatewayKernel, gatewayKernelLogs } from "./server-kernel.js";
+import { createGatewayKernel } from "./server-kernel.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import type { GatewayHostLifecycle, GatewayServer } from "./server-public.js";
 import { createMaintenanceHandles } from "./server-runtime-services.test-harness.js";
 import { expectCoreAgentDatabaseReadiness } from "./server-startup-readiness.test-support.js";
+import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { withPreparedSessionEventRow } from "./session-event-prepared-row.js";
+import * as restartResume from "./session-restart-resume.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
-function expectCalls(count: number, ...mocks: Array<(...args: never[]) => unknown>) {
-  for (const mock of mocks) {
-    expect(mock).toHaveBeenCalledTimes(count);
-  }
+
+function idleSidecar() {
+  return { stop: vi.fn(async () => {}) };
+}
+
+function dispatchOptions(kernel: Awaited<ReturnType<typeof createGatewayKernel>>) {
+  return {
+    client: createSyntheticPluginRuntimeClient({ scopes: [...CLI_DEFAULT_OPERATOR_SCOPES] }),
+    context: kernel.gatewayRequestContext,
+    methodRegistry: kernel.getAttachedGatewayMethodRegistry(),
+  };
 }
 
 function blockedSidecar(once = true) {
@@ -65,9 +82,43 @@ function createRegisteredChannel(plugin: ChannelPlugin) {
 }
 
 describe("createGatewayKernel", () => {
-  it.each([false, true])(
-    "starts recovered channels only before close (closing=%s)",
-    async (closing) => {
+  it("defers disabled terminal sessions until the launch policy commits enablement", async () => {
+    const fixture = await createKernelFixture("gateway-kernel-terminal-policy", {
+      env: { OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS: "1" },
+    });
+    const disabled = { gateway: { terminal: { enabled: false } } };
+    let kernel: Awaited<ReturnType<typeof createGatewayKernel>> | undefined;
+    try {
+      await fixture.configure(disabled);
+      kernel = await fixture.open();
+      const { gatewayRequestContext: context, terminalLaunchPolicy: policy } = kernel;
+      expect(context.terminalSessions).toBeUndefined();
+      expect(context.gatewayLocalTerminalBlockReason).toContain("deployment administrator");
+      policy.prepareConfig({}, { restartPending: false });
+      expect(context.terminalSessions).toBeUndefined();
+      policy.commitConfig();
+      const sessions = context.terminalSessions;
+      assert(sessions);
+      expect(sessions.list()).toEqual([]);
+      policy.prepareConfig(disabled, { restartPending: false });
+      expect(context.isTerminalEnabled()).toBe(false);
+      policy.commitConfig();
+      expect(context.resolveTerminalLaunchPolicy()).toEqual({
+        ok: false,
+        block: { kind: "disabled" },
+      });
+      policy.prepareConfig({}, { restartPending: false });
+      policy.commitConfig();
+      expect(context.terminalSessions).toBe(sessions);
+    } finally {
+      await closeKernelFixture(kernel, fixture.state);
+    }
+  });
+
+  it.for(["accepting", "closing", "draining", "restart-signal"] as const)(
+    "starts recovered channels only before close or committed drain (%s)",
+    async (phase, { onTestFinished, signal }) => {
+      const closing = phase === "closing" || phase === "draining";
       const fixture = await createKernelFixture("gateway-kernel-breaker-recovery-close", {
         env: {
           OPENCLAW_SKIP_CHANNELS: undefined,
@@ -120,11 +171,20 @@ describe("createGatewayKernel", () => {
         await expect(kernel.channelManager.recoverAutostartSuppression()).resolves.toBeUndefined();
         expect(startAccount).not.toHaveBeenCalled();
 
-        if (closing) {
+        if (phase === "draining") {
+          onTestFinished(resetGatewayWorkAdmission);
+          markGatewayRestartDraining("restart");
+        } else if (phase === "restart-signal") {
+          const admission = beginGatewayRestartSignalAdmission();
+          assert(admission);
+          onTestFinished(() => {
+            admission.rollback();
+          });
+        } else if (closing) {
           await kernel.prepareClose();
         }
         kernel.releaseStartupAccountStarts();
-        await (closing ? nextTurn() : started.promise);
+        await (closing ? nextTurn() : withinTest(started.promise, signal));
 
         expect(startAccount).toHaveBeenCalledTimes(closing ? 0 : 1);
         expect(kernel.channelManager.isAutoRestartScheduled("telegram", "default")).toBe(false);
@@ -143,6 +203,7 @@ describe("createGatewayKernel", () => {
       const { state, port } = fixture;
       const bootId = `gateway-kernel-${entry}-close`;
       const configReloaderStop = createDeferred();
+      const reloadStarted = createDeferred();
       const recoveryStop = createDeferred();
       const updateCheckStopped = createDeferred();
       const periodicStopped = createDeferred();
@@ -193,7 +254,6 @@ describe("createGatewayKernel", () => {
         if (entry === "public") {
           const { startGatewayServerCore } = await import("./server-start.js");
           const createKernel = createGatewayKernel;
-          // Capture public startup's real owner without retaining the spy through shutdown.
           const factory = vi
             .spyOn(await import("./server-kernel.js"), "createGatewayKernel")
             .mockImplementation(async (...args) => {
@@ -208,17 +268,14 @@ describe("createGatewayKernel", () => {
           await server.startupSettled;
         } else {
           kernel = await createGatewayKernel(port, options);
-          kernel.kernel.unlockStartupMethods();
+          await kernel.kernel.unlockStartupMethods();
           kernel.kernel.markSidecarsReady();
           kernel.kernel.setDispatchReady(true);
         }
-        if (!kernel) {
-          throw new Error("Expected the real Gateway kernel to be captured");
-        }
+        assert(kernel, "Expected the real Gateway kernel to be captured");
+        expect(kernel.gatewayRequestContext.terminalSessions).toBeDefined();
         const projection = getSessionRowProjection(kernel.gatewayRequestContext);
-        if (!projection) {
-          throw new Error("Expected the real session row projection");
-        }
+        assert(projection, "Expected the real session row projection");
         const projectionDispose = vi.spyOn(projection, "dispose");
         const prepareRows = projection.withPreparedExactRows.bind(projection);
         vi.spyOn(projection, "withPreparedExactRows").mockImplementationOnce(
@@ -248,24 +305,11 @@ describe("createGatewayKernel", () => {
         expect(getStartup()).toMatchObject({ ok: true, status: "started" });
         expect(getReadiness()).toMatchObject({ ready: true, failing: [] });
         const reader = {
-          connect: {
-            minProtocol: 1,
-            maxProtocol: 1,
-            client: {
-              id: "openclaw-control-ui",
-              version: "test",
-              platform: "web",
-              mode: "webchat",
-            },
-            role: "operator",
-            scopes: ["operator.read"],
-          },
-          authenticatedUserProfile: {
-            profileId: ensureProfileForEmail("mention-reader@example.test").id,
-            displayName: "Reader",
-            hasAvatar: false,
-            updatedAt: 1,
-          },
+          connect: gatewayConnect(["operator.read"], { platform: "web" }),
+          authenticatedUserProfile: gatewayProfile(
+            ensureProfileForEmail("mention-reader@example.test").id,
+            "Reader",
+          ),
         } satisfies GatewayClient;
         await kernel.gatewayRequestContext.mentionInbox?.listAsync(reader, (result) => {
           expect(result).toMatchObject({
@@ -274,7 +318,6 @@ describe("createGatewayKernel", () => {
           });
         });
         const boundHost = kernel.gatewayRequestContext.hostLifecycle!;
-        // Handoff consumption compares the private owner, not a copied predicate.
         expect(boundHost.externalRestart).toBe(hostLifecycle.externalRestart);
         pendingStop = expect(boundHost.request("stop", () => {})).rejects.toThrow(
           "closed instance",
@@ -283,9 +326,10 @@ describe("createGatewayKernel", () => {
 
         const closeFirstStop = vi.fn(async () => {});
         kernel.kernel.swapDiscovery({ update: async () => {}, stop: closeFirstStop });
-        const reloadStop = vi
-          .spyOn(kernel.runtimeState.configReloader, "stop")
-          .mockReturnValue(reloadWork);
+        vi.spyOn(kernel.runtimeState.configReloader, "stop").mockImplementation(() => {
+          reloadStarted.resolve();
+          return reloadWork;
+        });
         const stopRecovery = vi.fn(() => recoveryWork);
         kernel.kernel.setScheduledServiceHandles({
           stopScheduledServices: kernel.runtimeState.stopScheduledServices,
@@ -320,15 +364,14 @@ describe("createGatewayKernel", () => {
         await expect(boundHost.request("start", () => {})).rejects.toThrow("closed instance");
         expect(acceptRequest).not.toHaveBeenCalled();
         expect(invalidateCron).toHaveBeenCalledOnce();
-        await nextTurn();
+        await withinTest(reloadStarted.promise, signal);
         expect(startMaintenance).not.toHaveBeenCalled();
-        expect(reloadStop).toHaveBeenCalledOnce();
+        expect(kernel.runtimeState.configReloader.stop).toHaveBeenCalledOnce();
         expectCalls(0, terminalDispose, gatewayStop);
         configReloaderStop.resolve();
         await nextTurn();
         expect(reloadSettled).toHaveBeenCalledOnce();
         if (server) {
-          // Finishing reload alone must not bypass the other admitted producer.
           expectCalls(0, terminalDispose, gatewayStop);
         }
         recoveryStop.resolve();
@@ -391,14 +434,8 @@ describe("createGatewayKernel", () => {
       kernel = await openKernel();
       const activeKernel = kernel;
 
-      const client = createSyntheticPluginRuntimeClient({
-        scopes: [...CLI_DEFAULT_OPERATOR_SCOPES],
-      });
-      const dispatchOptions = {
-        client,
-        context: kernel.gatewayRequestContext,
-        methodRegistry: kernel.getAttachedGatewayMethodRegistry(),
-      };
+      const dispatch = (method: string, params: unknown) =>
+        dispatchGatewayRequestInProcess(method, params, dispatchOptions(activeKernel));
       const runId = "deferred-readiness-chat";
       const chatParams = {
         sessionKey: "agent:main:deferred-readiness",
@@ -407,24 +444,21 @@ describe("createGatewayKernel", () => {
       };
 
       const getReadiness = kernel.createHttpTransportOptions().getReadiness;
-      using readyLog = vi.spyOn(gatewayKernelLogs.log, "info");
-      using readyTrace = vi.spyOn(kernel.startupTrace, "mark");
-      expect(kernel.getReadiness).toBe(getReadiness);
-      expect(kernel.gatewayRequestContext.unavailableGatewayMethods).toBe(
-        kernel.unavailableGatewayMethods,
-      );
       const notReady = { ready: false, failing: ["startup-sidecars"] };
       expect(getReadiness()).toMatchObject(notReady);
-      await expect(
-        dispatchGatewayRequestInProcess("chat.send", chatParams, dispatchOptions),
-      ).rejects.toThrow("chat.send unavailable during gateway startup");
+      await expect(dispatch("chat.send", chatParams)).rejects.toThrow(
+        "chat.send unavailable during gateway startup",
+      );
+      await expect(dispatch("models.authStatus", { agentId: "main" })).rejects.toThrow(
+        "models.authStatus unavailable during gateway startup",
+      );
 
       kernel.dedupe.set(`chat:${runId}`, {
         ts: Date.now(),
         ok: true,
         payload: { runId, status: "ok" },
       });
-      kernel.kernel.unlockStartupMethods({ keepChatSendUnavailable: true });
+      await kernel.kernel.unlockStartupMethods();
       kernel.kernel.markSidecarsReady();
 
       expect(getReadiness()).toMatchObject(notReady);
@@ -433,32 +467,11 @@ describe("createGatewayKernel", () => {
         ok: true,
         status: "started",
       });
-      expect(getReadiness()).toMatchObject({
-        ready: false,
-        coreReady: false,
-        failing: ["chat-recovery"],
-      });
-      await expect(
-        dispatchGatewayRequestInProcess("chat.send", chatParams, dispatchOptions),
-      ).rejects.toThrow("chat.send unavailable during gateway startup");
-
-      expect(readyLog).not.toHaveBeenCalledWith("gateway ready");
-      expect(readyTrace).not.toHaveBeenCalledWith("ready");
-      kernel.kernel.unlockStartupMethods();
-      expect(readyLog).toHaveBeenCalledWith("gateway ready");
-      expect(readyTrace).toHaveBeenCalledWith("ready");
-      kernel.kernel.unlockStartupMethods();
-      expect(readyLog.mock.calls.filter(([message]) => message === "gateway ready")).toHaveLength(
-        1,
-      );
-      expect(readyTrace.mock.calls.filter(([phase]) => phase === "ready")).toHaveLength(1);
-      expectCoreAgentDatabaseReadiness(getReadiness, state);
-      await expect(
-        dispatchGatewayRequestInProcess("chat.send", chatParams, dispatchOptions),
-      ).resolves.toEqual({ runId, status: "ok" });
+      await expectCoreAgentDatabaseReadiness(getReadiness, state);
+      await expect(dispatch("chat.send", chatParams)).resolves.toEqual({ runId, status: "ok" });
 
       const { promise: firstStop, resolve: releaseFirstStop } = createDeferred();
-      const reentrantSidecar = { stop: vi.fn(async () => {}) };
+      const reentrantSidecar = idleSidecar();
       let reentrantStop!: Promise<void>;
       const lifetimeSidecar = {
         stop: vi.fn<() => Promise<void>>().mockImplementationOnce(() => {
@@ -483,8 +496,8 @@ describe("createGatewayKernel", () => {
       await connectionSidecar.entered;
       const lateConnectionSidecar = blockedSidecar(false);
       kernel.registerConnectionDependentSidecars(lateConnectionSidecar);
-      const lateGeneralSidecar = { stop: vi.fn(async () => {}) };
-      const latePostReadySidecar = { stop: vi.fn(async () => {}) };
+      const lateGeneralSidecar = idleSidecar();
+      const latePostReadySidecar = idleSidecar();
       kernel.registerGatewayLifetimeSidecars(lateGeneralSidecar);
       kernel.registerPostReadySidecars(latePostReadySidecar);
       expect(closeTransport).not.toHaveBeenCalled();
@@ -493,34 +506,27 @@ describe("createGatewayKernel", () => {
       expect(closeTransport).not.toHaveBeenCalled();
       expectCalls(0, lifetimeSidecar.stop, lateGeneralSidecar.stop, latePostReadySidecar.stop);
       lateConnectionSidecar.release();
-      await vi.waitFor(() => {
-        expect(lifetimeSidecar.stop).toHaveBeenCalledOnce();
-      });
-      expect(closeTransport).toHaveBeenCalledOnce();
-      expect(connectionSidecar.stop).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(lifetimeSidecar.stop).toHaveBeenCalledOnce());
+      expectCalls(1, closeTransport, connectionSidecar.stop);
       expect(() => kernel?.registerConnectionDependentSidecars(lateConnectionSidecar)).toThrow(
         "cannot publish a Gateway sidecar after shutdown sealed its owner",
       );
-      const lateSidecar = { stop: vi.fn(async () => {}) };
+      const lateSidecar = idleSidecar();
       kernel.registerGatewayLifetimeSidecars(lifetimeSidecar, lateSidecar);
       const lateStop = kernel.stopRegisteredGatewayLifetimeSidecars();
       releaseFirstStop();
 
       await expect(reentrantStop).resolves.toBeUndefined();
       await expect(lateStop).resolves.toBeUndefined();
-      await vi.waitFor(() => {
-        expect(postReadySidecar.stop).toHaveBeenCalledOnce();
-      });
+      await vi.waitFor(() => expect(postReadySidecar.stop).toHaveBeenCalledOnce());
       const lateLifetimeSidecar = blockedSidecar(false);
       kernel.registerGatewayLifetimeSidecars(lateLifetimeSidecar);
       const markClosed = vi.fn();
       void closing.then(markClosed, markClosed);
       postReadySidecar.release();
-      await vi.waitFor(() => {
-        expect(closePreludeReached).toHaveBeenCalledOnce();
-      });
+      await vi.waitFor(() => expect(closePreludeReached).toHaveBeenCalledOnce());
       expect(markClosed).not.toHaveBeenCalled();
-      const duringSealSidecar = { stop: vi.fn(async () => {}) };
+      const duringSealSidecar = idleSidecar();
       kernel.registerGatewayLifetimeSidecars(duringSealSidecar);
       lateLifetimeSidecar.release();
       await expect(closing).resolves.toBeUndefined();
@@ -539,7 +545,7 @@ describe("createGatewayKernel", () => {
       expect(kernel.runtimeState.gatewayLifetimeSidecars.snapshot()).toEqual([]);
       expect(kernel.runtimeState.postReadySidecars.snapshot()).toEqual([]);
 
-      const postSealSidecar = { stop: vi.fn(async () => {}) };
+      const postSealSidecar = idleSidecar();
       expect(() => activeKernel.registerGatewayLifetimeSidecars(postSealSidecar)).toThrow(
         "cannot publish a Gateway sidecar after shutdown sealed its owner",
       );
@@ -552,7 +558,7 @@ describe("createGatewayKernel", () => {
         .mockRejectedValueOnce(persistentError)
         .mockResolvedValue(undefined);
       const persistentSidecar = { stop: persistentStop };
-      const successfulPeer = { stop: vi.fn(async () => {}) };
+      const successfulPeer = idleSidecar();
       kernel = await openKernel();
       kernel.registerGatewayLifetimeSidecars(persistentSidecar, successfulPeer);
 
@@ -562,8 +568,7 @@ describe("createGatewayKernel", () => {
           cause: persistentError,
         })),
       });
-      expect(persistentStop).toHaveBeenCalledOnce();
-      expect(successfulPeer.stop).toHaveBeenCalledOnce();
+      expectCalls(1, persistentStop, successfulPeer.stop);
       expect(kernel.runtimeState.gatewayLifetimeSidecars.snapshot()).toEqual([persistentSidecar]);
 
       await expect(kernel.closeOnStartupFailure()).resolves.toBeUndefined();
@@ -619,19 +624,8 @@ describe("createGatewayKernel", () => {
       );
 
       kernel.kernel.setDispatchReady(true);
-      const client = createSyntheticPluginRuntimeClient({
-        scopes: [...CLI_DEFAULT_OPERATOR_SCOPES],
-      });
       await expect(
-        dispatchGatewayRequestInProcess(
-          "health",
-          {},
-          {
-            client,
-            context: kernel.gatewayRequestContext,
-            methodRegistry: kernel.getAttachedGatewayMethodRegistry(),
-          },
-        ),
+        dispatchGatewayRequestInProcess("health", {}, dispatchOptions(kernel)),
       ).resolves.toEqual(expect.objectContaining({ ok: true }));
 
       const idempotencyKey = "kernel-factory-agent";
@@ -641,7 +635,7 @@ describe("createGatewayKernel", () => {
         payload: { runId: "kernel-run", status: "ok", summary: "cached" },
       });
       await expect(
-        kernel.gatewayInstanceRuntime.recovery.dispatchAgent({
+        kernel.gatewayInstanceRuntime.lifecycle.dispatchAgent({
           message: "kernel factory proof",
           idempotencyKey,
         }),
@@ -668,6 +662,40 @@ describe("createGatewayKernel", () => {
     await withinTest(waitForPluginRegistryRetirement(ambientRegistry), signal);
     expect(capturedRegistryCleanup).toHaveBeenCalledOnce();
     expect(inspectAccount).not.toHaveBeenCalled();
+  });
+
+  it("records restart markers after an in-place update removes their installed chunks", async () => {
+    const fixture = await createKernelFixture("gateway-kernel-rotated-shutdown-chunks");
+    const { state } = fixture;
+    const rotatedChunks = [
+      "./session-restart-resume.js",
+      "../agents/subagents/registry/subagent-registry.js",
+    ];
+    let kernel: Awaited<ReturnType<typeof createGatewayKernel>> | undefined;
+    try {
+      await fixture.configure();
+      kernel = await fixture.open();
+      const config = kernel.gatewayRequestContext.getRuntimeConfig();
+      kernel.runtimeState.configReloader.getCommittedRuntimeConfig = () => config;
+      const markers = vi.spyOn(restartResume, "persistRunningSessionsForRestart");
+      const subagents = vi.spyOn(subagentRegistry, "terminateLiveSubagentsForShutdown");
+      for (const chunk of rotatedChunks) {
+        vi.doMock(chunk, () => {
+          throw Object.assign(new Error(`installed ${chunk} chunk was removed`), {
+            code: "ERR_MODULE_NOT_FOUND",
+          });
+        });
+      }
+      await kernel.closeOnStartupFailure();
+      expect(markers).toHaveBeenCalledOnce();
+      expect(subagents).toHaveBeenCalledOnce();
+    } finally {
+      for (const chunk of rotatedChunks) {
+        vi.doUnmock(chunk);
+      }
+      vi.restoreAllMocks();
+      await closeKernelFixture(kernel, state);
+    }
   });
 
   it("runs kernel teardown when required TLS material is unavailable", async () => {

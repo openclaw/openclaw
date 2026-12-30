@@ -1,22 +1,14 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeThinkLevel } from "../../../../src/auto-reply/thinking.shared.js";
-import type {
-  GatewaySessionRow,
-  GatewayThinkingLevelOption,
-  ModelCatalogEntry,
-  SessionsListResult,
-} from "../../api/types.ts";
+import type { GatewaySessionRow, ModelCatalogEntry, SessionsListResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
-import { resolveModelRuntimeEntry, type ModelRuntimeEntry } from "../model-runtime-choice.ts";
+import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
+import { resolveModelRuntimeEntry } from "../model-runtime-choice.ts";
 import { areUiSessionKeysEquivalent } from "../sessions/session-key.ts";
 
-type ThinkingSessionDefaults = SessionsListResult["defaults"] | undefined;
+registerModelControlsEnglish();
 
-type ChatThinkingSelection = {
-  source: "override" | "default";
-  value: string;
-  displayLabel: string;
-} & ({ kind: "anchored"; index: number } | { kind: "unanchored" });
+type ThinkingSessionDefaults = SessionsListResult["defaults"] | undefined;
 
 export type ChatThinkingTarget = Pick<
   GatewaySessionRow,
@@ -30,31 +22,43 @@ export type ChatThinkingTarget = Pick<
 >;
 
 export type ChatThinkingSelectState = {
-  selection: ChatThinkingSelection;
-  inherited: { value: string; displayLabel: string };
+  selection: {
+    source: "override" | "default";
+    value: string;
+    displayLabel: string;
+  } & ({ kind: "anchored"; index: number } | { kind: "unanchored" });
+  inherited: { value: string; displayLabel: string; named: boolean };
   options: Array<{ value: string; label: string }>;
-};
-
-type ThinkingProfile = Pick<
-  ChatThinkingTarget,
-  "agentRuntime" | "thinkingLevels" | "thinkingDefault"
-> & {
-  reasoning?: boolean;
 };
 
 export function resolveThinkingProfileForSession(
   session: ChatThinkingTarget | undefined,
   defaults: ThinkingSessionDefaults,
   catalog: readonly ModelCatalogEntry[],
-): ThinkingProfile | undefined {
-  // A partial session identity cannot borrow its missing half from defaults.
+):
+  | (Pick<ChatThinkingTarget, "agentRuntime" | "thinkingLevels" | "thinkingDefault"> & {
+      reasoning?: boolean;
+    })
+  | undefined {
   const target = session?.model || session?.modelProvider ? session : defaults;
-  const catalogEntry = resolveThinkingCatalogEntry(
-    catalog,
-    target?.modelProvider ?? null,
-    target?.model ?? null,
-    session?.agentRuntime?.id,
-  );
+  const provider = target?.modelProvider ?? null;
+  const model = target?.model ?? null;
+  const runtime = session?.agentRuntime?.id?.trim();
+  const entry = catalog.find((candidate) => {
+    const entryRuntime = candidate.agentRuntime?.id?.trim();
+    return (
+      candidate.provider === provider &&
+      candidate.id === model &&
+      (!runtime ||
+        !entryRuntime ||
+        runtime === entryRuntime ||
+        candidate.runtimeChoices?.some((choice) => choice.agentRuntime.id === runtime))
+    );
+  });
+  const catalogEntry =
+    runtime && (entry?.agentRuntime?.id || entry?.runtimeChoices?.length)
+      ? resolveModelRuntimeEntry(entry, runtime)
+      : entry;
   const sessionRuntime = session?.agentRuntime?.id?.trim();
   const defaultRuntime = defaults?.agentRuntime?.id?.trim();
   const candidates: Array<
@@ -81,11 +85,15 @@ export function resolveThinkingProfileForSession(
   if (!profile) {
     return undefined;
   }
+  const choices = candidates.find(
+    (candidate) =>
+      candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined,
+  );
   return {
     agentRuntime: profile.agentRuntime,
     thinkingLevels:
-      profile.thinkingLevels ??
-      profile.thinkingOptions?.map((label) => ({
+      choices?.thinkingLevels ??
+      choices?.thinkingOptions?.map((label) => ({
         id: normalizeThinkingOptionValue(label),
         label,
       })),
@@ -172,46 +180,6 @@ export function resolveCurrentThinkingLevel(
   return profile?.thinkingDefault ?? t("common.unknown");
 }
 
-function buildThinkingOptions(
-  levels: readonly GatewayThinkingLevelOption[],
-): Array<{ value: string; label: string }> {
-  const seen = new Set<string>();
-  const options: Array<{ value: string; label: string }> = [];
-  for (const level of levels) {
-    const value = normalizeThinkingOptionValue(level.id);
-    if (!value || seen.has(value)) {
-      continue;
-    }
-    seen.add(value);
-    options.push({ value, label: formatThinkingOverrideLabel(value, level.label) });
-  }
-  return options;
-}
-
-function resolveThinkingCatalogEntry(
-  catalog: readonly ModelCatalogEntry[],
-  provider: string | null,
-  model: string | null,
-  runtimeId?: string,
-): ModelRuntimeEntry | undefined {
-  const runtime = runtimeId?.trim();
-  const entry = catalog.find((candidate) => {
-    const entryRuntime = candidate.agentRuntime?.id?.trim();
-    // Agent-scoped catalogs must not supply another runtime's session thinking profile.
-    return (
-      candidate.provider === provider &&
-      candidate.id === model &&
-      (!runtime ||
-        !entryRuntime ||
-        runtime === entryRuntime ||
-        candidate.runtimeChoices?.some((choice) => choice.agentRuntime.id === runtime))
-    );
-  });
-  return runtime && (entry?.agentRuntime?.id || entry?.runtimeChoices?.length)
-    ? resolveModelRuntimeEntry(entry, runtime)
-    : entry;
-}
-
 export function resolveChatThinkingSelectState(params: {
   catalog: readonly ModelCatalogEntry[];
   defaults?: SessionsListResult["defaults"];
@@ -231,24 +199,54 @@ export function resolveChatThinkingSelectState(params: {
       : "";
   const defaults = params.defaults ?? params.sessionsResult?.defaults;
   const profile = resolveThinkingProfileForSession(session, defaults, params.catalog);
-  const supportedLevels = profile?.thinkingLevels ?? [];
+  const seen = new Set<string>();
+  const options: ChatThinkingSelectState["options"] = [];
+  let ultra: ChatThinkingSelectState["options"][number] | undefined;
+  let hasFallback = false;
+  for (const level of profile?.thinkingLevels ?? []) {
+    const value = normalizeThinkingOptionValue(level.id);
+    if (!value || seen.has(value)) {
+      continue;
+    }
+    if (level.fallback) {
+      hasFallback = true;
+      continue;
+    }
+    seen.add(value);
+    const option = { value, label: formatThinkingOverrideLabel(value, level.label) };
+    if (value === "ultra") {
+      ultra = option;
+    } else {
+      options.push(option);
+    }
+  }
   const nonReasoningOffOnly =
-    profile?.reasoning === false &&
-    supportedLevels.length > 0 &&
-    supportedLevels.every(
-      (level) => normalizeThinkingOptionValue(level.id || level.label) === "off",
-    );
-  const levels = nonReasoningOffOnly ? [] : supportedLevels;
+    profile?.reasoning === false && !ultra && options.length === 1 && options[0]?.value === "off";
+  const useDefault = options.length === 0 && (hasFallback || ultra !== undefined);
+  if (nonReasoningOffOnly) {
+    options.length = 0;
+  } else if (useDefault) {
+    options.push({ value: "", label: t("chat.modelControls.default") });
+  }
+  if (ultra) {
+    options.push(ultra);
+  }
   const defaultLevel = profile?.thinkingDefault ?? "";
   const effectiveOverride = nonReasoningOffOnly && currentOverride === "off" ? "" : currentOverride;
-  const options = buildThinkingOptions(levels);
   const defaultValue = normalizeThinkingOptionValue(defaultLevel);
+  const named = !useDefault || (ultra !== undefined && defaultValue === "ultra");
   const inherited = {
     value: defaultValue,
-    displayLabel: formatInheritedThinkingLabel(defaultLevel),
+    displayLabel: named
+      ? formatInheritedThinkingLabel(defaultLevel)
+      : t("chat.modelControls.default"),
+    named,
   };
   const selectionValue = effectiveOverride || defaultValue;
-  const selectionIndex = options.findIndex((option) => option.value === selectionValue);
+  const selectionIndex =
+    !effectiveOverride && !named
+      ? 0
+      : options.findIndex((option) => option.value === selectionValue);
   const source = effectiveOverride ? "override" : "default";
   const displayLabel = effectiveOverride
     ? (options[selectionIndex]?.label ?? formatThinkingOverrideLabel(effectiveOverride))
@@ -290,7 +288,7 @@ const THINKING_LEVEL_LABELS = new Map([
   ["medium", "Medium"],
   ["high", "High"],
   ["xhigh", "Extra high"],
-  ["max", "Maximum"],
+  ["max", "Max"],
   ["ultra", "Ultra"],
 ]);
 

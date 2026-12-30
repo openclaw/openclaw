@@ -1,8 +1,6 @@
-import { createMemo, flush, onCleanup, refresh } from "solid-js";
-import { listen } from "../../../lib/reactive/listener.ts";
+import { createMemo, onCleanup, onSettled, refresh } from "solid-js";
 import type { ChatPositionIndex } from "./chat-position-projection.ts";
 import {
-  syncPositionRailPreview,
   syncPositionRailTabStop,
   syncPositionRailVisibility,
   type PositionRailAssistant,
@@ -38,18 +36,16 @@ function initialInteraction(): RailInteraction {
   return { hoveredId: null, focusedId: null, dismissed: false };
 }
 
-// Transient DOM interaction stays here; the transcript session owns reader position.
 export function createPositionRail(props: PositionRailParams) {
   let connected = true;
 
   let session: ChatTranscriptSession | null = null;
   let interactionState = initialInteraction();
-  let previewElement: HTMLElement | undefined;
-  let previewDescription: (() => string) | undefined;
-  let stopPreviewKeydown: (() => void) | undefined;
+  let previewLayout: Parameters<PositionRailViewParams["bindPreview"]>[0];
   let scrollElement: HTMLElement | undefined;
   let resizeObserver: ResizeObserver | undefined;
   let observationPending = false;
+  let offsetPending = false;
   let refreshingWindow = false;
   let layoutFrame: number | undefined;
   let currentActiveId: string | undefined;
@@ -69,6 +65,7 @@ export function createPositionRail(props: PositionRailParams) {
   let pendingProjectionChange = false;
   let markerIdsByMessageId: ReadonlyMap<string, string> = new Map();
   let positionMessageIds: string[] = [];
+  let positionMessageIndexes = new Map<string, number>();
   let markersChanged = true;
   const markerElements = new Map<string, HTMLElement>();
   let transcriptElement: HTMLElement | undefined;
@@ -91,6 +88,12 @@ export function createPositionRail(props: PositionRailParams) {
       return;
     }
     layoutFrame = requestAnimationFrame(() => {
+      if (observationPending) {
+        observeLayout();
+      } else if (offsetPending && scrollElement) {
+        viewportOffset = scrollElement.scrollTop;
+      }
+      offsetPending = false;
       layoutFrame = undefined;
       syncLayout();
     });
@@ -102,11 +105,9 @@ export function createPositionRail(props: PositionRailParams) {
     if (!scroller) {
       return;
     }
-    // Observer and scroll delivery supply clean geometry; the frame only publishes it.
-    const height = scroller.clientHeight;
+    const height = scroller.checkVisibility() ? scroller.clientHeight : 0;
     viewportVisible = height > 0;
     if (!viewportVisible) {
-      // Hidden rails retain their mounted window and scroll reserve until they return.
       layoutVisible = false;
       return;
     }
@@ -128,7 +129,11 @@ export function createPositionRail(props: PositionRailParams) {
         visibleMessageIds.add(message.messageId);
       }
     }
-    const visibleOrder = positionMessageIds.filter((id) => visibleMessageIds.has(id));
+    const visibleOrder = [...visibleMessageIds]
+      .filter((id) => positionMessageIndexes.has(id))
+      .toSorted(
+        (left, right) => positionMessageIndexes.get(left)! - positionMessageIndexes.get(right)!,
+      );
     const activeMessageId = session?.activeMessageId(
       visibleOrder.length ? visibleOrder : positionMessageIds,
     );
@@ -146,9 +151,7 @@ export function createPositionRail(props: PositionRailParams) {
   function requestObservation() {
     if (scrollElement && resizeObserver && !observationPending) {
       observationPending = true;
-      // Same-size content and programmatic offsets still need a clean measurement.
-      resizeObserver.unobserve(scrollElement);
-      resizeObserver.observe(scrollElement);
+      scheduleLayout();
     }
   }
 
@@ -162,7 +165,6 @@ export function createPositionRail(props: PositionRailParams) {
     const top = index * MARKER_HEIGHT;
     const bottom = top + MARKER_HEIGHT;
     if (top < viewportOffset + viewportInset || bottom > viewportOffset + height - viewportInset) {
-      // Scroll only the rail: scrollIntoView would also move the transcript.
       const maxOffset = Math.max(markerIds.length * MARKER_HEIGHT - height, reservedOffset);
       viewportOffset = Math.max(0, Math.min((top + bottom - height) / 2, maxOffset));
       scroller.scrollTop = viewportOffset;
@@ -174,7 +176,7 @@ export function createPositionRail(props: PositionRailParams) {
       markerIds.length,
       markerIndexes,
       viewportOffset,
-      viewportHeight ?? window.innerHeight,
+      viewportHeight ?? 0,
       currentActiveId ?? markerIds[0],
       interactionState.focusedId,
       interactionState.hoveredId,
@@ -182,37 +184,38 @@ export function createPositionRail(props: PositionRailParams) {
     );
   }
 
-  function refreshWindow(): void {
+  function refreshWindow(revealOffset?: number): void {
     if (connected && session) {
       const scroller = scrollElement;
       const focused = scroller?.ownerDocument.activeElement;
       const focusedId =
         focused instanceof HTMLElement ? focused.dataset.positionMarkerId : undefined;
       refreshingWindow = true;
-      try {
-        void refresh(view);
-        // Native keyboard focus needs the virtualized rail target committed synchronously.
-        flush();
-      } finally {
+      void refresh(view);
+      onSettled(() => {
         refreshingWindow = false;
-      }
-      // A virtual window change can move the retained marker out of DOM order.
-      // Restore that focus without treating it as new navigation or recentering.
-      if (
-        !pendingFocusId &&
-        focusedId &&
-        focused instanceof HTMLElement &&
-        scroller?.contains(focused) &&
-        scroller.ownerDocument.activeElement === scroller.ownerDocument.body
-      ) {
-        interactionState.focusedId = focusedId;
-        restoringFocus = true;
-        try {
-          focused.focus({ preventScroll: true });
-        } finally {
-          restoringFocus = false;
+        if (!connected || !scroller || scroller !== scrollElement) {
+          return;
         }
-      }
+        if (
+          !pendingFocusId &&
+          focusedId &&
+          focused instanceof HTMLElement &&
+          scroller.contains(focused) &&
+          scroller.ownerDocument.activeElement === scroller.ownerDocument.body
+        ) {
+          interactionState.focusedId = focusedId;
+          restoringFocus = true;
+          try {
+            focused.focus({ preventScroll: true });
+          } finally {
+            restoringFocus = false;
+          }
+        }
+        if (viewportOffset === revealOffset) {
+          scroller.scrollTop = revealOffset;
+        }
+      });
     }
   }
 
@@ -225,11 +228,23 @@ export function createPositionRail(props: PositionRailParams) {
   }
 
   function focusMarker(id: string): void {
+    const scroller = scrollElement;
+    const focused = scroller?.ownerDocument.activeElement;
     pendingFocusId = id;
     revealMarker(id);
     refreshWindow();
-    markerElements.get(id)?.focus({ preventScroll: true });
-    pendingFocusId = undefined;
+    onSettled(() => {
+      if (connected && pendingFocusId === id) {
+        pendingFocusId = undefined;
+        const active = scroller?.ownerDocument.activeElement;
+        if (
+          scroller === scrollElement &&
+          (active === focused || active === scroller?.ownerDocument.body)
+        ) {
+          markerElements.get(id)?.focus({ preventScroll: true });
+        }
+      }
+    });
   }
 
   function disconnectVisibility() {
@@ -265,8 +280,6 @@ export function createPositionRail(props: PositionRailParams) {
       transcriptElement = root;
       stopTranscriptScroll = subscribeTranscriptScroll(root, (observation) => {
         if (observation.type === "offset") {
-          // The reading position can cross a landmark without changing the
-          // rendered rows; follow it here instead of re-rendering the pane.
           requestObservation();
         } else if (observation.type === "input") {
           if (reader.followingResize) {
@@ -276,13 +289,11 @@ export function createPositionRail(props: PositionRailParams) {
           reader.followingResize = false;
           reader.resizeTarget = undefined;
         } else if (observation.type === "resize" && layoutVisible && viewportHeight) {
-          // Retain the committed viewport before another composer change can replace it.
           reader.followActive ||= observation.resumeFollow === true;
           syncReaderViewport(observation.viewport);
           requestObservation();
         }
       });
-      // Publish the first visible pixel after an initially zero-area edge touch.
       intersectionObserver = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
@@ -293,16 +304,44 @@ export function createPositionRail(props: PositionRailParams) {
               scheduleLayout();
             }
           }
-          // Publish current position, retained markers, and Tab entry in one layout commit.
           observeLayout();
         },
         { root, threshold: [0, Number.EPSILON, 1] },
       );
-      // Bubble refs publish virtualization changes; token paints keep their targets.
-      stopMessageElements = session?.messageElements.subscribe(() => {
-        targetsChanged = true;
-        scheduleLayout();
-      });
+      stopMessageElements = session?.messageElements.subscribe(
+        (previous) => {
+          if (previous) {
+            intersectionObserver?.unobserve(previous);
+            observedMessages.delete(previous);
+          }
+          targetsChanged = true;
+          scheduleLayout();
+        },
+        () => {
+          syncVisibilityTargets();
+          const box = root.getBoundingClientRect();
+          const left = box.left + root.clientLeft;
+          const top = box.top + root.clientTop;
+          const right = box.right - (root.offsetWidth - root.clientWidth - root.clientLeft);
+          const bottom = box.bottom - (root.offsetHeight - root.clientHeight - root.clientTop);
+          const offset = root.scrollTop;
+          const messages = [...observedMessages].map(
+            ([element, message]) => [message, element.getBoundingClientRect()] as const,
+          );
+          return () => {
+            const delta = root.scrollTop - offset;
+            for (const [message, rect] of messages) {
+              const width = Math.min(rect.right, right) - Math.max(rect.left, left);
+              const height =
+                Math.min(rect.bottom - delta, bottom) - Math.max(rect.top - delta, top);
+              message.visible =
+                width >= 0 && height >= 0 && (rect.width * rect.height === 0 || width * height > 0);
+            }
+            observeLayout();
+            syncLayout();
+          };
+        },
+      );
       targetsChanged = true;
     }
     if (!targetsChanged) {
@@ -340,9 +379,8 @@ export function createPositionRail(props: PositionRailParams) {
     const overflowing =
       measured.clientHeight > 0 && measured.scrollHeight - measured.clientHeight > 1;
     if (syncPositionRailVisibility(scrollElement, overflowing) && !overflowing) {
-      // Guarded marker callbacks retain this object while the rail is hidden.
       Object.assign(interactionState, initialInteraction());
-      refreshWindow();
+      onSettled(refreshWindow);
     }
     const { state, scheduleLayout: needsLayout } = resolvePositionRailReaderViewport(
       reader,
@@ -374,12 +412,9 @@ export function createPositionRail(props: PositionRailParams) {
     }
     visibleIds = visible;
     if (initialVisibilityPending && visible.size > 0) {
-      // Startup resizes can precede the first measured message. Anchor that
-      // initial position before preserving rail offsets through later resizes.
       reader.followActive = true;
       scheduleLayout();
     }
-    // A continuation, folded tool row, or virtualized jump still belongs to a transcript position.
     const activeId = observedActiveId ?? markerIds[0];
     if (activeId !== currentActiveId) {
       markerElements.get(currentActiveId ?? "")?.setAttribute("aria-current", "false");
@@ -409,7 +444,6 @@ export function createPositionRail(props: PositionRailParams) {
       reader.followingResize = false;
     }
     if (markersChanged) {
-      // Appends keep existing offsets valid; filtering or reordering retires that scroll room.
       if (projectionChanged) {
         scroller.style.removeProperty("--chat-position-scroll-top");
         reservedOffset = 0;
@@ -417,11 +451,10 @@ export function createPositionRail(props: PositionRailParams) {
       markersChanged = false;
       targetsChanged = true;
     }
-    // Reader offsets can move the anchor without changing any intersections.
     syncVisibleMarks();
     syncTabStop();
+    const offsetBeforeReveal = viewportOffset;
     if (initialize || reader.followActive) {
-      // An older queued frame must retain navigation until its final viewport is measured.
       reader.followActive = viewportResizePending || observationPending;
       const focused = markerElements.get(interactionState.focusedId ?? "");
       const current =
@@ -437,27 +470,23 @@ export function createPositionRail(props: PositionRailParams) {
     }
     const indexes = windowIndexes();
     if (!transcriptArraysEqual(indexes, renderedIndexes)) {
-      refreshWindow();
+      refreshWindow(viewportOffset === offsetBeforeReveal ? undefined : viewportOffset);
       syncTabStop();
     }
-    // Reserve only the trailing space needed to keep this offset when the viewport grows.
     reservedOffset = viewportOffset;
     scroller.style.setProperty("--chat-position-scroll-top", `${viewportOffset}px`);
     const contentBottom = markerIds.length * MARKER_HEIGHT;
     scroller.toggleAttribute("data-overflow-top", viewportOffset > 1);
     scroller.toggleAttribute("data-overflow-bottom", contentBottom - height - viewportOffset > 1);
     const previewId = interactionState.hoveredId ?? interactionState.focusedId;
-    syncPositionRailPreview(
-      previewElement,
+    previewLayout?.(
       markerElements.get(previewId ?? ""),
-      previewDescription?.() ?? "",
       ((markerIndexes.get(previewId ?? "") ?? 0) + 0.5) * MARKER_HEIGHT - viewportOffset,
       height,
     );
   }
 
   function syncTabStop() {
-    // Reenter at the reader position; arrow navigation owns focus only while inside the rail.
     const rovingId = interactionState.focusedId ?? currentActiveId ?? markerIds[0];
     syncPositionRailTabStop(markerElements.values(), markerElements.get(rovingId ?? ""));
   }
@@ -465,6 +494,7 @@ export function createPositionRail(props: PositionRailParams) {
   const bindScroller = (element?: Element) => {
     resizeObserver?.disconnect();
     observationPending = false;
+    offsetPending = false;
     disconnectVisibility();
     markersChanged = true;
     layoutVisible = false;
@@ -484,6 +514,7 @@ export function createPositionRail(props: PositionRailParams) {
       observationPending = true;
       resizeObserver = new ResizeObserver(observeLayout);
       resizeObserver.observe(scrollElement);
+      onSettled(syncVisibilityTargets);
       scheduleLayout();
     }
   };
@@ -504,25 +535,14 @@ export function createPositionRail(props: PositionRailParams) {
     interactionState.hoveredId = null;
     interactionState.dismissed = true;
     if (rail.contains(rail.ownerDocument.activeElement)) {
-      // Every marker reveals a message in this transcript. Hover-only dismissal keeps focus.
       rail.closest<HTMLElement>(".chat-thread")?.focus({ preventScroll: true });
     }
     refreshWindow();
   };
 
-  const bindPreview = (element?: Element, description?: () => string) => {
-    stopPreviewKeydown?.();
-    stopPreviewKeydown = undefined;
-    previewElement = element instanceof HTMLElement ? element : undefined;
-    previewDescription = description;
-    // Solid refs run before the preview leaves its inert template document.
-    // The mounted rail supplies the actual event window.
-    const previewWindow = element ? scrollElement?.ownerDocument.defaultView : null;
+  const bindPreview: PositionRailViewParams["bindPreview"] = (layout) => {
+    previewLayout = layout;
     scheduleLayout();
-    // Focused markers handle Escape before the window fallback dismisses hover-only previews.
-    if (previewWindow) {
-      stopPreviewKeydown = listen(previewWindow, "keydown", dismissPreview);
-    }
   };
 
   function readView(params: PositionRailParams): PositionRailViewParams | undefined {
@@ -543,6 +563,7 @@ export function createPositionRail(props: PositionRailParams) {
       targetsChanged = true;
       markerIdsByMessageId = positions.markerIdsByMessageId;
       positionMessageIds = [...positions.markerIdsByMessageId.keys()];
+      positionMessageIndexes = new Map(positionMessageIds.map((id, index) => [id, index]));
     }
     const count = markers.length;
     if (count === 0) {
@@ -568,8 +589,6 @@ export function createPositionRail(props: PositionRailParams) {
       }
       markersChanged = true;
     }
-    // Text-only previews retain the rail geometry. Native resize/scroll and
-    // transcript observations already request measurements when it changes.
     if (!refreshingWindow && markersChanged) {
       requestObservation();
     }
@@ -577,7 +596,7 @@ export function createPositionRail(props: PositionRailParams) {
     if (!transcriptArraysEqual(indexes, renderedIndexes) || markersChanged) {
       renderedIndexes = indexes;
     }
-    if (markersChanged || targetsChanged || refreshingWindow || previewElement) {
+    if (markersChanged || targetsChanged || refreshingWindow || previewLayout) {
       scheduleLayout();
     }
     const rovingId = interaction.focusedId ?? currentActiveId ?? markers[0]!.id;
@@ -596,7 +615,6 @@ export function createPositionRail(props: PositionRailParams) {
               );
       event.preventDefault();
       event.stopPropagation();
-      // Commit a distant logical target before focusing it; keyboard input never waits a frame.
       if (!(event.currentTarget instanceof HTMLButtonElement)) {
         return;
       }
@@ -605,19 +623,23 @@ export function createPositionRail(props: PositionRailParams) {
     return {
       assistant,
       markers,
-      liveMarkers: positions.liveMarkers,
+      resolveLiveMessage: positions.resolveLiveMessage,
       renderedIndexes,
       activeId: currentActiveId,
       visibleIds,
       rovingId,
       hoveredId: interaction.hoveredId,
-      previewId: interaction.dismissed
+      previewMarker: interaction.dismissed
         ? undefined
-        : (interaction.hoveredId ?? interaction.focusedId),
+        : markers[markerIndexes.get(interaction.hoveredId ?? interaction.focusedId ?? "") ?? -1],
+      dismissPreview,
       bindMarker,
       bindScroller,
       bindPreview,
-      onScroll: observeLayout,
+      onScroll: () => {
+        offsetPending = true;
+        scheduleLayout();
+      },
       stopScrollInput,
       onPointerLeave: () => {
         interaction.hoveredId = null;
@@ -632,7 +654,6 @@ export function createPositionRail(props: PositionRailParams) {
         if (restoringFocus) {
           return;
         }
-        // Pointer focus must not move the target before pointer-up.
         if (
           event.currentTarget instanceof HTMLElement &&
           event.currentTarget.matches(":focus-visible")

@@ -66,6 +66,7 @@ export function metadataSnapshot(params: {
     },
     byPluginId: new Map([[id, manifest]]),
     plugins: [manifest],
+    manifestRegistry: { plugins: [manifest], diagnostics: base.diagnostics },
   };
 }
 
@@ -74,6 +75,7 @@ export const emptyMetadataSnapshot = () => ({
   byPluginId: new Map(),
   plugins: [],
   diagnostics: [],
+  manifestRegistry: { plugins: [], diagnostics: [] },
   normalizePluginId: (pluginId: string) => pluginId,
 });
 
@@ -96,3 +98,15 @@ export const hostedFeedDiffsEntry = {
     ],
   },
 };
+
+export function mockHostedOfficialCatalog(
+  mock: { mockResolvedValue(value: unknown): unknown },
+  entries: unknown[],
+) {
+  mock.mockResolvedValue({
+    source: "hosted",
+    entries,
+    feed: { schemaVersion: 1, id: "test", generatedAt: "now", sequence: 1, entries: [] },
+    metadata: { url: "https://clawhub.ai/feed", status: 200, checksum: "hash" },
+  });
+}

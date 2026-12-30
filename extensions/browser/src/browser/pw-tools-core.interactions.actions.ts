@@ -4,6 +4,7 @@ import type { Locator, Page } from "playwright-core";
 import { resolveActInteractionTimeoutMs } from "./act-policy.js";
 import type { BrowserFormField } from "./client-actions.types.js";
 import { normalizeBrowserEvaluateFunctionSource } from "./evaluate-source.js";
+import { evaluateBrowserFunction } from "./page-function-runtime.js";
 import {
   ensurePageState,
   forceDisconnectPlaywrightForTarget,
@@ -146,11 +147,17 @@ export async function dragViaPlaywright(
   await runCancellablePageInteraction(
     page,
     opts,
-    async (signal) =>
-      await startLocator.dragTo(endLocator, {
-        timeout: resolveActInteractionTimeoutMs(opts.timeoutMs),
-        signal,
-      }),
+    async (signal) => {
+      try {
+        await startLocator.dragTo(endLocator, {
+          timeout: resolveActInteractionTimeoutMs(opts.timeoutMs),
+          signal,
+        });
+      } catch (error) {
+        await page.mouse.up().catch(() => {});
+        throw error;
+      }
+    },
     `${startLabel} -> ${endLabel}`,
   );
 }
@@ -185,10 +192,8 @@ export async function insertTextViaPlaywright(
   const page = await getPageForTargetId(opts);
   await runGuardedPageInteraction(page, opts, async () => {
     try {
-      // Native insertion preserves the focused frame and selection without reading the clipboard.
       await page.keyboard.insertText(opts.text);
     } catch {
-      // Playwright errors can contain the inserted text, including pasted passwords.
       throw new Error(
         "Unable to paste text into the browser. Focus an editable field and try again.",
       );
@@ -267,16 +272,7 @@ export async function evaluateViaPlaywright(
     opts.ref ? { argumentName: "el" } : undefined,
   );
   const page = await getRestoredPageForTarget(opts);
-  // Clamp evaluate timeout to prevent permanently blocking Playwright's command queue.
-  // Without this, a long-running async evaluate blocks all subsequent page operations
-  // because Playwright serializes CDP commands per page.
-  //
-  // NOTE: Playwright's { timeout } on evaluate only applies to installing the function,
-  // NOT to its execution time. We must inject a Promise.race timeout into the browser
-  // context itself so async functions are bounded.
   const outerTimeout = normalizeTimeoutMs(opts.timeoutMs, 20_000);
-  // Leave headroom for routing/serialization overhead so the outer request timeout
-  // doesn't fire first and strand a long-running evaluate.
   let evaluateTimeout = Math.max(1000, Math.min(120_000, outerTimeout - 500));
   evaluateTimeout = Math.min(evaluateTimeout, outerTimeout);
 
@@ -289,7 +285,7 @@ export async function evaluateViaPlaywright(
       cdpUrl: opts.cdpUrl,
       page,
       targetId: opts.targetId,
-      ssrfPolicy: opts.ssrfPolicy,
+      cdpPolicy: opts.cdpPolicy,
     }).catch(() => {});
   };
   if (signal?.aborted) {
@@ -299,44 +295,11 @@ export async function evaluateViaPlaywright(
   const abortListener = signal && addAbortListener(signal, onAbort);
 
   try {
-    const evaluatorBody = `
-        "use strict";
-        var fnSource = args.fnSource, timeoutMs = args.timeoutMs;
-        try {
-          var candidate = eval("(" + fnSource + ")");
-          if (typeof candidate !== "function") {
-            throw new Error("evaluate source did not produce a function");
-          }
-          var result = candidate(${opts.ref ? "el" : ""});
-          if (result && typeof result.then === "function") {
-            return Promise.race([
-              result,
-              new Promise(function(_, reject) {
-                setTimeout(function() { reject(new Error("evaluate timed out after " + timeoutMs + "ms")); }, timeoutMs);
-              })
-            ]);
-          }
-          return result;
-        } catch (err) {
-          throw new Error("Invalid evaluate function: " + (err && err.message ? err.message : String(err)));
-        }
-      `;
     const args = { fnSource, timeoutMs: evaluateTimeout };
-    type EvaluateArgs = typeof args;
-    let action: () => Promise<unknown>;
-    if (opts.ref) {
-      const locator = refLocator(page, opts.ref);
-      // eslint-disable-next-line @typescript-eslint/no-implied-eval -- required for browser-context eval
-      const evaluate = new Function("el", "args", evaluatorBody) as (
-        el: Element,
-        args: EvaluateArgs,
-      ) => unknown;
-      action = async () => await locator.evaluate(evaluate, args);
-    } else {
-      // eslint-disable-next-line @typescript-eslint/no-implied-eval -- required for browser-context eval
-      const evaluate = new Function("args", evaluatorBody) as (args: EvaluateArgs) => unknown;
-      action = async () => await page.evaluate(evaluate, args);
-    }
+    const ref = opts.ref;
+    const action = ref
+      ? async () => await refLocator(page, ref).evaluate(evaluateBrowserFunction, args)
+      : async () => await page.evaluate(evaluateBrowserFunction, args);
     return await runGuardedPageInteraction(page, opts, action);
   } finally {
     abortListener?.[Symbol.dispose]();

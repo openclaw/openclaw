@@ -6,10 +6,8 @@ export type StallWatchdogTimeoutMeta = {
   timeoutMs: number;
 };
 
-/** Public control surface for a transport stall watchdog instance. */
 export type ArmableStallWatchdog = ReturnType<typeof createArmableStallWatchdog>;
 
-/** Creates a watchdog that reports once when an armed transport goes idle. */
 export function createArmableStallWatchdog(params: {
   label: string;
   timeoutMs: number;
@@ -34,9 +32,7 @@ export function createArmableStallWatchdog(params: {
   const report = (message: string) => {
     try {
       params.runtime?.error?.(message);
-    } catch {
-      // Synchronous reporter failures must not escape this timer boundary.
-    }
+    } catch {}
   };
   const reportTimeoutFailure = (error: unknown) =>
     report(`[${params.label}] transport watchdog timeout handler failed: ${String(error)}`);
@@ -51,9 +47,6 @@ export function createArmableStallWatchdog(params: {
   };
 
   const stop = () => {
-    if (stopped) {
-      return;
-    }
     stopped = true;
     disarm();
     clearTimer();
@@ -84,8 +77,6 @@ export function createArmableStallWatchdog(params: {
     if (idleMs < timeoutMs) {
       return;
     }
-    // Disarm before invoking onTimeout so retries or teardown cannot fire a
-    // second timeout from the same idle interval.
     disarm();
     report(
       `[${params.label}] transport watchdog timeout: idle ${Math.round(idleMs / 1000)}s (limit ${Math.round(timeoutMs / 1000)}s)`,

@@ -33,6 +33,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { preparePostgresBackupDiscovery } from "../backup-database-discovery.js";
+import { pluginBackupPlanInput } from "../backup-resource-plan.test-support.js";
 import { createBackupSqliteSnapshotPlan } from "../backup-sqlite-snapshot.js";
 import { resolveClientCredentialStorePath } from "../client-credential-paths.js";
 import { readClientCredentialReceipt } from "../client-credential-readiness.js";
@@ -70,6 +71,8 @@ type MatrixPaths = {
 };
 
 describe.skipIf(!connection)("Matrix declared account-root database portability", () => {
+  const schemaPrefix = "matrix_port";
+  const portNamespace = new RegExp(`^${schemaPrefix}_state_[a-f0-9]{16}$`);
   const client = new Client({ connectionString: connection });
   const namespaces = new Set<string>();
   let matrix: MatrixPaths;
@@ -87,7 +90,7 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
   afterAll(async () => {
     try {
       for (const namespace of namespaces) {
-        assert.match(namespace, /^(?:port|restore)_[a-f0-9]+$/);
+        assert(portNamespace.test(namespace) || /^restore_[a-f0-9]{32}$/.test(namespace));
         await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
       }
     } finally {
@@ -106,7 +109,7 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
     await withOpenClawTestState({ scenario: "minimal", prefix: "matrix-port-" }, async (state) => {
       const config: OpenClawConfig = {
         plugins: { entries: { matrix: { enabled: false } } },
-        database: { engine: "sqlite", postgres: { connection: connection! } },
+        database: { engine: "sqlite", postgres: { connection: connection!, schemaPrefix } },
       };
       await state.writeConfig(config);
       const accounts = [
@@ -216,7 +219,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
         await expect(preflight()).rejects.toThrow(
           "Run openclaw doctor --fix first, then retry port. If a named plugin is disabled, enable it for repair.",
         );
-        // Complete Doctor's retained-root scan before porting, then keep testing a disabled plugin.
         const repairConfig: OpenClawConfig = {
           ...config,
           plugins: { entries: { matrix: { enabled: true } } },
@@ -245,7 +247,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
         async function collectManifests(root: string, includeOperations = true): Promise<void> {
           for (const entry of await fs.readdir(root, { withFileTypes: true }).catch(() => [])) {
             const file = path.join(root, entry.name);
-            // Nested PostgreSQL exports have their own manifest contract.
             if (entry.isDirectory() && includeOperations) {
               await collectManifests(file, false);
             } else if (entry.name === "manifest.json") {
@@ -293,7 +294,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
     return roots;
   }
 
-  // Green CI runs 39068774273/39071119824 measured p95 at 310s across the real root round trip.
   it("ports every retained token/account root with the state family and restores fresh namespaces", async () => {
     await withRoots(async (state, files, config, expectCredentials) => {
       const expected = files.map(sqliteEntries);
@@ -301,6 +301,9 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
       expect(forward).toMatchObject({ engine: "postgres" });
       expectCredentials();
       const physical = await postgresRoots(files);
+      for (const root of physical) {
+        expect(root.anchor.namespace).toMatch(portNamespace);
+      }
       expect(physical.map((root) => root.entries)).toEqual(expected);
       expect(new Set(physical.map((root) => root.anchor.namespace)).size).toBe(files.length);
       expect(new Set(physical.map((root) => root.anchor.storeId)).size).toBe(files.length);
@@ -378,16 +381,9 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
         env: state.env,
         stateDir: state.stateDir,
       });
-      const resources = await createBackupResourcePlan({
-        stateDir: state.stateDir,
-        configPaths: [],
-        oauthDirs: [],
-        workspaceDirs: [],
-        excludedWorkspaceDirs: [],
-        agentRoots: [],
-        pluginResources: inventory.resources,
-        pluginRoots: inventory.pluginRoots,
-      });
+      const resources = await createBackupResourcePlan(
+        pluginBackupPlanInput(state.stateDir, inventory),
+      );
       const tempDir = state.path("backup");
       await fs.mkdir(tempDir);
       const backup = await createBackupSqliteSnapshotPlan({
@@ -447,7 +443,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
         expect(restoredEntries.anchor.storeId).toBe(physical[index]!.anchor.storeId);
         expect(restoredEntries.entries).toEqual(expected[index]);
       }
-      // The native agent above exists only to prove backup registry coverage.
       await client.query(
         `DELETE FROM "${globalAnchor.namespace}".agent_databases WHERE agent_id = 'retained'`,
       );
@@ -505,7 +500,6 @@ describe.skipIf(!connection)("Matrix declared account-root database portability"
         expect(files.map(sqliteEntries)).toEqual(expected);
       });
     },
-    // Green CI runs 39068774273/39071119824 measured p95 at 190s for interrupted-root recovery.
     400_000,
   );
 });

@@ -7,7 +7,6 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { resolveProviderRequestCapabilities } from "./provider-attribution.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
-// Read the public manifest without loading the provider runtime or operator state.
 const rootDir = path.resolve("extensions/novita");
 const registry = loadPluginManifestRegistryCore({
   installRecords: {},

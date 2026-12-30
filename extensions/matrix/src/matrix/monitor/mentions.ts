@@ -13,12 +13,77 @@ function decodeVisibleHtmlEntities(value: string): string {
   });
 }
 
+function stripHtmlTags(value: string): string {
+  const end = value.lastIndexOf(">") + 1;
+  return value.slice(0, end).replace(/<[^>]+>/g, " ") + value.slice(end);
+}
+
+function* matrixToAnchors(html: string): Generator<{ href: string; label: string }> {
+  const length = html.length;
+  const nextGt = new Int32Array(length + 1).fill(length);
+  const nextQuote = new Int32Array(length + 1).fill(length);
+  for (let index = length - 1; index >= 0; index -= 1) {
+    const char = html[index];
+    nextGt[index] = char === ">" ? index : nextGt[index + 1]!;
+    nextQuote[index] = char === '"' || char === "'" ? index : nextQuote[index + 1]!;
+  }
+  const closes = Array.from(html.matchAll(/<\/a>/gi), (match) => match.index);
+  let nextClose = 0;
+  const candidates: Array<{ start: number; href: string; labelStart: number; labelEnd: number }> =
+    [];
+  for (const match of html.matchAll(/href=(["'])https:\/\/matrix\.to\/#/gi)) {
+    const valueStart = match.index + "href=".length + 1;
+    const restStart = match.index + match[0].length;
+    const valueEnd = nextQuote[restStart]!;
+    if (valueEnd === restStart || valueEnd === length || html[valueEnd] !== match[1]) {
+      continue;
+    }
+    const tagEnd = nextGt[valueEnd + 1]!;
+    if (tagEnd === length) {
+      continue;
+    }
+    while (nextClose < closes.length && closes[nextClose]! <= tagEnd) {
+      nextClose += 1;
+    }
+    if (nextClose === closes.length) {
+      break;
+    }
+    candidates.push({
+      start: match.index,
+      href: html.slice(valueStart, valueEnd),
+      labelStart: tagEnd + 1,
+      labelEnd: closes[nextClose]!,
+    });
+  }
+  let resumeAt = 0;
+  let candidatesBefore = 0;
+  for (const open of html.matchAll(/<a\b/gi)) {
+    if (open.index < resumeAt) {
+      continue;
+    }
+    const firstStart = open.index + open[0].length;
+    const lastStart = nextGt[firstStart]! - 1;
+    while (
+      candidatesBefore < candidates.length &&
+      candidates[candidatesBefore]!.start <= lastStart
+    ) {
+      candidatesBefore += 1;
+    }
+    const candidate = candidates[candidatesBefore - 1];
+    if (candidate && candidate.start >= firstStart) {
+      yield {
+        href: candidate.href,
+        label: html.slice(candidate.labelStart, candidate.labelEnd),
+      };
+      resumeAt = candidate.labelEnd + "</a>".length;
+    }
+  }
+}
+
 function extractVisibleMentionText(value?: string): string {
   return normalizeLowercaseStringOrEmpty(
     decodeVisibleHtmlEntities(
-      (value ?? "")
-        .replace(/<[^>]+>/g, " ")
-        .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f]/g, ""),
+      stripHtmlTags(value ?? "").replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f]/g, ""),
     ).replace(/\s+/g, " "),
   );
 }
@@ -41,8 +106,6 @@ function hasVisibleNativeMatrixUserMention(text: string | undefined, userId: str
     return false;
   }
 
-  // Historical localparts can end in any punctuation, so shorthand must stay
-  // bare; colon plus visible whitespace is safe because localparts forbid colon.
   const pattern = new RegExp(
     String.raw`(?:^|\p{White_Space})(?:${escapeRegExp(userId)}(?=$|\p{White_Space}|:\p{White_Space}|[,!?;](?=$|\p{White_Space}))|${escapeRegExp(`@${localpart}`)}(?=$|\p{White_Space}|:\p{White_Space}))`,
     "u",
@@ -135,27 +198,13 @@ export function resolveMentions(params: {
   const visibleRoomMention =
     hasVisibleRoomMention(params.text) || hasVisibleRoomMention(params.content.formatted_body);
 
-  /**
-   * Check if formatted_body contains a matrix.to link whose visible label still
-   * looks like a real mention for the given user. Do not trust href alone, since
-   * senders can hide arbitrary matrix.to links behind unrelated link text.
-   * Many Matrix clients (including Element) use HTML links in formatted_body instead of
-   * or in addition to the m.mentions field.
-   */
   function checkFormattedBodyMention(userId: string): boolean {
     const formattedBody = params.content.formatted_body;
     const { displayName, mentionRegexes } = params;
     if (!formattedBody || !userId) {
       return false;
     }
-    const anchorPattern =
-      /<a\b[^>]*href=(["'])(https:\/\/matrix\.to\/#[^"']+)\1[^>]*>(.*?)<\/a>/gis;
-    for (const match of formattedBody.matchAll(anchorPattern)) {
-      const href = match[2];
-      const visibleLabel = match[3] ?? "";
-      if (!href) {
-        continue;
-      }
+    for (const { href, label: visibleLabel } of matrixToAnchors(formattedBody)) {
       try {
         const parsed = new URL(href);
         const fragmentTarget = decodeURIComponent(parsed.hash.replace(/^#\/?/, "").trim());
@@ -189,8 +238,6 @@ export function resolveMentions(params: {
   }
 
   const mentionedInFormattedBody = params.userId ? checkFormattedBodyMention(params.userId) : false;
-  // Native mentions may use visible plain-text Matrix IDs without HTML. Keep
-  // exact metadata ownership and visibility so forged mentions stay inert.
   const metadataBackedUserMention = Boolean(
     params.userId &&
     mentionedUsers.has(params.userId) &&

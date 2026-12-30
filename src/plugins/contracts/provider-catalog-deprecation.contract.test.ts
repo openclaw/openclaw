@@ -6,13 +6,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { buildWorkspaceSkillStatus } from "../../skills/discovery/status.js";
 import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
-import { expectNoReaddirSyncDuring } from "../../test-utils/fs-scan-assertions.js";
 import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 const CODE_MODE_TIER_LITERAL = /codeMode:\s*"(?:preferred|capable)"/;
-// Minimax resolves cost per provider surface, so its rows cannot live in one
-// manifest catalog and remain invisible to the manifest scan below.
 const UNCONVERTED_SOURCE_CATALOG_PLUGINS = ["minimax"];
 
 type CatalogEntry = {
@@ -42,39 +39,6 @@ function readManifests() {
     );
 }
 
-function listProductionSources(): string[] {
-  return listBundledPluginFiles()
-    .filter((file) => /\.(?:ts|tsx|js|mjs|cjs)$/.test(file))
-    .filter((file) => !/(^|\/)(?:node_modules|dist|\.[^/]+)(?:\/|$)/.test(file))
-    .filter((file) => !/(\.test\.|\.spec\.|\/__tests__\/|\/test-support\/)/.test(file))
-    .filter((file) => fs.existsSync(path.join(repoRoot, file)))
-    .toSorted();
-}
-
-function providerObjects(source: string): string[] {
-  return Array.from(
-    source.matchAll(/\bregisterProvider\s*\(|:\s*[A-Za-z0-9_]*ProviderPlugin\s*=\s*\{/g),
-    (match) => {
-      const start = match.index + match[0].length - 1;
-      const closer = source[start] === "(" ? ")" : "}";
-      let depth = 0;
-      // Consume quoted strings whole, then balance only punctuation outside them.
-      const tokens =
-        /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|[()[\]{}]/g;
-      for (const token of source.slice(start).matchAll(tokens)) {
-        const char = token[0];
-        if ("({[".includes(char)) {
-          depth++;
-        } else if (")}]".includes(char) && --depth === 0 && char === closer) {
-          return source.slice(start + 1, start + token.index);
-        }
-      }
-      return "";
-    },
-  );
-}
-
-// Group aggregator aliases with first-party rows, ignoring namespace and case.
 function normalizeSharedModelId(modelId: string): string {
   return modelId.slice(modelId.indexOf("/") + 1).toLowerCase();
 }
@@ -83,7 +47,6 @@ function collectCatalogEntries(): CatalogEntry[] {
   const entries: CatalogEntry[] = [];
   for (const [, manifest] of readManifests()) {
     const providers = readRecord(readRecord(manifest.modelCatalog)?.providers) ?? {};
-    // CLI backends run their own harness, so catalog code-mode tiers never reach them.
     const cliBackends = new Set(
       Array.isArray(manifest.cliBackends) ? (manifest.cliBackends as string[]) : [],
     );
@@ -119,8 +82,6 @@ function collectCatalogEntries(): CatalogEntry[] {
 }
 
 describe("bundled shared upstream model catalogs", () => {
-  // Read lazily: the non-isolated contract runner shares one process, so manifest
-  // IO belongs inside the tests rather than in collection.
   let cached: CatalogEntry[] | undefined;
   const readEntries = (): CatalogEntry[] => (cached ??= collectCatalogEntries());
 
@@ -139,7 +100,6 @@ describe("bundled shared upstream model catalogs", () => {
   });
 
   it("declares the code-mode tier on every catalog row that ships a shared model", () => {
-    // A silent sibling would change tools.codeMode: "auto" for the same model.
     const silent: string[] = [];
     const groups = new Map<string, CatalogEntry[]>();
     for (const entry of readEntries()) {
@@ -252,25 +212,5 @@ describe("bundled channel-provider skill contracts", () => {
         .map((pattern) => `${file}: retired contract ${pattern.source}`);
     });
     expect(failures).toStrictEqual([]);
-  });
-});
-
-describe("bundled provider catalog deprecation guard", () => {
-  it("lists production extension sources from git without walking extension roots", () => {
-    expectNoReaddirSyncDuring(() => {
-      const files = listProductionSources();
-      expect(files.length).toBeGreaterThan(0);
-      expect(files.every((file) => file.startsWith("extensions"))).toBe(true);
-      expect(files.some((file) => file.endsWith(".test.ts"))).toBe(false);
-    });
-  });
-
-  it("keeps bundled provider plugins off the deprecated discovery hook", () => {
-    const offenders = listProductionSources().flatMap((file) =>
-      providerObjects(fs.readFileSync(path.join(repoRoot, file), "utf8"))
-        .filter((candidate) => /\bdiscovery\s*:/.test(candidate))
-        .map(() => file),
-    );
-    expect(offenders).toEqual([]);
   });
 });

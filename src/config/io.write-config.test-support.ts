@@ -1,4 +1,5 @@
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
+import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createPathResolutionEnv, withEnvAsync } from "../test-utils/env.js";
 
 export function createConfigWriteHomeFixture(makeHome: (prefix: string) => Promise<string>) {
@@ -6,7 +7,6 @@ export function createConfigWriteHomeFixture(makeHome: (prefix: string) => Promi
     const home = await makeHome("case");
     return withEnvAsync(
       createPathResolutionEnv(home, {
-        // Env-only state readers and global write metadata must share the injected IO home.
         OPENCLAW_CONFIG_PATH: undefined,
         OPENCLAW_DEFER_SHELL_ENV_FALLBACK: undefined,
         OPENCLAW_LOAD_SHELL_ENV: undefined,
@@ -26,20 +26,14 @@ export function createConfigWritePluginRegistry(
   return {
     diagnostics: [],
     plugins: [
-      {
+      createPluginManifestRecordFixture({
         id,
         rootDir,
         source: `${rootDir}/index.ts`,
         manifestPath: `${rootDir}/openclaw.plugin.json`,
-        origin: "bundled",
-        channels: [],
-        providers: [],
-        cliBackends: [],
-        skills: [],
-        hooks: [],
         configSchema,
         ...(enabledByDefault === undefined ? {} : { enabledByDefault }),
-      },
+      }),
     ],
   };
 }

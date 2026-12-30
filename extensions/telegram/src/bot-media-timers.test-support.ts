@@ -12,7 +12,6 @@ export async function withTelegramGetFileRetryClock(
   let attempt = 0;
   const getFile = vi.fn(async () => {
     if (attempt === 0) {
-      // Admission stays native; the already-armed getFile deadline must still be cleared.
       vi.useFakeTimers({
         toFake: ["setTimeout", "clearTimeout"],
         shouldClearNativeTimers: true,
@@ -31,12 +30,7 @@ export async function withTelegramGetFileRetryClock(
       if (!shouldAdvance) {
         break;
       }
-      try {
-        await vi.advanceTimersByTimeAsync(delayMs);
-      } catch (clockError) {
-        // Ticks consume their range before reporting callback errors; finish the remaining retry.
-        clockErrors.push(clockError);
-      }
+      await vi.advanceTimersByTimeAsync(delayMs).catch((err: unknown) => clockErrors.push(err));
     }
     await handling;
     if (clockErrors.length > 0) {
@@ -44,7 +38,6 @@ export async function withTelegramGetFileRetryClock(
     }
     expect(getFile).toHaveBeenCalledTimes(3);
   } finally {
-    // The handler owns real state work after the last retry and before clock restoration.
     await settled;
     if (attempt > 0) {
       vi.useRealTimers();
@@ -55,7 +48,6 @@ export async function withTelegramGetFileRetryClock(
 export function holdTelegramMediaTimeouts(delayMs: number) {
   return vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
     const handle = scheduleTimeout(callback, delay, ...args);
-    // Hold media deadlines without changing native worker handles or ref/unref behavior.
     if (delay === delayMs) {
       cancelTimeout(handle);
     }
@@ -63,21 +55,17 @@ export function holdTelegramMediaTimeouts(delayMs: number) {
   });
 }
 
-export function resolveFlushTimerForDelay(
-  setTimeoutSpy: ReturnType<typeof holdTelegramMediaTimeouts>,
-  delayMs: number,
-) {
-  const index = setTimeoutSpy.mock.calls.findLastIndex((call) => call[1] === delayMs);
-  return setTimeoutSpy.mock.calls[index]?.[0];
+type MediaTimers = ReturnType<typeof holdTelegramMediaTimeouts>;
+
+export function resolveFlushTimerForDelay(setTimeoutSpy: MediaTimers, delayMs: number) {
+  return setTimeoutSpy.mock.calls.findLast(([, delay]) => delay === delayMs)?.[0];
 }
 
 export function runHeldTelegramBufferTimers(
   timers: ReadonlyArray<() => unknown>,
   enqueueSpy: MockInstance<typeof enqueueKeyedTask>,
 ) {
-  for (const timer of timers) {
-    timer();
-  }
+  timers.forEach((timer) => timer());
   const work = enqueueSpy.mock.results.flatMap((queued, index) =>
     enqueueSpy.mock.calls[index]?.[0].key.startsWith("media:") && queued.type === "return"
       ? [Promise.resolve(queued.value)]
@@ -88,7 +76,7 @@ export function runHeldTelegramBufferTimers(
 }
 
 export async function flushChannelPostMediaGroup(
-  setTimeoutSpy: ReturnType<typeof holdTelegramMediaTimeouts>,
+  setTimeoutSpy: MediaTimers,
   enqueueSpy: MockInstance<typeof enqueueKeyedTask>,
   completionTimeoutMs = 75,
   delayMs = 20,

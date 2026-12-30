@@ -21,6 +21,7 @@ import {
 } from "./session-accessor.memory-exact-read.js";
 import "./plugin-host-cleanup.js";
 import "./session-accessor.sqlite-canonical-repair.js";
+import { resolveSessionEntry as resolveSessionEntrySelection } from "./session-accessor.sqlite-entry-admitted-read.js";
 import {
   listSessionEntryRows,
   listSessionEntriesReadOnly,
@@ -28,7 +29,6 @@ import {
   patchSessionEntryCore,
   patchSessionEntryTarget,
 } from "./session-accessor.sqlite-entry.js";
-import { resolveSessionEntry as resolveSessionEntrySelection } from "./session-accessor.sqlite-exact-read.js";
 import "./session-accessor.sqlite-summary.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope.js";
 import type {
@@ -83,8 +83,6 @@ export {
   patchSessionEntryTarget,
   readSessionUpdatedAtCore,
   replaceSessionEntry,
-  // Intentionally unfenced: branching owns session-identity freshness; worker transcript commit
-  // fresh-reads and checks sessionId inside its locked commit, and void/entry has no rebound signal.
   replaceSessionEntrySync,
   upsertSessionEntryCore,
   withSessionEntryReadOnlyScope,
@@ -139,7 +137,6 @@ function findCanonicalSessionEntryMatch(
   return selected ? { ...selected, readSource } : undefined;
 }
 
-/** Resolves one canonical row across the prepared configured and discovered store targets. */
 export function resolveSessionEntryAccessTarget(
   scope: LogicalSessionAccessScope,
   options: { keyFormat: "agent-qualified" },
@@ -164,7 +161,6 @@ export function resolveSessionEntryAccessTarget(
   };
 }
 
-/** Resolves ordered candidate keys inside one agent-owned session store. */
 export function resolveSessionEntryCandidateTarget(
   scope: SessionEntryCandidateAccessScope,
 ): ResolvedSessionEntryCandidateTarget | null {
@@ -308,7 +304,6 @@ export async function prepareQualifiedSessionEntryTarget(
   readSources: readonly CapturedSessionEntryReadSource[] = [],
   env?: NodeJS.ProcessEnv,
 ) {
-  // Projection never reinterprets the original selector or selects a different row.
   if (target.entry && !target.readSource) {
     throw new Error("Qualified session projection requires its captured physical source");
   }
@@ -388,14 +383,9 @@ export async function prepareQualifiedSessionEntryTarget(
       }
     }),
   );
-  // Later alternate-key or sibling-store duplicates affect discovery, not this pinned target.
   return qualified;
 }
 
-/**
- * Mutates the canonical logical session entry without exposing the
- * backing store map to callers.
- */
 export async function updateResolvedSessionEntry<T>(
   scope: LogicalSessionAccessScope,
   update: (entry: SessionEntry, context: ResolvedSessionEntryUpdateContext) => Promise<T> | T,
@@ -495,7 +485,6 @@ export async function updateResolvedSessionEntry<T>(
   };
 }
 
-/** Lists entries from the resolved store, preserving the persisted key for each row. */
 export function listSessionEntriesCore(scope: SessionEntryListScope = {}): SessionEntrySummary[] {
   if (scope.clone === false) {
     return listSessionEntriesReadOnly({ ...scope, clone: false });
@@ -503,10 +492,6 @@ export function listSessionEntriesCore(scope: SessionEntryListScope = {}): Sessi
   return listSessionEntryRows(scope);
 }
 
-/**
- * Applies an atomic patch and returns the persisted key selected by the backing
- * store. Use when a caller must keep sidecar state keyed to the final row.
- */
 export async function patchSessionEntryWithKey(
   scope: SessionAccessScope,
   update: (

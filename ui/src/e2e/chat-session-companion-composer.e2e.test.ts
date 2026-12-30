@@ -1,20 +1,25 @@
-import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type { ChatSendShortcut } from "../app/settings.ts";
-import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import {
   controlUiBundledSettingsStorageKey,
   installMockGateway,
   type MockGatewayControls,
 } from "../test-helpers/control-ui-e2e.ts";
-import { captureUiProofEnabled, confirmIme } from "./chat-flow.test-support.ts";
-import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
+import { confirmIme } from "./chat-flow.test-support.ts";
+import {
+  chatInputs,
+  openSideDraft,
+  sideDraftPane,
+  sideForkResponse,
+  visibleChats,
+} from "./chat-side-fork.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "side-chat composer" });
 type SideChatRun = (gateway: MockGatewayControls, composer: Locator, page: Page) => Promise<void>;
-const ask = "sessions.companion.ask";
+const ask = "sessions.create";
+const fork = { fork: true, surface: "side-chat" };
 async function withSideChat(run: SideChatRun, chatSendShortcut: ChatSendShortcut = "enter") {
   await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
     await page.addInitScript(
@@ -24,15 +29,10 @@ async function withSideChat(run: SideChatRun, chatSendShortcut: ChatSendShortcut
       { key: controlUiBundledSettingsStorageKey(suite.server.baseUrl), shortcut: chatSendShortcut },
     );
     const gateway = await installMockGateway(page, {
-      methodResponses: {
-        [ask]: { answer: "The next step is ready.", ts: 1 },
-        "sessions.companion.state": { exchanges: [] },
-      },
+      methodResponses: sideForkResponse,
     });
     await page.goto(`${suite.server.baseUrl}chat`);
-    await openChatSidePanelType(page, "Side chat");
-
-    await run(gateway, page.getByRole("textbox", { name: "Ask in side chat", exact: true }), page);
+    await run(gateway, await openSideDraft(page), page);
   });
 }
 
@@ -54,13 +54,11 @@ async function dropSideChatImage(
     },
     { content: image, name: fileName },
   );
-  const side = composer.page().locator("openclaw-chat-session-rail");
+  const side = sideDraftPane(composer.page());
   const preview = side.locator('.chat-attachment-thumb[aria-busy="false"] img');
   await preview.waitFor();
   await preview.evaluate((element) => (element as HTMLImageElement).decode());
-  await expect
-    .poll(() => side.locator(".chat-session-rail__composer button[type=submit]").isEnabled())
-    .toBe(true);
+  await expect.poll(() => side.locator(".chat-send-btn--send").isEnabled()).toBe(true);
   return image;
 }
 
@@ -68,132 +66,45 @@ function composerHeight(composer: Locator) {
   return composer.evaluate((element) => element.getBoundingClientRect().height);
 }
 
-function screenshot(page: Page, name: string, animations: "allow" | "disabled" = "allow") {
-  const dir = captureUiProofEnabled ? createControlUiE2eArtifactDir(name) : null;
-  return async (file: string) => {
-    if (dir) {
-      await page.screenshot({ path: path.join(dir, file), animations });
-    }
-  };
-}
-
 suite.define(() => {
-  it.each([false, true])(
-    "sends Side chat image bytes without main-chat leakage (model recovery=%s)",
-    async (recover) => {
-      await withSideChat(async (gateway, composer, page) => {
-        const side = page.locator("openclaw-chat-session-rail");
-        const thumbnails = side.locator(".chat-attachment-thumb");
-        const text = (value: string) => side.getByText(value, { exact: true });
-        const capture = screenshot(
-          page,
-          recover ? "side-chat-image-model-retry" : "side-chat-image-drop",
-          "disabled",
-        );
-        const question = recover ? "Describe this image" : "What does this image show?";
-        const fileName = recover ? "retry-image.png" : "side-chat.png";
-        await composer.fill(question);
-        const image = await dropSideChatImage(composer, fileName);
-        if (recover) {
-          await gateway.deferNext(ask);
-        } else {
-          await capture("dropped.png");
-        }
-        expect(await thumbnails.locator("img").count()).toBe(1);
-        expect(
-          await page.locator(".agent-chat__composer-shell .chat-attachment-thumb").count(),
-        ).toBe(0);
-        await composer.press("Enter");
-        const original = await gateway.waitForRequest(ask);
-        expect(original.params).toMatchObject({
-          question,
-          attachments: [{ mimeType: "image/png", fileName, content: image }],
-        });
-        if (recover) {
-          await gateway.rejectDeferred(ask, {
-            code: "UNAVAILABLE",
-            message: "The selected model does not support image input.",
-            retryable: false,
-            details: { reason: "image-input-unsupported" },
-          });
-          await text(
-            "This Side chat model cannot read images. Choose an image-capable model, then retry.",
-          ).waitFor();
-          expect(await text("No utility model is configured for this session.").count()).toBe(0);
-          const retry = side.getByRole("button", { name: "Retry", exact: true });
-          expect(await retry.isEnabled()).toBe(true);
-          expect(await gateway.getRequests(ask)).toHaveLength(1);
-          await composer.fill("Keep my next question");
-          await capture("unsupported-image.png");
-          // The mock now represents the operator's recovered image-capable model.
-          await gateway.deferNext(ask);
-          await retry.click();
-          await expect.poll(async () => (await gateway.getRequests(ask)).length).toBe(2);
-          expect((await gateway.getRequests(ask))[1]?.params).toEqual(original.params);
-          const answer = "The image shows a sunny landscape.";
-          await gateway.resolveDeferred(ask, { answer, ts: 2 });
-          await text(answer).waitFor();
-          expect(await retry.count()).toBe(0);
-          expect(await composer.inputValue()).toBe("Keep my next question");
-          expect(await gateway.getRequests("sessions.companion.reset")).toEqual([]);
-          await capture("recovered-image.png");
-        } else {
-          await text("The next step is ready.").waitFor();
-          expect(
-            await side.locator(".chat-session-rail__composer .chat-attachment-thumb").count(),
-          ).toBe(0);
-        }
-        expect(await gateway.getRequests("chat.send")).toEqual([]);
-      });
-    },
-  );
-
-  it("opens composer image previews in Side chat and the main chat", async () => {
-    await withSideChat(async (_gateway, composer, page) => {
-      const capture = screenshot(page, "composer-image-preview", "disabled");
-      const image = await page.evaluate(() => {
-        const canvas = document.createElement("canvas");
-        canvas.width = 480;
-        canvas.height = 270;
-        const context = canvas.getContext("2d")!;
-        context.fillStyle = "#1f6feb";
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        context.fillStyle = "#ffffff";
-        context.font = "bold 40px sans-serif";
-        context.fillText("Composer preview", 64, 150);
-        return canvas.toDataURL("image/png").split(",")[1]!;
-      });
-      const openPreview = async (scope: Locator, fileName: string) => {
-        await scope.getByRole("button", { name: `Open image ${fileName}`, exact: true }).click();
-        const dialog = page.getByRole("dialog", { name: `Image preview: ${fileName}` });
-        await dialog.waitFor();
-        await page
-          .locator("openclaw-image-lightbox img")
-          .first()
-          .evaluate((element) => (element as HTMLImageElement).decode());
-        return dialog;
-      };
-
-      const side = page.locator("openclaw-chat-session-rail");
-      await dropSideChatImage(composer, "side-chat-preview.png", image);
-      await capture("side-chat-attached.png");
-      const sideDialog = await openPreview(side, "side-chat-preview.png");
-      await capture("side-chat-preview.png");
-      await page.keyboard.press("Escape");
-      await sideDialog.waitFor({ state: "detached" });
-      expect(await side.locator(".chat-attachment-thumb").count()).toBe(1);
-
-      const main = page.locator(".agent-chat__composer-shell");
-      await main.locator(".agent-chat__file-input").setInputFiles({
-        name: "main-chat-preview.png",
+  it("sends a picked image without a written question", async () => {
+    await withSideChat(async (gateway, composer, page) => {
+      const side = sideDraftPane(page);
+      const fileName = "image-only.png";
+      const image =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
+      await side.locator(".agent-chat__photo-input").setInputFiles({
+        name: fileName,
         mimeType: "image/png",
         buffer: Buffer.from(image, "base64"),
       });
-      const mainDialog = await openPreview(main, "main-chat-preview.png");
-      await capture("main-chat-preview.png");
-      await page.keyboard.press("Escape");
-      await mainDialog.waitFor({ state: "detached" });
-      expect(await main.locator(".chat-attachment-thumb").count()).toBe(1);
+      await side.locator('.chat-attachment-thumb[aria-busy="false"] img').waitFor();
+      expect(await composer.inputValue()).toBe("");
+      const send = side.locator(".chat-send-btn--send");
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      await send.click();
+      const request = await gateway.waitForRequest(ask);
+      expect(request.params).toMatchObject({
+        ...fork,
+        attachments: [{ mimeType: "image/png", fileName, content: image }],
+      });
+      expect(request.params).not.toHaveProperty("message");
+      expect(await gateway.getRequests(ask)).toHaveLength(1);
+    });
+  });
+
+  it("keeps a dropped image in the fork and sends it with its question", async () => {
+    await withSideChat(async (gateway, composer, page) => {
+      const fileName = "side.png";
+      const image = await dropSideChatImage(composer, fileName);
+      expect(await visibleChats(page).first().locator(".chat-attachment-thumb").count()).toBe(0);
+      await composer.fill("Describe this");
+      await composer.press("Enter");
+      expect((await gateway.waitForRequest(ask)).params).toMatchObject({
+        ...fork,
+        message: "Describe this",
+        attachments: [{ mimeType: "image/png", fileName, content: image }],
+      });
     });
   });
 
@@ -203,16 +114,13 @@ suite.define(() => {
       const plain = shortcut === "Enter";
       await withSideChat(
         async (gateway, composer, page) => {
-          const capture = plain ? screenshot(page, "chat-session-companion-composer") : undefined;
           const empty = plain ? await composerHeight(composer) : null;
-          await capture?.("empty.png");
           const initial = plain
             ? "Explain the next step and remaining checks. ".repeat(6).trim()
             : "Explain the next step.";
           const continuation = plain ? "Include the final verification." : "Include the checks.";
           await composer.fill(initial);
           if (empty !== null) {
-            await capture?.("wrapped.png");
             expect(await composer.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
             expect(await composerHeight(composer)).toBeGreaterThan(empty);
             await composer.press("End");
@@ -224,7 +132,6 @@ suite.define(() => {
           expect(await gateway.getRequests(ask)).toHaveLength(0);
           if (plain) {
             const confirmationConsumed = await confirmIme(composer, "");
-            await capture?.("ime-confirmation.png");
             expect(confirmationConsumed).toBe(false);
             expect(await composer.inputValue()).toBe(question);
             expect(await gateway.getRequests(ask)).toHaveLength(0);
@@ -232,11 +139,13 @@ suite.define(() => {
           }
           await composer.press(shortcut);
           const request = await gateway.waitForRequest(ask);
-          expect(request.params).toMatchObject({ question });
-          await expect.poll(() => composer.inputValue()).toBe("");
+          expect(request.params).toMatchObject({ ...fork, message: question });
+          await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+          await expect.poll(() => chatInputs(page).count()).toBe(2);
+          const created = chatInputs(page).last();
+          await expect.poll(() => created.inputValue()).toBe("");
           if (empty !== null) {
-            await expect.poll(() => composerHeight(composer)).toBe(empty);
-            await capture?.("cleared.png");
+            await expect.poll(() => composerHeight(created)).toBe(empty);
           }
         },
         plain ? "enter" : "modifier-enter",

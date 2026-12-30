@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as subagentState from "../../agents/subagents/registry/subagent-registry-state.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -48,6 +49,22 @@ function expectPreview(respond: RespondFn, payload: unknown) {
   expect(respond).toHaveBeenCalledWith(true, payload, undefined);
 }
 
+function observeTranscript(match: (row: sessionRows.MaterializedRow) => boolean) {
+  const published = createDeferred();
+  const publish = sessionRows.publishTranscriptFields;
+  const spy = vi
+    .spyOn(sessionRows, "publishTranscriptFields")
+    .mockImplementation((row, ...args) => {
+      const changed = publish(row, ...args);
+      if (match(row)) {
+        published.resolve();
+      }
+      return changed;
+    });
+  onTestFinished(() => spy.mockRestore());
+  return published.promise;
+}
+
 async function createPreviewContext(cfg: OpenClawConfig = {}, getRuntimeConfig = () => cfg) {
   const projection = await createSessionRowProjection({ cfg });
   onTestFinished(() => projection.dispose());
@@ -75,8 +92,7 @@ describe("controlUi.sessionPreview", () => {
         replaceSessionEntrySync(scope, entry);
         const previousRegistry = captureActivePluginRegistrySnapshot();
         const registry = createEmptyPluginRegistry();
-        const entered = createDeferred();
-        const release = createDeferred();
+        const gate = createEnteredGate();
         let holdOwnership = false;
         registry.agentHarnesses.push({
           pluginId: "preview-owner",
@@ -87,8 +103,7 @@ describe("controlUi.sessionPreview", () => {
             supports: () => ({ supported: true }),
             async resolveSessionRuntimeOwnershipAsync({ assertCurrent }) {
               if (holdOwnership) {
-                entered.resolve();
-                await release.promise;
+                await gate.hold();
               }
               assertCurrent();
               return undefined;
@@ -99,7 +114,7 @@ describe("controlUi.sessionPreview", () => {
           },
         });
         setActivePluginRegistry(registry);
-        const abort = () => release.resolve();
+        const abort = () => gate.release();
         signal.addEventListener("abort", abort, { once: true });
         let projection: Awaited<ReturnType<typeof createSessionRowProjection>> | undefined;
         let pending: Promise<void> | undefined;
@@ -119,9 +134,9 @@ describe("controlUi.sessionPreview", () => {
             );
             const winner = await Promise.race([
               pending.then(() => "response" as const),
-              entered.promise.then(() => "native ownership" as const),
+              gate.entered.then(() => "native ownership" as const),
             ]);
-            release.resolve();
+            gate.release();
             await pending;
             expectPreview(
               respond,
@@ -136,7 +151,7 @@ describe("controlUi.sessionPreview", () => {
           });
           expect(first).toBe("response");
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled(pending ? [pending] : []);
           projection?.dispose();
           restoreActivePluginRegistrySnapshot(previousRegistry);
@@ -245,26 +260,18 @@ describe("controlUi.sessionPreview", () => {
           messages: [{ message: { role: "user", content: `Title from ${agentId}` }, now: 42 }],
         });
       }
-      const publications = new Map([
-        ["main", createDeferred()],
-        ["research", createDeferred()],
-      ]);
-      const publishTranscriptFields = sessionRows.publishTranscriptFields;
-      const publication = vi
-        .spyOn(sessionRows, "publishTranscriptFields")
-        .mockImplementation((row, ...args) => {
-          const changed = publishTranscriptFields(row, ...args);
-          if (row.key === "global" && row.lastMessagePreview === `Title from ${row.agentId}`) {
-            publications.get(row.agentId)?.resolve();
-          }
-          return changed;
-        });
-      onTestFinished(() => publication.mockRestore());
+      const remaining = new Set(["main", "research"]);
+      const published = observeTranscript((row) => {
+        if (row.key === "global" && row.lastMessagePreview === `Title from ${row.agentId}`) {
+          remaining.delete(row.agentId);
+        }
+        return !remaining.size;
+      });
       const context = await createPreviewContext(cfg);
-      for (const agentId of publications.keys()) {
+      for (const agentId of ["main", "research"]) {
         requireSessionRowProjection(context).describe({ key: "global", agentId });
       }
-      await Promise.all([...publications.values()].map((completion) => completion.promise));
+      await published;
       const statements = observeHostDataSql();
       onTestFinished(() => statements.restore());
       for (const agentId of ["main", "research"]) {
@@ -286,7 +293,6 @@ describe("controlUi.sessionPreview", () => {
         );
       }
       expect(statements.queries).toEqual([]);
-      statements.restore();
     });
   });
 
@@ -316,24 +322,15 @@ describe("controlUi.sessionPreview", () => {
         updateMode: "none",
         messages: [{ message: { role: "user", content }, now: 1_786_000_000_000 }],
       });
-      const published = createDeferred();
-      const publishTranscriptFields = sessionRows.publishTranscriptFields;
-      const publication = vi
-        .spyOn(sessionRows, "publishTranscriptFields")
-        .mockImplementation((row, ...args) => {
-          const changed = publishTranscriptFields(row, ...args);
-          if (row.key === scope.sessionKey && row.lastMessagePreview) {
-            published.resolve();
-          }
-          return changed;
-        });
-      onTestFinished(() => publication.mockRestore());
+      const published = observeTranscript(
+        (row) => row.key === scope.sessionKey && Boolean(row.lastMessagePreview),
+      );
       const context = await createPreviewContext();
       requireSessionRowProjection(context).describe({
         key: scope.sessionKey,
         agentId: scope.agentId,
       });
-      await published.promise;
+      await published;
       const respond = vi.fn<RespondFn>();
       await preview(requestOptions({ sessionKey: " agent:main:research " }, respond, { context }));
 

@@ -5,12 +5,16 @@ import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensit
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { valid as validVersion } from "semver";
-import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi.js";
-import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
+import { sanitizeForLog, stripAnsi } from "../../packages/terminal-core/src/ansi-strip.js";
+import { isSensitiveArgvFlag } from "../config/redact-argv.js";
+import { REDACTED_SENTINEL } from "../config/redact-sentinel.js";
 import { isSecretRefShape } from "../config/redact-snapshot.secret-ref.js";
+import { isConfigTokenCountField } from "../config/sensitive-paths.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { UPDATE_CANDIDATE_STARTUP_FAILURES } from "../infra/update-preflight-details.js";
 import { tokenizeConcreteConfigPath } from "../shared/dot-path.js";
+import { readPublicSupportCauses } from "./diagnostic-support-causes.js";
+import { createSupportKeyChecker } from "./diagnostic-support-key-check.js";
 import { replaceRedactPattern } from "./redact-pattern-runtime.js";
 import { AWS_SECRET_ACCESS_KEY_MATCHER, VENDOR_TOKEN_REDACT_PATTERNS } from "./redact-patterns.js";
 import { redactSensitiveText, redactText, resolveRedactOptions } from "./redact.js";
@@ -23,14 +27,28 @@ const IDENTIFIER_SUPPORT_FIELD_RE =
   /(?:account[-_]?id|chat[-_]?id|conversation[-_]?id|email|message[-_]?id|phone|thread[-_]?id|user[-_]?id|username)/iu;
 const PRIVATE_MAP_SUPPORT_FIELD_RE =
   /^(?:accounts|chats|conversations|dms|messages|threads|users)$/iu;
+const CHANNEL_PRIVATE_MAP_RE =
+  /^(?:aliases|channelRules|channels|clubRules|direct|dms|friends|groups|guilds|mentionAliases|peers|rooms|teams|toolsBySender|topics)$/u;
+const CHANNEL_PRIVATE_FIELD_RE =
+  /^(?:account|accountSid|accountUuid|allowIn|allowedChannels|allowedShips|apiUser|approvers|autoJoinAllowlist|botDisplayName|botUser|channel|channelId|defaultAccount|defaultAuthorizedShips|defaultTo|denyIn|deviceId|deviceName|displayName|dmAllowRoles|dmAllowlist|followUsers|fromNumber|groupChannels|groupInviteAllowlist|guildId|handle|messagingServiceSid|name|nick|ownerShip|profile|reactionAllowlist|realname|replySignature|repo|section|sessionFilter|ship|slug|to|workspace)$/u;
+const CHANNEL_PUBLIC_PARENT_RE = /^(?:failureRoute|slashCommand)$/u;
+const RAW_PATH_RE = /((?:config (?:change|hot|reload:)|changedPaths=).{0,9999}?)(channels[.[].*)/su;
+const CHANNEL_CONFIG_PATH_RE = new RegExp(
+  String.raw`\b(channels(?:\.[\w-]+|\["(?:[^"\\\n]|\\.)+"\]))` +
+    String.raw`(?!(?<!modelByChannel)(?:\.(?:\*|(?!(?:${PRIVATE_MAP_SUPPORT_FIELD_RE.source.slice(1, -1)}|${CHANNEL_PRIVATE_MAP_RE.source.slice(1, -1)})(?:\[|\.[^\n*]))[A-Za-z]+))+(?:[\s=,;)"'\x60!?>|]|[.:](?:\s|$)|$))` +
+    String.raw`(?:(\.[A-Za-z][A-Za-z-]*)(?=\.[^\n]|\[)|(?=\[|\.\S|(?<=modelByChannel)\.\s))` +
+    String.raw`(?:(?:\.[A-Za-z_$][\w$:-]*|\["(?:[^"\\\n]|\\.)*"\]|\[\d+\])+(?=:\s(?:[Ee]mpty|[Ee]xpected|[Ii]nvalid|Legacy|[Mm]issing|[Mm]ust|[Rr]equired|[Tt]oo|[Uu]nknown|[Uu]nrecognized)\b)|[^\n]*)`,
+  "gu",
+);
+const UNKNOWN_SETTING_NAMES_RE =
+  /(?<!(?:(?:^|[\s,;(])(?!channels\b)[\w-]+(?:\.[\w-]+|\[\d+\])+|(?:^|\n|\): |[;,] )(?:- )?(?!channels\b)[\w-]+): (?:must not have )?)\b((?:additional properties|unrecognized keys?): )(?:"[^"\n]*"(?:, "[^"\n]*")*(?=[;)\n]|, [\w.-]+: |$)|[^\n]*)/giu;
 const CONFIG_PRIVATE_FIELD_RE =
   /(?:allow[-_]?from|allow[-_]?to|deny[-_]?from|deny[-_]?to|blocked[-_]?from|blocked[-_]?users|owner[-_]?id|sender[-_]?id|recipient[-_]?id)/iu;
 const SENSITIVE_COMMAND_ARG_RE =
-  /^--(?:aws[-_]?secret[-_]?access[-_]?key|awsSecretAccessKey|SecretAccessKey|api[-_]?key|hook[-_]?token|password|password-file|passwd|secret|token)(?:=.*)?$/iu;
+  /^--(?:aws[-_]?secret[-_]?access[-_]?key|awsSecretAccessKey|SecretAccessKey|api[-_]?key|hook[-_]?token|password|password-file|passwd|secret|token)$/iu;
 const BASIC_AUTH_RE = /\bBasic\s+[A-Za-z0-9+/]+={0,2}/giu;
 const COOKIE_HEADER_RE = /\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/giu;
 const AWS_ACCESS_KEY_ID_RE = /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/gu;
-// Reuse canonical matcher fast paths; AWS keeps its support-specific full mask below.
 const vendorTokenPatterns = resolveRedactOptions({
   patterns: VENDOR_TOKEN_REDACT_PATTERNS,
 }).patterns.filter((pattern) => pattern !== AWS_SECRET_ACCESS_KEY_MATCHER);
@@ -41,9 +59,10 @@ const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu;
 const MATRIX_USER_ID_RE = /@[A-Za-z0-9._=-]+:[A-Za-z0-9.-]+/gu;
 const MATRIX_ROOM_ID_RE = /![A-Za-z0-9._=-]+:[A-Za-z0-9.-]+/gu;
 const MATRIX_EVENT_ID_RE = /\$[A-Za-z0-9_-]{16,}/gu;
-// Public OpenClaw package references must remain usable in repair commands.
 const HANDLE_RE = /(^|[^\w:/])@(?!openclaw\/[a-z0-9])[A-Za-z0-9_]{5,}\b(?!\.)/gu;
-const LONG_DECIMAL_ID_RE = /\b\d{9,}\b/gu;
+const LONG_DECIMAL_ID_RE = /\b\d{9,}(?:\.\d{6})?\b/gu;
+const CHANNEL_ID_RE =
+  /(?<![A-Za-z0-9])(?:[0-9A-F]{32}|(?:(?:c2c|channel|direct|group|team|user):|(?<=\bslack:(?:[\w.%:-]{0,80}:)?))(?:[0-9A-Fa-f]{32}|[uwcdgt](?=[a-z]{0,11}\d)[a-z0-9]{8,12}(?![_-]))|ROBOT1\.0_[\w.!+/=-]+|o[ucmn]_[0-9a-z]{32}|npub1[02-9ac-hj-np-z]{58}|(?<![_-])(?=[UWCDGT][A-Z]{0,11}\d)(?<!\bsha(?:1|256|384|512)-[A-Za-z0-9+/]{0,88})[A-Z0-9]{9,13}(?![_-]))(?![A-Za-z0-9])/gu;
 const MAX_SUPPORT_STRING_LENGTH = 2000;
 const MAX_SUPPORT_SNAPSHOT_DEPTH = 10;
 const MAX_SUPPORT_ARRAY_ITEMS = 1000;
@@ -51,13 +70,11 @@ const MAX_SUPPORT_OBJECT_ENTRIES = 1000;
 const DEFAULT_TRUNCATION_SUFFIX = "...<truncated>";
 const TRUNCATED_SUPPORT_FIELD = "<truncated>";
 
-/** Context needed to redact paths and environment-derived private prefixes. */
 export type SupportRedactionContext = {
   env: NodeJS.ProcessEnv;
   stateDir: string;
-  /** Shared only within one export; raw identifiers and their mapping never leave memory. */
+  redactRelativePaths?: boolean;
   identifierKeys?: Map<string, string>;
-  /** Exporters supply schema classification without adding it to shared logging's closure. */
   redactConfigPathSegment?: (parentParts: readonly string[], segment: string) => string;
 };
 
@@ -76,6 +93,8 @@ type SupportObjectEntry = {
   key: string;
   value: unknown;
 };
+
+const isUnchangedSupportKey = createSupportKeyChecker(redactTextForSupport);
 
 function isPrivateSupportField(key: string): boolean {
   return (
@@ -102,8 +121,7 @@ function sanitizeSupportKey(
   redaction: SupportRedactionContext,
   privateMap: boolean,
 ): string {
-  // Reserve the placeholder namespace so literal keys cannot overwrite redacted entries.
-  if (!privateMap && !key.startsWith("<identifier#") && redactTextForSupport(key) === key) {
+  if (!privateMap && !key.startsWith("<identifier#") && isUnchangedSupportKey(key, redaction)) {
     return key;
   }
   const identifiers = (redaction.identifierKeys ??= new Map<string, string>());
@@ -113,6 +131,14 @@ function sanitizeSupportKey(
     identifiers.set(key, placeholder);
   }
   return placeholder;
+}
+
+function isPrivateChannelKey(parent: string, key: string): boolean {
+  return CHANNEL_PRIVATE_MAP_RE.test(parent)
+    ? key !== "*"
+    : PRIVATE_MAP_SUPPORT_FIELD_RE.test(parent) ||
+        (!/^(?:modelByChannel|personas|providers|stickerSets)$/u.test(parent) &&
+          /[^A-Za-z*]/u.test(key));
 }
 
 function createSupportRecord(): Record<string, unknown> {
@@ -175,7 +201,25 @@ function isWindowsAbsolutePath(value: string): boolean {
   return /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(value);
 }
 
+let cachedPathRedactionPrefixes:
+  | { inputs: readonly (string | undefined)[]; prefixes: PathRedactionPrefix[] }
+  | undefined;
+
 function pathRedactionPrefixes(options: SupportRedactionContext): PathRedactionPrefix[] {
+  const inputs = [options.stateDir, options.env.HOME, options.env.USERPROFILE];
+  if (inputs.some((value) => value && !path.isAbsolute(value) && !isWindowsAbsolutePath(value))) {
+    return buildPathRedactionPrefixes(options);
+  }
+  const cached = cachedPathRedactionPrefixes;
+  if (cached && inputs.every((value, index) => value === cached.inputs[index])) {
+    return cached.prefixes;
+  }
+  const prefixes = buildPathRedactionPrefixes(options);
+  cachedPathRedactionPrefixes = { inputs, prefixes };
+  return prefixes;
+}
+
+function buildPathRedactionPrefixes(options: SupportRedactionContext): PathRedactionPrefix[] {
   const prefixes = new Map<string, PathRedactionPrefix>();
   for (const [value, label] of [
     [options.stateDir, "$OPENCLAW_STATE_DIR"],
@@ -206,20 +250,15 @@ function pathCandidates(file: string): string[] {
   }
   const resolved = path.win32.resolve(file);
   const candidates = [resolved, resolved.replaceAll("\\", "/")];
-  // path.win32.resolve preserves "\\?\" / "\\.\" namespace markers, but configured
-  // prefixes never carry them; also match the unmarked spelling when one exists.
   const marker = WINDOWS_NAMESPACE_MARKER_RE.exec(file);
   if (marker) {
     const stripped = file.slice(marker[0].length);
     let unmarked: string | undefined;
     if (/^UNC[\\/]/iu.test(stripped)) {
-      // "\\?\UNC\server\share" spells "\\server\share" without the marker.
       unmarked = path.win32.resolve(`\\\\${stripped.slice(4)}`);
     } else if (/^[A-Za-z]:[\\/]/u.test(stripped)) {
       unmarked = path.win32.resolve(stripped);
     }
-    // Device paths ("\\.\pipe\...") and other suffixes without an absolute
-    // unmarked spelling must not be resolved against the working directory.
     if (unmarked !== undefined) {
       candidates.push(unmarked, unmarked.replaceAll("\\", "/"));
     }
@@ -271,16 +310,11 @@ export function redactPathForSupport(
   return redactSensitiveText(candidates[0] ?? file, { mode: "tools" });
 }
 
-// Win32 namespace markers ("\\?\" extended-length, "\\.\" device) can precede a known
-// path prefix in raw fs error text; they must be redacted together with the path they decorate.
 const WINDOWS_NAMESPACE_MARKER_RE = /^\\\\[?.][\\/]/u;
 const WINDOWS_NAMESPACE_MARKER_LENGTH = 4;
 
 function namespaceMarkerLengthBefore(value: string, endIndex: number): number {
   const start = endIndex - WINDOWS_NAMESPACE_MARKER_LENGTH;
-  if (start < 0) {
-    return 0;
-  }
   return WINDOWS_NAMESPACE_MARKER_RE.test(value.slice(start, endIndex))
     ? WINDOWS_NAMESPACE_MARKER_LENGTH
     : 0;
@@ -297,8 +331,6 @@ function replaceKnownPathPrefix(value: string, prefix: PathRedactionPrefix): str
       next += value.slice(offset);
       break;
     }
-    // Consume a Win32 namespace marker directly preceding the matched prefix so it is
-    // not left orphaned in front of the replacement label.
     next += value.slice(offset, index - namespaceMarkerLengthBefore(value, index));
     next += prefix.label;
     offset = index + prefix.prefix.length;
@@ -323,31 +355,39 @@ export function redactTextForSupport(value: string): string {
     .replace(COOKIE_HEADER_RE, "$1: <redacted>")
     .replace(AWS_ACCESS_KEY_ID_RE, "<redacted-aws-key>")
     .replace(JWT_RE, "<redacted-jwt>");
-  // Whole vendor tokens precede bare keys; field masking must not consume the full support mask.
   const credentialsRedacted = replaceRedactPattern(
     redactText(redacted, vendorTokenPatterns, { fullContext: true }),
     AWS_SECRET_ACCESS_KEY_MATCHER,
     () => "<redacted-aws-secret-key>",
   );
-  return (
-    redactSensitiveText(credentialsRedacted, { mode: "tools" })
-      .replace(URL_USERINFO_RE, (_match, scheme: string, _username: string, password?: string) =>
-        password ? `${scheme}<redacted>:<redacted>@` : `${scheme}<redacted>@`,
-      )
-      .replace(URL_PARAM_RE, (match, prefix: string, key: string) =>
-        isSensitiveUrlQueryParamName(key) ? `${prefix}${key}=<redacted>` : match,
-      )
-      .replace(MATRIX_USER_ID_RE, "<redacted-matrix-user>")
-      .replace(MATRIX_ROOM_ID_RE, "<redacted-matrix-room>")
-      // Saved support artifacts can pass through redaction again; preserve our exact path marker.
-      .replace(MATRIX_EVENT_ID_RE, (eventId) =>
-        eventId === "$OPENCLAW_STATE_DIR" ? eventId : "<redacted-matrix-event>",
-      )
-      .replace(EMAIL_RE, "<redacted-email>")
-      .replace(HANDLE_RE, "$1<redacted-handle>")
-      .replace(LONG_DECIMAL_ID_RE, "<redacted-id>")
-  );
+  return redactSensitiveText(credentialsRedacted, { mode: "tools" })
+    .replace(URL_USERINFO_RE, (_match, scheme: string, _username: string, password?: string) =>
+      password ? `${scheme}<redacted>:<redacted>@` : `${scheme}<redacted>@`,
+    )
+    .replace(URL_PARAM_RE, (match, prefix: string, key: string) =>
+      isSensitiveUrlQueryParamName(key) ? `${prefix}${key}=<redacted>` : match,
+    )
+    .replace(MATRIX_USER_ID_RE, "<redacted-matrix-user>")
+    .replace(MATRIX_ROOM_ID_RE, "<redacted-matrix-room>")
+    .replace(MATRIX_EVENT_ID_RE, (eventId) =>
+      eventId === "$OPENCLAW_STATE_DIR" ? eventId : "<redacted-matrix-event>",
+    )
+    .replace(EMAIL_RE, "<redacted-email>")
+    .replace(HANDLE_RE, "$1<redacted-handle>")
+    .replace(CHANNEL_ID_RE, "<redacted-id>")
+    .replace(LONG_DECIMAL_ID_RE, "<redacted-id>");
 }
+
+export const hideConfigNames = (
+  value: string,
+  redaction: SupportRedactionContext,
+  rawPaths = RAW_PATH_RE,
+): string =>
+  redactKnownPathPrefixesForSupport(value, redaction)
+    .replace(UNKNOWN_SETTING_NAMES_RE, "$1<redacted>")
+    .replace(/(\bchannels\.\w+\.defaultAccount=)"[^\n]*"/gu, "$1<redacted>")
+    .replace(rawPaths, (_, before, tail) => before + tail.replace(/:\s+|(?<=\.\*)\s+|\n/gu, ":"))
+    .replace(CHANNEL_CONFIG_PATH_RE, "$1$2.<redacted>");
 
 export function redactSupportString(
   value: string,
@@ -366,7 +406,6 @@ export function redactSupportString(
   return `${truncateUtf16Safe(pathRedacted, maxLength)}${truncationSuffix}`;
 }
 
-/** One diagnostic line; paths never expose private suffixes in public reports. */
 export function redactSupportDiagnosticLine(
   value: string,
   context: SupportRedactionContext,
@@ -378,26 +417,28 @@ export function redactSupportDiagnosticLine(
       .find((line) => line.trim()) ?? "",
   );
   const redacted = redactSupportString(first, context, { maxLength: Number.MAX_SAFE_INTEGER });
-  // Paths may contain spaces and quotes; neither can safely mark the end of private text.
-  // Retain the diagnostic prefix and redact the rest rather than guess.
   const paths = redacted.replace(
-    /["'`]?(?:file:\/\/|\$OPENCLAW_STATE_DIR|(?:^|(?<=[\s=(:["'`]))(?:~[\\/]|[A-Za-z]:[\\/]|\/+|\\+)).*/gu,
+    context.redactRelativePaths
+      ? /^.*[\\/].*/u
+      : /["'`]?(?:file:\/\/|\$OPENCLAW_STATE_DIR|(?:^|(?<=[\s=(:["'`]))(?:~[\\/]|[A-Za-z]:[\\/]|\/+|\\+)).*/gu,
     "[redacted-path]",
   );
   const commandRedacted = paths.replace(
     /\b(?:Command failed:|command (?:sh|cmd|powershell|bash)\b).*/giu,
     "[redacted-command]",
   );
-  // Loader errors lead with a library path, and can arrive as a later worker cause.
-  // Retain only the numeric ABI requirement before either boundary removes it.
   const missingGlibc = /\bversion [`'"](GLIBC_\d{1,3}(?:\.\d{1,3}){1,2})['"] not found\b/u.exec(
     value,
   )?.[1];
-  const diagnostic =
-    missingGlibc && !commandRedacted.includes(`${missingGlibc} not found`)
-      ? `${missingGlibc} not found; ${commandRedacted.trim()}`
-      : commandRedacted.trim();
-  return truncateUtf16Safe(diagnostic, maxLength);
+  const kept = commandRedacted.trim();
+  const causes = [
+    ...(missingGlibc ? [`${missingGlibc} not found`] : []),
+    ...readPublicSupportCauses(stripAnsi(value)),
+  ].filter(
+    (cause, index, all) =>
+      all.indexOf(cause) === index && !kept.toLowerCase().includes(cause.toLowerCase()),
+  );
+  return truncateUtf16Safe([...causes, kept].filter(Boolean).join("; "), maxLength);
 }
 
 const PUBLIC_ERROR_CODES = new Set([
@@ -429,12 +470,10 @@ const PUBLIC_ERROR_CODES = new Set([
   "SQLITE_FULL",
 ]);
 
-/** Error-code syntax alone cannot distinguish private identifiers from known errors. */
 export function normalizeSupportDiagnosticErrorCode(value: string | undefined): string | undefined {
   return value && PUBLIC_ERROR_CODES.has(value) ? value : undefined;
 }
 
-/** Custom SemVer labels can contain private project or host names. */
 export function redactPublicSupportVersion(version: string): string {
   return version === "unknown" ||
     version === "unspecified" ||
@@ -444,7 +483,6 @@ export function redactPublicSupportVersion(version: string): string {
     : "[redacted-version]";
 }
 
-/** Validation paths may include operator-defined keys at any depth. */
 export function redactPublicSupportConfigKey(
   value: string,
   redactSegment?: SupportRedactionContext["redactConfigPathSegment"],
@@ -480,7 +518,6 @@ const CONFIG_TYPE_ISSUE = new RegExp(
   "u",
 );
 
-/** Only validator vocabulary and this known retired field leave private diagnostics. */
 export function publicConfigIssueMessage(issue: { path: string; message: string }): string {
   const type = CONFIG_TYPE_ISSUE.exec(issue.message);
   if (type) {
@@ -491,16 +528,13 @@ export function publicConfigIssueMessage(issue: { path: string; message: string 
   }
   if (/^(?:Unrecognized keys?: |unrecognized key )/u.test(issue.message)) {
     const retired =
-      issue.path === "skills.workshop" &&
-      /^(?:Unrecognized key: "approvalPolicy"|unrecognized key approvalPolicy)$/u.test(
-        issue.message,
-      );
-    return `unrecognized key ${retired ? "approvalPolicy" : "<key>"}`;
+      issue.path === "skills" &&
+      /^(?:Unrecognized key: "workshop"|unrecognized key workshop)$/u.test(issue.message);
+    return `unrecognized key ${retired ? "workshop" : "<key>"}`;
   }
   return "Invalid configuration field";
 }
 
-/** Protocol-1 admission and startup diagnostics carry bounded field lines. */
 export function parsePublicConfigDiagnosticLines(
   value: string,
 ): Array<{ path: string; message: string }> {
@@ -516,7 +550,6 @@ export function parsePublicConfigDiagnosticLines(
   });
 }
 
-/** Public diagnostics expose recognized causes, never arbitrary prose or executable arguments. */
 export function redactPublicSupportDiagnosticLine(
   value: string,
   context: SupportRedactionContext,
@@ -543,8 +576,6 @@ export function redactPublicSupportDiagnosticLine(
       line,
     )?.[1];
   if (gatewayStatus) {
-    // Startup phases and profile arguments can contain private text. Publish only
-    // the closed service status and canonical read-only recovery advice.
     return `Gateway readiness was not verified; service status: ${gatewayStatus}. Check openclaw gateway status --deep.`;
   }
   if (
@@ -554,8 +585,6 @@ export function redactPublicSupportDiagnosticLine(
   ) {
     return line;
   }
-  // Package drift reports carry only a bounded relative entry and closed field names,
-  // never contents, hash values, absolute installation paths, or arbitrary error prose.
   const packageEntry =
     /^Package rollback entry "([A-Za-z0-9_@.+/-]{1,90})": fields=((?:added|removed|dev:ino|mode|uid|gid|nlink|size|mtimeNs|ctimeNs|target|sha256)(?:,(?:dev:ino|mode|uid|gid|nlink|size|mtimeNs|ctimeNs|target|sha256))*)$/u.exec(
       line,
@@ -589,6 +618,7 @@ export function redactPublicSupportDiagnosticLine(
       "managed update handoff control input closed",
       "managed update ownership transfer failed",
       "requester-revoked",
+      "interrupted",
       "Doctor could not enter maintenance. An agent database is in use. Stop the Gateway and other OpenClaw processes or reboot, then rerun openclaw doctor --fix.",
     ].includes(line)
   ) {
@@ -635,12 +665,7 @@ export function redactPublicSupportDiagnosticLine(
   const codes = (lines.match(/\b[A-Z][A-Z0-9_]+\b/gu) ?? []).filter((code) =>
     normalizeSupportDiagnosticErrorCode(code),
   );
-  const causes = (
-    lines.match(
-      /\b(?:GLIBC_\d{1,3}(?:\.\d{1,3}){1,2} not found|[Cc]onnection (?:refused|closed|timed out)|[Pp]ermission denied|[Nn]o space left on device|MCP error -?\d{1,5}|HTTP [1-5]\d{2}|Invalid package dist content inventory|SQLite (?:snapshot (?:hash|size) mismatch|file generation (?:changed while reading|did not stabilize)|source did not stabilize|WAL commit (?:header is unavailable or changing|publication could not be verified))|Package rollback (?:launcher backup changed|verification (?:timed out|failed))|attempt state write refused|sentinel transaction (?:refused|unavailable)|pipe closed|managed update handoff (?:exited before (?:responding|signaling readiness)|did not (?:respond|signal readiness)))\b/gu,
-    ) ?? []
-  ).map((cause) => cause.replace(/^permission denied$/u, "Permission denied"));
-  // Candidate admission's existing text protocol carries only these fixed validation lines.
+  const causes = readPublicSupportCauses(lines);
   const configFields = parsePublicConfigDiagnosticLines(value).map(
     (issue) =>
       `${redactPublicSupportConfigKey(issue.path, context.redactConfigPathSegment)}: ${issue.message}`,
@@ -651,28 +676,26 @@ export function redactPublicSupportDiagnosticLine(
   );
 }
 
-function sanitizeCommandArguments(args: unknown[], redaction: SupportRedactionContext): unknown[] {
+function sanitizeCommandArguments(args: unknown[], sanitize: (arg: unknown) => unknown): unknown[] {
   let redactNext = false;
   return args.map((arg) => {
-    if (typeof arg !== "string") {
-      return sanitizeSupportSnapshotValue(arg, redaction);
-    }
     if (redactNext) {
       redactNext = false;
-      return "<redacted>";
+      return typeof arg === "string" ? "<redacted>" : sanitize(arg);
     }
-    if (SENSITIVE_COMMAND_ARG_RE.test(arg)) {
-      const hasInlineValue = arg.includes("=");
-      if (!hasInlineValue) {
-        redactNext = true;
-      }
-      return hasInlineValue ? arg.replace(/[=].*/u, "=<redacted>") : arg;
+    if (typeof arg !== "string") {
+      return sanitize(arg);
     }
-    return redactSupportString(arg, redaction);
+    const equalsIndex = arg.indexOf("=");
+    const flag = equalsIndex < 0 ? arg : arg.slice(0, equalsIndex);
+    if (isSensitiveArgvFlag(flag) || SENSITIVE_COMMAND_ARG_RE.test(flag)) {
+      redactNext = equalsIndex < 0;
+      return redactNext ? arg : `${flag}=<redacted>`;
+    }
+    return sanitize(arg);
   });
 }
 
-/** Sanitizes general diagnostic snapshots while keeping bounded object/array structure. */
 export function sanitizeSupportSnapshotValue(
   value: unknown,
   redaction: SupportRedactionContext,
@@ -682,7 +705,6 @@ export function sanitizeSupportSnapshotValue(
   return sanitizeSupportValue(value, redaction, key, depth, false);
 }
 
-/** Sanitizes config-shaped values with stricter private field handling. */
 export function sanitizeSupportConfigValue(
   value: unknown,
   redaction: SupportRedactionContext,
@@ -697,19 +719,27 @@ function sanitizeSupportValue(
   redaction: SupportRedactionContext,
   key: string,
   depth: number,
-  config: boolean,
+  config: boolean | "channel",
 ): unknown {
   if (value == null || typeof value === "boolean") {
     return value;
   }
-  const privateField = isPrivateSupportField(key) || (config && CONFIG_PRIVATE_FIELD_RE.test(key));
+  const privateField =
+    isPrivateSupportField(key) ||
+    (config && CONFIG_PRIVATE_FIELD_RE.test(key)) ||
+    (config === "channel" &&
+      value !== "" &&
+      (CHANNEL_PRIVATE_FIELD_RE.test(key) ||
+        (/^(?:channels|users)$/u.test(key) && !asOptionalRecord(value))));
   if (typeof value === "number") {
-    return privateField ? "<redacted>" : value;
+    const isModelLimit = config && (key === "contextWindow" || isConfigTokenCountField(key));
+    return privateField && !isModelLimit ? "<redacted>" : value;
   }
   if (typeof value === "string") {
+    const rawPaths = key === "path" ? /^()(channels[.[][\s\S]*)/u : undefined;
     return privateField || (config && value === REDACTED_SENTINEL)
       ? "<redacted>"
-      : redactSupportString(value, redaction);
+      : redactSupportString(hideConfigNames(value, redaction, rawPaths), redaction);
   }
   if (depth >= MAX_SUPPORT_SNAPSHOT_DEPTH) {
     return "<truncated>";
@@ -723,10 +753,12 @@ function sanitizeSupportValue(
     }
     const count = value.length;
     const items = value.slice(0, MAX_SUPPORT_ARRAY_ITEMS);
+    const sanitizeItem = (entry: unknown) =>
+      sanitizeSupportValue(entry, redaction, key, depth + 1, config);
     return supportArrayResult(
-      !config && key === "programArguments"
-        ? sanitizeCommandArguments(items, redaction)
-        : items.map((entry) => sanitizeSupportValue(entry, redaction, key, depth + 1, config)),
+      config || key === "programArguments"
+        ? sanitizeCommandArguments(items, sanitizeItem)
+        : items.map(sanitizeItem),
       count,
     );
   }
@@ -743,12 +775,24 @@ function sanitizeSupportValue(
   }
   const sanitized = createSupportRecord();
   const { count, entries } = limitedSupportObjectEntries(record);
+  const entryConfig = config && depth === 1 && key === "channels" ? "channel" : config;
+  const mapEntry = config === "channel" && (key === "accounts" || CHANNEL_PRIVATE_MAP_RE.test(key));
+  const modelOverrides = config === "channel" && depth === 2 && key === "modelByChannel";
   for (const { key: entryKey, value: entryValue } of entries) {
-    const outputKey = sanitizeSupportKey(entryKey, redaction, privateMap);
+    const named = mapEntry || (entryConfig !== config && entryKey !== "modelByChannel");
+    const chatSettings = mapEntry && key !== "accounts" && asOptionalRecord(entryValue);
+    const entryName = named && !Array.isArray(entryValue) ? `#${entryKey}` : entryKey;
+    const namedEntry = chatSettings ? "" : entryName;
+    const isTarget = key === "agentSession" && entryKey === "target";
+    const aliasTarget = isTarget || (mapEntry && /aliases$/iu.test(key)) ? "to" : namedEntry;
+    const publicValue = CHANNEL_PUBLIC_PARENT_RE.test(key) && /^(?:channel|name)$/u.test(entryKey);
+    const childKey = modelOverrides ? "channels" : publicValue ? `#${entryKey}` : aliasTarget;
+    const privateKey = config === "channel" ? isPrivateChannelKey(key, entryKey) : privateMap;
+    const outputKey = sanitizeSupportKey(entryKey, redaction, privateKey);
     sanitized[outputKey] =
       !config && isPrivateSupportField(entryKey)
         ? "<redacted>"
-        : sanitizeSupportValue(entryValue, redaction, entryKey, depth + 1, config);
+        : sanitizeSupportValue(entryValue, redaction, childKey, depth + 1, entryConfig);
   }
   addTruncationMetadata(sanitized, count);
   return sanitized;

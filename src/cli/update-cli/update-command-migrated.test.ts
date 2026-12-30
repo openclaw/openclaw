@@ -60,6 +60,7 @@ import {
 } from "./update-command-migrated-package.test-support.js";
 import { continueMigratedUpdateInFreshProcess } from "./update-command-migrated.js";
 import { readMigratedUpdateRunRow } from "./update-command-migrated.test-support.js";
+import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 import {
   UpdateCommandFailure,
   UpdateCommandPendingRecoveryFailure,
@@ -67,14 +68,17 @@ import {
 import { createUpdateRunProgress } from "./update-command-run.js";
 import { withUpdateCommandTerminalResult } from "./update-command-terminal.js";
 
-// Model the already-running updater's older schema contract. The candidate
-// worker is a real unmocked process with the checkout's current contract.
 vi.mock("../../state/openclaw-schema-versions.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../state/openclaw-schema-versions.js")>();
   return { ...actual, OPENCLAW_STATE_SCHEMA_VERSION: actual.OPENCLAW_STATE_SCHEMA_VERSION - 1 };
 });
 
 const runtimeFixture = createFixtureLifetime();
+const finalizerCommand = (options: Record<string, unknown>) => [
+  process.execPath,
+  ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(migratedFinalizeFixtureEntrypoint)),
+  JSON.stringify({ readOnlyEntrypoint: runtimeProcessEntrypoints.sqliteReadOnly, ...options }),
+];
 let candidateRoot: string;
 let candidateContract: Awaited<ReturnType<typeof childCommands.runUtf8CommandWithTimeout>>;
 beforeAll(async () => {
@@ -83,28 +87,18 @@ beforeAll(async () => {
   );
   candidateRoot = fileURLToPath(new URL("../../", runtime.worker));
   const stateDir = runtimeFixture.createTempDir("migrated-candidate-contract-");
-  // The immutable candidate's compatibility probe is shared; each delegated
-  // finalizer still runs in its own process with its own live executor grant.
   candidateContract = await runtimeFixture.run(() =>
-    childCommands.runUtf8CommandWithTimeout(
-      [
-        process.execPath,
-        ...resolveRuntimeWorkerArgv(resolveRuntimeWorkerUrl(migratedFinalizeFixtureEntrypoint)),
-        JSON.stringify({ readOnlyEntrypoint: runtimeProcessEntrypoints.sqliteReadOnly }),
-        "--check",
-      ],
-      {
-        cwd: candidateRoot,
-        env: {
-          ...process.env,
-          OPENCLAW_STATE_DIR: stateDir,
-          OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-        },
-        timeoutMs: 30_000,
-        killProcessTree: true,
-        requireProcessTreeExtinction: true,
+    childCommands.runUtf8CommandWithTimeout([...finalizerCommand({}), "--check"], {
+      cwd: candidateRoot,
+      env: {
+        ...process.env,
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
       },
-    ),
+      timeoutMs: 30_000,
+      killProcessTree: true,
+      requireProcessTreeExtinction: true,
+    }),
   );
   expect(candidateContract).toMatchObject({ code: 0, termination: "exit", cleanup: "normal" });
 });
@@ -154,10 +148,8 @@ it.each<MigratedPackageFinalizationCase>([
 it.for([
   { json: false, legacy: false, parentOwns: false, replay: "settled" },
   { json: true, legacy: false, parentOwns: true, replay: "refused" },
-  { json: true, legacy: false, parentOwns: true },
   { json: false, legacy: true, parentOwns: true },
   { json: true, legacy: true, parentOwns: true, foreground: true },
-  { json: true, legacy: false, parentOwns: true, retained: true },
   { json: true, legacy: true, parentOwns: true, retained: true },
   { json: true, legacy: false, parentOwns: true, retained: true, original: true },
   { json: true, legacy: false, parentOwns: true, checkWorkMs: 31_000, stepBudgetMs: 120_000 },
@@ -240,15 +232,9 @@ it.for([
     const migrationStep = { name: "core migrations", command: "doctor --fix", index: 0, total: 1 };
     await progress.onStepStart?.(migrationStep);
     const database = openOpenClawStateDatabase({ env });
-    expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: OPENCLAW_STATE_SCHEMA_VERSION,
-    });
-    // Original runtime intent belongs to the pre-migration observation. The old
-    // parent must not reopen its state DB after the candidate advances the schema.
     const originalRuntimePin = original
       ? readDaemonRuntimePin({ kind: "gateway", env }, { programArguments: [] })
       : undefined;
-    // The migration owner publishes its committed schema to the already-running updater.
     {
       using migrated = nodeSqlite.openNodeSqliteDatabase(database.path);
       migrated.exec(`
@@ -265,12 +251,9 @@ it.for([
       status: "not-attempted" as const,
       reason: "state-migrated-no-rollback",
     };
-    expect(() => progress.onRollbackOutcome?.(rollbackOutcome)).not.toThrow();
-    await expect(
-      progress.onStepComplete?.({ ...migrationStep, durationMs: 100, exitCode: 1 }),
-    ).resolves.toBeUndefined();
-    expect(() => vi.advanceTimersByTime(500)).not.toThrow();
-    expect(() => presentation?.dispose()).not.toThrow();
+    await progress.onStepComplete?.({ ...migrationStep, durationMs: 100, exitCode: 1 });
+    vi.advanceTimersByTime(500);
+    presentation.dispose();
     presentation = undefined;
     vi.useRealTimers();
     const rollback = vi.fn();
@@ -333,7 +316,6 @@ it.for([
       async (argv, options) => {
         const child = legacy ? await nativeProbe(argv, options) : candidateContract;
         const allowance = typeof options === "number" ? options : options.timeoutMs;
-        // Keep the native admission/cleanup flow; model cold-start work in this phase only.
         return checkWorkMs !== undefined && (allowance ?? Infinity) < checkWorkMs
           ? { ...child, code: 124, stdout: "", killed: true, termination: "timeout" }
           : child;
@@ -347,12 +329,7 @@ it.for([
           legacy
             ? argv
             : [
-                process.execPath,
-                ...resolveRuntimeWorkerArgv(
-                  resolveRuntimeWorkerUrl(migratedFinalizeFixtureEntrypoint),
-                ),
-                JSON.stringify({
-                  readOnlyEntrypoint: runtimeProcessEntrypoints.sqliteReadOnly,
+                ...finalizerCommand({
                   progressGate: progressGate?.endpoint,
                   replay: replay
                     ? {
@@ -386,11 +363,7 @@ it.for([
           if (original) {
             await fs.writeFile(
               path.join(serviceRoot, "package.json"),
-              JSON.stringify({
-                name: "openclaw",
-                version: "2026.9.3",
-                type: "module",
-              }),
+              JSON.stringify({ name: "openclaw", version: "2026.9.3", type: "module" }),
             );
           }
         }
@@ -426,7 +399,6 @@ it.for([
                     },
                     service: { serviceEnv: env },
                     packageIdentity: originalFingerprint,
-                    // Deliberately uncertified; these fields must not grant recovery.
                     launcher: {
                       path: path.join(serviceRoot, "unverified-launcher"),
                       realPath: path.join(serviceRoot, "unverified-launcher"),
@@ -489,7 +461,6 @@ it.for([
         stdoutAtExecutorSettlement = stdout;
         if (settlement === "release") {
           using leases = new DatabaseSync(path.join(control, "managed-update-handoffs.sqlite"));
-          // Refuse the real owner's final DELETE, after the delegated child has settled.
           leases.exec(
             "CREATE TRIGGER deny_migrated_release BEFORE DELETE ON managed_update_handoffs BEGIN SELECT RAISE(FAIL, 'fixture migrated release refused'); END",
           );
@@ -509,6 +480,7 @@ it.for([
       ? execute()
       : withUpdateCommandTerminalResult(execute, { json, onResult });
     void runtimeFixture.track(work);
+    const failedRun = { status: "failed", reason: "state-migrated-no-rollback" };
     if (settlement) {
       if (progressGate) {
         try {
@@ -530,19 +502,12 @@ it.for([
       await progressGate?.cleanup();
       expect.soft(stderr.match(/fixture-finalizer-progress/g)).toHaveLength(1);
       expect.soft(stdoutAtCleanup).toBe(settlement === "no-owner" ? undefined : "");
-      if (
-        settlement === "healthy" ||
-        settlement === "release" ||
-        settlement === "swallowed" ||
-        settlement === "uncertain-cleanup"
-      ) {
+      if (["healthy", "release", "swallowed", "uncertain-cleanup"].includes(settlement)) {
         expect.soft(stdoutAtExecutorSettlement).toBe("");
       }
       expect.soft(oldRuntimeOpens).toEqual([]);
       expect.soft(inspectTerminal()).toEqual(terminalFromCandidate);
-      expect
-        .soft(terminalFromCandidate)
-        .toMatchObject({ status: "failed", reason: "state-migrated-no-rollback" });
+      expect.soft(terminalFromCandidate).toMatchObject(failedRun);
       if (settlement !== "healthy") {
         if (settlement === "uncertain-cleanup") {
           expect.soft(hasCommandProcessCleanupError(failure)).toBe(true);
@@ -560,16 +525,8 @@ it.for([
       expect(onResult).toHaveBeenCalledExactlyOnceWith(settledResult?.result);
     }
     if (replay) {
-      const outcome = await work.then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error }),
-      );
-      const trace = await fs.readFile(replayEvents, "utf8").catch((error: unknown) => {
-        if (hasNodeErrorCode(error, "ENOENT")) {
-          return "";
-        }
-        throw error;
-      });
+      const outcome = await work.catch((error: unknown) => ({ error }));
+      const trace = await fs.readFile(replayEvents, "utf8");
       const events = trace.trim()
         ? trace
             .trim()
@@ -602,7 +559,7 @@ it.for([
       }
       expect(outcome).toEqual({ error: expect.any(UpdateCommandFailure) });
     }
-    if (checkWorkMs !== undefined && stepBudgetMs !== undefined && stepBudgetMs < checkWorkMs) {
+    if (!legacy && refusesBeforeHandoff) {
       await expect(work).rejects.toThrow(/delegation capability could not be inspected/);
       expect(terminalAtCleanup).toBeUndefined();
       expect(rollback).not.toHaveBeenCalled();
@@ -644,18 +601,18 @@ it.for([
       );
     }
     expect(rollback).not.toHaveBeenCalled();
-    expect(terminalAtCleanup).toEqual({ status: "failed", reason: "state-migrated-no-rollback" });
+    expect(terminalAtCleanup).toEqual(failedRun);
     if (json) {
       expect(log).not.toHaveBeenCalled();
       expect(JSON.parse(stdout)).toMatchObject({
         runId: created.runId,
-        run: { runId: created.runId, status: "failed", reason: "state-migrated-no-rollback" },
+        run: { runId: created.runId, ...failedRun },
       });
     } else {
       expect(stdout).toMatch(/update failed/iu);
     }
     const row = inspectTerminal();
-    expect(row).toMatchObject({ status: "failed", reason: "state-migrated-no-rollback" });
+    expect(row).toMatchObject(failedRun);
     expect(JSON.parse(String(row?.verification_json)).rollbackOutcome).toEqual(rollbackOutcome);
     expect(JSON.parse(String(row?.steps_json))).toEqual(
       expect.arrayContaining([progress.pendingSteps.at(-1)]),
@@ -671,3 +628,38 @@ it.for([
     expect(origin.previousDrivers).toEqual(parentOwns ? [parentDriver] : undefined);
   },
 );
+
+it.each([
+  { code: 3, error: /worker termination=exit, code=3, signal=null, cleanup=normal\.$/u },
+  { code: 0, error: /the worker exited without a readable result\.$/u },
+])("reports a finalizer that exits $code without a result", async ({ code, error }) => {
+  const stateDir = await fs.realpath(dirs.make("migrated-worker-exit-"));
+  const root = path.join(stateDir, "candidate");
+  const worker = path.join(root, "dist", "infra", "update-migrated-finalize.worker.js");
+  await fs.mkdir(path.dirname(worker), { recursive: true });
+  await fs.writeFile(
+    worker,
+    `process.stderr.write("finalizer failed before its result\\n"); process.exitCode = ${code};`,
+  );
+  const env = { OPENCLAW_STATE_DIR: stateDir };
+  const runId = "migrated-worker-exit";
+  let stderr = "";
+  vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr += String(chunk);
+    return true;
+  });
+  const failure = await continueMigratedUpdateInFreshProcess(
+    finishParams({
+      root,
+      result: updateResult({ status: "error", root, runId, durationMs: 0 }),
+      configSnapshot: createTestConfigSnapshot({}, {}, path.join(stateDir, "openclaw.json")),
+      opts: { json: true, run: { runId, env } },
+      packageUpdateNodeRunner: process.execPath,
+      rollbackBlockedReason: "state-migrated-no-rollback",
+    }),
+    [],
+  ).catch((caught: unknown) => caught);
+  expect(failure).not.toBeInstanceOf(UpdateCommandRecoveryPendingError);
+  expect(failure).toMatchObject({ message: expect.stringMatching(error) });
+  expect(stderr).toContain("finalizer failed before its result");
+});

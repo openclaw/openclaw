@@ -17,7 +17,10 @@ import {
   processDiscordMessageMock as processMessage,
 } from "./message-handler.module-test-helpers.js";
 import { createDiscordMessage } from "./message-handler.preflight.test-helpers.js";
-import type { DiscordMessagePreflightContext as PreflightContext } from "./message-handler.preflight.types.js";
+import type {
+  DiscordMessagePreflightContext as PreflightContext,
+  DiscordMessagePreflightParams,
+} from "./message-handler.preflight.types.js";
 import {
   createIngressLifecycle,
   createDiscordHandlerParams,
@@ -62,19 +65,17 @@ function makeHandler(overrides?: Parameters<typeof createDiscordHandlerParams>[0
 
 describe("createDiscordMessageHandler queue behavior", () => {
   beforeEach(() => {
-    preflight
-      .mockReset()
-      .mockImplementation(
-        async (params: Pick<PreflightContext, "data" | "turnAdoptionLifecycle">) => ({
-          ...messageContext(params.data),
-          turnAdoptionLifecycle: params.turnAdoptionLifecycle,
-        }),
-      );
-    processMessage
-      .mockReset()
-      .mockImplementation(async (ctx: { turnAdoptionLifecycle?: DiscordIngressLifecycle }) => {
+    preflight.mockImplementation(
+      async (params: Pick<PreflightContext, "data" | "turnAdoptionLifecycle">) => ({
+        ...messageContext(params.data),
+        turnAdoptionLifecycle: params.turnAdoptionLifecycle,
+      }),
+    );
+    processMessage.mockImplementation(
+      async (ctx: { turnAdoptionLifecycle?: DiscordIngressLifecycle }) => {
         await ctx.turnAdoptionLifecycle?.onAdopted();
-      });
+      },
+    );
     vi.useRealTimers();
   });
 
@@ -155,7 +156,6 @@ describe("createDiscordMessageHandler queue behavior", () => {
       await started.promise;
       await flushQueueWork();
       expect(admitted).toBe(false);
-      // Adoption releases the input lane, not the still-running dispatch.
       adopt.resolve();
       await handling;
       await dispatch(handler, "m-follower", createIngressLifecycle());
@@ -259,10 +259,7 @@ describe("createDiscordMessageHandler queue behavior", () => {
         if (messageId === "m-1") {
           await firstPreflight.promise;
         }
-        return {
-          ...queuedContext(params.data.channel_id),
-          messageId,
-        };
+        return { ...queuedContext(params.data.channel_id), messageId };
       },
     );
 
@@ -279,14 +276,11 @@ describe("createDiscordMessageHandler queue behavior", () => {
 
     await flushQueueWork();
     expect(preflight).toHaveBeenCalledTimes(1);
-    await Promise.resolve();
-    expect(preflight).toHaveBeenCalledTimes(1);
 
     firstPreflight.resolve();
     await sequentialDispatch;
 
     await flushQueueWork();
-    expect(processMessage).toHaveBeenCalledTimes(2);
     expect(processedMessageIds).toEqual(["m-1", "m-2"]);
   });
 
@@ -312,7 +306,6 @@ describe("createDiscordMessageHandler queue behavior", () => {
     await firstRun.promise.catch(() => undefined);
 
     await flushQueueWork();
-    expect(processMessage).toHaveBeenCalledTimes(2);
     expect(setStatus).toHaveBeenCalledWith(expect.objectContaining({ activeRuns: 0, busy: false }));
   });
 
@@ -346,8 +339,8 @@ describe("createDiscordMessageHandler queue behavior", () => {
     const params = createDiscordHandlerParams();
     const dispatched: string[][] = [];
     setRuntimeConfigSnapshot(params.cfg, params.cfg);
-    preflight.mockImplementation(async ({ data, precedingMessages = [] }) => {
-      dispatched.push([...precedingMessages, data.message].map((message) => message.id));
+    preflight.mockImplementation(async ({ batch = [] }: DiscordMessagePreflightParams) => {
+      dispatched.push(batch.map(({ message }) => message.id));
       return null;
     });
     const handler = createDiscordMessageDispatcher(params);

@@ -13,8 +13,6 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { projectPresencePayload } from "../../lib/presence-users.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
-import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
-import { createLiveActivity } from "./live-activity.ts";
 import {
   activityRunInspectorSearch,
   mergeDecisionPage,
@@ -50,6 +48,7 @@ export function createActivityPageState(context: ApplicationContext) {
   let runInspector: RunInspectorState = { status: "empty" };
   let presencePayload: PresencePayload | undefined;
   let sessionActivityRevision = -1;
+  let sessionActivityHello = context.gateway.snapshot.hello;
   let inspectorAbort: AbortController | null = null;
   let inspectorRead:
     | {
@@ -65,7 +64,6 @@ export function createActivityPageState(context: ApplicationContext) {
   let active = true;
   let publish = () => {};
   const sessionActivity = createSessionActivity(reconcileSessions);
-  const liveActivity = createLiveActivity(context.gateway, context.sessions);
   const projection = projectMutableSource(context, () => ({
     context,
     routeLocation,
@@ -77,32 +75,10 @@ export function createActivityPageState(context: ApplicationContext) {
     sessionActivity,
   }));
   publish = projection.publish;
-  function setRouteLocation(location: RouteLocation | undefined) {
-    routeLocation = location;
-    routeData = location
-      ? resolveActivityRouteData(
-          location.search,
-          activityPersonFromPath(location.pathname, context.basePath),
-        )
-      : undefined;
-    if (location && routeData) {
-      presentedRoute = { location, data: routeData };
-    }
-    // Receipt focus must not retry a failed inspection of the same evidence page.
-    if (inspectorRequestKey(routeData) !== inspectorSelectorKey) {
-      syncRunInspector(context.gateway, context.gateway.snapshot);
-    }
-    syncSessionActivity();
-    reconcileSessions();
-  }
-
   function reconcileSessions() {
     if (!active) {
       return;
     }
-    liveActivity.syncSessions(
-      routeData?.mode === "live" ? (sessionActivity.result?.sessions ?? []) : [],
-    );
     const canonical = routeLocation
       ? sessionActivity.canonicalLocation(
           routeLocation,
@@ -122,6 +98,11 @@ export function createActivityPageState(context: ApplicationContext) {
     sourceChanged: boolean,
   ) {
     const nextPresentationScope = gatewayPresentationScope(gateway);
+    const authorityChanged =
+      snapshot.phase === "connected" && snapshot.hello !== sessionActivityHello;
+    if (snapshot.phase === "connected") {
+      sessionActivityHello = snapshot.hello;
+    }
     const identityChanged =
       sourceChanged ||
       nextPresentationScope !== presentationScope ||
@@ -141,24 +122,20 @@ export function createActivityPageState(context: ApplicationContext) {
       presencePayload = presence ? { presence } : undefined;
     }
     syncRunInspector(gateway, snapshot, identityChanged);
-    syncSessionActivity();
+    syncSessionActivity(authorityChanged ? "reconnect" : "query");
     reconcileSessions();
   }
 
-  function syncSessionActivity(reason: "query" | "retry" = "query") {
+  function syncSessionActivity(reason: "query" | "retry" | "reconnect" = "query") {
     const snapshot = context.gateway.snapshot;
-    // Session-scoped operators may read sessions.list, matching the roster activity store.
     const accessLost =
       snapshot.phase === "connected" &&
       snapshot.hello !== null &&
       !hasOperatorSelfReadAccess(snapshot.hello.auth ?? null);
+    const route = routeData ?? presentedRoute?.data;
     void sessionActivity.load(
       accessLost ? null : snapshot.client,
-      routeData?.mode === "sessions"
-        ? routeData.filters
-        : routeData?.mode === "live"
-          ? "current"
-          : null,
+      route?.mode === "sessions" ? route.filters : null,
       reason,
       canCallGatewayMethod(snapshot, ACTIVITY_SUMMARY_ENSURE_METHOD, "operator.write", {
         requireAdvertisement: false,
@@ -249,7 +226,6 @@ export function createActivityPageState(context: ApplicationContext) {
     inspectorAbort = abort;
     const read = { kind: pageKind, completion: createDeferredCore() };
     inspectorRead = read;
-    // Inspection may settle after its route retires; preserve its error for an active reader.
     void read.completion.promise.catch(() => undefined);
     inspectorClient = client;
     const pageStatus = pageKind === "decisions" ? "decisionPageStatus" : "executionPageStatus";
@@ -360,53 +336,11 @@ export function createActivityPageState(context: ApplicationContext) {
     }
   }
 
-  function loadMoreInspectorPage(kind: "executions" | "decisions") {
-    const route = routeData;
-    const gateway = context.gateway;
-    const snapshot = gateway.snapshot;
-    const inspectorState = runInspector;
-    if (
-      route?.mode !== "run" ||
-      !route.selector ||
-      snapshot.phase !== "connected" ||
-      !snapshot.client ||
-      inspectorState.status !== "ready"
-    ) {
-      return;
-    }
-    const available =
-      kind === "executions"
-        ? route.selector.kind === "run" &&
-          inspectorState.executionPageStatus !== "loading" &&
-          inspectorState.result.identity.state === "ambiguous" &&
-          inspectorState.result.nextExecutionCursor
-        : inspectorState.decisionPageStatus !== "loading" &&
-          inspectorState.result.identity.state === "present" &&
-          inspectorState.result.nextDecisionCursor;
-    if (available) {
-      void loadRunInspector(gateway, snapshot.client, route.selector, inspectorState, kind);
-    }
-  }
-
-  function restartRunInspector() {
-    const route = routeData;
-    if (route?.mode !== "run" || !route.selector) {
-      return;
-    }
-    context.navigate("activity", { search: activityRunInspectorSearch(route.selector) });
-  }
-
   function applyGatewayEvent(gateway: ApplicationContext["gateway"], event: GatewayEventFrame) {
     if (context.gateway !== gateway) {
       return;
     }
-    const change =
-      event.event === "session.message" ? readSessionChangedEvent(event.payload) : null;
-    const terminalMessage =
-      change &&
-      (change.hasActiveRun === false ||
-        (change.status !== null && change.status !== "running" && change.status !== "queued"));
-    if (event.event === "sessions.changed" || (routeData?.mode === "live" && terminalMessage)) {
+    if (event.event === "sessions.changed") {
       sessionActivity.invalidate(event.payload);
     }
     if (event.event === "presence") {
@@ -419,30 +353,79 @@ export function createActivityPageState(context: ApplicationContext) {
   const gateway = context.gateway;
   applyGatewaySnapshot(gateway, gateway.snapshot, true);
   const stopEvents = gateway.subscribeEvents((event) => applyGatewayEvent(gateway, event));
-  // Gateway receipts retire inspector requests and session presentation before replacement reads start.
   const stopGateway = gateway.subscribe((snapshot) =>
     applyGatewaySnapshot(gateway, snapshot, false),
   );
   onCleanup(() => {
     active = false;
-    liveActivity.dispose();
     stopGateway();
     stopEvents();
     cancelInspectorRequest();
     sessionActivity.dispose();
   });
   return {
-    liveActivity: projectOwner(liveActivity, (source) => source.snapshot),
-    retryLiveActivity: () => liveActivity.retry(),
-    clearLiveActivity: () => liveActivity.clear(),
     agents: projectOwner(context.agents, (source) => source.state),
     read: projection.read,
     revision: projection.revision,
     subscribe: projection.subscribe,
-    setRouteLocation,
+    setRouteLocation(location: RouteLocation | undefined) {
+      routeLocation = location;
+      routeData = location
+        ? resolveActivityRouteData(
+            location.search,
+            activityPersonFromPath(location.pathname, context.basePath),
+          )
+        : undefined;
+      if (location && routeData) {
+        presentedRoute = { location, data: routeData };
+      }
+      if (inspectorRequestKey(routeData) !== inspectorSelectorKey) {
+        syncRunInspector(context.gateway, context.gateway.snapshot);
+      }
+      syncSessionActivity();
+      reconcileSessions();
+    },
     syncSessionActivity,
     syncRunInspector,
-    loadMoreInspectorPage,
-    restartRunInspector,
+    loadMoreInspectorPage(kind: "executions" | "decisions") {
+      const route = routeData;
+      const inspectorGateway = context.gateway;
+      const snapshot = inspectorGateway.snapshot;
+      const inspectorState = runInspector;
+      if (
+        route?.mode !== "run" ||
+        !route.selector ||
+        snapshot.phase !== "connected" ||
+        !snapshot.client ||
+        inspectorState.status !== "ready"
+      ) {
+        return;
+      }
+      const available =
+        kind === "executions"
+          ? route.selector.kind === "run" &&
+            inspectorState.executionPageStatus !== "loading" &&
+            inspectorState.result.identity.state === "ambiguous" &&
+            inspectorState.result.nextExecutionCursor
+          : inspectorState.decisionPageStatus !== "loading" &&
+            inspectorState.result.identity.state === "present" &&
+            inspectorState.result.nextDecisionCursor;
+      if (available) {
+        void loadRunInspector(
+          inspectorGateway,
+          snapshot.client,
+          route.selector,
+          inspectorState,
+          kind,
+        );
+      }
+    },
+    restartRunInspector() {
+      const route = routeData;
+      if (route?.mode !== "run" || !route.selector) {
+        return;
+      }
+      context.navigate("activity", { search: activityRunInspectorSearch(route.selector) });
+    },
   };
 }

@@ -1,61 +1,44 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { CliBackendAuthProfilePreparationError } from "openclaw/plugin-sdk/cli-backend";
-import { withTempDir } from "openclaw/plugin-sdk/test-env";
+import { captureEnv, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
 import {
   type GeminiPrepareContext,
   type GeminiPreparedExecution,
   stageGeminiPreparedExecution,
+  buildGeminiApiKeyPrepareContext,
+  buildGeminiIsolatedPrepareContext,
 } from "./cli-backend-auth.test-helpers.js";
 import { buildGoogleGeminiCliBackend } from "./cli-backend.js";
 
-function buildGeminiApiKeyPrepareContext(workspaceDir: string): GeminiPrepareContext {
-  return {
-    workspaceDir,
-    agentDir: path.join(workspaceDir, "agent"),
-    provider: "google-gemini-cli",
-    modelId: "gemini-3.1-flash-lite",
-    authProfileId: "google:api-key",
-    authCredential: {
-      type: "api_key",
-      provider: "google",
-      key: "gemini-api-key",
-    },
+function preparePrompt(workspaceDir: string, prompt: string) {
+  const context: GeminiPrepareContext = {
+    ...buildGeminiApiKeyPrepareContext(workspaceDir),
+    toolAvailability: { native: [], openClaw: [] },
+    isolatedCompletionModelId: "gemini-3.1-flash-preview",
+    isolatedCompletionPrompt: prompt,
+    isolatedCompletionSystemPrompt: "Return only JSON.",
   };
+  return buildGoogleGeminiCliBackend().prepareExecution?.(context);
 }
 
-function restoreEnv(name: string, value: string | undefined): void {
-  if (value === undefined) {
-    delete process.env[name];
-  } else {
-    process.env[name] = value;
-  }
+async function expectPromptAccepted(prompt: string) {
+  await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
+    const prepared = await preparePrompt(workspaceDir, prompt);
+    await prepared?.cleanup?.();
+  });
 }
 
 async function writeJson(file: string, value: unknown): Promise<void> {
   await fs.writeFile(file, JSON.stringify(value));
 }
 
-function isolatedContext(workspaceDir: string): GeminiPrepareContext {
-  return {
-    workspaceDir,
-    provider: "google-gemini-cli",
-    modelId: "gemini-3.1-flash-preview",
-    toolAvailability: { native: [], openClaw: [] },
-    isolatedCompletionModelId: "gemini-3.1-flash-preview",
-    isolatedCompletionSystemPrompt: "Return only JSON.",
-  };
-}
-
 describe("Gemini CLI isolated completion", () => {
   it("keeps an incompatible explicit profile out of shared auth health", async () => {
     await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
       const preparation = buildGoogleGeminiCliBackend().prepareExecution?.({
-        workspaceDir,
-        agentDir: path.join(workspaceDir, "agent"),
-        provider: "google-gemini-cli",
-        modelId: "gemini-3.1-flash-lite",
+        ...buildGeminiApiKeyPrepareContext(workspaceDir),
         authProfileId: "vercel-ai-gateway:default",
         authCredential: {
           type: "api_key",
@@ -232,15 +215,7 @@ describe("Gemini CLI isolated completion", () => {
     { prompt: "/memory show", syntax: "/command" },
   ])("rejects native $syntax preprocessing in isolated prompts", async ({ prompt, syntax }) => {
     await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
-      await expect(
-        buildGoogleGeminiCliBackend().prepareExecution?.({
-          ...buildGeminiApiKeyPrepareContext(workspaceDir),
-          toolAvailability: { native: [], openClaw: [] },
-          isolatedCompletionModelId: "gemini-3.1-flash-preview",
-          isolatedCompletionPrompt: prompt,
-          isolatedCompletionSystemPrompt: "Return only JSON.",
-        } as GeminiPrepareContext),
-      ).rejects.toMatchObject({
+      await expect(preparePrompt(workspaceDir, prompt)).rejects.toMatchObject({
         code: "input-rejected",
         message: expect.stringContaining(`native ${syntax} syntax`),
       });
@@ -248,45 +223,18 @@ describe("Gemini CLI isolated completion", () => {
   });
 
   it.each([1, 2])("accepts an @-path escaped by %i backslashes", async (backslashes) => {
-    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
-      const prepared = await buildGoogleGeminiCliBackend().prepareExecution?.({
-        ...buildGeminiApiKeyPrepareContext(workspaceDir),
-        toolAvailability: { native: [], openClaw: [] },
-        isolatedCompletionModelId: "gemini-3.1-flash-preview",
-        isolatedCompletionPrompt: `Read ${"\\".repeat(backslashes)}@secret.txt`,
-        isolatedCompletionSystemPrompt: "Return only JSON.",
-      } as GeminiPrepareContext);
-      await prepared?.cleanup?.();
-    });
+    await expectPromptAccepted(`Read ${"\\".repeat(backslashes)}@secret.txt`);
   });
 
   it.each(["Return the literal @", "Return @! verbatim", "Return @. verbatim"])(
     "preserves non-path at-sign text: %s",
     async (prompt) => {
-      await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
-        const prepared = await buildGoogleGeminiCliBackend().prepareExecution?.({
-          ...buildGeminiApiKeyPrepareContext(workspaceDir),
-          toolAvailability: { native: [], openClaw: [] },
-          isolatedCompletionModelId: "gemini-3.1-flash-preview",
-          isolatedCompletionPrompt: prompt,
-          isolatedCompletionSystemPrompt: "Return only JSON.",
-        } as GeminiPrepareContext);
-        await prepared?.cleanup?.();
-      });
+      await expectPromptAccepted(prompt);
     },
   );
 
   it("preserves slash text after leading whitespace", async () => {
-    await withTempDir("openclaw-test-workspace-", async (workspaceDir) => {
-      const prepared = await buildGoogleGeminiCliBackend().prepareExecution?.({
-        ...buildGeminiApiKeyPrepareContext(workspaceDir),
-        toolAvailability: { native: [], openClaw: [] },
-        isolatedCompletionModelId: "gemini-3.1-flash-preview",
-        isolatedCompletionPrompt: " \n/memory show",
-        isolatedCompletionSystemPrompt: "Return only JSON.",
-      } as GeminiPrepareContext);
-      await prepared?.cleanup?.();
-    });
+    await expectPromptAccepted(" \n/memory show");
   });
 
   it("rejects ambient OAuth because Code Assist can inject administrator tools", async () => {
@@ -299,18 +247,13 @@ describe("Gemini CLI isolated completion", () => {
         `${JSON.stringify({ security: { auth: { selectedType: "oauth-personal" } } })}\n`,
       );
 
-      const originalGeminiCliHome = process.env.GEMINI_CLI_HOME;
+      const env = captureEnv(["GEMINI_CLI_HOME"]);
       process.env.GEMINI_CLI_HOME = ambientHome;
       try {
         await expect(
-          buildGoogleGeminiCliBackend().prepareExecution?.({
-            workspaceDir,
-            provider: "google-gemini-cli",
-            modelId: "gemini-3.1-flash-preview",
-            toolAvailability: { native: [], openClaw: [] },
-            isolatedCompletionModelId: "gemini-3.1-flash-preview",
-            isolatedCompletionSystemPrompt: "Return only JSON.",
-          } as GeminiPrepareContext),
+          buildGoogleGeminiCliBackend().prepareExecution?.(
+            buildGeminiIsolatedPrepareContext(workspaceDir) as GeminiPrepareContext,
+          ),
         ).rejects.toMatchObject({
           code: "unsupported",
           message: expect.stringContaining(
@@ -318,7 +261,7 @@ describe("Gemini CLI isolated completion", () => {
           ),
         });
       } finally {
-        restoreEnv("GEMINI_CLI_HOME", originalGeminiCliHome);
+        env.restore();
       }
     });
   });
@@ -335,7 +278,7 @@ describe("Gemini CLI isolated completion", () => {
 
       await expect(
         buildGoogleGeminiCliBackend().prepareExecution?.({
-          ...isolatedContext(workspaceDir),
+          ...buildGeminiIsolatedPrepareContext(workspaceDir),
           env: {
             GEMINI_CLI_HOME: ambientHome,
             GEMINI_CLI_SYSTEM_SETTINGS_PATH: systemSettingsPath,
@@ -367,19 +310,19 @@ describe("Gemini CLI isolated completion", () => {
         "GEMINI_API_KEY=prepared-key\n",
       );
 
-      const originalGeminiCliHome = process.env.GEMINI_CLI_HOME;
+      const env = captureEnv(["GEMINI_CLI_HOME"]);
       process.env.GEMINI_CLI_HOME = processHome;
       let prepared: GeminiPreparedExecution | null | undefined;
       try {
         prepared = await buildGoogleGeminiCliBackend().prepareExecution?.({
-          ...isolatedContext(workspaceDir),
+          ...buildGeminiIsolatedPrepareContext(workspaceDir),
           env: { GEMINI_CLI_HOME: preparedHome },
         } as GeminiPrepareContext);
         expect(prepared?.env?.GEMINI_API_KEY).toBe("prepared-key");
         expect(prepared?.clearEnv).toContain("GEMINI_WRITE_SYSTEM_MD");
         expect(prepared?.env?.GEMINI_WRITE_SYSTEM_MD).toBe("false");
       } finally {
-        restoreEnv("GEMINI_CLI_HOME", originalGeminiCliHome);
+        env.restore();
         await prepared?.cleanup?.();
       }
     });

@@ -4,7 +4,6 @@ import {
   type EncodedModelRequestBody,
 } from "@openclaw/ai/internal/model-request-body";
 import { sha256Hex, sha256StableValue } from "@openclaw/normalization-core/node-crypto";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export type ProviderPromptTask = { payload: unknown; encode: boolean };
 type ModelRequestJson = NonNullable<ReturnType<typeof serializeModelRequestBody>["json"]>;
@@ -26,7 +25,6 @@ export type ProviderPromptCachePrefix = {
 const MAX_MESSAGE_FINGERPRINTS = 512;
 const MAX_MESSAGE_FIELD_FINGERPRINTS = 32;
 const WIRE_PREFIX_BYTES = 4096;
-// Only protocol field names may survive the worker; extension keys can contain private data.
 const MESSAGE_FIELDS = new Set([
   "role",
   "content",
@@ -98,19 +96,24 @@ function fingerprintFields(
 }
 
 function fingerprintSerializedPrompt(
-  payload: ModelRequestJson | undefined,
+  parameters: Map<string, ModelRequestJson> | undefined,
 ): ProviderPromptCachePrefix | undefined {
-  if (payload?.json[0] !== "{") {
+  if (!parameters) {
     return undefined;
   }
-  const parameters = new Map(payload.members());
-  const system = ["instructions", "system"]
-    .flatMap((key) => {
-      const field = parameters.get(key);
-      parameters.delete(key);
-      return field ? [`${JSON.stringify(key)}:${field.json}`] : [];
-    })
-    .join(",");
+  const system = createHash("sha256").update("{");
+  let separator = "";
+  for (const key of ["instructions", "system"]) {
+    const field = parameters.get(key);
+    parameters.delete(key);
+    if (field) {
+      system
+        .update(separator)
+        .update(`${JSON.stringify(key)}:`)
+        .update(field.json);
+      separator = ",";
+    }
+  }
   const tools = parameters.get("tools");
   parameters.delete("tools");
   let messageField: "input" | "messages" | undefined;
@@ -149,8 +152,10 @@ function fingerprintSerializedPrompt(
   }
   const previousResponse = parameters.get("previous_response_id")?.json;
   return {
-    system: sha256Hex(`{${system}}`),
-    tools: sha256Hex(tools ? `{"tools":${tools.json}}` : "{}"),
+    system: system.update("}").digest("hex"),
+    tools: tools
+      ? createHash("sha256").update('{"tools":').update(tools.json).update("}").digest("hex")
+      : sha256Hex("{}"),
     messageDigests,
     messageFields,
     messageField,
@@ -181,11 +186,17 @@ export function prepareProviderPrompt({ payload, encode }: ProviderPromptTask): 
     return { ...sha256StableValue(payload), encoded: undefined };
   }
   const { json, ...encoded } = serializeModelRequestBody(payload);
-  const cachePrefix = fingerprintSerializedPrompt(json);
+  const fields = json?.json[0] === "{" ? new Map(json.members()) : undefined;
+  const tierField = fields?.get("service_tier");
+  const tier: unknown = tierField ? JSON.parse(tierField.json) : undefined;
+  const serviceTier = typeof tier === "string" ? tier : undefined;
+  encoded.serializedFields = { service_tier: serviceTier };
+  const cachePrefix = fingerprintSerializedPrompt(fields);
+  const digest = sha256Hex(encoded.body);
   return {
-    digest: sha256Hex(encoded.body),
+    digest,
     byteWeight: encoded.body.byteLength,
-    encoded,
+    encoded: { ...encoded, digest },
     cachePrefix,
     wire: {
       requestBytes: encoded.body.byteLength,
@@ -197,10 +208,7 @@ export function prepareProviderPrompt({ payload, encode }: ProviderPromptTask): 
       cacheKeyHash: cachePrefix?.parameters.fields?.prompt_cache_key?.slice(0, 16),
       previousResponseIdPresent: cachePrefix?.continuation ?? false,
       modelHash: cachePrefix?.parameters.fields?.model?.slice(0, 16),
-      serviceTier:
-        isRecord(payload) && typeof payload.service_tier === "string"
-          ? payload.service_tier
-          : undefined,
+      serviceTier,
     },
   };
 }

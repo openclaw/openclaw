@@ -62,7 +62,7 @@ function start(
   registry: PluginRegistry,
   options: Pick<
     Parameters<typeof startPluginServices>[0],
-    "startupTrace" | "broadcastPluginEvent"
+    "startupTrace" | "broadcastPluginEvent" | "oneShotStopTimeouts"
   > = {},
 ) {
   return startPluginServices({
@@ -114,9 +114,9 @@ describe("startPluginServices", () => {
     expect(listPluginServiceHealthFailures(registry)).toEqual([]);
   });
 
-  it.each([false, true])(
-    "drains producers before exporters and retains failures (strict=%s)",
-    async (strict) => {
+  it.each(["ordinary", "strict", "deferred"] as const)(
+    "drains producers before exporters and retains failures (%s)",
+    async (mode) => {
       const order: string[] = [];
       const producerError = unreadableError("producer stop failed");
       const exporterError = new Error("exporter stop failed");
@@ -171,7 +171,7 @@ describe("startPluginServices", () => {
         );
       }
       const handle = await start(registry);
-      if (strict) {
+      if (mode === "strict") {
         await expect(
           handle.stop({ strict: true, deadlineAtMs: Date.now() + 5_000 }),
         ).rejects.toMatchObject({
@@ -186,6 +186,14 @@ describe("startPluginServices", () => {
             },
           ],
         });
+      } else if (mode === "deferred") {
+        const defer = vi.fn<(stop: () => ReturnType<PluginServicesHandle["stop"]>) => void>();
+        await expect(handle.stop({ deferDiagnosticsExporters: defer })).resolves.toEqual({
+          errors: [producerError],
+        });
+        expect(defer).toHaveBeenCalledOnce();
+        expect(order).not.toContain("diagnostics-otel");
+        await expect(defer.mock.calls[0]![0]()).resolves.toEqual({ errors: [exporterError] });
       } else {
         await expect(handle.stop()).resolves.toEqual({ errors: [producerError, exporterError] });
       }
@@ -680,6 +688,60 @@ describe("startPluginServices", () => {
     }
   });
 
+  it.each([
+    { seed: "caller deadline", wallStep: -60_000 },
+    { seed: "one-shot stop budget", wallStep: 60_000 },
+  ])("preserves the $seed across a $wallStep ms wall-clock step", async ({ seed, wallStep }) => {
+    vi.useFakeTimers({
+      toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const release = createDeferredCore();
+    const stalledStop = vi.fn(() => release.promise);
+    const registry = createRegistry([
+      { id: "stalled-cleanup", start() {}, stop: stalledStop },
+      {
+        id: "clock-correction",
+        start() {},
+        stop() {
+          vi.setSystemTime(Date.now() + wallStep);
+        },
+      },
+    ]);
+    const handle = await start(
+      registry,
+      seed === "one-shot stop budget"
+        ? { oneShotStopTimeouts: { eventDrainMs: 5_000, serviceStopMs: 5_000 } }
+        : {},
+    );
+    let settled = false;
+    const stopping = handle
+      .stop(
+        seed === "caller deadline"
+          ? { strict: true, deadlineAtMs: Date.now() + 5_000 }
+          : { strict: true },
+      )
+      .catch((error: unknown) => error)
+      .then((result) => {
+        settled = true;
+        return result;
+      });
+    try {
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      expect(await stopping).toMatchObject({
+        errors: [{ message: expect.stringContaining("plugin service stop timed out after") }],
+      });
+      expect(stalledStop).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await stopping;
+      await handle.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("bounds failed-start cleanup and retains it for final shutdown", async () => {
     vi.useFakeTimers();
     const cleanup = createDeferredCore();
@@ -937,7 +999,6 @@ describe("startPluginServices", () => {
       } else {
         const expected = { reads: throwing ? 1 : 0, calls: kind === "thenable" ? 1 : 0 };
         if (kind === "sync" || kind === "promise") {
-          // Already-complete values must win against an exhausted stop budget.
           await expect(
             handle.stop({ strict: true, deadlineAtMs: Date.now() }),
           ).resolves.toBeUndefined();

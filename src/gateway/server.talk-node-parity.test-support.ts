@@ -9,11 +9,10 @@ import {
 import type { NodeInvokeRequestPayload } from "../node-host/invoke-types.js";
 import { prepareNodeHostRuntime } from "../node-host/runtime.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
-import type { RealtimeVoiceBrowserSessionCreateRequest } from "../talk/provider-types.js";
+import type { RealtimeVoiceBrowserSessionCreateRequest } from "../talk/provider-contexts.js";
 import { pairDeviceIdentity } from "./device-authz.test-helpers.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 
-// Use the signed CLI/native runtime, not fabricated plans, approvals or result frames.
 export async function createTalkParityNodeFixture(
   config: OpenClawConfig,
   port: number,
@@ -36,10 +35,9 @@ export async function createTalkParityNodeFixture(
   });
   const nodeId = identity.identity.deviceId;
   const pairing = await requestNodePairing({ ...nodeMeta, nodeId, caps, commands });
-  const approved = await approveNodePairing(pairing.request.requestId, {
-    callerScopes: ["operator.admin"],
-  });
-  expect(approved).toHaveProperty("node");
+  expect(
+    await approveNodePairing(pairing.request.requestId, { callerScopes: ["operator.admin"] }),
+  ).toHaveProperty("node");
   const tasks: Promise<void>[] = [];
   const invokes: NodeInvokeRequestPayload[] = [];
   const url = "ws://127.0.0.1:" + port;
@@ -63,11 +61,9 @@ export async function createTalkParityNodeFixture(
       }
       if (event.event === "node.invoke.request") {
         const frame = coerceNodeInvokePayload(event.payload);
-        if (!frame || !active) {
-          throw new Error("Node invocation arrived outside its owner");
-        }
-        invokes.push(frame);
-        const task = active.invoke(frame);
+        const invocation = expectDefined(frame, "Node invocation payload");
+        invokes.push(invocation);
+        const task = expectDefined(active, "Node invocation owner").invoke(invocation);
         void task.catch(() => {});
         tasks.push(task);
       }
@@ -89,14 +85,10 @@ export async function createTalkParityNodeFixture(
   };
 }
 
-// Replace only voice transport; the registered handler retains admission and ownership.
 export async function installTalkParityProviderFixture(publicOnly = false) {
   const plugins = await import("../plugins/runtime.js");
   const snapshot = plugins.captureActivePluginRegistrySnapshot();
-  const registry = plugins.getActivePluginRegistry();
-  if (!registry) {
-    throw new Error("Missing suite plugin registry");
-  }
+  const registry = expectDefined(plugins.getActivePluginRegistry(), "suite plugin registry");
   let request: RealtimeVoiceBrowserSessionCreateRequest | undefined;
   const provider: RealtimeVoiceProviderPlugin = {
     id: "openai",

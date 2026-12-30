@@ -1,18 +1,11 @@
 import { saveResponseMedia } from "openclaw/plugin-sdk/media-runtime";
-import { resolveMSTeamsMediaKind } from "./shared.js";
+import { resolveMSTeamsMediaKind } from "./html.js";
 import type { MSTeamsInboundMedia } from "./types.js";
 
-type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-
-/**
- * Direct save path used when the caller supplies the already-guarded fetch
- * implementation. This lets Teams-specific auth fallback own the request
- * sequence while keeping redirect and DNS pinning inside `safeFetchWithPolicy`.
- */
 export async function downloadAndStoreMSTeamsRemoteMedia(params: {
   url: string;
   filePathHint: string;
-  fetchImpl: FetchLike;
+  fetchImpl: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   maxBytes: number;
   contentTypeHint?: string;
   kind?: MSTeamsInboundMedia["kind"];
@@ -36,8 +29,6 @@ export async function downloadAndStoreMSTeamsRemoteMedia(params: {
         }),
     };
   } finally {
-    // Guarded responses release their pinned dispatcher on EOF or cancel. A
-    // storage failure can happen before the body is read, so always cancel it.
     await response.body?.cancel().catch(() => undefined);
   }
 }

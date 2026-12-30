@@ -26,7 +26,6 @@ describe("formatMSTeamsMarkdown", () => {
     "preserves rendered inline-code whitespace in %j",
     (markdown, html) => {
       const parser = new MarkdownIt();
-      // Code-span padding is syntax; compare parsed content without trimming literal spaces.
       expect(parser.renderInline(markdown)).toBe(html);
       expect(parser.renderInline(formatMSTeamsMarkdown(markdown, "off"))).toBe(html);
     },
@@ -56,6 +55,16 @@ describe("formatMSTeamsMarkdown", () => {
     const output = formatMSTeamsMarkdown("![broken\n# Next ![x](https://e.test/x.png)", "off");
     expect(output).toContain("**Next");
     expect(output).toContain("![x](https://e.test/x.png)");
+  });
+
+  it("ends a code block inside a list item before the next item", () => {
+    const steps =
+      "1. Install:\n   ```bash\n   npm install\n   ```\n2. Run:\n   ```bash\n   npm start\n   ```";
+    const output = formatMSTeamsMarkdown(steps, "off");
+    expect(output).toBe("1. Install:\n```\nnpm install\n```\n2. Run:\n```\nnpm start\n```");
+    const html = new MarkdownIt().render(output);
+    expect(html.match(/<pre><code>/g)).toHaveLength(2);
+    expect(html).toContain("<li>Run:</li>");
   });
 
   it("tracks fences opened on list continuation lines", () => {

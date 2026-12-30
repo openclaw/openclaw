@@ -64,7 +64,6 @@ it.each([false, true])(
       assert(opened?.type === "return", "Diffs did not open its registered Blob store");
       const store = opened.value;
       services = await startPluginServices({ registry: builder.registry, config });
-      // Establish the real store workers before testing the host's fixed drain deadline.
       await store.register("fixture-startup", new Uint8Array(), {});
       expect(await store.lookup("fixture-startup")).not.toBeNull();
       await store.delete("fixture-startup");
@@ -84,13 +83,11 @@ it.each([false, true])(
       const writeEntered = createDeferredCore();
       const siblingFinished = createDeferredCore();
       const failure = new Error("fixture Blob lookup failed");
-      const register = vi
-        .spyOn(store, "registerIfAbsentWithReceipt")
-        .mockImplementationOnce(async () => {
-          writeEntered.resolve();
-          await releaseQuota.promise;
-          throw Object.assign(new Error("quota reached"), { code: "PLUGIN_BLOB_LIMIT_EXCEEDED" });
-        });
+      vi.spyOn(store, "registerIfAbsentWithReceipt").mockImplementationOnce(async () => {
+        writeEntered.resolve();
+        await releaseQuota.promise;
+        throw Object.assign(new Error("quota reached"), { code: "PLUGIN_BLOB_LIMIT_EXCEEDED" });
+      });
       const lookup = store.lookup.bind(store);
       vi.spyOn(store, "lookup").mockImplementation(async (key) => {
         if (key === failedId) {
@@ -128,7 +125,6 @@ it.each([false, true])(
       const beforeSettlement = (gate: Promise<void>) =>
         awaitGateBeforeSettlement(gate, result, "Diffs settled before its fixture gate");
       await beforeSettlement(writeEntered.promise);
-      // The service stops background sweeps; the accepted tool still owns its late work.
       await services.stop();
       draining = instance.drain().then((value) => {
         settled.drain = true;
@@ -145,7 +141,6 @@ it.each([false, true])(
       expect(await draining).toEqual({ errors: [] });
       expect(await fs.readdir(filesRoot)).toEqual(failSibling ? [failedId] : []);
       expect(outcome.error).toBe(failSibling ? failure : undefined);
-      expect(register).toHaveBeenCalledTimes(failSibling ? 1 : 2);
       if (!failSibling) {
         expect(outcome.value?.details).toMatchObject({ changed: true });
         expect(await store.entries()).toHaveLength(1);

@@ -1,7 +1,7 @@
-import crypto from "node:crypto";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { mapJsonSchema } from "@openclaw/normalization-core/json-schema";
 import type {
   PluginConfigUiHint,
+  PluginManifestConfigArgvPath,
   PluginManifestProviderRequest,
 } from "../plugins/manifest-types.js";
 import { escapeRegExp } from "../shared/regexp.js";
@@ -17,12 +17,33 @@ import {
 } from "./schema.shared.js";
 import { applyConfigTierHints, applyResolvedConfigTierHints } from "./schema.tiers.js";
 
-export { classifyConfigSchemaPathSegment, lookupConfigSchema } from "./schema.lookup.js";
+export {
+  classifyConfigSchemaPathSegment,
+  isConfigSchemaPureRecordPath,
+  isConfigSchemaStructuredValueMismatch,
+  lookupConfigSchema,
+} from "./schema.lookup.js";
 export type { ConfigSchemaResponse } from "./schema.shared.js";
 
 type ConfigSchema = Record<string, unknown>;
 
 type JsonSchemaNode = Record<string, unknown>;
+
+// Extension schemas are embedded under a sub-path, but their local "#" refs point at their own
+// root. Rebase them onto the embedding path so strict validators can resolve them. Refs inside a
+// nested `$id` resource resolve against that resource and stay as they are.
+function rebaseLocalSchemaRefs(schema: JsonSchemaNode, path: string[]): JsonSchemaNode {
+  const base = path.map((key) => `/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`).join("");
+  return mapJsonSchema(structuredClone(schema), (node, ancestors) =>
+    typeof node.$ref === "string" &&
+    (node.$ref === "#" || node.$ref.startsWith("#/")) &&
+    ![...ancestors, node].some(
+      ({ $id }) => typeof $id === "string" && $id !== "" && !$id.startsWith("#"),
+    )
+      ? { ...node, $ref: `#${base}${node.$ref.slice(1)}` }
+      : node,
+  ) as JsonSchemaNode; // SAFETY: mapJsonSchema maps an object schema to an object schema.
+}
 
 function isObjectSchema(schema: JsonSchemaObject): boolean {
   const type = schema.type;
@@ -57,6 +78,7 @@ export type PluginUiMetadata = {
   id: string;
   name?: string;
   description?: string;
+  configArgvPaths?: readonly PluginManifestConfigArgvPath[];
   configSecretInputPaths?: readonly string[];
   configGroups?: ConfigUiHint["groups"];
   configUiHints?: Record<string, PluginConfigUiHint>;
@@ -135,7 +157,6 @@ function limitExtensionSchemas(params: {
         providers: Object.fromEntries(
           Object.entries(plugin.providerRequest.providers ?? {}).map(([id, policy]) => [
             id,
-            // Each model schema appears under both defaults and agent entries.
             policy.modelParamsSchema && !keepSchema(policy.modelParamsSchema, 2)
               ? { ...policy, modelParamsSchema: buildOmittedExtensionConfigSchema("plugin", id) }
               : policy,
@@ -250,7 +271,6 @@ function applyMetadataHints(
     };
 
     mergeRelativeHints(`${basePath}.config`, plugin.configUiHints);
-    // Manifest paths remain authoritative when local $refs hide secret leaves.
     for (const relPath of plugin.configSecretInputPaths ?? []) {
       const key = `${basePath}.config.${relPath}`;
       next[key] = { ...next[key], sensitive: true };
@@ -278,7 +298,6 @@ function applyMetadataHints(
   return next;
 }
 
-/** Mutate a caller-owned schema; cached inputs must be cloned before merging. */
 function mergeExtensionSchemas(
   schema: ConfigSchema,
   channels: ChannelUiMetadata[],
@@ -324,8 +343,16 @@ function mergeExtensionSchemas(
       ? structuredClone(entryBase)
       : { type: "object" };
     const baseConfigSchema = asSchemaObject(entryObject.properties?.config);
-    // The merged response owns plugin fragments independently of manifest metadata.
-    const pluginConfigSchema = structuredClone(plugin.configSchema);
+    const pluginConfigSchema = rebaseLocalSchemaRefs(plugin.configSchema, [
+      "properties",
+      "plugins",
+      "properties",
+      "entries",
+      "properties",
+      plugin.id,
+      "properties",
+      "config",
+    ]);
     const pluginSchema = asSchemaObject(pluginConfigSchema);
     const nextConfigSchema =
       baseConfigSchema &&
@@ -354,11 +381,17 @@ function mergeExtensionSchemas(
       continue;
     }
     const existing = asSchemaObject(channelProps[channel.id]);
-    const incoming = asSchemaObject(channel.configSchema);
+    const channelConfigSchema = rebaseLocalSchemaRefs(channel.configSchema, [
+      "properties",
+      "channels",
+      "properties",
+      channel.id,
+    ]);
+    const incoming = asSchemaObject(channelConfigSchema);
     if (existing && incoming && isObjectSchema(existing) && isObjectSchema(incoming)) {
       channelProps[channel.id] = mergeObjectSchema(existing, incoming);
     } else {
-      channelProps[channel.id] = structuredClone(channel.configSchema);
+      channelProps[channel.id] = channelConfigSchema;
     }
   }
 
@@ -366,53 +399,6 @@ function mergeExtensionSchemas(
 }
 
 let cachedBase: ConfigSchemaResponse | null = null;
-const mergedSchemaCache = new Map<string, ConfigSchemaResponse>();
-const MERGED_SCHEMA_CACHE_MAX = 64;
-
-function buildMergedSchemaCacheKey(params: {
-  plugins: PluginUiMetadata[];
-  channels: ChannelUiMetadata[];
-}): string {
-  const plugins = params.plugins
-    .map((plugin) => ({
-      id: plugin.id,
-      name: plugin.name,
-      description: plugin.description,
-      configSchema: plugin.configSchema ?? null,
-      configSecretInputPaths: plugin.configSecretInputPaths ?? null,
-      configUiHints: plugin.configUiHints ?? null,
-      configGroups: plugin.configGroups ?? null,
-      providerRequest: plugin.providerRequest ?? null,
-    }))
-    .toSorted((a, b) => a.id.localeCompare(b.id));
-  const channels = params.channels
-    .map((channel) => ({
-      id: channel.id,
-      label: channel.label,
-      description: channel.description,
-      configSchema: channel.configSchema ?? null,
-      configUiHints: channel.configUiHints ?? null,
-    }))
-    .toSorted((a, b) => a.id.localeCompare(b.id));
-  // Build the hash incrementally so we never materialize one giant JSON string.
-  const hash = crypto.createHash("sha256");
-  hash.update('{"plugins":[');
-  plugins.forEach((plugin, index) => {
-    if (index > 0) {
-      hash.update(",");
-    }
-    hash.update(JSON.stringify(plugin));
-  });
-  hash.update('],"channels":[');
-  channels.forEach((channel, index) => {
-    if (index > 0) {
-      hash.update(",");
-    }
-    hash.update(JSON.stringify(channel));
-  });
-  hash.update("]}");
-  return hash.digest("hex");
-}
 
 function getBundledChannelSchemaMetadata(): ChannelUiMetadata[] {
   return GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.map((entry) => {
@@ -429,17 +415,11 @@ function getBundledChannelSchemaMetadata(): ChannelUiMetadata[] {
   });
 }
 
-/**
- * Materialize the presentation hints that need the merged schema: tiers resolve
- * per path, then shared channel leaves get their help.
- */
 function resolveMergedUiHints(
   schema: ConfigSchema,
   hints: ConfigUiHints,
   changedRoots: readonly string[],
 ): ConfigUiHints {
-  // The base already resolved every core tier. Preserve schema order while
-  // revisiting only roots whose plugin metadata changed their children.
   const root = asSchemaObject(schema);
   const changedSchema = {
     ...root,
@@ -486,7 +466,6 @@ function mergeConfigUiHints(
   return applySensitiveUrlHints(applySensitiveHints(hints, keys), keys);
 }
 
-/** Redaction consumes sensitivity metadata, not JSON schema or presentation tiers. */
 export function buildConfigRedactionHints(params: {
   plugins: PluginUiMetadata[];
   channels: ChannelUiMetadata[];
@@ -501,7 +480,6 @@ export function buildConfigRedactionHints(params: {
 export function buildConfigSchemaCore(params?: {
   plugins?: PluginUiMetadata[];
   channels?: ChannelUiMetadata[];
-  cache?: boolean;
 }): ConfigSchemaResponse {
   const base = buildBaseConfigSchema();
   const { plugins, channels } = limitExtensionSchemas({
@@ -511,28 +489,15 @@ export function buildConfigSchemaCore(params?: {
   if (plugins.length === 0 && channels.length === 0) {
     return base;
   }
-  const useCache = params?.cache !== false;
-  const cacheKey = useCache ? buildMergedSchemaCacheKey({ plugins, channels }) : null;
-  if (cacheKey) {
-    const cached = mergedSchemaCache.get(cacheKey);
-    if (cached) {
-      return cached;
-    }
-  }
   const mergedHints = mergeConfigUiHints(base.uiHints, plugins, channels);
   const mergedSchema = mergeExtensionSchemas(structuredClone(base.schema), channels, plugins);
   const changedRoots = [
     ...(plugins.length ? ["plugins"] : []),
     ...(channels.length ? ["channels"] : []),
   ];
-  const merged = {
+  return {
     ...base,
     schema: mergedSchema,
     uiHints: resolveMergedUiHints(mergedSchema, mergedHints, changedRoots),
   };
-  if (cacheKey) {
-    pruneMapToMaxSize(mergedSchemaCache, MERGED_SCHEMA_CACHE_MAX - 1);
-    mergedSchemaCache.set(cacheKey, merged);
-  }
-  return merged;
 }

@@ -4,13 +4,11 @@ import { fileURLToPath } from "node:url";
 import { isPathInside } from "../infra/path-guards.js";
 import { readRuntimeDependencyOwnership } from "../infra/runtime-dependency-ownership.js";
 
-/** Serializable ownership facts shared by capture workers and recovered generations. */
 export type BundledPluginReloadSource = {
   hostRoot: string;
   ownedPaths: readonly string[];
 };
 
-/** Capture the plugin tree and plugin-only build chunks, never the host's shared graph. */
 export function resolveBundledPluginReloadSource(rootDir: string): BundledPluginReloadSource {
   const parent = path.dirname(rootDir);
   if (path.basename(parent) !== "extensions") {
@@ -23,8 +21,6 @@ export function resolveBundledPluginReloadSource(rootDir: string): BundledPlugin
   const ownedPaths = built
     ? [path.join("dist", "extensions", id), path.join("dist-runtime", "extensions", id)]
     : [path.relative(hostRoot, rootDir)];
-  // Build metadata excludes chunks reachable from core/SDK entries. Shared plugin-only
-  // chunks may be captured independently; host-owned chunks must keep process identity.
   if (built) {
     const ownership = readRuntimeDependencyOwnership(hostRoot);
     if (!ownership) {
@@ -48,15 +44,40 @@ export function resolveBundledPluginReloadSource(rootDir: string): BundledPlugin
   };
 }
 
-/** Select source roots for a fresh capture or a recovered bundled generation. */
-export function bundledPluginCaptureInputs(
-  rootDir: string,
-  source: string,
-  policy: BundledPluginReloadSource | undefined,
-  recovering: boolean,
-  standalone: boolean | undefined,
-): [string, string | string[] | undefined] {
-  const root = policy && !recovering ? policy.hostRoot : rootDir;
+export function withBundledPluginReloadSource<
+  T extends {
+    origin: string;
+    rootDir: string;
+    reloadBundledCode?: boolean;
+    bundledReloadSource?: BundledPluginReloadSource;
+  },
+>(input: T): T {
+  return input.origin === "bundled" && input.reloadBundledCode && !input.bundledReloadSource
+    ? { ...input, bundledReloadSource: resolveBundledPluginReloadSource(input.rootDir) }
+    : input;
+}
+
+export function pluginCacheRootFor(
+  params: { rootDir: string; bundledReloadSource?: BundledPluginReloadSource },
+  capturedSourceRoot: string,
+): string {
+  return params.bundledReloadSource ? params.rootDir : capturedSourceRoot;
+}
+
+export function bundledPluginCaptureInputs({
+  rootDir,
+  source,
+  bundledReloadSource: policy,
+  recoverySourceMap,
+  standalone,
+}: {
+  rootDir: string;
+  source: string;
+  bundledReloadSource?: BundledPluginReloadSource;
+  recoverySourceMap?: unknown;
+  standalone?: boolean;
+}): [string, string | string[] | undefined] {
+  const root = policy && !recoverySourceMap ? policy.hostRoot : rootDir;
   const entries = policy
     ? policy.ownedPaths.map((relative) => path.join(root, relative))
     : standalone
@@ -65,7 +86,6 @@ export function bundledPluginCaptureInputs(
   return [root, entries];
 }
 
-/** Resolve host-relative imports to canonical modules, including during source recovery. */
 export function resolveBundledSharedModule(
   policy: BundledPluginReloadSource | undefined,
   sourceRoot: string,
@@ -92,4 +112,13 @@ export function resolveBundledSharedModule(
     return undefined;
   }
   return path.resolve(policy.hostRoot, relative);
+}
+
+export function bundledSharedModuleResolver(
+  policy: BundledPluginReloadSource | undefined,
+  sourceRoot: string,
+): ((importer: string, specifier: string) => string | undefined) | undefined {
+  return policy
+    ? (importer, specifier) => resolveBundledSharedModule(policy, sourceRoot, importer, specifier)
+    : undefined;
 }

@@ -1,6 +1,3 @@
-// Read-only agent workspace browsing for operator clients (mobile apps, UI).
-// Deliberately no write/delete/upload surface: mutations need their own
-// reviewed contract; see the allowlisted agents.files.* API for edits.
 import path from "node:path";
 import { detectMime } from "@openclaw/media-core/mime";
 import {
@@ -13,7 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { sessionFilesError } from "./session-files-errors.js";
-import type { GatewayRequestHandlers, RespondFn } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 import {
   decodeUtf8Strict,
@@ -27,8 +24,6 @@ import {
   toWorkspaceBrowserEntry,
 } from "./workspace-fs.js";
 
-// Images bypass the text preview cap but stay far below the 25MB WS payload
-// limit even after base64 expansion (see payload-limits MAX_PAYLOAD_BYTES).
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const DEFAULT_LIST_LIMIT = 250;
 const MAX_LIST_LIMIT = 500;
@@ -59,8 +54,9 @@ function resolveWorkspaceScopeOrRespond(
   params: { agentId: string; path?: string },
   cfg: OpenClawConfig,
   respond: RespondFn,
+  client: GatewayClient | null,
 ): { agentId: string; workspaceDir: string; browserPath: string } | null {
-  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond);
+  const agentId = resolveConfiguredAgentIdOrRespondError(params.agentId, cfg, respond, client);
   if (!agentId) {
     return null;
   }
@@ -95,8 +91,13 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
   "agents.workspace.list": defineValidatedGatewayHandler(
     "agents.workspace.list",
     validateAgentsWorkspaceListParams,
-    async ({ params, respond, context }) => {
-      const scope = resolveWorkspaceScopeOrRespond(params, context.getRuntimeConfig(), respond);
+    async ({ params, respond, context, client }) => {
+      const scope = resolveWorkspaceScopeOrRespond(
+        params,
+        context.getRuntimeConfig(),
+        respond,
+        client,
+      );
       if (!scope) {
         return;
       }
@@ -141,8 +142,13 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
   "agents.workspace.get": defineValidatedGatewayHandler(
     "agents.workspace.get",
     validateAgentsWorkspaceGetParams,
-    async ({ params, respond, context }) => {
-      const scope = resolveWorkspaceScopeOrRespond(params, context.getRuntimeConfig(), respond);
+    async ({ params, respond, context, client }) => {
+      const scope = resolveWorkspaceScopeOrRespond(
+        params,
+        context.getRuntimeConfig(),
+        respond,
+        client,
+      );
       if (!scope) {
         return;
       }
@@ -193,9 +199,6 @@ export const agentsWorkspaceHandlers: GatewayRequestHandlers = {
         size: read.stat.size,
         updatedAtMs: toUpdatedAtMs(read.stat.mtimeMs),
       };
-      // The extension only picks the byte cap; content decides what leaves the
-      // gateway. Magic-byte sniffing (no filename hints) keeps renamed binaries
-      // from riding the image path past the UTF-8 text gate.
       const mimeType = expectsImage ? await detectMime({ buffer: read.buffer }) : "text/plain";
       const content = expectsImage
         ? mimeType && SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)

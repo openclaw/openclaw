@@ -1,10 +1,14 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { interrupted as personalReview } from "../../pages/chat/chat-github-publication.test-support.ts";
+import {
+  interrupted as personalReview,
+  options as personalOptions,
+} from "../../pages/chat/chat-github-publication.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import {
   GitHubPublicationOwner,
@@ -18,6 +22,7 @@ import {
 } from "./session-capability.test-support.ts";
 import type { GitHubPublicationBinding, SessionGateway } from "./session-capability.ts";
 import { sessionRetryDelayMs } from "./session-retry.ts";
+import { sessionChanged, sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 function createGatewayHarness(client: GatewayBrowserClient) {
   const harness = baseGateway(client);
@@ -28,11 +33,7 @@ function createGatewayHarness(client: GatewayBrowserClient) {
       harness.publish(harness.gateway.snapshot.phase === "connected");
     },
     sessionEvent(this: void, session: GatewaySessionRow, reason = "patch", agentId = "main") {
-      harness.emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: { agentId, reason, session },
-      });
+      harness.emitEvent(sessionChanged({ agentId, reason, session }));
     },
   };
 }
@@ -80,17 +81,12 @@ describe("session pull-request state", () => {
 
   it("retires pull-request state when a session is deleted", async () => {
     const key = "agent:main:deleted-pr";
-    const request = vi.fn(async (method: string) => {
-      if (method === "sessions.delete") {
-        return { ok: true, deleted: true };
-      }
-      if (method === "sessions.list") {
-        return sessionsResult([], 2);
-      }
-      throw new Error(`Unexpected request: ${method}`);
-    });
-    const sessions = createTestSessionCapability(
-      createGatewayHarness({ request } as unknown as GatewayBrowserClient).gateway,
+    const { sessions } = sessionRpcHarness(
+      {
+        "sessions.delete": () => ({ ok: true, deleted: true }),
+        "sessions.list": () => sessionsResult([], 2),
+      },
+      createTestGatewayClient,
     );
     const epoch = sessions.capturePullRequestEpoch(key);
     sessions.setPullRequestSummary(key, { numbers: [111532], state: "open" }, epoch);
@@ -199,7 +195,6 @@ function publicationHarness(responses?: {
 async function publicationSettled(binding: GitHubPublicationBinding) {
   const nextChange = publicationChanges.get(binding)!;
   await vi.waitFor(async () => {
-    // Completion can start a queued refresh before this notification resumes us.
     while (binding.view()?.activity !== null) {
       await nextChange();
     }
@@ -273,13 +268,13 @@ describe("application-owned publication custody", () => {
       const { binding, view, response, original } = await pending(session);
       const deletion = createDeferred<{ deleted: boolean }>();
       request.mockImplementationOnce(() => deletion.promise);
-      const removal = sessions.delete(session.key, { expectedSessionId: session.sessionId }).then(
-        (value) => ({ value, error: null }),
-        (error: unknown) => ({ value: null, error }),
-      );
+      const removal = sessions.delete(session.key, { expectedSessionId: session.sessionId });
+      const settled =
+        outcome === "rejected"
+          ? expect(removal).rejects.toEqual(new Error("Deletion failed"))
+          : expect(removal).resolves.toEqual({ deleted: outcome === "confirmed" });
       expect(sessions.deletionState(session.key)).toBe("pending");
       response.reject(new Error("Publication response lost"));
-      // Let the publication response settle while the independent deletion is still pending.
       await nextTurn();
       expect(binding.view()).toBeUndefined();
       void view.onPublish?.();
@@ -292,12 +287,7 @@ describe("application-owned publication custody", () => {
       } else {
         deletion.resolve({ deleted: outcome === "confirmed" });
       }
-      const settled = await removal;
-      if (outcome === "rejected") {
-        expect(settled.error).toEqual(new Error("Deletion failed"));
-      } else {
-        expect(settled.value).toEqual({ deleted: outcome === "confirmed" });
-      }
+      await settled;
       const returned = attach(session);
       if (outcome === "confirmed") {
         expect(returned.view()).toBeUndefined();
@@ -333,26 +323,31 @@ describe("application-owned publication custody", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
-  it.each(["unknown", "published"] as const)(
-    "keeps a late %s outcome after every presentation detaches",
+  it.each(["unknown", "published", "replacement"] as const)(
+    "retains an operation through presentation replacement: %s",
     async (outcome) => {
       const { attach, request, sessions, pending } = publicationHarness();
       const { binding: first, view: ready, response, original } = await pending();
+      let returned: GitHubPublicationBinding | undefined;
+      if (outcome === "replacement") {
+        response.reject(new Error("Response lost"));
+        await publicationSettled(first);
+        returned = attach();
+      }
       first.detach();
       void ready.onPublish?.();
       void ready.onRefresh();
       ready.onSelect?.("personal");
       expect(request).toHaveBeenCalledTimes(2);
-      // An empty filtered roster cannot retire an admitted operation.
       await sessions.list();
       if (outcome === "unknown") {
         response.reject(new Error("Response lost"));
-      } else {
+      } else if (outcome === "published") {
         response.resolve(publishedResult);
       }
-      const returned = attach();
+      returned ??= attach();
       const view = await publicationSettled(returned);
-      if (outcome === "unknown") {
+      if (outcome !== "published") {
         expect(view).toMatchObject({
           locked: true,
           selection: { source: "shared", expected: sharedPublisher },
@@ -437,20 +432,6 @@ describe("application-owned publication custody", () => {
       expect(publicationCalls(request)).toHaveLength(1);
     },
   );
-
-  it("lets a replacement presentation observe the same operation without reviving detached callbacks", async () => {
-    const { attach, request } = publicationHarness();
-    const first = attach();
-    const unknown = await publishAndSettle(first);
-    const other = attach();
-    first.detach();
-    void unknown.onPublish?.();
-    expect(publicationCalls(request)).toHaveLength(1);
-    await publishAndSettle(other);
-    const calls = publicationCalls(request);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]).toEqual(calls[0]);
-  });
 });
 
 it("does not apply another agent's global-session permission event to a retained publication", async () => {
@@ -481,11 +462,7 @@ it("does not apply another agent's global-session permission event to a retained
 
 it("recovers pending publication observation when the session event subscription is restored", async () => {
   vi.useFakeTimers();
-  const failure = new GatewayRequestError({
-    code: "UNAVAILABLE",
-    message: "Observer unavailable",
-    retryable: true,
-  });
+  const failure = gatewayRequestError("UNAVAILABLE", "Observer unavailable", { retryable: true });
   const delay = sessionRetryDelayMs(failure);
   expect(delay).not.toBeNull();
   let subscriptions = 0;
@@ -520,6 +497,32 @@ it("recovers pending publication observation when the session event subscription
 });
 
 describe("shared publication event ownership", () => {
+  it("discovers an agent-prepared personal publication while My GitHub is selected", async () => {
+    let pendingPersonal: unknown = null;
+    const fixture = publicationHarness({
+      options: () => ({ ...personalOptions, pendingPersonal }),
+    });
+    const binding = fixture.attach();
+    const idle = await publicationSettled(binding);
+    idle.onSelect?.("personal");
+    expect(binding.view()?.selection?.source).toBe("personal");
+    pendingPersonal = personalReview;
+    fixture.emitEvent({
+      type: "event",
+      event: "sessions.changed",
+      payload: {
+        sessionKey: fixture.row("publication").key,
+        agentId: "main",
+        reason: "github-publication",
+      },
+    });
+    await vi.waitFor(() =>
+      expect(binding.view()?.result?.requestId).toBe(personalReview.result.requestId),
+    );
+    expect((await publicationSettled(binding)).result?.status).toBe("needs_confirmation");
+    expect(publicationCalls(fixture.request)).toHaveLength(0);
+  });
+
   it("coalesces publication hints into receipt reads without replaying writes", async () => {
     let stored: unknown = { result: acceptedResult, confirmation: null };
     const status = createDeferred<unknown>();
@@ -531,11 +534,9 @@ describe("shared publication event ownership", () => {
     expect((await publicationSettled(binding)).result?.status).toBe("requested");
     const key = fixture.row("publication").key;
     for (let i = 0; i < 10; i += 1) {
-      fixture.emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: { sessionKey: key, agentId: "main", reason: "github-publication" },
-      });
+      fixture.emitEvent(
+        sessionChanged({ sessionKey: key, agentId: "main", reason: "github-publication" }),
+      );
     }
     expect(publicationCalls(fixture.request, "status")).toHaveLength(1);
     stored = { result: publishedResult, confirmation: null };
@@ -550,17 +551,17 @@ describe("shared publication event ownership", () => {
     async (change) => {
       const fixture = publicationHarness();
       const incidental = change === "incidental branch";
-      const original: GatewaySessionRow = {
-        ...fixture.row("publication"),
-        ...(change === "repository" || incidental
-          ? { repositoryWorkspaceId: "repository-one" }
-          : {}),
-        ...(change !== "repository"
-          ? {
-              worktree: { id: "worktree-one", branch: "feature/one", repoRoot: "/workspace/demo" },
-            }
-          : {}),
-      };
+      const original = fixture.row("publication");
+      if (change === "repository" || incidental) {
+        original.repositoryWorkspaceId = "repository-one";
+      }
+      if (change !== "repository") {
+        original.worktree = {
+          id: "worktree-one",
+          branch: "feature/one",
+          repoRoot: "/workspace/demo",
+        };
+      }
       const binding = await fixture.ready(original);
       if (!incidental) {
         fixture.request.mockResolvedValueOnce(acceptedResult);
@@ -569,11 +570,8 @@ describe("shared publication event ownership", () => {
       if (incidental) {
         expect(pending.locked).toBe(true);
       }
-      const replacement: GatewaySessionRow = {
-        ...original,
-        ...(original.worktree ? { worktree: { ...original.worktree } } : {}),
-        updatedAt: 2,
-      };
+      const replacement = structuredClone(original);
+      replacement.updatedAt = 2;
       if (change === "worktree") {
         replacement.worktree!.id = "worktree-two";
       } else if (change === "repository") {

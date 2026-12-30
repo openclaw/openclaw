@@ -10,6 +10,7 @@ vi.mock("../gateway-rpc.js", () => ({
 
 import {
   buildNodeInvokeParams,
+  callNodeDiagnosticsGatewayCli,
   parseOptionalNodeFiniteNumber,
   parseOptionalNodeInteger,
   resolveCliNode,
@@ -32,6 +33,22 @@ const paired = (nodeId: string, displayName: string, platform?: string) => ({
 describe("node inventory resolution", () => {
   beforeEach(() => {
     callGateway.mockReset();
+  });
+
+  it.each([null, {}, { nodes: {} }])("rejects malformed node.list payload %j", async (payload) => {
+    callGateway.mockResolvedValueOnce(payload);
+    await expect(callNodeDiagnosticsGatewayCli("node.list", {}, {})).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message:
+        "Gateway returned an invalid node.list response (expected a nodes array). Retry, and if it persists, report the issue with the Gateway version.",
+    });
+    expect(calledMethods()).toEqual(["node.list"]);
+  });
+
+  it("preserves an empty node inventory and its timestamp", async () => {
+    const inventory = { ts: 123, nodes: [] };
+    callGateway.mockResolvedValueOnce(inventory);
+    await expect(callNodeDiagnosticsGatewayCli("node.list", {}, {})).resolves.toEqual(inventory);
   });
 
   it("uses paired records when an older Gateway rejects the exact node.list method", async () => {
@@ -76,39 +93,25 @@ describe("node inventory resolution", () => {
 });
 
 describe("node invoke envelope", () => {
-  it("preserves caller-owned params, idempotency key, descriptors, and key order", () => {
+  it("preserves caller-owned invoke fields and params identity", () => {
     const params = { url: "openclaw://widget/local" };
-    const result = buildNodeInvokeParams({
+    const input = {
       nodeId: "mac-1",
       command: "canvas.present",
       params,
       idempotencyKey: "caller-supplied-key",
       timeoutMs: 35_000,
-    });
-
-    expect(Object.keys(result)).toEqual([
-      "nodeId",
-      "command",
-      "params",
-      "idempotencyKey",
-      "timeoutMs",
-    ]);
+    };
+    const result = buildNodeInvokeParams(input);
+    expect(result).toEqual(input);
     expect(result.params).toBe(params);
-    expect(result.idempotencyKey).toBe("caller-supplied-key");
-    expect(Object.getOwnPropertyDescriptor(result, "params")).toEqual({
-      value: params,
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
   });
 
   it("retains undefined params while generating an idempotency key", () => {
     const result = buildNodeInvokeParams({ nodeId: "mac-1", command: "canvas.hide" });
 
-    expect(Object.keys(result)).toEqual(["nodeId", "command", "params", "idempotencyKey"]);
-    expect(Object.hasOwn(result, "params")).toBe(true);
-    expect(result.params).toBeUndefined();
+    expect(result).not.toHaveProperty("timeoutMs");
+    expect(result).toHaveProperty("params", undefined);
     expect(result.idempotencyKey).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
     );
@@ -116,21 +119,15 @@ describe("node invoke envelope", () => {
 });
 
 describe("node numeric option parsing", () => {
-  it("rejects explicit blank numeric values", () => {
-    expect(() => parseOptionalNodeInteger("", "--positive")).toThrow(
-      "--positive must be a positive integer",
-    );
-    expect(() => parseOptionalNodeInteger("", "--non-negative", "non-negative")).toThrow(
-      "--non-negative must be a non-negative integer",
-    );
-    expect(() => parseOptionalNodeFiniteNumber("", "--finite")).toThrow(
-      "--finite must be a finite number",
-    );
-  });
-
-  it("preserves omitted numeric values", () => {
-    expect(parseOptionalNodeInteger(null, "--positive")).toBeUndefined();
-    expect(parseOptionalNodeInteger(null, "--non-negative", "non-negative")).toBeUndefined();
-    expect(parseOptionalNodeFiniteNumber(null, "--finite")).toBeUndefined();
+  it.each([
+    ["positive integer", parseOptionalNodeInteger],
+    [
+      "non-negative integer",
+      (value: unknown, flag: string) => parseOptionalNodeInteger(value, flag, "non-negative"),
+    ],
+    ["finite number", parseOptionalNodeFiniteNumber],
+  ] as const)("parses optional %s values", (kind, parse) => {
+    expect(() => parse("", "--value")).toThrow(`--value must be a ${kind}`);
+    expect(parse(null, "--value")).toBeUndefined();
   });
 });

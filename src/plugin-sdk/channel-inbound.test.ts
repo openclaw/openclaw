@@ -54,10 +54,39 @@ function createInboundParams(
   };
 }
 
+function replyFixture() {
+  const callback = vi.fn();
+  const replyOptions = {
+    disableTools: true,
+    internalEventExecution: { onStarted: callback },
+    onReplyOperationOwned: callback,
+  };
+  const dispatch = vi.fn<AssembledInboundReply["dispatchReplyWithBufferedBlockDispatcher"]>(
+    async ({ replyOptions: options }) => {
+      expect(options).not.toHaveProperty("internalEventExecution");
+      expect(options).not.toHaveProperty("onReplyOperationOwned");
+      expect(options?.disableTools).toBe(true);
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    },
+  );
+  const turn = {
+    cfg: {},
+    channel: "test",
+    agentId: "main",
+    routeSessionKey: "agent:main:test:peer",
+    storePath: "unused",
+    ctxPayload: { Body: "hello", CommandAuthorized: false },
+    recordInboundSession: async () => {},
+    delivery: { deliver: async () => {} },
+    replyOptions,
+    dispatchReplyWithBufferedBlockDispatcher: dispatch,
+  } satisfies AssembledInboundReply;
+  return { turn, callback, dispatch, replyOptions };
+}
+
 describe("channel-inbound public helpers", () => {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterEach(async () => {
-      // Maintenance admits a reclamation Worker; its lease release must finish in this case.
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
       await closeOpenClawStateDatabaseAsync();
@@ -67,76 +96,22 @@ describe("channel-inbound public helpers", () => {
     }),
   );
 
-  it.each(["assembled", "adapter"] as const)(
-    "keeps event custody out of %s inbound reply dispatch",
-    async (surface) => {
-      const callback = vi.fn();
-      const replyOptions = {
-        disableTools: true,
-        internalEventExecution: { onStarted: callback },
-        onReplyOperationOwned: callback,
-      };
-      let dispatched = false;
-      const turn = {
-        cfg: {},
-        channel: "test",
-        agentId: "main",
-        routeSessionKey: "agent:main:test:peer",
-        storePath: "unused",
-        ctxPayload: { Body: "hello", CommandAuthorized: false },
-        recordInboundSession: async () => {},
-        delivery: { deliver: async () => {} },
-        replyOptions,
-        dispatchReplyWithBufferedBlockDispatcher: async (params) => {
-          dispatched = true;
-          expect(params.replyOptions).not.toHaveProperty("internalEventExecution");
-          expect(params.replyOptions).not.toHaveProperty("onReplyOperationOwned");
-          expect(params.replyOptions?.disableTools).toBe(true);
-          return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-        },
-      } satisfies AssembledInboundReply;
-      const result =
-        surface === "assembled"
-          ? await dispatchChannelInboundReply(turn)
-          : await runInbound(async () => turn);
-      expect(result.dispatched).toBe(true);
-      expect(dispatched).toBe(true);
-      expect(replyOptions.onReplyOperationOwned).toBe(callback);
-    },
-  );
+  it("keeps event custody out of assembled inbound reply dispatch", async () => {
+    const { turn, callback, dispatch, replyOptions } = replyFixture();
+    const result = await dispatchChannelInboundReply(turn);
+    expect(result.dispatched).toBe(true);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(replyOptions.onReplyOperationOwned).toBe(callback);
+  });
 
   it("preserves frozen class adapter receivers while stripping event custody", async () => {
     const calls: string[] = [];
-    const callback = vi.fn();
-    const replyOptions = {
-      disableTools: true,
-      internalEventExecution: { onStarted: callback },
-      onReplyOperationOwned: callback,
-    };
-    const turn = {
-      cfg: {},
-      channel: "test",
-      agentId: "main",
-      routeSessionKey: "agent:main:test:peer",
-      storePath: "unused",
-      ctxPayload: { Body: "hello", CommandAuthorized: false },
-      recordInboundSession: async () => {},
-      delivery: { deliver: async () => {} },
-      replyOptions,
-      dispatchReplyWithBufferedBlockDispatcher: async (
-        params: Parameters<
-          Parameters<
-            typeof dispatchChannelInboundReply
-          >[0]["dispatchReplyWithBufferedBlockDispatcher"]
-        >[0],
-      ) => {
-        calls.push("dispatch");
-        expect(params.replyOptions).not.toHaveProperty("internalEventExecution");
-        expect(params.replyOptions).not.toHaveProperty("onReplyOperationOwned");
-        expect(params.replyOptions?.disableTools).toBe(true);
-        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
-      },
-    };
+    const { turn, callback, dispatch, replyOptions } = replyFixture();
+    const dispatchReply = turn.dispatchReplyWithBufferedBlockDispatcher;
+    turn.dispatchReplyWithBufferedBlockDispatcher = vi.fn(async (params) => {
+      calls.push("dispatch");
+      return dispatchReply(params);
+    });
     class Adapter {
       #turn = turn;
       ingest(raw: string) {
@@ -170,6 +145,7 @@ describe("channel-inbound public helpers", () => {
       adapter: Object.freeze(new Adapter()),
     });
     expect(result.dispatched).toBe(true);
+    expect(dispatch).toHaveBeenCalledOnce();
     expect(calls).toEqual(["ingest", "classify", "preflight", "resolve", "dispatch", "finalize"]);
     expect(replyOptions.internalEventExecution.onStarted).toBe(callback);
     expect(replyOptions.onReplyOperationOwned).toBe(callback);
@@ -191,8 +167,6 @@ describe("channel-inbound public helpers", () => {
     const maintenanceCommitted = createDeferredCore();
     const maintenancePrepared = createDeferredCore();
     const releaseMaintenance = createDeferredCore();
-    // Metadata and last-route writes can yield to maintenance. Hold its real preparation
-    // so this proves dispatch is independent of completion, not event-loop timing.
     onTestFinished(
       registerSessionMaintenancePreserveKeysProvider(async () => {
         maintenancePrepared.resolve();
@@ -200,7 +174,6 @@ describe("channel-inbound public helpers", () => {
         return { capture: () => [], dispose() {} };
       }),
     );
-    // Cold Worker startup can exceed a polling deadline; observe its committed row instead.
     onTestFinished(
       sessionChanges.subscribe((change) => {
         if (

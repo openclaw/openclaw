@@ -30,6 +30,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import { admitScheduledOccurrence } from "./execution-context-admission.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { CronService, type CronEvent } from "./service.js";
 import { createNoopLogger } from "./service.test-harness.js";
@@ -37,6 +38,7 @@ import { abortActiveCronTaskRuns } from "./service/active-run-cancellation.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { runCronSessionTurn } from "./session-run.js";
 import { cronStoreKey } from "./store/key.js";
+import type { CronJobExecutionResult } from "./types.js";
 
 // mock-isolation: Only model and channel I/O are synthetic; admission, delivery and receipts stay real.
 vi.mock("../agents/embedded-agent-runner/run.js", () => ({
@@ -51,24 +53,52 @@ await Promise.all([
 ]);
 
 const scope = { agentId: "main", sessionKey: "agent:main:main" };
+const reminder = (text: string, wakeMode: "now" | "next-heartbeat" = "next-heartbeat") => ({
+  name: text,
+  enabled: false,
+  deleteAfterRun: false,
+  schedule: { kind: "at" as const, at: new Date(Date.now() + 60_000).toISOString() },
+  sessionTarget: "main" as const,
+  wakeMode,
+  payload: { kind: "systemEvent" as const, text },
+});
+const sessionEntry = () => ({
+  sessionId: "cron-restart-session",
+  lifecycleRevision: "original",
+  permissionMode: "full" as const,
+  updatedAt: Date.now(),
+});
 
-async function prepareCronSessionFixture(state: OpenClawTestState, onQueued?: () => void) {
+function waitForGate(signal: AbortSignal) {
+  return (gate: PromiseLike<unknown>, work: PromiseLike<unknown>, message: string) =>
+    withinTest(awaitGateBeforeSettlement(gate, work, message), signal);
+}
+
+async function resetAfterRestart() {
+  await drainGlobalSingletonLifecycleState("restart");
+  resetSystemEventsForTest();
+}
+
+async function prepareCronSessionFixture(
+  state: OpenClawTestState,
+  hooks?: {
+    onQueued?: () => void;
+    onReplyCommitted?: (result: CronJobExecutionResult) => void;
+  },
+) {
   const config = completionConfig(state.workspaceDir);
   setRuntimeConfigSnapshot(config);
   await state.writeConfig(config);
   openOpenClawStateDatabase();
-  await replaceSessionEntry(scope, {
-    sessionId: "cron-restart-session",
-    lifecycleRevision: "original",
-    permissionMode: "full",
-    updatedAt: Date.now(),
-  });
+  await replaceSessionEntry(scope, sessionEntry());
   const storePath = state.statePath("cron", "jobs.json");
   const deps: Omit<CronServiceDeps, "scheduler"> = {
     storePath,
     cronEnabled: true,
     defaultAgentId: "main",
     log: createNoopLogger(),
+    admitScheduledOccurrence: ({ job }) =>
+      admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" }),
     resolveSessionEventTarget: () => scope,
     runSessionEvent: (params) =>
       runCronSessionTurn({
@@ -78,8 +108,12 @@ async function prepareCronSessionFixture(state: OpenClawTestState, onQueued?: ()
         onLaneWait(info) {
           params.onLaneWait?.(info);
           if (info?.waiting) {
-            onQueued?.();
+            hooks?.onQueued?.();
           }
+        },
+        onReplyCommitted(result) {
+          params.onReplyCommitted?.(result);
+          hooks?.onReplyCommitted?.(result);
         },
       }),
     enqueueSystemEvent: () => {
@@ -114,7 +148,9 @@ it.for(["next-heartbeat", "now"] as const)(
       { label: "cron-event-restart", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
         const queued = createDeferred();
-        const { createService, history } = await prepareCronSessionFixture(state, queued.resolve);
+        const { createService, history } = await prepareCronSessionFixture(state, {
+          onQueued: queued.resolve,
+        });
         const first = createService();
         const foregroundStarted = createDeferred();
         const releaseForeground = createDeferred();
@@ -129,33 +165,16 @@ it.for(["next-heartbeat", "now"] as const)(
           return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
         });
         const foreground = await enqueueForeground("Synthetic foreground work", signal);
+        const gate = waitForGate(signal);
         let replacement: CronService | undefined;
         let running: ReturnType<CronService["run"]> | undefined;
         let afterRestart: Awaited<ReturnType<typeof enqueueForeground>> | undefined;
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              foregroundStarted.promise,
-              foreground.settled,
-              "Foreground work never entered the model",
-            ),
-            signal,
-          );
+          await gate(foregroundStarted.promise, foreground.settled, "Foreground never started");
           await first.start();
-          const job = await first.add({
-            name: "Pending reminder",
-            enabled: false,
-            deleteAfterRun: false,
-            schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
-            sessionTarget: "main",
-            wakeMode,
-            payload: { kind: "systemEvent", text: "Synthetic pending reminder" },
-          });
+          const job = await first.add(reminder("Synthetic pending reminder", wakeMode));
           running = first.run(job.id, "force");
-          await withinTest(
-            awaitGateBeforeSettlement(queued.promise, running, "Cron event never queued"),
-            signal,
-          );
+          await gate(queued.promise, running, "Cron event never queued");
           expect(history(job.id)).toEqual([]);
           expect(peekSystemEventEntries(scope.sessionKey)).toMatchObject([
             { text: "Synthetic pending reminder" },
@@ -172,25 +191,21 @@ it.for(["next-heartbeat", "now"] as const)(
           replacement = createService();
           await replacement.start();
           const interrupted = history(job.id);
-          expect(interrupted).toMatchObject([
-            { status: "error", error: expect.stringMatching(/restart/i) },
+          expect(interrupted).toEqual([
+            expect.objectContaining({ status: "error", error: expect.stringMatching(/restart/i) }),
           ]);
-          expect(interrupted).toHaveLength(1);
           expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
           replacement.stop();
           await replacement.waitForIdle();
           await replacement.start();
           expect(history(job.id)).toEqual(interrupted);
 
-          // A later real turn cannot consume or replay the cancelled occurrence.
           afterRestart = await enqueueForeground("Synthetic work after restart", signal);
           await expect(withinTest(afterRestart.settled, signal)).resolves.toMatchObject({
             status: "completed",
           });
           expect(prompts).toHaveLength(2);
-          expect(prompts.every((prompt) => !prompt.includes("Synthetic pending reminder"))).toBe(
-            true,
-          );
+          expect(prompts.join("\n")).not.toContain("Synthetic pending reminder");
           expect(history(job.id)).toEqual(interrupted);
           expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
         } finally {
@@ -207,8 +222,7 @@ it.for(["next-heartbeat", "now"] as const)(
             first.waitForIdle(),
             replacement?.waitForIdle(),
           ]);
-          await drainGlobalSingletonLifecycleState("restart");
-          resetSystemEventsForTest();
+          await resetAfterRestart();
         }
       },
     );
@@ -221,7 +235,11 @@ it("finishes a queued Cron event only after its adopted turn and transport settl
   await withOpenClawTestState(
     { label: "cron-event-settlement", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
-      const { createService, history } = await prepareCronSessionFixture(state);
+      const onReplyCommitted = vi.fn();
+      const { createService, history } = await prepareCronSessionFixture(state, {
+        onReplyCommitted,
+      });
+      const gate = waitForGate(signal);
       const registry = captureActivePluginRegistrySnapshot();
       const currentRegistry = expectDefined(registry.activeRegistry, "active plugin registry");
       const finished = createDeferred<CronEvent>();
@@ -232,6 +250,10 @@ it("finishes a queued Cron event only after its adopted turn and transport settl
           finished.resolve(event);
         }
       });
+      const expectPending = (jobId: string) => {
+        expect(history(jobId)).toEqual([]);
+        expect(finishedEvents).toEqual([]);
+      };
       const started = createDeferred();
       const releaseModel = createDeferred();
       const sending = createDeferred();
@@ -274,63 +296,38 @@ it("finishes a queued Cron event only after its adopted turn and transport settl
           ],
         });
         await replaceSessionEntry(scope, {
-          sessionId: "cron-restart-session",
-          lifecycleRevision: "original",
-          permissionMode: "full",
+          ...sessionEntry(),
           delivery: normalizeSessionDeliveryState({ context: route }),
-          updatedAt: Date.now(),
         });
         await cron.start();
-        const job = await cron.add({
-          name: "Adopted reminder",
-          enabled: false,
-          deleteAfterRun: false,
-          schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
-          sessionTarget: "main",
-          wakeMode: "next-heartbeat",
-          payload: { kind: "systemEvent", text: "Synthetic adopted reminder" },
-        });
+        const job = await cron.add(reminder("Synthetic adopted reminder"));
         await expect(cron.enqueueRun(job.id, "force")).resolves.toMatchObject({
           ok: true,
           enqueued: true,
         });
-        await withinTest(
-          awaitGateBeforeSettlement(
-            started.promise,
-            finished.promise,
-            "Cron turn never entered the model",
-          ),
-          signal,
-        );
+        await gate(started.promise, finished.promise, "Cron turn never entered the model");
         expect(prompts).toHaveLength(1);
         expect(prompts[0]).toContain("Synthetic adopted reminder");
         expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
-        expect(history(job.id)).toEqual([]);
-        expect(finishedEvents).toEqual([]);
+        expectPending(job.id);
         releaseModel.resolve();
-        await withinTest(
-          awaitGateBeforeSettlement(
-            sending.promise,
-            finished.promise,
-            "Cron reply never reached transport",
-          ),
-          signal,
+        await gate(sending.promise, finished.promise, "Cron reply never reached transport");
+        expect(onReplyCommitted).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ status: "ok", sessionKey: scope.sessionKey }),
         );
         expect(sendText).toHaveBeenCalledOnce();
         expect(sendText.mock.calls[0]?.[0]).toMatchObject({
           to: route.to,
           text: "Synthetic report delivered",
         });
-        expect(history(job.id)).toEqual([]);
-        expect(finishedEvents).toEqual([]);
+        expectPending(job.id);
         releaseTransport.resolve();
         await expect(withinTest(finished.promise, signal)).resolves.toMatchObject({
           status: "ok",
           delivered: true,
         });
         await cron.waitForIdle();
-        expect(history(job.id)).toMatchObject([{ status: "ok" }]);
-        expect(history(job.id)).toHaveLength(1);
+        expect(history(job.id)).toEqual([expect.objectContaining({ status: "ok" })]);
         cron.stop();
         await cron.waitForIdle();
         await drainGlobalSingletonLifecycleState("restart");
@@ -346,8 +343,7 @@ it("finishes a queued Cron event only after its adopted turn and transport settl
         releaseTransport.resolve();
         cron.stop();
         await cron.waitForIdle();
-        await drainGlobalSingletonLifecycleState("restart");
-        resetSystemEventsForTest();
+        await resetAfterRestart();
         restoreActivePluginRegistrySnapshot(registry);
       }
     },

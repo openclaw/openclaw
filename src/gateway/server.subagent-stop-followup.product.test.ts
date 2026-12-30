@@ -1,15 +1,16 @@
-// Prove Stop, deletion, and yield of kept children through real Gateway tools.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, expect, it, vi } from "vitest";
+import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import {
+  isCompletionCheckRequest,
   writeOpenAiResponsesSse,
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "../agents/subagents/registry/subagent-registry-helpers.js";
-import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
 import * as sweepKill from "../agents/subagents/registry/subagent-registry-sweep-kill.js";
 import {
@@ -19,8 +20,8 @@ import {
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import * as sessionReconciliation from "../agents/subagents/registry/subagent-session-reconciliation.js";
+import { peekSystemEvents } from "../infra/system-events.js";
 import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
-import { readProviderBody } from "./gateway-provider-fixture.test-support.js";
 import {
   createSubagentStopFixture,
   findSubagentRecords,
@@ -57,7 +58,6 @@ type ModelHandler = (
   sequence: number,
 ) => Promise<boolean>;
 
-/** Serves one scripted parent plus its children; unscripted turns answer NO_REPLY. */
 async function startScriptedModel(handle: ModelHandler) {
   let responseSequence = 0;
   const server = await startOpenAiResponsesModelServer({
@@ -65,9 +65,12 @@ async function startScriptedModel(handle: ModelHandler) {
     bindError: "Expected subagent model server address",
     onRequest: async (request, response) => {
       try {
-        const body = await readProviderBody(request);
+        const body = await readRequestText(request);
         responseSequence += 1;
-        if (!(await handle(body, request, response, responseSequence))) {
+        if (
+          isCompletionCheckRequest(body) ||
+          !(await handle(body, request, response, responseSequence))
+        ) {
           writeOpenAiResponsesText(response, {
             text: "NO_REPLY",
             messageId: `fallback_${responseSequence}`,
@@ -85,7 +88,6 @@ async function startScriptedModel(handle: ModelHandler) {
   return { url: `${server.baseUrl}/v1`, close: server.close };
 }
 
-/** A child that holds its model call until cancellation, then attempts a late result. */
 async function holdUntilStopped(
   request: IncomingMessage,
   response: ServerResponse,
@@ -113,7 +115,6 @@ function modelActions(response: ServerResponse, sequence: number) {
     spawn: (task: string, extras: Record<string, unknown> = {}) =>
       tool("sessions_spawn", { task, context: "isolated", cleanup: "keep", ...extras }),
     pause: () => tool("sessions_yield", { waitFor: "message" }),
-    // Requester continuations answer visibly so delivery records a visible final.
     reply: (text: string, id?: string) => {
       writeOpenAiResponsesText(response, {
         text,
@@ -125,174 +126,110 @@ function modelActions(response: ServerResponse, sequence: number) {
   };
 }
 
-function startStopFollowupModel(sourceState: "active" | "paused") {
-  const firstChildStarted = createDeferred();
-  const sourceIdentified = createDeferred<{ runId: string }>();
-  const allowParentStop = createDeferred();
-  const successorAccepted = createDeferred<string>();
-  const allowParentYield = createDeferred();
-  const completionDelivered = createDeferred();
-  const counts = { successorDeliveries: 0, stoppedDeliveries: 0 };
-  let parentRequestCount = 0;
+type ChildReceipt = { runId: string; sessionKey: string };
+
+function startRetirementModel(kind: "active" | "paused" | "delete" | "stop") {
+  const followup = kind === "active" || kind === "paused";
+  const active = kind === "active" || kind === "stop";
+  const task = kind === "delete" ? deletedTask : stoppedTask;
+  const result = followup ? successorResult : siblingResult;
+  const source = createDeferred<ChildReceipt>();
+  const successor = createDeferred<{ runId: string }>();
+  const started = createDeferred();
+  const retire = createDeferred();
+  const yieldParent = createDeferred();
+  const delivered = createDeferred();
+  const counts = { delivered: 0, retired: 0 };
+  let turn = 0;
   return {
-    firstChildStarted: firstChildStarted.promise,
-    sourceIdentified: sourceIdentified.promise,
-    allowParentStop: () => allowParentStop.resolve(),
-    successorAccepted: successorAccepted.promise,
-    completionDelivered: completionDelivered.promise,
-    allowParentYield: () => allowParentYield.resolve(),
-    deliveryCounts: () => ({ ...counts }),
-    release: () => allowParentYield.resolve(),
+    source: source.promise,
+    successor: successor.promise,
+    started: started.promise,
+    delivered: delivered.promise,
+    retire: retire.resolve,
+    yieldParent: yieldParent.resolve,
+    counts,
+    release: followup ? yieldParent.resolve : retire.resolve,
     handle: async (...[body, request, response, sequence]: Parameters<ModelHandler>) => {
       const { tool, spawn, pause, reply } = modelActions(response, sequence);
+      const spawnChild = (childTask: string) =>
+        spawn(childTask, followup || active ? { completionTarget: "parent" } : {});
       if (!body.includes(parentPrompt)) {
-        // A follow-up to the kept child starts a distinct successor execution.
-        if (body.includes(followupTask)) {
-          return reply(successorResult, "stop_followup_successor");
+        if (body.includes(followup ? followupTask : siblingTask)) {
+          return reply(result, followup ? "stop_followup_successor" : "retirement_sibling_result");
         }
-        if (!body.includes(stoppedTask)) {
+        if (!body.includes(task)) {
           return false;
         }
-        if (sourceState === "active") {
-          await holdUntilStopped(request, response, () => firstChildStarted.resolve());
+        if (active) {
+          await holdUntilStopped(request, response, started.resolve);
           return true;
         }
+        started.resolve();
         return body.includes("function_call_output") ? false : pause();
       }
-      // A stale notice or late result from the stopped source must never reach the requester.
       if (body.includes(stoppedResult) || body.includes(pauseNotice)) {
-        counts.stoppedDeliveries += 1;
+        counts.retired += 1;
         return false;
       }
-      // Completion reaches the requester through a fresh delivery-only agent turn.
-      if (body.includes(successorResult)) {
-        counts.successorDeliveries += 1;
-        completionDelivered.resolve();
-        return reply("PARENT_RECEIVED_SUCCESSOR");
+      if (body.includes(result)) {
+        counts.delivered += 1;
+        delivered.resolve();
+        return reply(followup ? "PARENT_RECEIVED_SUCCESSOR" : "PARENT_RECEIVED_SIBLING");
       }
-      parentRequestCount += 1;
-      if (parentRequestCount === 1) {
-        return spawn(stoppedTask, { completionTarget: "parent" });
+      turn += 1;
+      if (turn === 1) {
+        return spawnChild(task);
       }
-      const [child] = spawnReceipts(body);
-      if (!child) {
+      const children = spawnReceipts(body);
+      if (followup && !children[0]) {
         throw new Error("Parent transport did not retain the child spawn receipt");
       }
-      sourceIdentified.resolve({ runId: child.runId });
-      if (parentRequestCount === 2) {
-        await allowParentStop.promise;
-        return tool("sessions", {
-          action: "stop",
-          sessionKey: child.sessionKey,
-          runId: child.runId,
-        });
+      if (turn === 2) {
+        const child = children[0];
+        if (!child) {
+          throw new Error("Parent did not retain the retired-child spawn receipt");
+        }
+        source.resolve(child);
+        if (!followup) {
+          return spawnChild(siblingTask);
+        }
+        await retire.promise;
+        return tool("sessions", { action: "stop", ...child });
       }
-      if (parentRequestCount === 3) {
-        return tool("sessions_send", {
-          sessionKey: child.sessionKey,
-          mode: "followup",
-          timeoutSeconds: 0,
-          message: followupTask,
-        });
+      const retired = followup ? children[0]! : await source.promise;
+      if (turn === 3) {
+        if (followup) {
+          return tool("sessions_send", {
+            sessionKey: retired.sessionKey,
+            mode: "followup",
+            timeoutSeconds: 0,
+            message: followupTask,
+          });
+        }
+        const child = children.find((entry) => entry.runId !== retired.runId);
+        if (!child) {
+          throw new Error("Parent did not retain the sibling spawn receipt");
+        }
+        successor.resolve(child);
+        await retire.promise;
+        return active ? tool("sessions", { action: "stop", ...retired }) : pause();
       }
-      if (parentRequestCount === 4) {
-        const [followup] = findSubagentRecords(
+      if (turn === 4 && followup) {
+        const [accepted] = findSubagentRecords(
           JSON.parse(body) as unknown,
           (record) =>
             record.status === "accepted" &&
             record.targetDisposition === "queued" &&
             typeof record.runId === "string",
         );
-        if (!followup) {
-          throw new Error("Parent transport did not retain the queued follow-up receipt");
+        if (!accepted) {
+          throw new Error("Parent did not retain the queued follow-up receipt");
         }
-        successorAccepted.resolve(followup.runId as string);
-        await allowParentYield.promise;
-        return pause();
+        successor.resolve({ runId: accepted.runId as string });
+        await yieldParent.promise;
       }
-      return false;
-    },
-  };
-}
-
-/** One parent with a paused child it later retires and a sibling that completes. */
-function startRetiredSiblingModel(retirement: "delete" | "stop") {
-  const retiredChild = createDeferred<{ runId: string; sessionKey: string }>();
-  const retiredChildStarted = createDeferred();
-  const siblingChild = createDeferred<{ runId: string; sessionKey: string }>();
-  const allowParentRetirement = createDeferred();
-  const siblingDelivered = createDeferred();
-  const counts = { siblingDeliveries: 0, retiredDeliveries: 0 };
-  let parentRequestCount = 0;
-  return {
-    retiredChild: retiredChild.promise,
-    retiredChildStarted: retiredChildStarted.promise,
-    siblingChild: siblingChild.promise,
-    siblingDelivered: siblingDelivered.promise,
-    allowParentRetirement: () => allowParentRetirement.resolve(),
-    deliveryCounts: () => ({ ...counts }),
-    release: () => allowParentRetirement.resolve(),
-    handle: async (...[body, request, response, sequence]: Parameters<ModelHandler>) => {
-      const { tool, spawn, pause, reply } = modelActions(response, sequence);
-      const childSpawn = (task: string) =>
-        spawn(task, retirement === "stop" ? { completionTarget: "parent" } : {});
-      if (!body.includes(parentPrompt)) {
-        if (body.includes(siblingTask)) {
-          return reply(siblingResult, "retirement_sibling_result");
-        }
-        if (!body.includes(deletedTask) && !body.includes(stoppedTask)) {
-          return false;
-        }
-        if (retirement === "stop") {
-          await holdUntilStopped(request, response, () => retiredChildStarted.resolve());
-          return true;
-        }
-        retiredChildStarted.resolve();
-        return body.includes("function_call_output") ? false : pause();
-      }
-      if (body.includes(pauseNotice) || body.includes(stoppedResult)) {
-        counts.retiredDeliveries += 1;
-        return false;
-      }
-      if (body.includes(siblingResult)) {
-        counts.siblingDeliveries += 1;
-        siblingDelivered.resolve();
-        return reply("PARENT_RECEIVED_SIBLING");
-      }
-      parentRequestCount += 1;
-      if (parentRequestCount === 1) {
-        return childSpawn(retirement === "stop" ? stoppedTask : deletedTask);
-      }
-      const children = spawnReceipts(body);
-      if (parentRequestCount === 2) {
-        const [child] = children;
-        if (!child) {
-          throw new Error("Parent did not retain the retired-child spawn receipt");
-        }
-        retiredChild.resolve(child);
-        return childSpawn(siblingTask);
-      }
-      const retired = await retiredChild.promise;
-      if (parentRequestCount === 3) {
-        const child = children.find((entry) => entry.runId !== retired.runId);
-        if (!child) {
-          throw new Error("Parent did not retain the sibling spawn receipt");
-        }
-        siblingChild.resolve(child);
-        await allowParentRetirement.promise;
-        return retirement === "stop"
-          ? tool("sessions", {
-              action: "stop",
-              sessionKey: retired.sessionKey,
-              runId: retired.runId,
-            })
-          : pause();
-      }
-      if (parentRequestCount === 4 && retirement === "stop") {
-        // Yield immediately behind the Stop, while the stopped sibling still settles.
-        return pause();
-      }
-      return false;
+      return turn === 4 && (followup || active) ? pause() : false;
     },
   };
 }
@@ -302,11 +239,10 @@ const resolvedCohortMarker = "ended without a result";
 
 const awaitedChildTask = "Hold the awaited child of a finished parent turn until it is stopped.";
 
-/** One or more held/paused children, followed by a yielding or idle requester. */
 function startChildModel(
   tasks: readonly string[],
   parentYields = true,
-  child: "hold" | "pause" = "hold",
+  child: "hold" | "pause" | "interactive" = "hold",
 ) {
   const spawnedChildren = createDeferred<{ runId: string; sessionKey: string }[]>();
   const childrenStarted = tasks.map(() => createDeferred());
@@ -326,7 +262,7 @@ function startChildModel(
           return false;
         }
         const started = childrenStarted[index]!;
-        if (child === "hold") {
+        if (child !== "pause") {
           await holdUntilStopped(request, response, () => started.resolve());
           return true;
         }
@@ -353,7 +289,10 @@ function startChildModel(
       }
       parentRequestCount += 1;
       if (parentRequestCount <= tasks.length) {
-        return spawn(tasks[parentRequestCount - 1]!);
+        return spawn(
+          tasks[parentRequestCount - 1]!,
+          child === "interactive" ? { visible: true } : {},
+        );
       }
       if (parentRequestCount === tasks.length + 1) {
         const spawned = spawnReceipts(body);
@@ -368,25 +307,10 @@ function startChildModel(
   };
 }
 
-async function startProofGateway(modelUrl: string, label: string) {
-  const { state, start } = await createSubagentStopFixture(label, modelUrl);
-  const gateway = await start();
-  await gateway.server.startupSettled;
-  return {
-    client: gateway.client,
-    close: async () => {
-      await disconnectGatewayClient(gateway.client);
-      await gateway.server.close({ reason: `${label} proof complete` });
-      await state.cleanup();
-    },
-  };
-}
-
-async function startParentTurn(
-  client: Awaited<ReturnType<typeof startProofGateway>>["client"],
-  runId: string,
-) {
-  // Sidecar readiness precedes chat recovery; preserve the receipt while awaiting admission.
+type ProofClient = Awaited<
+  ReturnType<Awaited<ReturnType<typeof createSubagentStopFixture>>["start"]>
+>["client"];
+async function startParentTurn(client: ProofClient, runId: string) {
   await vi.waitFor(
     () =>
       expect(
@@ -401,7 +325,6 @@ async function startParentTurn(
   );
 }
 
-/** Wait on registry publication, optionally accepting removal of the row. */
 async function waitForRun(
   runId: string,
   matches: (row: SubagentRunRecord) => boolean,
@@ -426,7 +349,16 @@ async function waitForRun(
 const waitForRunOrRemoval = (runId: string, matches: (row: SubagentRunRecord) => boolean) =>
   waitForRun(runId, matches, true);
 
-type ProofClient = Awaited<ReturnType<typeof startProofGateway>>["client"];
+async function sweepPastKillReconciliation() {
+  const sweepAt = Date.now() + PROVISIONAL_KILL_RECONCILIATION_MS;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(sweepAt);
+  try {
+    await subagentRegistryTesting.sweepOnceForTests();
+  } finally {
+    clock.mockRestore();
+  }
+}
+
 const waitForAgent = (client: ProofClient, runId: string) =>
   expect(client.request("agent.wait", { runId, timeoutMs: 30_000 })).resolves.toMatchObject({
     status: "ok",
@@ -445,19 +377,23 @@ async function withProof(
   script: { handle: ModelHandler; release?: () => void },
   label: string,
   run: (client: ProofClient) => Promise<void>,
+  onEvent?: Parameters<Awaited<ReturnType<typeof createSubagentStopFixture>>["start"]>[0],
 ) {
   const model = await startScriptedModel(script.handle);
-  const gateway = await startProofGateway(model.url, label);
+  const { state, start } = await createSubagentStopFixture(label, model.url);
+  const gateway = await start(onEvent);
+  await gateway.server.startupSettled;
   try {
     await run(gateway.client);
   } finally {
     script.release?.();
-    await gateway.close();
+    await disconnectGatewayClient(gateway.client);
+    await gateway.server.close({ reason: `${label} proof complete` });
+    await state.cleanup();
     await model.close();
   }
 }
 
-/** Controller inputs that a run still owes its requester, by stable reservation identity. */
 function owedControllerInputs(runId: string) {
   return [...sessionControllerMailboxes()].flatMap((mailbox) =>
     mailbox.entries.filter(
@@ -470,58 +406,112 @@ afterEach(async () => {
   await resetSubagentRegistryForTests({ persist: false });
 });
 
-it.each(["active", "paused"] as const)(
-  "delivers exactly one kept-child successor after exact-run Stop of an %s source",
-  async (sourceState) => {
-    const script = startStopFollowupModel(sourceState);
-    const parentRunId = `subagent-stop-followup-parent-${sourceState}`;
-    await withProof(script, `subagent-stop-followup-${sourceState}`, async (client) => {
+it.each([
+  { kind: "duplicate", finding: "The shipment arrives Friday.", expected: undefined },
+  {
+    kind: "correction",
+    finding: "The carrier corrected the arrival date to Monday.",
+    expected: "Correction: The shipment arrives Monday.",
+  },
+])("handles a late successful child with a $kind", async ({ kind, finding, expected }) => {
+  const task = "Hold the original carrier check until the parent has answered.";
+  const initialAnswer = "The shipment arrives Friday.";
+  const release = createDeferred();
+  const spawned = createDeferred<ChildReceipt>();
+  const finalMessages: string[] = [];
+  let parentRequests = 0;
+  const label = `subagent-late-success-${kind}`;
+  const parentRunId = `${label}-parent`;
+  const sessionKey = `agent:main:${parentRunId}`;
+  const handle: ModelHandler = async (body, _request, response, sequence) => {
+    const { spawn, reply } = modelActions(response, sequence);
+    if (!body.includes(parentPrompt)) {
+      if (!body.includes(task)) {
+        return false;
+      }
+      await release.promise;
+      return reply(finding);
+    }
+    if (body.includes("A completed subagent task is ready for parent review.")) {
+      expect(body).toContain(initialAnswer);
+      expect(body).toContain(finding);
+      const offersSilence = body.includes("this result changes nothing they need to know");
+      return reply(expected ?? (offersSilence ? "NO_REPLY" : "The original check also finished."));
+    }
+    if (++parentRequests === 1) {
+      return spawn(task);
+    }
+    const [child] = spawnReceipts(body);
+    if (!child) {
+      throw new Error("Parent did not retain the original child spawn receipt");
+    }
+    spawned.resolve(child);
+    return reply(initialAnswer);
+  };
+
+  await withProof(
+    { handle, release: release.resolve },
+    label,
+    async (client) => {
       await startParentTurn(client, parentRunId);
-      const source = await script.sourceIdentified;
-      if (sourceState === "active") {
-        await script.firstChildStarted;
-      } else {
+      const child = await spawned.promise;
+      await waitForAgent(client, parentRunId);
+      await vi.waitFor(() => expect(finalMessages).toEqual([initialAnswer]));
+      release.resolve();
+      await waitForAgent(client, child.runId);
+      await waitForRun(child.runId, (row) => row.delivery?.status === "delivered");
+      expect(finalMessages).toEqual(expected ? [initialAnswer, expected] : [initialAnswer]);
+    },
+    (event) => {
+      if (event.event !== "chat") {
+        return;
+      }
+      const payload = event.payload as {
+        sessionKey?: string;
+        state?: string;
+        message?: { content?: Array<{ text?: string }> };
+      };
+      if (payload.sessionKey === sessionKey && payload.state === "final" && payload.message) {
+        finalMessages.push(payload.message.content?.map((part) => part.text ?? "").join("") ?? "");
+      }
+    },
+  );
+});
+
+it.each(["active", "paused", "delete", "stop"] as const)(
+  "delivers exactly one successor after retiring an %s source",
+  async (kind) => {
+    const followup = kind === "active" || kind === "paused";
+    const script = startRetirementModel(kind);
+    const label = `subagent-retirement-${kind}`;
+    const parentRunId = `${label}-parent`;
+    await withProof(script, label, async (client) => {
+      await startParentTurn(client, parentRunId);
+      const source = await script.source;
+      await script.started;
+      if (kind === "paused" || kind === "delete") {
         await waitForRun(source.runId, (row) => row.pauseReason === "sessions_yield");
       }
-      script.allowParentStop();
-      const successorRunId = await script.successorAccepted;
-      await waitForAgent(client, successorRunId);
-      script.allowParentYield();
-      await waitForAgent(client, parentRunId);
-      await waitForRun(successorRunId, (row) => row.delivery?.status === "delivered");
-      await script.completionDelivered;
-      expect(script.deliveryCounts()).toEqual({ successorDeliveries: 1, stoppedDeliveries: 0 });
-      expect(owedControllerInputs(source.runId), "the stopped source owes nothing").toEqual([]);
-      expect(owedControllerInputs(successorRunId), "the successor delivered once").toEqual([]);
-    });
-  },
-);
-
-it.each(["delete", "stop"] as const)(
-  "retires a %s child without blocking its completed sibling or the parent yield",
-  async (retirement) => {
-    const script = startRetiredSiblingModel(retirement);
-    const parentRunId = `subagent-retired-${retirement}-parent`;
-    await withProof(script, `subagent-retired-${retirement}`, async (client) => {
-      await startParentTurn(client, parentRunId);
-      const retired = await script.retiredChild;
-      await script.retiredChildStarted;
-      if (retirement === "delete") {
-        await waitForRun(retired.runId, (row) => row.pauseReason === "sessions_yield");
+      if (followup) {
+        script.retire();
       }
-      const sibling = await script.siblingChild;
-      await waitForAgent(client, sibling.runId);
-      if (retirement === "delete") {
-        await deleteChild(client, retired.sessionKey);
-        expect(owedControllerInputs(retired.runId), "deletion retires its inputs").toEqual([]);
+      const successor = await script.successor;
+      await waitForAgent(client, successor.runId);
+      if (kind === "delete") {
+        await deleteChild(client, source.sessionKey);
+        expect(owedControllerInputs(source.runId), "deletion retires its inputs").toEqual([]);
       }
-      script.allowParentRetirement();
+      if (followup) {
+        script.yieldParent();
+      } else {
+        script.retire();
+      }
       await waitForAgent(client, parentRunId);
-      await waitForRun(sibling.runId, (row) => row.delivery?.status === "delivered");
-      await script.siblingDelivered;
-      expect(script.deliveryCounts()).toEqual({ siblingDeliveries: 1, retiredDeliveries: 0 });
-      expect(owedControllerInputs(retired.runId), "the retired child owes nothing").toEqual([]);
-      expect(owedControllerInputs(sibling.runId), "the sibling delivered once").toEqual([]);
+      await waitForRun(successor.runId, (row) => row.delivery?.status === "delivered");
+      await script.delivered;
+      expect(script.counts).toEqual({ delivered: 1, retired: 0 });
+      expect(owedControllerInputs(source.runId), "the retired source owes nothing").toEqual([]);
+      expect(owedControllerInputs(successor.runId), "the successor delivered once").toEqual([]);
     });
   },
 );
@@ -534,8 +524,6 @@ it.each([
 ] as const)(
   "resolves a yielded parent's only child after $ending with $continuations continuation",
   async ({ ending, continuations }) => {
-    // Stop reaches a dormant child through its registry row. Stop of an active child is
-    // confirmed when its controller operation settles, with no reconciliation delay.
     const script = startChildModel(
       [onlyChildTask],
       true,
@@ -562,12 +550,10 @@ it.each([
       } else {
         await client.request("sessions.abort", { key: parentSessionKey });
       }
-      // The cohort resolves when its last member's wake is settled or retired.
       await waitForRunOrRemoval(
         child.runId,
         (row) => row.execution.status === "terminal" && row.requesterSettleWake === undefined,
       );
-      // The continuation is a later requester turn; the resolved wake only reserves it.
       if (continuations > 0) {
         await script.continued;
       }
@@ -603,23 +589,12 @@ it.each([
       if (stopped === "child") {
         await abortChild(client, child);
         await script.continued;
-        // A killed child has no further output: its notice is sent without polling for any.
         expect(outputPolls).not.toHaveBeenCalled();
       } else {
-        // A requester-wide Stop: the parent already knows, so its children report nothing.
         await client.request("sessions.abort", { key: parentSessionKey });
-        // The Stop's own kill owner publishes the termination; the sweeper confirms it after
-        // the reconciliation window. Age the kill past that window and drive one sweep, so the
-        // confirmation decides delivery inside this test.
-        await waitForRun(child.runId, (row) => row.killReconciliation !== undefined);
-        await mutateSubagentRuns([child.runId], (rows) => {
-          const row = structuredClone(rows.get(child.runId)!);
-          row.killReconciliation!.killedAt -= PROVISIONAL_KILL_RECONCILIATION_MS;
-          return { value: undefined, postimages: new Map([[row.runId, row]]) };
-        });
-        await subagentRegistryTesting.sweepOnceForTests();
+        await waitForRunOrRemoval(child.runId, (row) => row.execution.status === "terminal");
+        await sweepPastKillReconciliation();
       }
-      // Settled means the kill is confirmed and its cleanup finished, not just published.
       await waitForRunOrRemoval(
         child.runId,
         (row) =>
@@ -669,11 +644,8 @@ it("confirms a stopped child's kill without losing either of two overlapping con
           (row) => row.requesterSettleWake?.requesterYieldBatch === true,
         );
       }
-      // Hold the first confirmation of one stopped child inside its completion read, as a slow
-      // session read does, so a second confirmation of the same kill overlaps it.
       const [held] = children;
-      const readHeld = createDeferred();
-      const releaseRead = createDeferred();
+      const readGate = createEnteredGate();
       let confirming = 0;
       let holding = true;
       confirmations.mockClear();
@@ -688,24 +660,14 @@ it("confirms a stopped child's kill without losing either of two overlapping con
       reads.mockImplementation(async (params) => {
         if (holding && confirming > 0 && params.childSessionKey === held!.sessionKey) {
           holding = false;
-          readHeld.resolve();
-          await releaseRead.promise;
+          await readGate.hold();
         }
         return await actualRead(params);
       });
-      // A requester-wide Stop kills both children; each kill confirms once its owner settles.
       await client.request("sessions.abort", { key: parentSessionKey, clearQueued: true });
-      await readHeld.promise;
-      // The sweeper confirms the same kill once it ages past the reconciliation window. Sweep
-      // at that later time rather than rewriting the kill record the held confirmation owns.
-      const sweepAt = Date.now() + PROVISIONAL_KILL_RECONCILIATION_MS;
-      const clock = vi.spyOn(Date, "now").mockReturnValue(sweepAt);
-      try {
-        await subagentRegistryTesting.sweepOnceForTests();
-      } finally {
-        clock.mockRestore();
-      }
-      releaseRead.resolve();
+      await readGate.entered;
+      await sweepPastKillReconciliation();
+      readGate.release();
       for (const child of children) {
         await waitForRunOrRemoval(
           child.runId,
@@ -720,14 +682,156 @@ it("confirms a stopped child's kill without losing either of two overlapping con
         confirmations.mock.settledResults.filter((result) => result.type === "rejected"),
         "an overlapping confirmation never loses the kill it confirms",
       ).toEqual([]);
+      await Promise.all(
+        children.flatMap((child) =>
+          owedControllerInputs(child.runId).map((input) => input.settlement.promise),
+        ),
+      );
       for (const child of children) {
         expect(owedControllerInputs(child.runId), "the stopped child owes nothing").toEqual([]);
       }
-      // The requester stopped its own children, so it already knows.
       expect(script.continuations()).toEqual([]);
     } finally {
       confirmations.mockImplementation(actualConfirm);
       reads.mockImplementation(actualRead);
     }
+  });
+});
+
+it.each(["session", "exact run"] as const)(
+  "keeps an interactive child and its helpers running after a parent %s Stop",
+  async (scope) => {
+    const exact = scope === "exact run";
+    const parentRunId = exact ? "parent-stop-exact" : "parent-stop-interactive";
+    const key = `agent:main:${parentRunId}`;
+    const visibleTask = "Coordinate the separate conversation.";
+    const nestedTask = "Wait for the coordinator's decision.";
+    const directTask = "Wait for the original request.";
+    const followup = "Confirm the separate conversation is available.";
+    const direct = createDeferred();
+    const nested = createDeferred();
+    const coordinator = createDeferred<ChildReceipt>();
+    const children = createDeferred<ChildReceipt[]>();
+    const release = createDeferred();
+    const answered = createDeferred();
+    const closed = new Set<string>();
+    let parentCalls = 0;
+    let childCalls = 0;
+    const handle: ModelHandler = async (body, _request, response, sequence) => {
+      const { spawn, reply, pause } = modelActions(response, sequence);
+      if (body.includes(parentPrompt)) {
+        if (++parentCalls === 1) {
+          return spawn(directTask, { label: "direct-helper" });
+        }
+        if (parentCalls === 2) {
+          return spawn(visibleTask, { visible: true, label: "coordinator" });
+        }
+        children.resolve(spawnReceipts(body));
+        if (exact) {
+          await release.promise;
+          return reply("CANCELLED_PARENT");
+        }
+        return parentCalls === 3 ? pause() : reply("UNEXPECTED_PARENT_RESUME");
+      }
+      if (body.includes(followup)) {
+        answered.resolve();
+        return reply("STILL_AVAILABLE");
+      }
+      if (body.includes(visibleTask)) {
+        if (++childCalls === 1) {
+          return spawn(nestedTask, { label: "nested-helper" });
+        }
+        response.once("close", () => closed.add("coordinator"));
+        coordinator.resolve(spawnReceipts(body)[0]!);
+        await release.promise;
+        return reply("COORDINATOR_FINISHED");
+      }
+      const helper = body.includes(directTask)
+        ? "direct"
+        : body.includes(nestedTask)
+          ? "nested"
+          : undefined;
+      if (!helper) {
+        return false;
+      }
+      response.once("close", () => closed.add(helper));
+      (helper === "direct" ? direct : nested).resolve();
+      await release.promise;
+      return reply("HELPER_FINISHED");
+    };
+    await withProof({ handle, release: release.resolve }, parentRunId, async (client) => {
+      await startParentTurn(client, parentRunId);
+      const [, child] = await children.promise;
+      const grandchild = await coordinator.promise;
+      await Promise.all([direct.promise, nested.promise]);
+      if (!exact) {
+        await waitForAgent(client, parentRunId);
+      }
+      await expect(
+        client.request("sessions.abort", exact ? { key, runId: parentRunId } : { key }),
+      ).resolves.toMatchObject({
+        status: "aborted",
+      });
+      await vi.waitFor(() => expect(closed.has("direct")).toBe(true));
+      expect(closed).toEqual(new Set(["direct"]));
+      expect(getSubagentRunByRunId(child!.runId)?.execution.status).toBe("running");
+      expect(getSubagentRunByRunId(grandchild.runId)?.execution.status).toBe("running");
+      expect(peekSystemEvents(key).join("\n")).toContain(
+        "canceled 1 running sub-agent: direct-helper.",
+      );
+      if (exact) {
+        await abortChild(client, child!);
+        await vi.waitFor(() =>
+          expect(closed).toEqual(new Set(["direct", "nested", "coordinator"])),
+        );
+        expect(parentCalls).toBe(3);
+        return;
+      }
+      release.resolve();
+      await waitForAgent(client, grandchild.runId);
+      await waitForAgent(client, child!.runId);
+      await waitForRunOrRemoval(
+        child!.runId,
+        (row) => row.cleanupCompletedAt !== undefined && !row.requesterSettleWake,
+      );
+      await client.request("chat.send", {
+        sessionKey: child!.sessionKey,
+        message: followup,
+        idempotencyKey: "interactive-followup",
+        deliver: false,
+      });
+      await answered.promise;
+      await waitForAgent(client, "interactive-followup");
+      expect(parentCalls).toBe(3);
+    });
+  },
+);
+
+it("retires a yielded parent's wait without stopping its only interactive child", async () => {
+  const script = startChildModel([onlyChildTask], true, "interactive");
+  const parentRunId = "subagent-interactive-only";
+  await withProof(script, parentRunId, async (client) => {
+    await startParentTurn(client, parentRunId);
+    const [child] = await script.children;
+    await script.childrenStarted;
+    await waitForAgent(client, parentRunId);
+    await waitForRun(child!.runId, (row) => row.requesterSettleWake?.requesterYieldBatch === true);
+    try {
+      await expect(
+        client.request("sessions.abort", { key: `agent:main:${parentRunId}` }),
+      ).resolves.toMatchObject({ status: "aborted", abortedRunId: null });
+      expect(peekSystemEvents(`agent:main:${parentRunId}`).join("\n")).not.toContain(
+        "running sub-agent",
+      );
+      expect(getSubagentRunByRunId(child!.runId)?.execution.status).toBe("running");
+      expect(getSubagentRunByRunId(child!.runId)?.requesterSettleWake).toBeUndefined();
+    } finally {
+      await abortChild(client, child!);
+    }
+    await waitForRunOrRemoval(
+      child!.runId,
+      (row) => row.execution.status === "terminal" && !row.requesterSettleWake,
+    );
+    expect(script.continuations()).toEqual([]);
   });
 });

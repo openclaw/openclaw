@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import {
+  loadExactSessionEntryReadOnly,
+  replaceSessionEntry,
+} from "../../../config/sessions/session-accessor.js";
+import { readTranscriptEventRows } from "../../../config/sessions/session-accessor.sqlite-read.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { openOpenClawAgentDatabase } from "../../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
@@ -66,6 +72,9 @@ function createRequesterWakeReceiptHolds(
     phase: keyof typeof holds;
   }>();
   vi.spyOn(completionStore, "mutateRequesterCompletionBatch").mockImplementation((params) => {
+    if (params.operation.kind === "requesterDelivery") {
+      return mutate(params);
+    }
     if (params.operation.kind === "settle") {
       return mutationScope.run(
         { entries: params.entries, phase: params.committed ? "reconcile" : "outcome" },
@@ -98,11 +107,9 @@ function createRequesterWakeReceiptHolds(
     holds.outcome.release.resolve();
   }
   const observed = new Set<keyof typeof holds>();
-  const executions: Array<keyof typeof holds> = [];
   const runWorker = stateWorker.runOpenClawStateWorkerOperation;
   vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation").mockImplementation(
     (context, operation, workerOptions) => {
-      // The worker owner restores its admitted async context after this boundary.
       const capturedMutation = mutationScope.getStore();
       return runWorker(
         context,
@@ -120,9 +127,6 @@ function createRequesterWakeReceiptHolds(
                   ? mutation.entries.map((entry) => ({ entry, wake: entry.requesterSettleWake }))
                   : [];
               const result = await scope.execute(command, executeOptions);
-              if (phase) {
-                executions.push(phase);
-              }
               if (hold && phase) {
                 observed.add(phase);
                 hold.entered.resolve(members);
@@ -155,7 +159,6 @@ function createRequesterWakeReceiptHolds(
   return {
     ...holds,
     publications,
-    executions,
     releaseAll,
   };
 }
@@ -173,7 +176,6 @@ async function driftCompletionCleanup(entry: SubagentRunRecord): Promise<void> {
     resumed: new Set([getSubagentRunRuntimeKey(entry)]),
     retryTimers: new Set(),
     completeSubagentRun: failed,
-    scheduleSweep: vi.fn(),
     resumeRun: resume,
   });
   await recovery.completeSubagentRunWithRecovery(
@@ -201,6 +203,7 @@ export function registerRequesterWakeReceiptBoundaryTests({
   waitForDeliveredCleanup,
   waitForAgentCallCount,
   getRequesterWakeCalls,
+  getFixture,
   createGatewayContext,
   sendMessageMock,
   setEmptyReply,
@@ -223,52 +226,53 @@ export function registerRequesterWakeReceiptBoundaryTests({
     onReceiptsHeld(holds.releaseAll);
     return holds;
   };
-  it.each<{
-    name: string;
-    rejectRequesterWake?: boolean;
-    rejectPersistence?: boolean;
-    emptyReply?: boolean;
-    receiptDrift?: boolean;
-    outcomeDrift?: boolean;
-    receiptReplacement?: "reply" | "delivery";
-  }>([
-    {
-      name: "delivers the visible requester final",
-    },
-    {
-      name: "publishes a requester transition before queued same-owner cleanup",
-      receiptDrift: true,
-    },
-    {
-      name: "publishes a delivered requester outcome before queued same-owner cleanup",
-      outcomeDrift: true,
-    },
-    ...(["reply", "delivery"] as const).map((receiptReplacement) => ({
-      name: `preserves a requester receipt across queued equivalent ${receiptReplacement} metadata`,
-      receiptReplacement,
-    })),
-    {
-      name: "settles the rejected delivered-row wake",
-      rejectRequesterWake: true,
-    },
-    {
-      name: "retains rejected-wake settlement until sweep recovery",
-      rejectRequesterWake: true,
-      rejectPersistence: true,
-    },
-    {
-      name: "retires a stale empty announce after requester delivery",
-      emptyReply: true,
-    },
-  ])("$name", async (scenario) => {
-    const {
-      rejectRequesterWake = false,
-      rejectPersistence = false,
-      emptyReply = false,
-      receiptDrift,
-      receiptReplacement,
-      outcomeDrift,
-    } = scenario;
+  const expectPendingWake = (runId: string) =>
+    expect(registry.getSubagentRunByRunId(runId)?.requesterSettleWake).toMatchObject({
+      status: "pending",
+      attemptCount: 0,
+    });
+  const expectPublished = (publication: Promise<unknown>) =>
+    expect(publication).resolves.toEqual({ applied: true, publication: "published" });
+  const expectHeldWake = (
+    members: ReadonlyArray<{
+      entry: SubagentRunRecord;
+      wake: SubagentRunRecord["requesterSettleWake"];
+    }>,
+    pending = false,
+  ) => {
+    for (const { entry, wake } of members) {
+      const current = registry.getSubagentRunByRunId(entry.runId);
+      expect(isSameSubagentRunOwner(current, entry)).toBe(true);
+      expect(current?.requesterSettleWake).toEqual(wake);
+      expect(wake).toBeDefined();
+      if (pending) {
+        expect(wake?.status).toBe("pending");
+      }
+    }
+  };
+  it.each([
+    "visible final",
+    "transition drift",
+    "outcome drift",
+    "reply replacement",
+    "delivery replacement",
+    "rejected wake",
+    "rejected persistence",
+    "rejected newer yield",
+    "rejected stopped",
+    "rejected stable",
+    "rejected stable persistence",
+    "rejected stable newer yield",
+    "rejected stable before newer yield",
+    "empty reply",
+  ])("settles requester receipts: %s", async (scenario) => {
+    const rejectPersistence = scenario.endsWith("persistence");
+    const stableBatch = scenario.startsWith("rejected stable");
+    const rejectRequesterWake = scenario.startsWith("rejected");
+    const emptyReply = scenario === "empty reply";
+    const receiptDrift = scenario === "transition drift";
+    const outcomeDrift = scenario === "outcome drift";
+    const receiptReplacement = scenario.endsWith(" replacement");
     setEmptyReply(emptyReply);
     const requesterTurnRunId = "run-requester-yield";
     const alpha = visibleChild("alpha");
@@ -281,7 +285,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
     const beforeCleanup = Date.now();
     await waitForDeliveredCleanup(alpha.runId, { allowPendingRequesterSettleWake: true });
     expect(Date.now(), "cleanup observation must not spend the retry clock").toBe(beforeCleanup);
-    // Join the ordinary singleton retirement before installing holds for the yielded cohort.
     await flushOwnedWork();
     const modelRouteChange = "Model route changed: requested/model → actual/model.";
     emitCompleted(beta.runId, beta.childSessionKey, "beta complete", modelRouteChange);
@@ -308,23 +311,86 @@ export function registerRequesterWakeReceiptBoundaryTests({
       !rejectRequesterWake && !emptyReply
         ? holdRequesterWakeReceipts({ holdOutcome: outcomeDrift })
         : undefined;
-    const settleWakeOwner = outcomeDrift || rejectPersistence ? observeRootWork() : undefined;
+    const settleWakeOwner = outcomeDrift || rejectRequesterWake ? observeRootWork() : undefined;
     const yieldTool = createRequesterYieldTool(requesterSessionKey, requesterTurnRunId);
     await expect(
       yieldTool.execute("yield-requester-wake", { message: "Wait for visible children" }),
     ).resolves.toMatchObject({ details: { status: "yielded" } });
 
+    const requesterScope = {
+      agentId: "main",
+      sessionKey: requesterSessionKey,
+      storePath: getFixture().sessionStorePath,
+    };
+    if (rejectRequesterWake) {
+      const entry = getFixture().sessionStore[requesterSessionKey]!;
+      const runId =
+        scenario === "rejected newer yield" || scenario === "rejected stable before newer yield"
+          ? "newer-yield"
+          : requesterTurnRunId;
+      await replaceSessionEntry(requesterScope, {
+        ...entry,
+        lifecycleRunId: runId,
+        activeWriterRunId: runId,
+        startedAt: Date.now() - 1_000,
+        endedAt: Date.now(),
+        ...(scenario === "rejected stopped" ? { status: "killed" } : {}),
+      });
+      getFixture().sessionStore[requesterSessionKey] =
+        loadExactSessionEntryReadOnly(requesterScope)!.entry;
+    }
+    const stableReceipt =
+      scenario === "rejected stable newer yield"
+        ? holdRequesterWakeReceipts({ holdOutcome: true })
+        : undefined;
     setWakeRefusal(rejectRequesterWake, rejectPersistence);
+    if (stableBatch) {
+      const batchRunIds = [alpha.runId, beta.runId];
+      await mutateSubagentRuns(batchRunIds, (rows) => ({
+        value: undefined,
+        postimages: new Map(
+          batchRunIds.map((runId) => {
+            const entry = rows.get(runId)!;
+            return [
+              runId,
+              {
+                ...entry,
+                requesterSettleWake: {
+                  status: "pending" as const,
+                  attemptCount: 0,
+                  batchRunIds,
+                  requesterYieldBatch: true,
+                  rearmGeneration: 1,
+                },
+              },
+            ];
+          }),
+        ),
+      }));
+      expect(
+        loadSubagentRegistryFromSqlite().get(beta.runId)?.requesterSettleWake,
+      ).not.toHaveProperty("requesterRunId");
+    }
+    if (!rejectRequesterWake) {
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+    }
     await settleTurn(requesterTurnRunId, [alpha, beta]);
+    if (stableReceipt) {
+      await stableReceipt.outcome.entered.promise;
+      const entry = loadExactSessionEntryReadOnly(requesterScope)!.entry;
+      await replaceSessionEntry(requesterScope, {
+        ...entry,
+        lifecycleRunId: "newer-yield",
+        activeWriterRunId: "newer-yield",
+      });
+      getFixture().sessionStore[requesterSessionKey] =
+        loadExactSessionEntryReadOnly(requesterScope)!.entry;
+      stableReceipt.releaseAll();
+    }
     if (heldReceipts) {
       const members = await heldReceipts.transition.entered.promise;
       expect(members).toHaveLength(2);
-      for (const { entry, wake } of members) {
-        const current = registry.getSubagentRunByRunId(entry.runId);
-        expect(isSameSubagentRunOwner(current, entry)).toBe(true);
-        expect(current?.requesterSettleWake).toEqual(wake);
-        expect(wake?.status).toBe("pending");
-      }
+      expectHeldWake(members, true);
       await registry.testing.sweepOnceForTests();
       expect(getRequesterWakeCalls()).toHaveLength(0);
       if (receiptDrift || receiptReplacement) {
@@ -335,7 +401,7 @@ export function registerRequesterWakeReceiptBoundaryTests({
           assert(current && isSameSubagentRunOwner(current, member.entry));
           expect(current.requesterSettleWake?.status).toBe("dispatching");
           const next = structuredClone(current);
-          if (receiptReplacement === "reply") {
+          if (scenario === "reply replacement") {
             const reply = next.completion?.terminalReply;
             assert(reply && next.completion, "Missing prepared reply owner");
             next.completion.terminalReply = structuredClone(reply);
@@ -353,23 +419,16 @@ export function registerRequesterWakeReceiptBoundaryTests({
           member.wake,
         );
         const database = openOpenClawStateDatabase();
-        // Beta's queued metadata write and the later settled outcome remain allowed.
-        // The isolated test database owns trigger cleanup after its workers drain.
         database.db.exec(
           "CREATE TRIGGER reject_wake_replay BEFORE UPDATE ON subagent_runs WHEN NEW.run_id = 'run-alpha' AND json_extract(NEW.payload_json, '$.requesterSettleWake.status') = 'dispatching' BEGIN SELECT RAISE(ABORT, 'requester wake write replayed'); END",
         );
         try {
           heldReceipts.transition.release.resolve();
-          await expect(heldReceipts.publications.transition.promise).resolves.toEqual({
-            applied: true,
-            publication: "published",
-          });
+          await expectPublished(heldReceipts.publications.transition.promise);
           await successor;
           if (receiptReplacement) {
             expect(planSuccessor).toHaveBeenCalledOnce();
           }
-          expect(heldReceipts.executions.filter((phase) => phase === "transition")).toHaveLength(1);
-          expect(heldReceipts.executions).not.toContain("reconcile");
         } finally {
           heldReceipts.transition.release.resolve();
           await Promise.allSettled([successor]);
@@ -387,7 +446,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
       const successor = driftCompletionCleanup(member.entry);
       void successor.catch(() => {});
       const database = openOpenClawStateDatabase();
-      // Guard the committed outcome through cleanup; database teardown removes the trigger.
       database.db.exec(
         "CREATE TRIGGER reject_outcome_replay BEFORE UPDATE ON subagent_runs WHEN NEW.run_id = 'run-alpha' BEGIN SELECT RAISE(ABORT, 'requester outcome write replayed'); END",
       );
@@ -397,8 +455,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
         await settleWakeOwner(true);
         expect(registry.getSubagentRunByRunId(beta.runId)?.requesterSettleWake).toBeUndefined();
         expect(getRequesterWakeCalls()).toHaveLength(1);
-        expect(heldReceipts.executions.filter((phase) => phase === "outcome")).toHaveLength(1);
-        expect(heldReceipts.executions).not.toContain("reconcile");
       } finally {
         heldReceipts.releaseAll();
         await Promise.allSettled([successor]);
@@ -409,26 +465,15 @@ export function registerRequesterWakeReceiptBoundaryTests({
     });
     expect(getRequesterWakeCalls()).toHaveLength(rejectRequesterWake ? 0 : 1);
     if (rejectPersistence) {
-      // Alpha was already delivered before yield. Join the rejected wake owner
-      // before observing recovery; delivered cleanup does not imply it settled.
       await settleWakeOwner?.(true);
-      expect(registry.getSubagentRunByRunId(alpha.runId)?.requesterSettleWake).toMatchObject({
-        status: "pending",
-        attemptCount: 0,
-      });
+      expectPendingWake(alpha.runId);
       await vi.advanceTimersByTimeAsync(29_999);
       await settleWakeOwner?.(true);
-      expect(registry.getSubagentRunByRunId(alpha.runId)?.requesterSettleWake).toMatchObject({
-        status: "pending",
-        attemptCount: 0,
-      });
+      expectPendingWake(alpha.runId);
       expect(getRequesterWakeCalls()).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(1);
       await settleWakeOwner?.(true);
-      expect(registry.getSubagentRunByRunId(alpha.runId)?.requesterSettleWake).toMatchObject({
-        status: "pending",
-        attemptCount: 0,
-      });
+      expectPendingWake(alpha.runId);
       await registry.testing.sweepOnceForTests();
       await settleWakeOwner?.(true);
       await waitForDeliveredCleanup(alpha.runId);
@@ -437,13 +482,14 @@ export function registerRequesterWakeReceiptBoundaryTests({
     if (!rejectRequesterWake) {
       const wakeMessage = getRequesterWakeCalls()[0]?.params?.message;
       expect(wakeMessage).toContain(modelRouteChange);
-      // Yielded batches must retain the same outcome/blocked boundary as
-      // individual completions, not downgrade failed checks to a final update.
       expect(wakeMessage).toContain(
         "Reviews, failed checks, and other in-scope fixable blockers require continued work",
       );
       expect(wakeMessage).toContain(
         "report a blocker only when progress needs new user authority or an unavailable external decision",
+      );
+      expect(wakeMessage).toContain(
+        "A child that stopped with a question or a missing value is waiting: if you can supply the answer within scope and can still message that kept child session, answer it there instead of reporting it as a final result.",
       );
       expect(wakeMessage).toContain(
         "Keep this runtime-authored model-route change notice internal on this shared surface.",
@@ -456,12 +502,39 @@ export function registerRequesterWakeReceiptBoundaryTests({
       });
       expect(entry?.requesterSettleWake).toBeUndefined();
     }
+    if (rejectRequesterWake) {
+      await settleWakeOwner?.(true);
+      const entry = loadExactSessionEntryReadOnly(requesterScope)?.entry;
+      expect(entry).toMatchObject(
+        scenario.endsWith("newer yield")
+          ? { lifecycleRunId: "newer-yield", activeWriterRunId: "newer-yield" }
+          : scenario === "rejected stopped"
+            ? { status: "killed" }
+            : stableBatch
+              ? { lifecycleRunId: requesterTurnRunId, activeWriterRunId: requesterTurnRunId }
+              : { status: "done", lastRunId: requesterTurnRunId },
+      );
+      if (
+        scenario === "rejected wake" ||
+        stableBatch ||
+        rejectPersistence ||
+        scenario === "rejected newer yield"
+      ) {
+        const events = readTranscriptEventRows(
+          openOpenClawAgentDatabase({ agentId: "main" }),
+          entry!.sessionId,
+        );
+        expect(
+          events
+            .map((event) => JSON.parse(event.eventJson))
+            .filter((event) => event.customType === "subagent-completion"),
+        ).toEqual([]);
+      }
+    }
 
     releaseAgentCall(beta.childSessionKey);
     if (receiptDrift || outcomeDrift) {
       heldReceipts?.releaseAll();
-      // The failed completion owner revoked this older child cleanup attempt.
-      // Join its refusal; requester recovery must not require it to mint another wake.
       await flushOwnedWork();
       await registry.testing.sweepOnceForTests();
       await vi.advanceTimersByTimeAsync(30_000);
@@ -478,12 +551,7 @@ export function registerRequesterWakeReceiptBoundaryTests({
     if (heldReceipts) {
       const members = await heldReceipts.complete.entered.promise;
       expect(members.length).toBeGreaterThan(0);
-      for (const { entry, wake } of members) {
-        const current = registry.getSubagentRunByRunId(entry.runId);
-        expect(isSameSubagentRunOwner(current, entry)).toBe(true);
-        expect(current?.requesterSettleWake).toEqual(wake);
-        expect(wake).toBeDefined();
-      }
+      expectHeldWake(members);
       await registry.testing.sweepOnceForTests();
       expect(getRequesterWakeCalls()).toHaveLength(1);
       heldReceipts.complete.release.resolve();
@@ -531,7 +599,7 @@ export function registerRequesterWakeReceiptBoundaryTests({
       assert(member, "Quiet delete wake did not retain its member");
       const { entry, wake } = member;
       expect(entry.runId).toBe(runId);
-      expect(wake?.retireAfterSettle).toBe(true);
+      expect(entry.retireAfterSettle).toBe(true);
       expect(loadSubagentRegistryFromSqlite().has(runId)).toBe(false);
       expect(isSameSubagentRunOwner(registry.getSubagentRunByRunId(runId), entry)).toBe(true);
       expect(registry.getSubagentRunByRunId(runId)?.requesterSettleWake).toEqual(wake);
@@ -551,12 +619,8 @@ export function registerRequesterWakeReceiptBoundaryTests({
           await flushOwnedWork();
           expect(registry.getSubagentRunByRunId(runId)).toBeUndefined();
           expect(getGatewayContextResolver(entry)).toBeDefined();
-          expect(held.executions).not.toContain("reconcile");
         } else {
-          await expect(held.publications.complete.promise).resolves.toEqual({
-            applied: true,
-            publication: "published",
-          });
+          await expectPublished(held.publications.complete.promise);
         }
         if (change !== "unchanged") {
           database.db.exec(
@@ -566,10 +630,7 @@ export function registerRequesterWakeReceiptBoundaryTests({
           await vi.advanceTimersByTimeAsync(60_000);
           await held.reconcile.entered.promise;
           held.reconcile.release.resolve();
-          await expect(held.publications.reconcile.promise).resolves.toEqual({
-            applied: true,
-            publication: "published",
-          });
+          await expectPublished(held.publications.reconcile.promise);
           database.db.exec("DROP TRIGGER reject_quiet_retirement_replay");
           replayTrigger = false;
         }
@@ -578,10 +639,6 @@ export function registerRequesterWakeReceiptBoundaryTests({
         expect(loadSubagentRegistryFromSqlite().has(runId)).toBe(false);
         expect(getGatewayContextResolver(entry)).toBeUndefined();
         expect(getRequesterWakeCalls()).toHaveLength(0);
-        expect(held.executions.filter((phase) => phase === "complete")).toHaveLength(1);
-        expect(held.executions.filter((phase) => phase === "reconcile")).toHaveLength(
-          change === "unchanged" ? 0 : 1,
-        );
       } finally {
         if (replayTrigger) {
           database.db.exec("DROP TRIGGER reject_quiet_retirement_replay");

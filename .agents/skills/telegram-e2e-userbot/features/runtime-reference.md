@@ -66,6 +66,8 @@ replay uncertain fixture/update mutations without reconciling the owned state.
 `--dm` targets the selected SUT directly.
 Select a forum explicitly with `--chat`; scenario sends use `forumTopicId` to
 choose a topic within it. The default group comes from the credential's `groupId`.
+For topics inside the bot's direct chat, use the [DM-topic recipe](dm-topics.md)
+and `--dm --create-dm-topic`; group forum readiness is not a DM-topic check.
 
 Prefer DMs for isolated turns. A shared group records unrelated traffic and all
 privacy-disabled pool bots can see its messages. Use a group only when its
@@ -119,6 +121,27 @@ an album), for reply-context and caption-command proof:
 }
 ```
 
+To reply to a bot message instead, `replyToSut` targets the newest SUT message whose
+observed text contains `text`. Optional `quote` sends a manual partial quote of an
+exact substring, and `quoteBold` lists the substrings bold in the source, because
+Telegram rejects a quote whose formatting differs (`QUOTE_TEXT_INVALID`). A rich-message
+target is quoted through `rich_texts`, the shape a real client sends:
+
+```json
+{
+  "type": "send",
+  "atMs": 12000,
+  "text": "Which item did I quote?",
+  "replyToSut": {
+    "text": "Sunday Drop",
+    "quote": "Linen Overshirt, 4890 rupees",
+    "quoteBold": ["Linen Overshirt"]
+  }
+}
+```
+
+A scenario `command` can post the rich source with the Test Bot API `sendRichMessage`.
+
 Create the run-owned topic under the held lease and use its actual returned id.
 For a Test Server forum without a prepared fixture, pass `--create-forum` with
 `--scenario` instead of `--chat`: the runner creates a forum and topic, sends
@@ -130,10 +153,16 @@ match with a group-state read-back. An inconclusive search or deletion retains a
 `uncertain-creation` record with the title, creation timestamp, and tester user
 ID in the summary. Cleanup failure retains the lease state for recovery; do not
 treat an absent ID or an empty search as proof that creation never happened.
+A 400, a 403 or a rate limit such as `429 retry after 60` is different: Telegram has
+answered and no request is still running. If the search then succeeds and finds no such
+chat, cleanup reports `not-created` and releases the credential. These stay uncertain:
+`Invalid result received`, `RANDOM_ID_DUPLICATE`, and a retry delay of 1, 2, 4, 8, 16, 32
+or 64 seconds, which TDLib uses for its own retries after lost connections.
+`creationError` keeps Telegram's answer.
 A successful deletion awaiting a fresh read-back is saved separately as
 `deletion-pending-verification`, including its deletion receipt. Retrying cleanup
 only verifies that recorded deletion; it does not delete the group again.
-The direct driver also accepts `send --forum-topic-id <id>`. TDLib 1.8.67 uses
+The direct driver also accepts `send --forum-topic-id <id>`. TDLib 1.8.71 uses
 `topic_id: messageTopicForum` for forum topics; ordinary message threads use
 `messageTopicThread`. Inspect `topicType` and `topicId` on both the sent message
 and the SUT reply. A reply in the general topic does not prove topic routing.
@@ -244,10 +273,7 @@ reacting to its own message produces no user-visible reaction update.
 
 ### Message identity
 
-Bind IDs to the authorized account, selected chat, and API that returned them.
-The recorder retains the historical field `botApiMessageId` for existing artifact
-consumers, but its value is the observing account's compact TDLib ID, not a
-cross-account Bot API receipt. Use raw `messageId` for this user's operations.
+Bind IDs to the authorized account, selected chat and API. Use raw `messageId` for this user’s operations; see [runtime facts](#runtime-facts) for the historical `botApiMessageId` projection.
 
 For Bot API cleanup, use the original bot send receipt's chat and message IDs
 with that leased bot. For TDLib cleanup, use the user's actual send receipt or
@@ -257,6 +283,19 @@ QA sender alone is not run ownership. An older message or content mismatch
 stops cleanup; a matching numeric projection cannot override that failure.
 
 ## Manual driver operation
+
+The Mantis trusted harness checks TDLib before taking a lease. Install the
+copied skill's locked native packages once. The offline probe then runs from
+any working directory.
+
+```sh
+(cd "$TELEGRAM_E2E_SKILL_DIR/runtime" && npm ci --include=optional --ignore-scripts --no-audit --no-fund)
+node "$TELEGRAM_E2E_SKILL_DIR/scripts/telegram-tdlib.mjs" --json
+```
+
+The probe prints the selected library path and its runtime version. The trusted
+harness passes that path to the user driver and checks the reported version
+before running the proof.
 
 The routine runner supplies all state through one Convex lease. Use low-level
 commands only inside runner-owned credential state:
@@ -282,6 +321,11 @@ the virtual-environment launcher's `realpath` access to shared temporary
 ancestors under filesystem confinement. Keep the confinement policy intact.
 Prepare TDLib before leasing and select that read-only binary with
 `TELEGRAM_USER_DRIVER_TDLIB_PATH` when using a confined live runner.
+
+Without an explicit library path, the Python driver checks the host's pinned
+TDLib cache for its own platform. Downloads use the run's private cache. An
+offline cache check proves path selection. Verify authorization and delivery
+with a separate leased Test Server session.
 
 `TELEGRAM_USER_DRIVER_TDLIB_PATH` selects a deliberate custom TDLib build.
 `login --qr` is an owner-repair action for a session that cannot be restored; it
@@ -315,10 +359,11 @@ node "$TELEGRAM_E2E_SKILL_DIR/scripts/telegram-test-recover.mjs" \
   "$TELEGRAM_RETAINED_LEASE_DIR" status
 ```
 
-`status` leaves the lease held. `cleanup` removes confirmed run-owned forums,
-groups, and credential state before releasing it. `release` handles a retained
-broker receipt only after credential state is gone. A rejected revalidation is
-a real authority stop; never use the saved session directly after it.
+`status` leaves the lease held. `cleanup` deletes recorded DM topics, switches
+Threaded Mode off, and removes confirmed run-owned forums, groups, and credential
+state before releasing it. `release` handles a retained broker receipt only after
+credential state is gone. A rejected revalidation is a real authority stop; never
+use the saved session directly after it.
 
 These commands are conveniences, not the limit of agent recovery. Adapt the
 harness under the revalidated lease when more inspection is needed. For an
@@ -365,14 +410,11 @@ Raw CLI output may contain secrets; retain only the sanitized status publicly.
 The runner must own the gateway under test. A gateway from another checkout can
 use the wrong token, config, or code.
 
-A scenario send whose confirmation fails records a failed action without a sent
-receipt, then observes the remainder of the recording window. Keep that NDJSON;
-the server may have accepted the send. Do not retry the send or later actions
-until the observed state is reconciled.
+For failed send confirmation, preserve the full recording and [reconcile the uncertain send](#persistent-fixtures-and-topics) before any retry or later action.
 
 If no SUT reply appears, inspect these boundaries in order:
 
-1. The credential restored and `status --json` reports `testDc: true` and TDLib `1.8.67`.
+1. The credential restored and `status --json` reports `testDc: true` and the pinned TDLib `1.8.71`.
 2. The SUT Test Bot API reports no webhook and no stale pending updates.
 3. The gateway log shows the selected Telegram provider and an inbound update.
 4. `mock-openai-requests.ndjson` contains the expected provider request.
@@ -390,7 +432,7 @@ not the model.
 - Uploaded QA artifacts are not private. Retain raw identities only in memory; export run-local labels and measured relationships. Export bounded, metadata-free trees only for marker-correlated synthetic fixtures, and counts/types only for unmatched observations.
 - Serve-mode observations stay within the selected chat and fetch incomplete content with `getFullRichMessage` using the observing account's chat/message pair before emitting a complete snapshot. Intervening updates remain queued; the response has no revision token, so this is not a revision-perfect historical snapshot. Raw recording and transcript normalization preserve the original partial content instead of fetching or relabeling it.
 - TDLib replays cached updates after connect; judge only events after the run's sent action.
-- The driver pins `@prebuilt-tdlib` `0.1008067.0`, which reports TDLib `1.8.67`.
+- The copied skill’s `runtime/package-lock.json` pins `@prebuilt-tdlib` `0.1008071.0` for the pre-lease probe and the driver's archive cache, which reports TDLib `1.8.71` (rich-message quotes need its `inputTextQuote.rich_texts`). A credential records the TDLib that created its session; readiness accepts that version or newer, since TDLib migrates a session database forward and each run uses a scratch copy.
 - TDLib 1.8.6 and later take the existing base64 database key in `setTdlibParameters`; re-encoding changes the key.
 - Credential readiness calls `https://api.telegram.org/bot<TOKEN>/test/<method>` directly; the standalone doctor never starts a local adapter. The full SUT still uses the loopback adapter because OpenClaw does not expose grammY's Test Server option. That adapter also owns scenario hold/reject controls; Gateway health checks and the mock provider still need local HTTP access. Do not bypass host egress policy to run them.
 - Broker calls time out after 15 seconds. A failed heartbeat fences the runner before later actions and stops an active probe.

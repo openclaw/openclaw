@@ -49,6 +49,42 @@ afterEach(() => {
 const send = (ctx: ChannelMessageSendMediaContext) =>
   nextcloudTalkPlugin.message!.send!.media!(ctx);
 
+it("propagates a server callback failure after the body consumes the send rejection", async () => {
+  const failure = new Error("synthetic upload handler failure");
+  let clientRejected = false;
+  await expect(
+    withTalk(async (fixture) => {
+      fixture.respond = (request) => {
+        if (request.method === "PUT") {
+          throw failure;
+        }
+        return false;
+      };
+      await expect(send(fixture.ctx)).rejects.toThrow();
+      clientRejected = true;
+      expect(fixture.requests.filter(({ method }) => method === "PUT")).toHaveLength(1);
+    }),
+  ).rejects.toBe(failure);
+  expect(clientRejected).toBe(true);
+});
+
+it("preserves both the body and server callback failures", async () => {
+  const handlerFailure = new Error("synthetic upload handler failure");
+  const bodyFailure = new Error("synthetic fixture body failure");
+  const result = withTalk(async (fixture) => {
+    fixture.respond = (request) => {
+      if (request.method === "PUT") {
+        throw handlerFailure;
+      }
+      return false;
+    };
+    await expect(send(fixture.ctx)).rejects.toThrow();
+    throw bodyFailure;
+  });
+  await expect(result).rejects.toBeInstanceOf(AggregateError);
+  await expect(result).rejects.toHaveProperty("errors", [handlerFailure, bodyFailure]);
+});
+
 function botOnlyConfig(ctx: ChannelMessageSendMediaContext) {
   const cfg = structuredClone(ctx.cfg) as CoreConfig;
   const account = cfg.channels?.["nextcloud-talk"]?.accounts?.work;
@@ -176,6 +212,63 @@ it.each(["The report", ""])("delivers a real file share with caption %j", async 
     expect(history.searchParams.get("setReadMarker")).toBe("0");
     expect(history.searchParams.get("noStatusUpdate")).toBe("1");
     expect(history.searchParams.get("markNotificationsAsRead")).toBe("0");
+  });
+});
+
+it.each([
+  { filename: "reply.mp3", audioAsVoice: true, voice: true },
+  { filename: "reply.wav", audioAsVoice: true, voice: true },
+  { filename: "reply.mp3", audioAsVoice: undefined, voice: false },
+  { filename: "reply.ogg", audioAsVoice: true, voice: false },
+  { filename: "report.pdf", audioAsVoice: true, voice: false },
+])("delivers $filename with audioAsVoice=$audioAsVoice as voice=$voice", async (row) => {
+  await withTalk(async ({ ctx, directory, requests, bytes: pdf }) => {
+    const bytes = row.filename.endsWith(".wav")
+      ? Buffer.concat([
+          Buffer.from("RIFF"),
+          Buffer.alloc(4),
+          Buffer.from("WAVEfmt "),
+          Buffer.alloc(48),
+        ])
+      : row.filename.endsWith(".ogg")
+        ? Buffer.concat([
+            Buffer.from("OggS"),
+            Buffer.alloc(24),
+            Buffer.from("OpusHead"),
+            Buffer.alloc(32),
+          ])
+        : row.filename.endsWith(".mp3")
+          ? Buffer.concat([Buffer.from("ID3"), Buffer.alloc(61)])
+          : pdf;
+    const mediaUrl = path.join(directory, row.filename);
+    await writeFile(mediaUrl, bytes);
+    const result = await send({ ...ctx, mediaUrl, audioAsVoice: row.audioAsVoice });
+    const shareRequest = requests.find(({ url }) => url.pathname.endsWith("/shares"));
+    const share = new URLSearchParams(shareRequest?.body.toString());
+    expect(JSON.parse(share.get("talkMetaData") ?? "{}")).toEqual({
+      caption: "The report",
+      replyTo: 41,
+      ...(row.voice ? { messageType: "voice-message" } : {}),
+    });
+    expect(requests.find(({ method }) => method === "PUT")?.body).toEqual(bytes);
+    expect(result.receipt.parts).toMatchObject([
+      { platformMessageId: "42", kind: row.voice ? "voice" : "media" },
+    ]);
+    expect(result.receipt.replyToId).toBe("41");
+  });
+});
+
+it("requires native delivery instead of a bot-only URL link for a voice request", async () => {
+  await withTalk(async ({ ctx, requests }) => {
+    await expect(
+      send({
+        ...ctx,
+        cfg: botOnlyConfig(ctx),
+        mediaUrl: "https://example.com/reply.mp3",
+        audioAsVoice: true,
+      }),
+    ).rejects.toThrow(/apiUser.*apiPassword/u);
+    expect(requests).toEqual([]);
   });
 });
 
@@ -478,15 +571,7 @@ it.each([
       const files = new Map<string, Buffer>();
       fixture.respond = (request, response) => {
         const pathname = request.url.pathname;
-        if (
-          preexisting &&
-          failure === "lost-ack" &&
-          request.method === "MKCOL" &&
-          !pathname.endsWith("/OpenClaw")
-        ) {
-          files.set(pathname + "/existing.pdf", existing);
-          response.writeHead(405);
-        } else if (request.method === "PUT") {
+        if (request.method === "PUT") {
           expect(request.ifNoneMatch).toBe("*");
           files.set(pathname, preexisting ? existing : request.body);
           if (failure === "cancelled") {
@@ -544,7 +629,6 @@ it.each([
           return false;
         }
         const component = decodeURIComponent(request.url.pathname.split("/").at(-1)!);
-        // Model the server's complete-component byte limit, not JS string length.
         if (Buffer.byteLength(component) > 250) {
           response.writeHead(400);
           response.end();
@@ -600,7 +684,6 @@ it("preserves pre-existing data when the create-only rejection response is lost"
     const files = new Map<string, Buffer>();
     fixture.respond = (request, response) => {
       if (request.method === "MKCOL" && !request.url.pathname.endsWith("/OpenClaw")) {
-        // A pre-existing child implies its parent collection already exists.
         files.set(request.url.pathname + "/existing.pdf", existing);
         response.writeHead(405);
         response.end();
@@ -608,7 +691,6 @@ it("preserves pre-existing data when the create-only rejection response is lost"
       }
       if (request.method === "PUT") {
         files.set(request.url.pathname, existing);
-        // The server rejected this create-only PUT with 412, but no ack arrives.
         response.destroy();
         return true;
       }

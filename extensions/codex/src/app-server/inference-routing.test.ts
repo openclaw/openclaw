@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import { expectCollected } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   CodexInferenceAuthorizationError,
@@ -157,6 +159,17 @@ async function prepare(
   return prepared.route;
 }
 
+it("releases the preparing attempt while its inference route stays open", async () => {
+  const { client } = owned(accountHarness());
+  async function prepareRoute() {
+    const signal = new AbortController().signal;
+    const context = new AsyncLocalStorage<AbortSignal>();
+    required(await context.run(signal, () => prepareThread(client, snapshot(), { signal })));
+    return new WeakRef(signal);
+  }
+  await expectCollected(await prepareRoute());
+});
+
 it("keeps proxy restarts equivalent without losing inference policy identity", async () => {
   const fingerprint = async (modelPolicyEnforced: boolean) => {
     const h = owned(accountHarness());
@@ -173,6 +186,50 @@ it("keeps proxy restarts equivalent without losing inference policy identity", a
   expect(await fingerprint(true)).toBe(enforced);
   expect(await fingerprint(false)).not.toBe(enforced);
 });
+
+it.each(["apiKey", "chatgpt"])(
+  "projects a %s run's cache route onto its own relay handle and nothing else",
+  async (account) => {
+    const prepared = async (cacheKey?: string) => {
+      const h = owned(accountHarness(account));
+      return { h, ...required(await prepareThread(h.client, snapshot(), { cacheKey })) };
+    };
+    const plain = await prepared();
+    const keyed = await prepared("openclaw-cron-job");
+    const handle = keyed.route.baseUrl;
+    const url = keyed.config.openai_base_url as string;
+    const tokenEnd = (value: string) => value.indexOf("/", value.indexOf("/", 7) + 1);
+    const put = (value: string, segment: string) =>
+      value.slice(0, tokenEnd(value)) + segment + value.slice(tokenEnd(value));
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[^/]+\/c-[0-9a-f]{32}\//);
+    expect(url.replace(/\/c-[0-9a-f]{32}/, "")).toBe(handle);
+    if (account === "chatgpt") {
+      expect(url.endsWith("/backend-api/codex")).toBe(true);
+    }
+    const fingerprint = (entry: typeof plain, config: JsonObject) =>
+      fingerprintCodexThreadConfig({ config }, undefined, undefined, undefined, {
+        inferenceRoute: entry.route,
+        inferenceProviderRoutes: entry.providers,
+      });
+    expect(fingerprint(keyed, keyed.config)).toBe(fingerprint(keyed, { openai_base_url: handle }));
+    const check = routeCheck(keyed.h.client, keyed.route);
+    expect(check(keyed.config)).not.toThrow();
+    expect(check({ openai_base_url: handle })).not.toThrow();
+    for (const forged of [
+      put(url, `/c-${"0".repeat(32)}`),
+      `${url}/c-${"0".repeat(32)}`,
+      `${handle}/c-${"0".repeat(32)}`,
+      put(handle, `/c-${"0".repeat(31)}`),
+      put(handle, `/c-${"G".repeat(32)}`),
+      put(handle, "/other"),
+      `${handle}/other`,
+      put(handle, `x/c-${"0".repeat(32)}`),
+      put(plain.route.baseUrl, `/c-${"0".repeat(32)}`),
+    ]) {
+      expect(check({ openai_base_url: forged }), forged).toThrow();
+    }
+  },
+);
 
 it.each(["thread/closed", "thread/archived", "thread/deleted"] as const)(
   "releases bounded provenance on %s, preserving peers",
@@ -239,7 +296,6 @@ it.each([
     await expect(prepareConfig(input)).rejects.toBe(failure);
     expect(protect).not.toHaveBeenCalled();
     expect(h.writes).toHaveLength(1);
-    // A refused owner update must not leave the old auth route installed.
     if (rejectAdmission === 2) {
       accountType = "chatgpt";
     }
@@ -264,7 +320,6 @@ it.each([false, true])("qualifies phase1 memory (configured=%s)", async (configu
     memoryConfigured: () => configured,
     captureModelSource,
   });
-  // Stock detached extraction omits nested thread identity and has no phase2 subagent tag.
   const body = {
     model: "phase1-model",
     client_metadata: {
@@ -311,6 +366,38 @@ it("keeps the selected provider when excess optional routes fill the client budg
   );
 });
 
+it("binds the actual wire Access rather than trusting the requested model alone", async () => {
+  const h = harness();
+  const controller = new AbortController();
+  const model = vi.fn(
+    (ref: { provider: string; model: string; cyberAccessProgram?: string } | undefined) => {
+      if (ref?.cyberAccessProgram === "daybreak_red") {
+        throw new Error("Access denied");
+      }
+      return { assertCurrent: () => {}, signal: controller.signal, release: () => {} };
+    },
+  );
+  const bind = modelBinding(h.client, {
+    captureModelSource: async () => ({
+      ...captureDefaults,
+      source: { assertCurrent() {}, release() {}, bindModelExecution: model },
+    }),
+  });
+  const request = requestFor(controller.signal, {
+    body: { model: "a", access_programs: { cyber: "daybreak_blue" } },
+  });
+  const execution = await bind(request);
+  expect(model).toHaveBeenLastCalledWith({
+    provider: "fixture",
+    model: "a",
+    cyberAccessProgram: "daybreak_blue",
+  });
+  execution.release();
+  await expect(
+    bind({ ...request, body: { model: "a", access_programs: { cyber: "daybreak_red" } } }),
+  ).rejects.toThrow(CodexInferenceAuthorizationError);
+});
+
 it.each(["/alpha/search", "/images/generations"])("binds %s ownership", async (path) => {
   const h = harness();
   const controller = new AbortController();
@@ -339,7 +426,11 @@ it.each(["/alpha/search", "/images/generations"])("binds %s ownership", async (p
   expect(captureModelSource).toHaveBeenCalledWith(
     expect.objectContaining({ client: h.client, threadId: "root", turnId: "native-turn" }),
   );
-  expect(model).toHaveBeenCalledWith({ provider: "fixture", model: "allowed" });
+  expect(model).toHaveBeenCalledWith({
+    provider: "fixture",
+    model: "allowed",
+    cyberAccessProgram: "standard",
+  });
   execution.release();
   expect(release).toHaveBeenCalledOnce();
   await expect(bind({ ...request, body: { model: "denied" } })).rejects.toThrow(
@@ -455,7 +546,6 @@ it.each([false, true])("projects only operator-backed routes (%s)", async (opera
     expect(check({ ...prepared.config, ...bypass }, "current", prepared.providers)).toThrow(
       "overridden",
     );
-    // A later parent configuration does not rewrite an older child's captured provenance.
     bindThread(h.client, "parent", prepared.route);
     expect(qualifyThread(h.client, "parent")?.hasProvider("restored")).toBe(false);
     expect(captured?.hasProvider("restored")).toBe(true);
@@ -603,6 +693,10 @@ it.each([
   { env: { HTTPS_PROXY: proxyUrl }, supported: true },
   { env: { HTTPS_PROXY: " " + proxyUrl + " " }, supported: false },
   { env: { HTTPS_PROXY: proxyUrl, REQUEST_METHOD: "GET" }, supported: false },
+  { env: { ...bothProxies, NO_PROXY: "127.0.0.1,example.com" }, supported: false },
+  { env: { ...bothProxies, NO_PROXY: "127.0.0.1,10.0.0.0/8" }, supported: false },
+  { env: { ...bothProxies, NO_PROXY: "127.0.0.1,127.0.0.0/16" }, supported: false },
+  { env: { ...bothProxies, NO_PROXY: "127.0.0.1,*.localhost" }, supported: false },
 ])("qualifies native/relay proxies (%j)", async ({ env, supported }) => {
   for (const [key, value] of Object.entries(env)) {
     vi.stubEnv(key, value);

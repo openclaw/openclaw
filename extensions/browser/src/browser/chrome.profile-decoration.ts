@@ -1,5 +1,5 @@
 import path from "node:path";
-import { loadJsonFile, saveJsonFile } from "openclaw/plugin-sdk/json-store";
+import { loadJsonFile, writeJsonFileAtomically } from "openclaw/plugin-sdk/json-store";
 import { asNonArrayRecord, asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   DEFAULT_OPENCLAW_BROWSER_COLOR,
@@ -30,11 +30,9 @@ function parseHexRgbToSignedArgbInt(hex: string): number | null {
     return null;
   }
   const rgb = Number.parseInt(cleaned, 16);
-  // Bitwise operations produce Chrome's signed 32-bit SkColor representation.
   return (0xff << 24) | rgb;
 }
 
-/** Return whether this profile was initialized with Chromium's automation keychain. */
 export function usesOpenClawMockKeychain(userDataDir: string): boolean {
   const localState = safeReadJson(path.join(userDataDir, "Local State"));
   return (
@@ -43,10 +41,7 @@ export function usesOpenClawMockKeychain(userDataDir: string): boolean {
   );
 }
 
-/**
- * Prepare managed preferences before launch, preserving unrelated Chrome state.
- */
-export function prepareOpenClawProfile(
+export async function prepareOpenClawProfile(
   userDataDir: string,
   opts?: { name?: string; color?: string; downloadDir?: string; mockKeychain?: boolean },
 ) {
@@ -58,8 +53,6 @@ export function prepareOpenClawProfile(
   const preferencesPath = path.join(userDataDir, "Default", "Preferences");
 
   const prefs = safeReadJson(preferencesPath) ?? {};
-  // Chromium can preconnect before CDP Fetch interception. Write this before
-  // cosmetic Local State so a decoration failure cannot skip the launch guard.
   ensureNestedRecord(prefs, "net").network_prediction_options = CHROME_NETWORK_PREDICTION_DISABLED;
   prefs.exit_type = "Normal";
   prefs.exited_cleanly = true;
@@ -80,7 +73,7 @@ export function prepareOpenClawProfile(
     });
     ensureNestedRecord(prefs, "savefile").default_directory = opts.downloadDir;
   }
-  saveJsonFile(preferencesPath, prefs);
+  await writeJsonFileAtomically(preferencesPath, prefs);
 
   const localState = safeReadJson(localStatePath) ?? {};
   const profile = ensureNestedRecord(localState, "profile", "info_cache", "Default");
@@ -90,7 +83,6 @@ export function prepareOpenClawProfile(
     user_name: desiredName,
   });
   if (opts?.mockKeychain) {
-    // Chrome preserves this key-source marker for later launches and cookie imports.
     profile.openclaw_mock_keychain = true;
   }
   Object.assign(profile, { profile_color: desiredColor, user_color: desiredColor });
@@ -102,5 +94,5 @@ export function prepareOpenClawProfile(
       default_avatar_stroke_color: desiredColorInt,
     });
   }
-  saveJsonFile(localStatePath, localState);
+  await writeJsonFileAtomically(localStatePath, localState);
 }

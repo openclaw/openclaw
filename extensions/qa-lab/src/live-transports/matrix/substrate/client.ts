@@ -373,13 +373,6 @@ export function createMatrixQaClient(params: {
         method: "POST",
       });
     },
-    async leaveRoom(roomId: string) {
-      await request<Record<string, never>>({
-        body: {},
-        endpoint: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/leave`,
-        method: "POST",
-      });
-    },
     waitForOptionalRoomEvent(opts: MatrixQaClientRoomEventWaitParams) {
       return resolveRoomObserver(opts).waitForOptionalRoomEvent(opts);
     },
@@ -484,8 +477,6 @@ export async function provisionMatrixQaRoom(params: {
     };
   }
   const topology = await provisionMatrixQaTopology();
-  // A /sync cursor acknowledges device messages even when a room-only reader
-  // ignores them. Passive readers must never share the encrypted actor's device.
   const createObservationAccount = (account: MatrixQaRegisteredAccount) =>
     anonClient.loginWithPassword({
       deviceName: "OpenClaw Matrix QA Room Observation",

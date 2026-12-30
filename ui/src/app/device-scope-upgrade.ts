@@ -6,14 +6,8 @@ import {
 import type { ScopeUpgradeOwner } from "./device-scope-upgrade-owner.runtime.ts";
 import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
 
-type ScopeUpgradeOwnerConstructor = new (
-  initial: ApplicationGatewaySnapshot,
-  onChange: () => void,
-) => ScopeUpgradeOwner;
-
 export type ScopeUpgradeCapability = ReturnType<typeof createScopeUpgradeCapability>;
 
-/** App-lifetime state shared by every Inbox presenter and settings takeover. */
 export function createScopeUpgradeCapability(gateway: ApplicationGateway) {
   const listeners = createChangeListeners();
   let snapshot = gateway.snapshot;
@@ -37,14 +31,15 @@ export function createScopeUpgradeCapability(gateway: ApplicationGateway) {
     owner?.sync(snapshot);
     publish(owner?.state ?? readScopeUpgradeAvailability(snapshot));
   };
-  // Refresh upgrade authority even while the lazy prompt is not mounted.
   const stopGateway = gateway.subscribe(syncGateway);
 
   return {
     get state() {
       return state;
     },
-    activate(Owner: ScopeUpgradeOwnerConstructor) {
+    activate(
+      Owner: new (initial: ApplicationGatewaySnapshot, onChange: () => void) => ScopeUpgradeOwner,
+    ) {
       owner ??= new Owner(snapshot, syncOwner);
       owner.sync(snapshot);
       publish(owner.state);

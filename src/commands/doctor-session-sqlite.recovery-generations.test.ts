@@ -51,6 +51,14 @@ function historyFor(store: TestStore, sessionKey?: string) {
   return loadTranscriptEventsSync({ ...scopeFor(store), sessionKey });
 }
 
+function expectOutcome(
+  report: Awaited<ReturnType<typeof inspectSessionSqliteRecovery>>,
+  archivePath: string,
+  outcome: string,
+) {
+  expect(report.artifacts.find((item) => item.path === archivePath)?.outcome).toBe(outcome);
+}
+
 function restoreStore(store: TestStore) {
   return runStoreDoctor(store, "restore");
 }
@@ -197,8 +205,6 @@ describe("runDoctorSessionSqlite", () => {
             !injected &&
             (kind === "transcript" || !fs.existsSync(store.transcriptPath))
           ) {
-            // Replace the index after transcript publication, at its archival identity check.
-            // Earlier import validation may also read its identity.
             if (kind === "legacy-store") {
               const identity = readIdentity(file, ...args);
               fs.writeFileSync(file, replacement);
@@ -220,13 +226,9 @@ describe("runDoctorSessionSqlite", () => {
       expect(injected).toBe(true);
       expect(fs.existsSync(source)).toBe(true);
       expectFiles(replacement, source);
-      expect(
-        imported.targets[0]?.issues.some(
-          (issue) =>
-            issue.code ===
-            (kind === "transcript" ? "transcript_archive_failed" : "legacy_store_archive_failed"),
-        ),
-      ).toBe(true);
+      containsObjects(imported.targets[0]?.issues, {
+        code: kind === "transcript" ? "transcript_archive_failed" : "legacy_store_archive_failed",
+      });
       closeDatabases();
       const cleanup = await retireRecovery(store);
       expect(cleanup.artifacts.filter((item) => item.outcome === "removed")).toEqual([]);
@@ -271,9 +273,7 @@ describe("runDoctorSessionSqlite", () => {
     const originals = snapshotFiles([indexMove.archivePath, archivePath, siblingArchive]);
     const result = await retireRecovery(store);
     for (const original of originals) {
-      expect(result.artifacts.find((item) => item.path === original.file)?.outcome).toBe(
-        "protected",
-      );
+      expectOutcome(result, original.file, "protected");
       expectFiles(original.bytes, original.file);
     }
     expect(result.totals.removedFiles).toBe(0);
@@ -329,7 +329,6 @@ describe("runDoctorSessionSqlite", () => {
       await drainDatabases();
 
       if (restoreState === "interrupted linked restore") {
-        // Persist the two-name inode left by a crash before the restore receipt and unlink.
         for (const original of originals) {
           fs.linkSync(original.archivePath, original.sourcePath);
         }
@@ -362,7 +361,6 @@ describe("runDoctorSessionSqlite", () => {
       expect(stateFor(store)).toEqual(current);
       closeDatabases();
       if (restoreState === "external completed restore") {
-        // Explicit import admission does not grant cleanup ownership outside the state directory.
         return;
       }
       const result = await retireRecovery(store);
@@ -388,10 +386,7 @@ describe("runDoctorSessionSqlite", () => {
       await drainDatabases();
       closeDatabases();
       await cleanReport(restoreStore(store));
-      const originals = [store.storePath, store.transcriptPath].map((sourcePath) => ({
-        sourcePath,
-        bytes: fs.readFileSync(sourcePath),
-      }));
+      const originals = snapshotFiles([store.storePath, store.transcriptPath]);
       const manifestPath = requireManifest(imported.migrationRun?.manifestPath);
       if (receiptFailure === "unreadable manifest") {
         fs.writeFileSync(manifestPath, "{");
@@ -419,9 +414,9 @@ describe("runDoctorSessionSqlite", () => {
       expect(stateFor(store)).toEqual(current);
       for (const original of originals) {
         const archived = manifest.targets[0]?.completedMoves.find(
-          (move) => move.sourcePath === original.sourcePath,
+          (move) => move.sourcePath === original.file,
         );
-        expectFiles(original.bytes, archived?.archivePath ?? original.sourcePath);
+        expectFiles(original.bytes, archived?.archivePath ?? original.file);
       }
     },
   );
@@ -505,12 +500,10 @@ describe("runDoctorSessionSqlite", () => {
           claimSessionSqliteMigrationGithubIssue(manifestPath, issue, { assertCurrent: vi.fn() }),
         ).toMatchObject({ status: "claimed" });
       }
-      const preview = inspectSessionSqliteRecovery({ cfg: {}, env: store.env });
-      expect(preview.artifacts.find((item) => item.path === archivePath)?.outcome).toBe(
-        "verification-required",
-      );
+      const preview = await inspectSessionSqliteRecovery({ cfg: {}, env: store.env });
+      expectOutcome(preview, archivePath, "verification-required");
       const result = await retireRecovery(store, undefined, preview);
-      expect(result.artifacts.find((item) => item.path === archivePath)?.outcome).toBe("removed");
+      expectOutcome(result, archivePath, "removed");
       expect(result.artifacts.filter((item) => item.outcome === "protected")).toHaveLength(2);
       if (issue) {
         expect(readManifest(manifestPath)).toMatchObject({
@@ -528,7 +521,6 @@ describe("runDoctorSessionSqlite", () => {
     const manifestPath = requireManifest(imported.migrationRun?.manifestPath);
     const manifest = readManifest(manifestPath);
     const archive = manifest.targets[0]!.completedMoves.find((move) => move.kind === "transcript")!;
-    // Real run creation owns retention. Later payload-free successes must not erase rollback maps.
     for (let index = 0; index < 52; index += 1) {
       const run = createSessionSqliteMigrationRun(store.env, [trustedMigrationTarget(store)]);
       run.manifest.completedAt = new Date(Date.now() + index + 1).toISOString();

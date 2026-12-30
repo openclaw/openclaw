@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
-import type { Socket } from "node:net";
+import type { Server, Socket } from "node:net";
 
-async function listenOnLoopback(server: ReturnType<typeof createServer>): Promise<number> {
+export async function listenOnLoopback(server: Server): Promise<number> {
   return await new Promise((resolve, reject) => {
     const onError = (err: Error) => reject(err);
     server.once("error", onError);
@@ -48,8 +48,6 @@ export async function startHangingLoopbackServer(): Promise<{
     }
   };
 
-  // Accept the request and deliberately never respond, so the guarded fetch
-  // stays pending until the deadline aborts it.
   const server = createServer((req, _res) => {
     requests.push(req.url ?? "");
     req.resume();

@@ -2,18 +2,23 @@ import { expect, test, vi } from "vitest";
 import { retainLegacyDefaultAgentId } from "../config/legacy.default-agent-owner.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { getCanonicalUserPreferences } from "../state/user-preferences.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { registerChatAbortController } from "./chat-abort.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
-import { initializeSessionReadContext } from "./server-methods/sessions-read-cache.test-support.js";
+import {
+  initializeSessionReadContext,
+  listSessions,
+} from "./server-methods/sessions-read-cache.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { roleClient, rolePolicyConfig, sharingPolicyClient } from "./session-sharing.test-utils.js";
 import { writeSessionStore } from "./test-helpers.js";
 import {
   directSessionReq,
   expectNoSessionQueueCleanup,
+  getGatewayConfigModule,
   sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
@@ -95,7 +100,21 @@ test.each(["sessions.patch", "sessions.patchMany"] as const)(
     expect((await request(method, member, context, [foreignKey], { pinned: true }))?.[0]).toBe(
       true,
     );
-    expect(read(foreignKey)?.pinnedAt).toEqual(expect.any(Number));
+    const sharedPin = read(foreignKey)?.pinnedAt;
+    expect(sharedPin).toEqual(expect.any(Number));
+    member.connect.caps = ["personal-session-pins"];
+    const pin = await request(method, member, context, [foreignKey], { pinned: true });
+    expect(pin).toMatchObject(
+      method === "sessions.patchMany"
+        ? [true, { outcomes: [{ key: foreignKey, ok: true }] }, undefined]
+        : [true, { entry: { pinned: true } }, undefined],
+    );
+    expect(read(foreignKey)?.pinnedAt).toBe(sharedPin);
+    expect(
+      (await getCanonicalUserPreferences(memberId, ["ui.railShortcuts"]))?.entries[
+        "ui.railShortcuts"
+      ],
+    ).toContain(`session:${foreignKey}`);
     for (const [role, client, key] of [
       ["member creator", member, ownKey],
       ["creator", creator, foreignKey],
@@ -110,21 +129,53 @@ test.each(["sessions.patch", "sessions.patchMany"] as const)(
   },
 );
 
-test("keeps identityless solo archive and restore available", async () => {
+test("sessions.patch hints at archived label conflicts only for visible sessions", async () => {
   const { storePath } = await createSessionStoreDir();
-  const key = "agent:main:archive-solo";
-  await writeSessionStore({ entries: { [key]: sessionStoreEntry("solo") } });
-  const cfg = { session: { store: storePath } };
+  const client = roleClient("view", "rename-requester");
+  const cfg = { ...(await getGatewayConfigModule()).getRuntimeConfig(), ...rolePolicyConfig() };
+  const key = "agent:main:rename-requester";
+  const createdActor = {
+    type: "human",
+    source: "profile",
+    id: client.authenticatedUserProfile!.profileId,
+  } as const;
+  await writeSessionStore({
+    entries: {
+      [key]: sessionStoreEntry("rename-requester", { createdActor }),
+      "agent:main:archived": sessionStoreEntry("archived", {
+        label: "Archived name",
+        archivedAt: Date.now(),
+        createdActor,
+      }),
+      "agent:main:active": sessionStoreEntry("active", { label: "Active name" }),
+      "agent:main:draft": sessionStoreEntry("draft", {
+        label: "Private name",
+        archivedAt: Date.now(),
+        visibility: "draft",
+        createdActor: { ...createdActor, id: "other-profile" },
+      }),
+    },
+  });
   const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-  await initializeSessionReadContext(context);
-  for (const archived of [true, false]) {
-    expect(
-      (await request("sessions.patch", sharingPolicyClient({}), context, [key], { archived }))?.[0],
-    ).toBe(true);
-    expect(loadSessionEntry({ sessionKey: key, storePath })?.archivedAt).toEqual(
-      archived ? expect.any(Number) : undefined,
-    );
+  const archived = await listSessions({
+    client,
+    context,
+    request: { agentId: "main", archived: true },
+  });
+  expect(archived.sessions.map((row) => row.label)).toEqual(["Archived name"]);
+
+  for (const label of ["Active name", "Private name", "Archived name"]) {
+    expect(await request("sessions.patch", client, context, [key], { label })).toEqual([
+      false,
+      undefined,
+      {
+        code: "INVALID_REQUEST",
+        message: `label already in use: ${label}`,
+        ...(label === "Archived name" && { details: { code: "ARCHIVED_SESSION_LABEL_IN_USE" } }),
+      },
+    ]);
   }
+  expect(loadSessionEntry({ sessionKey: key, storePath })?.label).toBeUndefined();
 });
 
 test("archiving a non-default agent ignores the compatibility owner's ownerless run", async () => {

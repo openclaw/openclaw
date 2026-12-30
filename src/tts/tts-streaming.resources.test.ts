@@ -11,13 +11,14 @@ import {
   makePluginLoaderTempDir,
   resetPluginLoaderTestStateForTest,
   useNoBundledPlugins,
-  writePlugin,
 } from "../plugins/loader.test-fixtures.js";
+import { cleanupNativeFixture, nativeFixtureEnv } from "../plugins/native-resource.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { writeNativePlugin } from "./tts-native-resource.test-support.js";
 import { textToSpeechStream } from "./tts-streaming.js";
 
 const pcm = new Uint8Array([0, 0, 32, 0]);
@@ -66,10 +67,7 @@ function createFixture(
     calls: 0,
   };
   Object.defineProperty(globalThis, key, { configurable: true, value: state });
-  const plugin = writePlugin({
-    dir,
-    id,
-    body: `const { DatabaseSync } = require("node:sqlite");
+  const body = `const { DatabaseSync } = require("node:sqlite");
 module.exports = { id: ${JSON.stringify(id)}, register(api) {
   const state = globalThis[${JSON.stringify(key)}];
   const file = require("node:path").join(state.dir, "stream-" + state.connections.length + ".sqlite");
@@ -119,18 +117,14 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       };
     }
   });
-} };`,
+} };`;
+  const { plugin, plugins } = writeNativePlugin(dir, body, {
+    id,
+    contracts: { speechProviders: [id] },
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
   });
-  fs.writeFileSync(
-    path.join(dir, "openclaw.plugin.json"),
-    JSON.stringify({
-      id,
-      contracts: { speechProviders: [id] },
-      configSchema: { type: "object", additionalProperties: false, properties: {} },
-    }),
-  );
   const cfg: OpenClawConfig = {
-    plugins: { allow: [id], load: { paths: [plugin.file] }, slots: { memory: "none" } },
+    plugins,
     tts: { provider: id, providers: { [id]: {} } },
   };
   const prefsPath = path.join(dir, "prefs.json");
@@ -155,17 +149,10 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     },
     async runTest(operation: () => Promise<void>) {
       try {
-        await withEnvAsync(
-          {
-            OPENCLAW_HOME: dir,
-            OPENCLAW_STATE_DIR: dir,
-            OPENCLAW_CONFIG_PATH: path.join(dir, "config.json"),
-          },
-          async () => {
-            useNoBundledPlugins();
-            await operation();
-          },
-        );
+        await withEnvAsync(nativeFixtureEnv(dir), async () => {
+          useNoBundledPlugins();
+          await operation();
+        });
       } finally {
         await this.cleanup();
       }
@@ -175,12 +162,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       tail.resolve();
       releaseResume.resolve();
       await Promise.allSettled(work);
-      for (const { database } of connections) {
-        if (database.isOpen) {
-          database.close();
-        }
-      }
-      Reflect.deleteProperty(globalThis, key);
+      cleanupNativeFixture(key, connections);
     },
   };
 }

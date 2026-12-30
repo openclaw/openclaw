@@ -1,28 +1,9 @@
 import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 import { fetchUsageJson } from "./provider-usage.fetch.shared.js";
 import { clampPercent, PROVIDER_LABELS } from "./provider-usage.shared.js";
 import type { ProviderUsageSnapshot, UsageWindow } from "./provider-usage.types.js";
-
-type CodexUsageResponse = {
-  rate_limit?: {
-    limit_reached?: boolean;
-    primary_window?: {
-      limit_window_seconds?: number;
-      used_percent?: number;
-      reset_at?: number;
-      reset_after_seconds?: number;
-    };
-    secondary_window?: {
-      limit_window_seconds?: number;
-      used_percent?: number;
-      reset_at?: number;
-      reset_after_seconds?: number;
-    };
-  };
-  plan_type?: string;
-  credits?: { balance?: number | string | null };
-};
 
 const WEEKLY_RESET_GAP_SECONDS = 3 * 24 * 60 * 60;
 
@@ -55,7 +36,7 @@ export async function fetchCodexUsage(
   const parsed = await fetchUsageJson({
     provider: "openai",
     url: "https://chatgpt.com/backend-api/wham/usage",
-    init: { method: "GET", headers },
+    init: { method: "GET", headers: omitNullRequestHeaders(headers) },
     timeoutMs,
     fetchFn,
     tokenExpiredStatuses: [401, 403],
@@ -63,7 +44,25 @@ export async function fetchCodexUsage(
   if (!parsed.ok) {
     return parsed.snapshot;
   }
-  const data = parsed.data as CodexUsageResponse;
+  const data = parsed.data as {
+    rate_limit?: {
+      limit_reached?: boolean;
+      primary_window?: {
+        limit_window_seconds?: number;
+        used_percent?: number;
+        reset_at?: number;
+        reset_after_seconds?: number;
+      };
+      secondary_window?: {
+        limit_window_seconds?: number;
+        used_percent?: number;
+        reset_at?: number;
+        reset_after_seconds?: number;
+      };
+    };
+    plan_type?: string;
+    credits?: { balance?: number | string | null };
+  };
   const windows: UsageWindow[] = [];
 
   for (const kind of ["primary_window", "secondary_window"] as const) {
@@ -76,7 +75,6 @@ export async function fetchCodexUsage(
       (window.limit_window_seconds || (primary ? 10800 : 86400)) / 3600,
     );
     const primaryResetAt = data.rate_limit?.primary_window?.reset_at;
-    // Codex occasionally reports 24h with weekly reset cadence.
     const label =
       primary || windowHours < 24
         ? `${windowHours}h`

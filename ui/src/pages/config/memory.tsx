@@ -1,19 +1,21 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, Errored, For, latest, Loading } from "solid-js";
+import { createMemo, Errored, For, latest, Loading, Show } from "solid-js";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { HubTabs } from "../../components/solid/hub-tabs.tsx";
+import { Icon } from "../../components/solid/icon.tsx";
+import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
   LearnMoreLink,
-  SettingsDefaultDescription,
   SettingsRow,
   SettingsSection,
-  SettingsSegmented,
   SettingsStatus,
   SettingsToggleRow,
   SettingsValue,
+  type SettingIdentifier,
 } from "../../components/solid/settings-ui.tsx";
 import { registerMemoryImportEnglish } from "../../i18n/locales/en-memory-import.ts";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
+import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import type { PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
@@ -25,17 +27,14 @@ import {
   type MemoryTab,
 } from "./memory-schema.ts";
 
+registerRouteSubtitlesEnglish();
+
 registerEnglishCatalog(registerSettingsEnglish);
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
 registerEnglishCatalog(registerMemoryImportEnglish);
 
-/**
- * Enablement as the page actually knows it, shared by the engine row and the
- * add-on rows. `loading` and `unknown` exist so a catalog that was never read
- * cannot render as a definite "Disabled"; only a successful read decides.
- */
 export type MemoryPluginState = "enabled" | "disabled" | "loading" | "unknown";
 
 export type MemoryCatalogState =
@@ -103,7 +102,6 @@ export function findMemoryCatalogPlugin(catalog: MemoryCatalogState, pluginId: s
     : undefined;
 }
 
-/** Additive memory plugin: no `kind`, so it layers on top of whichever engine wins the slot. */
 type MemoryAddonRow = ReturnType<typeof buildMemoryAddonRows>[number];
 
 function buildMemoryAddonRows(
@@ -113,13 +111,19 @@ function buildMemoryAddonRows(
     notices: Readonly<Partial<Record<string, { message: string }>>>;
     refreshWarnings: Readonly<Partial<Record<string, string>>>;
   },
+  engine: MemoryEngineSelection,
 ) {
   return memoryAddonPresentations.map((addon) => {
     const entry = findMemoryCatalogPlugin(catalog, addon.id);
     return {
       id: addon.id,
       label: t(addon.labelKey),
-      description: entry?.description ?? addon.id,
+      description:
+        selectedEngineId(engine) === "knowledge" && addon.id === "active-memory"
+          ? t("memoryPage.addons.activeMemory.knowledgeDescription")
+          : selectedEngineId(engine) === "knowledge" && addon.id === "memory-wiki"
+            ? t("memoryPage.addons.memoryWiki.knowledgeDescription")
+            : (entry?.description ?? addon.id),
       state: resolveMemoryPluginState(catalog, entry),
       error: state.errors[addon.id] ?? null,
       notice:
@@ -138,13 +142,12 @@ type MemoryViewProps = {
   catalog: MemoryCatalogState;
   catalogScope?: object | null;
   addonOutcomes: Parameters<typeof buildMemoryAddonRows>[1];
-  /** Read optimistic state at the control, outside held catalog and parent snapshots. */
   readAddonExpected: (id: string) => boolean | undefined;
   readAddonBusy: (id: string) => boolean;
   engineSelection: MemoryEngineSelection;
   enginePending?: boolean;
-  engineBusy: boolean;
-  /** Distinguishes a rejected write from a committed write with a failed refresh. */
+  engineDisabled: boolean;
+  engineSaving: boolean;
   engineOutcome: MemoryEngineOutcome | null;
   onEngineChange: (engineId: string | null) => void;
   canToggleAddons: boolean;
@@ -154,11 +157,7 @@ type MemoryViewProps = {
   canImportMemory: boolean;
   overview: JSX.Element;
   memories: JSX.Element;
-  dreams: JSX.Element;
-  /** One embedded editor for every `memory.*` schema field. */
   editor: JSX.Element;
-  /** Global dreaming controls, sharing runtimeConfig with the editor above. */
-  dreamingSettings: JSX.Element;
 };
 
 const MEMORY_PANEL_ID = "memory-settings-panel";
@@ -167,36 +166,43 @@ const MEMORY_DOCS_URL = "https://docs.openclaw.ai/concepts/memory";
 
 const MEMORY_ENGINE_OFF = "";
 
-function engineHintKey(selection: MemoryEngineSelection): string {
-  switch (selection.kind) {
-    case "default":
-      return "memoryPage.engine.autoHint";
-    case "off":
-      return "memoryPage.engine.offHint";
-    default:
-      return "memoryPage.engine.explicitHint";
-  }
+function SettingsLinkRow(props: {
+  setting: SettingIdentifier;
+  title: string;
+  description?: string;
+  href: string;
+  appRoute?: boolean;
+}) {
+  return (
+    <a
+      id={props.setting}
+      class="settings-row settings-row--nav memory-page__nav-row"
+      href={props.href}
+      data-app-route={props.appRoute ? "" : undefined}
+    >
+      <span class="settings-row__text">
+        <span class="settings-row__title">{props.title}</span>
+        {props.description ? (
+          <span class="settings-row__desc">{props.description}</span>
+        ) : undefined}
+      </span>
+      <span class="settings-row__control">
+        <span class="settings-row__chevron">
+          <Icon name="chevronRight" />
+        </span>
+      </span>
+    </a>
+  );
 }
 
 function EngineSection(props: MemoryViewProps) {
-  // The slot is exclusive (resolveMemorySlotDecisionShared): only one memory-kind
-  // plugin loads. A segmented control states that up front instead of leaving it
-  // to a post-save toast.
   const engineId = () => selectedEngineId(props.engineSelection);
+  const value = () => engineId() ?? MEMORY_ENGINE_OFF;
   const engineOptions = createMemo(() =>
     buildMemoryEngineOptions(props.catalog, props.engineSelection),
   );
   const blocked = () =>
-    props.engineBusy || (props.catalog.kind === "ready" && !props.catalog.mutationAllowed);
-  const defaultEngine = () =>
-    engineOptions().find((option) => option.id === DEFAULT_MEMORY_ENGINE_ID)?.label ??
-    t("memoryPage.engine.openClawMemory");
-  const defaultDescription = (
-    <SettingsDefaultDescription
-      value={defaultEngine()}
-      overridden={props.engineSelection.kind !== "default"}
-    />
-  );
+    props.engineDisabled || (props.catalog.kind === "ready" && !props.catalog.mutationAllowed);
   const available = () => engineOptions().length > 0;
   const options = () => [
     ...engineOptions().map((option) => ({
@@ -214,32 +220,41 @@ function EngineSection(props: MemoryViewProps) {
     >
       <>
         <SettingsRow
+          setting="plugins.slots.memory"
           title={t("memoryPage.engine.rowTitle")}
           description={
-            <>
-              {" "}
-              {!available() && t("memoryPage.engine.catalogUnavailable")}
-              {t(engineHintKey(props.engineSelection))} {defaultDescription}{" "}
-            </>
+            !available() && props.catalog.kind !== "loading"
+              ? t("memoryPage.engine.catalogUnavailable")
+              : undefined
           }
-          stacked={available()}
           control={
-            available() ? (
-              <SettingsSegmented
-                value={engineId() ?? MEMORY_ENGINE_OFF}
+            <Show
+              when={available()}
+              fallback={
+                <SettingsValue mono={true} value={engineId() ?? t("memoryPage.engine.off")} />
+              }
+            >
+              <SettingsSelect
+                aria-label={t("memoryPage.engine.rowTitle")}
+                aria-busy={props.engineSaving ? "true" : undefined}
+                value={value()}
                 options={options()}
                 disabled={blocked()}
-                ariaLabel={t("memoryPage.engine.rowTitle")}
-                onChange={(value) => props.onEngineChange(value || null)}
+                onChange={(event) => {
+                  if (props.engineSaving) {
+                    event.currentTarget.value = value();
+                    return;
+                  }
+                  props.onEngineChange(event.currentTarget.value || null);
+                }}
               />
-            ) : (
-              <SettingsValue mono={true} value={engineId() ?? t("memoryPage.engine.off")} />
-            )
+            </Show>
           }
         />
-        {available() ? <DisabledEngineRow {...props} engineBusy={blocked()} /> : undefined}
+        {available() ? <DisabledEngineRow {...props} engineDisabled={blocked()} /> : undefined}
         {!available() || props.engineOutcome === null ? undefined : (
           <SettingsRow
+            info
             title={t(
               props.engineOutcome.kind === "error"
                 ? "memoryPage.engine.changeFailed"
@@ -263,11 +278,6 @@ function EngineSection(props: MemoryViewProps) {
   );
 }
 
-/**
- * The segmented control shows the slot owner, which stays selected even when
- * that plugin is disabled — so re-picking it fires no change event and there
- * would be no way back. This row is the only path that re-enables the owner.
- */
 function DisabledEngineRow(props: MemoryViewProps) {
   const engineId = () => selectedEngineId(props.engineSelection);
   const state = () =>
@@ -276,12 +286,13 @@ function DisabledEngineRow(props: MemoryViewProps) {
     <>
       {!props.enginePending && engineId() !== null && state() === "disabled" && (
         <SettingsRow
+          setting="memoryPage.enableEngine"
           title={t("memoryPage.engine.disabledTitle")}
           description={t("memoryPage.engine.disabledHint")}
           control={
             <button
               class="btn btn--sm"
-              disabled={props.engineBusy}
+              disabled={props.engineDisabled || props.engineSaving}
               onClick={() => props.onEngineChange(engineId())}
             >
               {t("memoryPage.engine.enable")}
@@ -293,8 +304,6 @@ function DisabledEngineRow(props: MemoryViewProps) {
   );
 }
 
-// Only `enabled` is a positive claim; the other three are deliberately muted so
-// an unread catalog never looks like a decided "off".
 function AddonStatus(props: { state: MemoryPluginState }) {
   return (
     <SettingsStatus
@@ -309,8 +318,6 @@ function AddonStatus(props: { state: MemoryPluginState }) {
 }
 
 function AddonRow(props: { addon: MemoryAddonRow; owner: MemoryViewProps }) {
-  // Read optimistic affordances at the control, outside the held catalog row snapshot.
-  // A retry dismisses the old error ahead of its action's held catalog update.
   const error = () => (props.owner.readAddonBusy(props.addon.id) ? null : props.addon.error);
   return (
     <>
@@ -319,15 +326,17 @@ function AddonRow(props: { addon: MemoryAddonRow; owner: MemoryViewProps }) {
       props.owner.catalog.mutationAllowed &&
       (props.addon.state === "enabled" || props.addon.state === "disabled") ? (
         <SettingsToggleRow
+          setting={`memoryPage.addons.${props.addon.id}`}
           title={props.addon.label}
           ariaLabel={t("memoryPage.addons.toggleAriaLabel", { plugin: props.addon.label })}
           description={props.addon.description}
           checked={props.owner.readAddonExpected(props.addon.id) ?? props.addon.state === "enabled"}
-          disabled={props.owner.readAddonBusy(props.addon.id)}
+          saving={props.owner.readAddonBusy(props.addon.id)}
           onChange={(enabled) => props.owner.onAddonChange(props.addon.id, enabled)}
         />
       ) : (
         <SettingsRow
+          info
           title={props.addon.label}
           description={props.addon.description}
           control={<AddonStatus state={props.addon.state} />}
@@ -335,6 +344,7 @@ function AddonRow(props: { addon: MemoryAddonRow; owner: MemoryViewProps }) {
       )}
       {latest(error) === null ? undefined : (
         <SettingsRow
+          info
           title={t("memoryPage.addons.changeFailed", { plugin: props.addon.label })}
           description={error()}
           control={<SettingsStatus kind="danger" label={t("common.failed")} />}
@@ -342,6 +352,7 @@ function AddonRow(props: { addon: MemoryAddonRow; owner: MemoryViewProps }) {
       )}
       {props.addon.notice === null ? undefined : (
         <SettingsRow
+          info
           title={t("pluginsPage.needsAttention")}
           description={props.addon.notice}
           control={<SettingsStatus kind="warn" label={t("pluginsPage.needsAttention")} />}
@@ -352,7 +363,9 @@ function AddonRow(props: { addon: MemoryAddonRow; owner: MemoryViewProps }) {
 }
 
 function AddonsSection(props: MemoryViewProps) {
-  const addons = createMemo(() => buildMemoryAddonRows(props.catalog, props.addonOutcomes));
+  const addons = createMemo(() =>
+    buildMemoryAddonRows(props.catalog, props.addonOutcomes, props.engineSelection),
+  );
   return (
     <SettingsSection
       title={t("memoryPage.addons.title")}
@@ -361,13 +374,10 @@ function AddonsSection(props: MemoryViewProps) {
       <For each={addons()} keyed={(addon) => addon.id}>
         {(addon) => <AddonRow addon={addon()} owner={props} />}
       </For>
-      <SettingsRow
+      <SettingsLinkRow
+        setting="memoryPage.allPlugins"
         title={t("memoryPage.addons.manage")}
-        control={
-          <a class="memory-page__link" href={props.pluginsHref}>
-            {t("memoryPage.addons.manageLink")}
-          </a>
-        }
+        href={props.pluginsHref}
       />
     </SettingsSection>
   );
@@ -385,7 +395,7 @@ function MemoryCatalogSections(props: MemoryViewProps) {
 function SettingsTab(props: MemoryViewProps) {
   const catalogScope = createMemo(() => props.catalogScope);
   return (
-    <ShellLayoutBoundary traits={{ settingsPage: true }}>
+    <>
       <div class="settings-page">
         <Errored
           fallback={(_error) => (
@@ -399,46 +409,48 @@ function SettingsTab(props: MemoryViewProps) {
             <MemoryCatalogSections {...props} />
           </Loading>
         </Errored>
-        <p class="settings-page__intro">{t("memoryPage.search.intro")}</p>
       </div>
       {props.editor}
       <div class="settings-page">
-        {props.dreamingSettings}
-        <SettingsSection
-          title={t("memoryPage.import.title")}
-          description={t("memoryPage.import.description")}
-        >
-          <SettingsRow
-            title={t("tabs.memoryImport")}
-            description={t("subtitles.memoryImport")}
-            control={
-              props.canImportMemory ? (
-                <>
-                  {" "}
-                  <a class="memory-page__link" href={props.memoryImportHref}>
-                    {t("memoryPage.import.link")}
-                  </a>{" "}
-                </>
-              ) : (
-                <SettingsValue value={t("memoryImport.adminRequired")} />
-              )
-            }
-          />
+        <SettingsSection title={t("memoryPage.import.title")}>
+          {props.canImportMemory ? (
+            <SettingsLinkRow
+              setting="memoryPage.importMemory"
+              title={t("tabs.memoryImport")}
+              description={t("subtitles.memoryImport")}
+              href={props.memoryImportHref}
+              appRoute
+            />
+          ) : (
+            <SettingsRow
+              info
+              title={t("tabs.memoryImport")}
+              description={t("subtitles.memoryImport")}
+              control={<SettingsValue value={t("memoryImport.adminRequired")} />}
+            />
+          )}
         </SettingsSection>
       </div>
-    </ShellLayoutBoundary>
+    </>
   );
 }
 
 export function Memory(props: MemoryViewProps) {
   return (
-    <ShellLayoutBoundary traits={{ memoryPage: true, toolbarHeader: true }}>
+    <ShellLayoutBoundary
+      traits={{
+        memoryPage: true,
+        toolbarHeader: true,
+        settingsPage: true,
+        settingsWorkspace: true,
+      }}
+    >
       <section class="memory-page">
-        <section class="content-header content-header--settings content-header--page hub-page-header">
+        <section class="content-header content-header--settings content-header--page hub-page-header hub-page-header--stacked">
           <div class="hub-page-header__title">
             <h1 class="page-title">{t("tabs.memory")}</h1>
             <div class="page-subtitle">
-              {t("memoryPage.intro")} <LearnMoreLink url={MEMORY_DOCS_URL} />
+              {t("subtitles.memory")} <LearnMoreLink url={MEMORY_DOCS_URL} />
             </div>
           </div>
           <div class="hub-page-header__tabs">
@@ -448,7 +460,6 @@ export function Memory(props: MemoryViewProps) {
               tabs={[
                 { value: "overview", label: t("memoryPage.tabs.overview") },
                 { value: "memories", label: t("memoryPage.tabs.memories") },
-                { value: "dreams", label: t("memoryPage.tabs.dreams") },
                 { value: "settings", label: t("memoryPage.tabs.settings") },
               ]}
               ariaLabel={t("memoryPage.tablistLabel")}
@@ -462,8 +473,6 @@ export function Memory(props: MemoryViewProps) {
             props.overview
           ) : props.activeTab === "memories" ? (
             props.memories
-          ) : props.activeTab === "dreams" ? (
-            props.dreams
           ) : (
             <SettingsTab {...props} />
           )}

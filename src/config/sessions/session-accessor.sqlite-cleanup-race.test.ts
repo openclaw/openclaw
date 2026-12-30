@@ -5,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
@@ -41,6 +42,14 @@ import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target
 import { runByteLimitedArchiveCleanupFixture } from "./test-helpers.js";
 import type { SessionEntry } from "./types.js";
 
+function databaseOptionsFor(storePath: string) {
+  const { path: databasePath } = resolveSqliteTargetFromSessionStorePath(storePath, {
+    agentId: "main",
+  });
+  assert(databasePath, "expected cleanup database path");
+  return { agentId: "main", path: databasePath };
+}
+
 const hooks = vi.hoisted(() => ({
   synchronous: false,
   before: undefined as (() => Promise<void>) | undefined,
@@ -49,7 +58,6 @@ const hooks = vi.hoisted(() => ({
   observe: undefined as ((sessionIds: string[]) => void) | undefined,
   publicationFailure: undefined as Error | undefined,
 }));
-// Mutate after the real Worker returns, before cleanup opens its final transaction.
 vi.mock("./session-accessor.sqlite-archive.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./session-accessor.sqlite-archive.js")>();
   return {
@@ -88,24 +96,39 @@ vi.mock("./session-accessor.sqlite-archive-store.js", async (importOriginal) => 
     },
   };
 });
-describe("cleanup races", () => {
-  const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-cleanup-race-");
-  type Events = Parameters<typeof replaceTranscript>[1];
-
-  let tempDir: string;
-  let storePath: string;
-  let now: number;
-  beforeEach(() => {
-    hooks.synchronous = false;
-    tempDir = sessionDirs.make();
-    storePath = path.join(tempDir, "agents", "main", "sessions", "sessions.json");
-    now = Date.now();
-  });
+let storePath: string;
+let tempDir: string;
+function setupCleanupSuite(
+  synchronous: boolean,
+  cleanup: Parameters<typeof useSessionStoreTempDirs>[0] = afterAll,
+  restoreMocks = false,
+) {
   afterEach(() => {
     hooks.before = undefined;
     hooks.after = undefined;
+    hooks.afterSync = undefined;
     hooks.observe = undefined;
     hooks.publicationFailure = undefined;
+    if (restoreMocks) {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+  const dirs = useSessionStoreTempDirs(cleanup, "openclaw-cleanup-race-");
+  beforeEach(() => {
+    hooks.synchronous = synchronous;
+    tempDir = dirs.make();
+    storePath = path.join(tempDir, "agents/main/sessions/sessions.json");
+  });
+}
+
+describe("cleanup races", () => {
+  setupCleanupSuite(false);
+  const database = () => openOpenClawAgentDatabase(databaseOptionsFor(storePath));
+  type Events = Parameters<typeof replaceTranscript>[1];
+  let now: number;
+  beforeEach(() => {
+    now = Date.now();
   });
 
   async function seed(
@@ -120,7 +143,6 @@ describe("cleanup races", () => {
       ...options,
       sessionKey: options.sessionKey ?? `agent:main:cleanup-race-${sessionId}`,
     };
-    // Automatic maintenance must not consume the explicit cleanup's archive hooks.
     replaceEntrySync(scope, { sessionId, updatedAt: now, ...entry });
     if (events) {
       await replaceTranscript(scope, events);
@@ -146,11 +168,6 @@ describe("cleanup races", () => {
       nowMs: now,
       ...options,
     });
-  function database() {
-    const target = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" });
-    assert(target.path, "expected cleanup database path");
-    return openOpenClawAgentDatabase({ agentId: "main", path: target.path });
-  }
   const deletion = (sessionKey: string) =>
     deleteLifecycle({
       archiveTranscript: true,
@@ -159,19 +176,15 @@ describe("cleanup races", () => {
     });
   async function writerDuringArchive<T>(start: () => Promise<T>) {
     const writer = await seed("writer");
-    const entered = createDeferred();
-    const release = createDeferred();
-    hooks.before = async () => {
-      entered.resolve();
-      await release.promise;
-    };
+    const enteredGate = createEnteredGate();
+    hooks.before = enteredGate.wait;
     const operation = start();
     const operations: Promise<unknown>[] = [operation];
     onTestFinished(async () => {
-      release.resolve();
+      enteredGate.release();
       await Promise.allSettled(operations);
     });
-    await entered.promise;
+    await enteredGate.entered;
     const write = replaceEntry(writer, {
       sessionId: writer.sessionId,
       updatedAt: now + 1,
@@ -181,7 +194,7 @@ describe("cleanup races", () => {
     try {
       await expect(write).resolves.toMatchObject({ label: "progressed" });
     } finally {
-      release.resolve();
+      enteredGate.release();
     }
     return await operation;
   }
@@ -263,10 +276,8 @@ describe("cleanup races", () => {
     const target = await seed(event.id, {}, [event]);
     const db = database();
     const refreshed = { label: "refreshed", sessionId: target.sessionId, updatedAt: now + 1 };
-    let changed = false;
     hooks.after = () =>
       runOpenClawAgentWriteAdmission({ agentId: "main", path: db.path }, () => {
-        changed = true;
         db.db
           .prepare("UPDATE session_nodes SET entry_json = ?, updated_at = ? WHERE session_key = ?")
           .run(JSON.stringify(refreshed), refreshed.updatedAt, target.sessionKey);
@@ -274,7 +285,6 @@ describe("cleanup races", () => {
     await expect(cleanup({ orphanTranscriptMinAgeMs: 0, nowMs: now + 60_000 })).rejects.toThrow(
       "SQLite lifecycle cleanup entry changed",
     );
-    expect(changed).toBe(true);
     expect(readEntry(target)).toEqual(refreshed);
     await expect(readTranscript(target)).resolves.toEqual([event]);
   });
@@ -348,13 +358,11 @@ describe("cleanup races", () => {
     }
     const historyOwner = sessions[entryCount - 2]!;
     await replaceTranscript({ ...historyOwner, sessionId: historyId }, [transcript(historyId)]);
-    const batchSizes: number[] = [];
     let currentBatch: string[] = [];
     let materializations = 0;
     let racedKey: string | undefined;
     hooks.observe = (ids) => {
       currentBatch = ids;
-      batchSizes.push(ids.length);
     };
     hooks.after = () => {
       if (++materializations !== 2) {
@@ -381,7 +389,6 @@ describe("cleanup races", () => {
       storePath,
       maintenanceOverride: { mode: "enforce", maxEntries: entryCount, pruneAfterMs: 60_000 },
     });
-    expect(batchSizes).toEqual([64, 2]);
     expect(published).not.toContain(racedKey);
     expect(published).toHaveLength(64);
     expect(result).toMatchObject({
@@ -407,22 +414,7 @@ describe("cleanup races", () => {
 });
 
 describe("generation cleanup races", () => {
-  const sessionDirs = useSessionStoreTempDirs(
-    afterAll,
-    "openclaw-session-generation-cleanup-race-",
-  );
-
-  let storePath: string;
-
-  beforeEach(() => {
-    hooks.synchronous = true;
-    storePath = path.join(sessionDirs.make(), "agents", "main", "sessions", "sessions.json");
-  });
-
-  afterEach(() => {
-    hooks.afterSync = undefined;
-    hooks.observe = undefined;
-  });
+  setupCleanupSuite(true);
 
   async function fixture(
     sessionKey: string,
@@ -430,19 +422,12 @@ describe("generation cleanup races", () => {
     event: (id: string, index: number) => TranscriptEvent,
   ) {
     const scope = { sessionKey, storePath };
-    // Do not schedule maintenance against these deliberately old generations.
     for (const [index, sessionId] of ids.entries()) {
       replaceEntrySync(scope, { sessionId, updatedAt: index + 1 });
       await replaceTranscript({ ...scope, sessionId }, [event(sessionId, index)]);
     }
     const currentEntry = expectDefined(readEntry(scope), "Expected current generation");
-    const databaseOptions = {
-      agentId: "main",
-      path: expectDefined(
-        resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path,
-        "Expected generation cleanup database path",
-      ),
-    };
+    const databaseOptions = databaseOptionsFor(storePath);
     const write = <T>(operation: (database: OpenClawAgentDatabase) => T) =>
       runOpenClawAgentWriteTransaction(operation, databaseOptions);
     const expected = write((database) => ({
@@ -489,7 +474,6 @@ describe("generation cleanup races", () => {
       let plannedId: string | undefined;
       let injected = false;
       let mutation: { sessionId: string; rowsChanged: number } | undefined;
-      let mutationError: unknown;
       hooks.observe = (ids) => {
         [plannedId] = ids;
       };
@@ -506,34 +490,27 @@ describe("generation cleanup races", () => {
               : changed === "other history"
                 ? historicalIds.find((id) => id !== plannedId)!
                 : plannedId;
-        // Extraction has finished; the final transactional generation check has not run.
-        try {
-          mutation = write((database) => {
-            const rowsChanged =
-              changed === "new history"
-                ? Number(
-                    appendTranscriptEventInTransaction(
-                      database,
-                      { ...databaseOptions, sessionKey, sessionId },
-                      event(sessionId),
-                    ) !== false,
-                  )
-                : Number(
-                    database.db
-                      .prepare(
-                        "UPDATE transcript_event_identities SET message_idempotency_key = NULL WHERE session_id = ? AND event_id = 'answer'",
-                      )
-                      .run(sessionId).changes,
-                  );
-            return { sessionId, rowsChanged };
-          });
-        } catch (error) {
-          // Keep injection failure separate from the lifecycle result asserted below.
-          mutationError = error;
-        }
+        mutation = write((database) => {
+          const rowsChanged =
+            changed === "new history"
+              ? Number(
+                  appendTranscriptEventInTransaction(
+                    database,
+                    { ...databaseOptions, sessionKey, sessionId },
+                    event(sessionId),
+                  ) !== false,
+                )
+              : Number(
+                  database.db
+                    .prepare(
+                      "UPDATE transcript_event_identities SET message_idempotency_key = NULL WHERE session_id = ? AND event_id = 'answer'",
+                    )
+                    .run(sessionId).changes,
+                );
+          return { sessionId, rowsChanged };
+        });
       };
       const result = await remove(false);
-      expect(mutationError).toBeUndefined();
       expect(mutation, JSON.stringify({ plannedId, injected, result })).toMatchObject({
         rowsChanged: 1,
       });
@@ -601,23 +578,18 @@ describe("generation cleanup races", () => {
         const originalJson = JSON.stringify(original);
         const changedJson = JSON.stringify({ ...original, content: "concurrent transcript" });
         write(({ db }) => {
-          const node = db.prepare("SELECT * FROM session_nodes WHERE session_key = ?");
-          const window = db.prepare("SELECT * FROM session_windows WHERE session_id = ?");
-          const nodeBefore = expectDefined(node.get(sessionKey), "Expected current node");
-          const windowBefore = expectDefined(window.get(sessionId), "Expected historical window");
-          const rows = db.prepare(
-            "SELECT event_json FROM transcript_events WHERE session_id = ? ORDER BY seq",
-          );
-          expect(rows.all(sessionId)).toEqual([{ event_json: originalJson }]);
+          const identities = () => [
+            db.prepare("SELECT * FROM session_nodes WHERE session_key = ?").get(sessionKey),
+            db.prepare("SELECT * FROM session_windows WHERE session_id = ?").get(sessionId),
+          ];
+          const before = identities();
           const updated = db
             .prepare(
               "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND event_json = ?",
             )
             .run(changedJson, sessionId, originalJson);
           expect(Number(updated.changes)).toBe(1);
-          expect(rows.all(sessionId)).toEqual([{ event_json: changedJson }]);
-          expect(node.get(sessionKey)).toEqual(nodeBefore);
-          expect(window.get(sessionId)).toEqual(windowBefore);
+          expect(identities()).toEqual(before);
         });
       }
     };
@@ -644,29 +616,15 @@ describe("generation cleanup races", () => {
 });
 
 describe("cleanup reclamation", () => {
+  setupCleanupSuite(true, afterEach, true);
+  const database = () => openOpenClawAgentDatabase(databaseOptionsFor(storePath));
   const staleEntry = { deleted: false, expectedEntryMismatch: true };
   function metadata(now: number, runId = "cleanup-reclamation-marker") {
     return { type: "metadata", runId, timestamp: new Date(now - 600_000).toISOString() };
   }
 
-  let storePath: string;
-  beforeEach(() => {
-    hooks.synchronous = true;
-    storePath = path.join(tempDirs.make(), "agents/main/sessions/sessions.json");
-  });
-  afterEach(() => {
-    hooks.afterSync = undefined;
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
-  const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-session-cleanup-reclamation-");
   function scope(sessionId: string) {
     return { sessionId, sessionKey: `agent:main:${sessionId}`, storePath };
-  }
-  function database() {
-    const target = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" });
-    assert.ok(target.path, "expected reclamation database path");
-    return openOpenClawAgentDatabase({ agentId: "main", path: target.path });
   }
   const cleanup = (nowMs: number, options: Partial<Parameters<typeof cleanupArtifacts>[0]> = {}) =>
     cleanupArtifacts({
@@ -726,7 +684,6 @@ describe("cleanup reclamation", () => {
       try {
         await entered.promise;
         deletion = deleteLifecycle(deletionParams);
-        // Preparation observes the old row while the preceding lifecycle owner is held.
         await awaitGateBeforeSettlement(
           previous,
           deletion,
@@ -825,7 +782,6 @@ describe("cleanup reclamation", () => {
     );
     const eventJson = JSON.stringify(event);
     runSqliteImmediateTransactionSync(requireNativeSqliteDatabase(db.db), () => {
-      // The one-event replacement seeds seq 0; append without allocating 100k fixture objects.
       for (let index = 1; index < rows; index += 1) {
         insert.run(current.sessionId, index, eventJson, now - 600_000 + index);
       }

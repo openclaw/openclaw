@@ -5,8 +5,6 @@ import type {
   MatrixCryptoBootstrapResult,
 } from "./crypto-bootstrap.js";
 
-// Own-device "verified" requires the Matrix cross-signing identity chain,
-// not merely a signature from the owner key.
 export type MatrixOwnDeviceVerificationStatus = MatrixDeviceVerificationStatus & {
   recoveryKeyStored: boolean;
   recoveryKeyCreatedAt: string | null;

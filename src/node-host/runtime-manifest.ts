@@ -1,4 +1,3 @@
-/** The node-local command surface owns both advertised commands and their capabilities. */
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
 import { NODE_CLAUDE_SKILLS_CAPABILITY } from "../infra/node-claude-skill-protocol.js";
@@ -9,7 +8,9 @@ import {
   NODE_FS_LIST_DIR_COMMAND,
   NODE_MCP_TOOLS_CALL_COMMAND,
   NODE_SYSTEM_RUN_COMMANDS,
+  NODE_SYSTEM_RUN_PTY_CAPABILITY,
   NODE_TERMINAL_UPLOAD_COMMAND,
+  NODE_UPDATE_COMMAND,
 } from "../infra/node-commands.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
 import type { listRegisteredNodeHostCapsAndCommands } from "./plugin-node-host.js";
@@ -20,18 +21,34 @@ export const preferMacAppExecHost =
 
 export type NodeHostManifest = ReturnType<typeof buildNodeHostManifest>;
 
+export function requireRequestedCommands(
+  manifest: NodeHostManifest,
+  commandAllowlist?: ReadonlySet<string>,
+) {
+  if (commandAllowlist && manifest.commands.length === 0) {
+    const requested = [...commandAllowlist].toSorted().join(", ") || "(empty allowlist)";
+    throw new Error(
+      `Node command allowlist retained no available commands. Unknown or unavailable ids: ${requested}. Check --commands and enable the plugin that provides each command.`,
+    );
+  }
+  return manifest;
+}
+
 export function buildNodeHostManifest(params: {
   pluginManifest: ReturnType<typeof listRegisteredNodeHostCapsAndCommands>;
   commandAllowlist?: ReadonlySet<string>;
   claudeEnabled: boolean;
+  systemRunPty: boolean;
   installedAppsSharingEnabled: boolean;
   desktopStreamingEnabled: boolean;
   ephemeral: boolean;
+  selfUpdate: boolean;
   pathEnv: string;
 }) {
   const { pluginManifest, commandAllowlist } = params;
   const builtins: Array<[string, readonly string[]]> = [
     [SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY, preferMacAppExecHost ? [] : ["system.run"]],
+    [NODE_SYSTEM_RUN_PTY_CAPABILITY, params.systemRunPty ? ["system.run"] : []],
     [
       "system",
       [
@@ -52,6 +69,7 @@ export function buildNodeHostManifest(params: {
   const commands = [
     ...new Set([
       ...builtins.flatMap(([, ids]) => ids),
+      ...(params.selfUpdate ? [NODE_UPDATE_COMMAND] : []),
       ...pluginManifest.commands.filter(
         (command) =>
           !params.ephemeral || (command !== "screen.snapshot" && command !== "computer.act"),
@@ -60,8 +78,6 @@ export function buildNodeHostManifest(params: {
   ]
     .filter((command) => !commandAllowlist || commandAllowlist.has(command))
     .toSorted();
-  // Plugin capabilities are already filtered at their registry owner, where the
-  // command-to-capability relation is authoritative.
   const caps = [
     ...new Set([
       ...builtins

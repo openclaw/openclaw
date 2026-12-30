@@ -9,9 +9,7 @@ import {
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
-// Slack helper module supports monitor helpers behavior.
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
-import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -21,30 +19,16 @@ import {
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { vi } from "vitest";
 import type { Mock } from "vitest";
+import { createSlackTestChannelRuntime } from "./monitor/channel-runtime.test-support.js";
 import { setSlackRuntime } from "./runtime.js";
 import type { sendMessageSlack } from "./send.js";
 
 type SlackHandler = (args: unknown) => Promise<void>;
 type SlackMiddleware = (args: { next: () => Promise<void> } & Record<string, unknown>) => unknown;
-type SlackProviderMonitor = (params: {
-  scheduler: PluginServiceSchedulerV1;
-  botToken: string;
-  appToken: string;
-  abortSignal: AbortSignal;
-  config?: Record<string, unknown>;
-  channelRuntime?: ChannelRuntimeSurface;
-  runtime?: RuntimeEnv;
-  setStatus?: (next: Record<string, unknown>) => void;
-}) => Promise<unknown>;
+type SlackProviderMonitor = typeof import("./monitor/provider.js").monitorSlackProvider;
 type SlackStartupAuthClientFactory = typeof import("./client.js").createSlackStartupAuthClient;
 
-const createSlackTestEvent = vi.hoisted(() => () => {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-});
+const createSlackTestEvent = vi.hoisted(() => () => Promise.withResolvers<void>());
 
 const SLACK_INGRESS_LIFECYCLE_CONTEXT_KEY = "openclawIngressLifecycle";
 
@@ -108,7 +92,6 @@ type SlackTestState = {
   dispatches: Set<{ controller: AbortController; run: Promise<void> }>;
 };
 
-// The runner resets this module between files, retiring Bolt clients and their mocks together.
 const { state: slackTestState, transport: slackTestTransport } = vi.hoisted(
   (): {
     state: SlackTestState;
@@ -116,7 +99,6 @@ const { state: slackTestState, transport: slackTestTransport } = vi.hoisted(
   } => ({
     state: {
       config: {},
-      appConstructorArgs: undefined,
       appConstructed: createSlackTestEvent(),
       appStarted: createSlackTestEvent(),
       appStartMock: vi.fn(),
@@ -132,8 +114,6 @@ const { state: slackTestState, transport: slackTestTransport } = vi.hoisted(
       readAllowFromStoreMock: vi.fn(),
       upsertPairingRequestMock: vi.fn(),
       resolveSlackUserAllowlistMock: vi.fn(),
-      socketModeLogger: undefined,
-      socketModeReceiverArgs: undefined,
       createSlackStartupAuthClientMock: vi.fn(),
       dispatches: new Set(),
     },
@@ -164,7 +144,6 @@ export function useShortSlackStartupAuthClientOnce(): void {
     (token, options) =>
       new WebClient(token, {
         ...options,
-        // Production timeout and retry policy are pinned in client owner tests.
         retryConfig: {
           retries: 2,
           factor: 1,
@@ -206,7 +185,6 @@ export async function waitForSlackTestApp(
   monitor: { run: Promise<unknown> },
   phase: "constructed" | "started",
 ): Promise<void> {
-  // These events belong to the fixture's App; callers reset between monitors.
   const ready = phase === "constructed" ? slackTestState.appConstructed : slackTestState.appStarted;
   await Promise.race([
     ready.promise,
@@ -314,7 +292,7 @@ export function startSlackMonitor(
     appToken: opts?.appToken ?? "app-token",
     abortSignal: controller.signal,
     config: slackTestState.config,
-    channelRuntime: opts?.channelRuntime,
+    channelRuntime: opts?.channelRuntime ?? createSlackTestChannelRuntime(),
     runtime: opts?.runtime,
     setStatus: opts?.setStatus,
   });
@@ -337,21 +315,16 @@ export async function stopSlackMonitor(params: {
   await flush();
   params.controller.abort();
   await params.run;
-  // A stopped provider's handlers must not satisfy the next start's
-  // waitForSlackEvent — see the reset-time clear above.
   slackTestTransport.handlers?.clear();
 }
 
-async function runSlackEventOnce(
+export async function runSlackMessageOnce(
   monitorSlackProvider: SlackProviderMonitor,
-  name: string,
   args: unknown,
   opts?: SlackRunOnceOptions,
 ) {
   const { controller, run } = startSlackMonitor(monitorSlackProvider, opts);
-  const handler = await getSlackHandlerOrThrow(name);
-  // Normal Bolt handlers return after queue admission. Terminal-state tests use the
-  // durable-ingress lifecycle so this helper can await the actual dispatch boundary.
+  const handler = await getSlackHandlerOrThrow("message");
   try {
     if (opts?.awaitDispatch) {
       await runSlackHandlerWithDispatch(handler, args);
@@ -361,14 +334,6 @@ async function runSlackEventOnce(
   } finally {
     await stopSlackMonitor({ controller, run });
   }
-}
-
-export async function runSlackMessageOnce(
-  monitorSlackProvider: SlackProviderMonitor,
-  args: unknown,
-  opts?: SlackRunOnceOptions,
-) {
-  await runSlackEventOnce(monitorSlackProvider, "message", args, opts);
 }
 
 export const defaultSlackTestConfig = () => ({
@@ -392,14 +357,9 @@ let lastSlackTestStateDir: string | undefined;
 export async function resetSlackTestState(
   config: Record<string, unknown> = defaultSlackTestConfig(),
 ) {
-  // Fresh persistent state per test: the dispatch-dedupe guard writes logical
-  // message keys to the state DB, and fixture ts values repeat across tests,
-  // so a carried-over DB would dedupe unrelated test messages. realpath keeps
-  // macOS /var vs /private/var symlinks out of resolver assertions.
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
-  // Retire the previous monitor's handlers before another start can observe them.
   slackTestTransport.handlers?.clear();
   if (lastSlackTestStateDir) {
     fs.rmSync(lastSlackTestStateDir, { recursive: true, force: true });
@@ -487,17 +447,15 @@ export async function resetSlackTestState(
   getSlackHandlers()?.clear();
 }
 
-vi.mock("openclaw/plugin-sdk/session-store-runtime", async () => {
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
-    "openclaw/plugin-sdk/session-store-runtime",
-  );
+vi.mock("openclaw/plugin-sdk/session-store-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/session-store-runtime")>();
   return {
     ...actual,
     readSessionUpdatedAtAsync: vi.fn(async () => undefined),
     getSessionEntryAsync: vi.fn(async () => undefined),
     recordSessionMetaFromInbound: vi.fn().mockResolvedValue(undefined),
     resolveStorePath: vi.fn(() => "/tmp/openclaw-sessions.json"),
-    updateLastRoute: (...args: unknown[]) => slackTestState.updateLastRouteMock(...args),
+    updateLastRoute: slackTestState.updateLastRouteMock,
   };
 });
 
@@ -519,37 +477,28 @@ vi.mock("./resolve-channels.js", () => ({
     entries.map((input) => ({ input, resolved: false })),
 }));
 
+// mock-isolation: Keep monitor user resolution offline and controlled by each fixture.
 vi.mock("./resolve-users.js", () => ({
-  resolveSlackUserAllowlist: (params: { entries: string[] }) =>
-    slackTestState.resolveSlackUserAllowlistMock(params),
+  resolveSlackUserAllowlist: slackTestState.resolveSlackUserAllowlistMock,
 }));
 
-vi.mock("./client.js", async () => {
-  const actual = await vi.importActual<typeof import("./client.js")>("./client.js");
+vi.mock("./client.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./client.js")>();
   return {
     ...actual,
-    createSlackStartupAuthClient: (...args: Parameters<SlackStartupAuthClientFactory>) =>
-      slackTestState.createSlackStartupAuthClientMock(...args),
+    createSlackStartupAuthClient: slackTestState.createSlackStartupAuthClientMock,
   };
 });
 
-vi.mock("./send.js", () => {
-  return {
-    sendMessageSlack: (...args: Parameters<typeof sendMessageSlack>) =>
-      slackTestState.sendMock(...args),
-  };
-});
+// mock-isolation: Capture monitor replies without invoking the Slack outbound transport.
+vi.mock("./send.js", () => ({ sendMessageSlack: slackTestState.sendMock }));
 
-vi.mock("openclaw/plugin-sdk/conversation-runtime", async () => {
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/conversation-runtime")>(
-    "openclaw/plugin-sdk/conversation-runtime",
-  );
+vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/conversation-runtime")>();
   return {
     ...actual,
-    readChannelAllowFromStore: (...args: unknown[]) =>
-      slackTestState.readAllowFromStoreMock(...args),
-    upsertChannelPairingRequest: (...args: unknown[]) =>
-      slackTestState.upsertPairingRequestMock(...args),
+    readChannelAllowFromStore: slackTestState.readAllowFromStoreMock,
+    upsertChannelPairingRequest: slackTestState.upsertPairingRequestMock,
   };
 });
 

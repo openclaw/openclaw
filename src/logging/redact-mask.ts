@@ -16,12 +16,7 @@ export function maskToken(token: string): string {
   return `${start}…${end}`;
 }
 
-export function splitSecretValueForMask(token: string): {
-  maskable: string;
-  suffix: string;
-  maskStart: number;
-  maskEnd: number;
-} {
+export function splitSecretValueForMask(token: string) {
   const openingQuote = token[0] ?? "";
   const contentStart = SECRET_VALUE_QUOTE_CHARS.has(openingQuote) ? 1 : 0;
   if (contentStart) {
@@ -53,14 +48,15 @@ export function splitSecretValueForMask(token: string): {
   };
 }
 
-export function splitFormAwareCredentialValue(token: string): { secret: string; suffix: string } {
-  const pairBoundary = token.search(/&[A-Za-z_][A-Za-z0-9_.-]*=/u);
-  return pairBoundary < 0
-    ? { secret: token, suffix: "" }
-    : { secret: token.slice(0, pairBoundary), suffix: token.slice(pairBoundary) };
-}
-
 export function maskSecretValue(token: string): string {
   const { maskable, suffix } = splitSecretValueForMask(token);
   return `${maskToken(maskable)}${suffix}`;
+}
+
+export function maskSecretFieldValue(key: string, value: string): string {
+  const expansion = value.match(/^\$\{([A-Z_][A-Z0-9_]*):[-=?+][^{}]+\}(?![\s\S])/);
+  if (expansion && expansion[1] === key) {
+    return `${value.slice(0, value.indexOf(":") + 2)}***}`;
+  }
+  return "***";
 }

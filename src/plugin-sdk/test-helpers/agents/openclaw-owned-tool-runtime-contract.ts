@@ -50,12 +50,13 @@ import * as ttsRuntime from "../../../tts/tts.js";
 
 export { createToolTerminalObserver as createContractToolTerminalObserver } from "../../../agents/tool-terminal-outcome.js";
 
-/** Real process poll producer and notification queue, with a synthetic completed process. */
+type ToolResult = AgentToolResult<unknown>;
+
 export function createProcessPollDeliveryContract(sessionId: string) {
   const sessionKey = `agent:main:${sessionId}`;
   const session = createProcessSessionFixture({ id: sessionId, backgrounded: true });
-  session.scopeKey = sessionKey;
-  session.sessionKey = sessionKey;
+  const owner = { agentId: "main", scopeKey: sessionKey, sessionKey };
+  Object.assign(session, owner);
   addSession(session);
   appendOutput(session, "stdout", "completed output");
   markExited(session, 0, null, "completed");
@@ -65,7 +66,7 @@ export function createProcessPollDeliveryContract(sessionId: string) {
     enqueueSystemEventWithReceipt("exec completed", { sessionKey, contextKey: sessionId })!,
   );
   return {
-    tool: createProcessTool({ scopeKey: sessionKey }),
+    tool: createProcessTool(owner),
     pollArguments: { action: "poll", sessionId },
     pendingNotifications: () => peekSystemEventEntries(sessionKey).map((event) => event.text),
     close: () => {
@@ -75,10 +76,10 @@ export function createProcessPollDeliveryContract(sessionId: string) {
   };
 }
 
-/** Real exec producer; only OS execution is controlled for native adapter proof. */
 export function createRequiredExecRuntimeContract() {
   const started = createDeferredCore();
   const exit = createDeferredCore<RunExit>();
+  const stdout = "REQUIRED_NATIVE_RESULT";
   let input: SpawnInput | undefined;
   let settled = false;
   const finish = (reason: RunExit["reason"] = "exit") => {
@@ -86,14 +87,8 @@ export function createRequiredExecRuntimeContract() {
       return;
     }
     settled = true;
-    input?.onStdout?.("REQUIRED_NATIVE_RESULT");
-    exit.resolve(
-      createRunExit({
-        reason,
-        exitCode: reason === "exit" ? 0 : null,
-        stdout: "REQUIRED_NATIVE_RESULT",
-      }),
-    );
+    input?.onStdout?.(stdout);
+    exit.resolve(createRunExit({ reason, exitCode: reason === "exit" ? 0 : null, stdout }));
   };
   const spawn = vi.spyOn(getProcessSupervisor(), "spawn").mockImplementation(async (next) => {
     input = next;
@@ -132,16 +127,13 @@ export function createRequiredExecRuntimeContract() {
   };
 }
 
-export function textToolResult(
-  text: string,
-  details: Record<string, unknown> = {},
-): AgentToolResult<unknown> {
+export function textToolResult(text: string, details: Record<string, unknown> = {}): ToolResult {
   return { content: [{ type: "text", text }], details };
 }
 
 type ContractToolParams = {
   name: string;
-  result: AgentToolResult<unknown>;
+  result: ToolResult;
 };
 
 function createContractTool(
@@ -159,7 +151,7 @@ function createContractTool(
 
 export function createTerminalPresentationContractTool(
   params: ContractToolParams & {
-    format: (params: unknown, result: AgentToolResult<unknown>) => string | undefined;
+    format: (params: unknown, result: ToolResult) => string | undefined;
   },
 ): AnyAgentTool {
   return setToolTerminalPresentation(createContractTool(params), (toolParams, result) => {
@@ -191,8 +183,6 @@ export function buildContractReplyPayloads(
     const { attempt, runParams } = params;
     const provider = runParams.provider ?? "codex";
     const model = runParams.model ?? "runtime-contract";
-    // Use the terminal owner so canonical assistant/segment selection and tool
-    // media merging stay identical to ordinary final delivery.
     return (
       prepareEmbeddedRunTerminal({
         attempt,
@@ -243,9 +233,8 @@ export function installOpenClawOwnedToolHooks(params?: {
   return { beforeToolCall, afterToolCall };
 }
 
-/** Installs result middleware only; use installOpenClawOwnedToolHooks for before/after hooks. */
 export function installCodexToolResultMiddleware(
-  handler: (event: AgentToolResultMiddlewareEvent) => AgentToolResult<unknown>,
+  handler: (event: AgentToolResultMiddlewareEvent) => ToolResult,
 ) {
   const middleware = vi.fn(async (event: AgentToolResultMiddlewareEvent) => ({
     result: handler(event),
@@ -269,7 +258,6 @@ export function resetOpenClawOwnedToolHooks(): void {
   resetAdjustedParamsByToolCallIdForTests();
 }
 
-/** Real host TTS producer and delivery consumer; only synthesis is synthetic. */
 export async function createHostTtsRuntimeContract(
   attempt: Parameters<typeof createAdmittedHostCapabilityTestFixture>[0],
   audioPath: string,

@@ -51,6 +51,8 @@ Put under `plugins.entries.voice-call.config`:
     // Telnyx webhook public key from the Telnyx Mission Control Portal
     // (Base64 string; can also be set via TELNYX_PUBLIC_KEY).
     publicKey: "...",
+    // Optional: clean caller audio on inbound realtime calls. Telnyx bills it per minute.
+    // noiseSuppression: true,
   },
 
   plivo: {
@@ -102,6 +104,7 @@ Notes:
 - Twilio defaults to US1. For a non-US Region, set `twilio.region` to `ie1` or `au1` and use credentials created in that Region; see [Twilio's regional REST API guide](https://www.twilio.com/docs/global-infrastructure/using-the-twilio-rest-api-in-a-non-us-region).
 - `mock` is a local dev provider (no network calls).
 - Telnyx requires `telnyx.publicKey` (or `TELNYX_PUBLIC_KEY`) unless `skipSignatureVerification` is true.
+- `telnyx.noiseSuppression: true` cleans the caller's audio on inbound realtime Telnyx calls with Krisp's telephony model before media streaming starts. Telnyx bills it per minute. Set the number's own noise suppression to `disabled` in Telnyx first, since a number-level setting engages at answer and collides with `suppression_start`. Suppression is off by default. If Telnyx rejects the request or takes more than 5 seconds to respond, streaming continues. If the stream fails, Voice Call ends inbound calls and outbound conversations. Outbound notifications keep playing through Telnyx. See `https://docs.openclaw.ai/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression`.
 - Runtime accepts only the current config format. Doctor retains migrations for `provider: "log"`, `twilio.from`, legacy `streaming.*` OpenAI keys, and `realtime.agentContext.includeSystemPrompt` because supported releases can still preserve these settings. Run `openclaw doctor --fix` to normalize them; existing values in the current format are preserved.
 - advanced webhook, streaming, and tunnel notes: `https://docs.openclaw.ai/plugins/voice-call`
 - `responseModel` is optional. When unset, voice responses use the runtime default model.
@@ -192,9 +195,11 @@ These features are disabled by default. Configure them under
   as failed. OpenClaw does not resend it because the earlier process may already
   have reached the channel.
 - Live transcript sends both sides' final lines to the requester in batches,
-  at most once per `live.minIntervalMs` (default 5000).
-  Each batch's position is saved before it is sent, so a call that survives a
-  restart continues with new lines only and never repeats an earlier batch.
+  at most once per `live.minIntervalMs` (default 5000). Within a running call,
+  each final entry is batched once, including caller lines finalized after a reply.
+  Queued lines follow transcript timestamp order. Each batch's position is saved
+  before sending. Restart recovery still uses that position: a late line inserted
+  before it across a restart may be skipped, or an earlier reply repeated.
 - With realtime voice enabled and `inboundPolicy: "allowlist"`, callbacks from a
   number called within `callbacks.windowMinutes` (default 60) are also accepted.
   They are linked to the original outbound call and take a message for the owner

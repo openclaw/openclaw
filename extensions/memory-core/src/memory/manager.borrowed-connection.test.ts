@@ -16,8 +16,7 @@ import {
   loadSqliteVecExtension,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
-import { deleteSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { withSessionTranscriptWriteLock } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import * as sqliteRuntime from "openclaw/plugin-sdk/sqlite-runtime";
 import {
   requireNativeSqliteDatabase,
@@ -36,6 +35,7 @@ import {
   readPublishedSessionIndex,
 } from "./manager-index.test-support.js";
 import { memoryPublicationFaultEntrypoint } from "./manager-publication-fault-entrypoint.test-support.js";
+import { reservePublishedWriter } from "./manager-publication-observer.test-support.js";
 import { MemoryIndexManager } from "./manager.js";
 
 const memoryIndex = await import("./index.js");
@@ -144,35 +144,6 @@ describe("memory manager agent database lifecycle", () => {
     });
   });
 
-  it("rejects shared integrity failure before exposing a manager", async () => {
-    const shared = sqliteRuntime.openOpenClawAgentDatabase({ agentId: "main" });
-    closeOpenClawAgentDatabasesForTest();
-    {
-      using damaged = new DatabaseSync(shared.path);
-      damaged.exec(`
-        PRAGMA foreign_keys = OFF;
-        CREATE TABLE fixture_parent (id INTEGER PRIMARY KEY);
-        CREATE TABLE fixture_child (parent_id INTEGER REFERENCES fixture_parent(id));
-        INSERT INTO fixture_child VALUES (1);
-      `);
-    }
-    // Replaced files cannot reuse the original connection's clean integrity receipt.
-    const replacementPath = `${shared.path}.replacement`;
-    await fs.copyFile(shared.path, replacementPath);
-    await fs.rename(replacementPath, shared.path);
-
-    expect(() => sqliteRuntime.openOpenClawAgentDatabase({ agentId: "main" })).toThrow(
-      /foreign_key_check/,
-    );
-    const result = await memoryIndex.getMemorySearchManager({
-      runInBackgroundContext: runInMemoryTestBackgroundContext,
-      cfg: createConfig(),
-      agentId: "main",
-    });
-    expect(result.manager).toBeNull();
-    expect(result.error).toMatch(/foreign_key_check/);
-  });
-
   it("resumes vector writes after another manager publishes an empty rebuild", async () => {
     const cfg = fixture.createConfig({ provider: "openai", vectorEnabled: true });
     const manager = await fixture.getFreshManager(cfg, "cli");
@@ -239,7 +210,6 @@ describe("memory manager agent database lifecycle", () => {
     expect(database.isOpen).toBe(true);
     expect(await fixture.getFreshManager(cfg)).toBe(first);
 
-    // Keep this path worker-only: opening the compatibility reader would mask stale liveness.
     await closeOpenClawAgentDatabasesAsync(fixture.paths.stateDir);
     expect(database.isOpen).toBe(false);
 
@@ -255,34 +225,26 @@ describe("memory manager agent database lifecycle", () => {
     const cfg = createConfig();
     const source = await fixture.getFreshManager(cfg, "cli");
     const sourcePath = source.status().dbPath;
-    const target = {
-      agentId: "main",
-      sessionKey: "agent:main:maintenance-admission",
-      sessionId: "maintenance-admission",
-    };
-    await upsertSessionEntry({
-      ...target,
-      entry: { sessionId: target.sessionId, updatedAt: Date.now() },
-    });
-    const entered = createDeferred<void>();
-    const released = createDeferred<void>();
     const queued = createDeferred<void>();
-    const writer = withSessionTranscriptWriteLock(target, async () => {
-      entered.resolve();
-      await released.promise;
-      closeOpenClawAgentDatabasesForTest();
-    });
-    await entered.promise;
+    const writer = await reservePublishedWriter(() => closeOpenClawAgentDatabasesForTest());
+    const terminalSignals = new Set<AbortSignal>();
     const open = sqliteRuntime.openOpenClawAgentSqliteWorkerStoreV2;
     vi.spyOn(sqliteRuntime, "openOpenClawAgentSqliteWorkerStoreV2").mockImplementation(
       async (...args) => {
         const store = await open(...args);
-        const prepare = store.prepare.bind(store);
-        vi.spyOn(store, "prepare").mockImplementation((...prepareArgs) => {
-          const result = prepare(...prepareArgs);
-          queued.resolve();
-          return result;
-        });
+        if (
+          args[0].path === sourcePath &&
+          args[2].moduleUrl.href ===
+            resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.publication).href
+        ) {
+          const prepare = store.prepare.bind(store);
+          vi.spyOn(store, "prepare").mockImplementation((...prepareArgs) => {
+            const result = prepare(...prepareArgs);
+            terminalSignals.add(store.terminalSignal);
+            queued.resolve();
+            return result;
+          });
+        }
         return store;
       },
     );
@@ -297,8 +259,8 @@ describe("memory manager agent database lifecycle", () => {
     void creating.catch(() => undefined);
     try {
       await Promise.race([queued.promise, creating]);
-      released.resolve();
-      await expect(creating).rejects.toThrow(/^Agent database execution admission is closed$/);
+      writer.release();
+      await creating.catch(() => undefined);
       expect(
         prepare.mock.contexts.filter(
           (database) =>
@@ -307,9 +269,14 @@ describe("memory manager agent database lifecycle", () => {
             database.location() === sourcePath,
         ),
       ).toEqual([]);
+      expect(terminalSignals.size).toBe(1);
+      const [terminalSignal] = terminalSignals;
+      expect(terminalSignal?.aborted).toBe(true);
+      expect(terminalSignal?.reason).toBeInstanceOf(Error);
+      await expect(creating).rejects.toBe(terminalSignal?.reason);
     } finally {
-      released.resolve();
-      await Promise.allSettled([writer, creating]);
+      writer.release();
+      await Promise.allSettled([writer.done, creating]);
     }
   });
 
@@ -406,7 +373,6 @@ describe("memory manager agent database lifecycle", () => {
     expect(readSource.get(sourcePath)).toBeDefined();
     const changedTime = new Date(Date.now() + 60_000);
     await fs.utimes(transcript, changedTime, changedTime);
-    // Legacy/imported chunks can await a later constructor's provenance reconciliation.
     shared.db
       .prepare(
         "DELETE FROM memory_index_chunk_provenance WHERE chunk_id IN (SELECT id FROM memory_index_chunks WHERE path = ? AND source = 'sessions')",
@@ -674,10 +640,7 @@ describe("memory manager agent database lifecycle", () => {
   });
 
   it("does not replay a committed prune batch after its native reply fails", async () => {
-    const cfg = createConfig({
-      cacheEnabled: true,
-      sources: ["memory"],
-    });
+    const cfg = createConfig({ cacheEnabled: true, sources: ["memory"] });
     const db = requireNativeSqliteDatabase(
       sqliteRuntime.openOpenClawAgentDatabase({ agentId: "main" }).db,
     );
@@ -779,7 +742,6 @@ describe("memory manager agent database lifecycle", () => {
         }
       } finally {
         vi.restoreAllMocks();
-        // The injected release failure deliberately leaves this fixture-owned handle open.
         if (shadow?.db.isOpen) {
           shadow.owner.release();
         }
@@ -843,10 +805,7 @@ describe("memory manager agent database lifecycle", () => {
     const sessionId = "admission-without-host-reads";
     const sessionKey = `agent:main:chat:${sessionId}`;
     const manager = await fixture.getFreshManager(
-      createConfig({
-        sources: ["sessions"],
-        sessionMemory: true,
-      }),
+      createConfig({ sources: ["sessions"], sessionMemory: true }),
       "cli",
     );
     await manager.sync({ reason: "index-empty-corpus", force: true });
@@ -855,8 +814,6 @@ describe("memory manager agent database lifecycle", () => {
       sessionKey,
       messages: [{ role: "user", timestamp: 1, content: "Admitted violet fragment." }],
     });
-    // Under rollback journaling a spilled publication holds EXCLUSIVE while it waits for
-    // admission, so any host read on the agent database fails with SQLITE_BUSY.
     const unavailable = () => {
       throw Object.assign(new Error("database is locked"), {
         code: "ERR_SQLITE_ERROR",

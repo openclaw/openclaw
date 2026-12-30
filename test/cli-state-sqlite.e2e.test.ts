@@ -80,6 +80,36 @@ function expectRedacted(output: string, secrets: string[], resource: string) {
 }
 
 describe("SQLite CLI maintenance ownership", () => {
+  it.skipIf(process.platform !== "linux")(
+    "saves config without PID namespace links",
+    async () => {
+      await withTempHome(async (home) => {
+        const stateDir = path.join(home, ".openclaw");
+        const env = { PATH: process.env.PATH, HOME: home, OPENCLAW_STATE_DIR: stateDir };
+        const seed = runCli(["config", "set", "gateway.mode", "remote"], env);
+        expect(seed.status, seed.stderr).toBe(0);
+        const preload = path.join(home, "missing-namespace.cjs");
+        fs.writeFileSync(
+          preload,
+          `const fs = require("node:fs"), readlink = fs.readlinkSync;
+         fs.readlinkSync = (file, ...args) => {
+           if (file === "/proc/self/ns/pid") throw Object.assign(new Error("missing"), { code: "ENOENT" });
+           return readlink(file, ...args);
+         };
+         require("node:module").syncBuiltinESMExports();`,
+        );
+        const result = runCli(["config", "set", "gateway.mode", "local"], {
+          ...env,
+          NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const config = JSON.parse(fs.readFileSync(path.join(stateDir, "openclaw.json"), "utf8"));
+        expect(config.gateway.mode).toBe("local");
+      });
+    },
+    90_000,
+  );
+
   it("compacts after full CLI startup without retaining a config-health database handle", async () => {
     await withCliHome("openclaw-state-sqlite-cli-", async (_tempHome, stateDir, env) => {
       try {

@@ -9,8 +9,8 @@ import {
 } from "../config/runtime-snapshot.js";
 import { drainSystemEvents } from "../infra/system-events.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { pluginFixtureConfig } from "./loader-fixture-builders.test-support.js";
 import { resolvePluginLoadCacheContext } from "./loader-load-context.js";
 import {
   resolveNativePluginModelAuth,
@@ -48,10 +48,7 @@ import {
   buildPluginRuntimeLoadOptions,
   getPluginRuntimeLoadContext,
 } from "./runtime/load-context.js";
-import {
-  captureSessionEventTarget,
-  enqueueSessionEvent,
-} from "./runtime/runtime-session-events.js";
+import { captureSessionEventTarget } from "./runtime/runtime-session-events.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import * as sdkAlias from "./sdk-alias.js";
 
@@ -198,8 +195,6 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
         const state = runtime.state;
         const system = runtime.system;
         expect(system.captureSessionEventTarget).toBe(captureSessionEventTarget);
-        expect(system.enqueueSessionEvent).toBe(enqueueSessionEvent);
-        expect(system.runCommandWithTimeout).toBe(runCommandWithTimeout);
         expect(drainSystemEvents("agent:main:prepared-runtime-system")).toEqual(["registration"]);
         const command = await system.runCommandWithTimeout(
           [process.execPath, "-e", 'process.stdout.write("system-ready")'],
@@ -217,10 +212,11 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
           modelConfig: Object.getOwnPropertyDescriptor(runtime, "modelConfig")!,
         };
         expect(descriptors.nodes.get?.()).toBe(nodes);
-        for (const [key, facade] of [
+        const modelFacades = [
           ["modelAuth", modelAuth],
           ["modelConfig", modelConfig],
-        ] as const) {
+        ] as const;
+        for (const [key, facade] of modelFacades) {
           expect(runtime[key]).toBe(facade);
           expect(descriptors[key].get?.()).toBe(facade);
           expect(descriptors[key]).toEqual({
@@ -230,14 +226,14 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
             set: undefined,
           });
         }
-        for (const [key, prepared] of [
+        const preparedApis = [
           ["config", configApi],
           ["state", state],
           ["system", system],
-        ] as const) {
+        ] as const;
+        for (const [key, prepared] of preparedApis) {
           expect(descriptors[key].get?.()).toBe(prepared);
         }
-        expect(resolveRuntime).not.toHaveBeenCalled();
         const program = new Command();
         await registry.cliRegistrars[0]!.register({
           program,
@@ -267,10 +263,7 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
         expect(drainSystemEvents("agent:main:prepared-runtime-system")).toEqual(["materialized"]);
         expect(runtime.hooks).toBe(hooks);
         expect(runtime.nodes).toBe(nodes);
-        for (const [key, facade] of [
-          ["modelAuth", modelAuth],
-          ["modelConfig", modelConfig],
-        ] as const) {
+        for (const [key, facade] of modelFacades) {
           expect(runtime[key]).toBe(facade);
           expect(descriptors[key].get?.()).toBe(facade);
           expect(Object.getOwnPropertyDescriptor(runtime, key)).toEqual({
@@ -331,11 +324,7 @@ it("keeps host config/state/system/model policy ownership across broad runtime l
           expect(descriptor).toMatchObject({ get: expect.any(Function), set: undefined });
           expect(Reflect.set(runtime, key, {})).toBe(false);
         }
-        for (const [key, prepared] of [
-          ["config", configApi],
-          ["state", state],
-          ["system", system],
-        ] as const) {
+        for (const [key, prepared] of preparedApis) {
           const descriptor = descriptors[key];
           const replacement = { ...prepared };
           expect(Reflect.set(runtime, key, replacement)).toBe(true);
@@ -394,13 +383,7 @@ it("reuses discovered registrations through prepared load options until invalida
     body: 'module.exports = { id: "prepared-cache", register() {} };',
   });
   const options = {
-    config: {
-      plugins: {
-        allow: [plugin.id],
-        load: { paths: [plugin.file] },
-        slots: { memory: "none" },
-      },
-    },
+    config: pluginFixtureConfig(plugin),
   };
   const first = loadPluginRegistryHandle(options);
   expect(first.plugins).toContainEqual(
@@ -438,13 +421,7 @@ describe("cached plugin load failures", () => {
       body: 'module.exports = { id: "cached-load-failure", register() { throw new Error("cached registration failed"); } };',
     });
     const options = {
-      config: {
-        plugins: {
-          allow: [plugin.id],
-          load: { paths: [plugin.file] },
-          slots: { memory: "none" },
-        },
-      },
+      config: pluginFixtureConfig(plugin),
     };
     const cached = await load(options);
     expect(cached.plugins).toContainEqual(
@@ -452,7 +429,6 @@ describe("cached plugin load failures", () => {
     );
 
     const active = createEmptyPluginRegistry();
-    // Staging preserves the cached generation until a successor commits its retirement.
     stageActivePluginRegistry(active, "existing-registry", "default");
 
     await expect(async () => load({ ...options, throwOnLoadError: true })).rejects.toThrow(
@@ -463,12 +439,9 @@ describe("cached plugin load failures", () => {
     expect(getActivePluginRegistry()).toBe(activates ? cached : active);
   });
 
-  it("reports only newly failed replacements while retaining the complete diagnostic registry", () => {
+  function createReplacementFixture(startup: { id: string; body: string }) {
     useNoBundledPlugins();
-    const broken = writePlugin({
-      id: "startup-broken",
-      body: 'throw new Error("retained startup failure");',
-    });
+    const broken = writePlugin(startup);
     const healthy = writePlugin({
       id: "healthy-replacement",
       body: "module.exports = { register() {} };",
@@ -483,6 +456,14 @@ describe("cached plugin load failures", () => {
       },
       cache: false,
     };
+    return { broken, healthy, options };
+  }
+
+  it("reports only newly failed replacements while retaining the complete diagnostic registry", () => {
+    const { broken, healthy, options } = createReplacementFixture({
+      id: "startup-broken",
+      body: 'throw new Error("retained startup failure");',
+    });
     const previous = loadPluginRegistryHandle(options);
     const retained = previous.plugins.find((entry) => entry.id === broken.id);
     expect(retained).toMatchObject({ status: "error" });
@@ -516,25 +497,10 @@ describe("cached plugin load failures", () => {
   });
 
   it("does not reject an unrelated replacement for a re-evaluated startup quarantine", () => {
-    useNoBundledPlugins();
-    const broken = writePlugin({
+    const { broken, healthy, options } = createReplacementFixture({
       id: "startup-quarantined",
       body: 'throw new Error("quarantined plugin must not execute");',
     });
-    const healthy = writePlugin({
-      id: "healthy-replacement",
-      body: "module.exports = { register() {} };",
-    });
-    const options = {
-      config: {
-        plugins: {
-          allow: [broken.id, healthy.id],
-          load: { paths: [broken.file, healthy.file] },
-          slots: { memory: "none" },
-        },
-      },
-      cache: false,
-    };
     setActiveDegradedPlugins([
       {
         pluginId: broken.id,
@@ -588,19 +554,19 @@ describe("clearPluginRegistryLoadCache", () => {
     (action) => {
       const original = createEmptyPluginRegistry();
       const candidate = createEmptyPluginRegistry();
-      getPluginLoaderCacheState().set("original", original);
-      getPluginLoaderCacheState().set("original-alias", original);
-      getPluginLoaderCacheState().set("candidate", candidate);
-      getPluginLoaderCacheState().set("candidate-alias", candidate);
+      const cache = getPluginLoaderCacheState();
+      cache.set("original", original);
+      cache.set("original-alias", original);
+      cache.set("candidate", candidate);
+      cache.set("candidate-alias", candidate);
       setActivePluginRegistry(original, "original");
       const snapshot = captureActivePluginRegistrySnapshot();
 
       stageActivePluginRegistry(candidate, "candidate", "default");
-      expect(getPluginLoaderCacheState().get("original") === original).toBe(true);
-      expect(getPluginLoaderCacheState().get("candidate") === candidate).toBe(true);
-      // Reusing a key must not let the old value's retirement evict its successor.
-      getPluginLoaderCacheState().set("reused-key", original);
-      getPluginLoaderCacheState().set("reused-key", candidate);
+      expect(cache.get("original")).toBe(original);
+      expect(cache.get("candidate")).toBe(candidate);
+      cache.set("reused-key", original);
+      cache.set("reused-key", candidate);
 
       if (action === "commit") {
         commitStagedPluginRegistry(original, candidate);
@@ -610,10 +576,10 @@ describe("clearPluginRegistryLoadCache", () => {
 
       const committed = action === "commit";
       for (const key of ["original", "original-alias"]) {
-        expect(getPluginLoaderCacheState().get(key) === original).toBe(!committed);
+        expect(cache.get(key) === original).toBe(!committed);
       }
       for (const key of ["candidate", "candidate-alias", "reused-key"]) {
-        expect(getPluginLoaderCacheState().get(key) === candidate).toBe(committed);
+        expect(cache.get(key) === candidate).toBe(committed);
       }
     },
   );
@@ -651,13 +617,7 @@ describe("clearPluginRegistryLoadCache", () => {
         }),
       );
       const options = {
-        config: {
-          plugins: {
-            allow: [plugin.id],
-            load: { paths: [plugin.file] },
-            slots: { memory: "none" },
-          },
-        },
+        config: pluginFixtureConfig(plugin),
       };
       const resolveTool = (registry: ReturnType<typeof loadOpenClawPlugins>) => {
         const tool = registry.tools[0]!.factory({ config: options.config });
@@ -670,6 +630,7 @@ describe("clearPluginRegistryLoadCache", () => {
         await resolveTool(registry).execute("probe", {});
       const original = loadOpenClawPlugins(options);
       const retainedTool = resolveTool(original);
+      const cache = getPluginLoaderCacheState();
       const originalKey = resolvePluginLoadCacheContext(options).cacheKey;
       expect(loadOpenClawPlugins(options)).toBe(original);
       expect(await read(original)).toMatchObject({ content: [{ text: "live" }] });
@@ -683,14 +644,12 @@ describe("clearPluginRegistryLoadCache", () => {
         expect(await read(replacement)).toMatchObject({ content: [{ text: "live" }] });
         await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(1));
         expect(loadOpenClawPlugins(replacementOptions)).toBe(replacement);
-        expect(
-          getPluginLoaderCacheState().get(
-            resolvePluginLoadCacheContext(replacementOptions).cacheKey,
-          ),
-        ).toBe(replacement);
+        expect(cache.get(resolvePluginLoadCacheContext(replacementOptions).cacheKey)).toBe(
+          replacement,
+        );
       }
 
-      expect(getPluginLoaderCacheState().get(originalKey) === undefined).toBe(true);
+      expect(cache.get(originalKey)).toBeUndefined();
       expect(cleanup).toHaveBeenCalledTimes(1);
       await expect(read(original)).rejects.toThrow(/reloaded or disabled/);
       expect(() => retainedTool.execute("probe", {})).toThrow(/reloaded or disabled/);

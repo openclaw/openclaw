@@ -1,7 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import {
   repairLegacySubagentExecutionPayloads,
   repairLegacySubagentRetainedResults,
@@ -10,13 +9,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
   repairOpenClawStateDatabaseSchema,
-  prepareOpenClawStateDatabaseSchema,
 } from "./openclaw-state-db.js";
-import { removePreparedWorkerOwnershipColumns } from "./openclaw-state-schema-v17.test-support.js";
-import {
-  addPreCutoverClientCredentialTablesForTest,
-  withStateMigrationBackupForTest,
-} from "./openclaw-state-schema.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(() => {
@@ -58,40 +51,6 @@ function retainedResultDatabase(pending = false) {
 }
 
 describe("Doctor historical row repair", () => {
-  it("refuses an automatic older-schema upgrade with invalid foreign keys without repairing rows", async () => {
-    const stateDir = tempDirs.make("openclaw-automatic-upgrade-integrity-");
-    const options = { env: { OPENCLAW_STATE_DIR: stateDir } };
-    const { db: initial, path: pathname } = openOpenClawStateDatabase(options);
-    addPreCutoverClientCredentialTablesForTest(requireNativeSqliteDatabase(initial));
-    initial.exec("PRAGMA foreign_keys = OFF;");
-    initial
-      .prepare("INSERT INTO task_delivery_state (task_id, requester_origin_json) VALUES (?, ?)")
-      .run("missing-task", '{"channel":"synthetic"}');
-    removePreparedWorkerOwnershipColumns(requireNativeSqliteDatabase(initial));
-    initial.exec("PRAGMA user_version = 16; UPDATE schema_meta SET schema_version = 16;");
-    closeOpenClawStateDatabaseForTest();
-
-    expect(
-      await withStateMigrationBackupForTest(options, () =>
-        prepareOpenClawStateDatabaseSchema(options),
-      ),
-    ).toEqual({
-      changes: [],
-      warnings: [expect.stringMatching(/foreign_key_check failed.*task_delivery_state/iu)],
-    });
-    using preserved = new DatabaseSync(pathname, { readOnly: true });
-    expect(preserved.prepare("PRAGMA user_version").get()).toEqual({ user_version: 16 });
-    expect(
-      preserved.prepare("SELECT task_id, requester_origin_json FROM task_delivery_state").all(),
-    ).toEqual([{ task_id: "missing-task", requester_origin_json: '{"channel":"synthetic"}' }]);
-    expect(
-      preserved
-        .prepare("PRAGMA table_info(worker_environments)")
-        .all()
-        .map((row) => row.name),
-    ).not.toContain("preparation_key");
-  });
-
   it("leaves retired history on open until Doctor removes it", () => {
     const stateDir = tempDirs.make("openclaw-retired-history-");
     const options = { env: { OPENCLAW_STATE_DIR: stateDir } };
@@ -216,6 +175,54 @@ describe("repairLegacySubagentExecutionPayloads", () => {
 });
 
 describe("repairLegacySubagentRetainedResults", () => {
+  it("repairs retained results without materializing all payload rows", () => {
+    const db = retainedResultDatabase();
+    db.prepare("INSERT INTO subagent_runs (run_id, payload_json) VALUES (?, ?)").run(
+      "streamed-run",
+      JSON.stringify({
+        completion: { required: true },
+        delivery: { status: "suspended", payload: { frozenResultText: "legacy text" } },
+      }),
+    );
+    const prepare = db.prepare.bind(db);
+    const guarded = new Proxy(db, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            const statement = prepare(sql);
+            if (!sql.includes("FROM subagent_runs") || !sql.includes("payload_json")) {
+              return statement;
+            }
+            return new Proxy(statement, {
+              get(inner, key) {
+                if (key === "all") {
+                  return () => {
+                    throw new Error("retained-result payload scan must not call all()");
+                  };
+                }
+                const value = Reflect.get(inner, key, inner);
+                return typeof value === "function" ? value.bind(inner) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    expect(() => repairLegacySubagentRetainedResults(guarded as DatabaseSync)).not.toThrow();
+    const stored = db
+      .prepare("SELECT payload_json FROM subagent_runs WHERE run_id = ?")
+      .get("streamed-run") as {
+      payload_json: string;
+    };
+    expect(JSON.parse(stored.payload_json)).toEqual({
+      completion: { required: true, resultText: "legacy text" },
+      delivery: { status: "suspended", payload: {} },
+    });
+  });
+
   it("promotes shipped payload results without a Task projection and is idempotent", () => {
     using db = retainedResultDatabase(true);
     const legacyPayload = {

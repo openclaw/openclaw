@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
+import { createArmableStallWatchdog } from "openclaw/plugin-sdk/channel-outbound";
 import { readResponseTextLimited } from "openclaw/plugin-sdk/provider-http";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
@@ -28,13 +29,20 @@ type UrbitSseOptions = {
 
 const MAX_SSE_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const MAX_RECONNECT_ATTEMPTS = 10;
+const SSE_STALL_TIMEOUT_MS = 60_000;
 
-function parseUrbitSsePayload(data: string): { id?: number; json?: unknown; response?: string } {
+function parseUrbitSsePayload(data: string): {
+  id?: number;
+  json?: unknown;
+  response?: string;
+  ok?: string;
+  err?: unknown;
+} {
   if (Buffer.byteLength(data, "utf8") > MAX_SSE_PAYLOAD_BYTES) {
     throw new Error("Tlon Urbit SSE payload exceeds 16 MiB limit");
   }
   try {
-    return JSON.parse(data) as { id?: number; json?: unknown; response?: string };
+    return JSON.parse(data) as ReturnType<typeof parseUrbitSsePayload>;
   } catch (cause) {
     throw new Error("Tlon Urbit SSE event was malformed JSON", { cause });
   }
@@ -74,13 +82,11 @@ export class UrbitSSEClient {
   ssrfPolicy?: SsrFPolicy;
   streamRelease: (() => Promise<void>) | null = null;
 
-  // Event ack tracking keeps each HTTP channel's delivered window bounded.
   private lastHeardEventId = -1;
   private lastAcknowledgedEventId = -1;
   private readonly ackThreshold = 20;
-  // The monitor stops ingress before it closes the channel; cancel both retry
-  // delays at that first shutdown edge so stale work cannot outlive its owner.
   private readonly reconnectAbortController = new AbortController();
+  private pendingPoke?: { id: number; resolve: () => void; reject: (error: Error) => void };
 
   constructor(url: string, cookie: string, options: UrbitSseOptions = {}) {
     const ctx = getUrbitContext(url, options.ship);
@@ -157,7 +163,6 @@ export class UrbitSSEClient {
     try {
       if (!response.ok && response.status !== 204) {
         const errorText = await readResponseTextLimited(response, 16 * 1024).catch(() => "");
-        // Ship/proxy error bodies can reflect the session cookie; mask before throwing.
         const detail = errorText ? redactUrbitErrorText(errorText) : "";
         throw new Error(`Subscribe failed: ${response.status}${detail ? ` - ${detail}` : ""}`);
       }
@@ -167,7 +172,6 @@ export class UrbitSSEClient {
   }
 
   async connect() {
-    // A fresh HTTP channel owns an independent event-id and ack sequence.
     this.lastHeardEventId = -1;
     this.lastAcknowledgedEventId = -1;
     await this.createCurrentChannel();
@@ -178,8 +182,6 @@ export class UrbitSSEClient {
   }
 
   async openStream() {
-    // Use AbortController with manual timeout so we only abort during initial connection,
-    // not after the SSE stream is established and actively streaming.
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 60_000);
 
@@ -203,8 +205,6 @@ export class UrbitSSEClient {
         auditContext: "tlon-urbit-sse-stream",
       });
     } finally {
-      // The deadline only covers waiting for response headers. Always disarm it
-      // before response handling so failed connects cannot retain the process.
       clearTimeout(timeoutId);
     }
 
@@ -238,11 +238,25 @@ export class UrbitSSEClient {
     if (!body) {
       return;
     }
-    // Bridge DOM fetch stream types to Node's stream/web declaration on newer TS/node combos.
     const stream =
       body instanceof ReadableStream
         ? Readable.fromWeb(body as never)
         : (body as NodeJS.ReadableStream);
+    const streamController = this.streamController;
+    const watchdog = createArmableStallWatchdog({
+      label: "tlon-sse",
+      timeoutMs: SSE_STALL_TIMEOUT_MS,
+      onTimeout: ({ idleMs }) => {
+        const error = new Error(
+          `Tlon Urbit SSE stream stalled: no data for ${Math.round(idleMs / 1000)}s`,
+        );
+        streamController?.abort(error);
+        if (stream instanceof Readable) {
+          stream.destroy(error);
+        }
+      },
+    });
+    watchdog.arm();
     const decoder = new TextDecoder();
     let buffer = "";
     let bufferBytes = 0;
@@ -257,8 +271,6 @@ export class UrbitSSEClient {
         previousCodeUnit <= 0xdbff &&
         firstCodeUnit >= 0xdc00 &&
         firstCodeUnit <= 0xdfff;
-      // Buffer.byteLength counts either lone surrogate as three bytes. When
-      // chunks join a pair, correct the retained total to the combined four bytes.
       const nextBytes =
         bufferBytes + Buffer.byteLength(text, "utf8") - (joinsSurrogatePair ? 2 : 0);
       if (nextBytes > MAX_SSE_PAYLOAD_BYTES) {
@@ -271,7 +283,6 @@ export class UrbitSSEClient {
       if (rawText.length === 0) {
         return;
       }
-      // Normalize SSE line endings without treating a split CRLF as two lines.
       const startsWithPendingLineFeed = pendingCarriageReturn && rawText.startsWith("\n");
       pendingCarriageReturn = rawText.endsWith("\r");
       const text = (startsWithPendingLineFeed ? rawText.slice(1) : rawText).replace(/\r\n?/g, "\n");
@@ -284,8 +295,6 @@ export class UrbitSSEClient {
           bufferBytes = 0;
           offset = 1;
         } else {
-          // A trailing newline stays outside the budget until the next byte
-          // distinguishes an event delimiter from retained event data.
           appendPending("\n");
         }
       }
@@ -310,22 +319,27 @@ export class UrbitSSEClient {
         if (this.aborted) {
           break;
         }
+        watchdog.disarm();
         if (typeof chunk === "string") {
           await consumeText(decoder.decode());
           await consumeText(chunk);
         } else {
           await consumeText(decoder.decode(chunk as Uint8Array, { stream: true }));
         }
+        watchdog.arm();
       }
       await consumeText(decoder.decode());
     } finally {
+      watchdog.stop();
       if (this.streamRelease) {
         const release = this.streamRelease;
         this.streamRelease = null;
         await release();
       }
       this.streamController = null;
-      if (!this.aborted) {
+      if (this.pendingPoke) {
+        this.pendingPoke.reject(new Error("Tlon poke stream ended before confirmation"));
+      } else if (!this.aborted) {
         this.isConnected = false;
         this.logger.log?.("[SSE] Stream ended, attempting reconnection...");
         await this.attemptReconnect();
@@ -339,7 +353,6 @@ export class UrbitSSEClient {
     let eventId: number | null = null;
 
     for (const line of lines) {
-      // SSE permits both `field:value` and `field: value`; parse them identically.
       if (line.startsWith("id:")) {
         eventId = parseUrbitSseEventId(line.slice("id:".length).trim());
       }
@@ -358,14 +371,26 @@ export class UrbitSSEClient {
     try {
       parsed = parseUrbitSsePayload(data);
     } catch (error) {
-      // Malformed transport payloads are permanent. Count them handled so one
-      // poison event cannot pin the Urbit channel forever.
       this.logger.error?.(`Error parsing SSE event: ${String(error)}`);
       await this.acknowledgeHandledEventIfNeeded(eventId);
       return;
     }
 
-    if (parsed.response === "quit") {
+    if (parsed.response === "poke") {
+      const pending = this.pendingPoke;
+      if (pending && pending.id === parsed.id) {
+        if (parsed.err !== undefined) {
+          const detail = typeof parsed.err === "string" ? parsed.err : JSON.stringify(parsed.err);
+          pending.reject(
+            new Error(`Tlon poke failed: ${redactUrbitErrorText(detail.slice(0, 16 * 1024))}`),
+          );
+        } else if (parsed.ok === "ok") {
+          pending.resolve();
+        } else {
+          pending.reject(new Error("Tlon poke returned an unrecognized confirmation"));
+        }
+      }
+    } else if (parsed.response === "quit") {
       if (parsed.id) {
         const handlers = this.eventHandlers.get(parsed.id);
         if (handlers?.quit) {
@@ -384,7 +409,6 @@ export class UrbitSSEClient {
         }
       }
     }
-    // Handler failures propagate without ack. Durable callbacks resolve only after append.
     await this.acknowledgeHandledEventIfNeeded(eventId);
   }
 
@@ -396,24 +420,52 @@ export class UrbitSSEClient {
     if (this.lastHeardEventId - this.lastAcknowledgedEventId <= this.ackThreshold) {
       return;
     }
-    // The acknowledged watermark advances only after PUT succeeds. A replay
-    // therefore retries a failed ack instead of leaving the subscription clogged.
     await this.ack(this.lastHeardEventId);
   }
 
-  async poke(params: { app: string; mark: string; json: unknown }) {
-    return await pokeUrbitChannel(this.channelRequestContext(), {
-      ...params,
-      auditContext: "tlon-urbit-poke",
-      timeoutMs: 30_000,
+  async poke(params: { app: string; mark: string; json: unknown; beforeRequest?: () => void }) {
+    const action = new UrbitSSEClient(this.url, this.cookie, {
+      ship: this.ship,
+      ssrfPolicy: this.ssrfPolicy,
+      logger: this.logger,
     });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let dispatched = false;
+    try {
+      const id = await pokeUrbitChannel(action.channelRequestContext(), {
+        ...params,
+        beforeRequest: () => {
+          params.beforeRequest?.();
+          dispatched = true;
+        },
+        auditContext: "tlon-urbit-poke",
+        timeoutMs: 30_000,
+      });
+      const result = new Promise<void>((resolve, reject) => {
+        action.pendingPoke = { id, resolve, reject };
+        timeout = setTimeout(
+          () => reject(new Error("Tlon poke timed out waiting for confirmation")),
+          30_000,
+        );
+      });
+      await Promise.all([result, action.openStream()]);
+      return id;
+    } finally {
+      clearTimeout(timeout);
+      if (dispatched) {
+        await action.close();
+      }
+    }
   }
 
-  async scry(path: string) {
-    return await scryUrbitPath(this.channelRequestContext(), {
-      path,
-      auditContext: "tlon-urbit-scry",
-    });
+  async scry(path: string, beforeRequest?: () => void) {
+    return await scryUrbitPath(
+      { ...this.channelRequestContext(), beforeRequest },
+      {
+        path,
+        auditContext: "tlon-urbit-scry",
+      },
+    );
   }
 
   updateCookie(newCookie: string): void {
@@ -477,15 +529,11 @@ export class UrbitSSEClient {
       }
 
       try {
-        // Reopen the same Eyre channel. Its queue retains every unacked event;
-        // switching ids here would discard the cursor and strand failed admission.
         await this.openStream();
       } catch (error) {
         if (!(error instanceof UrbitHttpError) || error.status !== 404) {
           throw error;
         }
-        // Eyre deletes idle channels. Only a definitive missing-channel response
-        // permits losing the old cursor and rebuilding every subscription.
         this.resetChannelIdentity();
         await this.createCurrentChannel();
         await this.openStream();
@@ -503,6 +551,7 @@ export class UrbitSSEClient {
   }
 
   stopReceiving(): void {
+    this.pendingPoke?.reject(new Error("Tlon poke stopped before confirmation"));
     this.aborted = true;
     this.isConnected = false;
     this.reconnectAbortController.abort();

@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -28,13 +25,22 @@ function controlClock() {
 
 function makeParams(overrides: Record<string, unknown> = {}) {
   return makeIsolatedAgentParamsFixture({
-    job: makeIsolatedAgentJobFixture({
-      activeHours,
-      idleOnly: true,
-      delivery: { mode: "none" },
-    }),
+    job: makeIsolatedAgentJobFixture({ activeHours, idleOnly: true, delivery: { mode: "none" } }),
     ...overrides,
   });
+}
+
+const deferredByWindow = {
+  status: "skipped",
+  executionStarted: false,
+  admissionDeferred: true,
+  admissionDeferredReason: "active-hours",
+};
+
+function expectNoEffect(...effects: ReturnType<typeof vi.fn>[]) {
+  for (const effect of effects) {
+    expect(effect).not.toHaveBeenCalled();
+  }
 }
 
 describe("isolated automation actual-start policy", () => {
@@ -62,15 +68,8 @@ describe("isolated automation actual-start policy", () => {
       const result = await runAgent(makeParams({ onExecutionStarted }));
 
       expect(runner).toHaveBeenCalledOnce();
-      expect(result).toMatchObject({
-        status: "skipped",
-        executionStarted: false,
-        admissionDeferred: true,
-        admissionDeferredReason: "active-hours",
-      });
-      expect(providerEffect).not.toHaveBeenCalled();
-      expect(onExecutionStarted).not.toHaveBeenCalled();
-      expect(h.dispatchCronDeliveryMock).not.toHaveBeenCalled();
+      expect(result).toMatchObject(deferredByWindow);
+      expectNoEffect(providerEffect, onExecutionStarted, h.dispatchCronDeliveryMock);
     },
   );
 
@@ -78,7 +77,7 @@ describe("isolated automation actual-start policy", () => {
     "rechecks actual-start policy after foreground work settles (%s)",
     async (afterWait, { signal }) => {
       const clock = controlClock();
-      const waiting = createDeferred();
+      const waiting = createTestCheckpoint();
       const providerEffect = vi.fn();
       const onExecutionStarted = vi.fn();
       const cancellation = new AbortController();
@@ -139,16 +138,8 @@ describe("isolated automation actual-start policy", () => {
       });
       const pending = runAgent({ ...params, waitForIdle });
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            waiting.promise,
-            pending,
-            "Automation bypassed foreground idle admission",
-          ),
-          signal,
-        );
-        expect(providerEffect).not.toHaveBeenCalled();
-        expect(onExecutionStarted).not.toHaveBeenCalled();
+        await waiting.waitBefore(pending, "Automation bypassed foreground idle admission", signal);
+        expectNoEffect(providerEffect, onExecutionStarted);
         if (afterWait === "window-closed") {
           clock.mockReturnValue(afterWindow);
         } else if (afterWait === "authority-revoked") {
@@ -163,21 +154,14 @@ describe("isolated automation actual-start policy", () => {
         } else {
           expect(result).toMatchObject(
             afterWait === "window-closed"
-              ? {
-                  status: "skipped",
-                  executionStarted: false,
-                  admissionDeferred: true,
-                  admissionDeferredReason: "active-hours",
-                }
+              ? deferredByWindow
               : {
                   status: "error",
                   executionStarted: false,
                   error: "Scheduled source authority revoked",
                 },
           );
-          expect(providerEffect).not.toHaveBeenCalled();
-          expect(onExecutionStarted).not.toHaveBeenCalled();
-          expect(h.dispatchCronDeliveryMock).not.toHaveBeenCalled();
+          expectNoEffect(providerEffect, onExecutionStarted, h.dispatchCronDeliveryMock);
         }
       } finally {
         cancellation.abort();

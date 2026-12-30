@@ -1,9 +1,15 @@
 import type { ChildProcess, Serializable, SpawnOptions } from "node:child_process";
 import type { Duplex } from "node:stream";
+import { stripNodeStartupHooks } from "../../../node-runtime-env.mjs";
 import { formatChildRuntimeSpawnWarning } from "../../infra/child-runtime-viability.js";
-import { resolveRuntimeWorkerArgv } from "../../infra/runtime-worker-url.js";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerEnv,
+} from "../../infra/runtime-worker-url.js";
 import { resolveLaunchableNodePath } from "../../infra/stable-node-path.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { prepareAgentCoreDumpLimit } from "../linux-core-dump.js";
+import type { ProcessExecutionIntent } from "../linux-exec-cgroup.js";
 import { withChildProcessOperation } from "../spawn-diagnostics.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
 import { spawnProcess } from "../spawn-utils.js";
@@ -28,7 +34,6 @@ export function createServiceChildControlSender(params: {
       { type: payload.type, generation: params.generation, sequence: params.nextSequence() },
       payload,
     );
-    // Failed startup releases launch custody only after confirmed containment cleanup.
     const settlement = initiate ? params.startup.catch(() => params.cleanup) : undefined;
     void settlement?.catch(() => {});
     if (params.useWindowsJobAnchor) {
@@ -44,24 +49,40 @@ export function createServiceChildControlSender(params: {
         reject(new Error("service child control pipe is closed"));
         return;
       }
-      const launch = () =>
-        control.write(encodeServiceChildMessage(message), "utf8", (error) => {
+      let launched = false;
+      const launch = () => {
+        launched = true;
+        return control.write(encodeServiceChildMessage(message), "utf8", (error) => {
           if (error) {
             reject(error);
           } else {
             resolve();
           }
         });
-      if (initiate) {
-        initiate(launch, settlement);
-      } else {
+      };
+      if (!initiate) {
         launch();
+        return;
+      }
+      try {
+        initiate(launch, settlement);
+      } catch (error) {
+        if (launched) {
+          throw error;
+        }
+        reject(new ServiceChildLaunchNotInitiatedError(error));
       }
     });
   };
 }
 
-/** Admit the target command when its final frame enters native IPC, after any broker queue. */
+export class ServiceChildLaunchNotInitiatedError extends Error {
+  constructor(cause: unknown) {
+    super(String(cause), { cause });
+    this.name = "ServiceChildLaunchNotInitiatedError";
+  }
+}
+
 function initiateServiceChildRelay(
   child: ChildProcess,
   message: Serializable,
@@ -115,12 +136,14 @@ function createServiceChildCleanup() {
   };
 }
 
-/** Publish cleanup ownership before waiting for the broker's pipe and IPC handoff. */
 export function spawnServiceChildRelay(params: {
+  executionIntent?: ProcessExecutionIntent;
+  sandboxTransport?: true;
   workerUrl: URL;
   stdio: SpawnOptions["stdio"];
   env: NodeJS.ProcessEnv;
   detached: boolean;
+  nativeProcessOwner?: string;
   onSpawnCleanup?: (completion: Promise<void>) => void;
 }): {
   child: ChildProcess;
@@ -128,31 +151,47 @@ export function spawnServiceChildRelay(params: {
   transportReady: Promise<void> | undefined;
 } {
   const executable = resolveLaunchableNodePath();
+  const limited = prepareAgentCoreDumpLimit(
+    executable,
+    resolveRuntimeWorkerArgv(params.workerUrl, executable),
+    params.executionIntent,
+  );
   const child = withChildProcessOperation(
     "service.relay",
-    () =>
-      spawnProcess(executable, resolveRuntimeWorkerArgv(params.workerUrl, executable), {
+    () => {
+      const env = resolveRuntimeWorkerEnv(params.workerUrl, params.env);
+      if (env.NODE_OPTIONS !== undefined) {
+        env.NODE_OPTIONS = stripNodeStartupHooks(env.NODE_OPTIONS);
+      }
+      if (params.nativeProcessOwner === params.workerUrl.href) {
+        delete env.BUN_BE_BUN;
+      }
+      return spawnProcess(limited.command, limited.args, {
         stdio: params.stdio,
+        sandboxTransport: params.sandboxTransport,
         detached: params.detached,
         windowsHide: true,
-        env: params.env,
-      }),
+        env,
+      });
+    },
     "default",
   );
   const cleanup = createServiceChildCleanup();
   params.onSpawnCleanup?.(cleanup.promise);
   let transportReady: Promise<void> | undefined;
   if (child instanceof BrokerChild) {
-    transportReady = child.ready().catch((error: unknown) => {
-      if (error instanceof Error) {
-        error.message = formatChildRuntimeSpawnWarning(error) ?? error.message;
+    transportReady = child.ready().catch(async (error: unknown) => {
+      if (child.notStarted) {
+        cleanup.completion.resolve();
+      } else {
+        cleanup.completion.reject(error);
       }
-      cleanup.completion.reject(error);
+      if (error instanceof Error) {
+        error.message = (await formatChildRuntimeSpawnWarning(error)) ?? error.message;
+      }
       throw error;
     });
   } else if (child.pid === undefined) {
-    // Native spawn failures can lack stdio entirely. Join Node's close before
-    // releasing the no-process cleanup owner, and preserve its original errno.
     const closed = new Promise<void>((resolve) => {
       child.once("close", () => resolve());
     });
@@ -161,7 +200,7 @@ export function spawnServiceChildRelay(params: {
     }).then(async (error) => {
       await closed;
       cleanup.completion.resolve();
-      error.message = formatChildRuntimeSpawnWarning(error) ?? error.message;
+      error.message = (await formatChildRuntimeSpawnWarning(error)) ?? error.message;
       throw error;
     });
   }

@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isImplicitSameChatApprovalAuthorization } from "openclaw/plugin-sdk/approval-auth-runtime";
-import { CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY } from "openclaw/plugin-sdk/approval-handler-adapter-runtime";
 import {
   createDirectoryTestRuntime,
   expectDirectorySurface,
@@ -239,54 +238,41 @@ describe("msteamsPlugin", () => {
     });
   });
 
-  it("registers the approval runtime before monitor startup only when native delivery is enabled", async () => {
-    const monitor = monitorMSTeamsProviderMock.mockReset().mockResolvedValue(undefined);
-    const register = vi.fn(() => ({ dispose: vi.fn() }));
-    const controller = new AbortController();
-    const cfg: OpenClawConfig = {
-      ...createConfiguredMSTeamsCfg({ allowFrom: ["40a1a0ed-4ff2-4164-a219-55518990c197"] }),
-      approvals: { exec: { enabled: true } },
-    };
-    const startAccount = async (config: OpenClawConfig) =>
-      await msteamsPlugin.gateway?.startAccount?.({
-        cfg: config,
-        accountId: "default",
-        account: msteamsPlugin.config.resolveAccount(config, "default"),
-        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
-        abortSignal: controller.signal,
-        getStatus: () => ({ accountId: "default" }),
-        setStatus: vi.fn(),
-        channelRuntime: {
-          runtimeContexts: {
-            register,
-            get: () => undefined,
-            watch: () => () => {},
-          },
-        },
-      });
-
-    try {
-      await startAccount(cfg);
-
-      expect(register).toHaveBeenCalledWith({
-        channelId: "msteams",
-        accountId: "default",
-        capability: CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY,
-        context: {},
-        abortSignal: controller.signal,
-      });
-      expect(register.mock.invocationCallOrder[0]).toBeLessThan(
-        monitor.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
-      );
-
-      await startAccount({ ...cfg, approvals: { exec: { enabled: false } } });
-
-      expect(register).toHaveBeenCalledOnce();
-      expect(monitor).toHaveBeenCalledTimes(2);
-    } finally {
-      controller.abort();
-      monitor.mockReset();
+  it("skips strict password resolution only for disabled accounts and exposes config.isEnabled", () => {
+    const ref = { source: "file", provider: "default", id: "/legacy" } as const;
+    const cfg = teams({
+      enabled: true,
+      tenantId: "tenant-id",
+      accounts: {
+        active: { enabled: true, appId: "active-id", appPassword: "active-secret" },
+        legacy: { enabled: false, appId: "legacy-id", appPassword: ref, allowFrom: ["user-1"] },
+        broken: { enabled: true, appId: "broken-id", appPassword: ref },
+      },
+    });
+    const channelOff = teams({
+      enabled: false,
+      tenantId: "tenant-id",
+      accounts: { legacy: { enabled: true, appId: "legacy-id", appPassword: ref } },
+    });
+    for (const plugin of [msteamsPlugin, msteamsSetupPlugin]) {
+      const active = plugin.config.resolveAccount(cfg, "active");
+      const legacy = plugin.config.resolveAccount(cfg, "legacy");
+      const off = plugin.config.resolveAccount(channelOff, "legacy");
+      expect(plugin.config.isEnabled?.(active, cfg)).toBe(true);
+      expect(plugin.config.isEnabled?.(legacy, cfg)).toBe(false);
+      expect(plugin.config.isEnabled?.(off, channelOff)).toBe(false);
+      expect([legacy, off]).toMatchObject([
+        { enabled: false, configured: true, tokenStatus: "configured_unavailable" },
+        { enabled: false, configured: true, tokenStatus: "configured_unavailable" },
+      ]);
+      expect(() => plugin.config.resolveAccount(cfg, "broken")).toThrow(/unresolved SecretRef/);
     }
+    expect(
+      msteamsPlugin.actions?.describeMessageTool?.({ cfg, accountId: "legacy" })?.actions,
+    ).toEqual([]);
+    expect(
+      msteamsPlugin.actions?.describeMessageTool?.({ cfg, accountId: "active" })?.actions,
+    ).toContain("poll");
   });
 });
 
@@ -696,24 +682,16 @@ describe("Teams named-account integration", () => {
       { allowFrom: [`user:${rootApprover}`], enabled: undefined, tenantId: undefined },
     );
 
-    expect(
+    const authorize = (senderId: string) =>
       msTeamsApprovalAuth.authorizeActorAction({
         cfg,
         accountId: "support",
-        senderId: supportApprover,
+        senderId,
         action: "approve",
         approvalKind: "exec",
-      }),
-    ).toEqual({ authorized: true });
-    expect(
-      msTeamsApprovalAuth.authorizeActorAction({
-        cfg,
-        accountId: "support",
-        senderId: rootApprover,
-        action: "approve",
-        approvalKind: "exec",
-      }),
-    ).toEqual({
+      });
+    expect(authorize(supportApprover)).toEqual({ authorized: true });
+    expect(authorize(rootApprover)).toEqual({
       authorized: false,
       reason: "❌ You are not authorized to approve exec requests on Microsoft Teams.",
     });

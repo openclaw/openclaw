@@ -5,7 +5,9 @@ import type { GatewayConnectionTransport } from "./connection-transport.js";
 import type { installGatewayDeflateCodec } from "./ws-compression.js";
 import { recordGatewayWsEvent } from "./ws-connection-diagnostics.js";
 
-/** Own outbound compression and socket batching for every frame. */
+const rawHeaders = new WeakMap<Buffer | SerializedGatewayFrame, Buffer>();
+const compressedHeaders = new WeakMap<Buffer | SerializedGatewayFrame, Buffer>();
+
 export function createGatewayWebSocketTransport(
   socket: WebSocket,
   stream: Socket,
@@ -17,8 +19,10 @@ export function createGatewayWebSocketTransport(
   let batch: { chunks: Uint8Array[]; callbacks: ((error?: Error | null) => void)[] } | undefined;
   let pendingBytes = 0;
   let batched = false;
-  // Pinned Bun HTTP sockets disable _writev. Keep one copy per burst there;
-  // replacing _writev itself could consume Bun's queued HTTP response operations.
+  const uncorkBatch = () => {
+    batched = false;
+    stream.uncork();
+  };
   if (!nativeWritev) {
     stream.write = (
       chunk: string | Uint8Array,
@@ -45,6 +49,9 @@ export function createGatewayWebSocketTransport(
     },
     get bufferedAmount() {
       return socket.bufferedAmount + pendingBytes;
+    },
+    get bytesWritten() {
+      return stream.bytesWritten;
     },
     acceptsDeflatedSegments: compression?.acceptsDeflatedSegments ?? false,
     recordEventSent(event, frame, sessionEvent, presenceMode, wireBytes) {
@@ -78,10 +85,7 @@ export function createGatewayWebSocketTransport(
       if (!batched) {
         batched = true;
         stream.cork();
-        process.nextTick(() => {
-          batched = false;
-          stream.uncork();
-        });
+        process.nextTick(uncorkBatch);
       }
     },
     send(
@@ -97,15 +101,18 @@ export function createGatewayWebSocketTransport(
         const payload = compressed ?? encoded;
         const bytes = payload.byteLength;
         const segments = payload instanceof SerializedGatewayFrame ? payload.segments : [payload];
-        // Complete server text frames are unmasked. Encode only their RFC 6455
-        // header so the native writev queue can borrow the immutable payload segments.
-        const header = Buffer.allocUnsafe(bytes < 126 ? 2 : bytes < 65536 ? 4 : 10);
-        header[0] = compressed ? 0xc1 : 0x81;
-        header[1] = bytes < 126 ? bytes : bytes < 65536 ? 126 : 127;
-        if (header.length === 4) {
-          header.writeUInt16BE(bytes, 2);
-        } else if (header.length === 10) {
-          header.writeBigUInt64BE(BigInt(bytes), 2);
+        const headers = compressed ? compressedHeaders : rawHeaders;
+        let header = headers.get(payload);
+        if (!header) {
+          header = Buffer.allocUnsafe(bytes < 126 ? 2 : bytes < 65536 ? 4 : 10);
+          header[0] = compressed ? 0xc1 : 0x81;
+          header[1] = bytes < 126 ? bytes : bytes < 65536 ? 126 : 127;
+          if (header.length === 4) {
+            header.writeUInt16BE(bytes, 2);
+          } else if (header.length === 10) {
+            header.writeBigUInt64BE(BigInt(bytes), 2);
+          }
+          headers.set(payload, header);
         }
         if (!nativeWritev && !batch) {
           stream.write(
@@ -127,8 +134,6 @@ export function createGatewayWebSocketTransport(
         stream.uncork();
         return bytes;
       }
-      // Supported codecs never enter ws's async compression queue: ping, close,
-      // raw frames and compressed frames all retain the native stream's FIFO.
       socket.send(
         encoded instanceof SerializedGatewayFrame ? encoded.toBuffer() : encoded,
         { binary: false, compress: compression === undefined },

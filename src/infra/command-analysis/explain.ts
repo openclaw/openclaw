@@ -1,5 +1,3 @@
-// Command-analysis display helpers turn parsed command policy data into small
-// warning summaries for approval surfaces without loading the rich parser path.
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { CommandRisk } from "../command-explainer/types.js";
 import type { ExecCommandSegment } from "../exec-approvals-analysis.js";
@@ -13,7 +11,6 @@ export type CommandExplanationSummary = {
   warningLines: string[];
 };
 
-// Risk labels keep warnings readable without exposing full command payloads.
 function riskLabel(risk: CommandRisk): string {
   switch (risk.kind) {
     case "inline-eval":
@@ -76,7 +73,7 @@ export async function resolveCommandAnalysisSummaryForDisplay(params: {
     if (!Array.isArray(params.commandArgv) || params.commandArgv.length === 0) {
       return null;
     }
-    const analysis = analyzeArgvCommand({
+    const analysis = await analyzeArgvCommand({
       argv: params.commandArgv,
       cwd: params.cwd ?? undefined,
     });

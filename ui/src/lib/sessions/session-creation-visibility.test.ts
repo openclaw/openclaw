@@ -3,11 +3,8 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import {
-  createGatewayHarness,
-  createTestSessionCapability,
-  sessionsResult,
-} from "./session-capability.test-support.ts";
+import { sessionsResult } from "./session-capability.test-support.ts";
+import { sessionRpcHarness } from "./session-rpc.test-support.ts";
 
 it.each(["local", "event"] as const)(
   "shows %s-created sessions independently of primary reconciliation, pacing only remote events",
@@ -27,26 +24,24 @@ it.each(["local", "event"] as const)(
       updatedAt: 2,
     };
     let committed = false;
-    const client = createTestGatewayClient(async (method, raw) => {
-      if (method === "sessions.create") {
-        committed = true;
-        return { key: created.key, entry: created };
-      }
-      if (method === "sessions.subscribe") {
-        return { subscribed: true };
-      }
-      if (method !== "sessions.list") {
-        throw new Error("Unexpected request: " + method);
-      }
-      const params = raw as { ownerId?: string; involvingMe?: boolean; search?: string };
-      if (committed && !params.ownerId && !params.involvingMe && !params.search) {
-        return primary.promise;
-      }
-      const rows = committed && !params.search ? [created, old] : [old];
-      return sessionsResult(rows, committed ? 2 : 1);
-    });
-    const { gateway, emitEvent } = createGatewayHarness(client);
-    const sessions = createTestSessionCapability(gateway);
+    const { sessions, changed } = sessionRpcHarness(
+      {
+        "sessions.create": () => {
+          committed = true;
+          return { key: created.key, entry: created };
+        },
+        "sessions.subscribe": () => ({ subscribed: true }),
+        "sessions.list": (raw) => {
+          const params = raw as { ownerId?: string; involvingMe?: boolean; search?: string };
+          if (committed && !params.ownerId && !params.involvingMe && !params.search) {
+            return primary.promise;
+          }
+          const rows = committed && !params.search ? [created, old] : [old];
+          return sessionsResult(rows, committed ? 2 : 1);
+        },
+      },
+      createTestGatewayClient,
+    );
     const queries = [{ ownerId: "viewer" }, { involvingMe: true }, { search: "older" }];
     const stops = queries.map((query) => sessions.subscribeList(query, () => {}));
     try {
@@ -58,11 +53,7 @@ it.each(["local", "event"] as const)(
         await sessions.createResult({ agentId: "main" }, { reconciliation: "background" });
       } else {
         committed = true;
-        emitEvent({
-          type: "event",
-          event: "sessions.changed",
-          payload: { sessionKey: created.key, reason: "create", session: created },
-        });
+        changed({ sessionKey: created.key, reason: "create", session: created });
       }
       await vi.advanceTimersByTimeAsync(origin === "local" ? 0 : 5_000);
       for (const query of queries.slice(0, 2)) {

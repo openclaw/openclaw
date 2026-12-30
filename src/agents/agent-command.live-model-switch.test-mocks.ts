@@ -38,15 +38,17 @@ export function createTestThinkingPolicy(state: {
     isThinkingLevelSupported: (args: unknown) => state.isThinkingLevelSupportedMock(args),
     resolveSupportedThinkingLevel: (args: { level?: string }) =>
       state.resolveSupportedThinkingLevelMock(args),
-    resolveThinkingSelectionForModel: (args: { level?: string }) => {
-      const requestedLevel = args.level ?? state.resolveThinkingDefaultMock(args);
-      const policy = { ...args, level: requestedLevel };
-      return {
-        requestedLevel,
-        level: state.resolveSupportedThinkingLevelMock(policy),
-        supported: state.isThinkingLevelSupportedMock(policy),
-      };
-    },
+    prepareThinkingPolicy: (args: object) => ({
+      select: (level?: string) => {
+        const requestedLevel = level ?? state.resolveThinkingDefaultMock(args);
+        const policy = { ...args, level: requestedLevel };
+        return {
+          requestedLevel,
+          level: state.resolveSupportedThinkingLevelMock(policy),
+          supported: state.isThinkingLevelSupportedMock(policy),
+        };
+      },
+    }),
     supportsXHighThinking: () => false,
   };
 }
@@ -55,11 +57,12 @@ export function createTestAgentScope(
   params: {
     hasLegacyAutoFallbackWithoutOriginMock: (entry: unknown) => boolean;
     resolveAutoFallbackPrimaryProbeMock: (params: unknown) => unknown;
-    resolveEffectiveModelFallbacksMock: (...args: unknown[]) => unknown;
   },
   native: Pick<
     typeof import("./agent-scope.js"),
-    "resolveAgentModelFallbacksOverride" | "resolveSubagentSpawnModelFallbacksOverride"
+    | "resolveAgentModelFallbacksOverride"
+    | "resolveSessionAgentIds"
+    | "resolveSubagentSpawnModelFallbacksOverride"
   >,
 ) {
   return {
@@ -69,7 +72,6 @@ export function createTestAgentScope(
     entryMatchesAutoFallbackPrimaryProbe: () => true,
     hasLegacyAutoFallbackWithoutOrigin: (entry: unknown) =>
       params.hasLegacyAutoFallbackWithoutOriginMock(entry),
-    hasSessionAutoModelFallbackProvenance: () => false,
     listAgentEntries: () => [],
     listAgentIds: () => ["default"],
     markAutoFallbackPrimaryProbe: vi.fn(),
@@ -83,8 +85,7 @@ export function createTestAgentScope(
       return typeof raw === "string" ? raw : raw?.primary;
     },
     resolveDefaultAgentId: () => "default",
-    resolveEffectiveModelFallbacks: params.resolveEffectiveModelFallbacksMock,
-    resolveSessionAgentIds: () => ({ defaultAgentId: "default", sessionAgentId: "default" }),
+    resolveSessionAgentIds: native.resolveSessionAgentIds,
     resolveSessionAgentId: () => "default",
     resolveAgentSkillsFilter: () => undefined,
     resolveAgentWorkspaceDir: () => "/tmp/workspace",

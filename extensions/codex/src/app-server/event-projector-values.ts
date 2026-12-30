@@ -14,7 +14,6 @@ export type CodexProviderRefusal = {
   nativeTurnId?: string;
 };
 
-/** Decode app-server v2 findings with the Codex UI's UTF-8 limits; never truncate a steer. */
 function readCodexMisalignmentReview(value: unknown) {
   if (!isJsonObject(value)) {
     return undefined;
@@ -39,7 +38,6 @@ function readCodexMisalignmentReview(value: unknown) {
   };
 }
 
-/** Project only Codex's explicit refusal contracts; other policy errors retain their own paths. */
 export function readCodexProviderRefusal(
   message: string | undefined,
   codexErrorInfo: JsonValue | null | undefined,

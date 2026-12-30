@@ -49,6 +49,7 @@ it("returns the upstream seed to every joined catalog Continue request", async (
     api,
     bindingStore,
     control: { forRequest },
+    getPluginConfig: () => ({ supervision: { enabled: true } }),
     getRuntimeConfig: () => config,
   });
   const provider = getProvider();
@@ -72,7 +73,6 @@ it("returns the upstream seed to every joined catalog Continue request", async (
     const second = provider.continueSession(request);
     pending.push(second);
     await vi.waitFor(() => expect(forRequest).toHaveBeenCalledTimes(2));
-    // Both requests have bound their source; drain the cached module-import continuation.
     await immediate();
     readGate.resolve();
     const expected = {

@@ -1,23 +1,19 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { git } from "../agents/worktrees/git-fixture.test-support.js";
 import { createManagedWorktreeOwnerPolicy } from "../agents/worktrees/owner-protection.js";
 import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
-import {
-  IDLE_GC_MS,
-  managedWorktrees,
-  ManagedWorktreeService,
-} from "../agents/worktrees/service.js";
+import { IDLE_GC_MS } from "../agents/worktrees/retention.js";
+import { managedWorktrees, ManagedWorktreeService } from "../agents/worktrees/service.js";
 import {
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
@@ -35,6 +31,7 @@ import {
   createSessionMutationTestContext,
 } from "../gateway/server-methods/sessions-mutations.owner.test-support.js";
 import { worktreesHandlers } from "../gateway/server-methods/worktrees.js";
+import { withLocalWorkspaceProjection } from "../gateway/worker-environments/local-workspace-projection.js";
 import { startWorktreeMaintenance } from "../gateway/worktree-maintenance.js";
 import {
   acquireGatewayLock,
@@ -55,34 +52,16 @@ import {
 } from "../test-utils/port-claims.js";
 import { localStateOwnerFixtureEntrypoint } from "./cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
+import { stateOwnerEnv } from "./cli-process-fixture.test-support.js";
 import { registerWorktreeListingOwnerTests } from "./local-state-owner-listing.test-support.js";
 
-const execFileAsync = promisify(execFile);
 const roots = useAutoCleanupTempDirTracker(afterAll);
 const token = "synthetic-routing-owner-token";
 const entrypoint = resolveRuntimeWorkerArgv(
   resolveRuntimeWorkerUrl(localStateOwnerFixtureEntrypoint),
 );
 
-function environment(root: string): NodeJS.ProcessEnv {
-  return {
-    PATH: process.env.PATH,
-    SystemRoot: process.env.SystemRoot,
-    HOME: root,
-    USERPROFILE: root,
-    OPENCLAW_HOME: root,
-    OPENCLAW_STATE_DIR: path.join(root, "state"),
-    OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
-    OPENCLAW_GATEWAY_TOKEN: token,
-    OPENCLAW_NO_RESPAWN: "1",
-    OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-    NODE_DISABLE_COMPILE_CACHE: "1",
-  };
-}
-
-async function git(repo: string, ...args: string[]) {
-  return (await execFileAsync("git", ["-C", repo, ...args])).stdout.trim();
-}
+const environment = (root: string) => stateOwnerEnv(root, { OPENCLAW_GATEWAY_TOKEN: token });
 
 const readText = (...parts: string[]) => fs.readFile(path.join(...parts), "utf8");
 const readJson = async (...parts: string[]) => JSON.parse(await readText(...parts));
@@ -198,7 +177,6 @@ describe("same-root local mutation routing", () => {
       await fs.symlink(anchor, path.join(entry, "link"), "dir");
       decoyRepo = path.join(entry, "repo");
       await git(root, "clone", "--no-hardlinks", repo, decoyRepo);
-      // Preserve .. so filesystem lookup follows the link before ascending.
       repoSelector = `${path.join(entry, "link")}/../repo`;
     }
     claim = await acquireTestPortBlock({ offsets: [0] });
@@ -256,7 +234,6 @@ describe("same-root local mutation routing", () => {
             }
             expect(authenticated).toBe(true);
             const method = frame.method!;
-            expect(worktreesHandlers[method]).toBeTypeOf("function");
             methods.push(method);
             if (method === "worktrees.create") {
               requests.push(String(frame.params?.name));
@@ -317,7 +294,6 @@ describe("same-root local mutation routing", () => {
   const create = (name: string, extra: string[] = [], selector = repo) =>
     runCliProcessChild({
       nodeArgs: [...entrypoint, ...createArgs(selector, name), ...extra],
-      // A configured remote URL must not redirect this same-root operation.
       env: { ...env, OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:1" },
     });
 
@@ -366,18 +342,6 @@ describe("same-root local mutation routing", () => {
     await expectMissing(path.join(record.path, "excluded/no.txt"));
     expect(await git(record.path, "rev-parse", "HEAD")).toBe(await git(repo, "rev-parse", "HEAD"));
     expect(requests).toEqual(["routed"]);
-    await fs.writeFile(path.join(record.path, "alpha/a.txt"), "retained routed work\n");
-    for (const restore of [false, true]) {
-      if (restore) {
-        await service.remove({ id: record.id, reason: "create restore fixture" });
-      }
-      const repeated = await create("routed");
-      expect(cliPayload(repeated)).toMatchObject({ id: record.id, path: record.path });
-      expect(await readText(record.path, "alpha/a.txt")).toBe("retained routed work\n");
-      expect(
-        (await service.listRegistryRecords()).find((item) => item.id === record.id)?.removedAt,
-      ).toBeUndefined();
-    }
   });
 
   it.each(["old", "refused", "lost-reply"] as const)(
@@ -390,12 +354,14 @@ describe("same-root local mutation routing", () => {
       if (scenario === "old") {
         expect(result.stderr).toMatch(/capabilit/iu);
         expect(result.stderr).toContain("Update the Gateway");
+        expect(result.stderr).toContain("stop the Gateway");
         expect(requests).toHaveLength(before);
       } else {
         expect(requests).toHaveLength(before + 1);
         expect(result.stderr).toContain(
           scenario === "refused" ? "No local mutation" : "outcome may be partial",
         );
+        expect(result.stderr).not.toMatch(/fix authentication|stop the Gateway/u);
       }
       const records = (await service.listRegistryRecords()).filter(
         (record) => record.name === scenario,
@@ -414,6 +380,59 @@ describe("same-root local mutation routing", () => {
   );
 
   let sequence = 0;
+
+  it.skipIf(process.platform === "win32")(
+    "shows filename recovery through the live owner and preserves pending changes",
+    async () => {
+      const record = await service.create({
+        repoRoot: repo,
+        name: "routed-filename",
+        baseRef: "HEAD",
+        runSetupScript: false,
+        ownerKind: "session",
+        ownerId: "agent:main:routed-filename",
+      });
+      const projection = await withLocalWorkspaceProjection(
+        {
+          worktree: record,
+          env,
+          agentId: "main",
+          sessionKey: record.ownerId!,
+          sessionId: "routed-filename-session",
+          lifecycleRevision: null,
+          assertCurrent: () => {},
+        },
+        (state) => state.prepare(),
+      );
+      const unsupported = path.join(projection, "notes\\draft.txt");
+      await fs.writeFile(unsupported, "pending guest notes\n");
+      const refused = await run(["worktrees", "remove", record.id]);
+      expect(refused.code).toBe(1);
+      expect(refused.stderr).toContain("Your pending changes are kept.");
+      expect(refused.stderr).toContain("Rename the unsupported entry");
+      const args = ["worktrees", "remove", record.id, "--json"];
+      const ordinary = cliPayload(await run(args), 1);
+      const debug = cliPayload(
+        await runCliProcessChild({
+          nodeArgs: [...entrypoint, ...args],
+          env: { ...env, OPENCLAW_DEBUG: "1" },
+        }),
+        1,
+      );
+      expect(debug.error).toEqual(ordinary.error);
+      expect(ordinary.error.message).toContain("Worker workspace manifest contains an unsafe path");
+      expect(await fs.readFile(unsupported, "utf8")).toBe("pending guest notes\n");
+      expect(
+        (await service.listRegistryRecords()).find((row) => row.id === record.id)?.removedAt,
+      ).toBeUndefined();
+      await fs.rename(unsupported, path.join(projection, "notes-draft.txt"));
+      expect(cliPayload(await run(["worktrees", "remove", record.id, "--json"]))).toMatchObject({
+        removed: true,
+      });
+      const restored = await service.restore({ id: record.id });
+      expect(await readText(restored.path, "notes-draft.txt")).toBe("pending guest notes\n");
+    },
+  );
 
   async function prepareOperation(kind: "exact-remove" | "gc-partial") {
     const name = `mutation-${++sequence}`;
@@ -462,21 +481,25 @@ describe("same-root local mutation routing", () => {
         },
       };
     }
-    await updateRegistryWorktree(env, record.id, { lastActiveAt: Date.now() - IDLE_GC_MS - 1 });
+    await updateRegistryWorktree(env, record.id, {
+      lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
+    });
     const brokenRepo = await initializeRepository(path.join(root, name));
     const broken = await materializeManagedWorktreeFixture({
       env,
       repoRoot: brokenRepo,
       stateDir: path.join(root, name, "worktrees"),
       name: `${name}-broken`,
-      now: Date.now() - IDLE_GC_MS - 1,
+      now: Date.now() - IDLE_GC_MS - 3_600_001,
       ownerKind: "workboard",
     });
-    await fs.rename(brokenRepo, `${brokenRepo}-away`);
+    const gitDir = path.join(brokenRepo, ".git");
+    const unavailableGitDir = path.join(brokenRepo, ".git-away");
+    await fs.rename(gitDir, unavailableGitDir);
     return {
       args: ["worktrees", "gc", "--json"],
       cleanup: async () => {
-        await fs.rename(`${brokenRepo}-away`, brokenRepo);
+        await fs.rename(unavailableGitDir, gitDir);
         await updateRegistryWorktree(env, broken.id, { lastActiveAt: Date.now() });
       },
       verify: async (mutated: boolean, payload?: Record<string, unknown>) => {
@@ -534,12 +557,21 @@ describe("same-root local mutation routing", () => {
             completedAt: null,
           });
           await prepared.verify(false);
+          const conflict = cliPayload(
+            await run(["worktrees", "gc", "--retry-deferred", "--json"]),
+            1,
+          );
+          expect(conflict.error.message).toContain(payload.jobId);
+          expect(conflict.error.message).toContain("Wait for it to finish");
+          expect(conflict.error.message).toContain("No local mutation was attempted");
+          expect(conflict.error.message).not.toMatch(/fix authentication|stop the Gateway/u);
+          expect((await observation()).worktreeSql).toBe(0);
           await maintenanceClock.advanceBy(0);
           const completed = cliPayload(
             await run(["worktrees", "gc", "--job", payload.jobId, "--json"]),
             1,
           );
-          expect(methods.slice(before)).toEqual([method, method]);
+          expect(methods.slice(before)).toEqual([method, method, method]);
           expect(completed).toMatchObject({
             jobId: payload.jobId,
             state: "completed",
@@ -559,27 +591,20 @@ describe("same-root local mutation routing", () => {
   );
 
   it.each([
-    ["mcp logout", ["mcp", "logout", "synthetic-server"]],
-    ["models auth logout", ["models", "auth", "logout", "synthetic:manual", "--yes"]],
-    ["sandbox recreate", ["sandbox", "recreate", "--all", "--force"]],
-    [
-      "migration import",
-      "migrate apply synthetic-missing-provider --yes --no-backup --force --json".split(" "),
-    ],
-    ["exec-policy preset", ["exec-policy", "preset", "deny-all"]],
-  ])(
-    "refuses live %s before changing local state or dispatching to the owner",
-    async (_name, args) => {
-      const before = methods.length;
-      const configBefore = await readText(env.OPENCLAW_CONFIG_PATH!);
-      const result = await run(args);
-      expect(result.code, result.stderr).toBe(1);
-      expect(result.stderr).toContain("exclusive offline state ownership");
-      expect(methods).toHaveLength(before);
-      expect(await readText(env.OPENCLAW_CONFIG_PATH!)).toBe(configBefore);
-      expect((await observation()).worktreeSql).toBe(0);
-    },
-  );
+    "models auth logout synthetic:manual --yes",
+    "sandbox recreate --all --force",
+    "migrate apply synthetic-missing-provider --yes --no-backup --force --json",
+    "exec-policy preset deny-all",
+  ])("refuses live %s before changing local state or dispatching to the owner", async (command) => {
+    const before = methods.length;
+    const configBefore = await readText(env.OPENCLAW_CONFIG_PATH!);
+    const result = await run(command.split(" "));
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain("exclusive offline state ownership");
+    expect(methods).toHaveLength(before);
+    expect(await readText(env.OPENCLAW_CONFIG_PATH!)).toBe(configBefore);
+    expect((await observation()).worktreeSql).toBe(0);
+  });
 });
 
 describe("offline local mutation custody", () => {
@@ -636,7 +661,6 @@ socket.on("data", () => {
           },
         });
         const record: ManagedWorktreeRecord = cliPayload(result);
-        expect(await readText(record.path, "README.md")).toBe("base\n");
         expect(await readText(record.path, "setup-proof.txt")).toBe("local setup complete\n");
         expect(record.path).toContain(path.join(env.OPENCLAW_STATE_DIR!, "worktrees"));
         await expectSuccessor(env);

@@ -3,16 +3,19 @@
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type {
-  ControlUiHost,
   ControlUiReplacement,
   ControlUiSurface,
 } from "../../../../src/plugin-sdk/control-ui.js";
+import { SESSION_REFRESH_GUIDANCE } from "../../../../src/shared/run-failure-notice.js";
+import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
 import {
   createApplicationContextProvider,
   createApplicationGateway,
 } from "../../test-helpers/application-context.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
+import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { resetComposerFixture } from "./chat-composer.test-support.ts";
@@ -21,12 +24,12 @@ import { createChatProps } from "./chat-view.test-helpers.ts";
 import { ChatView, type ChatProps } from "./chat-view.tsx";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { questionPanelIn } from "./components/chat-question-card.test-support.ts";
+import "../../plugins/control-ui-view.solid.tsx";
+import "../../plugins/control-ui-contributions.solid.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
-import "../../plugins/control-ui-view.solid.tsx";
-import "../../plugins/control-ui-contributions.solid.tsx";
 
 const fontsDescriptor = Object.getOwnPropertyDescriptor(document, "fonts");
 beforeEach(() => {
@@ -41,11 +44,7 @@ afterEach(async () => {
   resetChatViewState();
   resetTranscriptTestDom();
   await resetComposerFixture();
-  if (fontsDescriptor) {
-    Object.defineProperty(document, "fonts", fontsDescriptor);
-  } else {
-    Reflect.deleteProperty(document, "fonts");
-  }
+  restorePropertyDescriptor(document, "fonts", fontsDescriptor);
 });
 
 function createPluginChat(
@@ -54,14 +53,7 @@ function createPluginChat(
 ) {
   installTranscriptDomMocks();
   const lifetime = new AbortController();
-  const pluginHost = {
-    signal: lifetime.signal,
-    sessions: {},
-    agents: {},
-    navigation: {},
-    ui: {},
-    components: {},
-  } as unknown as ControlUiHost;
+  const pluginHost = createInertViewHost(lifetime.signal);
   const reportError = vi.fn();
   const registration = replacement && {
     key: `questions/${replacement.id}`,
@@ -74,6 +66,7 @@ function createPluginChat(
   const listeners = new Set<() => void>();
   const context = {
     gateway: createApplicationGateway().gateway,
+    chatSubmissions: createChatSubmissions(),
     agentSelection: { state: { selectedId: "main" }, subscribe: () => () => undefined },
     plugins: {
       registrations: () => [],
@@ -211,6 +204,9 @@ it.each([
         expect(submit).not.toHaveBeenCalled();
       }
       expect(provider.querySelector("openclaw-chat-question-panel")).toBeNull();
+      expect(count(".agent-chat__composer-combobox textarea")).toBe(
+        mode === "nondelegating" ? 0 : 1,
+      );
       expect(provider.querySelector(".chat-question-summary")?.textContent).toContain(
         action === "submit" ? "New contributors" : "Dismissed",
       );
@@ -272,30 +268,37 @@ it.each(["native", "delegated"] as const)(
     const onRefresh = vi.fn();
     const initial = createChatProps({
       paneId: `mobile-presentation-${mode}`,
+      selectedSession: { key: "agent:main:main", kind: "direct", hasMessages: true },
       mobileComposer: true,
       loading: true,
       draft: "Retain this draft",
-      runError: { summary: "Request interrupted.\nPlease check the conversation." },
+      runError: { summary: SESSION_REFRESH_GUIDANCE },
       onRefresh,
+    });
+    render({ ...initial, runError: null });
+    await waitForSolid(() => {
+      expect(provider.querySelector(".chat-conversation-loading")).not.toBeNull();
     });
     render(initial);
     await waitForSolid(() => {
-      expect(provider.querySelector(".chat-conversation-loading")).not.toBeNull();
-      expect(provider.querySelector(".chat-error--mobile")?.textContent).toContain(
-        "Couldn’t finish this reply",
-      );
+      expect(
+        provider.querySelector(".chat-run-failure-row .chat-run-failure__description")?.textContent,
+      ).toBe(SESSION_REFRESH_GUIDANCE);
     });
     const textarea = provider.querySelector<HTMLTextAreaElement>("textarea")!;
     textarea.setSelectionRange(2, 5);
-    provider.querySelector<HTMLButtonElement>(".chat-error__refresh")!.click();
+    const refresh = () => provider.querySelector<HTMLButtonElement>(".chat-run-failure-row button");
+    await waitForSolid(() => expect(refresh()?.textContent).toBe("Refresh"));
+    refresh()!.click();
     expect(onRefresh).toHaveBeenCalledOnce();
 
+    const notice = provider.querySelector(".chat-run-failure-row");
     render({ ...initial, mobileComposer: false });
     await waitForSolid(() => {
       expect(provider.querySelector(".chat-conversation-loading")).toBeNull();
-      expect(provider.querySelector(".chat-error--mobile")).toBeNull();
-      expect(provider.querySelector(".chat-error")?.textContent).toContain(
-        "Couldn't finish this reply. Check the conversation before trying again.",
+      expect(provider.querySelector(".chat-run-failure-row")).toBe(notice);
+      expect(notice?.querySelector(".chat-run-failure__description")?.textContent).toBe(
+        SESSION_REFRESH_GUIDANCE,
       );
     });
     expect(provider.querySelector("textarea")).toBe(textarea);

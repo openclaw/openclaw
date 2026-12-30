@@ -4,7 +4,6 @@ import { requireNodeSqlite } from "../infra/node-sqlite.js";
 
 type SqlObservationOptions = {
   includeClose?: boolean;
-  /** Observe bound SQL before the caller can dispose its statement. */
   onStatement?: (sql: string) => void;
 };
 
@@ -32,14 +31,44 @@ function mainThreadSqlSpies({ includeClose, onStatement }: SqlObservationOptions
   ];
 }
 
-// Callers retain ownership of assertion timing and restoration.
 export function observeMainThreadSql(options: SqlObservationOptions = {}) {
   return observeSqlCalls(mainThreadSqlSpies(options));
 }
 
-export function observeMainThreadReads() {
+export function expectNoMainThreadSql(run: () => Promise<void>) {
+  return withoutMainThreadSql(run);
+}
+
+export async function withoutMainThreadSql<T>(run: () => Promise<T>): Promise<T> {
+  const sql = observeMainThreadSql();
+  try {
+    const result = await run();
+    sql.expectIdle();
+    return result;
+  } finally {
+    sql.restore();
+  }
+}
+
+export function observeMainThreadReads(
+  onRead?: (sql: string, bindings: readonly unknown[]) => void,
+) {
   return observeSqlCalls(
-    (["all", "get", "iterate"] as const).map((method) => vi.spyOn(StatementSync.prototype, method)),
+    (["all", "get", "iterate"] as const).map((method) => {
+      const original = StatementSync.prototype[method];
+      const spy = vi.spyOn(StatementSync.prototype, method);
+      if (onRead) {
+        spy.mockImplementation(
+          new Proxy(original, {
+            apply(target, receiver: StatementSync, args) {
+              onRead(receiver.sourceSQL, args);
+              return Reflect.apply(target, receiver, args);
+            },
+          }),
+        );
+      }
+      return spy;
+    }),
   );
 }
 

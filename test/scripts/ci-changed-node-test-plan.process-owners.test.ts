@@ -1,33 +1,39 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
-import { resolveTestGitCommits } from "../../.github/actions/git-owner/test-prerequisites.mjs";
-import { resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
-import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import {
-  createSelectedNodeTestShardBundles,
   resolveCanonicalNodeTestConfig,
-  type NodeTestShardGroup,
+  resolveCompleteCanonicalNodeTestConfig,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
+import { spawnNodeEvalSync } from "../../src/test-utils/node-process.js";
 import {
   createChangedNodeTestShards,
   selectedFiles,
-  fullOwnerPlan,
-  expectSameFields,
-  testConfig,
 } from "./ci-changed-node-test-plan.test-support.js";
 
-function pairedPlan<T extends { groups?: NodeTestShardGroup[] }>(input: T[] | null) {
-  const jobs = expectDefined(input, "paired tooling plan");
-  const pairs = jobs.flatMap((job) =>
-    (job.groups ?? []).filter((group) => group.shard_name === "core-tooling-isolated"),
+it("retains the database rollback consumer of factory-created native entrypoints", () => {
+  const shards = createChangedNodeTestShards(
+    ["src/infra/update-physical-database-generations.ts"],
+    {
+      selectionMode: "aggressive",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    },
   );
-  const job = expectDefined(
-    jobs.find((candidate) => candidate.groups?.includes(pairs[0]!)),
-    "paired tooling job",
+  expect(shards).not.toBeNull();
+  expect(selectedFiles(shards)).toContain(
+    "src/cli/update-cli/update-command-database-rollback.test.ts",
   );
-  return { jobs, job, pairs, owner: expectDefined(pairs[0], "paired tooling group") };
-}
+});
+
+it("builds the reconciliation worker when its source changes", () => {
+  const target = "src/config/sessions/session-transcript-reconcile.lifecycle-phases.test.ts";
+  const shards = createChangedNodeTestShards(
+    ["src/config/sessions/session-transcript-reconcile.worker.ts"],
+    { selectionMode: "aggressive", runnerBackend: "github", dedicatedBuildArtifacts: true },
+  );
+  const rows = shards?.filter((row) => selectedFiles([row]).includes(target));
+  expect(rows?.map((row) => row.pretestBuildMode)).toEqual(["runtime"]);
+});
 
 it("keeps the TUI support unit owner without a fallback", () => {
   const target = "src/tui/tui-pty-local-test-support.test.ts";
@@ -45,75 +51,110 @@ it("keeps the TUI support unit owner without a fallback", () => {
   expect(shards?.some((shard) => shard.requiresDist)).toBe(false);
 });
 
-it.each(["blacksmith", "github", "hybrid"])(
-  "retains the complete paired tooling descriptor and job metadata (%s)",
-  (runnerBackend) => {
-    const docker = "test/scripts/docker-build-helper.test.ts";
-    const isolated = "test/plugins/bundled-provider-auth-literal-parity.test.ts";
-    const full = fullOwnerPlan(runnerBackend);
-    const { job: ownerJob, owner } = pairedPlan(full);
-    expect(owner.configs).toEqual([testConfig("tooling-docker"), testConfig("tooling-isolated")]);
-    expect(owner.includePatterns).toBeUndefined();
-    expect(owner.env?.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
-    expect(ownerJob.planConcurrency).toBe(1);
-
-    for (const targets of [
-      [docker],
-      [isolated],
-      [docker, isolated, "test/scripts/docker-e2e-update-suppression.test.ts", docker, isolated],
-      [isolated, "test/scripts/ci-linux-git.test.ts"],
-      [docker, "src/agents/embedded-agent-runner/run/attempt-yield-handoff.test.ts"],
-      [docker, "src/tui/tui-pty-local.e2e.test.ts"],
-    ]) {
-      const {
-        jobs: selected,
-        job: selectedJob,
-        pairs,
-      } = pairedPlan(createSelectedNodeTestShardBundles(targets, { runnerBackend }));
-      expect(pairs).toEqual([owner]);
-      const { job: changedJob, pairs: changedPairs } = pairedPlan(
-        createChangedNodeTestShards(targets, { runnerBackend }),
-      );
-      expect(changedPairs).toEqual([owner]);
-      expectSameFields(changedJob, ownerJob, [
-        "env",
-        "runner",
-        "planConcurrency",
-        "pretestBuildMode",
-        "timeoutMinutes",
-      ]);
-      expect(selectedJob).toEqual({
-        ...ownerJob,
-        checkName: `checks-node-changed-${ownerJob.shardName}`,
-        shardName: `changed-${ownerJob.shardName}`,
-        groups: [owner],
-        predictedSeconds: expect.any(Number),
-        predictedTestSeconds: selectedJob.predictedSeconds,
-      });
-      expect(selectedJob.predictedSeconds).toBeGreaterThan(0);
-      expect(selectedJob.predictedSeconds).toBeLessThanOrEqual(ownerJob.predictedSeconds!);
-      const { configs, env, includePatterns, shard_name, timing_key } = owner;
-      const plan = { configs, env, includePatterns, shard_name, timing_key };
-      expect(
-        resolveShardPlans({
-          OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: encodeNodeTestGroups([plan]),
-        }),
-      ).toEqual([{ kind: "group", name: shard_name, timingKey: timing_key ?? shard_name, plan }]);
-      expect(resolveTestGitCommits(selectedJob)).toEqual(
-        resolveTestGitCommits({ groups: [owner] }),
-      );
-      for (const target of targets.filter((file) => file !== docker && file !== isolated)) {
-        const config = buildVitestRunPlans([target])[0]!.config;
-        expect(
-          selected
-            .flatMap((job) => job.groups)
-            .some(
-              (group) =>
-                group.includePatterns?.includes(target) ||
-                (!group.includePatterns && group.configs.includes(config)),
-            ),
-        ).toBe(true);
+it("resolves and qualifies known configs without inventorying unrelated sibling profiles", () => {
+  const result = spawnNodeEvalSync(
+    `
+    import assert from "node:assert/strict";
+    import childProcess from "node:child_process";
+    import { syncBuiltinESMExports } from "node:module";
+    let resolving = false;
+    let uiQueries = 0;
+    const spawn = childProcess.spawnSync;
+    childProcess.spawnSync = function(command, args, options) {
+      if (resolving && command === "git" && args[0] === "ls-files" && args.some(arg => arg === "ui/src" || arg === ":(literal)ui/src")) uiQueries++;
+      return spawn.call(this, command, args, options);
+    };
+    syncBuiltinESMExports();
+    const { buildVitestRunPlans } = await import("./scripts/test-projects.test-support.mts");
+    const { nodeTestConfigRequiresCanonicalMetadata, resolveCanonicalNodeTestConfig, resolveCanonicalTargetInventory, resolveCompleteCanonicalNodeTestConfig } = await import("./scripts/lib/ci-node-test-plan.mts");
+    const tui = ["src/tui/tui-pty-local-test-support.test.ts", "test/vitest/vitest.tui.config.ts"];
+    const runtime = ["src/config/io.load-async.test.ts", "test/vitest/vitest.runtime-config.config.ts"];
+    const inspect = ([target, config]) => {
+      const plans = buildVitestRunPlans([target]);
+      assert.equal(plans[0]?.config, config);
+      resolving = true;
+      try {
+        assert.equal(resolveCanonicalNodeTestConfig(target, config), config);
+        assert.equal(resolveCompleteCanonicalNodeTestConfig(target, plans), config);
+        return resolveCanonicalTargetInventory(config);
+      } finally {
+        resolving = false;
       }
+    };
+    const first = inspect(tui);
+    const second = inspect(runtime);
+    assert.strictEqual(inspect(tui), first);
+    assert.notStrictEqual(second, first);
+    const qualify = (config, expected) => {
+      resolving = true;
+      try {
+        assert.equal(nodeTestConfigRequiresCanonicalMetadata(config), expected, config);
+      } finally {
+        resolving = false;
+      }
+    };
+    const tuiPty = "test/vitest/vitest.tui-pty.config.ts";
+    assert.equal(buildVitestRunPlans(["src/tui/tui-pty-local.e2e.test.ts"])[0]?.config, tuiPty);
+    qualify(tuiPty, true);
+    const embedded = "test/vitest/vitest.agents-embedded-agent.config.ts";
+    qualify(embedded, true);
+    qualify("test/vitest/vitest.gateway-client.config.ts", true);
+    qualify(tui[1], false);
+    qualify(tuiPty, true);
+    qualify(embedded, true);
+    assert.equal(uiQueries, 0, "interleaved metadata lookup inventoried UI profiles");
+    const complete = resolveCanonicalTargetInventory();
+    const files = (inventory, config) => [...inventory.configsByFile]
+      .filter(([, configs]) => configs.has(config)).map(([file]) => file).sort();
+    for (const [config, partial] of [[tui[1], first], [runtime[1], second]]) {
+      assert.deepEqual(files(partial, config), files(complete, config));
+      assert.equal(partial.completeConfigs.has(config), complete.completeConfigs.has(config));
     }
-  },
-);
+    assert.ok(complete.configs.has("test/vitest/vitest.ui.config.ts"));
+    assert.strictEqual(resolveCanonicalTargetInventory(tui[1]), complete);
+    assert.equal(resolveCanonicalNodeTestConfig(tui[0], "test/vitest/vitest.missing.config.ts"), tui[1]);
+    `,
+    { imports: ["tsx"] },
+  );
+  expect(result.status, result.stderr).toBe(0);
+});
+
+it("resolves exact companion plans through complete canonical shard inventories", () => {
+  const target = "src/link-understanding/runner.transport.test.ts";
+  const plans = buildVitestRunPlans([target]);
+  expect(resolveCompleteCanonicalNodeTestConfig(target, plans)).toBe(
+    "test/vitest/vitest.unit-src.config.ts",
+  );
+  const plan = plans[0]!;
+  const config = "test/vitest/vitest.unit-src.config.ts";
+  for (const exact of [
+    { ...plan, includePatterns: [target], forwardedArgs: [] },
+    { ...plan, includePatterns: null, forwardedArgs: [target] },
+    { ...plan, includePatterns: [target], forwardedArgs: [target] },
+  ]) {
+    expect(resolveCompleteCanonicalNodeTestConfig(target, [exact])).toBe(config);
+  }
+  for (const broad of [
+    [],
+    [plan, plan],
+    [{ ...plan, watchMode: true }],
+    [{ ...plan, includePatterns: [], forwardedArgs: [] }],
+    [{ ...plan, includePatterns: [target, "src/other.test.ts"] }],
+    [{ ...plan, forwardedArgs: [target, "--testNamePattern=partial"] }],
+    [{ ...plan, forwardedArgs: ["src/other.test.ts"] }],
+  ]) {
+    expect(resolveCompleteCanonicalNodeTestConfig(target, broad)).toBeUndefined();
+  }
+});
+
+it("routes pure Markdown tests exactly once through their independent owner", () => {
+  const target = "packages/markdown-core/src/ir.test.ts";
+  const config = "test/vitest/vitest.markdown.config.ts";
+  const plans = buildVitestRunPlans([target]);
+  expect(resolveCompleteCanonicalNodeTestConfig(target, plans)).toBe(config);
+  const shards = createChangedNodeTestShards([target], { dedicatedBuildArtifacts: false });
+  expect(selectedFiles(shards).filter((file) => file === target)).toEqual([target]);
+  expect(buildVitestRunPlans(["packages/markdown-core/src/tables.test.ts"])[0]?.config).toBe(
+    "test/vitest/vitest.unit.config.ts",
+  );
+});

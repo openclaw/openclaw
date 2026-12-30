@@ -30,6 +30,52 @@ afterEach(async () => {
   state = undefined;
 });
 
+async function createOwnerState(label: string) {
+  state = await createOpenClawTestState({ label });
+  const cfg: OpenClawConfig = {
+    agents: {
+      ownership: "explicit",
+      entries: { main: {}, work: {} },
+      defaults: { workspace: state.workspaceDir },
+    },
+    plugins: { enabled: false },
+    session: { scope: "global" },
+  };
+  await state.writeConfig(cfg);
+  return cfg;
+}
+
+async function gather(
+  cfg: OpenClawConfig,
+  dispatcher: ReturnType<typeof createReplyDispatcher>,
+  resources: DisposableStack,
+) {
+  const gathered = await gatherDispatchRequest(
+    {
+      cfg,
+      ctx: {
+        AgentId: "work",
+        SessionKey: "global",
+        Body: "hello",
+        Provider: "webchat",
+        Surface: "webchat",
+        ChatType: "direct",
+        CommandAuthorized: false,
+      },
+      dispatcher,
+    },
+    undefined,
+    false,
+    undefined,
+    (dispose) => resources.defer(dispose),
+  );
+  expect(gathered.status).toBe("ready");
+  if (gathered.status !== "ready") {
+    throw new Error("dispatch gather did not prepare the turn");
+  }
+  return gathered;
+}
+
 it.each([
   ["read-recovery", {}, true],
   ["lifecycle-change", { lifecycleRevision: "after-gather" }, false],
@@ -50,17 +96,7 @@ it.each([
 ] as const)(
   "keeps explicit-owner ACP metadata current across gather: %s",
   async (scenario, patch, suppressed) => {
-    state = await createOpenClawTestState({ label: "dispatch-owner-metadata" });
-    const cfg: OpenClawConfig = {
-      agents: {
-        ownership: "explicit",
-        entries: { main: {}, work: {} },
-        defaults: { workspace: state.workspaceDir },
-      },
-      plugins: { enabled: false },
-      session: { scope: "global" },
-    };
-    await state.writeConfig(cfg);
+    const cfg = await createOwnerState("dispatch-owner-metadata");
     const scope = {
       agentId: "work",
       sessionKey: "global",
@@ -127,29 +163,7 @@ it.each([
     using resources = new DisposableStack();
     const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
     try {
-      const gathered = await gatherDispatchRequest(
-        {
-          cfg,
-          ctx: {
-            AgentId: "work",
-            SessionKey: "global",
-            Body: "hello",
-            Provider: "webchat",
-            Surface: "webchat",
-            ChatType: "direct",
-            CommandAuthorized: false,
-          },
-          dispatcher,
-        },
-        undefined,
-        false,
-        undefined,
-        (dispose) => resources.defer(dispose),
-      );
-      expect(gathered.status).toBe("ready");
-      if (gathered.status !== "ready") {
-        throw new Error("dispatch gather did not prepare the turn");
-      }
+      const gathered = await gather(cfg, dispatcher, resources);
       const captured = gathered.state.sessionStoreEntry.entry;
       expect([captured?.acp, captured?.lifecycleRevision]).toEqual([
         undefined,
@@ -228,17 +242,7 @@ it("does not turn revoked dispatch authority into a missing-entry fallback", asy
 it.each([false, true])(
   "keeps dispatch on its physical owner (selected active=%s)",
   async (selectedActive) => {
-    state = await createOpenClawTestState({ label: "dispatch-physical-owner" });
-    const cfg: OpenClawConfig = {
-      agents: {
-        ownership: "explicit",
-        entries: { main: {}, work: {} },
-        defaults: { workspace: state.workspaceDir },
-      },
-      plugins: { enabled: false },
-      session: { scope: "global" },
-    };
-    await state.writeConfig(cfg);
+    const cfg = await createOwnerState("dispatch-physical-owner");
     const sessionKey = "global";
     const sessionId = "same-incarnation";
     const storePath = resolveSessionStorePathCore(undefined, { agentId: "work" });
@@ -275,30 +279,7 @@ it.each([false, true])(
       | Extract<Awaited<ReturnType<typeof gatherDispatchRequest>>, { status: "ready" }>
       | undefined;
     try {
-      const gathered = await gatherDispatchRequest(
-        {
-          cfg,
-          ctx: {
-            AgentId: "work",
-            SessionKey: sessionKey,
-            Body: "hello",
-            Provider: "webchat",
-            Surface: "webchat",
-            ChatType: "direct",
-            CommandAuthorized: false,
-          },
-          dispatcher,
-        },
-        undefined,
-        false,
-        undefined,
-        (dispose) => resources.defer(dispose),
-      );
-
-      expect(gathered.status).toBe("ready");
-      if (gathered.status !== "ready") {
-        throw new Error("selected physical store was skipped");
-      }
+      const gathered = await gather(cfg, dispatcher, resources);
       prepared = gathered;
       await expect(gathered.state.ensureDispatchReplyOperation("pre_dispatch")).resolves.toEqual({
         status: "ready",
@@ -329,6 +310,58 @@ it.each([false, true])(
         selected?.ownerSettlement,
         foreign.ownerSettlement,
       ]);
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+  },
+);
+
+it.each([
+  { label: "matching bound conversation", boundKey: "global", expectedSuppressed: false },
+  { label: "unbound turn", boundKey: undefined, expectedSuppressed: true },
+  {
+    label: "unrelated bound ACP session",
+    boundKey: "agent:work:acp:other",
+    expectedSuppressed: true,
+  },
+])(
+  "gates ACP child user delivery suppression on matching conversation binding: $label",
+  async ({ boundKey, expectedSuppressed }) => {
+    const cfg = await createOwnerState("dispatch-bound-acp-suppression");
+    const scope = {
+      agentId: "work",
+      sessionKey: "global",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "work" }),
+    };
+    const entry = {
+      sessionId: "bound-child",
+      lifecycleRevision: "rev-1",
+      updatedAt: 1,
+      spawnedBy: "agent:work:parent",
+    } satisfies SessionEntry;
+    replaceSessionEntrySync(scope, entry);
+    sessionMeta.writeAcpSessionMetaForMigration({
+      sessionKey: buildAcpDatabaseSessionKey("global", "work"),
+      lifecycleRevision: entry.lifecycleRevision,
+      meta: {
+        backend: "acpx",
+        agent: "synthetic",
+        runtimeSessionName: "canonical-bound-child",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+    });
+    using resources = new DisposableStack();
+    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+    try {
+      const gathered = await gather(cfg, dispatcher, resources);
+      const prepared = await prepareDispatchDelivery({
+        ...gathered.state,
+        boundAcpDispatchSessionKey: boundKey,
+      });
+      expect(prepared.suppressAcpChildUserDelivery).toBe(expectedSuppressed);
+    } finally {
       dispatcher.markComplete();
       await dispatcher.waitForIdle();
     }

@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { rpcReq, writeSessionStore } from "./test-helpers.js";
 import {
@@ -15,7 +16,6 @@ test("write-scoped operators change and reset effort in an existing session", as
     entries: { "topic-a": { sessionId: "sess-topic-a", updatedAt: Date.now() } },
   });
   const { getRuntimeConfig, writeConfigFile } = await getGatewayConfigModule();
-  // Configured models remain available when discovery runs in the catalog worker.
   await writeConfigFile({
     ...getRuntimeConfig(),
     models: {
@@ -25,15 +25,7 @@ test("write-scoped operators change and reset effort in an existing session", as
           baseUrl: "https://openai.invalid/v1",
           agentRuntime: { id: "openclaw" },
           models: [
-            {
-              id: "gpt-test-a",
-              name: "A",
-              reasoning: true,
-              input: ["text"],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 32768,
-              maxTokens: 2048,
-            },
+            modelDefinition("gpt-test-a", { name: "A", contextWindow: 32768, maxTokens: 2048 }),
           ],
         },
       },
@@ -46,11 +38,11 @@ test("write-scoped operators change and reset effort in an existing session", as
       model: "openai/gpt-test-a",
     });
     expect(model.ok, JSON.stringify(model)).toBe(true);
-    // Use the same existing session after the accepted model switch: effort
-    // writes must not require a new session or a stronger operator credential.
     for (const patch of [
       { thinkingLevel: "high" },
       { fastMode: true },
+      { cyberAccessProgram: "standard" },
+      { cyberAccessProgram: "daybreak_blue" },
       { thinkingLevel: "off", fastMode: false },
       { thinkingLevel: "low", fastMode: "auto" },
     ]) {
@@ -68,12 +60,14 @@ test("write-scoped operators change and reset effort in an existing session", as
     const cleared = await rpcReq<SessionPatchResponse>(ws, "sessions.patch", {
       key: "agent:main:topic-a",
       thinkingLevel: null,
+      cyberAccessProgram: null,
       fastMode: null,
     });
     expect(cleared.ok, JSON.stringify(cleared)).toBe(true);
     const clearedEntry = loadSessionEntry({ sessionKey: "agent:main:topic-a", storePath });
     expect(clearedEntry?.thinkingLevel).toBeUndefined();
     expect(clearedEntry?.fastMode).toBeUndefined();
+    expect(clearedEntry?.cyberAccessProgram).toBeUndefined();
   } finally {
     ws.close();
   }

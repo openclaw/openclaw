@@ -1,14 +1,14 @@
 import { Portal, render } from "@solidjs/web";
 import { registerModalSurface } from "../../../components/overlay-registry.ts";
-import { Icon } from "../../../components/solid/icon.tsx";
+import { Checkbox } from "../../../components/solid/checkbox.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { getSafeLocalStorage } from "../../../local-storage.ts";
+import { MessageActionButton } from "./chat-message-action-button.tsx";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
-// Persisted preference key: renaming it would reset users' "Don't ask again" choice.
 const SKIP_REWIND_CONFIRM_PREFERENCE = "openclaw:skip-rewind-confirm";
 const CONFIRMED_ACTION_VIEWPORT_MARGIN_PX = 8;
 const CONFIRMED_ACTION_TRIGGER_GAP_PX = 6;
@@ -96,20 +96,15 @@ function placeConfirmedActionPopover(trigger: HTMLElement, popover: HTMLElement)
 
 export function RewindButton(props: { onRewind: () => void }) {
   const label = () => t("chat.messages.rewind");
+  const rewind = () => props.onRewind();
   return (
     <span class="chat-confirm-wrap chat-rewind-wrap">
-      <openclaw-tooltip prop:content={label()}>
-        <button
-          class="chat-group-rewind"
-          aria-label={label()}
-          onClick={(event: Event) =>
-            // SAFETY: This handler is registered on the native button rendered here.
-            openChatRewindConfirmation(event.currentTarget as HTMLElement, () => props.onRewind())
-          }
-        >
-          <Icon name="refresh" />
-        </button>
-      </openclaw-tooltip>
+      <MessageActionButton
+        class="chat-group-rewind"
+        label={label()}
+        icon="refresh"
+        onClick={(event) => openChatRewindConfirmation(event.currentTarget, rewind)}
+      />
     </span>
   );
 }
@@ -135,15 +130,11 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
   let cancel!: HTMLButtonElement;
   let yes!: HTMLButtonElement;
   let check!: HTMLInputElement;
-  // Virtual rows use transforms, so portal the dialog to keep its fixed
-  // coordinates relative to the viewport in web and native hosts.
   const disposePopover = render(
     () => (
       <Portal mount={owner.ownerDocument.body}>
         <div
-          ref={(element) => {
-            popover = element;
-          }}
+          ref={(element) => (popover = element)}
           class="chat-confirm-popover"
           role="dialog"
           aria-modal="true"
@@ -153,20 +144,12 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
         >
           <p class="chat-confirm-popover__text">{confirmText}</p>
           <label class="chat-confirm-popover__remember">
-            <input
-              ref={(element) => {
-                check = element;
-              }}
-              type="checkbox"
-              class="chat-confirm-popover__check"
-            />
+            <Checkbox ref={(element) => (check = element)} />
             <span>{t("chat.messages.dontAskAgain")}</span>
           </label>
           <div class="chat-confirm-popover__actions">
             <button
-              ref={(element) => {
-                cancel = element;
-              }}
+              ref={(element) => (cancel = element)}
               class="chat-confirm-popover__cancel"
               type="button"
               onClick={(event) => {
@@ -177,9 +160,7 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
               {t("common.cancel")}
             </button>
             <button
-              ref={(element) => {
-                yes = element;
-              }}
+              ref={(element) => (yes = element)}
               class="chat-confirm-popover__yes"
               type="button"
               onClick={(event) => {

@@ -1,7 +1,3 @@
-/**
- * This module owns the provider-facing control tool, conservative intent
- * classifier, and user-visible status/queue/cancel messages used by Talk.
- */
 import { asNonArrayRecord, asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -20,8 +16,10 @@ export type RealtimeVoiceAgentControlProviderResult = {
   message: string;
 };
 
-/** Stable provider-facing tool name for active-run voice control. */
 export const REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME = "openclaw_agent_control";
+
+export const AGENT_INPUT_UNCONFIRMED_MESSAGE =
+  "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.";
 
 export const REALTIME_VOICE_AGENT_CONTROL_TOOL: RealtimeVoiceTool = {
   type: "function",
@@ -51,7 +49,6 @@ type RealtimeVoiceAgentControlIntent = {
   shouldAutoControl: boolean;
 };
 
-/** Snapshot of active work used when recent Talk events cannot describe status. */
 export type RealtimeVoiceAgentRunActivity = {
   activeWorkKind?: "tool_call" | "model_call" | "embedded_run";
   hasActiveEmbeddedRun?: boolean;
@@ -88,12 +85,16 @@ function normalizeRealtimeVoiceAgentControlMode(
   return isStringOption(normalized, REALTIME_VOICE_AGENT_CONTROL_MODES) ? normalized : undefined;
 }
 
-const CANCEL_CONTROL_PATTERNS = [
+const CANCEL_REQUEST_PATTERNS = [
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:please\s+)?(?:cancel|cancle|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:please\s+)?(?:never mind|nevermind|forget it|kill it|end that)(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:please\s+)?stop(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right)[,\s]+)?(?:can|could|would)\s+you\s+(?:please\s+)?(?:cancel|cancle|stop|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
   /^(?:(?:ok|okay|alright|all right|actually)[,\s]+)?(?:can|could|would)\s+(?:we|you)\s+(?:just\s+)?(?:cancel|cancle|stop|abort)(?:\s+(?:that|this|it|the\s+(?:check|run|task|work)))?(?:\s*[.!?])?$/,
+] as const;
+
+const CANCEL_CONTROL_PATTERNS = [
+  ...CANCEL_REQUEST_PATTERNS,
   /\b(?:cancel|cancle|stop|abort)\s+(?:that|this|it|the\s+(?:check|run|task|work))\b/,
 ] as const;
 
@@ -136,7 +137,6 @@ const CONTROL_INTENT_RULES = [
   ["steer", STEER_CONTROL_PATTERNS],
 ] as const;
 
-/** Classify raw spoken control text with conservative auto-control gating. */
 export function resolveRealtimeVoiceAgentControlIntent(params: {
   text: string;
   mode?: unknown;
@@ -150,8 +150,6 @@ export function resolveRealtimeVoiceAgentControlIntent(params: {
   }
 
   const normalized = params.text.trim().toLowerCase();
-  // "Stop using X" redirects the active work; it must not be treated as an
-  // abort of the whole run just because it starts with "stop".
   for (const [mode, patterns] of CONTROL_INTENT_RULES) {
     if (
       (mode !== "cancel" || !hasNegatedCancelIntent(normalized)) &&
@@ -169,17 +167,19 @@ export function resolveRealtimeVoiceAgentControlIntent(params: {
   };
 }
 
-/** Return the best control mode for a spoken utterance, even if auto-routing is unsafe. */
+export function isRealtimeVoiceAgentCancelRequest(text: string): boolean {
+  const normalized = text.trim().toLowerCase();
+  return CANCEL_REQUEST_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
 export function classifyRealtimeVoiceAgentControlText(text: string): RealtimeVoiceAgentControlMode {
   return resolveRealtimeVoiceAgentControlIntent({ text }).mode;
 }
 
-/** Whether a spoken utterance is safe to route automatically to the control tool. */
 export function shouldAutoControlRealtimeVoiceAgentText(text: string): boolean {
   return resolveRealtimeVoiceAgentControlIntent({ text }).shouldAutoControl;
 }
 
-/** Parse provider-owned control tool args from JSON strings or object payloads. */
 export function parseRealtimeVoiceAgentControlToolArgs(args: unknown): {
   text: string;
   mode: RealtimeVoiceAgentControlMode;
@@ -204,11 +204,9 @@ export function parseRealtimeVoiceAgentControlToolArgs(args: unknown): {
   return { text, mode };
 }
 
-/** Fixed user-visible failure; private execution/readiness errors stay in host diagnostics. */
 export const REALTIME_VOICE_AGENT_CONTROL_FAILURE_MESSAGE =
   "OpenClaw could not process that voice control. Please try again.";
 
-/** Build the system-style instruction that forces exact spoken status output. */
 export function buildRealtimeVoiceAgentControlSpeechMessage(text: string): string {
   return [
     "Internal OpenClaw voice control result.",
@@ -218,7 +216,9 @@ export function buildRealtimeVoiceAgentControlSpeechMessage(text: string): strin
   ].join("\n");
 }
 
-/** Provider result payload used when the control tool cancels active work. */
+export const REALTIME_VOICE_AGENT_CHAT_STOP_MESSAGE =
+  "The person stopped this request in the chat. Do not restart it.";
+
 export function buildRealtimeVoiceAgentCancelProviderResult(
   message = "Cancelled the active OpenClaw run.",
 ): RealtimeVoiceAgentControlProviderResult {
@@ -228,7 +228,6 @@ export function buildRealtimeVoiceAgentCancelProviderResult(
   };
 }
 
-/** Wrap follow-up text so an active run treats it as deferred context. */
 export function buildRealtimeVoiceAgentFollowupSteeringText(text: string): string {
   return [
     "Spoken follow-up for the current voice call.",
@@ -238,7 +237,6 @@ export function buildRealtimeVoiceAgentFollowupSteeringText(text: string): strin
   ].join("\n");
 }
 
-/** User-facing message for queue failures while steering or adding follow-up work. */
 export function formatRealtimeVoiceAgentQueueRejection(
   mode: RealtimeVoiceAgentControlMode,
   reason: string,
@@ -260,7 +258,6 @@ export function formatRealtimeVoiceAgentQueueRejection(
     : "OpenClaw could not steer the active run.";
 }
 
-/** Format a concise spoken status for the active or most recent voice run. */
 export function formatRealtimeVoiceAgentStatus(params: {
   active: boolean;
   recentEvents?: readonly TalkEvent[];

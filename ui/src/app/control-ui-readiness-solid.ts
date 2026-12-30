@@ -1,5 +1,6 @@
 import { createEffect } from "solid-js";
 import type { AppSidebarMethods } from "../components/app-sidebar.tsx";
+import { scheduleLayout } from "../lib/layout-frame.ts";
 import type { ApplicationRuntime } from "./bootstrap.ts";
 import {
   ControlUiReadiness,
@@ -43,6 +44,10 @@ async function settleShellReadiness(
       return { kind: "loading", navigationVisible: true };
     }
     await sidebar.updateComplete;
+    await new Promise<void>((resolve) => {
+      scheduleLayout(resolve, () => () => resolve());
+    });
+    await sidebar.updateComplete;
   }
   const outlet = shell.routeOutlet;
   if (!outlet || !(await outlet.settlePresentation())) {
@@ -52,7 +57,6 @@ async function settleShellReadiness(
   return { kind: "shell", navigationVisible, sessionKey: shell.activeSessionKey };
 }
 
-/** Loaded on automation's first read; effects observe current facts and commit without a redraw. */
 export function createSolidControlUiReadiness(
   root: HTMLElement,
   runtime: ApplicationRuntime,
@@ -80,13 +84,11 @@ export function createSolidControlUiReadiness(
     await terminal?.updateComplete;
     return {
       ...presentation,
-      // The shell accepts the first shortcut before its terminal code is requested.
       terminalActivationReady: shell?.element.isConnected
         ? shell.terminalActivationReady === true
         : terminal?.isConnected === true && terminal.available === true,
     };
   });
-  // Publish committed DOM readiness to the external automation hook.
   createEffect(
     () => {
       trackRoot();

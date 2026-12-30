@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
@@ -38,28 +38,19 @@ let fixturesRoot: string;
 
 beforeAll(() => {
   fixturesRoot = tempDirs.make("pnpm-runner-");
-  const writeLauncher = (relativePath: string, source: string | Buffer, mode?: number) => {
+  const launchers = {
+    "js/pnpm.cjs": "console.log('pnpm');\n",
+    "shell/pnpm": '#!/bin/sh\nprintf "%s\\n" "$PWD" "$FOO" "$@"\n',
+    "parent/pnpm": "#!/usr/bin/env node\n",
+    "corepack/corepack": "#!/bin/sh\nexit 0\n",
+    "windows/corepack.cmd": "@exit /b 0\r\n",
+    "empty-path/cwd/pnpm": "#!/bin/sh\nprintf '%s\n' 'cwd' \"$@\"\nexit 7\n",
+    "empty-path/corepack-only/corepack": "#!/bin/sh\nprintf '%s\n' 'corepack' \"$@\"\nexit 9\n",
+  };
+  for (const [relativePath, source] of Object.entries(launchers)) {
     const file = path.join(fixturesRoot, relativePath);
     mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, source);
-    if (mode !== undefined) {
-      chmodSync(file, mode);
-    }
-  };
-  writeLauncher("js/pnpm.cjs", "console.log('pnpm');\n");
-  writeLauncher("shell/pnpm", '#!/bin/sh\nprintf "%s\\n" "$@"\n', 0o755);
-  writeLauncher("parent/pnpm", "#!/usr/bin/env node\n", 0o755);
-  writeLauncher("corepack/corepack", "#!/bin/sh\nexit 0\n", 0o755);
-  writeLauncher("windows/corepack.cmd", "@exit /b 0\r\n");
-  for (const [file, marker, exitCode] of [
-    ["cwd/pnpm", "cwd", 7],
-    ["corepack-only/corepack", "corepack", 9],
-  ] as const) {
-    writeLauncher(
-      `empty-path/${file}`,
-      `#!/bin/sh\nprintf '%s\n' '${marker}' "$@"\nexit ${exitCode}\n`,
-      0o755,
-    );
+    writeFileSync(file, source, { mode: 0o755 });
   }
 });
 
@@ -78,14 +69,21 @@ it.each(["exe", "cjs"])("executes pnpm.%s through the correct Windows interprete
 });
 
 posixIt("executes a shell npm_execpath with its own interpreter", () => {
+  const cwd = realpathSync(fixturesRoot);
+  const env = { FOO: "bar" };
   const spec = createPnpmRunnerSpawnSpec({
+    cwd,
+    env,
+    detached: true,
     npmExecPath: path.join(fixturesRoot, "shell/pnpm"),
     pnpmArgs: ["literal & argument"],
     stdio: "pipe",
   });
+  expect(spec.options.detached).toBe(true);
+  expect(createPnpmRunnerSpawnSpec({ pnpmArgs }).options.stdio).toBe("inherit");
   const result = spawnSync(spec.command, spec.args, { ...spec.options, encoding: "utf8" });
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout).toBe("literal & argument\n");
+  expect(result.stdout).toBe(`${cwd}\nbar\nliteral & argument\n`);
 });
 
 it("wraps an explicit pnpm.cmd path via cmd.exe on Windows", () => {
@@ -166,20 +164,4 @@ it("uses Corepack on Windows when no pnpm shim is available", () => {
     },
     buildCmdExeCommandLine(path.join(tempDir, "corepack.cmd"), ["pnpm", ...pnpmArgs]),
   );
-});
-
-it("builds a shared spawn spec with inherited stdio and env overrides", () => {
-  const env = { PATH: "/custom/bin", FOO: "bar" };
-  const options = { cwd: "/repo", detached: true, env };
-  const spec = createPnpmRunnerSpawnSpec({
-    ...options,
-    npmExecPath: "",
-    pnpmArgs,
-    platform: "linux",
-  });
-  expect(spec).toEqual({
-    command: "pnpm",
-    args: ["exec", "vitest", "run"],
-    options: { ...options, stdio: "inherit", shell: false, windowsVerbatimArguments: undefined },
-  });
 });

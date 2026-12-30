@@ -1,7 +1,4 @@
 /* oxlint-disable unicorn/require-post-message-target-origin -- Node BroadcastChannel has no targetOrigin argument. */
-// NODE_OPTIONS="--import=$(pwd)/extensions/copilot/test/journal-allocation-probe.mjs" \
-// node --import ./scripts/tsx.mjs extensions/copilot/test/bench-attempt-transcript-journal.ts --history-mib 1
-// Run baseline/candidate serially, interleaved. Isolated synthetic state only; no provider calls.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -17,6 +14,7 @@ import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawStateDatabaseAsync,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { makeTextToolResult } from "../../test-support/message-fixtures.test-support.js";
 import { createAttemptTranscriptJournal } from "../src/attempt-transcript-journal.js";
 import type { AttemptParamsLike } from "../src/attempt-types.js";
 
@@ -75,7 +73,6 @@ const usage = {
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 async function groups(prefix: string, count: number) {
-  // Only transcript target/run identity is consumed; no provider/harness execution occurs.
   const attempt = { sessionTarget: target, agentId: "main", runId: prefix } as AttemptParamsLike;
   const journal = createAttemptTranscriptJournal({
     abortSession: async () => {},
@@ -103,14 +100,7 @@ async function groups(prefix: string, count: number) {
     });
     journal.recordToolResult({
       eventId: `result-${id}`,
-      message: {
-        role: "toolResult",
-        toolCallId: id,
-        toolName: "read",
-        content: [{ type: "text", text: "done" }],
-        isError: false,
-        timestamp: 2,
-      },
+      message: makeTextToolResult(id, "read", "done", false, 2),
     });
     await journal.barrier("benchmark group");
     timings.push(performance.now() - start);
@@ -130,10 +120,9 @@ try {
     })),
   });
   await groups("warmup", 1);
-  await groups("warmup", 1); // Warm duplicate replay as well as fresh append.
-  await readVisibleSessionTranscriptMessageEntries(target); // Warm both read/write workers.
+  await groups("warmup", 1);
+  await readVisibleSessionTranscriptMessageEntries(target);
   channel.postMessage({ command: "discover" });
-  // Discovery happens only outside the measurement; let all already-warmed workers answer.
   await new Promise((resolve) => {
     setTimeout(resolve, 1000);
   });

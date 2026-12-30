@@ -132,7 +132,6 @@ export async function startPackageLifecycleStopFixture(params: {
   };
 }
 
-/** Pause the real preparation flight after its owner exists, before helper spawn. */
 export async function gateFixtureHandoffPublication(root: string, handoffId: string) {
   const runtimeFs = (await import("node:fs/promises")).default;
   const write = runtimeFs.writeFile;
@@ -159,7 +158,6 @@ export async function gateFixtureHandoffPublication(root: string, handoffId: str
   };
 }
 
-/** Observe only this fixture's helper; startup refusal remains the production decision. */
 export async function observeFixtureHelper(
   root: string,
   handoffId: string,

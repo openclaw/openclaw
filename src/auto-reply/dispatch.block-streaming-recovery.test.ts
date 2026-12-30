@@ -1,16 +1,13 @@
 import { createServer } from "node:http";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { setSessionMcpRuntimeScheduler } from "../agents/agent-bundle-mcp-manager-api.js";
 import { getSessionMcpRuntimeTestManager } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { model as createModelFixture } from "../agents/model-catalog-fixtures.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -28,12 +25,13 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { dispatchInboundMessageWithBufferedDispatcher } from "./dispatch.js";
 
 const finalText = "```ts\n" + "const answer = 42;\n".repeat(20) + "```";
+const testTimeoutMs = 60_000;
+const blockReplyTimeoutMs = testTimeoutMs + 1;
 const finalMediaUrl = "https://example.test/final.png";
 const mediaCaption = "Here is the generated image.";
 const fallbackText = "The backup produced a second answer.";
 const mediaBlock = { kind: "block", text: mediaCaption, mediaUrls: [finalMediaUrl] };
 const mediaFinal = { kind: "final", text: undefined, mediaUrls: [finalMediaUrl] };
-const completionRequest = { method: "POST", url: "/v1/chat/completions" };
 
 function responseFrames(model?: string) {
   const backup = model === "backup";
@@ -115,7 +113,7 @@ it.for([
   "fallback-direct-rejected",
 ] as const)(
   "dispatchInboundMessageWithBufferedDispatcher settles %s streamed blocks before final suppression",
-  { timeout: 60000 },
+  { timeout: testTimeoutMs },
   async (scenario, { signal }) => {
     const timesOut = scenario === "timeout-media";
     const fallback = scenario.startsWith("fallback-");
@@ -127,6 +125,7 @@ it.for([
       scenario === "ambiguous-media" ||
       scenario === "recovery-owned-media" ||
       scenario === "all-ambiguous-media";
+    const streaming = !directMedia && !fallbackDirect;
     const responseText = directMedia
       ? mediaCaption
       : scenario === "timeout-media" || uncertainMedia
@@ -137,28 +136,26 @@ it.for([
       env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
     });
     const scheduler = createTestGatewayScheduler();
-    const requests: Array<{ method?: string; url?: string; model?: string }> = [];
+    let requestCount = 0;
+    const requestedModels: string[] = [];
     const toolRequestBodies: string[] = [];
     const attempted: Array<{ kind: string; text: string | undefined; mediaUrls?: string[] }> = [];
     const delivered: Array<{ kind: string; text: string | undefined; mediaUrls?: string[] }> = [];
     let primaryBlockAttempted = false;
     const server = createServer((request, response) => {
-      const requestRecord: { method?: string; url?: string; model?: string } = {
-        method: request.method,
-        url: request.url,
-      };
-      requests.push(requestRecord);
+      requestCount++;
+      let requestedModel: string | undefined;
       const sendResponse = () => {
         response.writeHead(200, { "content-type": "text/event-stream" });
         if (fallback) {
-          const frames = responseFrames(requestRecord.model);
+          const frames = responseFrames(requestedModel);
           for (const frame of frames.slice(0, -1)) {
             response.write(frame);
           }
           response.end(frames.at(-1));
           return;
         }
-        if (directMedia && requests.length === 1) {
+        if (directMedia && requestCount === 1) {
           response.end(
             completion(
               {
@@ -192,7 +189,8 @@ it.for([
           const body = chunks.join("");
           if (fallback) {
             const parsed: { model: string } = JSON.parse(body);
-            requestRecord.model = parsed.model;
+            requestedModel = parsed.model;
+            requestedModels.push(parsed.model);
           } else {
             toolRequestBodies.push(body);
           }
@@ -253,7 +251,7 @@ it.for([
                 { agentRuntime: { id: "openclaw" as const } },
               ]),
             ),
-            blockStreamingDefault: directMedia || fallbackDirect ? "off" : "on",
+            blockStreamingDefault: streaming ? "on" : "off",
             blockStreamingChunk: { minChars: 80, maxChars: 160 },
             blockStreamingCoalesce: { minChars: 1, maxChars: 160, idleMs: 0 },
           },
@@ -267,11 +265,7 @@ it.for([
             ]),
           ),
         },
-        channels: {
-          discord: {
-            streaming: { mode: "off", block: { enabled: !directMedia && !fallbackDirect } },
-          },
-        },
+        channels: { discord: { streaming: { mode: "off", block: { enabled: streaming } } } },
         messages: { visibleReplies: "automatic" },
         plugins: {
           slots: { memory: "none" },
@@ -279,7 +273,6 @@ it.for([
         },
         tools: {
           profile: "minimal",
-          // This provider scripts a direct media call to exercise delivery settlement.
           ...(directMedia ? { toolSearch: false, alsoAllow: ["fixture_media"] } : {}),
         },
       } satisfies OpenClawConfig;
@@ -287,7 +280,7 @@ it.for([
       setRuntimeConfigSnapshot(cfg);
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(cfg));
       let blocks = 0;
-      const blockStarted = createDeferred();
+      const blockStarted = createTestCheckpoint();
       const releaseBlock = createDeferred();
       const noSend = new PlatformMessageNotDispatchedError("channel rejected the continuation", {
         cause: new Error("transport unavailable before send"),
@@ -306,10 +299,11 @@ it.for([
         },
         cfg,
       };
+      using timers = timesOut ? vi.spyOn(globalThis, "setTimeout") : undefined;
       const dispatch = dispatchInboundMessageWithBufferedDispatcher({
         ...dispatchParams,
         replyOptions: {
-          blockReplyTimeoutMs: timesOut ? 50 : undefined,
+          blockReplyTimeoutMs: timesOut ? blockReplyTimeoutMs : undefined,
           onAgentRunTerminalOutcome: () => {
             if (timesOut) {
               releaseBlock.resolve();
@@ -353,7 +347,14 @@ it.for([
               }
               if (uncertainMedia ? payload.mediaUrls?.includes(finalMediaUrl) : blocks === 2) {
                 if (timesOut) {
-                  await releaseBlock.promise;
+                  const deadline = timers?.mock.calls.findLast(
+                    ([, ms]) => ms === blockReplyTimeoutMs,
+                  );
+                  if (!deadline) {
+                    throw new Error("Second block delivery deadline was not armed");
+                  }
+                  deadline[0]();
+                  await withinTest(releaseBlock.promise, signal);
                   delivered.push(call);
                   return { visibleReplySent: true };
                 }
@@ -386,10 +387,7 @@ it.for([
           | ReturnType<typeof dispatchInboundMessageWithBufferedDispatcher>
           | undefined;
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(blockStarted.promise, dispatch, "first transport start"),
-            signal,
-          );
+          await blockStarted.waitBefore(dispatch, "first transport start", signal);
           otherDispatch = dispatchInboundMessageWithBufferedDispatcher({
             ...dispatchParams,
             ctx: {
@@ -426,11 +424,11 @@ it.for([
         });
         expect(primaryBlockAttempted).toBe(true);
         if (fallbackRejected) {
-          expect(requests.map((entry) => entry.model)).toEqual(["answer", "backup"]);
+          expect(requestedModels).toEqual(["answer", "backup"]);
           expect(delivered.some((call) => call.text === fallbackText)).toBe(true);
           expect(providerFailure).toBeUndefined();
         } else {
-          expect(requests.map((entry) => entry.model)).toEqual(["answer"]);
+          expect(requestedModels).toEqual(["answer"]);
           expect(attempted.some((call) => call.text === fallbackText)).toBe(false);
           if (result) {
             expect(result.settledReceipt?.hasPendingDelivery).toBe(true);
@@ -441,53 +439,48 @@ it.for([
         return;
       }
       const result = await dispatch;
-      expect(requests).toEqual(
-        Array.from(
-          { length: scenario === "concurrent" || directMedia ? 2 : 1 },
-          () => completionRequest,
-        ),
-      );
+      const receipt = result.settledReceipt;
+      const finalAttempts = attempted.filter((call) => call.kind === "final");
+      const deliveredMedia = delivered.filter((call) => call.mediaUrls?.length);
       expect(blocks).toBeGreaterThanOrEqual(directMedia ? 1 : 2);
       if (directMedia) {
         expect(toolRequestBodies[0]).toContain('"fixture_media"');
         expect(toolRequestBodies[1]).toContain("Fixture generated image.");
         expect(attempted).toEqual([mediaBlock]);
         expect(delivered).toEqual([mediaBlock]);
-        expect(result.settledReceipt?.counts.final.delivered).toBe(0);
+        expect(receipt?.counts.final.delivered).toBe(0);
       } else if (uncertainMedia) {
         const mediaAttempts = attempted.filter((call) => call.mediaUrls?.includes(finalMediaUrl));
         expect(mediaAttempts).toEqual([
           expect.objectContaining({ kind: "block", mediaUrls: [finalMediaUrl] }),
         ]);
         expect(mediaAttempts[0]?.text).not.toBe(finalText);
-        expect(delivered.filter((call) => call.mediaUrls?.length)).toEqual([]);
-        expect(result.settledReceipt?.counts.block.delivered).toBe(allAmbiguous ? 0 : blocks - 1);
-        expect(attempted.filter((call) => call.kind === "final")).toEqual([]);
+        expect(deliveredMedia).toEqual([]);
+        expect(receipt?.counts.block.delivered).toBe(allAmbiguous ? 0 : blocks - 1);
+        expect(finalAttempts).toEqual([]);
         if (scenario === "recovery-owned-media") {
-          expect(result.settledReceipt?.hasPendingDelivery).toBe(true);
+          expect(receipt?.hasPendingDelivery).toBe(true);
         } else {
-          expect(result.settledReceipt?.counts.block.failedAfterSend).toBe(
-            allAmbiguous ? blocks : 1,
-          );
+          expect(receipt?.counts.block.failedAfterSend).toBe(allAmbiguous ? blocks : 1);
         }
       } else if (scenario === "timeout-media") {
         expect(blocks).toBe(2);
-        expect(attempted.filter((call) => call.kind === "final")).toEqual([mediaFinal]);
-        expect(delivered.filter((call) => call.mediaUrls?.length)).toEqual([mediaFinal]);
-        expect(result.settledReceipt?.counts.final.delivered).toBe(1);
-        expect(result.settledReceipt?.counts.block.delivered).toBe(2);
+        expect(finalAttempts).toEqual([mediaFinal]);
+        expect(deliveredMedia).toEqual([mediaFinal]);
+        expect(receipt?.counts.final.delivered).toBe(1);
+        expect(receipt?.counts.block.delivered).toBe(2);
       } else if (
         scenario === "rejected" ||
         scenario === "deferred-rejection" ||
         scenario === "concurrent"
       ) {
         expect(delivered).toContainEqual({ kind: "final", text: finalText });
-        expect(result.settledReceipt?.counts.block.failedBeforeSend).toBe(1);
-        expect(result.settledReceipt?.counts.final.delivered).toBe(1);
+        expect(receipt?.counts.block.failedBeforeSend).toBe(1);
+        expect(receipt?.counts.final.delivered).toBe(1);
       } else {
-        expect(attempted.filter((call) => call.kind === "final")).toEqual([]);
-        expect(result.settledReceipt?.counts.final.delivered).toBe(0);
-        expect(result.settledReceipt?.counts.block.failedAfterSend).toBe(1);
+        expect(finalAttempts).toEqual([]);
+        expect(receipt?.counts.final.delivered).toBe(0);
+        expect(receipt?.counts.block.failedAfterSend).toBe(1);
       }
     } finally {
       const mcpManager = getSessionMcpRuntimeTestManager();

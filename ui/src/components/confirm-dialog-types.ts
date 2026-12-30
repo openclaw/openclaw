@@ -1,22 +1,19 @@
-/**
- * Opt-out for confirms whose action is repeatable and recoverable. Callers own
- * the storage; passing this is what makes the checkbox exist at all, so serious
- * confirms stay unskippable by simply not offering one.
- */
+import type { JSX } from "@solidjs/web";
+
 export type ConfirmDialogSkipPreference = {
-  /** True when the operator already chose to stop being asked. */
+  label?: string;
   skipped: boolean;
-  /** Persists that choice; runs only when they confirm with the box ticked. */
   remember: () => void;
 };
 
 export type ConfirmDialogOptions = {
-  title?: string;
+  title: string;
   message: string;
-  details?: string;
-  confirmLabel?: string;
+  details?: string | (() => JSX.Element);
+  confirmLabel: string;
   cancelLabel?: string;
   danger?: boolean;
+  compact?: boolean;
   signal?: AbortSignal;
   skipPreference?: ConfirmDialogSkipPreference;
   requiredAcknowledgement?: string;
@@ -25,7 +22,6 @@ export type ConfirmDialogOptions = {
 
 export type ConfirmDialogChoiceOptions = ConfirmDialogOptions & {
   alternativeLabel: string;
-  /** Keep related choices together, with Cancel below them on compact screens. */
   groupChoicesOnMobile?: boolean;
 };
 export type ConfirmDialogChoice = "confirm" | "alternative" | null;

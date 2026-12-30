@@ -1,9 +1,9 @@
-import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import type { RawData, WebSocket } from "ws";
+import type { WebSocket } from "ws";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import type { AgentCommandDeliveryResult } from "../agents/command/delivery-result.js";
+import { normalizeEmbeddedRunAttemptResult } from "../agents/embedded-agent-runner/run/run-attempt-result.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { makeEmbeddedRunnerAttempt } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { startGatewayServerHarness, type GatewayServerHarness } from "./server.e2e-ws-harness.js";
 import {
   agentCommandMock,
@@ -21,11 +21,7 @@ type AgentResponse = {
   type?: string;
   id?: string;
   ok?: boolean;
-  payload?: {
-    runId?: string;
-    status?: string;
-    result?: Pick<AgentCommandDeliveryResult, "payloads" | "deliveryStatus" | "deliverySucceeded">;
-  };
+  payload?: { status?: string; result?: object };
 };
 
 let harness: GatewayServerHarness;
@@ -44,14 +40,35 @@ function sendAgentRequest(ws: WebSocket, id: string, message: string): void {
 }
 
 test("preserves a session-only WebChat reply across ordered final response and replay", async () => {
-  const commandStarted = createDeferred();
-  const runCompletion = createDeferred();
+  const commandGate = createEnteredGate();
   vi.mocked(agentCommandMock).mockImplementationOnce(async () => {
-    commandStarted.resolve();
-    await runCompletion.promise;
+    await commandGate.hold();
+    // Stub command execution, but use the host's actual harness report projection
+    // so both WebSocket responses must carry the same bounded diagnostics.
+    const profileId = "private/profile";
+    const attempt = makeEmbeddedRunnerAttempt({
+      systemPromptReport: {
+        source: "run",
+        generatedAt: 1,
+        systemPrompt: { chars: 0, projectContextChars: 0, nonProjectContextChars: 0 },
+        injectedWorkspaceFiles: [],
+        skills: { promptChars: 0, entries: [] },
+        tools: { listChars: 0, schemaChars: 0, entries: [] },
+        modelProfile: {
+          status: "resolved",
+          profileId,
+          selectionSource: "private/source",
+          ancestry: [],
+          origins: [],
+          diagnostics: Array.from({ length: 40 }, () => ({ profileId, reason: "private reason" })),
+          truncated: false,
+        },
+      },
+    });
+    const { systemPromptReport } = normalizeEmbeddedRunAttemptResult(attempt);
     return {
       payloads: [{ text: "assistant reply" }],
-      meta: { durationMs: 1 },
+      meta: { durationMs: 1, systemPromptReport },
     };
   });
 
@@ -61,37 +78,34 @@ test("preserves a session-only WebChat reply across ordered final response and r
   };
   const first = await harness.openClient(clientOptions);
   const orderedResponses: AgentResponse[] = [];
-  const isResponse = (frame: AgentResponse) =>
-    frame.type === "res" && frame.id === "agent-contract";
-  const recordResponse = (data: RawData) => {
-    const frame = JSON.parse(rawDataToString(data)) as AgentResponse;
-    if (isResponse(frame)) {
-      orderedResponses.push(frame);
-    }
-  };
-  first.ws.on("message", recordResponse);
-  const acceptedPromise = onceMessage<AgentResponse>(
-    first.ws,
-    (frame) => isResponse(frame) && frame.payload?.status === "accepted",
-  );
-  const terminalPromise = onceMessage<AgentResponse>(
-    first.ws,
-    (frame) => isResponse(frame) && frame.payload?.status !== "accepted",
-  );
+  const waitForResponse = (accepted: boolean) =>
+    onceMessage<AgentResponse>(
+      first.ws,
+      (frame) =>
+        frame.type === "res" &&
+        frame.id === "agent-contract" &&
+        (frame.payload?.status === "accepted") === accepted,
+    ).then(
+      (frame) => {
+        orderedResponses.push(frame);
+        return frame;
+      },
+      (cause: unknown) => {
+        throw new Error(`Gateway agent RPC ${accepted ? "accepted" : "terminal"} response`, {
+          cause,
+        });
+      },
+    );
+  const acceptedPromise = waitForResponse(true);
+  const terminalPromise = waitForResponse(false);
 
   let terminal: AgentResponse;
   try {
     sendAgentRequest(first.ws, "agent-contract", "prove the gateway agent RPC contract");
 
     await acceptedPromise;
-    await awaitGateBeforeSettlement(
-      commandStarted.promise,
-      terminalPromise,
-      "agent completed before command dispatch",
-    );
-    expect(agentCommandMock).toHaveBeenCalledTimes(1);
+    await commandGate.waitForEntry(terminalPromise, "agent completed before command dispatch");
     expect(vi.mocked(agentCommandMock).mock.calls[0]?.[0]).toMatchObject({
-      runId: idempotencyKey,
       channel: "webchat",
       messageChannel: "webchat",
       runContext: { messageChannel: "webchat" },
@@ -99,20 +113,28 @@ test("preserves a session-only WebChat reply across ordered final response and r
       bestEffortDeliver: true,
     });
 
-    runCompletion.resolve();
+    commandGate.release();
     terminal = await terminalPromise;
-    const response = (status: string, result?: { payloads: typeof payloads }) => ({
-      type: "res",
-      id: "agent-contract",
-      ok: true,
-      payload: { runId: idempotencyKey, status, ...(result ? { result } : {}) },
-    });
-    expect(orderedResponses).toMatchObject([response("accepted"), response("ok", { payloads })]);
+    expect(orderedResponses.map(({ ok, payload }) => ({ ok, payload }))).toMatchObject([
+      { ok: true, payload: { runId: idempotencyKey, status: "accepted" } },
+      { ok: true, payload: { runId: idempotencyKey, status: "ok", result: { payloads } } },
+    ]);
     expect(terminal.payload?.result).not.toHaveProperty("deliveryStatus");
     expect(terminal.payload?.result).not.toHaveProperty("deliverySucceeded");
+    expect(terminal.payload?.result).toHaveProperty("meta.systemPromptReport.modelProfile", {
+      status: "resolved",
+      profileId: "[redacted]",
+      selectionSource: "[redacted]",
+      ancestry: [],
+      origins: [],
+      diagnostics: Array.from({ length: 32 }, () => ({
+        profileId: "[redacted]",
+        reason: "[redacted]",
+      })),
+      truncated: true,
+    });
   } finally {
-    runCompletion.resolve();
-    first.ws.off("message", recordResponse);
+    commandGate.release();
     const responsesSettled = Promise.allSettled([acceptedPromise, terminalPromise]);
     await closeGatewayTestWebSocket(first.ws);
     await responsesSettled;

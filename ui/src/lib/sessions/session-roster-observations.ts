@@ -1,21 +1,25 @@
+import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { projectSessionResultRows, reconcileRosterPresentationMetadata } from "./reconcile.ts";
 import { createSessionDescribeReads } from "./session-describe.ts";
 import {
-  createSessionEventDelivery,
-  type SessionEventDelivery,
-} from "./session-event-observation.ts";
-import {
   areUiSessionKeysEquivalent,
+  normalizeDefaultMainSessionAliasForUi,
   normalizeAgentId,
+  normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
 } from "./session-key.ts";
 import type { ObservedSessionList } from "./session-list-query.ts";
 import { createSessionRosterProjection } from "./session-roster-projection.ts";
 import { createSessionRowProvenance } from "./session-row-provenance.ts";
 import { matchesExistingSession, type SessionChangedRowResult } from "./session-row-reconcile.ts";
-import { createSessionRunTerminalStaging } from "./session-run-terminal.ts";
+import {
+  createSessionRunTerminalReconciler,
+  reconcileSessionRunTerminal,
+  type SessionRunTerminal,
+} from "./session-run-terminal.ts";
 import type {
   SessionConnectionOwner,
   SessionConnectionScope,
@@ -39,6 +43,11 @@ type RegisteredRow = {
   isValid: (sessionId: string) => boolean;
   decorate: (row: GatewaySessionRow) => GatewaySessionRow | null;
 };
+type SessionEventDelivery = {
+  results: Map<RegisteredRow, SessionChangedRowResult>;
+  deliver: (event: GatewayEventFrame, acceptsGeneration?: () => boolean) => void;
+};
+
 type RowProjection = (entry: { target: SessionRowTarget; row: GatewaySessionRow | null }) => {
   row: GatewaySessionRow | null;
   invalidate?: "now" | "later";
@@ -46,7 +55,6 @@ type RowProjection = (entry: { target: SessionRowTarget; row: GatewaySessionRow 
   eventResult?: SessionChangedRowResult;
 };
 
-/** Shared row presentation; lists retain their own membership. */
 export function createSessionRosterObservations(
   host: {
     connection: SessionConnectionOwner;
@@ -114,9 +122,12 @@ export function createSessionRosterObservations(
       }
       const key = identity(row, agentId);
       if (key) {
-        const rows = observedRows.get(key) ?? [];
+        let rows = observedRows.get(key);
+        if (!rows) {
+          rows = [];
+          observedRows.set(key, rows);
+        }
         rows.push(row);
-        observedRows.set(key, rows);
       }
     };
     for (const entry of lists.values()) {
@@ -135,17 +146,41 @@ export function createSessionRosterObservations(
   };
   const { indexRows, merge, prepareProjection, projectFields, currentRow } =
     createSessionRosterProjection(provenance, captureHeldRows);
-  const captureEventDelivery = createSessionEventDelivery(
-    registeredRows,
-    host.connection,
-    isAttached,
-    isCurrent,
-  );
+  const connection = host.connection;
+  const captureEventDelivery = (scope: SessionConnectionScope | null): SessionEventDelivery => {
+    const registrations = new Set([...registeredRows].filter(isCurrent));
+    const results: SessionEventDelivery["results"] = new Map();
+    return {
+      results,
+      deliver(event, acceptsGeneration) {
+        for (const entry of registrations) {
+          if (!scope || !connection.isCurrent(scope)) {
+            return;
+          }
+          if (!entry.onEvent || !isAttached(entry)) {
+            continue;
+          }
+          try {
+            const recorded = results.get(entry);
+            const result: Parameters<SessionRowEventListener>[1] =
+              acceptsGeneration?.() === false
+                ? { applied: false, generationRejected: true }
+                : recorded && (isCurrent(entry) || recorded.deletedKey)
+                  ? recorded
+                  : { applied: false };
+            entry.onEvent(event, result);
+          } catch (error) {
+            console.error("[sessions] event observer error:", error);
+          }
+        }
+      },
+    };
+  };
   const stageManagedResults = (
     scope: SessionConnectionScope | null,
-    project: (entry: ObservedSessionList) => SessionsListResult | null,
+    project: (entry: ObservedSessionList) => SessionsListResult | null | undefined,
     projectRow?: RowProjection,
-    event?: SessionEventDelivery<RegisteredRow>,
+    event?: SessionEventDelivery,
     reason?: string,
   ) => {
     if (!scope || !host.connection.isCurrent(scope)) {
@@ -158,7 +193,11 @@ export function createSessionRosterObservations(
       if (entry.connectionEpoch !== scope.epoch) {
         continue;
       }
-      const result = host.decorate(project(entry), entry);
+      const projected = project(entry);
+      if (projected === undefined) {
+        continue;
+      }
+      const result = host.decorate(projected, entry);
       if (result !== entry.snapshot.result) {
         entry.snapshot = { ...entry.snapshot, result };
         changedLists.push(entry);
@@ -226,21 +265,23 @@ export function createSessionRosterObservations(
         }
         for (const entry of changedLists) {
           for (const listener of entry.listeners) {
-            listener(entry.snapshot);
+            deliverToSessionListener(() => listener(entry.snapshot));
           }
         }
         for (const entry of changedRows) {
           if (isAttached(entry)) {
-            if (entry.snapshot.retired && event) {
-              entry.listener(entry.snapshot.row, { eventPending: true });
-            } else {
-              entry.listener(entry.snapshot.row);
-            }
+            deliverToSessionListener(() => {
+              if (entry.snapshot.retired && event) {
+                entry.listener(entry.snapshot.row, { eventPending: true });
+              } else {
+                entry.listener(entry.snapshot.row);
+              }
+            });
           }
         }
         for (const entry of invalidateNow) {
           if (isCurrent(entry)) {
-            entry.onInvalidate?.(reason);
+            deliverToSessionListener(() => entry.onInvalidate?.(reason));
           }
         }
       },
@@ -253,17 +294,45 @@ export function createSessionRosterObservations(
     issuedRevision?: number,
     managed = true,
   ) => {
+    if (rows.length === 0) {
+      return () => {};
+    }
     for (const row of rows) {
       if (issuedRevision !== undefined) {
         observeReadRow(row, issuedRevision, agentId);
       }
     }
-    const offered = [...indexRows(rows, agentId).values()];
+    const offered = registeredRows.size
+      ? Map.groupBy(indexRows(rows, agentId).values(), (row) =>
+          normalizeDefaultMainSessionAliasForUi(row.key),
+        )
+      : undefined;
+    let qualifiedKeys: Set<string> | null | undefined;
     return stageManagedResults(
       scope,
-      (entry) => merge(entry.snapshot.result, managed ? rows : [], entry.snapshot.agentId, agentId),
       (entry) => {
-        const matching = offered.find((row) => matchesTarget(row, entry.target));
+        const current = entry.snapshot.result;
+        if (qualifiedKeys === undefined && current && current.sessions[0]?.key !== rows[0]?.key) {
+          const keys = new Set(rows.map((row) => normalizeSessionKeyForUiComparison(row.key)));
+          qualifiedKeys = [...keys].every((key) => key.startsWith("agent:")) ? keys : null;
+        }
+        const keys = qualifiedKeys;
+        if (
+          keys &&
+          current &&
+          !current.sessions.some((row) => {
+            const key = normalizeSessionKeyForUiComparison(row.key);
+            return !key.startsWith("agent:") || keys.has(key);
+          })
+        ) {
+          return undefined;
+        }
+        return merge(current, managed ? rows : [], entry.snapshot.agentId, agentId);
+      },
+      (entry) => {
+        const matching = offered
+          ?.get(normalizeDefaultMainSessionAliasForUi(entry.target.key))
+          ?.find((row) => matchesTarget(row, entry.target));
         return {
           row: matching
             ? entry.row && entry.row.sessionId === matching.sessionId
@@ -307,6 +376,7 @@ export function createSessionRosterObservations(
         matchesExistingSession(row, params.key, params.agentId ?? agentId ?? null),
       ),
   });
+  const readState = host.readState;
   const observations = {
     descriptions,
     reset() {
@@ -330,6 +400,12 @@ export function createSessionRosterObservations(
       };
       registeredRows.add(entry);
       return {
+        seed: (row: GatewaySessionRow) =>
+          stageManagedResults(
+            entry.scope,
+            () => undefined,
+            (candidate) => ({ row: candidate.target === entry.target ? row : candidate.row }),
+          ).notify(),
         current: () => (isCurrent(entry) ? entry.snapshot.row : null),
         sessionId: () => entry.snapshot.sessionId,
         hasObserved: () => entry.snapshot.hasObserved,
@@ -380,17 +456,57 @@ export function createSessionRosterObservations(
       rows: readonly GatewaySessionRow[],
       revision: number,
       agentId?: string | null,
+      archived?: boolean | "all",
     ) => {
       for (const row of rows) {
-        observeReadRow(row, revision, agentId);
+        observeReadRow(row, revision, agentId, archived);
       }
     },
-    stageRunTerminal: createSessionRunTerminalStaging({
-      readState: host.readState,
-      prepareProjection,
-      provenance,
-      stage: stageManagedResults,
-    }),
+    stageRunTerminal(
+      terminal: SessionRunTerminal,
+      event: { scope: SessionConnectionScope | null; revision: number },
+    ): { result: SessionsListResult | null; changed: boolean; notify: () => void } {
+      const { projectFields: project } = prepareProjection();
+      const observation = (
+        agentId: string | null,
+      ): NonNullable<Parameters<typeof createSessionRunTerminalReconciler>[1]> => ({
+        agentId: (row) => owner(row, agentId),
+        project: (row) => project(row, agentId),
+        observe: (row, source) => {
+          inheritRow(row, source);
+          observeReadRow(row, event.revision, agentId);
+        },
+      });
+      const reconcile = (result: SessionsListResult | null, agentId: string | null) =>
+        result && reconcileSessionRunTerminal(result, terminal, observation(agentId));
+      const state = readState();
+      const result = reconcile(state.result, state.agentId);
+      const staged = stageManagedResults(
+        event.scope,
+        (entry) => reconcile(entry.snapshot.result, entry.snapshot.agentId),
+        (entry) => {
+          const matches = terminal.sessionKeys.some((key) => {
+            const agentId = parseAgentSessionKey(key)?.agentId ?? terminal.agentId;
+            return Boolean(
+              agentId &&
+              areUiSessionKeysEquivalent(key, entry.target.key) &&
+              normalizeAgentId(agentId) === normalizeAgentId(entry.target.agentId),
+            );
+          });
+          return {
+            row:
+              entry.row && matches
+                ? createSessionRunTerminalReconciler(
+                    terminal,
+                    observation(entry.target.agentId),
+                  )(entry.row)
+                : entry.row,
+            ...(!entry.row && matches ? { invalidate: "now" as const } : {}),
+          };
+        },
+      );
+      return { result, changed: result !== state.result || staged.changed, notify: staged.notify };
+    },
     copyRow: (row: GatewaySessionRow, patch: Partial<GatewaySessionRow>) =>
       inheritRow({ ...row, ...patch }, row),
     captureReconciliation(revision: number) {
@@ -399,7 +515,12 @@ export function createSessionRosterObservations(
         scope,
         revision,
         observe: (row: GatewaySessionRow, agentId?: string | null) =>
-          observeReadRow(row, revision, agentId),
+          observeReadRow(
+            row,
+            revision,
+            agentId,
+            provenance.hasObservation(row) ? undefined : "all",
+          ),
         isCurrent: () => scope !== null && host.connection.isCurrent(scope),
         stage: (row: GatewaySessionRow, agentId?: string | null) =>
           stageObservedRows([row], scope, agentId, revision),
@@ -408,7 +529,6 @@ export function createSessionRosterObservations(
     accept(
       result: SessionsListResult | null,
       previous: ReturnType<typeof host.readState>,
-      primary: SessionsListResult | null,
       agentId?: string | null,
     ) {
       const presented = reconcileRosterPresentationMetadata(
@@ -416,15 +536,10 @@ export function createSessionRosterObservations(
         previous.resultCached ? null : previous.result,
       );
       observations.inherit(presented, result, agentId);
-      const previousRows = previous.result?.sessions ?? [];
-      let accepted = merge(
+      return projectSessionResultRows(
         presented,
-        previous.resultCached ? previousRows.filter(provenance.hasObservation) : previousRows,
-        agentId,
-        previous.agentId,
+        observations.projectRows(presented?.sessions ?? []),
       );
-      accepted = merge(accepted, primary?.sessions ?? [], agentId, host.readState().agentId);
-      return projectSessionResultRows(accepted, observations.projectRows(accepted?.sessions ?? []));
     },
     inherit(
       result: SessionsListResult | null,

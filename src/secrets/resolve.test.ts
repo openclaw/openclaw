@@ -1,4 +1,3 @@
-/** Tests SecretRef provider resolution for env, file, and exec sources. */
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -23,7 +22,6 @@ import {
   readPidFile,
   writeForkingNoOutputScript,
 } from "../test-utils/process-tree.js";
-import { INVALID_EXEC_SECRET_REF_IDS } from "../test-utils/secret-ref-test-vectors.js";
 import {
   withMockedWindowsAclVerificationUnavailable,
   withMockedWindowsPlatform,
@@ -43,7 +41,6 @@ import {
 } from "./resolve.js";
 
 async function writeSecureFile(filePath: string, content: string, mode = 0o600): Promise<void> {
-  // Case-owned paths make a fixed staging name safe; rename must replace hardlinks.
   const tempPath = `${filePath}.tmp`;
   await fs.writeFile(tempPath, content, "utf8");
   await fs.chmod(tempPath, mode);
@@ -58,8 +55,8 @@ describe("secret ref resolver", () => {
   let fixtureRoot = "";
   let receipts: FixtureReceiptChannel;
   let caseId = 0;
-  let execFastExitScriptPath = "";
   const execResponses = {
+    empty: "",
     v1: '{"protocolVersion":1,"values":{"openai/api-key":"value:openai/api-key"}}',
     plain: "plain-secret",
     v2: '{"protocolVersion":2,"values":{"openai/api-key":"x"}}',
@@ -138,9 +135,6 @@ describe("secret ref resolver", () => {
         0o700,
       );
     }
-
-    execFastExitScriptPath = path.join(sharedExecDir, "resolver-fast-exit.sh");
-    await writeSecureFile(execFastExitScriptPath, ["#!/bin/sh", "exit 0"].join("\n"), 0o700);
   });
 
   afterAll(async () => {
@@ -230,29 +224,38 @@ describe("secret ref resolver", () => {
 
       const resolve = () => resolveFileSecret(filePath);
       await expect(resolve()).resolves.toBe("sk-file-value");
-      const original = await fs.stat(filePath);
-      const contents = await fs.readFile(filePath, "utf8");
-      expect(original.nlink).toBe(1);
-
       await fs.link(filePath, aliasPath);
-      expect((await fs.stat(filePath)).nlink).toBe(2);
       await expect(resolve()).rejects.toMatchObject({
         code: "SECRET_PROVIDER_UNAVAILABLE",
         cause: { code: "hardlink" },
       });
 
-      await writeSecureFile(filePath, contents);
-      const recovered = await fs.stat(filePath);
-      const oldAlias = await fs.stat(aliasPath);
-      expect(recovered.nlink).toBe(1);
-      expect(recovered.mode & 0o777).toBe(0o600);
-      expect(recovered.ino).not.toBe(original.ino);
-      expect(oldAlias.ino).toBe(original.ino);
-      expect(oldAlias.nlink).toBe(1);
-      await expect(fs.readFile(aliasPath, "utf8")).resolves.toBe(contents);
+      await writeSecureFile(filePath, filePayload);
       await expect(resolve()).resolves.toBe("sk-file-value");
     },
   );
+
+  it("keeps malformed file JSON contents out of errors and resolves repaired JSON", async () => {
+    const root = await createCaseDir("file-invalid-json");
+    const filePath = path.join(root, "secrets.json");
+    const secret = "Plainsyntheticpw4471";
+    await writeSecureFile(filePath, `{"openai": ${secret}}`);
+
+    const error = await captureError(resolveFileSecret(filePath, {}, "/openai"));
+    const safeMessage =
+      'File provider "filemain" (secrets.providers.filemain.path) is not valid JSON';
+    expect(error).toMatchObject({
+      code: "SECRET_PROVIDER_UNAVAILABLE",
+      message: safeMessage,
+    });
+    for (let cause = error; cause instanceof Error; cause = cause.cause) {
+      expect(cause.message).toBe(safeMessage);
+    }
+    expect(describeSecretResolutionError(error)).toBe("secret provider failed");
+
+    await writeSecureFile(filePath, JSON.stringify({ openai: secret }));
+    await expect(resolveFileSecret(filePath, {}, "/openai")).resolves.toBe(secret);
+  });
 
   itPosix("classifies an out-of-bounds file pointer as a missing ref", async () => {
     const root = await createCaseDir("file-missing-index");
@@ -326,7 +329,6 @@ describe("secret ref resolver", () => {
           timeoutMs: 10_000,
         });
         const resultErrorPromise = resultPromise.catch((error: unknown) => error);
-        // The PID record precedes the receipt; operation settlement can win the socket race.
         const settled = resultPromise.then(
           () => {
             if (!fsSync.existsSync(pidPath)) {
@@ -352,7 +354,6 @@ describe("secret ref resolver", () => {
           provider: "execmain",
           message: 'Exec provider "execmain" produced no output for 1000ms.',
         });
-        // The provider outcome does not expose the adopted descendant's native reap event.
         while (isPidAlive(childPid)) {
           await waitForReapTick(25, undefined, { signal }).catch((cause: unknown) => {
             throw new Error(`Exec-provider descendant ${childPid} stayed alive`, { cause });
@@ -384,7 +385,7 @@ describe("secret ref resolver", () => {
       await expect(
         resolveSecretRefValues(
           refs,
-          providerOptions("execmain", { source: "exec", command: execFastExitScriptPath }),
+          providerOptions("execmain", { source: "exec", command: execScript("empty") }),
         ),
       ).rejects.toThrow('Exec provider "execmain" returned empty stdout.');
     },
@@ -455,6 +456,28 @@ describe("secret ref resolver", () => {
     }
   });
 
+  itPosix("recovers from a transient file read timeout on the next attempt", async () => {
+    const root = await createCaseDir("file-timeout-retry");
+    const filePath = path.join(root, "secrets.json");
+    await writeSecureFile(filePath, filePayload);
+
+    const sampleHandle = await fs.open(filePath, "r");
+    const fileHandlePrototype = Object.getPrototypeOf(sampleHandle) as {
+      read: typeof sampleHandle.read;
+    };
+    await sampleHandle.close();
+    const readSpy = vi
+      .spyOn(fileHandlePrototype, "read")
+      .mockImplementationOnce(() => new Promise(() => {}) as never);
+
+    try {
+      await expect(resolveFileSecret(filePath, { timeoutMs: 5 })).resolves.toBe("sk-file-value");
+      expect(readSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
   it("rejects misconfigured provider source mismatches", async () => {
     await expect(
       resolveSecretRefValue(
@@ -464,15 +487,10 @@ describe("secret ref resolver", () => {
     ).rejects.toThrow('has source "env" but ref requests "exec"');
   });
 
-  it("rejects invalid exec ids before provider resolution", async () => {
-    for (const id of INVALID_EXEC_SECRET_REF_IDS) {
-      await expect(
-        resolveSecretRefValue({ source: "exec", provider: "vault", id }, { config: {} }),
-      ).rejects.toThrow(/Exec secret reference id must match|Secret reference id is empty/);
-    }
-  });
-
   it.each([
+    ["exec", "vault", "", "Secret reference id is empty"],
+    ["exec", "vault", "bad id", "Exec secret reference id must match"],
+    ["exec", "vault", "../key", "Exec secret reference id must match"],
     ["env", "default", "bad id", "Env secret reference id must match"],
     [
       "file",

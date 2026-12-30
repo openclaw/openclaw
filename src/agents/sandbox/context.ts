@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { AGENT_GIT_SANDBOX_BIN } from "../../infra/agent-git-shim.js";
+import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { hasErrnoCode } from "../../infra/errno.js";
+import { getGatewayAgentGitBinDir } from "../../infra/openclaw-cli-shim.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   ensureBrowserControlAuth,
@@ -12,9 +16,8 @@ import {
 } from "../../plugin-sdk/browser-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import { captureChannelReadAuthority } from "../../shared/channel-read-authority.js";
-import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
-import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
-import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
+import { prepareSandboxFsContext } from "../../skills/runtime/refresh.js";
+import type { SkillSnapshot } from "../../skills/types.js";
 import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
@@ -27,19 +30,26 @@ import {
   SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT,
 } from "../subagents/subagent-attachment-paths.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
-import { ensureSandboxWorkspace } from "../workspace.js";
 import {
   timeWorktreePreparationPhase,
   withWorktreePreparationTiming,
 } from "../worktrees/preparation-timing.js";
-import { createSandboxBackend, getSandboxBackendWorkdirResolver } from "./backend.js";
+import type { SandboxBackendHandle } from "./backend-handle.types.js";
+import {
+  createSandboxBackend,
+  getSandboxBackendWorkdirResolver,
+  usesBuiltinSandboxBackend,
+} from "./backend.js";
 import { ensureSandboxBrowser } from "./browser.js";
+import { resolveSandboxDependencyStore } from "./config-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
+import { retainSandboxContainerUsage } from "./container-usage.js";
+import { describeContainerSandboxBackend } from "./docker-backend.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
+import { resolveSandboxContainerName } from "./docker.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { toSandboxProvisioningError } from "./provisioning-error.js";
-import { readRegisteredSandboxRuntimeIds } from "./registry.js";
 import {
   resolveSandboxRuntimeStatus,
   resolveSandboxRuntimeStatusAsync,
@@ -47,135 +57,29 @@ import {
 } from "./runtime-status.js";
 import { assertSshSandboxSecretOwnerAvailable } from "./secret-owner.js";
 import { resolveSandboxSession } from "./session-selection.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
-import { captureSandboxStateOwner, SandboxStateOwnerRequiredError } from "./state-owner.js";
+import { createStartingSandboxContext } from "./starting-context.js";
+import { captureSandboxStateOwner } from "./state-owner.js";
 import { bindStreamSandboxContext } from "./stream-context.js";
-import type { SandboxContext, SandboxWorkspaceInfo } from "./types.js";
+import type { SandboxBrowserContext, SandboxContext, SandboxWorkspaceInfo } from "./types.js";
+import { ensureSandboxWorkspaceLayout } from "./workspace-layout.js";
 
 const sandboxLog = createSubsystemLogger("agent/sandbox");
 
-const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
-  () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
-  "syncWorkspaceSkills",
-);
+const unavailableBeforeStart = async (): Promise<never> => {
+  throw new Error("The sandbox container has not finished starting.");
+};
 
-async function ensureSandboxWorkspaceLayout(
-  params: ResolveSandboxContextParams,
-  selected: Awaited<ReturnType<typeof prepareSandboxWorkspaceSelection>>,
-  guard?: WorkspaceStateGuard,
-): Promise<{
-  agentWorkspaceDir: string;
-  scopeKey: string;
-  skillsWorkspaceDir: string;
-  skillsEligibility?: SkillEligibilityContext;
-  skillUsagePaths?: SkillUsagePath[];
-  workspaceDir: string;
-}> {
-  const { rawSessionKey, runtime, localWorkspace } = selected;
-  const assertCurrent = localWorkspace?.assertCurrent ?? params.assertCurrent;
-  const cfg = localWorkspace ? { ...selected.cfg, workspaceAccess: "rw" as const } : selected.cfg;
-  const { agentWorkspaceDir, sandboxWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } =
-    resolveSandboxWorkspaceLayoutPaths({
-      cfg,
-      rawSessionKey,
-      agentId: runtime.agentId,
-      isolationSubject:
-        localWorkspace && runtime.isolationSubject?.kind !== "session"
-          ? { kind: "session", sessionKey: rawSessionKey }
-          : runtime.isolationSubject,
-      workspaceDir: localWorkspace?.workspaceDir ?? params.workspaceDir,
-    });
-
-  assertCurrent?.();
-  if (cfg.workspaceAccess !== "rw") {
-    await ensureSandboxWorkspace(
-      sandboxWorkspaceDir,
-      agentWorkspaceDir,
-      params.config?.agents?.defaults?.skipBootstrap,
-      params.config?.agents?.defaults?.skipOptionalBootstrapFiles,
-      guard,
-    );
-  } else {
-    await fs.mkdir(workspaceDir, { recursive: true });
-  }
-  assertCurrent?.();
-  const targetWorkspaceDir =
-    cfg.workspaceAccess === "rw" ? skillsWorkspaceDir : sandboxWorkspaceDir;
-  const { config, execOverrides, skillsSnapshot } = params;
-  const agentId = runtime.agentId;
-  async function syncSandboxSkillsToWorkspace(): Promise<{
-    eligibility?: SkillEligibilityContext;
-    skillUsagePaths?: SkillUsagePath[];
-  }> {
-    try {
-      const [
-        syncWorkspaceSkills,
-        { getRemoteSkillEligibility },
-        { resolveNodeExecEligibilityAsync },
-      ] = await Promise.all([
-        loadSyncWorkspaceSkills(),
-        import("../../skills/runtime/remote.js"),
-        import("../exec-defaults.js"),
-      ]);
-      assertCurrent?.();
-      await prepareRemoteSkillConnections();
-      assertCurrent?.();
-      const nodeSkills = await resolveNodeExecEligibilityAsync({
-        cfg: config,
-        sessionKey: rawSessionKey,
-        agentId,
-        execOverrides,
-      });
-      const eligibility: SkillEligibilityContext = {
-        nodeSkills,
-        remote: getRemoteSkillEligibility({
-          advertiseExecNode: nodeSkills.canExec,
-        }),
-      };
-      const skillUsagePaths = await syncWorkspaceSkills({
-        sourceWorkspaceDir: agentWorkspaceDir,
-        targetWorkspaceDir,
-        config,
-        agentId,
-        eligibility,
-        skillsSnapshot,
-        assertCurrent,
-      });
-      assertCurrent?.();
-      return { eligibility, skillUsagePaths };
-    } catch (error) {
-      assertCurrent?.();
-      const message = error instanceof Error ? error.message : JSON.stringify(error);
-      defaultRuntime.error?.(`Sandbox skill sync failed: ${message}`);
-      if (skillsSnapshot?.librarySelections?.length) {
-        throw error;
-      }
-      return {};
-    }
-  }
-  const syncedSkills = await syncSandboxSkillsToWorkspace();
-
-  return {
-    agentWorkspaceDir,
-    scopeKey,
-    skillsWorkspaceDir,
-    ...(syncedSkills.eligibility ? { skillsEligibility: syncedSkills.eligibility } : {}),
-    ...(syncedSkills.skillUsagePaths ? { skillUsagePaths: syncedSkills.skillUsagePaths } : {}),
-    workspaceDir,
-  };
-}
-
-type ResolveSandboxContextParams = {
+export type ResolveSandboxContextParams = {
   config?: OpenClawConfig;
   agentId?: string;
   execOverrides?: ExecPolicyOverrides;
   requireCurrentConfig?: boolean;
   assertCurrent?: () => void;
+  abortSignal?: AbortSignal;
   admittedRunContext?: AdmittedRunContext;
   sessionKey?: string;
   skillsSnapshot?: SkillSnapshot;
   workspaceDir?: string;
-  /** Classification already prepared for this session's workspace setup. */
   preparedRuntimeStatus?: ReturnType<typeof resolveSandboxRuntimeStatus>;
 };
 
@@ -188,8 +92,6 @@ function assertSandboxSessionSecretOwnerAvailable(
   if (resolved.cfg.backend !== "ssh") {
     return;
   }
-  // Never let an unresolved inline SSH credential silently fall through to
-  // ambient host SSH identities for this agent.
   assertSshSandboxSecretOwnerAvailable({
     config,
     scope: resolved.cfg.scope,
@@ -203,10 +105,10 @@ async function prepareSandboxWorkspaceSelection(
   guard?: WorkspaceStateGuard,
   operatorAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext),
   persistentExecution = false,
+  checkReuseInBackground = false,
 ) {
   const { rawSessionKey, runtime } = resolved;
   params.assertCurrent?.();
-  operatorAuthority?.assertCurrent();
   const localWorkspace = params.config
     ? await (
         await import("./local-workspace.js")
@@ -216,16 +118,16 @@ async function prepareSandboxWorkspaceSelection(
         sessionKey: rawSessionKey,
         workspaceDir: params.workspaceDir,
         sandbox: resolved.cfg,
-        signal: operatorAuthority?.signal,
-        // Cleanup retains the workspace owner after execution authorization closes.
+        signal:
+          params.abortSignal && operatorAuthority?.signal
+            ? AbortSignal.any([params.abortSignal, operatorAuthority.signal])
+            : (params.abortSignal ?? operatorAuthority?.signal),
         assertCurrent: persistentExecution ? undefined : params.assertCurrent,
+        stateOwnerPath: guard?.stateOwnerPath,
+        checkReuseInBackground,
         assertHost: () => {
-          guard?.assertHost?.();
-          if (persistentExecution) {
-            return;
-          }
-          if (params.admittedRunContext) {
-            operatorAuthority?.assertCurrent();
+          if (persistentExecution || params.admittedRunContext) {
+            guard?.assertHost?.();
           } else {
             params.assertCurrent?.();
           }
@@ -237,6 +139,7 @@ async function prepareSandboxWorkspaceSelection(
       ? {
           ...resolved.cfg,
           scope: "session" as const,
+          docker: resolveSandboxDependencyStore(resolved.cfg.docker),
           workspaceAccess:
             resolveSandboxConfigForAgent(params.config, runtime.agentId).workspaceAccess === "ro"
               ? ("ro" as const)
@@ -270,7 +173,18 @@ export async function resolveSandboxContext(
   );
 }
 
-/** Restart retains the original authority without fabricating a new turn. */
+/** Returns once the sandbox is configured; operations that need its container wait for it. */
+export async function resolveSandboxContextBeforeStart(
+  params: ResolveSandboxContextParams,
+): Promise<SandboxContext | null> {
+  return await resolveSandboxContextWithAuthority(
+    params,
+    readAdmittedRunOperatorAuthority(params.admittedRunContext),
+    false,
+    true,
+  );
+}
+
 export async function resolveSandboxContextForPersistentExecution(
   params: ResolveSandboxContextParams,
   operatorAuthority: AdmittedRunOperatorAuthority | undefined,
@@ -282,7 +196,9 @@ async function resolveSandboxContextWithAuthority(
   params: ResolveSandboxContextParams,
   operatorAuthority: AdmittedRunOperatorAuthority | undefined,
   persistentExecution: boolean,
+  startInBackground = false,
 ): Promise<SandboxContext | null> {
+  using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.selection");
   const preparedRuntimeStatus =
     params.preparedRuntimeStatus ??
     (await resolveSandboxRuntimeStatusAsync({
@@ -294,35 +210,41 @@ async function resolveSandboxContextWithAuthority(
   if (!resolved) {
     return null;
   }
-  const assertStateOwner = await captureSandboxStateOwner();
+  phases.mark("attempt.setup.sandbox.state_owner");
+  const stateOwner = await captureSandboxStateOwner();
+  const assertStateOwner = stateOwner.assertCurrent;
   const assertCallerCurrent = params.assertCurrent;
   const assertCurrent = () => {
-    assertStateOwner();
     assertCallerCurrent?.();
-    operatorAuthority?.assertCurrent();
     assertStateOwner();
   };
   const ownedParams = { ...params, assertCurrent };
-  // Once a sandbox session is selected, every remaining step is local
-  // provisioning. Preserve that owner boundary across backend, browser,
-  // registry, and filesystem-bridge setup so model fallback never retries it.
   try {
     assertSandboxSessionSecretOwnerAvailable(params.config, resolved);
-    const context = await withWorktreePreparationTiming(
+    const returned = Promise.withResolvers<SandboxContext>();
+    const resolution = withWorktreePreparationTiming(
       "sandbox",
       async (): Promise<SandboxContext> => {
         const guard: WorkspaceStateGuard = {
           assertHost: assertStateOwner,
+          stateOwnerPath: stateOwner.stateOwnerPath,
+          prepareHost: stateOwner.prepareCurrent,
           beforeLegacyApply: assertCurrent,
         };
+        phases.mark("attempt.setup.sandbox.workspace_selection");
         const selected = await prepareSandboxWorkspaceSelection(
           ownedParams,
           resolved,
           guard,
           operatorAuthority,
           persistentExecution,
+          startInBackground && !ownedParams.skillsSnapshot?.librarySelections?.length,
         );
+        const lifetime = new DisposableStack();
+        let ownedByTurn = false;
+        lifetime.use(selected.localWorkspace);
         try {
+          phases.mark("attempt.setup.sandbox.github_identity");
           ownedParams.assertCurrent?.();
           const { rawSessionKey, runtime, cfg, localWorkspace } = selected;
           const config = ownedParams.config;
@@ -355,24 +277,24 @@ async function resolveSandboxContextWithAuthority(
                 };
               })()
             : undefined;
-          if (cfg.prune.idleHours !== 0 || cfg.prune.maxAgeDays !== 0) {
-            await (
-              await import("./prune.js")
-            ).maybePruneSandboxes(undefined, ownedParams.assertCurrent, guard?.assertHost);
-          }
-
+          phases.mark("attempt.setup.sandbox.layout");
           const {
             agentWorkspaceDir,
+            ensureSkillMounts,
             scopeKey,
             skillsEligibility,
             skillUsagePaths,
             skillsWorkspaceDir,
             workspaceDir,
           } = await timeWorktreePreparationPhase("workspaceLayout", () =>
-            ensureSandboxWorkspaceLayout(ownedParams, selected, guard),
+            ensureSandboxWorkspaceLayout(ownedParams, selected, guard, lifetime),
           );
           localWorkspace?.assertCurrent();
+          if (cfg.backend === "docker" || cfg.backend === "podman") {
+            lifetime.defer(retainSandboxContainerUsage(scopeKey));
+          }
 
+          phases.mark("attempt.setup.sandbox.mounts");
           const docker = await resolveSandboxDockerUser({
             backend: cfg.backend,
             docker: cfg.docker,
@@ -418,18 +340,20 @@ async function resolveSandboxContextWithAuthority(
           if (githubMount) {
             (readOnlyResourceMounts ??= []).push(githubMount);
           }
+          const gitBinDir = getGatewayAgentGitBinDir();
+          if (gitBinDir && (cfg.backend === "docker" || cfg.backend === "podman")) {
+            (readOnlyResourceMounts ??= []).push({
+              hostPath: gitBinDir,
+              containerPath: AGENT_GIT_SANDBOX_BIN,
+            });
+          }
 
-          const registeredRuntimeIds = await readRegisteredSandboxRuntimeIds({
-            backendId: resolvedCfg.backend,
-            scopeKey,
-          });
           const provisionBackend = () => {
             ownedParams.assertCurrent?.();
             return createSandboxBackend(
               {
                 sessionKey: rawSessionKey,
                 scopeKey,
-                ...(registeredRuntimeIds.length > 0 ? { registeredRuntimeIds } : {}),
                 workspaceDir,
                 ...(localWorkspace
                   ? {
@@ -454,101 +378,7 @@ async function resolveSandboxContextWithAuthority(
             );
           };
 
-          const backend = await timeWorktreePreparationPhase("containerStart", () =>
-            localWorkspace ? localWorkspace.provision(provisionBackend) : provisionBackend(),
-          );
-          ownedParams.assertCurrent?.();
-
-          const resolvedBrowserConfig = resolvedCfg.browser.enabled
-            ? resolveBrowserConfig(ownedParams.config?.browser, ownedParams.config)
-            : undefined;
-          const evaluateEnabled =
-            resolvedBrowserConfig?.evaluateEnabled ?? DEFAULT_BROWSER_EVALUATE_ENABLED;
-
-          const bridgeAuth = cfg.browser.enabled
-            ? await (async () => {
-                // Sandbox browser bridge server runs on a loopback TCP port; always wire up
-                // the same auth that loopback browser clients will send (token/password).
-                const cfgForAuth =
-                  ownedParams.config ?? (await import("../../config/config.js")).getRuntimeConfig();
-                let browserAuth = resolveBrowserControlAuth(cfgForAuth);
-                try {
-                  ownedParams.assertCurrent?.();
-                  const ensured = await ensureBrowserControlAuth({ cfg: cfgForAuth });
-                  ownedParams.assertCurrent?.();
-                  browserAuth = ensured.auth;
-                } catch (error) {
-                  ownedParams.assertCurrent?.();
-                  const message = error instanceof Error ? error.message : JSON.stringify(error);
-                  defaultRuntime.error?.(`Sandbox browser auth setup failed: ${message}`);
-                }
-                return browserAuth;
-              })()
-            : undefined;
-          if (resolvedCfg.browser.enabled && backend.capabilities?.browser !== true) {
-            throw new Error(
-              `Sandbox backend "${backend.id}" does not support browser sandboxes yet.`,
-            );
-          }
-          const browser =
-            resolvedCfg.browser.enabled && backend.capabilities?.browser === true
-              ? await ensureSandboxBrowser({
-                  scopeKey,
-                  workspaceDir,
-                  agentWorkspaceDir,
-                  skillsWorkspaceDir,
-                  cfg: resolvedCfg,
-                  evaluateEnabled,
-                  bridgeAuth,
-                  ssrfPolicy: resolvedBrowserConfig?.ssrfPolicy,
-                  withWorkspace: localWorkspace?.provision,
-                  assertCurrent: localWorkspace?.assertCurrent ?? ownedParams.assertCurrent,
-                })
-              : null;
-
-          const sandboxContext: SandboxContext & { backend: typeof backend } = {
-            ...(localWorkspace ? { [Symbol.dispose]: () => localWorkspace[Symbol.dispose]() } : {}),
-            enabled: true,
-            ...(runtime.sandboxRequired ? { required: true } : {}),
-            ...(localWorkspace
-              ? {
-                  workspaceSource: "managed-worktree" as const,
-                  workspaceCwd: localWorkspace.workspaceCwd,
-                }
-              : {}),
-            backendId: backend.id,
-            sessionKey: rawSessionKey,
-            agentId: runtime.agentId,
-            workspaceDir,
-            agentWorkspaceDir,
-            skillsWorkspaceDir,
-            ...(skillsEligibility ? { skillsEligibility } : {}),
-            ...(skillUsagePaths ? { skillUsagePaths } : {}),
-            ...(readOnlyResourceMounts ? { readOnlyResourceMounts } : {}),
-            workspaceAccess: resolvedCfg.workspaceAccess,
-            runtimeId: backend.runtimeId,
-            runtimeLabel: backend.runtimeLabel,
-            containerName: backend.runtimeId,
-            containerWorkdir: backend.workdir,
-            docker: executionCfg.docker,
-            tools: resolvedCfg.tools,
-            browserAllowHostControl: resolvedCfg.browser.allowHostControl,
-            browser: browser ?? undefined,
-            backend,
-          };
-
-          sandboxContext.fsBridge =
-            backend.createFsBridge?.({ sandbox: sandboxContext }) ??
-            createSandboxFsBridge({ sandbox: sandboxContext });
-
-          if (localWorkspace) {
-            localWorkspace.assertCurrent();
-            (await import("./local-workspace.js")).bindLocalSandboxWorkspace(
-              sandboxContext,
-              localWorkspace,
-            );
-          }
-          bindStreamSandboxContext(sandboxContext, {
+          const streamContext = {
             agentId: runtime.agentId,
             scopeKey,
             operatorAuthority,
@@ -556,14 +386,183 @@ async function resolveSandboxContextWithAuthority(
               ownedParams.assertCurrent?.();
               localWorkspace?.assertCurrent();
             },
+          };
+          const buildContext = async (
+            backend: SandboxBackendHandle,
+            browser?: SandboxBrowserContext,
+            preparation?: SandboxContext["fsPreparation"],
+          ) => {
+            const sandboxContext = {
+              [Symbol.dispose]: () => lifetime.dispose(),
+              enabled: true as const,
+              ...(runtime.sandboxRequired ? { required: true as const } : {}),
+              ...(localWorkspace
+                ? {
+                    workspaceSource: "managed-worktree" as const,
+                    workspaceCwd: localWorkspace.workspaceCwd,
+                  }
+                : {}),
+              backendId: backend.id,
+              sessionKey: rawSessionKey,
+              agentId: runtime.agentId,
+              workspaceDir,
+              agentWorkspaceDir,
+              skillsWorkspaceDir,
+              ...(skillsEligibility ? { skillsEligibility } : {}),
+              ...(skillUsagePaths ? { skillUsagePaths } : {}),
+              ...(readOnlyResourceMounts ? { readOnlyResourceMounts } : {}),
+              workspaceAccess: resolvedCfg.workspaceAccess,
+              runtimeId: backend.runtimeId,
+              runtimeLabel: backend.runtimeLabel,
+              containerName: backend.runtimeId,
+              containerWorkdir: backend.workdir,
+              docker: executionCfg.docker,
+              tools: resolvedCfg.tools,
+              browserAllowHostControl: resolvedCfg.browser.allowHostControl,
+              browser,
+              backend,
+            } satisfies SandboxContext;
+
+            const fsPreparation =
+              preparation ??
+              (!backend.createFsBridge || backend.capabilities?.readOnlyResourceMounts
+                ? await prepareSandboxFsContext(sandboxContext)
+                : undefined);
+            ownedParams.assertCurrent?.();
+            localWorkspace?.assertCurrent();
+            const prepared = { ...sandboxContext, ...(fsPreparation ? { fsPreparation } : {}) };
+            const fsBridge =
+              backend.createFsBridge?.({ sandbox: prepared }) ??
+              createSandboxFsBridge({ sandbox: prepared });
+            return Object.assign(prepared, { fsBridge });
+          };
+          const start = async (preparation?: SandboxContext["fsPreparation"]) => {
+            const rechecked = await localWorkspace?.reuseChecked();
+            if (rechecked) {
+              await ensureSkillMounts();
+            }
+            using startPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend");
+            const backend = await timeWorktreePreparationPhase("containerStart", () =>
+              localWorkspace ? localWorkspace.provision(provisionBackend) : provisionBackend(),
+            );
+            ownedParams.assertCurrent?.();
+
+            startPhases.mark("attempt.setup.sandbox.browser");
+            const resolvedBrowserConfig = resolvedCfg.browser.enabled
+              ? resolveBrowserConfig(ownedParams.config?.browser, ownedParams.config)
+              : undefined;
+            const evaluateEnabled =
+              resolvedBrowserConfig?.evaluateEnabled ?? DEFAULT_BROWSER_EVALUATE_ENABLED;
+
+            const bridgeAuth = cfg.browser.enabled
+              ? await (async () => {
+                  const cfgForAuth =
+                    ownedParams.config ??
+                    (await import("../../config/config.js")).getRuntimeConfig();
+                  let browserAuth = resolveBrowserControlAuth(cfgForAuth);
+                  try {
+                    ownedParams.assertCurrent?.();
+                    const ensured = await ensureBrowserControlAuth({ cfg: cfgForAuth });
+                    ownedParams.assertCurrent?.();
+                    browserAuth = ensured.auth;
+                  } catch (error) {
+                    ownedParams.assertCurrent?.();
+                    const message = error instanceof Error ? error.message : JSON.stringify(error);
+                    defaultRuntime.error?.(`Sandbox browser auth setup failed: ${message}`);
+                  }
+                  return browserAuth;
+                })()
+              : undefined;
+            if (resolvedCfg.browser.enabled && backend.capabilities?.browser !== true) {
+              throw new Error(
+                `Sandbox backend "${backend.id}" does not support browser sandboxes yet.`,
+              );
+            }
+            const browser =
+              resolvedCfg.browser.enabled && backend.capabilities?.browser === true
+                ? await ensureSandboxBrowser({
+                    scopeKey,
+                    workspaceDir,
+                    agentWorkspaceDir,
+                    skillsWorkspaceDir,
+                    cfg: resolvedCfg,
+                    evaluateEnabled,
+                    bridgeAuth,
+                    ssrfPolicy: resolvedBrowserConfig?.ssrfPolicy,
+                    withWorkspace: localWorkspace?.provision,
+                    guard,
+                    lifetime,
+                    assertCurrent: localWorkspace?.assertCurrent ?? ownedParams.assertCurrent,
+                  })
+                : undefined;
+
+            startPhases.mark("attempt.setup.sandbox.finalize");
+            const sandboxContext = await buildContext(
+              backend,
+              browser ?? undefined,
+              rechecked ? undefined : preparation,
+            );
+            if (localWorkspace) {
+              localWorkspace.assertCurrent();
+              (await import("./local-workspace.js")).bindLocalSandboxWorkspace(
+                sandboxContext,
+                localWorkspace,
+              );
+            }
+            bindStreamSandboxContext(sandboxContext, streamContext);
+            if (cfg.prune.idleHours !== 0 || cfg.prune.maxAgeDays !== 0) {
+              (await import("./prune.js")).scheduleSandboxPrune(
+                assertStateOwner,
+                false,
+                stateOwner,
+              );
+            }
+            return sandboxContext;
+          };
+          phases[Symbol.dispose]();
+          if (
+            !startInBackground ||
+            resolvedCfg.browser.enabled ||
+            // A setup command may outlast a short reply, whose end would discard the new container.
+            executionCfg.docker.setupCommand?.trim() ||
+            (cfg.backend !== "docker" && cfg.backend !== "podman") ||
+            !usesBuiltinSandboxBackend(cfg.backend)
+          ) {
+            return await start();
+          }
+          const planned = await buildContext({
+            ...describeContainerSandboxBackend(
+              cfg.backend,
+              resolveSandboxContainerName(cfg.backend, executionCfg, scopeKey),
+              executionCfg.docker,
+            ),
+            buildExecSpec: unavailableBeforeStart,
+            runShellCommand: unavailableBeforeStart,
           });
-          return sandboxContext;
+          const started = start(planned.fsPreparation).catch((error: unknown) => {
+            ownedParams.assertCurrent();
+            const failure = hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")
+              ? error
+              : toSandboxProvisioningError(error, cfg.backend);
+            sandboxLog.warn(`The ${cfg.backend} sandbox failed to start after its turn began.`);
+            throw failure;
+          });
+          const starting = createStartingSandboxContext(planned, started);
+          bindStreamSandboxContext(starting, streamContext);
+          ownedByTurn = true;
+          returned.resolve(starting);
+          await started;
+          return starting;
         } catch (error) {
-          selected.localWorkspace?.[Symbol.dispose]();
+          if (!ownedByTurn) {
+            lifetime.dispose();
+          }
           throw error;
         }
       },
     );
+    void resolution.then(returned.resolve, returned.reject);
+    const context = await returned.promise;
     try {
       assertStateOwner();
       return context;
@@ -572,14 +571,13 @@ async function resolveSandboxContextWithAuthority(
       throw error;
     }
   } catch (error) {
-    if (error instanceof SandboxStateOwnerRequiredError) {
+    if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
       throw error;
     }
     throw toSandboxProvisioningError(error, resolved.cfg.backend);
   }
 }
 
-/** Information-only callers release preparation ownership before returning. */
 export async function ensureSandboxWorkspaceForSession(
   params: Parameters<typeof prepareSandboxWorkspaceForSession>[0],
   readSource?: CapturedSessionEntryReadSource,
@@ -588,7 +586,6 @@ export async function ensureSandboxWorkspaceForSession(
   return prepared?.workspace ?? null;
 }
 
-/** A writer owns this preparation until its final effect settles. */
 export async function prepareSandboxWorkspaceForSession(
   params: {
     skillsSnapshot?: SkillSnapshot;
@@ -596,6 +593,7 @@ export async function prepareSandboxWorkspaceForSession(
     agentId?: string;
     sessionKey?: string;
     workspaceDir?: string;
+    abortSignal?: AbortSignal;
   },
   readSource?: CapturedSessionEntryReadSource,
 ): Promise<{
@@ -604,7 +602,10 @@ export async function prepareSandboxWorkspaceForSession(
   [Symbol.dispose]: () => void;
 } | null> {
   const readAuthority = captureChannelReadAuthority();
-  const assertCurrent = () => readAuthority?.();
+  const assertCurrent = () => {
+    params.abortSignal?.throwIfAborted();
+    readAuthority?.();
+  };
   const ownedParams = { ...params, assertCurrent };
   using resources = new DisposableStack();
   let assertWorkspaceCurrent = assertCurrent;

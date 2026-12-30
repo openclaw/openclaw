@@ -4,10 +4,18 @@ import { createAssistantOutput } from "./assistant-output.js";
 import { processResponsesStream as processTransportStream } from "./openai-responses-stream-internal.js";
 
 type ProcessResult = {
-  events: { type: string; contentIndex?: number; delta?: string; content?: string }[];
+  events: {
+    type: string;
+    contentIndex?: number;
+    delta?: string;
+    content?: string;
+    buffered?: true;
+  }[];
   content: ReturnType<typeof projectBlock>[];
   responseId: string | null;
+  responseAccessProgram?: AssistantMessage["responseAccessProgram"];
   stopReason: string;
+  providerRefusal?: Record<string, unknown>;
   error: string | null;
 };
 
@@ -33,6 +41,7 @@ function projectEvent(event: AssistantMessageEvent): ProcessResult["events"][num
     type: event.type,
     contentIndex: event.contentIndex,
     ...("delta" in event ? { delta: event.delta } : {}),
+    ...("buffered" in event && event.buffered === true ? { buffered: true } : {}),
     ...("content" in event ? { content: event.content } : {}),
   };
 }
@@ -80,11 +89,16 @@ export async function runFixture(
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   }
+  const refusal = output.diagnostics?.find(({ type }) => type === "provider_refusal");
   return {
     events: captured.map(projectEvent).filter((event) => event !== undefined),
     content: output.content.map(projectBlock),
     responseId: output.responseId ?? null,
+    ...(output.responseAccessProgram !== undefined
+      ? { responseAccessProgram: output.responseAccessProgram }
+      : {}),
     stopReason: output.stopReason,
+    ...(refusal ? { providerRefusal: refusal.details } : {}),
     error,
   };
 }
@@ -198,7 +212,9 @@ export function fixture(
   events: ParityFixture["events"],
   emitted: ProcessResult["events"],
   content: ProcessResult["content"],
-  outcome: Partial<Pick<ProcessResult, "responseId" | "error" | "stopReason">> = {},
+  outcome: Partial<
+    Pick<ProcessResult, "responseId" | "error" | "stopReason" | "providerRefusal">
+  > = {},
 ): ParityFixture {
   return { name, events, canonical: { ...expected("resp", emitted, content), ...outcome } };
 }

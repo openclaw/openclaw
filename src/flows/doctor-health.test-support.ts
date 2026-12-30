@@ -11,6 +11,7 @@ import {
   type UpdatePostInstallDoctorResult,
 } from "../infra/update-doctor-result.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db-contract.js";
+import { OpenClawStateLeaseError } from "../state/openclaw-state-lease-error.js";
 import { UpdateSchemaRefusalError } from "../state/openclaw-update-schema-refusal.js";
 import {
   withOpenClawTestState,
@@ -60,6 +61,13 @@ const mocks = vi.hoisted(() => {
     lint: vi.fn<(typeof import("../commands/doctor-lint.js"))["runDoctorLintCli"]>(),
     config: vi.fn<() => OpenClawConfig>(),
     runContributions: vi.fn<(ctx: DoctorHealthFlowContext) => Promise<void>>(),
+    runAfterRestart: vi.fn(async (ctx: DoctorHealthFlowContext) => {
+      const deferred = ctx.afterRestartContributions ?? [];
+      ctx.afterRestartContributions = undefined;
+      for (const contribution of deferred) {
+        await contribution.run(ctx);
+      }
+    }),
     writeUpdatePostInstallDoctorResult: vi.fn(),
     service: vi.fn(),
     resident: vi.fn<() => { pid: number } | undefined>(),
@@ -74,8 +82,11 @@ const mocks = vi.hoisted(() => {
     taskDefinitelyStopped: vi.fn(() => true),
     startupFallbackRuntime: vi.fn<() => Promise<{ status: string } | null>>(async () => null),
   };
-  // Registration runs before imports, like vi.mock; partials retain every other export.
   const partials = {
+    "../commands/doctor-platform-notes.js": {
+      noteStartupOptimizationHints: () => undefined,
+      noteMacGatewayPlatformWarnings: async () => undefined,
+    },
     "../infra/tmp-openclaw-dir.js": { resolvePreferredOpenClawTmpDir: handles.runtimeTmpDir },
     "../infra/openclaw-root.js": { resolveOpenClawPackageRoot: async () => handles.packageRoot() },
     "../daemon/service.js": { resolveGatewayService: () => handles.service() },
@@ -117,8 +128,6 @@ const mocks = vi.hoisted(() => {
       noteStalePluginRuntimeSymlinks: async () => undefined,
       removeStalePluginRuntimeSymlinks: async () => ({ changes: [], warnings: [] }),
     },
-    "../commands/doctor-platform-notes.js": { noteStartupOptimizationHints: () => undefined },
-    // Keep config preparation outside service-lifecycle fixtures.
     "../commands/doctor-config-flow.js": {
       loadAndMaybeMigrateDoctorConfig: async () => ({
         cfg: handles.config(),
@@ -126,7 +135,10 @@ const mocks = vi.hoisted(() => {
         [Symbol.asyncDispose]: async () => undefined,
       }),
     },
-    "./doctor-health-contributions.js": { runDoctorHealthContributions: handles.runContributions },
+    "./doctor-health-contributions.js": {
+      runDoctorHealthContributions: handles.runContributions,
+      runDoctorAfterRestartContributions: handles.runAfterRestart,
+    },
   };
   for (const [module, replacement] of Object.entries(replacements)) {
     vi.doMock(module, () => replacement);
@@ -183,7 +195,6 @@ vi.mock("../infra/restart-stale-pids.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/restart-stale-pids.js")>();
   return {
     ...actual,
-    // Synthetic Gateway PIDs must not collide with the test worker's real ancestors.
     inspectSelfAndAncestorPidsSync: (
       ...args: Parameters<typeof actual.inspectSelfAndAncestorPidsSync>
     ) =>
@@ -197,7 +208,6 @@ vi.mock("../daemon/service-process-membership.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../daemon/service-process-membership.js")>();
   return {
     ...actual,
-    // Doctor is outside the fixture's native service.
     inspectServiceProcessMembershipSync: (
       ...args: Parameters<typeof actual.inspectServiceProcessMembershipSync>
     ) =>
@@ -227,7 +237,6 @@ vi.mock("../config/paths.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../config/paths.js")>();
   return {
     ...actual,
-    // Runtime-only cases retain the real install-identity policy.
     isDefaultInstallIdentity: (env: NodeJS.ProcessEnv) =>
       mocks.emulateNativeInstall || actual.isDefaultInstallIdentity(env),
   };
@@ -243,7 +252,6 @@ vi.mock("../cli/update-cli/update-command-service-maintenance.js", async (import
     maybeStopManagedServiceBeforeMutableUpdate: async (
       params: Parameters<typeof actual.maybeStopManagedServiceBeforeMutableUpdate>[0],
     ) => {
-      // Keep the host's filesystem case semantics outside native-manager operations.
       const platform = mocks.servicePlatform
         ? vi.spyOn(process, "platform", "get").mockReturnValue(mocks.servicePlatform)
         : undefined;
@@ -286,10 +294,6 @@ export function registerDoctorConfigReceiptTests(
   runDoctorHealthFlow: typeof import("./doctor-health.js").runDoctorHealthFlow,
 ) {
   const ipcResultPath = "/tmp/openclaw-update-doctor-result.json";
-  const resultRuntime = () => {
-    vi.stubEnv("OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH", ipcResultPath);
-    return createDoctorRuntime();
-  };
   it.each([
     "unchanged",
     "ok",
@@ -301,6 +305,7 @@ export function registerDoctorConfigReceiptTests(
     "restored-config",
     "schema-refusal",
     "wrapped-refusal",
+    "lease-loss",
   ] as const)("publishes consumed input and final committed hash (%s)", async (outcome) => {
     await withDoctorState(async (state) => {
       const resultPath = state.path("doctor-result.json");
@@ -327,6 +332,12 @@ export function registerDoctorConfigReceiptTests(
       };
       const failures: Partial<Record<typeof outcome, Error>> = {
         error: new Error("health failed after commit"),
+        "lease-loss": new Error("maintenance failed", {
+          cause: new OpenClawStateLeaseError("state lease heartbeat is not running", {
+            code: "OPENCLAW_STATE_LEASE_LOST",
+            loss: { reason: "admission-failed" },
+          }),
+        }),
         "partial-config": new AggregateError([configFailure("partial", "unknown")]),
         "unrestored-config": configFailure("complete", "not-restored"),
         "restored-config": configFailure("partial", "restored"),
@@ -336,12 +347,28 @@ export function registerDoctorConfigReceiptTests(
         "wrapped-refusal": new AggregateError([new UpdateDoctorError("stop failed", [stopFact])]),
       };
       const failure = failures[outcome];
+      const preservesWarnings = outcome === "unchanged" || outcome === "advisory";
+      const configWarning = 'Plugin "fixture" config repair failed; config preserved.';
       mocks.runContributions.mockImplementation(async (ctx) => {
+        if (preservesWarnings) {
+          ctx.configResult.warnings = [configWarning];
+          await createDoctorHealthContribution("doctor:fixture-warning", "Fixture warning", {
+            healthChecks: {
+              description: "Optional fixture maintenance",
+              detect: async () => [
+                {
+                  checkId: "core/doctor/fixture-warning",
+                  severity: "warning",
+                  message: "optional maintenance incomplete",
+                },
+              ],
+            },
+          }).run(ctx);
+        }
         if (outcome === "unchanged") {
           return;
         }
         const io = createConfigIO({ env: state.env, pluginValidation: "skip" });
-        // Preflight and final repair can both write. Only the last payload belongs in the receipt.
         for (const port of [19101, 19102, 19103]) {
           const written = await io.writeConfigFile({ gateway: { mode: "local", port } });
           expectedHash = written.persistedHash;
@@ -366,6 +393,14 @@ export function registerDoctorConfigReceiptTests(
       const result: UpdatePostInstallDoctorResult = {
         ...(outcome === "advisory" ? postInstallAdvisory : { status: failure ? "error" : "ok" }),
         configHash: expectedHash,
+        ...(preservesWarnings
+          ? {
+              warnings: [
+                configWarning,
+                "core/doctor/fixture-warning: optional maintenance incomplete",
+              ],
+            }
+          : {}),
       };
       if (outcome === "partial-config" || outcome === "unrestored-config") {
         result.maintenanceRefusal = { kind: "data-at-risk", reason: "gateway-state-unverified" };
@@ -382,7 +417,12 @@ export function registerDoctorConfigReceiptTests(
                 ? ["gateway-stop", "stale-gateway-stop-failed"]
                 : ["doctor", "doctor-failed"];
         result.failureFacts = [
-          { check, code, message: outcome === "error" ? failure.message : expect.any(String) },
+          {
+            check,
+            code,
+            message: outcome === "error" ? failure.message : expect.any(String),
+            ...(outcome === "lease-loss" ? { leaseLoss: { reason: "admission-failed" } } : {}),
+          },
         ];
       }
       if (outcome !== "unchanged") {
@@ -401,60 +441,22 @@ export function registerDoctorConfigReceiptTests(
       if (outcome !== "unchanged") {
         expect(expectedHash).not.toBe(hashConfigRaw(fs.readFileSync(state.configPath, "utf8")));
       }
+      if (preservesWarnings) {
+        expect(runtime.exit).not.toHaveBeenCalledWith(1);
+      }
       if (outcome === "advisory") {
         expect(mocks.writeUpdatePostInstallDoctorResult).toHaveBeenCalledBefore(runtime.exit);
         expect(runtime.exit).toHaveBeenCalledWith(86);
       }
     });
   });
-  it.each([false, true])(
-    "preserves health warnings in the update result (advisory=%s)",
-    async (advisory) => {
-      mocks.runContributions.mockImplementation(async (ctx) => {
-        ctx.configResult.warnings = ['Plugin "fixture" config repair failed; config preserved.'];
-        await createDoctorHealthContribution("doctor:fixture-warning", "Fixture warning", {
-          healthChecks: {
-            description: "Optional fixture maintenance",
-            detect: async () => [
-              {
-                checkId: "core/doctor/fixture-warning",
-                severity: "warning",
-                message: "optional maintenance incomplete",
-              },
-            ],
-          },
-        }).run(ctx);
-        if (advisory) {
-          ctx.postInstallDoctorResult = postInstallAdvisory;
-        }
-      });
-      const runtime = resultRuntime();
-
-      await runDoctorHealthFlow(runtime, {});
-
-      expect(mocks.writeUpdatePostInstallDoctorResult).toHaveBeenCalledWith({
-        resultPath: ipcResultPath,
-        result: {
-          ...(advisory ? postInstallAdvisory : { status: "ok" }),
-          configHash: "unchanged",
-          warnings: [
-            'Plugin "fixture" config repair failed; config preserved.',
-            "core/doctor/fixture-warning: optional maintenance incomplete",
-          ],
-        },
-      });
-      expect(runtime.exit).not.toHaveBeenCalledWith(1);
-      if (advisory) {
-        expect(runtime.exit).toHaveBeenCalledWith(86);
-      }
-    },
-  );
   it("reports a cron ownership refusal instead of a recoverable post-install advisory", async () => {
     mocks.runContributions.mockImplementation(async (ctx) => {
       ctx.configWriteRefusal = "cron-owner-safety";
       ctx.postInstallDoctorResult = postInstallAdvisory;
     });
-    const runtime = resultRuntime();
+    vi.stubEnv("OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH", ipcResultPath);
+    const runtime = createDoctorRuntime();
 
     try {
       await runDoctorHealthFlow(runtime, {});
@@ -463,7 +465,6 @@ export function registerDoctorConfigReceiptTests(
     }
 
     expect(mocks.outro).toHaveBeenCalledWith("Doctor finished, but config fixes were not applied.");
-    expect(mocks.outro).not.toHaveBeenCalledWith("Doctor complete.");
     expect(runtime.exit).toHaveBeenCalledWith(1);
     expect(runtime.exit).not.toHaveBeenCalledWith(86);
     expect(mocks.writeUpdatePostInstallDoctorResult).toHaveBeenCalledWith({

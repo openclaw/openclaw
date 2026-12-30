@@ -1,38 +1,35 @@
-/**
- * Generated plugin model catalog discovery.
- *
- * The existing agent SQLite cache lets provider discovery reuse plugin-owned
- * catalogs without loading runtimes or creating parallel state files.
- */
 import { randomUUID } from "node:crypto";
-import { linkSync, readdirSync, renameSync, unlinkSync, type Dirent } from "node:fs";
+import { linkSync, renameSync, unlinkSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isProviderCatalogSourceAllowed } from "../plugins/provider-config-owner.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import {
   resolveAuthProfileDatabaseOwnerId,
   resolveAuthProfileDatabasePath,
 } from "./auth-profiles/sqlite.js";
+import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
+import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { MODELS_JSON_STATE } from "./models-config-state.js";
 import type { PluginModelCatalogAuthSnapshot } from "./plugin-model-catalog-auth.js";
-import {
-  withPluginModelCatalogPublicationLocks,
-  withPluginModelCatalogWorker,
-} from "./plugin-model-catalog-execution.js";
+import { withPluginModelCatalogWorker } from "./plugin-model-catalog-execution.js";
 import {
   readLegacyPluginModelCatalog,
-  PLUGIN_MODEL_CATALOG_FILE,
-  isPluginModelCatalogMigrationFile,
+  inspectLegacyPluginModelCatalogs,
   decodePluginModelCatalogRelativePathPluginId,
   recordCatalogMigrationIssue,
   type PluginModelCatalogMigrationIssue,
@@ -69,14 +66,18 @@ function pluginModelCatalogDatabaseOptions(agentDir: string) {
   };
 }
 
-function readPersistedPluginModelCatalogs(agentDir: string): PersistedPluginModelCatalog[] {
-  return readPluginModelCatalogEntries(
+function readPersistedPluginModelCatalogEntries(
+  agentDir: string,
+  scope: string,
+  pluginIds?: readonly string[],
+): PersistedPluginModelCatalog[] {
+  const result = withOpenClawAgentDatabaseReadOnly(
+    ({ db }) => readPluginModelCatalogEntries(db, scope, pluginIds),
     pluginModelCatalogDatabaseOptions(agentDir),
-    PLUGIN_MODEL_CATALOG_CACHE_SCOPE,
   );
+  return result.found ? result.value : [];
 }
 
-/** Native Doctor inspection and the public synchronous ModelRegistry SDK contract. */
 export function loadPersistedPluginModelCatalogsReadOnly(
   agentDir: string,
   pluginIds?: readonly string[],
@@ -84,14 +85,13 @@ export function loadPersistedPluginModelCatalogsReadOnly(
   if (pluginIds?.length === 0) {
     return [];
   }
-  return readPluginModelCatalogEntries(
-    pluginModelCatalogDatabaseOptions(agentDir),
+  return readPersistedPluginModelCatalogEntries(
+    agentDir,
     PLUGIN_MODEL_CATALOG_CACHE_SCOPE,
     pluginIds,
   );
 }
 
-/** Applies Doctor's repair to unchanged persisted catalog bytes. */
 export function repairPersistedPluginModelCatalogs(params: {
   agentDir: string;
   catalogs: readonly PersistedPluginModelCatalog[];
@@ -118,8 +118,6 @@ export function repairPersistedPluginModelCatalogs(params: {
     (database) => {
       const kysely = getNodeSqliteKysely<PluginModelCatalogDatabase>(database.db);
       return repairs.flatMap((repair) => {
-        // Compare-and-set protects a concurrent provider refresh from being
-        // overwritten by repair work planned from an older catalog snapshot.
         const result = executeSqliteQuerySync(
           database.db,
           kysely
@@ -146,14 +144,12 @@ function readPersistedPluginModelCatalogMigrationPayloads(
   agentDir: string,
 ): ReadonlyMap<string, string> {
   return new Map(
-    readPluginModelCatalogEntries(
-      pluginModelCatalogDatabaseOptions(agentDir),
-      PLUGIN_MODEL_CATALOG_MIGRATION_SCOPE,
-    ).map((catalog) => [catalog.pluginId, catalog.contents]),
+    readPersistedPluginModelCatalogEntries(agentDir, PLUGIN_MODEL_CATALOG_MIGRATION_SCOPE).map(
+      (catalog) => [catalog.pluginId, catalog.contents],
+    ),
   );
 }
 
-/** Doctor keeps its synchronous sidecar-claim and migration transaction. */
 function replacePersistedPluginModelCatalogEntries(
   agentDir: string,
   catalog: PersistedPluginModelCatalog,
@@ -184,7 +180,7 @@ function hasCommittedExpectedPluginModelCatalogs(
   expectedContents: ReadonlyMap<string, string>,
 ): boolean {
   const committed = new Map(
-    readPersistedPluginModelCatalogs(agentDir).map((catalog) => [
+    loadPersistedPluginModelCatalogsReadOnly(agentDir).map((catalog) => [
       catalog.pluginId,
       catalog.contents,
     ]),
@@ -203,7 +199,7 @@ function hasCommittedMigratedPluginModelCatalog(
   pluginId: string,
   contents: string,
 ): boolean {
-  const committed = readPersistedPluginModelCatalogs(agentDir).find(
+  const committed = loadPersistedPluginModelCatalogsReadOnly(agentDir).find(
     (catalog) => catalog.pluginId === pluginId,
   );
   return (
@@ -262,8 +258,6 @@ function retireOrphanedPluginModelCatalogMigrations(params: {
     if (params.protectedPluginIds?.has(pluginId)) {
       continue;
     }
-    // A crashed claim can leave recovery bytes after its source was removed.
-    // The transaction retires them only while the canonical catalog still matches.
     retireCommittedPluginModelCatalogMigration({
       agentDir: params.agentDir,
       pluginId,
@@ -272,159 +266,6 @@ function retireOrphanedPluginModelCatalogMigrations(params: {
   }
 }
 
-/** Inspects released sidecars without creating, repairing, claiming, or removing state. */
-export function inspectLegacyPluginModelCatalogs(agentDir: string): {
-  catalogs: Array<{ pluginId: string; pathname: string; contents: string }>;
-  warnings: string[];
-  issues: PluginModelCatalogMigrationIssue[];
-  protectedPluginIds: ReadonlySet<string>;
-  directoryError?: unknown;
-} {
-  const pluginsDir = path.join(agentDir, "plugins");
-  let pluginDirs: Dirent[];
-  try {
-    pluginDirs = readdirSync(pluginsDir, { withFileTypes: true });
-  } catch (error) {
-    return {
-      catalogs: [],
-      warnings:
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-          ? []
-          : [`Could not inspect legacy provider catalogs: ${pluginsDir}`],
-      issues:
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-          ? []
-          : [
-              {
-                kind: "inspection-failed",
-                pathname: pluginsDir,
-                message: `Could not inspect legacy provider catalogs: ${pluginsDir}`,
-              },
-            ],
-      protectedPluginIds: new Set(),
-      directoryError: error,
-    };
-  }
-  const warnings: string[] = [];
-  const issues: PluginModelCatalogMigrationIssue[] = [];
-  const legacyCatalogs: Array<{ pluginId: string; pathname: string; contents: string }> = [];
-  const protectedMigrationPluginIds = new Set<string>();
-  for (const pluginDir of pluginDirs) {
-    if (!pluginDir.isDirectory()) {
-      continue;
-    }
-    const relativePath = path.join("plugins", pluginDir.name, PLUGIN_MODEL_CATALOG_FILE);
-    const pluginId = decodePluginModelCatalogRelativePathPluginId(relativePath);
-    if (!pluginId) {
-      continue;
-    }
-    const pluginPath = path.join(agentDir, "plugins", pluginDir.name);
-    let catalogFiles: Dirent[];
-    try {
-      catalogFiles = readdirSync(pluginPath, { withFileTypes: true });
-    } catch {
-      // An uninspected owner may still contain the source for a recovery row.
-      // Never retire its credential backup based on an incomplete scan.
-      protectedMigrationPluginIds.add(pluginId);
-      recordCatalogMigrationIssue(
-        warnings,
-        issues,
-        "inspection-failed",
-        pluginPath,
-        `Could not inspect legacy provider catalogs: ${pluginPath}`,
-      );
-      continue;
-    }
-    const sourceFiles = catalogFiles
-      .filter((entry) => entry.isFile() && isPluginModelCatalogMigrationFile(entry.name))
-      .toSorted((left, right) => {
-        if (left.name === PLUGIN_MODEL_CATALOG_FILE) {
-          return 1;
-        }
-        if (right.name === PLUGIN_MODEL_CATALOG_FILE) {
-          return -1;
-        }
-        return left.name.localeCompare(right.name);
-      });
-    if (sourceFiles.length > 0) {
-      protectedMigrationPluginIds.add(pluginId);
-    }
-    const pluginLegacyCatalogs: Array<{
-      pluginId: string;
-      pathname: string;
-      contents: string;
-    }> = [];
-    let hasUnreadableCatalog = false;
-    for (const sourceFile of sourceFiles) {
-      const pathname = path.join(pluginPath, sourceFile.name);
-      let contents: string | null;
-      try {
-        contents = readLegacyPluginModelCatalog(pathname);
-      } catch {
-        hasUnreadableCatalog = true;
-        recordCatalogMigrationIssue(
-          warnings,
-          issues,
-          "inspection-failed",
-          pathname,
-          `Could not read legacy provider catalog: ${pathname}`,
-        );
-        continue;
-      }
-      if (contents === null) {
-        recordCatalogMigrationIssue(
-          warnings,
-          issues,
-          "source-disappeared",
-          pathname,
-          `Legacy provider catalog disappeared before migration: ${pathname}`,
-        );
-        continue;
-      }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(contents) as unknown;
-      } catch {
-        continue;
-      }
-      if (isGeneratedPluginModelCatalog(parsed)) {
-        pluginLegacyCatalogs.push({ pluginId, pathname, contents });
-      }
-    }
-    if (hasUnreadableCatalog) {
-      // One inaccessible claim can hold a newer credential than the readable
-      // source; migrating either side would make later recovery roll back.
-      continue;
-    }
-    if (
-      !pluginLegacyCatalogs.some(
-        (catalog) => path.basename(catalog.pathname) === PLUGIN_MODEL_CATALOG_FILE,
-      ) &&
-      new Set(pluginLegacyCatalogs.map((catalog) => catalog.contents)).size > 1
-    ) {
-      // Random claim names carry no generation order. Preserve every divergent
-      // credential until Doctor or its operator can select an authoritative source.
-      recordCatalogMigrationIssue(
-        warnings,
-        issues,
-        "conflicting-sources",
-        pluginPath,
-        `Conflicting retained legacy provider catalogs: ${pluginPath}`,
-      );
-      continue;
-    }
-    legacyCatalogs.push(...pluginLegacyCatalogs);
-  }
-
-  return {
-    catalogs: legacyCatalogs,
-    warnings,
-    issues,
-    protectedPluginIds: protectedMigrationPluginIds,
-  };
-}
-
-/** Doctor-owned import of released sidecars into canonical agent SQLite state. */
 export function migrateLegacyPluginModelCatalogs(params: {
   agentDir: string;
   expectedContents?: ReadonlyMap<string, string>;
@@ -510,8 +351,6 @@ export function migrateLegacyPluginModelCatalogs(params: {
     params.beforeLegacyCatalogClaim?.(catalog.pathname);
     const claimPath = `${catalog.pathname}.doctor-importing-${process.pid}-${randomUUID()}`;
     try {
-      // Claim the exact inode before checking or deleting it; a legacy writer
-      // can safely recreate catalog.json without losing its newer credentials.
       renameSync(catalog.pathname, claimPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -535,14 +374,10 @@ export function migrateLegacyPluginModelCatalogs(params: {
         let published = false;
         try {
           if (readLegacyPluginModelCatalog(catalog.pathname) === catalog.contents) {
-            // A directory can permit reads while forbidding rename. Publish the
-            // verified credential, retain its source, and retry cleanup later.
             replacePersistedPluginModelCatalogEntries(agentDir, catalog);
             published = true;
           }
-        } catch {
-          // Preserve the original source and surface its migration warning.
-        }
+        } catch {}
         recordCatalogMigrationIssue(
           warnings,
           issues,
@@ -558,24 +393,18 @@ export function migrateLegacyPluginModelCatalogs(params: {
       if (readLegacyPluginModelCatalog(claimPath) !== catalog.contents) {
         throw new Error("legacy provider catalog changed before migration could claim it");
       }
-      // Never publish scanned bytes until the exact source inode is claimed.
-      // Catalog and temporary credential recovery commit in one transaction.
       replacePersistedPluginModelCatalogEntries(agentDir, catalog);
       if (!hasCommittedMigratedPluginModelCatalog(agentDir, catalog.pluginId, catalog.contents)) {
         throw new Error("committed provider catalog changed before migration could remove it");
       }
       unlinkSync(claimPath);
     } catch {
-      // linkSync restores without replacing a newer catalog.json created by a
-      // concurrent writer; retain the claim if that canonical path already exists.
       let retainedPath = claimPath;
       try {
         linkSync(claimPath, catalog.pathname);
         retainedPath = catalog.pathname;
         unlinkSync(claimPath);
-      } catch {
-        // Either canonical or claimed bytes remain available for Doctor repair.
-      }
+      } catch {}
       recordCatalogMigrationIssue(
         warnings,
         issues,
@@ -585,8 +414,6 @@ export function migrateLegacyPluginModelCatalogs(params: {
       );
       continue;
     }
-    // Retire the temporary secret only when the same SQLite transaction proves
-    // the authoritative catalog still contains every migrated credential.
     retireCommittedPluginModelCatalogMigration({
       agentDir,
       pluginId: catalog.pluginId,
@@ -597,7 +424,6 @@ export function migrateLegacyPluginModelCatalogs(params: {
   return { migrated, warnings, issues };
 }
 
-/** Replaces rebuildable provider catalogs in the existing per-agent SQLite cache. */
 export async function replacePersistedPluginModelCatalogs(params: {
   agentDir: string;
   pluginCatalogWrites: Readonly<Record<string, string>>;
@@ -608,7 +434,7 @@ export async function replacePersistedPluginModelCatalogs(params: {
     ...pluginModelCatalogDatabaseOptions(params.agentDir),
     env: cloneEnvWithPlatformSemantics(params.env ?? process.env),
   };
-  options.path = resolvePathViaExistingAncestorSync(options.path);
+  options.path = await resolveIdentityPathViaExistingAncestor(options.path);
   const planned = new Map<string, string>();
   for (const [relativePath, contents] of Object.entries(params.pluginCatalogWrites)) {
     const pluginId = decodePluginModelCatalogRelativePathPluginId(relativePath);
@@ -627,21 +453,18 @@ export async function replacePersistedPluginModelCatalogs(params: {
       throw error;
     }
   }
-  return await withPluginModelCatalogPublicationLocks([options.path], () =>
-    withPluginModelCatalogWorker(options, planned.size > 0, (scope) =>
-      scope.execute({
-        type: "catalog.replace",
-        input: {
-          planned: [...planned],
-          authSnapshot: params.authSnapshot,
-          env: { ...options.env, OPENCLAW_STATE_DIR: resolveStateDir(options.env) },
-        },
-      }),
-    ),
+  return await withPluginModelCatalogWorker(options, planned.size > 0, (scope) =>
+    scope.execute({
+      type: "catalog.replace",
+      input: {
+        planned: [...planned],
+        authSnapshot: params.authSnapshot,
+        env: { ...options.env, OPENCLAW_STATE_DIR: resolveStateDir(options.env) },
+      },
+    }),
   );
 }
 
-/** Removes only cached endpoints known to belong to a just-removed config entry. */
 export async function pruneRemovedProviderPluginModelCatalogs(params: {
   agentDir: string;
   removedProviderBaseUrls: Readonly<Record<string, string>>;
@@ -649,12 +472,11 @@ export async function pruneRemovedProviderPluginModelCatalogs(params: {
   if (Object.keys(params.removedProviderBaseUrls).length === 0) {
     return false;
   }
-  // Discovery plans hold this queue through publication; prune after older plans settle.
   return await MODELS_JSON_STATE.writeQueue.enqueue(
     path.join(params.agentDir, "models.json"),
     async () => {
       const options = pluginModelCatalogDatabaseOptions(params.agentDir);
-      options.path = resolvePathViaExistingAncestorSync(options.path);
+      options.path = await resolveIdentityPathViaExistingAncestor(options.path);
       try {
         await stat(options.path);
       } catch (error) {
@@ -663,13 +485,11 @@ export async function pruneRemovedProviderPluginModelCatalogs(params: {
         }
         throw error;
       }
-      return await withPluginModelCatalogPublicationLocks([options.path], () =>
-        withPluginModelCatalogWorker(options, false, (scope) =>
-          scope.execute({
-            type: "catalog.pruneRemovedProviders",
-            input: { removedProviderBaseUrls: { ...params.removedProviderBaseUrls } },
-          }),
-        ),
+      return await withPluginModelCatalogWorker(options, false, (scope) =>
+        scope.execute({
+          type: "catalog.pruneRemovedProviders",
+          input: { removedProviderBaseUrls: { ...params.removedProviderBaseUrls } },
+        }),
       );
     },
   );
@@ -686,10 +506,10 @@ export type PluginModelCatalogMetadataSnapshot = Pick<PluginMetadataSnapshot, "o
   normalizePluginId?: (pluginId: string) => string;
 };
 
-/** Resolves the sole enabled plugin that owns a provider's model catalog. */
 export function resolvePluginModelCatalogOwnerPluginId(params: {
   providerId: string;
   pluginMetadataSnapshot?: PluginModelCatalogMetadataSnapshot;
+  includeCliBackends?: boolean;
 }): string | undefined {
   const snapshot = params.pluginMetadataSnapshot;
   const owners = snapshot?.owners;
@@ -701,6 +521,7 @@ export function resolvePluginModelCatalogOwnerPluginId(params: {
     owners.modelCatalogProviders.get(providerId),
     owners.providers.get(providerId),
     owners.setupProviders.get(providerId),
+    params.includeCliBackends ? owners.cliBackends.get(providerId) : undefined,
   ].find((entry): entry is readonly string[] => Boolean(entry?.length));
   const pluginId = candidates?.length === 1 ? candidates[0] : undefined;
   if (!pluginId) {
@@ -717,7 +538,6 @@ export function resolvePluginModelCatalogOwnerPluginId(params: {
     : undefined;
 }
 
-/** Keeps generated catalog providers only when the catalog plugin still owns them. */
 export function filterGeneratedPluginModelCatalogProviders<T>(params: {
   catalogPluginId?: string;
   isProviderAvailable?: (providerId: string) => boolean;
@@ -738,25 +558,40 @@ export function filterGeneratedPluginModelCatalogProviders<T>(params: {
   );
   const providers = Object.fromEntries(
     Object.entries(params.providers).filter(
-      ([providerId]) =>
+      ([providerId, provider]) =>
         resolvePluginModelCatalogOwnerPluginId({
           providerId,
           pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+          includeCliBackends: true,
         }) === params.catalogPluginId &&
         isProviderCatalogSourceAllowed({
           provider: providerId,
           config: params.config,
           plugin,
+          sourceBaseUrl: asOptionalRecord(provider)?.baseUrl,
         }),
     ),
   );
-  // Captured auth, not the retained catalog's credentials, admits deferred inventory.
   if (
-    plugin?.activation?.onStartup === false &&
-    params.isProviderAvailable &&
-    !Object.keys(providers).some(params.isProviderAvailable)
+    plugin?.activation?.onStartup !== false ||
+    !params.isProviderAvailable ||
+    Object.keys(providers).some(params.isProviderAvailable)
   ) {
-    return {};
+    return providers;
   }
-  return providers;
+  return Object.fromEntries(
+    Object.entries(providers).filter(([id, source]) => {
+      const configured = findNormalizedProviderValue(params.config?.models?.providers, id);
+      const route = asOptionalRecord(source);
+      const target = findNormalizedProviderValue(plugin.modelCatalog?.aliases, id)?.provider ?? id;
+      return (
+        configured?.auth === "none" &&
+        findNormalizedProviderValue(plugin.modelCatalog?.providers, target)?.authScope !==
+          "plugin" &&
+        typeof route?.api === "string" &&
+        supportsExplicitNoAuthApi(route.api) &&
+        modelTransportRoutesMatch(route, configured)
+      );
+    }),
+  );
 }

@@ -4,6 +4,7 @@ import photon from "@silvia-odwyer/photon-node";
 import { expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { chatMessage } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Chat composer boundary" });
@@ -24,12 +25,7 @@ suite.define(() => {
         },
         async ({ page }) => {
           await installMockGateway(page, {
-            historyMessages: [
-              {
-                role: "assistant",
-                content: [{ type: "text", text: "Ready to review the next change." }],
-              },
-            ],
+            historyMessages: [chatMessage("assistant", "Ready to review the next change.")],
           });
           await page.goto(suite.server.baseUrl + "chat");
           const footer = page.locator(".chat-footer");
@@ -54,7 +50,6 @@ suite.define(() => {
               return [...pixels.subarray(offset, offset + 3)];
             };
             const background = sample(top - Math.ceil(32 * scale));
-            // The composer outline can rasterize outside its box; probe the canvas, not that edge.
             const differences = Array.from({ length: Math.ceil(22 * scale) }, (_, index) =>
               Math.max(
                 ...sample(top - Math.ceil(3 * scale) - index).map((value, channel) =>

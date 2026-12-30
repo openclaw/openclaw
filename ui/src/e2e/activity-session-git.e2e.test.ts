@@ -2,13 +2,14 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import {
   CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT,
   type ControlUiSessionPullRequestsChanged,
+  SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
 } from "../../../src/gateway/control-ui-contract.js";
 import type { ControlUiLinkReaderPreview } from "../../../src/shared/control-ui-link-reader.js";
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../lib/session-pull-requests.ts";
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
@@ -179,10 +180,11 @@ suite.define(() => {
         await expectText(openPr).toContain("control-ui#42");
         expect(await openPr.locator(".activity-feed__additions").textContent()).toBe("+184");
         expect(await openPr.locator(".activity-feed__deletions").textContent()).toBe("−27");
-        expect(await git(keys.frontend, 'pr[data-state="merged"]').count()).toBe(1);
+        const mergedPr = git(keys.frontend, 'pr[data-state="merged"]');
+        expect(await mergedPr.count()).toBe(1);
         expect(await git(keys.frontend, "branch").count()).toBe(0);
         expect(
-          await openPr.evaluate((element) => element.closest("[data-activity-session]")),
+          await openPr.evaluate((element) => element.parentElement?.closest("a") ?? null),
         ).toBeNull();
 
         const draftPr = git(keys.review, 'pr[data-state="draft"]');
@@ -214,6 +216,24 @@ suite.define(() => {
         await expectCount(card).toBe(0);
 
         await page.setViewportSize({ width: 390, height: 844 });
+        await openPr.hover();
+        await page.mouse.wheel(400, 0);
+        await expectBrowser(mergedPr).toBeInViewport({ ratio: 0.99 });
+        await page.mouse.move(1, 1);
+        await openPr.focus();
+        await expectBrowser(openPr).toBeInViewport({ ratio: 0.99 });
+        await mergedPr.focus();
+        await expectBrowser(mergedPr).toBeInViewport({ ratio: 0.99 });
+        const metaRow = git(keys.frontend, "session-meta");
+        await metaRow.evaluate((element) => {
+          element.style.width = "120px";
+          element.scrollLeft = 0;
+        });
+        await openPr.focus();
+        await expectBrowser(openPr.locator(".activity-feed__deletions")).toBeInViewport({
+          ratio: 0.99,
+        });
+        await metaRow.evaluate((element) => element.style.removeProperty("width"));
         await draftPr.scrollIntoViewIfNeeded();
         await expect
           .poll(() => activity.evaluate((element) => element.scrollWidth - element.clientWidth))
@@ -233,10 +253,9 @@ suite.define(() => {
         const reader = page.locator("openclaw-link-reader-panel");
         await reader.getByRole("heading", { name: reviewRequest.title, exact: true }).waitFor();
         expect(new URL(page.url()).pathname).toBe("/activity");
-        await reader.getByRole("button", { name: "Link reader actions", exact: true }).click();
         const external = reader
-          .getByRole("menu", { name: "Link reader actions", exact: true })
-          .getByRole("menuitem", { name: "Open on " + TEST_LINK_READER.label, exact: true });
+          .locator(".lr-document-header")
+          .getByRole("link", { name: "Open on " + TEST_LINK_READER.label, exact: true });
         expect(await external.getAttribute("href")).toBe(reviewRequest.url);
         expect(await external.getAttribute("target")).toBe("_blank");
         expect(await external.getAttribute("rel")).toBe("noopener noreferrer");
@@ -272,10 +291,16 @@ suite.define(() => {
         await originalLink?.dispose();
         await expectText(git(keys.frontend, "branch")).toContain(pullRequest.branch);
 
-        const sessionLink = row(keys.notes).locator("[data-activity-session]");
+        const sessionLink = row(keys.notes).locator(
+          "[data-activity-session] .activity-feed__session-title",
+        );
         const href = await sessionLink.getAttribute("href");
         expect(href).toBeTruthy();
         const destination = new URL(href!, page.url());
+        await page.mouse.move(1, 1);
+        await page.getByRole("tooltip").waitFor({ state: "hidden" });
+        await page.keyboard.press("Escape");
+        await expectCount(card).toBe(0);
         await sessionLink.click();
         await expect.poll(() => new URL(page.url()).pathname).toBe(destination.pathname);
         await expect.poll(() => new URL(page.url()).search).toBe(destination.search);

@@ -32,6 +32,7 @@ afterEach(() => {
 
 function previousVersionState(hasLedger: boolean) {
   const root = dirs.make("update-admission-schema-");
+  vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "1");
   vi.stubEnv("OPENCLAW_STATE_DIR", root);
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
   vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", undefined);
@@ -41,7 +42,6 @@ function previousVersionState(hasLedger: boolean) {
   const filename = resolveOpenClawStateSqlitePath(env);
   fs.mkdirSync(path.dirname(filename), { recursive: true });
   const db = new DatabaseSync(filename);
-  // Stable fac4b318 (2026.9.2) tables; the serving owner must prevent runtime migrations.
   db.exec(fs.readFileSync(new URL("./fixtures/admission-state-fac4.sql", import.meta.url), "utf8"));
   db.exec("PRAGMA user_version=16");
   db.prepare("INSERT INTO schema_meta VALUES ('primary','global',16,NULL,'2026.9.2',1,1)").run();
@@ -79,7 +79,7 @@ it.each([true, false])("admits old state (dryRun/existing ledger: %s)", async (d
     expect(f.snapshot()).toEqual(before);
   };
   assertMigrationBlocked();
-  const run = await admitUpdateCommandRun({ opts: { dryRun }, root: f.root });
+  const run = await admitUpdateCommandRun({ opts: { dryRun }, root: f.root, env: f.env });
   ledger.recordUpdateRunPhase(run.runId, "validating", {}, { env: run.env });
   expect(ledger.getUpdateRun(run.runId, { env: run.env })).toMatchObject({
     status: "running",

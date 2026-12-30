@@ -1,7 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { resolveAgentHarnessSelectionDecision } from "../../agents/harness/selection-decision.js";
-import type { AgentHarness } from "../../agents/harness/types.js";
-import type { ModelDefinitionConfig } from "../../config/types.models.js";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createTestPluginApi } from "../../plugin-sdk/plugin-test-api.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -12,11 +11,11 @@ import {
 } from "../../plugins/runtime.js";
 import type { OpenClawPluginDefinition } from "../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import {
   listModels,
   modelAuthStore,
   withModelsListState,
-  WITHOUT_OPENAI_ENV_AUTH,
 } from "./models-list-result.openai-routes.test-support.js";
 
 const { default: plugin } = await loadBundledPluginFacade<{
@@ -31,22 +30,7 @@ const route = {
   baseUrl: "https://api.openai.com/v1",
 };
 function configuration(): OpenClawConfig {
-  const model: ModelDefinitionConfig = {
-    id: route.id,
-    name: route.name,
-    api: route.api,
-    reasoning: true,
-    input: ["text"],
-    contextWindow: 1000000,
-    maxTokens: 8192,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    compat: {
-      supportsReasoningEffort: true,
-      supportedReasoningEfforts: ["low", "medium", "high"],
-      supportsTemperature: false,
-      codeMode: "preferred",
-    },
-  };
+  const model = modelDefinition(route.id, { api: route.api, compat: {} });
   const defaults = {
     model: "openai/" + modelId,
     models: {
@@ -55,22 +39,13 @@ function configuration(): OpenClawConfig {
         pickerRuntimes: ["agentsapi"],
         params: {
           fastMode: true,
-          responsesServerCompaction: true,
-          responsesCompactThreshold: 700000,
         },
       },
     },
   };
   return {
     agents: { defaults },
-    plugins: {
-      entries: {
-        agentsapi: {
-          enabled: true,
-          config: { forwarding: { gatewayTools: false, mcpServers: false } },
-        },
-      },
-    },
+    plugins: { entries: { agentsapi: { enabled: true } } },
     models: { providers: { openai: { baseUrl: route.baseUrl, models: [model] } } },
   };
 }
@@ -82,7 +57,7 @@ it("accepts shared host tuning without changing normal OpenClaw selection", asyn
     async (state) => {
       const cfg = configuration();
       const original = structuredClone(cfg);
-      const registered = vi.fn<(harness: AgentHarness) => void>();
+      const registered = vi.fn<ReturnType<typeof createTestPluginApi>["registerAgentHarness"]>();
       if (!plugin.register) {
         throw new Error("Agents API public entry has no registration function");
       }
@@ -148,26 +123,15 @@ it("accepts shared host tuning without changing normal OpenClaw selection", asyn
         change(restricted);
         expect(() => selectPrepared(restricted)).toThrow();
       };
-      for (const params of [
-        { store: false },
-        { temperature: 0.3 },
-        { custom_body: { example: true } },
-      ]) {
-        rejectsChange((c) =>
-          Object.assign(c.agents!.defaults!.models!["openai/" + modelId]!.params!, params),
-        );
-      }
+      rejectsChange((c) => {
+        c.agents!.defaults!.models!["openai/" + modelId]!.params!.store = false;
+      });
       rejectsChange((c) => {
         c.models!.providers!.openai!.headers = { "X-Policy": "required" };
       });
       rejectsChange((c) => {
         c.models!.providers!.openai!.models[0]!.compat!.supportsStore = false;
       });
-      // Without the declared opt-in, shared compaction remains a strict mismatch.
-      const strictHarness = { ...harness, contextManagement: undefined };
-      registry.agentHarnesses[0]!.harness = strictHarness;
-      expect(() => selectPrepared(cfg)).toThrow();
-      registry.agentHarnesses[0]!.harness = harness;
       expect(cfg).toEqual(original);
     },
     { agentEnv: "main", env: WITHOUT_OPENAI_ENV_AUTH },

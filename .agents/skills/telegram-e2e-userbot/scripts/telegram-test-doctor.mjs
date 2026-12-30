@@ -11,11 +11,32 @@ import { selectChatTarget } from "./scenario.mjs";
 import { currentTelegramRun, withTelegramRun, runTelegramCli } from "./telegram-run-scope.mjs";
 import { telegramPythonArgs } from "./telegram-runtime.mjs";
 import { acquireTelegramTestCredential } from "./telegram-test-credential.mjs";
-import { prepareTelegramTestForum, prepareTelegramTestGroup } from "./telegram-test-group.mjs";
+import {
+  prepareTelegramTestDmTopic,
+  prepareTelegramTestForum,
+  prepareTelegramTestGroup,
+} from "./telegram-test-group.mjs";
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const USER_DRIVER_PATH = path.join(SKILL_DIR, "scripts", "user-driver.py");
 const MISSING_GROUP_DIAGNOSTIC = "[credential_state_missing_group]";
+
+export function tdlibVersionAtLeast(actual, required) {
+  const parse = (value) =>
+    String(value ?? "")
+      .split(".")
+      .map(Number);
+  const [a, r] = [parse(actual), parse(required)];
+  if ([...a, ...r].some((part) => !Number.isInteger(part))) {
+    return false;
+  }
+  for (let index = 0; index < Math.max(a.length, r.length); index += 1) {
+    if ((a[index] ?? 0) !== (r[index] ?? 0)) {
+      return (a[index] ?? 0) > (r[index] ?? 0);
+    }
+  }
+  return true;
+}
 
 function readinessFailure(message, diagnostic) {
   return Object.assign(new Error(`${message} Diagnostics: ${JSON.stringify(diagnostic)}`), {
@@ -45,12 +66,16 @@ export async function checkTelegramTestCredential({
   chat = "",
   requireForum = false,
   createForum = false,
+  createDmTopic = false,
   fetchImpl = fetch,
   runCommandImpl = runCommand,
 }) {
   const scope = currentTelegramRun();
   const lease = scope.health;
   if (dm && requireForum) throw new Error("Forum-topic proof requires a forum group target.");
+  if (createDmTopic && !dm) {
+    throw new Error("DM-topic proof requires --dm.");
+  }
   lease.assertHealthy();
   const driverEnv = { ...sanitizeChildEnvironment(), ...credential.driverEnv };
   const requiredChat = dm || chat || createForum ? "" : credential.groupId;
@@ -131,7 +156,8 @@ export async function checkTelegramTestCredential({
     driver.ok !== true ||
     driver.authorized !== true ||
     driver.testDc !== true ||
-    driver.tdlibVersion !== credential.tdlibVersion ||
+    // TDLib migrates a session database forward, never back; runs use a scratch copy.
+    !tdlibVersionAtLeast(driver.tdlibVersion, credential.tdlibVersion) ||
     String(driver.user?.id) !== credential.testerUserId
   ) {
     throw new Error("TDLib Test Server user identity does not match the lease.");
@@ -165,6 +191,10 @@ export async function checkTelegramTestCredential({
     sutBot: true,
   };
   if (dm) {
+    if (createDmTopic) {
+      await prepareTelegramTestDmTopic(credential, { runCommandImpl });
+      lease.assertHealthy();
+    }
     credential.chatTarget = selectChatTarget({
       dm: true,
       sutUsername: credential.sutUsername,

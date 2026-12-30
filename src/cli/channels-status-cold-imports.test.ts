@@ -1,4 +1,3 @@
-// The real route-first channel status path must honor the shared catalog guard policy.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as gatewayCall from "../gateway/call.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "./daemon-cli/restart-health.constants.js";
@@ -12,13 +11,9 @@ const loaded = vi.hoisted(() => {
     },
   };
 });
-const runtime = vi.hoisted(() => ({
-  error: vi.fn(),
-  exit: vi.fn(),
-  log: vi.fn(),
-  writeJson: vi.fn(),
-  writeStdout: vi.fn(),
-}));
+const runtime = await vi.hoisted(async () =>
+  vi.mocked((await import("../test-utils/plugin-runtime-env.js")).createNonExitingRuntimeEnv()),
+);
 
 vi.mock("./program/config-guard.js", () => {
   loaded.mark("config-guard");
@@ -46,11 +41,7 @@ import { tryRouteCli } from "./route.js";
 
 describe("routed channels status cold imports", () => {
   beforeEach(() => {
-    // Never clear `loaded.modules`: mock factories mark at module-load time, so an
-    // eager import during route.js's own static import graph is exactly the
-    // regression evidence this test exists to keep.
     vi.clearAllMocks();
-    // Keep readiness target/auth selection real; replace only the wire request.
     vi.spyOn(gatewayCall, "callGateway").mockResolvedValue({ channelAccounts: {} });
     vi.spyOn(performance, "now").mockReturnValue(0);
   });

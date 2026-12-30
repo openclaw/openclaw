@@ -17,15 +17,16 @@ export function PluginSettingsReadStatus(props: {
   >;
   loading: boolean;
   rows: number;
+  hideWriteErrors?: boolean;
   renderError: (error: string, retry: () => void) => JSX.Element;
 }) {
   const config = createMemo(() => props.model.configRead);
   const schema = createMemo(() => props.model.configSchemaRead);
   const error = createMemo(() => props.model.configError);
+  const hasSettings = () => Boolean(props.model.configValue && props.model.configSchema);
+  const recordedError = createMemo(() => (props.hideWriteErrors && hasSettings() ? null : error()));
   const retryRecordedError = () =>
-    props.model.configValue && props.model.configSchema
-      ? props.model.onConfigWriteRetry()
-      : props.model.onConfigReadRetry();
+    hasSettings() ? props.model.onConfigWriteRetry() : props.model.onConfigReadRetry();
   const feedback = (message: string | null, retry: () => void) => (
     <>
       {message ? props.renderError(message, retry) : null}
@@ -36,14 +37,9 @@ export function PluginSettingsReadStatus(props: {
     const readiness = createMemo(async () => {
       const currentError = error();
       const read = config();
-      const outcomes = await Promise.all([
-        read
-          ? Promise.race([read.completion.promise, read.invalidated.promise.then(() => null)])
-          : Promise.resolve(null),
-        Promise.resolve(schema()),
-      ]);
-      // A later write owns its own error; completed reads cannot replace it.
-      const failed = outcomes.find(
+      const schemaOutcome = schema();
+      const configOutcome = await read?.settled;
+      const failed = [config() === read ? configOutcome : null, schemaOutcome].find(
         (outcome) => outcome && !outcome.ok && outcome.error === currentError,
       );
       if (failed && !failed.ok) {
@@ -54,12 +50,12 @@ export function PluginSettingsReadStatus(props: {
     return (
       <>
         {readiness()}
-        {feedback(error(), retryRecordedError)}
+        {feedback(recordedError(), retryRecordedError)}
       </>
     );
   }
   return (
-    <Loading on={[config(), schema()]} fallback={feedback(error(), retryRecordedError)}>
+    <Loading on={[config(), schema()]} fallback={feedback(recordedError(), retryRecordedError)}>
       <Errored
         fallback={(failure, reset) => {
           const onRetry = () => {

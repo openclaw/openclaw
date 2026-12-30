@@ -1,15 +1,10 @@
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
-/**
- * Tool policy audit logging helpers.
- * Emits bounded, sanitized logs when allow/deny policy filters remove tools or
- * block sandbox tool execution.
- */
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { SandboxConfig } from "./sandbox/types.js";
+import { toolPolicyNames } from "./tool-operation-identity.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
 import { normalizeToolList, normalizeToolPolicyName, type ToolPolicyLike } from "./tool-policy.js";
 
-// Sanitizing here keeps logs single-line and safe for arbitrary tool names.
 const MAX_AUDIT_TOOL_NAMES = 50;
 const MAX_AUDIT_FIELD_LENGTH = 160;
 const toolPolicyAuditLogger = createSubsystemLogger("agents/tool-policy");
@@ -37,7 +32,7 @@ function removedToolNamesByRule(params: {
   after: readonly { name: string }[];
 }): Map<ToolPolicyRuleKind, string[]> {
   const remainingCounts = new Map<string, number>();
-  for (const name of normalizeToolList(params.after.map((tool) => tool.name))) {
+  for (const name of normalizeToolList(params.after.flatMap(toolPolicyNames))) {
     remainingCounts.set(name, (remainingCounts.get(name) ?? 0) + 1);
   }
 
@@ -46,7 +41,7 @@ function removedToolNamesByRule(params: {
     ? "allow"
     : toolPolicyRuleKind(params.policy);
   const removed = new Map<ToolPolicyRuleKind, Set<string>>();
-  for (const name of normalizeToolList(params.before.map((tool) => tool.name))) {
+  for (const name of normalizeToolList(params.before.flatMap(toolPolicyNames))) {
     const remaining = remainingCounts.get(name) ?? 0;
     if (remaining > 0) {
       remainingCounts.set(name, remaining - 1);
@@ -95,7 +90,6 @@ function boundedToolNames(names: readonly string[]): {
   };
 }
 
-/** Escapes control characters as visible sequences for single-line audit/log output. */
 export function escapeControlCharsVisible(value: string): string {
   return Array.from(value, (char) => {
     if (char === "\n") {
@@ -124,23 +118,6 @@ function sanitizeAuditField(value: string): string {
   });
 }
 
-function matchedPolicyRules(params: {
-  policy: ToolPolicyLike;
-  ruleKind: ToolPolicyRuleKind;
-  tools: readonly string[];
-}): string[] {
-  const rules = new Set<string>();
-  const matchRule = createMatchedPolicyRuleForTool(params.policy, params.ruleKind);
-  for (const toolName of params.tools) {
-    const rule = matchRule(toolName);
-    if (rule) {
-      rules.add(sanitizeAuditField(rule));
-    }
-  }
-  return [...rules].toSorted();
-}
-
-/** Log tools removed by an allow/deny policy filter step. */
 export function auditToolPolicyFilter(params: {
   stepLabel: string;
   policy: ToolPolicyLike;
@@ -152,11 +129,16 @@ export function auditToolPolicyFilter(params: {
     const rule = sanitizeAuditField(labelForRuleKind(params.stepLabel, ruleKind));
     const { toolNames, truncated } = boundedToolNames(removed);
     const matchedRuleSourceTools = removed.slice(0, MAX_AUDIT_TOOL_NAMES);
-    const matchedRules = matchedPolicyRules({
-      policy: params.policy,
-      ruleKind,
-      tools: matchedRuleSourceTools,
-    });
+    const policy = params.policy;
+    const rules = new Set<string>();
+    const matchRule = createMatchedPolicyRuleForTool(policy, ruleKind);
+    for (const toolName of matchedRuleSourceTools) {
+      const matchedRule = matchRule(toolName);
+      if (matchedRule) {
+        rules.add(sanitizeAuditField(matchedRule));
+      }
+    }
+    const matchedRules = [...rules].toSorted();
     const matchedRuleSuffix = matchedRules.length > 0 ? `; matched ${matchedRules.join(", ")}` : "";
     const message = `tool policy removed ${removed.length} tool(s) via ${rule}: ${toolNames.join(", ")}${matchedRuleSuffix}`;
     const metadata = {
@@ -172,13 +154,10 @@ export function auditToolPolicyFilter(params: {
       removedTools: toolNames,
       removedToolsTruncated: truncated,
     };
-    // Routine policy filtering runs on every turn; per-turn removal detail is
-    // diagnostic, not operator-facing, so it stays out of info-level logs.
     toolPolicyAuditLogger.debug(message, metadata);
   }
 }
 
-/** Log a sandbox tool blocked by policy before execution. */
 export function auditSandboxToolPolicyBlock(params: {
   toolName: string;
   ruleType: "allow" | "deny";

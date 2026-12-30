@@ -1,46 +1,38 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  EnvironmentSummary,
-  WorkerEnvironmentProfileSummary,
-} from "../../../../packages/gateway-protocol/src/index.js";
+import type { EnvironmentsListResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
+import { nativeRuntime, createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import {
   answerConfirmDialog,
   createModalDialogTestFixture,
   waitForConfirmDialogActions,
 } from "../../test-helpers/modal-dialog.ts";
+import { stubResizeObserver } from "../../test-helpers/resize-observer.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import {
   createPlacementPane,
   selectPlacementConfiguration,
   deviceFixture,
   type AsyncRequest,
 } from "./chat-pane-placement.test-support.ts";
+import { resolveChatPanePlacement } from "./chat-pane-placement.ts";
 import {
+  runPaneHeaderAction,
   activePlacementSession as placementSession,
   offlineDeviceSession,
   createTestChatPane,
-  createGatewayBrowserClientFixture,
 } from "./chat-pane.test-support.ts";
 
 function activePlacementSession() {
   return { ...placementSession(), sessionId: "placement-session" };
 }
 
-function moveFixture(handler?: AsyncRequest, scopes?: string[]) {
-  return createPlacementPane(dialogs, handler, scopes);
-}
-
-function catalogRequest(
-  profiles: WorkerEnvironmentProfileSummary[],
-  environments: EnvironmentSummary[],
-): AsyncRequest {
-  return async (method) =>
-    method === "environments.list" ? { profiles, environments } : { ok: true };
+function catalogRequest(catalog: EnvironmentsListResult): AsyncRequest {
+  return async (method) => (method === "environments.list" ? catalog : { ok: true });
 }
 
 const option = (value: string) =>
@@ -90,14 +82,7 @@ function startMove(pane: ReturnType<typeof createTestChatPane>["pane"], row: Gat
 let dialogs: ReturnType<typeof createModalDialogTestFixture>;
 
 beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  stubResizeObserver();
   dialogs = createModalDialogTestFixture();
 });
 
@@ -109,48 +94,46 @@ afterEach(async () => {
   }
 });
 
-function repositoryRecoveryFixture(placementState: "local" | undefined) {
-  const { pane, state, request, reconcileMutation } = moveFixture(
-    catalogRequest(
-      [{ id: "aws", providerId: "crabbox" }],
-      [deviceFixture("runner", "Writer runner")],
-    ),
-  );
-  pane.context.gateway.snapshot.hello = gatewayHelloForMethods(
-    ["sessions.dispatch"],
-    ["operator.read", "operator.write"],
-  );
+function workerCatalog(): EnvironmentsListResult {
+  return {
+    profiles: [{ id: "aws", providerId: "crabbox" }],
+    environments: [deviceFixture("runner", "Writer runner")],
+  };
+}
+
+function dispatchFixture(
+  workspace: "repository" | "worktree",
+  catalog = workerCatalog(),
+  scopes?: string[],
+) {
+  const fixture = createPlacementPane(dialogs, catalogRequest(catalog), scopes, [
+    "sessions.dispatch",
+  ]);
+  const { state } = fixture;
   const session: GatewaySessionRow = {
     key: "agent:main:repository",
     sessionId: "repository-session-1",
     label: "Repository recovery",
     kind: "direct",
     updatedAt: 0,
-    repositoryWorkspaceId: "repository-workspace-1",
-    ...(placementState
+    ...(workspace === "repository"
       ? {
+          repositoryWorkspaceId: "repository-workspace-1",
           placement: {
-            state: placementState,
+            state: "local",
             generation: 1,
             createdAtMs: 1,
             updatedAtMs: 1,
             stateChangedAtMs: 1,
           },
         }
-      : {}),
-    agentRuntime: {
-      id: "openclaw",
-      cloudPlacementSupported: true,
-      cloudPlacementExecutionMode: "worker-turn",
-      devicePlacementSupported: true,
-      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
-      source: "model",
-    },
+      : { worktree: { id: "workspace-1", branch: "work", repoRoot: "/example/project" } }),
+    agentRuntime: { ...nativeRuntime(), devicePlacementSupported: true },
   };
   state.sessionKey = session.key;
   state.currentSessionId = session.sessionId;
   state.sessionsResult = { ...createSessionsListResult(), sessions: [session] };
-  return { pane, state, session, request, reconcileMutation };
+  return { ...fixture, session };
 }
 
 async function selectRepositoryWorker() {
@@ -159,19 +142,11 @@ async function selectRepositoryWorker() {
   selectOption("device:runner");
 }
 
-function answerWorkerPicker(label: "Continue on worker" | "Cancel") {
-  clickButton(label, true);
-}
-
 describe("chat pane placement", () => {
-  it.each([
-    { placement: "local", outcome: "success" },
-    { placement: "local", outcome: "refresh failure" },
-  ] as const)(
-    "recovers a repository session with $placement placement: $outcome",
-    async ({ placement, outcome }) => {
-      const { pane, state, session, request, reconcileMutation } =
-        repositoryRecoveryFixture(placement);
+  it.each(["success", "refresh failure"])(
+    "recovers a repository session with local placement: %s",
+    async (outcome) => {
+      const { pane, state, session, request, reconcileMutation } = dispatchFixture("repository");
       if (outcome === "refresh failure") {
         reconcileMutation.mockResolvedValueOnce({
           status: "failed",
@@ -180,7 +155,7 @@ describe("chat pane placement", () => {
       }
       const dispatching = dialogs.track(pane.changeHeaderPlacement(session, "recover"));
       await selectRepositoryWorker();
-      answerWorkerPicker("Continue on worker");
+      clickButton("Continue on device", true);
       await dispatching;
 
       expect(request).toHaveBeenCalledWith("environments.list", { runtimeId: "openclaw" });
@@ -198,7 +173,7 @@ describe("chat pane placement", () => {
   );
 
   it("does not redirect a Move that appears while the recovery picker is open", async () => {
-    const { pane, session, request } = repositoryRecoveryFixture("local");
+    const { pane, session, request } = dispatchFixture("repository");
     const operation = dialogs.track(pane.changeHeaderPlacement(session, "recover"));
     await selectRepositoryWorker();
     session.placementMove = {
@@ -210,97 +185,59 @@ describe("chat pane placement", () => {
         target: { kind: "gateway" },
       },
     };
-    answerWorkerPicker("Continue on worker");
+    clickButton("Continue on device", true);
     await operation;
     expect(request).not.toHaveBeenCalledWith("sessions.dispatch", expect.anything());
   });
 
   it("does not open worker dispatch for an archived repository session", async () => {
-    const { pane, session, request } = repositoryRecoveryFixture("local");
-    await pane.changeHeaderPlacement({ ...session, archived: true }, "recover");
+    const { pane, session, request } = dispatchFixture("repository");
+    const archived = { ...session, archived: true };
+    expect(
+      resolveChatPanePlacement({
+        gatewaySnapshot: pane.context.gateway.snapshot,
+        movingKey: null,
+        reclaimingKey: null,
+        row: archived,
+      }).recoveryDisabledReason,
+    ).toBe("This session is archived. Unarchive it to continue the conversation.");
+    await pane.changeHeaderPlacement(archived, "recover");
 
     expect(request).not.toHaveBeenCalled();
     expect(document.body.querySelector("dialog[open]")).toBeNull();
   });
 
-  it("shows authoritative device targets to writers and moves to the selected device", async () => {
-    const { pane, request, reconcileMutation } = moveFixture(
-      catalogRequest(
-        [{ id: "aws", providerId: "crabbox" }],
-        [
-          deviceFixture("runner", "Writer runner"),
-          deviceFixture("saturated", "Busy runner", { workerSlots: { total: 2, available: 0 } }),
-          deviceFixture("offline", "Offline runner", {
-            status: "unavailable",
-            workerSlots: undefined,
-          }),
-          deviceFixture("nonhost", "Hosting disabled", {
-            sessionHost: false,
-            workerSlots: undefined,
-          }),
-        ],
-      ),
-    );
-    const session = { ...activePlacementSession(), hasActiveRun: true };
-
-    const moving = dialogs.track(startMove(pane, session));
-    await waitForOption("device:runner");
-    expect(option("cloud:aws")).toBeNull();
-    expect(option("device:saturated")?.disabled).toBe(true);
-    expect(option("device:offline")?.disabled).toBe(true);
-    expect(option("device:nonhost")?.disabled).toBe(true);
-    expect(document.body.textContent).toContain("No worker slots are available");
-    expect(document.body.textContent).toContain("Device unavailable");
-    expect(document.body.textContent).toContain("Session hosting is disabled");
-    selectOption("device:runner");
-    clickButton("Move session", true);
-    await moving;
-
-    expect(request).toHaveBeenCalledWith("sessions.move", {
-      key: session.key,
-      agentId: "main",
-      expected: { generation: 1, environmentId: "worker:one", ownerEpoch: 1 },
-      target: { kind: "device", deviceId: "runner" },
-    });
-    expect(request.mock.calls.some(([method]) => method === "node.list")).toBe(false);
-    expect(reconcileMutation).toHaveBeenCalledWith("main");
-  });
-
   it("moves codex to a two-mode cloud profile while preserving machine selection", async () => {
-    const { pane, request } = moveFixture(
-      async (method: string) => {
-        if (method === "environments.list") {
-          return {
-            profiles: [
-              { id: "lifecycle-only", providerId: "crabbox" },
-              {
-                id: "worker-only",
-                providerId: "crabbox",
-                executionMode: "worker-turn",
-                executionModes: ["worker-turn"],
-              },
-              {
-                id: "remote-only",
-                providerId: "crabbox",
-                executionMode: "remote-exec",
-                executionModes: ["remote-exec"],
-              },
-              {
-                id: "aws",
-                providerId: "crabbox",
-                executionMode: "worker-turn",
-                executionModes: ["worker-turn", "remote-exec"],
-                machines: [
-                  { id: "standard", label: "Standard", default: true },
-                  { id: "beast", label: "Beast" },
-                ],
-              },
+    const { pane, request } = createPlacementPane(
+      dialogs,
+      catalogRequest({
+        profiles: [
+          { id: "lifecycle-only", providerId: "crabbox" },
+          {
+            id: "worker-only",
+            providerId: "crabbox",
+            executionMode: "worker-turn",
+            executionModes: ["worker-turn"],
+          },
+          {
+            id: "remote-only",
+            providerId: "crabbox",
+            executionMode: "remote-exec",
+            executionModes: ["remote-exec"],
+          },
+          {
+            id: "aws",
+            providerId: "crabbox",
+            executionMode: "worker-turn",
+            executionModes: ["worker-turn", "remote-exec"],
+            machines: [
+              { id: "standard", label: "Standard", default: true },
+              { id: "beast", label: "Beast" },
             ],
-            environments: [],
-          };
-        }
-        return { ok: true };
-      },
+          },
+        ],
+        environments: [],
+      }),
       ["operator.admin", "operator.write"],
     );
     const session = {
@@ -317,17 +254,17 @@ describe("chat pane placement", () => {
     await waitForOption("cloud:aws");
     const incompatible = option("cloud:worker-only");
     expect(incompatible?.disabled).toBe(true);
-    expect(incompatible?.title).toMatch(/compatible cloud worker|cannot use/i);
+    expect(incompatible?.title).toMatch(/compatible cloud device|can’t use/i);
     const lifecycleOnly = option("cloud:lifecycle-only");
     expect(lifecycleOnly?.disabled).toBe(true);
-    expect(lifecycleOnly?.title).toMatch(/compatible cloud worker|cannot use/i);
+    expect(lifecycleOnly?.title).toMatch(/compatible cloud device|can’t use/i);
     const compatibleSingle = option("cloud:remote-only");
     expect(compatibleSingle?.disabled).toBe(false);
     const multiMode = option("cloud:aws");
     expect(multiMode?.disabled).toBe(false);
     multiMode?.click();
     flush();
-    await selectPlacementConfiguration("Machine", "beast");
+    await selectPlacementConfiguration("Device size", "beast");
     clickButton("Move session");
     await moving;
 
@@ -340,12 +277,12 @@ describe("chat pane placement", () => {
   });
 
   it("cancels offline-device continuation without opening a picker or sending an RPC", async () => {
-    const { pane, request } = moveFixture();
+    const { pane, request } = createPlacementPane(dialogs);
 
     const moving = dialogs.track(startMove(pane, offlineDeviceSession()));
     const actions = await waitForConfirmDialogActions();
     expect(document.body.textContent).toContain(
-      "Unsynced device files and in-flight work may be lost",
+      "Unsynced device files and work in progress may be lost",
     );
     expect(document.body.textContent).toContain("last Gateway-synced state");
     answerConfirmDialog(actions, "cancel");
@@ -354,32 +291,8 @@ describe("chat pane placement", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("continues an offline device placement on the Gateway with exact abandonment", async () => {
-    const { pane, request, reconcileMutation } = moveFixture();
-    const session = offlineDeviceSession();
-
-    const moving = dialogs.track(startMove(pane, session));
-    answerConfirmDialog(await waitForConfirmDialogActions(), "confirm");
-    await moving;
-
-    expect(request).toHaveBeenCalledWith("sessions.move", {
-      key: session.key,
-      agentId: "main",
-      expected: {
-        generation: session.placement.generation,
-        environmentId: session.placement.environmentId,
-        ownerEpoch: session.placement.activeOwnerEpoch,
-      },
-      target: { kind: "gateway" },
-      abandonSource: true,
-    });
-    expect(request).not.toHaveBeenCalledWith("environments.list", expect.anything());
-    expect(request).not.toHaveBeenCalledWith("node.list", expect.anything());
-    expect(reconcileMutation).toHaveBeenCalledWith("main");
-  });
-
   it("keeps the offline placement visible when continuation fails", async () => {
-    const { pane, state, reconcileMutation } = moveFixture(async () => {
+    const { pane, state, reconcileMutation } = createPlacementPane(dialogs, async () => {
       throw new Error("device teardown is still pending; retry Continue on Gateway");
     });
     const session = offlineDeviceSession();
@@ -420,10 +333,11 @@ describe("chat pane placement", () => {
           environment.capabilities = ["codex.exec-server.stdio.v1"];
         }
       }
-      const { pane, request, reconcileMutation } = moveFixture(catalogRequest([], [environment]), [
-        "operator.admin",
-        "operator.write",
-      ]);
+      const { pane, request, reconcileMutation } = createPlacementPane(
+        dialogs,
+        catalogRequest({ profiles: [], environments: [environment] }),
+        ["operator.admin", "operator.write"],
+      );
       const moving = dialogs.track(startMove(pane, session));
       if (scenario === "unauthorized command") {
         await dialogs.waitFor(() =>
@@ -445,8 +359,8 @@ describe("chat pane placement", () => {
       } else {
         const reason =
           scenario === "unsupported runtime"
-            ? "This runtime does not support paired devices"
-            : "Authorize codex.exec-server.stdio.v1 in the Gateway node command policy, or pick another device.";
+            ? "This harness doesn’t support paired devices."
+            : "Ask an admin to allow the required command on this device, or pick another device.";
         expect(option("device:build-mac")).toMatchObject({ disabled: true, title: reason });
         if (scenario === "unsupported runtime") {
           expect(option("device:build-mac")?.textContent).toContain(reason);
@@ -463,20 +377,11 @@ describe("chat pane placement", () => {
 });
 
 describe("local session placement actions", () => {
-  function localFixture() {
-    const fixture = repositoryRecoveryFixture(undefined);
-    fixture.session.repositoryWorkspaceId = undefined;
-    fixture.session.worktree = { id: "workspace-1", branch: "work", repoRoot: "/example/project" };
-    return fixture;
-  }
-
   it.each(["replacement", "busy", "read-only", "reconnect", "required-profile"] as const)(
     "does not dispatch after the picker becomes stale: %s",
     async (change) => {
-      const { pane, session, state, request } = localFixture();
-      const moving = dialogs.track(
-        pane.handleHeaderSessionAction({ kind: "move-session" }, session),
-      );
+      const { pane, session, state, request } = dispatchFixture("worktree");
+      const moving = dialogs.track(runPaneHeaderAction(pane, { kind: "move-session" }, session));
       await selectRepositoryWorker();
       const current = { ...session };
       if (change === "replacement") {
@@ -501,21 +406,19 @@ describe("local session placement actions", () => {
         };
       }
       state.sessionsResult = { ...createSessionsListResult(), sessions: [current] };
-      answerWorkerPicker("Continue on worker");
+      clickButton("Continue on device", true);
       await moving;
       expect(request).not.toHaveBeenCalledWith("sessions.dispatch", expect.anything());
     },
   );
 
   it("does not move a superseded active source in place", async () => {
-    const { pane, request } = localFixture();
-    pane.context.gateway.snapshot.hello = gatewayHelloForMethods(
-      ["sessions.move"],
-      ["operator.write"],
-    );
+    const { pane, request } = createPlacementPane(dialogs, catalogRequest(workerCatalog()), [
+      "operator.write",
+    ]);
     const session = activePlacementSession();
     const moving = dialogs.track(startMove(pane, session));
-    await dialogs.waitFor(() => expect(option("gateway")).not.toBeNull());
+    await waitForOption("gateway");
     selectOption("gateway");
     expect(
       document.body.querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="submit"]')!
@@ -526,33 +429,35 @@ describe("local session placement actions", () => {
     await moving;
     expect(request).not.toHaveBeenCalledWith("sessions.move", expect.anything());
   });
-  it("does not dispatch a profile after administrator access is revoked", async () => {
-    const { pane, session, request } = localFixture();
-    pane.context.gateway.snapshot.hello = gatewayHelloForMethods(
-      ["sessions.dispatch"],
-      ["operator.admin", "operator.write"],
-    );
-    const original = request.getMockImplementation()!;
-    request.mockImplementation(async (method, ...args) =>
-      method === "environments.list"
-        ? {
-            profiles: [{ id: "cloud", providerId: "crabbox", executionModes: ["worker-turn"] }],
-            environments: [],
-          }
-        : original(method, ...args),
-    );
-    const moving = dialogs.track(pane.handleHeaderSessionAction({ kind: "move-session" }, session));
-    await dialogs.waitFor(() => expect(option("cloud:cloud")).not.toBeNull());
-    option("cloud:cloud")!.click();
-    flush();
-    pane.context.gateway.snapshot.hello = gatewayHelloForMethods(
-      ["sessions.dispatch"],
-      ["operator.write"],
-    );
-    answerWorkerPicker("Continue on worker");
-    await moving;
-    expect(request).not.toHaveBeenCalledWith("sessions.dispatch", expect.anything());
-  });
+  it.each(["operator.write", "operator.read"])(
+    "rechecks %s after losing administrator access",
+    async (scope) => {
+      const { pane, session, request } = dispatchFixture(
+        "worktree",
+        {
+          profiles: [{ id: "cloud", providerId: "crabbox", executionModes: ["worker-turn"] }],
+          dispatchableProfileIds: ["cloud"],
+          environments: [],
+        },
+        ["operator.admin", "operator.write"],
+      );
+      const moving = dialogs.track(runPaneHeaderAction(pane, { kind: "move-session" }, session));
+      await waitForOption("cloud:cloud");
+      selectOption("cloud:cloud");
+      pane.context.gateway.snapshot.hello = gatewayHelloForMethods(["sessions.dispatch"], [scope]);
+      clickButton("Continue on device", true);
+      await moving;
+      if (scope === "operator.write") {
+        expect(request).toHaveBeenCalledWith("sessions.dispatch", {
+          agentId: "main",
+          key: session.key,
+          profileId: "cloud",
+        });
+      } else {
+        expect(request).not.toHaveBeenCalledWith("sessions.dispatch", expect.anything());
+      }
+    },
+  );
 });
 
 describe("cloud placement stop confirmation authority", () => {

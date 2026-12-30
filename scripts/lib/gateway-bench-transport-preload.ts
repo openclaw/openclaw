@@ -6,7 +6,6 @@ import { GATEWAY_PROFILE_CHANNEL, type GatewayBenchCommand } from "./gateway-ben
 type WorkCount = { calls: number; bytes: number };
 const output = process.env.OPENCLAW_BENCH_TRANSPORT_COUNTS_PATH;
 
-// This instrumentation allocates stacks; run it separately from timing and heap profiles.
 if (isMainThread && output) {
   if (!process.send) {
     throw new Error("Transport counting requires the benchmark IPC channel");
@@ -33,7 +32,6 @@ if (isMainThread && output) {
     }
     return concatenate(chunks, totalLength);
   };
-  // Preserve the original receiver when calling the captured native method below.
   const write = Socket.prototype["_write"];
   Socket.prototype["_write"] = function (...args: Parameters<Socket["_write"]>) {
     if (active && this.localPort === port) {
@@ -42,7 +40,6 @@ if (isMainThread && output) {
     }
     return write.apply(this, args);
   };
-  // Preserve the original receiver when calling the captured native method below.
   const writev = Socket.prototype["_writev"];
   if (!writev) {
     throw new Error("This Node runtime has no Socket._writev transport counter boundary");
@@ -57,7 +54,6 @@ if (isMainThread && output) {
     }
     return writev.apply(this, args);
   };
-  // Diagnostics setup and its acknowledgment are synchronous in the profile owner.
   process.prependListener("message", (message: GatewayBenchCommand) => {
     if (message?.channel !== GATEWAY_PROFILE_CHANNEL || message.kind !== "diagnostics") {
       return;
@@ -82,4 +78,5 @@ if (isMainThread && output) {
       );
     }
   });
+  process.channel?.unref();
 }

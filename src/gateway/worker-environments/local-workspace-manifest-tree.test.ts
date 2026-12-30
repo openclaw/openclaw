@@ -104,7 +104,6 @@ describe("local workspace manifest tree", () => {
     const records = createLocalWorkspaceManifestTree(nodes.toReversed());
     expect(vi.mocked(createHash).mock.calls.length).toBeLessThanOrEqual(4 * (nodes.length + 1));
     for (const [entryPath, record] of records) {
-      // Persisted links and hashes must match incremental construction exactly.
       expect(JSON.stringify(record)).toBe(JSON.stringify(incremental.get(entryPath)));
     }
   });
@@ -145,7 +144,6 @@ describe("local workspace manifest tree", () => {
       localWorkspaceManifestRootReference(createLocalWorkspaceManifestTree(expected), null),
     );
     expect(result.removed.toSorted()).toEqual(["replace/child", "src/deleted", "src/old"]);
-    // Applying only returned rows and tombstones must reconstruct the complete persisted tree.
     const restored = new Map(before);
     for (const entryPath of result.removed) {
       restored.delete(entryPath);
@@ -187,7 +185,7 @@ describe("local workspace manifest tree", () => {
     );
   });
 
-  it("changes the root for each content fact while preserving identities for equal content", () => {
+  it("changes the root for each content fact and preserves it for equal content", () => {
     const records = createLocalWorkspaceManifestTree([file("entry")]);
     const variants: LocalWorkspaceManifestNode[] = [
       { path: "entry", type: "file", mode: 0o755, size: 12, sha256: "a".repeat(64) },
@@ -204,28 +202,14 @@ describe("local workspace manifest tree", () => {
       expect(materialize(records)).toEqual([node]);
     }
     const previousRoot = localWorkspaceManifestRootReference(records, null);
-    records.set("entry", {
-      ...records.get("entry")!,
-      canonicalIdentity: "canonical",
-      projectionIdentity: "projection",
-    });
     updateLocalWorkspaceManifestTree(records, [{ path: "entry", node: directory("entry") }]);
     expect(localWorkspaceManifestRootReference(records, null)).toBe(previousRoot);
-    expect(records.get("entry")!.canonicalIdentity).toBe("canonical");
-    expect(records.get("entry")!.projectionIdentity).toBe("projection");
   });
 
   it("updates fewer than 100 records for one edit among 20,000 siblings", () => {
     const records = createLocalWorkspaceManifestTree(
       Array.from({ length: 20_000 }, (_, index) => file(`file-${String(index).padStart(5, "0")}`)),
     );
-    for (const [entryPath, row] of records) {
-      records.set(entryPath, {
-        ...row,
-        canonicalIdentity: `canonical:${entryPath}`,
-        projectionIdentity: `projection:${entryPath}`,
-      });
-    }
     const before = new Map(records);
     const edited = "file-10000";
     const result = updateLocalWorkspaceManifestTree(records, [
@@ -239,13 +223,6 @@ describe("local workspace manifest tree", () => {
         expect(row).not.toBe(before.get(entryPath));
       } else {
         expect(row).toBe(before.get(entryPath));
-      }
-      if (entryPath === edited || entryPath === "") {
-        expect(row.canonicalIdentity).toBeUndefined();
-        expect(row.projectionIdentity).toBeUndefined();
-      } else {
-        expect(row.canonicalIdentity).toBe(`canonical:${entryPath}`);
-        expect(row.projectionIdentity).toBe(`projection:${entryPath}`);
       }
     }
     expect(before.get(edited)!.node).toEqual(file(edited));

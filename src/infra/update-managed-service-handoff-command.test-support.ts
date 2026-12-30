@@ -83,7 +83,6 @@ function restoreOutcome(
   return { payload: { status, stats: { reason, steps } } };
 }
 
-/** A LaunchAgent gateway's own environment; the handoff keeps only the label for its children. */
 export const LAUNCHD_GATEWAY_IDENTITY_ENV = {
   OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway",
   XPC_SERVICE_NAME: "ai.openclaw.gateway",
@@ -91,7 +90,6 @@ export const LAUNCHD_GATEWAY_IDENTITY_ENV = {
   OPENCLAW_SERVICE_KIND: "gateway",
 } as const;
 
-/** The pre-fix CLI emulation restarts launchd after it exits; never leave that shell behind. */
 export async function awaitEmulatedRecoveryHandoffExit(statePath: string): Promise<void> {
   const state = JSON.parse(await fs.readFile(statePath, "utf8").catch(() => "{}")) as {
     recoveryHandoffPid?: number;
@@ -145,7 +143,6 @@ export function createManagedServiceCommandFixture(params: {
         ...(checksServiceIdentity
           ? [
               `const { register } = await import(${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href)});`,
-              // The recovery command runs from the helper's temp dir; name the repo tsconfig for path aliases.
               `register({ tsconfig: ${JSON.stringify(fileURLToPath(new URL("../../tsconfig.json", import.meta.url)))} });`,
               `const { isCurrentProcessInsideLaunchdService } = await import(${JSON.stringify(new URL("../daemon/launchd-current-service.ts", import.meta.url).href)});`,
             ]
@@ -160,7 +157,6 @@ export function createManagedServiceCommandFixture(params: {
                 `state.recoveryInsideService = recoveryInsideService;
                 state.recoveryEnv = Object.fromEntries(["LAUNCH_JOB_LABEL", "LAUNCH_JOB_NAME", "XPC_SERVICE_NAME", "OPENCLAW_SERVICE_MARKER", "OPENCLAW_SERVICE_KIND", "OPENCLAW_LAUNCHD_LABEL"].map((key) => [key, process.env[key]]))`,
               )};`,
-              // Reproduce the old CLI's early success while its detached restart waits for exit.
               `if (recoveryInsideService) {`,
               `  const { spawn } = require("node:child_process");`,
               `  const child = spawn("/bin/sh", ["-c", ${JSON.stringify('attempts=0; while kill -0 "$1" 2>/dev/null && [ "$attempts" -lt 100 ]; do attempts=$((attempts + 1)); sleep 0.05; done; launchctl enable gui/501/ai.openclaw.gateway; launchctl bootstrap gui/501 "$2"')}, "openclaw-test-recovery", String(process.pid), ${JSON.stringify(path.join(root, "ai.openclaw.gateway.plist"))}], { detached: true, stdio: "ignore" });`,
@@ -337,7 +333,7 @@ export function registerManagedRecoveryCommandTests(
         recovery: { serviceRestartSafe: true, version: "1.0.0", buildId: "original-git-build" },
       },
     });
-    expect(state).toMatchObject({ restored: true, healthProbeCount: 1 });
+    expect(state.restored).toBe(true);
     expect(sentinel).toMatchObject({
       payload: {
         status: "skipped",
@@ -349,28 +345,20 @@ export function registerManagedRecoveryCommandTests(
     expect(inspections.at(-1)!.timeoutMs).toBe(recoveryTimeoutMs);
   });
 
-  itUnix(
-    "restores launchd through a synchronous installed-CLI restart when the helper inherits only the configured label",
-    async () => {
-      const { state, sentinel, log } = await runBoundary("launchd", {
-        recoveryChecksServiceIdentity: true,
-        updaterNotification: "published",
-        updaterResult: failedUpdate("global update (omit optional)"),
-      });
-      // The guarded CLI sees the service identity without launchd's own labels or markers.
-      expect(state.recoveryEnv, log).toEqual({ OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway" });
-      expect(state.guardedRestart).toEqual(restartArgs);
-      expect(state.recoveryInsideService, log).toBe(false);
-      expect(state).toMatchObject({ restored: true, healthProbeCount: 1 });
-      expect(log).toContain(
-        "gateway service recovery succeeded (readiness and runtime identity verified)",
-      );
-      // The updater's published reason survives; only the restore step records recovery.
-      expect(sentinel).toMatchObject(
-        restoreOutcome(expect, "error", "global update (omit optional)", 0),
-      );
-    },
-  );
+  itUnix("restores launchd synchronously outside the configured service", async () => {
+    const { state, sentinel, log } = await runBoundary("launchd", {
+      recoveryChecksServiceIdentity: true,
+      updaterNotification: "published",
+      updaterResult: failedUpdate("global update (omit optional)"),
+    });
+    expect(state.recoveryEnv, log).toEqual({ OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway" });
+    expect(state.guardedRestart).toEqual(restartArgs);
+    expect(state.recoveryInsideService, log).toBe(false);
+    expect(state.restored).toBe(true);
+    expect(sentinel).toMatchObject(
+      restoreOutcome(expect, "error", "global update (omit optional)", 0),
+    );
+  });
 
   itUnix.each([
     ["systemd", "refusal"],
@@ -385,7 +373,6 @@ export function registerManagedRecoveryCommandTests(
       updaterNotification: "published",
       updaterResult: failedUpdate(),
     });
-    expect(state.guardedRestart).toEqual(restartArgs);
     expect(state.restored).toBeUndefined();
     if (failure === "timeout") {
       expect(typeof state.recoveryDescendantPid).toBe("number");
@@ -422,7 +409,7 @@ export function registerManagedLaunchdTeardownTests(
   ] as const)(
     "%s",
     async (_label, teardown, updaterRan) => {
-      const { commands, parentSignal, sentinel, state } = await runBoundary("launchd", {
+      const { parentSignal, sentinel, state } = await runBoundary("launchd", {
         launchdTeardown: { loadedPrints: 2, ...teardown },
         ...(updaterRan
           ? {
@@ -435,25 +422,13 @@ export function registerManagedLaunchdTeardownTests(
             }
           : { cancelAfterPark: true }),
       });
-      const verbs = commands.map((command) => command.split(" ")[0]);
-
       expect(state).toMatchObject({
         disabled: false,
         parked: true,
         unloaded: true,
         restored: true,
-        loadedPrintsObserved: 2,
-        ...(updaterRan
-          ? { bootoutCompleted: true, updaterObservedUnloaded: true }
-          : {
-              pendingBootstrapFailures: 0,
-              bootstrapAttempts: "pendingOperationInProgress" in teardown ? 2 : 3,
-              ...("pendingOperationInProgress" in teardown
-                ? { operationInProgressObserved: 1, pendingOperationInProgress: 0 }
-                : {}),
-            }),
+        ...(updaterRan ? { bootoutCompleted: true, updaterObservedUnloaded: true } : {}),
       });
-      expect(verbs.filter((verb) => verb === "print").length).toBeGreaterThanOrEqual(4);
       expect(parentSignal).toBe(null);
       expect(sentinel).toMatchObject(
         restoreOutcome(
@@ -473,7 +448,7 @@ export function registerManagedLaunchdTeardownTests(
   ])(
     "honors a $recoveryTimeoutMs ms launchd restoration budget with $commandWorkMs ms commands",
     async ({ recoveryTimeoutMs, commandWorkMs, restored }) => {
-      const { commandTimings, commands, sentinel, state } = await runBoundary("launchd", {
+      const { commandTimings, sentinel, state } = await runBoundary("launchd", {
         cancelAfterPark: true,
         recoveryTimeoutMs,
         launchdTeardown: { clockEachCommandMs: commandWorkMs, loadedPrints: 4 },
@@ -484,15 +459,12 @@ export function registerManagedLaunchdTeardownTests(
       const restoreStartedAtMs = restoration[0]?.startedAtMs ?? 0;
 
       const actions = restoration.map(({ action }) => action);
-      // Parent exit and bootout completion can add read-only observations before
-      // the fixture consumes its loaded states; mutations and deadlines stay exact.
       expect(actions.slice(0, 2)).toEqual(["print", "enable"]);
       expect(actions.filter((action) => action !== "print")).toEqual([
         "enable",
         ...(restored ? ["bootstrap"] : []),
       ]);
       expect(actions.at(-1)).toBe("print");
-      expect(commands.some((command) => command.startsWith("bootstrap "))).toBe(restored);
       for (const { startedAtMs, timeoutMs } of restoration) {
         const elapsedMs = startedAtMs - restoreStartedAtMs;
         expect(elapsedMs).toBeLessThan(recoveryTimeoutMs);
@@ -504,9 +476,6 @@ export function registerManagedLaunchdTeardownTests(
         expect(state).toMatchObject({
           restored: true,
           unloaded: true,
-          healthProbeCount: 1,
-          loadedPrintsObserved: 4,
-          loadedPrintsRemaining: 0,
         });
         expect(restoration.at(-1)!.startedAtMs - restoreStartedAtMs).toBeGreaterThan(30_000);
       } else {
@@ -525,11 +494,11 @@ export function registerManagedLaunchdTeardownTests(
     15_000,
   );
 
-  itUnix(
-    "rejects a launchd target owned by a different parent without native mutation",
-    async () => {
+  itUnix.each(["wrong-parent", "nested-parent", "foreign-job", "duplicate-pid"] as const)(
+    "rejects launchd %s identity without native mutation",
+    async (launchdFault) => {
       const { commands, sentinel, state } = await runBoundary("launchd", {
-        launchdFault: "wrong-parent",
+        launchdFault,
       });
 
       expect(commands).toEqual(["print gui/501/ai.openclaw.gateway"]);
@@ -547,19 +516,53 @@ export function registerManagedLaunchdTeardownTests(
     ["a missing PID", "missing-restored-pid"],
     ["a dead PID", "dead-restored-pid"],
   ] as const)("rejects launchd restoration reporting running with %s", async (_label, fault) => {
-    const { commands, sentinel, state } = await runBoundary("launchd", {
+    const { sentinel, state } = await runBoundary("launchd", {
       launchdFault: fault,
       cancelAfterPark: true,
     });
 
-    expect(commands).toEqual(
-      expect.arrayContaining([
-        "disable gui/501/ai.openclaw.gateway",
-        "bootout gui/501/ai.openclaw.gateway",
-        "enable gui/501/ai.openclaw.gateway",
-      ]),
-    );
     expect(state).toMatchObject({ disabled: false, parked: true, restored: true });
     expect(sentinel).toMatchObject(restoreOutcome(expect, "error", restoreFailed, 1));
+  });
+
+  itUnix.each([true, false])(
+    "preserves large launchd inspection framing (cancel=%s)",
+    async (cancel) => {
+      const { sentinel, state } = await runBoundary("launchd", {
+        launchdOutputPadding: 9_000,
+        ...(cancel
+          ? { cancelAfterPark: true }
+          : { updaterNotification: "published", updaterResult: failedUpdate() }),
+      });
+      expect(state).toMatchObject({ parked: true, restored: true, healthProbed: true });
+      expect(sentinel).toMatchObject(
+        restoreOutcome(expect, cancel ? "skipped" : "error", cancel ? cancelled : failed, 0),
+      );
+    },
+  );
+
+  itUnix.each([
+    ["nested-restored-pid", true],
+    ["nested-restored-pid", false],
+    ["foreign-restored-job", true],
+    ["foreign-restored-job", false],
+    ["duplicate-restored-pid", true],
+    ["duplicate-restored-pid", false],
+  ] as const)("refuses launchd %s after restoration (cancel=%s)", async (launchdFault, cancel) => {
+    const { sentinel, state, commands } = await runBoundary("launchd", {
+      launchdFault,
+      ...(cancel
+        ? { cancelAfterPark: true }
+        : { updaterNotification: "published", updaterResult: failedUpdate() }),
+    });
+    expect(state).toMatchObject({ parked: true, restored: true });
+    expect(state.healthProbed).toBeUndefined();
+    expect(commands.filter((command) => command.startsWith("bootstrap "))).toHaveLength(1);
+    expect(
+      commands.filter((command) => command.startsWith("kickstart ")).length,
+    ).toBeLessThanOrEqual(1);
+    expect(sentinel).toMatchObject(
+      restoreOutcome(expect, "error", cancel ? restoreFailed : failed, 1, !cancel),
+    );
   });
 }

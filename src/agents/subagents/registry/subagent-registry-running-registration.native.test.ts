@@ -1,8 +1,9 @@
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
+import { withWorkerPreload } from "../../../../test/helpers/runtime-preload.js";
 import "./subagent-registry.mocks.shared.js";
 import "./subagent-registry.persistence.mocks.test-support.js";
-// Preserve fixture setup before importing the registry's owners.
+
 // oxfmt-ignore
 import { useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -24,13 +25,11 @@ const fixture = useSubagentPersistenceFixture();
 it("keeps ordinary subagent registration responsive while a SQLite writer is held", async () => {
   await fixture.allocateStateDir();
   vi.mocked(callGateway).mockResolvedValue({ status: "pending" });
-  const database = openOpenClawStateDatabase();
-  const db = requireNativeSqliteDatabase(database.db);
+  const db = requireNativeSqliteDatabase(openOpenClawStateDatabase().db);
   const context = captureOpenClawStateWorkerContext();
   expect(context.admission.databasePath.startsWith(fixture.stateDir)).toBe(true);
   const runId = "contended-registration";
   const childSessionKey = "agent:main:subagent:contended-registration";
-  // Observe native entry/return without changing SQLite's lock wait or worker protocol.
   const nativeBegin = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 3));
   const preload = `
     import { DatabaseSync } from "node:sqlite";
@@ -52,19 +51,13 @@ it("keeps ordinary subagent registration responsive while a SQLite writer is hel
   const observeWorker = vi
     .spyOn(workerCpu, "createCpuTrackedWorker")
     .mockImplementation((filename, options) =>
-      createWorker(filename, {
-        ...options,
-        execArgv: [
-          ...(options?.execArgv ?? []),
-          "--import",
-          `data:text/javascript,${encodeURIComponent(preload)}`,
-        ],
-        workerData: {
-          ...options?.workerData,
+      createWorker(
+        filename,
+        withWorkerPreload(options, preload, {
           testRegistrationPath: db.location(),
           testRegistrationBegin: nativeBegin.buffer,
-        },
-      }),
+        }),
+      ),
     );
   let holder: ReturnType<typeof holdStateDatabaseWriteTransaction> | undefined;
   let registration: Promise<void> | undefined;
@@ -72,7 +65,6 @@ it("keeps ordinary subagent registration responsive while a SQLite writer is hel
   let settled: PromiseSettledResult<unknown>[];
   const registrationSettled = vi.fn();
   try {
-    // Warm the real workers before the independent holder starts its existing release deadline.
     await mutateSubagentRuns(
       ["registration-worker-warmup"],
       () => ({ value: undefined, postimages: new Map([["registration-worker-warmup", null]]) }),
@@ -111,18 +103,12 @@ it("keeps ordinary subagent registration responsive while a SQLite writer is hel
     Atomics.notify(nativeBegin, 1);
     holder?.release();
     settled = await Promise.allSettled([registration, holder?.joined]);
-    try {
-      // Cover the whole registration through its ACK, including any later host-side fallback.
-      if (hostSql) {
-        expect(
-          hostSql.queries.filter((sql) =>
-            /^\s*(?:BEGIN|INSERT|UPDATE|DELETE|REPLACE)\b/iu.test(sql),
-          ),
-        ).toEqual([]);
-      }
-    } finally {
-      hostSql?.restore();
-      observeWorker.mockRestore();
+    hostSql?.restore();
+    observeWorker.mockRestore();
+    if (hostSql) {
+      expect(
+        hostSql.queries.filter((sql) => /^\s*(?:BEGIN|INSERT|UPDATE|DELETE|REPLACE)\b/iu.test(sql)),
+      ).toEqual([]);
     }
   }
   const failed = settled.find((result) => result.status === "rejected");

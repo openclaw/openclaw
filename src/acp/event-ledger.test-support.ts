@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, expect } from "vitest";
-import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { createSqliteAcpEventLedger, type AcpEventLedger } from "./event-ledger.js";
 
@@ -13,7 +13,6 @@ type TestAcpLedgerHandle = {
 
 const testLedgerHandles: TestAcpLedgerHandle[] = [];
 
-/** Creates a test-owned SQLite ACP ledger and registers its DB/tempdir cleanup. */
 export function createTestAcpEventLedger(): AcpEventLedger {
   const tempDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-acp-ledger-")));
   const databasePath = path.join(tempDir, "openclaw.sqlite");
@@ -29,7 +28,7 @@ export async function withTestAcpEventLedgerDatabase<T>(
     try {
       return await fn({ databasePath });
     } finally {
-      await closeOpenClawStateDatabaseAsync();
+      await closeOpenClawStateDatabaseByPathAsync(databasePath);
     }
   });
 }
@@ -40,13 +39,9 @@ async function closeTestAcpEventLedgers(): Promise<void> {
   if (handles.length === 0) {
     return;
   }
-  try {
-    await closeOpenClawStateDatabaseAsync();
-  } catch (error) {
-    errors.push(error);
-  }
   for (const { tempDir } of handles) {
     try {
+      await closeOpenClawStateDatabaseByPathAsync(path.join(tempDir, "openclaw.sqlite"));
       fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     } catch (error) {
       errors.push(error);
@@ -59,7 +54,6 @@ async function closeTestAcpEventLedgers(): Promise<void> {
 
 afterEach(closeTestAcpEventLedgers);
 
-/** Independent stored-content ground truth, including NUL and replacement characters. */
 export function expectAcpReplayUtf8Accounting(db: DatabaseSync): number {
   const encoder = new TextEncoder();
   const bytes = (value: unknown) => (typeof value === "string" ? encoder.encode(value).length : 0);

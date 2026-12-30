@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 import {
   createNewSessionPageE2eSuite,
   installMockGateway,
@@ -25,8 +26,6 @@ suite.define(() => {
           kind: "direct",
           childOwnerSessionKeys: [],
           label: "Research session " + index,
-          // Keep the changed row in the admitted shared page, not overflow
-          // whose promotion correctly requires an authoritative membership read.
           updatedAt: 2000 - index,
         })),
       });
@@ -40,12 +39,7 @@ suite.define(() => {
       await modelTrigger.click();
       const input = page.locator(".new-session-page__message");
       await input.fill("Warmup ");
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) => {
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-          }),
-      );
+      await twoFrames(page);
       const sessionKey = "agent:main:dashboard:typing-0";
       const sidebarRow = page.locator(`aside.sidebar [data-session-key="${sessionKey}"]`).first();
       await expect.poll(() => sidebarRow.textContent()).toContain("Research session 0");
@@ -59,7 +53,6 @@ suite.define(() => {
         }
         // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply preserves the original receiver.
         const original = String.prototype.toLocaleLowerCase;
-        // Count preparation even when Solid suppresses identical DOM writes.
         // oxlint-disable-next-line no-extend-native -- Instrument only this disposable browser page; restore in finish.
         String.prototype.toLocaleLowerCase = function (
           this: string,
@@ -96,8 +89,7 @@ suite.define(() => {
         await input.press(key);
         await page.clock.runFor(32);
       }
-      // Cross the event-collection window, but not the independent 60-second fallback.
-      await page.clock.fastForward(5_001);
+      await page.clock.runFor(5_001);
       expect(await input.inputValue()).toBe("Warmup abcdefghij");
       expect(await observation.evaluate((finish) => finish())).toEqual({
         catalogLabelReads: 0,
@@ -107,7 +99,6 @@ suite.define(() => {
       await expect.poll(() => sidebarRow.textContent()).toContain("Background update j");
       expect((await gateway.getRequests()).slice(requestsBefore.length)).toEqual([]);
       await observation.dispose();
-      // Reveal catches up from the current owner, not a retained mutable roster.
       await input.fill("");
       const recent = page.locator(".agent-chat__recent-name").first();
       await expect.poll(() => recent.textContent()).toBe("Background update j");

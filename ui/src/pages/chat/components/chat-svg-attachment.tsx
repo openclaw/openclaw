@@ -1,10 +1,13 @@
 import { Errored, Loading, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
+import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import { isCrossOriginHttpSource } from "./chat-attachment-href.ts";
 import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
 import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
+
+registerEnglishCatalog(registerChatMediaEnglish);
 
 const SVG_PREVIEW_MAX_BYTES = 256 * 1024;
 const SVG_PREVIEW_FETCH_TIMEOUT_MS = 10_000;
@@ -48,7 +51,6 @@ export const ChatSvgAttachment = defineSolidBridge<SvgAttachmentProps>(
       onSettled(() => {
         let stopObserving: (() => void) | undefined;
         if (src.trim()) {
-          // The exported Solid component attaches its host after this nested render settles.
           queueMicrotask(() => {
             if (current()) {
               stopObserving = observeChatAttachmentViewport(host.parentElement ?? host, () => {
@@ -84,7 +86,6 @@ export const ChatSvgAttachment = defineSolidBridge<SvgAttachmentProps>(
       };
       const Preview = () => {
         const bytes = createMemo(async () => {
-          // The served Control UI CSP does not admit arbitrary remote image origins.
           if (
             (sizeBytes !== undefined && sizeBytes > SVG_PREVIEW_MAX_BYTES) ||
             isCrossOriginHttpSource(src)
@@ -122,7 +123,6 @@ export const ChatSvgAttachment = defineSolidBridge<SvgAttachmentProps>(
           }
         });
         const renderImage = (data: ArrayBuffer) => {
-          // Object URLs belong to the committed image, never a discardable async result.
           const [result, setResult] = createSignal<SvgRenderSource | Error>();
           const renderSource = createMemo(() => {
             const value = result();

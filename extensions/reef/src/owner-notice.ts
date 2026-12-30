@@ -29,11 +29,6 @@ interface ReefRejectionNotice {
 const MAX_REJECTION_TRACKED = 1_024;
 const REJECTION_RESEND_COOLDOWN_MS = 15 * 60 * 1_000;
 
-interface ReefReceiptNotifierOptions {
-  scheduler: PluginServiceSchedulerV1;
-  onError?: (error: unknown, receiptId: string) => void;
-}
-
 interface ReefRejectionNoticeStore {
   loadState(
     rejection: ReefDeliveryRejection,
@@ -54,11 +49,6 @@ interface ReefPeerNoticeState {
   resendBlocked?: boolean;
 }
 
-interface ReefNoticePlan {
-  notice: ReefRejectionNotice;
-  state: ReefRejectionNoticeState;
-}
-
 export class ReefReceiptNotifier {
   private readonly completed = new Set<string>();
   private readonly peerStates = new Map<string, ReefPeerNoticeState>();
@@ -67,7 +57,10 @@ export class ReefReceiptNotifier {
   constructor(
     private readonly notify: (notice: ReefRejectionNotice) => Promise<void>,
     private readonly store: ReefRejectionNoticeStore,
-    private readonly options: ReefReceiptNotifierOptions,
+    private readonly options: {
+      scheduler: PluginServiceSchedulerV1;
+      onError?: (error: unknown, receiptId: string) => void;
+    },
   ) {}
 
   async notifyRejections(rejections: readonly ReefDeliveryRejection[]): Promise<void> {
@@ -94,8 +87,6 @@ export class ReefReceiptNotifier {
           state = await this.touchPeerState(recovered[0]!);
         } catch (error) {
           this.reportError(error, recovered[0]!.id);
-          // Unknown durable state may contain a newer rejection. Keep this
-          // notifier stop-only for the peer until cache eviction or restart.
           state = { resendBlocked: true };
         }
         for (const rejection of recovered) {
@@ -132,15 +123,12 @@ export class ReefReceiptNotifier {
           peerState.resendBlocked === true,
         );
       }
-      // Failed dispatch may already have consumed the turn. The durable reservation
-      // makes the next reconcile conservative stop-only guidance.
       this.applyState(peerState, plan.state);
       await this.notify(plan.notice);
       await this.store.complete(rejection, plan.state);
       this.markCompleted(rejection);
     } catch (error) {
       this.reportError(error, rejection.id);
-      // Pending notices are retried by the account's ordinary reconciliation.
     }
   }
 
@@ -149,7 +137,10 @@ export class ReefReceiptNotifier {
     previous: ReefRejectionNoticeState | undefined,
     reserved: ReefRejectionNoticeState | undefined,
     resendBlocked: boolean,
-  ): ReefNoticePlan {
+  ): {
+    notice: ReefRejectionNotice;
+    state: ReefRejectionNoticeState;
+  } {
     if (reserved) {
       const state = mergeReefRejectionNotice(previous, reserved);
       return {
@@ -254,9 +245,7 @@ export class ReefReceiptNotifier {
   private reportError(error: unknown, receiptId: string): void {
     try {
       this.options.onError?.(error, receiptId);
-    } catch {
-      // Owner-notice failures never block the relay inbox cursor.
-    }
+    } catch {}
   }
 }
 
@@ -273,16 +262,11 @@ export async function processReefInboxEntriesInOrder(params: {
     } catch (error) {
       try {
         params.onNoticeError?.(error);
-      } catch {
-        // Notification diagnostics cannot hold the durable inbox cursor open.
-      }
+      } catch {}
     }
   }
 }
 
-// Long enough to ride out transport reconnects and peer gateway restarts;
-// short enough that a human waiting on a cross-claw errand hears about a dead
-// peer in minutes instead of never.
 const REEF_DELIVERY_OVERDUE_NOTICE_MS = 10 * 60 * 1_000;
 
 interface ReefOverdueDeliveryStore {
@@ -294,13 +278,6 @@ interface ReefOverdueDeliveryStore {
   markOutboundDeliveryOverdueNotified(peer: string, id: string): boolean | Promise<boolean>;
 }
 
-/**
- * Follow-up for sends that produced no receipt at all (peer offline, peer
- * inbox dead). Every other outcome already reports back: replies and
- * rejection receipts dispatch turns, and local send failures reject the
- * message tool call. Without this sweep an unacknowledged send is silent
- * until its record ages out.
- */
 export async function notifyOverdueReefDeliveries(params: {
   trust: ReefOverdueDeliveryStore;
   ownerNotice: (notice: ReefOwnerNotice) => Promise<void>;
@@ -310,22 +287,12 @@ export async function notifyOverdueReefDeliveries(params: {
   )) {
     const elapsedMs = Date.now() - overdue.sentAt;
     const minutes = Math.max(1, Math.round(elapsedMs / 60_000));
-    // Mark after admission so a refused notice can retry. Once accepted,
-    // later execution failure must not resubmit potentially delivered work.
-    // A crash before marking can still repeat the notice after adoption;
-    // queued duplicates are suppressed by the context key.
     await params.ownerNotice({
-      text: `Reef message ${overdue.id} to @${overdue.peer} has not been confirmed delivered after ${minutes} minute${minutes === 1 ? "" : "s"}; the peer's claw looks offline or unreachable. The relay keeps it queued and you will get a follow-up if it is delivered or rejected. If your owner was waiting on this, let them know now.`,
+      text: `Reef message ${overdue.id} to @${overdue.peer} has not been confirmed delivered after ${minutes} minute${minutes === 1 ? "" : "s"}; the peer's claw may be offline or unable to open it. You will get a follow-up if the peer confirms delivery or rejection. If your owner was waiting on this, let them know now.`,
       peer: overdue.peer,
       contextKey: `reef:delivery-overdue:${overdue.peer}:${overdue.id}`,
       wakeAgent: true,
     });
-    // A failed mark means the record vanished mid-dispatch (receipt consumed
-    // it, keys changed, or it aged out). None of that is positive delivery
-    // evidence, so claim nothing here: only the accepted-receipt path may say
-    // "delivered after all", and a reply that races this notice corrects it
-    // naturally. Accepted tradeoff: in that sliver the delay notice stands
-    // uncorrected rather than risking a false delivery claim.
     await params.trust.markOutboundDeliveryOverdueNotified(overdue.peer, overdue.id);
   }
 }

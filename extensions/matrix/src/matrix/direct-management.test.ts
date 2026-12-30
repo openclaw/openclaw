@@ -1,4 +1,3 @@
-// Matrix tests cover direct management plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import {
   inspectMatrixDirectRooms,
@@ -255,15 +254,8 @@ describe("promoteMatrixDirectRoomCandidate", () => {
 
   it("serializes concurrent m.direct writes so distinct mappings are not lost", async () => {
     let directContent: Record<string, string[]> = {};
-    let releaseFirstWrite: (() => void) | undefined;
-    const firstWriteStarted = new Promise<void>((resolve) => {
-      releaseFirstWrite = () => {
-        resolve();
-      };
-    });
-    if (!releaseFirstWrite) {
-      throw new Error("Expected first m.direct write release callback to be initialized");
-    }
+    const { promise: firstWriteStarted, resolve: releaseFirstWrite } =
+      Promise.withResolvers<void>();
     let writeCount = 0;
     const setAccountData = vi.fn(async (_eventType: string, content: Record<string, string[]>) => {
       writeCount += 1;

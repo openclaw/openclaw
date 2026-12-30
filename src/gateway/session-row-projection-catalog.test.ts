@@ -19,11 +19,13 @@ it("retains completed catalog facts during runtime replacement and adopts comple
     { provider: "unit-test", id: "other", name: "Other", contextTokens: 32_768 },
   ]);
   const onlyOther = (value = other) => new Map([["other", value]]);
-  const view = (contextTokens: number) =>
+  const withMain = (main: PreparedGatewayModelCatalog | undefined) =>
     new Map([
-      ["main", prepared([{ provider: "unit-test", id: "model", name: "Model", contextTokens }])],
+      ["main", main],
       ["other", other],
     ]);
+  const view = (contextTokens: number) =>
+    withMain(prepared([{ provider: "unit-test", id: "model", name: "Model", contextTokens }]));
   let next: Map<string, PreparedGatewayModelCatalog | undefined> = view(8_192);
   const read = vi.fn(async () => next);
   const refreshed = vi.fn();
@@ -60,10 +62,7 @@ it("retains completed catalog facts during runtime replacement and adopts comple
     catalog.invalidate();
     const inFlight = catalog.refresh();
     notifyPreparedModelRuntimePublication({ phase: "invalidated", replacement: first.promise });
-    next = new Map([
-      ["main", undefined],
-      ["other", other],
-    ]);
+    next = withMain(undefined);
     reading.resolve(next);
     await inFlight;
     expect(catalog.current).toBe(original);
@@ -72,7 +71,6 @@ it("retains completed catalog facts during runtime replacement and adopts comple
     await catalog.refresh();
     retained();
 
-    // Provider publication does not finish the pending runtime replacement.
     await publish({ phase: "catalog-published" });
     expect(catalog.current).toBe(original);
     const successor = createDeferredCore();
@@ -88,7 +86,6 @@ it("retains completed catalog facts during runtime replacement and adopts comple
     await publish({ phase: "published" });
     adopted(new Set());
 
-    // A scoped auth refresh can finish without a global publication.
     notifyPreparedModelRuntimePublication({ phase: "invalidated" });
     next = view(16_384);
     await catalog.refresh();
@@ -96,10 +93,7 @@ it("retains completed catalog facts during runtime replacement and adopts comple
 
     const failed = createDeferredCore();
     notifyPreparedModelRuntimePublication({ phase: "invalidated", replacement: failed.promise });
-    next = new Map([
-      ["main", undefined],
-      ["other", other],
-    ]);
+    next = withMain(undefined);
     notifyPreparedModelRuntimePublication({ phase: "failed", error: new Error("Refresh failed") });
     failed.reject(new Error("Refresh failed"));
     await failed.promise.catch(() => {});
@@ -111,7 +105,6 @@ it("retains completed catalog facts during runtime replacement and adopts comple
     adopted(undefined);
 
     const replacementRegistry = createEmptyPluginRegistry();
-    // Registry and metadata identities alone do not change row policy.
     for (const nextMetadata of [metadataSnapshot, createPluginMetadataSnapshotFixture()]) {
       next = onlyOther(
         prepared(other.entries, {
@@ -143,10 +136,50 @@ it("retains completed catalog facts during runtime replacement and adopts comple
         }),
       );
       await publish({ phase: "catalog-published" });
-      // Config still controls an unloaded harness even with identical index and registrations.
       expect(refreshed).toHaveBeenLastCalledWith(new Set(["other"]));
     }
   } finally {
+    catalog.dispose();
+  }
+});
+
+it("adopts the successor, not an abandoned read, when replacement begins during catalog preparation", async () => {
+  const original = [{ provider: "unit-test", id: "original", name: "Original" }];
+  const next = [{ provider: "unit-test", id: "successor", name: "Successor" }];
+  const reading = createDeferredCore<typeof original>(),
+    entered = createDeferredCore();
+  const replacement = createDeferredCore();
+  const read = vi.fn(async () => original);
+  const catalog = createSessionRowProjectionCatalog({
+    getModelCatalog: read,
+    onInvalidated: () => catalog.invalidate(),
+    onRefreshed: () => {},
+  });
+  try {
+    await catalog.refresh();
+    read.mockImplementationOnce(() => {
+      entered.resolve();
+      return reading.promise;
+    });
+    read.mockResolvedValue(next);
+    catalog.invalidate();
+    const pending = catalog.refresh();
+    await entered.promise;
+    notifyPreparedModelRuntimePublication({
+      phase: "invalidated",
+      replacement: replacement.promise,
+    });
+    reading.resolve([{ provider: "unit-test", id: "abandoned", name: "Abandoned" }]);
+    await reading.promise;
+    await pending;
+    expect(catalog.current).toBe(original);
+    replacement.resolve();
+    await replacement.promise;
+    await catalog.refresh();
+    expect(catalog.current).toBe(next);
+  } finally {
+    reading.resolve(original);
+    replacement.resolve();
     catalog.dispose();
   }
 });

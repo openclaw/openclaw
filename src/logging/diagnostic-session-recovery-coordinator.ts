@@ -10,14 +10,11 @@ export type RecoverStuckSession = (
   params: StuckSessionRecoveryRequest,
 ) => void | StuckSessionRecoveryOutcome | Promise<void | StuckSessionRecoveryOutcome>;
 
-type RequestStuckSessionRecoveryParams = {
+export function requestStuckSessionRecovery(params: {
   recover: RecoverStuckSession;
   request: StuckSessionRecoveryRequest & { operation: StuckSessionRecoveryRequest["operation"] };
   classification: SessionAttentionClassification;
-};
-
-export function requestStuckSessionRecovery(params: RequestStuckSessionRecoveryParams): void {
-  // The producer captures before logging or awaiting; absence never adopts a later occupant.
+}): void {
   const operation = params.request.operation;
   if (!operation && params.classification.eventType !== "session.stuck") {
     return;
@@ -30,6 +27,7 @@ export function requestStuckSessionRecovery(params: RequestStuckSessionRecoveryP
     ...params.request,
     operation,
     allowActiveAbort: decision?.action === "stop",
+    classification: params.classification,
   };
   const sessionFields = {
     sessionId: request.sessionId,
@@ -50,7 +48,6 @@ export function requestStuckSessionRecovery(params: RequestStuckSessionRecoveryP
     if (!outcome) {
       return;
     }
-    // This is a projection only. Completion never declares idle or changes queue counts.
     emitDiagnosticEvent({
       type: "session.recovery.completed",
       ...sessionFields,

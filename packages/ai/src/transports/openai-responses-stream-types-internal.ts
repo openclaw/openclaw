@@ -4,6 +4,11 @@ import type {
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
 import type {
+  ProviderRequestObservation,
+  ProviderToolResultObserver,
+  SnapshotTextProjection,
+} from "../provider-options.js";
+import type {
   AzureResponsesTextContentPart,
   AzureResponsesTextDeltaEvent,
 } from "../providers/openai-responses-stream-compat.js";
@@ -14,14 +19,6 @@ import type { OpenAIResponsesReasoningReplayMetadata } from "./openai-responses-
 type ResponsesTextContentPart =
   | ResponseOutputMessage["content"][number]
   | AzureResponsesTextContentPart;
-type ResponsesContentPartAddedEvent = Extract<
-  ResponseStreamEvent,
-  { type: "response.content_part.added" }
->;
-type ResponsesOutputItemDoneEvent = Extract<
-  ResponseStreamEvent,
-  { type: "response.output_item.done" }
->;
 
 export type CompletedResponse = Extract<
   ResponseStreamEvent,
@@ -34,10 +31,10 @@ export type ResponsesStreamOutputMessage = Omit<ResponseOutputMessage, "content"
 
 export type OpenAIResponsesStreamEvent =
   | ResponseStreamEvent
-  | (Omit<ResponsesContentPartAddedEvent, "part"> & {
+  | (Omit<Extract<ResponseStreamEvent, { type: "response.content_part.added" }>, "part"> & {
       part: Extract<ResponsesTextContentPart, { type: "text" }>;
     })
-  | (Omit<ResponsesOutputItemDoneEvent, "item"> & {
+  | (Omit<Extract<ResponseStreamEvent, { type: "response.output_item.done" }>, "item"> & {
       item: ResponsesStreamOutputMessage;
     })
   | AzureResponsesTextDeltaEvent;
@@ -45,8 +42,11 @@ export type OpenAIResponsesStreamEvent =
 export type ResponsesStreamOptions = FirstStreamEventInternalOptions & {
   canRetryIdentityConflict?: () => boolean;
   asyncToolExecution?: boolean;
+  onProviderToolResult?: ProviderToolResultObserver;
+  projectSnapshotText?: SnapshotTextProjection;
+  requestObservation?: ProviderRequestObservation;
+  getResponseHeaders?: () => Headers | undefined;
   serviceTier?: ResponseCreateParamsStreaming["service_tier"];
-  /** Lifetime from the dispatched payload, not the authored config (which a route may omit). */
   promptCacheTtl?: StreamOptions["promptCacheTtl"];
   onServiceTier?: (
     responseTier: CompletedResponse["service_tier"],

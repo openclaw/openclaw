@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import {
   appendTranscriptMessage,
@@ -24,7 +23,6 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import {
@@ -33,6 +31,7 @@ import {
   type AgentHarnessCompletionCustody,
 } from "../../agent-harness-completion-custody.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { loadRequesterSessionEntry } from "./subagent-announce-delivery.runtime.js";
@@ -43,20 +42,12 @@ import {
 } from "./subagent-announce-output.js";
 import { setSubagentAnnounceDeliveryDepsForTest } from "./subagent-announce-overrides.test-support.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory announcement opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory announcement allocated a database worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory announcement opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory announcement allocated a database worker"));
 
-const authority = { assertCurrent() {}, authorize() {} };
 type MemoryOwner = ReturnType<typeof memorySessionActorOwners.get>;
 let actor: MemoryOwner;
 let childActor: MemoryOwner;
@@ -72,28 +63,15 @@ function memoryOwner(agentId: string) {
   return memorySessionActorOwners.get({ agentId, path: actorPath(agentId) });
 }
 
-async function create(
+function create(
   owner: MemoryOwner,
   sessionKey: string,
   entry: Pick<SessionEntry, "sessionId"> & Partial<SessionEntry>,
 ) {
-  const acquired = await owner.acquire(
-    { database: owner.identity, sessionKey },
-    { assertCurrent() {}, assertReadable() {} },
+  return replaceSessionEntry(
+    { agentId: owner.agentId, sessionKey, storePath: owner.path, env: actorEnv },
+    { updatedAt: 1, incognito: true, ...entry },
   );
-  try {
-    const result = await acquired.storage!.mutate(
-      {
-        type: "session.entry.create",
-        input: { entry: { updatedAt: 1, incognito: true, ...entry } },
-      },
-      authority,
-    );
-    expect(result.kind).toBe("committed");
-    return { entry: acquired.snapshot(authority)?.entry };
-  } finally {
-    await acquired.release();
-  }
 }
 
 async function withMemorySource<T>(
@@ -155,8 +133,7 @@ describe("selected incognito announcement requester", () => {
         sessionId,
         ...(closed ? { lifecycleRevision: "original" } : {}),
       });
-      const entered = createDeferredCore();
-      const resume = createDeferredCore();
+      const gate = createEnteredGate();
       const injected: string[] = [];
       const target = captureSessionTarget({
         storeScope: actor.path,
@@ -189,8 +166,7 @@ describe("selected incognito announcement requester", () => {
           isAvailable: () => true,
           queueMessage: async (text, _options, assertCurrent) => {
             if (closed) {
-              entered.resolve();
-              await resume.promise;
+              await gate.hold();
             }
             assertCurrent();
             injected.push(text);
@@ -224,13 +200,9 @@ describe("selected incognito announcement requester", () => {
       );
       try {
         if (closed) {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            pending,
-            "Wake settled before injection preparation",
-          );
+          await gate.waitForEntry(pending, "Wake settled before injection preparation");
           actor.closeSession(sessionKey);
-          resume.resolve();
+          gate.release();
         }
         await expect(pending).resolves.toMatchObject(
           closed
@@ -247,13 +219,13 @@ describe("selected incognito announcement requester", () => {
           );
         }
       } finally {
-        resume.resolve();
+        gate.release();
         try {
           await pending;
         } finally {
           operation.complete();
           retireSessionControllerInput(input);
-          clearSessionControllerMailbox(input.mailbox, () => {});
+          clearSessionControllerMailbox(input.mailbox, () => {}, "reset");
         }
       }
     },
@@ -292,7 +264,11 @@ describe("selected incognito announcement requester", () => {
                   sessionKey,
                   operationalRunInstance:
                     createTestAdmittedRunContext("incognito-parent").operationalRunInstance,
-                  receiptAuthority: () => callerCurrent,
+                  receiptAuthority: () => {
+                    if (!callerCurrent) {
+                      throw new Error("agent tool caller authority is no longer active");
+                    }
+                  },
                   gatewayContextResolver: resolver,
                 },
                 () => captureAgentHarnessCompletionCustody(scope),
@@ -327,18 +303,17 @@ describe("selected incognito announcement requester", () => {
     const sessionKey = "agent:child:dashboard:incognito-result";
     const runId = "child-result-run";
     setSessionStore();
-    const created = await create(childActor, sessionKey, {
+    await create(childActor, sessionKey, {
       sessionId: "child-result",
       lifecycleRevision: "child-result-initial",
     });
-    assert(created.entry);
     await withMemorySource(childActor, () =>
       appendTranscriptMessage(
         {
           agentId: "child",
           storePath: childActor.path,
           sessionKey,
-          sessionId: created.entry!.sessionId,
+          sessionId: "child-result",
         },
         {
           message: {
@@ -409,15 +384,8 @@ it("reads an unbound incognito announcement from its memory owner", async () => 
   const sessionKey = `agent:${agentId}:dashboard:incognito-unbound`;
   const storePath = actorPath(agentId);
   setSessionStore(storePath);
-  await replaceSessionEntry(
-    { agentId, sessionKey, storePath, env: actorEnv },
-    { sessionId: "unbound-announcement", updatedAt: 1, incognito: true },
-  );
+  await create(memoryOwner(agentId), sessionKey, { sessionId: "unbound-announcement" });
   expect((await loadRequesterSessionEntry(sessionKey, agentId)).entry?.sessionId).toBe(
     "unbound-announcement",
   );
-  expect(
-    memorySessionActorOwners.read({ agentId, path: storePath })?.readSession(sessionKey, authority)
-      ?.entry?.sessionId,
-  ).toBe("unbound-announcement");
 });

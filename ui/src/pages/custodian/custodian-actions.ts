@@ -3,31 +3,9 @@ import type { SetupAutoCandidate } from "./custodian-auto-setup.ts";
 import type { CustodianSessionStore } from "./custodian-session-store.ts";
 import type { CustodianMessage } from "./transcript.ts";
 
-export type CustodianSetupActions = {
-  readonly verifying: boolean;
-  readonly answering: boolean;
-  readonly cancelling: boolean;
-  activate: (candidate: SetupAutoCandidate) => void;
-  retry: () => void;
-  signIn: () => void;
-  answer: (value: unknown) => void;
-  cancel: () => void;
-};
+export type CustodianActions = ReturnType<typeof createCustodianActions>["actions"];
+export type CustodianSetupActions = CustodianActions["setup"];
 
-type CustodianSessionActions = {
-  readonly sending: boolean;
-  send: () => void;
-  retry: () => void;
-  sendEventNudge: () => void;
-  answerQuestion: (message: CustodianMessage, label: string) => void;
-  dismissQuestion: (message: CustodianMessage) => void;
-  answerWizardStep: (message: CustodianMessage, value: unknown) => void;
-  cancelWizardStep: (message: CustodianMessage) => void;
-};
-
-export type CustodianActions = { setup: CustodianSetupActions; session: CustodianSessionActions };
-
-/** Shared by the full page and the standalone compact surface. */
 export function createCustodianActions(getStore: () => CustodianSessionStore) {
   const [verifying, setVerifying] = createOptimistic(false);
   const [answering, setAnswering] = createOptimistic(false);
@@ -54,7 +32,6 @@ export function createCustodianActions(getStore: () => CustodianSessionStore) {
   async function run(kind: Kind, command: (source: CustodianSessionStore) => Promise<unknown>) {
     const source = getStore();
     const setup = source.autoSetup;
-    // Admission stays synchronous, including reserving the sign-in window in the user gesture.
     const pending = command(source);
     const currentEpoch = () => (kind === "session" ? source.operationEpoch : setup.operationEpoch);
     const epoch = currentEpoch();
@@ -82,8 +59,6 @@ export function createCustodianActions(getStore: () => CustodianSessionStore) {
     lifetimes.add(lifetime.resolve);
     const stop = source.subscribe(release);
     release();
-    // Session children finish mounting before the action can hold their effects.
-    // Setup cancellation must remain able to interrupt an already pending answer.
     await (kind === "session"
       ? new Promise<void>((resolve) => {
           onSettled(resolve);
@@ -109,7 +84,7 @@ export function createCustodianActions(getStore: () => CustodianSessionStore) {
     }
   }
 
-  const setup: CustodianSetupActions = {
+  const setup = {
     get verifying() {
       return verifying();
     },
@@ -119,26 +94,28 @@ export function createCustodianActions(getStore: () => CustodianSessionStore) {
     get cancelling() {
       return cancelling();
     },
-    activate: (candidate) =>
+    activate: (candidate: SetupAutoCandidate) =>
       void run("verification", (source) => source.autoSetup.activate(candidate)),
     retry: () => void run("verification", (source) => source.autoSetup.retry()),
     signIn: () => void run("wizard", (source) => source.autoSetup.signIn()),
-    answer: (value) => void run("wizard", (source) => source.autoSetup.answerWizard(value)),
+    answer: (value: unknown) =>
+      void run("wizard", (source) => source.autoSetup.answerWizard(value)),
     cancel: () => void run("cancellation", (source) => source.autoSetup.cancelWizard()),
   };
-  const session: CustodianSessionActions = {
+  const session = {
     get sending() {
       return sending();
     },
     send: () => void run("session", (source) => source.send()),
     retry: () => void run("session", (source) => source.retry()),
     sendEventNudge: () => void run("session", (source) => source.sendEventNudge()),
-    answerQuestion: (message, label) =>
+    answerQuestion: (message: CustodianMessage, label: string) =>
       void run("session", (source) => source.answerQuestion(message, label)),
-    dismissQuestion: (message) => void run("session", (source) => source.dismissQuestion(message)),
-    answerWizardStep: (message, value) =>
+    dismissQuestion: (message: CustodianMessage) =>
+      void run("session", (source) => source.dismissQuestion(message)),
+    answerWizardStep: (message: CustodianMessage, value: unknown) =>
       void run("session", (source) => source.answerWizardStep(message, value)),
-    cancelWizardStep: (message) =>
+    cancelWizardStep: (message: CustodianMessage) =>
       void run("session", (source) => source.cancelWizardStep(message)),
   };
   return { actions: { setup, session }, retire };

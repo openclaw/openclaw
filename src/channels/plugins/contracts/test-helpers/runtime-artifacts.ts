@@ -1,18 +1,12 @@
-/**
- * Bundled channel runtime artifact resolver.
- *
- * Resolves generated contract artifacts through runtime records with local workspace fallback.
- */
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { vi } from "vitest";
 import { listBundledChannelPluginMetadata } from "../../../../plugins/bundled-channel-runtime.js";
-import { resolvePluginRootPublicSurfacePath } from "../../../../plugins/public-surface-runtime.js";
+import { resolvePluginRootPublicSurfaceLocation } from "../../../../plugins/public-surface-runtime.js";
 import { resolveRelativeBundledPluginPublicModuleId } from "../../../../test-utils/bundled-plugin-public-surface.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../../", import.meta.url));
 
-/** Installs plugin-owned transport mocks before loading a public source artifact. */
 export async function importBundledChannelContractSourceArtifact<T extends object>(
   pluginId: string,
   artifactBasename: string,
@@ -24,8 +18,6 @@ export async function importBundledChannelContractSourceArtifact<T extends objec
     artifactBasename,
   });
   const requirePlugin = createRequire(new URL(moduleId, import.meta.url));
-  // Lazy transport imports still need these mocks after this loader returns;
-  // the test runner clears the mock registry between files.
   for (const [dependency, factory] of Object.entries(mockFactories)) {
     vi.doMock(requirePlugin.resolve(dependency), factory);
   }
@@ -40,19 +32,18 @@ function resolveBundledChannelContractArtifactUrl(pluginId: string, entryBaseNam
   if (!metadata) {
     throw new Error(`missing bundled channel plugin '${pluginId}'`);
   }
-  const modulePath = resolvePluginRootPublicSurfacePath({
+  const location = resolvePluginRootPublicSurfaceLocation({
     pluginRoot: metadata.rootDir,
     pluginId,
     entrySource: metadata.source.built,
     artifactBasename: `${normalizedEntryBaseName}.js`,
   });
-  if (!modulePath) {
+  if (!location) {
     throw new Error(`missing ${entryBaseName} for bundled channel plugin '${pluginId}'`);
   }
-  return pathToFileURL(modulePath).href;
+  return pathToFileURL(location.modulePath).href;
 }
 
-/** Imports a generated bundled channel artifact through the contract boundary. */
 export async function importBundledChannelContractArtifact<T extends object>(
   pluginId: string,
   entryBaseName: string,

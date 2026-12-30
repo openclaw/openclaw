@@ -1,3 +1,4 @@
+import { canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 import {
   matchesShortcutCombo,
   KEYBOARD_SHORTCUT_COMBOS as combos,
@@ -6,7 +7,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import type { SidebarSlotId } from "./sidebar-layout-types.ts";
 
 type PanelContext = {
-  state?: Pick<ChatPageHost, "terminalAvailable" | "browserPanelAvailable">;
+  state?: Pick<ChatPageHost, "terminalAvailable" | "browserPanelAvailable" | "hello">;
   desktopAvailable?: boolean;
   discussion?: unknown;
   discussionAvailable?: boolean;
@@ -25,7 +26,9 @@ export const SIDEBAR_PANEL_SHORTCUTS = {
   terminal: panel("terminal", combos.terminalPanel, (c) => c.state?.terminalAvailable === true),
   browser: panel("browser", combos.browserPanel, (c) => c.state?.browserPanelAvailable === true),
   workspace: panel("workspace", combos.workspaceFiles),
-  companion: panel("companion", combos.sideChat),
+  companion: panel("companion", combos.sideChat, (c) =>
+    canPresentGatewayMethod(c.state, "sessions.create", "operator.write"),
+  ),
   desktop: panel("desktop", combos.desktopPanel, (c) => c.desktopAvailable === true),
   discussion: panel(
     "discussion",
@@ -34,6 +37,7 @@ export const SIDEBAR_PANEL_SHORTCUTS = {
   ),
   dashboard: panel("dashboard", combos.dashboardPanel, (c) => c.dashboardAvailable()),
   detail: panel("detail", combos.reviewPanel),
+  context: undefined,
   conversation: undefined,
   "link-reader": undefined,
   portal: undefined,
@@ -41,7 +45,6 @@ export const SIDEBAR_PANEL_SHORTCUTS = {
   processes: undefined,
 };
 
-/** Keyboard and panel metadata use the same availability policy. */
 export function resolveSidebarPanelShortcut(
   event: KeyboardEvent,
   context: () => PanelContext,

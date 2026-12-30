@@ -7,12 +7,9 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { expect, it, vi } from "vitest";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
-const fixture = createManagerIndexFixture({
-  getMemorySearchManager,
-  closeAllMemorySearchManagers,
-});
+const fixture = createManagerIndexFixture(memoryIndex);
 const {
   provider: providerFixture,
   createConfig: createCfg,
@@ -25,7 +22,6 @@ const {
 async function emptyManager(options: Parameters<typeof createCfg>[0]) {
   await fs.unlink(path.join(fixture.paths.memory, "2026-01-12.md"));
   const cfg = createCfg(options);
-  cfg.agents = { defaults: cfg.agents?.defaults, entries: { main: {} } };
   return { cfg, manager: await getFreshManager(cfg, "cli") };
 }
 const seedTranscript = (sessionId: string, content: string) =>
@@ -33,6 +29,90 @@ const seedTranscript = (sessionId: string, content: string) =>
     sessionId,
     messages: [{ role: "assistant", timestamp: "2026-04-07T15:25:04.113Z", content }],
   });
+
+async function seedChatIndex(sources?: Array<"memory" | "sessions">) {
+  await seedTranscript("before", "The project is called Nebula.");
+  const cfg = {
+    ...createCfg({ sources, rememberAcrossConversations: true }),
+    plugins: { entries: { "active-memory": { enabled: true } } },
+  };
+  const manager = await getFreshManager(cfg, "cli");
+  await manager.sync({ reason: "cli" });
+  await manager.close();
+  return cfg;
+}
+
+it.each([false, true])(
+  "switches between chats and notes across recall toggles (sessions only: %s)",
+  async (sessionsOnly) => {
+    const sources: "sessions"[] | undefined = sessionsOnly ? ["sessions"] : undefined;
+    const cfg = await seedChatIndex(sources);
+    const notes = await getFreshManager(createCfg({ sources }));
+    const hits = await notes.search("Zebra", { lexicalOnly: true });
+    expect(hits[0]?.snippet).toContain("Zebra");
+    expect(await notes.search("Nebula", { sources: ["sessions"], lexicalOnly: true })).toEqual([]);
+    await notes.close();
+
+    const reopened = await getFreshManager(cfg);
+    const chats = await reopened.search("Nebula", { sources: ["sessions"], lexicalOnly: true });
+    expect(chats[0]?.snippet).toContain("Nebula");
+  },
+);
+
+async function chatsOnlyAfterNotesIndex(chatsAdded: boolean) {
+  await seedTranscript("before", "The project is called Nebula.");
+  const notes = await getFreshManager(createCfg({ rememberAcrossConversations: true }), "cli");
+  await notes.sync({ reason: "cli" });
+  await notes.close();
+  if (chatsAdded) {
+    const mixed = await getFreshManager(
+      createCfg({ sources: ["memory", "sessions"], rememberAcrossConversations: true }),
+      "cli",
+    );
+    await mixed.sync({ reason: "cli" });
+    await mixed.close();
+  }
+  const chats = await getFreshManager(
+    createCfg({ sources: ["sessions"], rememberAcrossConversations: true }),
+  );
+  const hits = await chats.search("Nebula", { sources: ["sessions"], lexicalOnly: true });
+  return { chats, hits };
+}
+
+it("switches to chats only from a notes index built before any feature read chats", async () => {
+  const { hits } = await chatsOnlyAfterNotesIndex(false);
+  expect(hits[0]?.snippet).toContain("Nebula");
+});
+
+it("keeps requiring a rebuild for chats only after chats join a notes index", async () => {
+  const { chats, hits } = await chatsOnlyAfterNotesIndex(true);
+  expect(hits).toEqual([]);
+  expect(chats.status().custom?.indexIdentity).toMatchObject({ code: "sources" });
+});
+
+it("requires explicit repair when opting out also changes the tokenizer", async () => {
+  await seedChatIndex(["sessions"]);
+  providerFixture.embeddedBatchTexts.length = 0;
+
+  const notes = await getFreshManager(createCfg({ ftsTokenizer: "trigram" }));
+  expect(await notes.search("Zebra", { lexicalOnly: true })).toEqual([]);
+  expect(providerFixture.embeddedBatchTexts).toEqual([]);
+});
+
+it("adds chats to a notes index without embedding the notes again", async () => {
+  const settings = { cacheEnabled: false, vectorEnabled: false };
+  const notes = await getFreshManager(createCfg(settings), "cli");
+  await notes.sync({ reason: "cli" });
+  await notes.close();
+  await seedTranscript("before", "The project is called Nebula.");
+  providerFixture.embeddedBatchTexts.length = 0;
+
+  const cfg = createCfg({ ...settings, sources: ["memory", "sessions"], sessionMemory: true });
+  const manager = await getFreshManager(cfg, "cli");
+  const hits = await manager.search("Nebula", { sources: ["sessions"], lexicalOnly: true });
+  expect(hits[0]?.snippet).toContain("Nebula");
+  expect(providerFixture.embeddedBatchTexts).toEqual([expect.stringContaining("Nebula")]);
+});
 
 it.each([
   { source: "memory", provider: "none" },

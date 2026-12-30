@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import type { ExecToolDetails } from "../../agents/bash-tools.js";
+import type { ExecToolDetails } from "../../agents/bash-tools.exec-result.types.js";
 import { buildExportTrajectoryCommandReply } from "./commands-export-trajectory.js";
 import { commandFixture } from "./commands-handler-fixture.test-support.js";
 import type {
@@ -42,6 +42,7 @@ function makeParams(workspaceDir = tempDirs.make("openclaw-export-command-")) {
 function mockCommandBoundaries(
   options: {
     privateTargets?: Awaited<ReturnType<typeof resolvePrivateCommandRouteTargets>>;
+    deliveryOutcome?: Awaited<ReturnType<typeof deliverPrivateCommandReply>>;
     result?: { content?: Array<{ type: string; text?: string }>; details?: ExecToolDetails };
   } = {},
 ) {
@@ -68,7 +69,7 @@ function mockCommandBoundaries(
   commandMocks.resolvePrivateCommandRouteTargets.mockResolvedValue(options.privateTargets ?? []);
   commandMocks.deliverPrivateCommandReply.mockImplementation(async ({ targets, reply }) => {
     privateReplies.push({ targets, text: reply.text });
-    return "suppressed";
+    return options.deliveryOutcome ?? "suppressed";
   });
   return { execCalls, privateReplies };
 }
@@ -84,10 +85,11 @@ describe("buildExportTrajectoryCommandReply", () => {
     vi.clearAllMocks();
   });
 
-  it("requests per-run exec approval for trajectory exports", async () => {
+  it("requests per-run approval with shell-safe trajectory export values", async () => {
     const { execCalls } = mockCommandBoundaries();
     const params = makeParams();
     params.ctx.ApprovalReviewerDeviceId = "device-trajectory-reviewer";
+    params.command.commandBodyNormalized = "/export-trajectory bad'; Invoke-Expression evil ;'";
 
     const reply = await buildExportTrajectoryCommandReply(params);
 
@@ -115,10 +117,15 @@ describe("buildExportTrajectoryCommandReply", () => {
     const command = execCall.params.command;
     expect(command).not.toContain("--session-key");
     expect(command).not.toContain("openclaw sessions export-trajectory");
+    expect(command).toMatch(/'?sessions'?\s+'?export-trajectory'?/u);
+    expect(command).toMatch(/'?--request-json-base64'?\s+'?[A-Za-z0-9_-]+'?/u);
+    expect(command).toMatch(/'?--json'?$/u);
+    expect(command).not.toContain("Invoke-Expression");
     const request = readEncodedRequestFromCommand(command);
     expect(request).toMatchObject({
       sessionKey: "agent:target:session",
       workspace: params.workspaceDir,
+      output: "bad'; Invoke-Expression evil ;'",
     });
   });
 
@@ -151,21 +158,6 @@ describe("buildExportTrajectoryCommandReply", () => {
     expect(reply.text?.endsWith(text)).toBe(true);
   });
 
-  it("keeps user-controlled export values out of the shell command", async () => {
-    const { execCalls } = mockCommandBoundaries();
-    const params = makeParams();
-    params.command.commandBodyNormalized = "/export-trajectory bad'; Invoke-Expression evil ;'";
-
-    await buildExportTrajectoryCommandReply(params);
-
-    const command = expectDefined(execCalls[0], "exec call").params.command;
-    expect(command).toMatch(/'?sessions'?\s+'?export-trajectory'?/u);
-    expect(command).toMatch(/'?--request-json-base64'?\s+'?[A-Za-z0-9_-]+'?/u);
-    expect(command).toMatch(/'?--json'?$/u);
-    expect(command).not.toContain("Invoke-Expression");
-    expect(readEncodedRequestFromCommand(command).output).toBe("bad'; Invoke-Expression evil ;'");
-  });
-
   it.each(["path", "spaced path", "encoded request"])(
     "rejects oversized %s before exec approval",
     async (kind) => {
@@ -187,63 +179,62 @@ describe("buildExportTrajectoryCommandReply", () => {
     },
   );
 
-  it("keeps suppressed trajectory export requests private", async () => {
-    const { execCalls, privateReplies } = mockCommandBoundaries({
-      privateTargets: [
+  it.each(["no route", "suppressed", "pending", "failed"] as const)(
+    "group: %s",
+    async (outcome) => {
+      const hasRoute = outcome !== "no route";
+      const { execCalls, privateReplies } = mockCommandBoundaries({
+        deliveryOutcome: hasRoute ? outcome : undefined,
+        privateTargets: hasRoute
+          ? [
+              { channel: "telegram", to: "owner-dm", accountId: "account-1" },
+              { channel: "whatsapp", to: "backup-owner-dm", accountId: "account-2" },
+            ]
+          : [],
+      });
+      const params = makeParams();
+      params.isGroup = true;
+      params.command.to = "group-1";
+      params.ctx.OriginatingTo = "origin-group";
+      params.ctx.MessageThreadId = 42;
+
+      const reply = await buildExportTrajectoryCommandReply(params);
+      if (!hasRoute) {
+        expect(reply.text).toBe(
+          "OpenClaw couldn’t find a private chat with an owner for the export request. If you’re an owner, run /export-trajectory in a direct chat with OpenClaw.",
+        );
+        expect(execCalls).toHaveLength(0);
+        expect(privateReplies).toHaveLength(0);
+        return;
+      }
+      expect(reply.text).toBe(
+        {
+          pending:
+            "Trajectory exports are sensitive. OpenClaw can’t confirm private delivery of the export request to the owner yet.",
+          suppressed:
+            "Trajectory exports are sensitive. Private delivery of the export request was suppressed.",
+          failed:
+            "OpenClaw couldn’t send the export request to an owner privately. If you’re an owner, run /export-trajectory in a direct chat with OpenClaw.",
+        }[outcome],
+      );
+      expect(reply.text).not.toContain(params.workspaceDir);
+      expect(reply.text).not.toContain("traj-approval");
+      expect(reply.text).not.toContain("--request-json-base64");
+      expect(reply.text).not.toContain("agent:target:session");
+      expect(privateReplies).toHaveLength(1);
+      expect(privateReplies[0]?.targets).toEqual([
         { channel: "telegram", to: "owner-dm", accountId: "account-1" },
-        { channel: "whatsapp", to: "backup-owner-dm", accountId: "account-2" },
-      ],
-    });
-    const params = makeParams();
-    params.isGroup = true;
-    params.command.to = "group-1";
-    params.ctx.OriginatingTo = "origin-group";
-    params.ctx.MessageThreadId = 42;
-
-    const reply = await buildExportTrajectoryCommandReply(params);
-
-    expect(reply.text).toContain("Private delivery of the export request was suppressed");
-    expect(reply.text).not.toContain(params.workspaceDir);
-    expect(reply.text).not.toContain("traj-approval");
-    expect(reply.text).not.toContain("--request-json-base64");
-    expect(reply.text).not.toContain("agent:target:session");
-    const route = commandMocks.resolvePrivateCommandRouteTargets.mock.calls[0]?.[0];
-    expect(route).toMatchObject({
-      id: "trajectory-export-private-route",
-      commandParams: {
-        agentId: "target",
-        sessionKey: "agent:target:session",
-        command: { channel: "quietchat" },
-        ctx: { OriginatingTo: "origin-group", AccountId: "account-1", MessageThreadId: 42 },
-      },
-      commandArgv: expect.arrayContaining(["sessions", "export-trajectory", "--json"]),
-    });
-    expect(privateReplies).toHaveLength(1);
-    expect(privateReplies[0]?.targets).toEqual([
-      { channel: "telegram", to: "owner-dm", accountId: "account-1" },
-    ]);
-    expect(privateReplies[0]?.text).toContain("Trajectory exports can include prompts");
-    expect(privateReplies[0]?.text).toContain("openclaw sessions export-trajectory");
-    expect(privateReplies[0]?.text).toContain("Session: agent:target:session");
-    expect(execCalls).toHaveLength(1);
-    const execCall = expectDefined(execCalls[0], "exec call");
-    expect(execCall.defaults).toMatchObject({
-      messageProvider: "telegram",
-      currentChannelId: "owner-dm",
-      accountId: "account-1",
-    });
-  });
-
-  it("fails closed in groups when no private owner route is available", async () => {
-    const { execCalls, privateReplies } = mockCommandBoundaries();
-    const params = makeParams();
-    params.isGroup = true;
-    params.command.to = "group-1";
-
-    const reply = await buildExportTrajectoryCommandReply(params);
-
-    expect(reply.text).toContain("Run /export-trajectory from an owner DM");
-    expect(execCalls).toHaveLength(0);
-    expect(privateReplies).toHaveLength(0);
-  });
+      ]);
+      expect(privateReplies[0]?.text).toContain("Trajectory exports can include prompts");
+      expect(privateReplies[0]?.text).toContain("openclaw sessions export-trajectory");
+      expect(privateReplies[0]?.text).toContain("Session: agent:target:session");
+      expect(execCalls).toHaveLength(1);
+      const execCall = expectDefined(execCalls[0], "exec call");
+      expect(execCall.defaults).toMatchObject({
+        messageProvider: "telegram",
+        currentChannelId: "owner-dm",
+        accountId: "account-1",
+      });
+    },
+  );
 });

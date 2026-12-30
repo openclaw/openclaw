@@ -32,9 +32,6 @@ export type SlackUserResolution = {
 
 function parseSlackUserInput(raw: string): { id?: string; name?: string; email?: string } {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    return {};
-  }
   const mention = trimmed.match(/^<@([A-Z0-9]+)>$/i);
   if (mention) {
     return { id: mention[1]?.toUpperCase() };
@@ -115,8 +112,6 @@ export async function resolveSlackUserAllowlist(params: {
               )
             : false,
     );
-    // Every candidate already matches the same id, email, or name. Only account
-    // health ranks candidates; equal scores retain Slack's directory order.
     const match = parsed.id
       ? matches[0]
       : matches.toSorted((a, b) => scoreSlackUser(b) - scoreSlackUser(a))[0];

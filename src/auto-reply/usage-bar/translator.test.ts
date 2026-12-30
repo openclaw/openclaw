@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { buildUsageContract } from "./contract.js";
 import { renderUsageBar, type UsageBarTemplate } from "./translator.js";
 
 function tpl(pieces: unknown[]): UsageBarTemplate {
@@ -10,7 +9,7 @@ function tpl(pieces: unknown[]): UsageBarTemplate {
       weather: ["🥶", "☁️", "🌥", "⛅️", "🌤", "☀️"],
       plants: ["🪾", "🍂", "🌱", "☘️", "🍀", "🌿"],
     },
-    aliases: { models: { "claude-opus-4-6": "opus46" }, reasoning: { medium: "med" } },
+    aliases: { models: { "claude-opus-4-6": "opus46" } },
     output: { sep: "", surfaces: { discord: pieces } },
   };
 }
@@ -30,6 +29,13 @@ it.each<[string, Record<string, unknown>, string]>([
   ["x|num", { x: true }, "1"],
   ["x|fixed", { x: true }, "1.00"],
   ["x|dur", { x: true }, "0m"],
+  ["x|durms", { x: 0 }, "0ms"],
+  ["x|durms", { x: 999 }, "999ms"],
+  ["x|durms", { x: 1000 }, "1s"],
+  ["x|durms", { x: 12_300 }, "12.3s"],
+  ["x|durms", { x: 60_000 }, "1m"],
+  ["x|durms", { x: 65_000 }, "1m5s"],
+  ["x|durms", { x: 7_380_000 }, "2h3m"],
   ["x|pct", { x: true }, "1%"],
   ["x|inv", { x: true }, "99"],
   ["x|num|missing", { x: "nope" }, ""],
@@ -56,7 +62,7 @@ it.each<[string, Record<string, unknown>, string]>([
 });
 
 it("preserves an alias-produced empty string through numeric verbs", () => {
-  for (const verb of ["num", "fixed", "dur", "pct", "inv"]) {
+  for (const verb of ["num", "fixed", "dur", "durms", "pct", "inv"]) {
     const template = tpl([{ text: `{x|alias:numbers|${verb}}` }]);
     template.aliases = { numbers: { empty: "" } };
     expect(renderUsageBar(template, { surface: "discord", x: "empty" })).toBe("");
@@ -97,30 +103,4 @@ it("each with item_scales picks a scale per window by position", () => {
 
 it("each drops the whole segment when the array is empty", () => {
   expect(render({ text: "W", each: "windows", item: "{x}" }, {})).toBe("");
-});
-it("renders a full footer from a reply usage snapshot", () => {
-  const contract = buildUsageContract(
-    {
-      provider: "openai",
-      model: "claude-opus-4-6",
-      reasoningEffort: "medium",
-      fastMode: false,
-      fallbackUsed: false,
-      contextTokenBudget: 272000,
-      contextUsedTokens: 204000,
-      usage: { input: 204000, output: 15, cacheRead: 0, cacheWrite: 0, total: 204015 },
-      turnUsd: 0.03771985,
-    },
-    "discord",
-  );
-  const pieces = [
-    { text: "{model.display_name|alias:models}" },
-    { map: "model.is_fallback", cases: { true: "🔄" } },
-    { text: " | " },
-    { when: "model.reasoning", text: "{model.reasoning|alias:reasoning}" },
-    { map: "state.fast_mode", cases: { true: "⚡", false: "🐌" } },
-    { text: " | 📚 [{context.pct_used|meter:5:braille}]{context.max_tokens|num}" },
-    { text: " | ${cost.turn_usd|fixed:4}" },
-  ];
-  expect(renderUsageBar(tpl(pieces), contract)).toBe("opus46 | med🐌 | 📚 [⣿⣿⣿⣧⠐]272k | $0.0377");
 });

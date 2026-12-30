@@ -67,7 +67,6 @@ const PLUGIN_GATEWAY_GLOBAL_SESSION_MUTATION_METHODS = new Set([
   "sessions.groups.rename",
 ]);
 
-/** Session ownership checks loaded only when a plugin invokes an async action. */
 export function createPluginSessionOwnership(
   state: PluginRegistryState,
   pluginId: string,
@@ -183,8 +182,6 @@ export function createPluginSessionOwnership(
     sessionKey: string;
   }): void => {
     if (params.entry) {
-      // Before harness locking shipped, plugins could create ordinary sessions
-      // whose user-chosen key happened to start with `harness:`.
       assertLockedSessionEntryOwned(params.sessionKey, params.entry, params.action);
       return;
     }
@@ -207,7 +204,6 @@ export function createPluginSessionOwnership(
       params.agentId === undefined &&
       params.storePath === undefined
     ) {
-      // Logical keys need their configured agent before SQLite ownership admission.
       const cfg = currentSessionConfig();
       const { canonicalKey } = resolveSessionStoreIdentity({ cfg, sessionKey: params.sessionKey });
       const entry = await readResolvedSessionEntryInWorker({
@@ -241,18 +237,16 @@ export function createPluginSessionOwnership(
     return target.entry;
   };
   const resolveStoredSessionExecutionOwner = async (params: {
-    action: string;
-    agentId?: string;
     sessionKey: string;
     storePath?: string;
   }): Promise<string | undefined> => {
     const target = await resolveStoredSessionOwnershipTarget(params);
     const { entry, sessionKey } = target;
     const locked = entry
-      ? resolveLockedSessionHarnessRegistration(sessionKey, entry, params.action)
+      ? resolveLockedSessionHarnessRegistration(sessionKey, entry, "admit work on")
       : undefined;
     if (!entry || !locked || locked.ownerPluginId === pluginId) {
-      assertSessionEntryOwned({ action: params.action, ...target });
+      assertSessionEntryOwned({ action: "admit work on", ...target });
       return undefined;
     }
     const registration = "registration" in locked ? locked.registration : undefined;
@@ -262,7 +256,7 @@ export function createPluginSessionOwnership(
       );
     }
     if (!registration.harness.delegatedExecutionPluginIds?.includes(pluginId)) {
-      assertLockedSessionEntryOwned(sessionKey, entry, params.action);
+      assertLockedSessionEntryOwned(sessionKey, entry, "admit work on");
     }
     return locked.ownerPluginId;
   };
@@ -332,6 +326,7 @@ export function createPluginSessionOwnership(
       const markerEntries = await listOwnershipEntries({
         agentId: marker.agentId,
         storePath: marker.storePath,
+        sessionId: marker.sessionId,
       });
       const matches = markerEntries.filter(({ entry }) => entry.sessionId === marker.sessionId);
       if (matches.length === 0) {
@@ -366,8 +361,6 @@ export function createPluginSessionOwnership(
       );
     }
     const ownershipAgentId = sessionKeyAgentId ?? normalizedAgentId;
-    // Embedded runs accept one exact key. Carry its resolved store into the
-    // keyless ID/file scan so incognito ownership stays in its memory namespace.
     const ownershipStorePath =
       sessionKey && sessionKeyAgentId
         ? resolveSessionStorePathForScope({
@@ -456,8 +449,6 @@ export function createPluginSessionOwnership(
       sessionKeys: [target?.sessionKey ?? params.sessionKey],
       storePath: ownershipStorePath,
     });
-    // Reuse the authorized snapshot, but never manufacture a native pin or replace
-    // a turn-local request (including auto). Detached and raw-model runs own their selection.
     if (
       !entry?.agentRuntimeOverride ||
       params.agentHarnessRuntimeOverride !== undefined ||
@@ -558,8 +549,6 @@ export function createPluginSessionOwnership(
         );
       }
       if ("agentHarnessId" in params.initialEntry) {
-        // Session ownership follows the registered harness capability,
-        // independently of whether the caller chooses its reserved namespace.
         assertOwnedHarness(params.initialEntry.agentHarnessId, "create its sessions");
         assertReservedSessionKeyOwned(params.key, "create");
         return await session.createSessionEntry(params);
@@ -575,7 +564,6 @@ export function createPluginSessionOwnership(
           );
         }
       }
-      // Plugin-owned sessions stay inside a namespace that no other plugin can claim.
       if (!params.key.startsWith(`plugin:${pluginId}:`)) {
         throw new Error(`Plugin "${pluginId}" session keys must start with "plugin:${pluginId}:".`);
       }

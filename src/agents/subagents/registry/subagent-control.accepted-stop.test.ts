@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { runSubagentStateWorkerOperation, useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -33,6 +32,7 @@ import {
   beginSessionEffect,
   captureSessionTarget,
   getSessionMutationCount,
+  SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../../sessions/session-controller.lifecycle.js";
 import {
   retireSessionControllerInput,
@@ -44,8 +44,11 @@ import {
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "../../../sessions/session-controller.state.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
+import { observeSettlement } from "../../promise-settlement.test-support.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import * as subagentKillSettlement from "./subagent-control-kill-settlement.js";
+import { killSessionSubagentRuns } from "./subagent-control-kill.js";
 import {
   createControlRunFixture,
   expectControlIdle as expectIdle,
@@ -181,7 +184,6 @@ it.each([
     const entry = subagentRuns.get(runId)!;
     expect(entry.childSessionIdentity).toEqual({ sessionId, lifecycleRevision: original });
     if (retired) {
-      // An explicitly unbound retired row must not adopt a later same-ID source.
       clearGatewayContextResolver(entry);
       retireSubagentGatewayBinding(entry);
     }
@@ -264,11 +266,52 @@ async function startSourceExecution(
   return { completion };
 }
 
+it("lifecycle cleanup joins terminal controller disposal before completing", async () => {
+  const target = await seedExecutionTarget("terminal-disposal", "original-revision");
+  const { owner, releaseTail, execution, registration } = await holdExecution(target);
+  let pending: ReturnType<typeof killSessionSubagentRuns> | undefined;
+  const joined = createDeferred();
+  const settlement = observeExecutionJoin(owner, joined.resolve);
+  try {
+    emitAgentEvent({
+      runId: target.runId,
+      stream: "lifecycle",
+      data: {
+        phase: "end",
+        endedAt: Date.now(),
+        terminalReply: { disposition: "visible", text: "completed" },
+      },
+    });
+    await fixture.settle();
+    const entry = expectDefined(subagentRuns.get(target.runId), "terminal child");
+    expect(entry.execution.status).toBe("terminal");
+    expect(entry.requesterSettleWake).toBeUndefined();
+    expect(getGatewayContextResolver(entry)).toBeUndefined();
+    pending = killSessionSubagentRuns({
+      cfg: getRuntimeConfig(),
+      sessionKey: entry.requesterSessionKey,
+      agentId: "main",
+    });
+    await awaitGateBeforeSettlement(
+      joined.promise,
+      pending,
+      "Reset did not join controller disposal",
+    );
+    expect(settlement.status).toBe("pending");
+    releaseTail.resolve();
+    await expect(pending).resolves.toMatchObject({ status: "ok", killed: 0 });
+    await execution;
+    expect(settlement.status).toBe("fulfilled");
+  } finally {
+    releaseTail.resolve();
+    await Promise.allSettled([pending, execution]);
+    registration.cleanup();
+  }
+});
+
 function observeExecutionJoin(entry: RpcSourceRef, selected: () => void) {
-  const settlement = entry.input.settlement;
-  const completion = settlement.promise;
   let state: "pending" | "fulfilled" | "rejected" = "pending";
-  void completion.then(
+  void entry.input.settlement.promise.then(
     () => {
       state = "fulfilled";
     },
@@ -276,7 +319,6 @@ function observeExecutionJoin(entry: RpcSourceRef, selected: () => void) {
       state = "rejected";
     },
   );
-  // Observe the cleanup owner joining this source, not earlier reads while capturing it.
   executionJoinObservers.set(entry, selected);
   return {
     get status() {
@@ -323,8 +365,22 @@ it.each([
         : undefined;
     let termination: ReturnType<typeof markSubagentRunTerminated> | undefined;
     let pending: ReturnType<typeof killSubagentRunAdmin> | undefined;
+    let replacement: ReturnType<typeof registerAbort> | undefined;
     let callerAuthorized = true;
     const onResult = callback ? undefined : vi.fn(() => undefined);
+    if (mode === "replacement") {
+      const lifecycle = await import("../../../sessions/session-controller.lifecycle.js");
+      const waitForSettlement = lifecycle.waitForSessionControllerSettlement;
+      vi.spyOn(lifecycle, "waitForSessionControllerSettlement").mockImplementation(
+        (settled, timeoutMs) => {
+          const draining = waitForSettlement(settled, timeoutMs);
+          if (replacement?.entry?.input.settlement.promise === settled) {
+            replacement.cleanup();
+          }
+          return draining;
+        },
+      );
+    }
     try {
       if (mode === "already terminal") {
         termination = markSubagentRunTerminated({ runId, reason: "killed" });
@@ -370,30 +426,26 @@ it.each([
       callerAuthorized = false;
       if (mode === "replacement") {
         rpcSourceTesting.deleteExpected(runId, owner);
-        registerAbort(target);
+        replacement = registerAbort(target);
+        expect(getRpcSource(runId)?.input.abortSignal.aborted).toBe(false);
       }
       releaseTail.resolve();
-      await expect(pending).rejects.toThrow("Caller control revoked");
+      await expect(pending).resolves.toMatchObject({ found: true });
       expect(settlement.status).toBe("fulfilled");
       expect(subagentRuns.get(runId)?.execution.status).toBe("terminal");
       expect(subagentRuns.get(runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
-      expect(onResult).not.toHaveBeenCalled();
+      expect(onResult).toHaveBeenCalledTimes(1);
       if (mode === "replacement") {
-        expect(getRpcSource(runId)?.input.abortSignal.aborted).toBe(false);
+        expect(replacement?.controller.signal.aborted).toBe(false);
       } else if (mode === "already terminal") {
         expect(owner.input.abortSignal.aborted).toBe(false);
       }
     } finally {
       releaseTail.resolve();
       admission?.release();
+      replacement?.cleanup();
       await Promise.allSettled([termination, pending, execution]);
       registration.cleanup();
-      if (mode === "replacement") {
-        const replacement = getRpcSource(runId);
-        if (replacement) {
-          retireSessionControllerInput(replacement.input);
-        }
-      }
       expectIdle();
     }
   },
@@ -487,12 +539,12 @@ it.for(["canonical", "raw"] as const)(
       expect(untouchedSettlement.status).toBe("pending");
       expect(untouched.controller.signal.aborted).toBe(false);
       releaseCancelled.resolve();
-      await expect(withinTest(pending, signal)).rejects.toThrow("Caller control revoked");
+      await expect(withinTest(pending, signal)).resolves.toMatchObject({ found: true });
       expect(cancelledSettlement.status).toBe("fulfilled");
       expect(untouchedSettlement.status).toBe("pending");
       expect(untouched.controller.signal.aborted).toBe(false);
       expect(untouched.entry!.input.retirementRequested).not.toBe(true);
-      expect(onResult).not.toHaveBeenCalled();
+      expect(onResult).toHaveBeenCalledTimes(1);
     } finally {
       releaseCancelled.resolve();
       releaseUntouched.resolve();
@@ -521,8 +573,7 @@ it("joins an execution registered while its accepted Stop awaits kill-claim pers
   });
   dedupeLifecycle.reserve(sessionKey, "main");
   dedupeLifecycle.bindSessionTarget({ sessionKey, sessionId, agentId: "main" });
-  const claimCommitted = createDeferred();
-  const releaseClaim = createDeferred();
+  const claimGate = createEnteredGate();
   const interrupted = createDeferred();
   const releaseTail = createDeferred();
   const selectedTail = createDeferred();
@@ -532,10 +583,8 @@ it("joins an execution registered while its accepted Stop awaits kill-claim pers
   let registration: ReturnType<typeof registerChatAbortController> | undefined;
   let execution: Promise<void> | undefined;
   let pending: ReturnType<typeof killSubagentRunAdmin> | undefined;
-  let stopSettled = false;
   const onResult = vi.fn(() => undefined);
   try {
-    // The fence blocks new admission. This existing lease is adopted after capture.
     admission = await beginSessionEffect({
       scope: storePath,
       identities: [sessionKey, sessionId],
@@ -569,10 +618,7 @@ it("joins an execution registered while its accepted Stop awaits kill-claim pers
         return undefined;
       }
       heldClaim = true;
-      return async () => {
-        claimCommitted.resolve();
-        await releaseClaim.promise;
-      };
+      return claimGate.wait;
     });
     pending = killSubagentRunAdmin({
       cfg: getRuntimeConfig(),
@@ -580,16 +626,9 @@ it("joins an execution registered while its accepted Stop awaits kill-claim pers
       expectedRunId: runId,
       onResult,
     });
-    void pending.then(
-      () => {
-        stopSettled = true;
-      },
-      () => {
-        stopSettled = true;
-      },
-    );
+    const stopSettled = observeSettlement(pending);
     await awaitGateBeforeSettlement(
-      claimCommitted.promise,
+      claimGate.entered,
       pending,
       "Stop returned before the native kill claim committed",
     );
@@ -607,8 +646,6 @@ it("joins an execution registered while its accepted Stop awaits kill-claim pers
     nativeAdmission.setAdmittedRunAbort(activeRegistration);
     const owner = activeRegistration.entry!;
     owner.input.abortSignal.addEventListener("abort", onAbort, { once: true });
-    // Request preparation is already running under the adopted effect; cancellation
-    // must retain its raw disposal even though no model turn has started yet.
     execution = (async () => {
       try {
         await interrupted.promise;
@@ -621,7 +658,7 @@ it("joins an execution registered while its accepted Stop awaits kill-claim pers
     })();
     trackSessionControllerSourceWork(owner.input, execution);
     const settlement = observeExecutionJoin(owner, selectedTail.resolve);
-    releaseClaim.resolve();
+    claimGate.release();
     await awaitGateBeforeSettlement(
       selectedTail.promise,
       pending,
@@ -631,7 +668,7 @@ it("joins an execution registered while its accepted Stop awaits kill-claim pers
     expect(owner.adapter.abortStopReason).toBe("rpc");
     expect(settlement.status).toBe("pending");
     expectIdle();
-    expect(stopSettled).toBe(false);
+    expect(stopSettled()).toBe(false);
     expect(onResult).not.toHaveBeenCalled();
     releaseTail.resolve();
     await expect(pending).resolves.toMatchObject({ found: true, killed: true });
@@ -641,7 +678,7 @@ it("joins an execution registered while its accepted Stop awaits kill-claim pers
     expect(getRpcSource(runId)).toBeUndefined();
     expect(onResult).toHaveBeenCalledOnce();
   } finally {
-    releaseClaim.resolve();
+    claimGate.release();
     interrupted.resolve();
     releaseTail.resolve();
     admission?.release();
@@ -718,8 +755,7 @@ it.each([
     expect(getGatewayContextResolver(registration.entry!.input)).toBe(resolver);
     const releaseTail = createDeferred();
     const tailSelected = createDeferred();
-    const cleanupEntered = createDeferred();
-    const releaseCleanup = createDeferred();
+    const cleanupGate = createEnteredGate();
     const failure = new Error("raw disposal callback failed");
     let callbackCompleted = false;
     let pending: ReturnType<typeof killAllControlledSubagentRuns> | undefined;
@@ -769,7 +805,6 @@ it.each([
               if (next?.suppressCompletionDelivery && !next.requesterSettleWake) {
                 const current = expectDefined(subagentRuns.get(root.runId), "wake owner");
                 expect(getGatewayContextResolver(current)).toBe(resolver);
-                // Retiring the registry projection does not revoke the controller input.
                 clearGatewayContextResolver(current);
                 bindingLost = true;
               }
@@ -803,10 +838,7 @@ it.each([
         tailSelected.resolve();
       }
     });
-    fixture.cleanup.mockImplementationOnce(async () => {
-      cleanupEntered.resolve();
-      await releaseCleanup.promise;
-    });
+    fixture.cleanup.mockImplementationOnce(cleanupGate.wait);
     const startStop = async () => {
       observingStop = true;
       pending = stop();
@@ -828,13 +860,13 @@ it.each([
           terminalReply: { disposition: "visible", text: "completed" },
         },
       });
-      await cleanupEntered.promise;
+      await cleanupGate.entered;
       expect(subagentRuns.get(root.runId)?.execution.outcome?.status).toBe("ok");
       expect(getGatewayContextResolver(subagentRuns.get(root.runId)!)).toBe(resolver);
       if (!startsAfterCleanup) {
         await startStop();
       }
-      releaseCleanup.resolve();
+      cleanupGate.release();
       await fixture.settle();
       expect(subagentRuns.get(root.runId)?.cleanupCompletedAt).toBeTypeOf("number");
       expect(getGatewayContextResolver(subagentRuns.get(root.runId)!)).toBe(
@@ -883,7 +915,7 @@ it.each([
         expect(captureRootExecution()).toBeUndefined();
       }
     } finally {
-      releaseCleanup.resolve();
+      cleanupGate.release();
       releaseTail.resolve();
       await Promise.allSettled([pending, execution]);
       fixture.worker.mockImplementation(runSubagentStateWorkerOperation);
@@ -895,6 +927,49 @@ it.each([
         }
       }
       await resources?.release().catch(() => {});
+    }
+  },
+);
+
+it(
+  "Stop from the source's own cleanup does not wait out the queued drain",
+  { timeout: SESSION_CONTROLLER_DRAIN_TIMEOUT_MS },
+  async ({ signal }) => {
+    const target = await seedExecutionTarget("self-source-drain", "original-revision");
+    const { owner, releaseTail, execution, registration } = await holdExecution(target);
+    let pending: ReturnType<typeof killSessionSubagentRuns> | undefined;
+    try {
+      emitAgentEvent({
+        runId: target.runId,
+        stream: "lifecycle",
+        data: {
+          phase: "end",
+          endedAt: Date.now(),
+          terminalReply: { disposition: "visible", text: "completed" },
+        },
+      });
+      await fixture.settle();
+      const entry = expectDefined(subagentRuns.get(target.runId), "terminal child");
+      expect(entry.execution.status).toBe("terminal");
+      const selected = vi.fn();
+      const settlement = observeExecutionJoin(owner, selected);
+      pending = withSessionControllerSource(owner.input, () =>
+        killSessionSubagentRuns({
+          cfg: getRuntimeConfig(),
+          sessionKey: entry.requesterSessionKey,
+          agentId: "main",
+        }),
+      );
+      const result = await withinTest(pending, signal);
+      expect(selected).toHaveBeenCalled();
+      expect(settlement.status).toBe("pending");
+      expect(result).toMatchObject({ status: "ok", killed: 0 });
+    } finally {
+      releaseTail.resolve();
+      await Promise.allSettled([pending, execution]);
+      registration.cleanup();
+      await fixture.settle();
+      expectIdle();
     }
   },
 );

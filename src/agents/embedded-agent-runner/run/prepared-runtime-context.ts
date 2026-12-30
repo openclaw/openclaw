@@ -1,7 +1,15 @@
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { isCurrentPluginMetadataSnapshotRuntimeGeneration } from "../../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
-import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
+import { copyPreparedModelRuntimeAuthBindings } from "../../prepared-model-runtime-auth.js";
+import { getPreparedModelRuntimeBorrowedSnapshot } from "../../prepared-model-runtime-generation-scope.js";
+import { capturePreparedModelRuntimeCatalog } from "../../prepared-model-runtime.capture.js";
+import {
+  preparedModelRuntimeConfigsMatch,
+  type PreparedModelRuntimeSnapshot,
+} from "../../prepared-model-runtime.js";
+import { prepareAgentPromptProjects } from "../../prompt-projects.js";
 import {
   resolveCanonicalRunRuntimeWorkspace,
   resolveRootedRunRuntimeWorkspace,
@@ -14,12 +22,6 @@ type PreparedRuntimeWorkspaceParams = Parameters<typeof resolveRootedRunRuntimeW
   isCanonicalWorkspace: boolean;
 };
 
-/**
- * Selects the plugin-generation workspace for a run that executes outside it. Rooted runs borrow
- * their canonical bootstrap workspace. A Gateway projects one immutable boot inventory for every
- * run workspace, so its configured agent generation already owns the same plugins; building a
- * replacement would only cold-load that inventory again on the main thread.
- */
 export function resolveSharedPluginRuntimeWorkspace(
   params: PreparedRuntimeWorkspaceParams,
   pluginMetadataSnapshot: () => PluginMetadataSnapshot,
@@ -33,7 +35,6 @@ export function resolveSharedPluginRuntimeWorkspace(
     : undefined;
 }
 
-/** Selects plugin-generation facts independently from a run's execution boundary. */
 export function resolvePreparedRuntimeWorkspaces(params: RunEmbeddedAgentParamsWithSessionFile) {
   const requestedWorkspaceResolution = resolveRunWorkspaceDir(params);
   const workspaceParams = {
@@ -41,16 +42,29 @@ export function resolvePreparedRuntimeWorkspaces(params: RunEmbeddedAgentParamsW
     workspaceDir: requestedWorkspaceResolution.workspaceDir,
     isCanonicalWorkspace: requestedWorkspaceResolution.isCanonicalWorkspace,
   };
-  // An admitted generation keeps its own workspace identity; only rooted selection applies.
-  const sharedRuntimeWorkspace = params.pluginGeneration
-    ? resolveRootedRunRuntimeWorkspace(workspaceParams)
-    : resolveSharedPluginRuntimeWorkspace(workspaceParams, () =>
-        loadPluginMetadataSnapshot({
-          config: params.config ?? {},
-          workspaceDir: requestedWorkspaceResolution.workspaceDir,
-          env: process.env,
-        }),
-      );
+  const borrowed = params.pluginGeneration
+    ? getPreparedModelRuntimeBorrowedSnapshot(params.pluginGeneration)
+    : undefined;
+  const borrowedWorkspace =
+    params.preparedModelRuntimeMode !== "isolated-read-only" &&
+    borrowed?.workspaceDir &&
+    params.config !== undefined &&
+    preparedModelRuntimeConfigsMatch(borrowed.config, params.config) &&
+    borrowed.agentId === requestedWorkspaceResolution.agentId &&
+    borrowed.agentDir === params.agentDir
+      ? resolveRunWorkspaceDir({ ...params, workspaceDir: borrowed.workspaceDir })
+      : undefined;
+  const sharedRuntimeWorkspace =
+    borrowedWorkspace ??
+    (params.pluginGeneration
+      ? resolveRootedRunRuntimeWorkspace(workspaceParams)
+      : resolveSharedPluginRuntimeWorkspace(workspaceParams, () =>
+          loadPluginMetadataSnapshot({
+            config: params.config ?? {},
+            workspaceDir: requestedWorkspaceResolution.workspaceDir,
+            env: process.env,
+          }),
+        ));
   return {
     requestedWorkspaceResolution,
     runtimeWorkspaceResolution: sharedRuntimeWorkspace ?? requestedWorkspaceResolution,
@@ -58,7 +72,38 @@ export function resolvePreparedRuntimeWorkspaces(params: RunEmbeddedAgentParamsW
   };
 }
 
-/** Rebinds every config-derived run projection to one committed prepared generation. */
+export async function initializeReadOnlyRunModelCatalog(
+  run: RunEmbeddedAgentParamsWithSessionFile,
+  snapshot: PreparedModelRuntimeSnapshot,
+  model: { provider: string; modelId: string },
+  signal: AbortSignal,
+): Promise<PreparedModelRuntimeSnapshot> {
+  if (
+    run.preparedModelRuntimeMode !== "isolated-read-only" ||
+    !run.refreshModelCatalog ||
+    !snapshot.loadFullModelCatalog ||
+    snapshot.findConfiguredRuntimeModel(model.provider, model.modelId)
+  ) {
+    return snapshot;
+  }
+  await racePromiseWithAbortSignal(
+    snapshot.loadFullModelCatalog({ providerIds: [model.provider], refresh: true, wait: true }),
+    signal,
+  );
+  signal.throwIfAborted();
+  return capturePreparedModelRuntimeCatalog(snapshot, snapshot);
+}
+
+export async function prepareRunModelRuntimeProjects(
+  run: RunEmbeddedAgentParamsWithSessionFile,
+  snapshot: PreparedModelRuntimeSnapshot,
+) {
+  const projects = await prepareAgentPromptProjects(run);
+  const prepared = Object.freeze({ ...snapshot, ...projects });
+  copyPreparedModelRuntimeAuthBindings(snapshot, prepared);
+  return prepared;
+}
+
 export function bindRunToPreparedModelRuntime(params: {
   runParams: RunEmbeddedAgentParamsWithSessionFile;
   requestedWorkspaceResolution: ResolveRunWorkspaceResult;

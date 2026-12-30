@@ -57,7 +57,8 @@ import {
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
 
 const originalFetch = globalThis.fetch;
-const graphToken = "graph-token";
+const PUBLIC_GRAPH = "https://graph.microsoft.com";
+const graphToken = { accessToken: "graph-token", origin: PUBLIC_GRAPH };
 const mockCredentials = {
   type: "secret",
   appId: "app-id",
@@ -132,7 +133,7 @@ function fetchCallSearchParam(index: number, name: string): string | null {
 async function expectSearchGraphUsers(
   query: string,
   expected: Array<Record<string, unknown>>,
-  options?: { token?: string; top?: number },
+  options?: { top?: number },
 ) {
   await expect(searchGraphUsers({ token: graphToken, query, ...options })).resolves.toEqual(
     expected,
@@ -207,26 +208,16 @@ describe("msteams graph helpers", () => {
     expect(fetchCallSearchParam(1, "$top")).toBe("50");
   });
 
-  it("lets the shared SSRF guard select the Graph transport", async () => {
-    mockGraphCollection();
-
-    await fetchGraphJson({
-      token: graphToken,
-      path: "/groups",
-    });
-
-    expect(fetchWithSsrFGuardMock.mock.calls[0]?.[0]).not.toHaveProperty("fetchImpl");
-  });
-
   it("fetches Graph JSON and surfaces Graph errors with response text", async () => {
     mockGraphCollection(groupOne);
 
     await expect(
       readGraph("/groups?$select=id", { ConsistencyLevel: "eventual" }),
     ).resolves.toEqual(graphCollection(groupOne));
+    expect(fetchWithSsrFGuardMock.mock.calls[0]?.[0]).not.toHaveProperty("fetchImpl");
 
     expect(fetchCallUrl(0)).toBe("https://graph.microsoft.com/v1.0/groups?$select=id");
-    expect(fetchCallHeader(0, "Authorization")).toBe(`Bearer ${graphToken}`);
+    expect(fetchCallHeader(0, "Authorization")).toBe(`Bearer ${graphToken.accessToken}`);
     expect(fetchCallHeader(0, "ConsistencyLevel")).toBe("eventual");
     expect(fetchWithSsrFGuardMock).toHaveBeenNthCalledWith(
       1,
@@ -321,7 +312,7 @@ describe("msteams graph helpers", () => {
       );
       expect(fetchCallInit(index)).toMatchObject({ method, body: JSON.stringify(body) });
     }
-    expect(fetchCallHeader(0, "Authorization")).toBe(`Bearer ${graphToken}`);
+    expect(fetchCallHeader(0, "Authorization")).toBe(`Bearer ${graphToken.accessToken}`);
     expect(fetchCallHeader(0, "Content-Type")).toBe("application/json");
   });
 
@@ -399,7 +390,7 @@ describe("msteams graph helpers", () => {
         }),
         { accountId: "secondary" },
       ),
-    ).resolves.toBe("resolved-token");
+    ).resolves.toEqual({ accessToken: "resolved-token", origin: PUBLIC_GRAPH });
 
     expect(resolveMSTeamsCredentialsMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -416,6 +407,20 @@ describe("msteams graph helpers", () => {
     expect(getAccessToken).toHaveBeenCalledWith("https://graph.microsoft.com");
   });
 
+  it("sends app-token Graph requests to the Graph host the token is issued for", async () => {
+    const { getAccessToken } = mockGraphTokenResolution();
+    createMSTeamsTokenProviderMock.mockReturnValue({
+      getAccessToken,
+      graphOrigin: "https://graph.microsoft.us",
+    });
+    mockGraphCollection(groupOne);
+
+    const token = await resolveGraphToken(tokenConfig());
+    await fetchAllGraphPages({ token, path: "/groups" });
+
+    expect(fetchCallUrl(0)).toBe("https://graph.microsoft.us/v1.0/groups");
+  });
+
   it("rejects a disabled named account without blocking an enabled sibling", async () => {
     const { getAccessToken } = mockGraphTokenResolution();
     const cfg = tokenConfig({
@@ -428,7 +433,10 @@ describe("msteams graph helpers", () => {
     await expect(resolveGraphToken(cfg, { accountId: "disabled" })).rejects.toThrow(
       "MS Teams account disabled: disabled",
     );
-    await expect(resolveGraphToken(cfg, { accountId: "active" })).resolves.toBe("resolved-token");
+    await expect(resolveGraphToken(cfg, { accountId: "active" })).resolves.toEqual({
+      accessToken: "resolved-token",
+      origin: PUBLIC_GRAPH,
+    });
 
     expect(loadMSTeamsSdkWithAuthMock).toHaveBeenCalledTimes(1);
     expect(getAccessToken).toHaveBeenCalledTimes(1);
@@ -455,7 +463,7 @@ describe("msteams graph helpers", () => {
         accountId: "secondary",
         preferDelegated: true,
       }),
-    ).resolves.toBe("delegated-token");
+    ).resolves.toEqual({ accessToken: "delegated-token", origin: PUBLIC_GRAPH });
 
     expect(resolveDelegatedAccessTokenMock).toHaveBeenCalledWith({
       tenantId: "tenant-id",
@@ -547,14 +555,14 @@ describe("msteams graph helpers", () => {
 
   it("returns no graph users for blank queries", async () => {
     mockJsonFetchResponse({});
-    await expectSearchGraphUsers("   ", [], { token: "token-1" });
+    await expectSearchGraphUsers("   ", []);
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("uses exact mail or UPN lookup for email-like graph user queries", async () => {
     mockGraphCollection(userOne);
 
-    await expectSearchGraphUsers("alice.o'hara@example.com", [userOne], { token: "token-2" });
+    await expectSearchGraphUsers("alice.o'hara@example.com", [userOne]);
     expect(fetchCallSearchParam(0, "$filter")).toBe(
       "(mail eq 'alice.o''hara@example.com' or userPrincipalName eq 'alice.o''hara@example.com')",
     );
@@ -569,8 +577,8 @@ describe("msteams graph helpers", () => {
       return Response.json({});
     });
 
-    await expectSearchGraphUsers("bob", [bobUser], { token: "token-3", top: 25 });
-    await expectSearchGraphUsers("carol", [], { token: "token-4" });
+    await expectSearchGraphUsers("bob", [bobUser], { top: 25 });
+    await expectSearchGraphUsers("carol", []);
 
     expect(fetchCallUrl(0)).toContain(
       "/users?$search=%22displayName%3Abob%22&$select=id,displayName,mail,userPrincipalName&$top=25",
@@ -591,6 +599,11 @@ describe("msteams graph helpers", () => {
     }
 
     it("fetches the newest Teams thread replies across pages", async () => {
+      const deadline = {
+        label: "MS Teams inbound preprocessing",
+        timeoutMs: 10_000,
+        deadlineAtMs: Date.now() + 10_000,
+      };
       const replies = Array.from({ length: 60 }, (_, index) => ({
         id: `reply-${index + 1}`,
         createdDateTime: `2026-08-01T00:${String(index).padStart(2, "0")}:00Z`,
@@ -600,7 +613,7 @@ describe("msteams graph helpers", () => {
         pagedResponse(replies.slice(50).toReversed()),
       );
 
-      const result = await fetchThreadReplies("tok", "group", "channel", "root");
+      const result = await fetchThreadReplies(graphToken, "group", "channel", "root", deadline);
 
       expect(result).toHaveLength(50);
       expect(result[0]?.id).toBe("reply-11");
@@ -609,21 +622,6 @@ describe("msteams graph helpers", () => {
       expect(fetchCallUrl(1)).toContain(
         "/teams/group/channels/channel/messages/root/replies?$skiptoken=page2",
       );
-    });
-
-    it("forwards the shared deadline to every paginated request", async () => {
-      const deadline = {
-        label: "MS Teams inbound preprocessing",
-        timeoutMs: 10_000,
-        deadlineAtMs: Date.now() + 10_000,
-      };
-      mockJsonFetchResponse(
-        pagedResponse([{ id: "reply-1" }], repliesPage2),
-        pagedResponse([{ id: "reply-2" }]),
-      );
-
-      await fetchThreadReplies("tok", "group", "channel", "root", deadline);
-
       expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(2);
       for (const [params] of fetchWithSsrFGuardMock.mock.calls) {
         expect(params.timeoutMs).toBeGreaterThan(0);

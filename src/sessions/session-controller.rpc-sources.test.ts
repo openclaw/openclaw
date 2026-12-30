@@ -7,6 +7,10 @@ import {
   retireFollowupRunCancellation,
 } from "../auto-reply/reply/queue/lifecycle.js";
 import { registerChatAbortController as registerSource } from "../gateway/chat-abort.js";
+import {
+  createVisibleActiveSessionRunProjector,
+  resolveVisibleActiveSessionRunState,
+} from "../gateway/server-methods/session-active-runs.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
 import { withPluginRuntimeGatewayContextResolver as withGateway } from "../plugins/runtime/gateway-request-scope.js";
 import { withSessionTurn } from "./session-controller.admission.js";
@@ -15,6 +19,7 @@ import {
   bindSessionControllerSource as bindSource,
   captureSessionControllerSourceSettlement as sourceSettlement,
   reserveSessionControllerSource as reserveSource,
+  retargetSessionControllerSource as retargetSource,
 } from "./session-controller.mailbox.js";
 import {
   getReservedRpcSourceInput as reservedInput,
@@ -28,25 +33,26 @@ import {
   isRpcSourceActive,
   isRpcSourceQueued,
   listRpcSourceEntries,
+  listRpcSourceEntriesForOwners,
+  listRpcSourceEntriesForTarget,
   listRpcSourceEntriesForSession as sessionSources,
   requestRpcSourceCancellation as cancelSource,
   setRpcSourceProjectSessionActive as setProjectedActive,
   type RpcSourceRef,
 } from "./session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "./session-controller.state.js";
+import { rpcSourcesByOwner, rpcSourcesByRunId } from "./session-controller.storage.js";
 import { testing as controllerTesting } from "./session-controller.test-support.js";
 import { rpcSourceTesting } from "./session-lifecycle-admission.test-support.js";
 
 const storeScope = "/synthetic/rpc-source-contracts/sessions.db";
 const sessionKey = "agent:main:rpc-sources";
 const sessionId = "rpc-source-session";
-function registration(
+const registration = (
   runId: string,
   target: ReturnType<typeof captureSessionTarget>,
   scope = { sessionKey, sessionId },
-) {
-  return { runId, ...scope, timeoutMs: 1, target };
-}
+) => ({ runId, ...scope, timeoutMs: 1, target });
 afterEach(() => {
   controllerTesting.resetSessionControllerForTest();
   vi.useRealTimers();
@@ -86,28 +92,33 @@ function runSource(ref: RpcSourceRef, run: Parameters<typeof withSessionTurn>[1]
   );
 }
 
-function state(ref: RpcSourceRef) {
-  return {
-    active: isRpcSourceActive(ref),
-    projected: projectedActive(ref),
-    queued: isRpcSourceQueued(ref),
-    aborted: ref.input.abortSignal.aborted,
-    startedAt: startedAt(ref),
-  };
-}
+const state = (ref: RpcSourceRef) => ({
+  active: isRpcSourceActive(ref),
+  projected: projectedActive(ref),
+  queued: isRpcSourceQueued(ref),
+  aborted: ref.input.abortSignal.aborted,
+  startedAt: startedAt(ref),
+});
 const settle = (...sources: ReturnType<typeof reserve>[]) =>
   Promise.all(sources.map(({ entry }) => sourceSettlement(entry.input)));
 
-it("reserves before async preparation, then executes the same input rather than a second turn", async () => {
+it("reserves through async preparation and starts each same-input turn and clock only in FIFO order", async () => {
+  vi.useFakeTimers();
   const first = reserve("first");
   const prepared = createDeferred();
   const second = reserve("second");
   const order: string[] = [];
   const follower = runSource(second.entry, async () => {
+    expect(state(second.entry)).toMatchObject({ active: true, startedAt: Date.now() });
     order.push("second");
   });
+  await vi.advanceTimersByTimeAsync(60_000);
   expect(state(first.entry)).toMatchObject({ active: false, queued: true });
-  expect(state(second.entry)).toMatchObject({ active: false });
+  expect(state(second.entry)).toMatchObject({
+    active: false,
+    startedAt: undefined,
+    aborted: false,
+  });
   expect(order).toEqual([]);
   const leader = (async () => {
     await prepared.promise;
@@ -139,7 +150,7 @@ it("cancels the exact claimed operation but retains retry custody until its prod
     expect(signal.aborted).toBe(true);
   });
   await started.promise;
-  expect(cancelSource(source.entry)).toBe(true);
+  expect(cancelSource(source.entry, undefined)).toBe(true);
   expect(isRpcSourceActive(source.entry)).toBe(false);
   source.cleanup();
   expect(rpcSourceTesting.get("active-source")).toBe(source.entry);
@@ -165,7 +176,7 @@ it("keeps byte-exact spaced protocol IDs distinct during cancellation and duplic
   const plain = reserve("run");
   const duplicate = registerSource(registration(" run ", spaced.target));
   expect(duplicate.registered).toBe(false);
-  expect(cancelSource(spaced.entry)).toBe(true);
+  expect(cancelSource(spaced.entry, undefined)).toBe(true);
   expect(plain.entry.input.abortSignal.aborted).toBe(false);
   spaced.cleanup();
   expect([...rpcSourceTesting].map(([runId]) => runId)).toEqual(["run"]);
@@ -237,6 +248,24 @@ it("keeps protocol IDs unique while selecting independent physical targets", () 
   second.cleanup();
 });
 
+it("selects a chat's sources from a reader that holds the physical store path", () => {
+  const source = reserve("physical-reader-run");
+  const physicalStore = "/synthetic/rpc-source-contracts/openclaw-agent.sqlite";
+  const physicalPaths = (locator: string) => (locator === storeScope ? [physicalStore] : [locator]);
+  const reader = (store: string, agentId: string) =>
+    captureSessionTarget({ storeScope: store, physicalPaths, sessionKey, agentId });
+
+  expect(gatewaySource("physical-reader-run", undefined, reader(physicalStore, "main"))).toBe(
+    source.entry,
+  );
+  expect(listRpcSourceEntriesForTarget(reader(physicalStore, "main"))).toEqual([
+    ["physical-reader-run", source.entry],
+  ]);
+  expect(listRpcSourceEntriesForTarget(reader(physicalStore, "other"))).toEqual([]);
+  expect(listRpcSourceEntriesForTarget(reader("/synthetic/other.sqlite", "main"))).toEqual([]);
+  source.cleanup();
+});
+
 it("keeps duplicate and reserved registrations inside their captured Gateway scope", () => {
   const resolveOuter: GatewayContextResolver = () => undefined;
   const resolveInner: GatewayContextResolver = () => undefined;
@@ -302,7 +331,7 @@ it("retains collected siblings as retry identities after retiring cancellation u
     return run;
   });
   for (const source of originals) {
-    expect(cancelSource(source.entry)).toBe(false);
+    expect(cancelSource(source.entry, undefined)).toBe(false);
     expect(state(source.entry)).toMatchObject({ aborted: false, queued: false });
     expect(rpcSourceTesting.get(source.entry.input.protocolRunId!)).toBe(source.entry);
   }
@@ -336,26 +365,90 @@ it("lists only the captured logical session and agent", () => {
   }
 });
 
-it("does not project a waiting source as active or start its execution clock while a predecessor prepares", async () => {
-  vi.useFakeTimers();
-  const predecessor = reserve("preparing");
-  const waiting = reserve("waiting");
-  const started = createDeferred();
-  const release = createDeferred();
-  const task = runSource(waiting.entry, async () => {
-    started.resolve();
-    await release.promise;
+it("indexes RPC sources by owner and keeps single-session active-run projection lazy", () => {
+  const activeKey = "agent:main:active-target";
+  const idleKey = "agent:main:idle-target";
+  const activeRun = reserve("run-active", {
+    sessionKey: activeKey,
+    sessionId: "active-session",
+    agentId: "main",
   });
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(state(waiting.entry)).toMatchObject({
-    active: false,
-    startedAt: undefined,
-    aborted: false,
+  for (let i = 0; i < 40; i++) {
+    reserve(`run-other-${i}`, {
+      sessionKey: `agent:main:other-${i}`,
+      sessionId: `other-session-${i}`,
+      agentId: "main",
+    });
+  }
+  const owner = activeRun.entry.input.mailbox.owner;
+  expect(listRpcSourceEntriesForOwners([owner, owner])).toEqual([["run-active", activeRun.entry]]);
+  expect(listRpcSourceEntriesForTarget(activeRun.target)).toEqual([
+    ["run-active", activeRun.entry],
+  ]);
+
+  const fullScan = vi.spyOn(rpcSourcesByRunId, Symbol.iterator);
+  const projector = createVisibleActiveSessionRunProjector();
+  expect(
+    projector({
+      storePath: storeScope,
+      requestedKey: idleKey,
+      canonicalKey: idleKey,
+      sessionId: "idle-session",
+      agentId: "main",
+    }),
+  ).toEqual({ active: false, runIds: [] });
+  expect(
+    projector({
+      storePath: storeScope,
+      requestedKey: activeKey,
+      canonicalKey: activeKey,
+      sessionId: "active-session",
+      agentId: "main",
+    }),
+  ).toEqual({ active: true, runIds: ["run-active"] });
+  expect(
+    resolveVisibleActiveSessionRunState({
+      storePath: storeScope,
+      requestedKey: activeKey,
+      canonicalKey: activeKey,
+      sessionId: "active-session",
+      agentId: "main",
+    }),
+  ).toEqual({ active: true, runIds: ["run-active"] });
+  expect(fullScan).not.toHaveBeenCalled();
+
+  expect(projector.candidateSessionIdsOrKeys().has(activeKey)).toBe(true);
+  expect(projector.candidateSessionIdsOrKeys().has("agent:main:other-0")).toBe(true);
+  fullScan.mockRestore();
+
+  rpcSourceTesting.delete("run-active");
+  expect(listRpcSourceEntriesForOwners([owner])).toEqual([]);
+});
+
+it("moves owner-indexed RPC sources on mailbox retarget and cleans them on real settlement", async () => {
+  const sourceKey = "agent:main:telegram:slash:reader";
+  const destKey = "agent:main:telegram:direct:reader";
+  const moved = reserve("run-retarget", {
+    sessionKey: sourceKey,
+    sessionId: "retarget-session",
+    agentId: "main",
   });
-  predecessor.cleanup();
-  await started.promise;
-  expect(state(waiting.entry)).toMatchObject({ active: true, startedAt: Date.now() });
-  release.resolve();
-  await task;
-  waiting.cleanup();
+  const oldOwner = moved.entry.input.mailbox.owner;
+  const destTarget = captureSessionTarget({
+    storeScope,
+    sessionKey: destKey,
+    incarnation: "dest-session",
+    agentId: "main",
+  });
+  retargetSource(moved.entry.input, destTarget);
+  const newOwner = moved.entry.input.mailbox.owner;
+  expect(newOwner).not.toBe(oldOwner);
+  expect(rpcSourcesByOwner.has(oldOwner)).toBe(false);
+  expect(listRpcSourceEntriesForTarget(moved.target)).toEqual([]);
+  expect(listRpcSourceEntriesForTarget(destTarget)).toEqual([["run-retarget", moved.entry]]);
+
+  moved.cleanup();
+  await settle(moved);
+  expect(rpcSourcesByOwner.has(newOwner)).toBe(false);
+  expect(listRpcSourceEntriesForTarget(destTarget)).toEqual([]);
 });

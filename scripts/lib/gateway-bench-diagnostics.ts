@@ -7,6 +7,7 @@ import {
   PerformanceObserver,
   type RecordableHistogram,
 } from "node:perf_hooks";
+import { getHeapSpaceStatistics } from "node:v8";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 
 const CHANNELS = [
@@ -19,6 +20,7 @@ const CHANNELS = [
   "openclaw.git.operation",
   "openclaw.gateway.rpc",
   "openclaw.benchmark.broadcast",
+  "openclaw.benchmark.session-projection",
 ] as const;
 const sources = CHANNELS.map((name) => [name, channel(name)] as const);
 const METRICS = [
@@ -54,6 +56,11 @@ const METRICS = [
   "transferMs",
   "pendingTasks",
   "pendingBytes",
+  "publications",
+  "audienceCacheMisses",
+  "payloadCacheMisses",
+  "projectedRecipients",
+  "wirePayloads",
 ] as const;
 const PHASES = [
   "setup",
@@ -77,6 +84,7 @@ const PHASES = [
 ] as const;
 
 const MAX_HISTOGRAMS = 256;
+const MAX_GC_EVENTS = 10_000;
 const MAX_DURATION_MS = 3_600_000;
 const HISTOGRAM_SCALE = 1_000;
 
@@ -115,8 +123,9 @@ function summarizeMetrics(metrics: Record<string, Metric>) {
   );
 }
 
-/** Bounded numeric aggregates for the benchmark's main isolate; profiles cover workers. */
 export function startGatewayBenchDiagnostics() {
+  const heapSpacesBefore = getHeapSpaceStatistics();
+  const uptimeBefore = process.uptime();
   const startedAt = performance.now();
   const startedAtEpochMs = performance.timeOrigin + startedAt;
   const startedAtMonotonicMicros = Number(process.hrtime.bigint() / 1_000n);
@@ -143,7 +152,6 @@ export function startGatewayBenchDiagnostics() {
         droppedHistogramSamples += 1;
         return;
       }
-      // Microsecond resolution, two significant digits, and a global allocation cap.
       metric.histogram = createHistogram({
         lowest: 1,
         highest: MAX_DURATION_MS * HISTOGRAM_SCALE + 1,
@@ -155,12 +163,10 @@ export function startGatewayBenchDiagnostics() {
     if (value > MAX_DURATION_MS) {
       metric.clampedCount = (metric.clampedCount ?? 0) + 1;
     }
-    // Offset by one because histograms accept only positive integers; zero stays zero.
     metric.histogram.record(Math.round(Math.min(value, MAX_DURATION_MS) * HISTOGRAM_SCALE) + 1);
   };
   const subscriptions = sources.map(([name, source]) => {
     const listener = (message: unknown) => {
-      // Node forwards subscriber throws to uncaughtException. Keep capture failures local.
       try {
         if (!isRecord(message)) {
           return;
@@ -177,7 +183,8 @@ export function startGatewayBenchDiagnostics() {
         const outcome =
           name === "openclaw.gateway.request.stages" ||
           name === "openclaw.gateway.rpc" ||
-          name === "openclaw.benchmark.broadcast"
+          name === "openclaw.benchmark.broadcast" ||
+          name === "openclaw.benchmark.session-projection"
             ? "observed"
             : message.outcome === "ok" ||
                 message.outcome === "error" ||
@@ -225,6 +232,8 @@ export function startGatewayBenchDiagnostics() {
     return () => source.unsubscribe(listener);
   });
   const gc: Record<string, Metric> = {};
+  const gcEvents: Array<{ startedAtEpochMs: number; durationMs: number; kind: string }> = [];
+  let droppedGcEvents = 0;
   const collectGc = (
     entries: readonly { startTime: number; duration: number; detail?: unknown }[],
   ) => {
@@ -243,6 +252,15 @@ export function startGatewayBenchDiagnostics() {
                   ? "weakCallback"
                   : "unknown";
         add(gc, `${name}DurationMs`, entry.duration);
+        if (gcEvents.length < MAX_GC_EVENTS) {
+          gcEvents.push({
+            startedAtEpochMs: performance.timeOrigin + entry.startTime,
+            durationMs: entry.duration,
+            kind: name,
+          });
+        } else {
+          droppedGcEvents += 1;
+        }
       }
     }
   };
@@ -250,14 +268,24 @@ export function startGatewayBenchDiagnostics() {
   observer.observe({ entryTypes: ["gc"] });
   return () => {
     const endedAt = performance.now();
+    const uptimeAfter = process.uptime();
     eventLoopDelay.disable();
     for (const unsubscribe of subscriptions) {
       unsubscribe();
     }
     collectGc(observer.takeRecords());
     observer.disconnect();
+    const heapSpacesAfter = getHeapSpaceStatistics();
     return {
       scope: "main-isolate",
+      runtime: {
+        node: process.versions.node,
+        v8: process.versions.v8,
+        platform: process.platform,
+        arch: process.arch,
+      },
+      processUptimeSeconds: { before: uptimeBefore, after: uptimeAfter },
+      heapSpaces: { before: heapSpacesBefore, after: heapSpacesAfter },
       startedAtEpochMs,
       startedAtMonotonicMicros,
       endedAtEpochMs: performance.timeOrigin + endedAt,
@@ -273,6 +301,8 @@ export function startGatewayBenchDiagnostics() {
       droppedHistogramSamples,
       histogram: { maxHistograms: MAX_HISTOGRAMS, maxDurationMs: MAX_DURATION_MS, figures: 2 },
       gc: summarizeMetrics(gc),
+      gcEvents,
+      droppedGcEvents,
       groups: [...groups.values()].map((group) => ({
         channel: group.channel,
         operation: group.operation,

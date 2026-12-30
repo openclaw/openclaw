@@ -25,7 +25,14 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
-import { closeSlot, openSlot, setSidebarDock, type SidebarSlotId } from "./sidebar-layout.ts";
+import {
+  closeSlot,
+  openSlot,
+  setSidebarDock,
+  setSidebarExpanded,
+  toggleSidebarPanelExpanded,
+  type SidebarSlotId,
+} from "./sidebar-layout.ts";
 
 interface ActivePanelOwner {
   sidebarRegion: HTMLElementTagNameMap["openclaw-chat-sidebar-region"] | null;
@@ -45,7 +52,7 @@ interface SessionPanelToggleOptions {
   current: () => ActivePanelOwner | null;
   pending: { requests: Map<SessionPanelToggleSlot, PendingSessionPanelToggle> };
   updateSidebarLayout: (layout: ChatPageHost["sidebarLayout"]) => void;
-  onOpenPanel?: (slot: SidebarSlotId) => void;
+  onOpenPanel?: (slot: SidebarSlotId, source?: HTMLElement) => void;
 }
 
 const panelToggleEvents = [
@@ -65,7 +72,6 @@ function canOpenLinkReader(owner: ActivePanelOwner | null, url: string | undefin
   );
 }
 
-/** Owns shell-to-pane panel intent handoff for the active chat presentation. */
 export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOptions): () => void {
   function deletePending(slot: SessionPanelToggleSlot): void {
     const requests = new Map(options.pending.requests);
@@ -95,6 +101,15 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       : closeSlot(owner.state.sidebarLayout, slot);
     if (detail.dock) {
       layout = setSidebarDock(layout, detail.dock);
+    }
+    const panel = layout.columns
+      .flatMap((column) => column.panels)
+      .find((entry) => entry.slot === slot);
+    if (detail.open && panel && typeof detail.expanded === "boolean") {
+      layout =
+        detail.expanded && panel.id !== layout.mainPanelId
+          ? toggleSidebarPanelExpanded(layout, panel.id)
+          : setSidebarExpanded(layout, detail.expanded);
     }
     options.updateSidebarLayout(layout);
     if (detail.open) {
@@ -151,9 +166,14 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       panel.environmentId = detail.environmentId;
       delete panel.portalId;
     }
+    if (panel && typeof detail?.expanded === "boolean") {
+      layout =
+        detail.expanded && panel.id !== layout.mainPanelId
+          ? toggleSidebarPanelExpanded(layout, panel.id)
+          : setSidebarExpanded(layout, detail.expanded);
+    }
     if (slot === "terminal") {
       const intent = terminalToggleIntent(event, resolveChatAgentId(owner.state));
-      // A new pane can hold the tag before its lazy sidebar bridge upgrades it.
       const embeddedTerminalMounted = owner.sidebarRegion?.activateTerminalHost?.() ?? false;
       if (intent) {
         void terminalIntentQueue.queue(intent, {
@@ -164,6 +184,10 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       options.onOpenPanel?.(slot);
       return;
     }
+    const source =
+      slot === "link-reader" && detail?.trigger instanceof HTMLAnchorElement
+        ? detail.trigger
+        : undefined;
     const existing = options.pending.requests.get(slot);
     if (
       slot === "link-reader" &&
@@ -172,7 +196,7 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
     ) {
       existing.events.push(event);
       options.updateSidebarLayout(layout);
-      options.onOpenPanel?.(slot);
+      options.onOpenPanel?.(slot, source);
       return;
     }
     const queue: PendingSessionPanelToggle = {
@@ -182,7 +206,7 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
     };
     options.pending.requests = new Map(options.pending.requests).set(slot, queue);
     options.updateSidebarLayout(layout);
-    options.onOpenPanel?.(slot);
+    options.onOpenPanel?.(slot, source);
     deliverPending(slot);
   }
 
@@ -241,7 +265,6 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       });
   }
 
-  // Deliver buffered shell intents in order after the lazy panel commits.
   function flush(): void {
     const owner = options.current();
     if (!owner) {
@@ -280,8 +303,6 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       if (owner) {
         const layout = owner.state.sidebarLayout;
         const next = closeSlot(layout, "terminal");
-        // Moving the terminal leaves the desktop panel open, even when its
-        // last tab becomes the launcher. Mobile keeps its existing dismissal.
         if (owner.sidebarRegion?.presentation !== "mobile") {
           next.open = layout.open;
         }

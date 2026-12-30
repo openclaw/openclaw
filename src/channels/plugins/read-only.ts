@@ -16,28 +16,31 @@ import {
   resolveDiscoverableScopedChannelPluginIds,
 } from "../../plugins/channel-plugin-ids.js";
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.js";
+import { normalizeManifestChannelCommandDefaults } from "../../plugins/manifest-setup-normalizers.js";
 import { getPluginCache } from "../../plugins/plugin-cache.js";
 import { resolvePluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
+import { withPluginSetupPreparation } from "../../plugins/plugin-setup-module.js";
 import { resolveNormalizedAccountEntry } from "../../routing/account-lookup.js";
 import {
   DEFAULT_ACCOUNT_ID,
   normalizeAccountId,
   normalizeOptionalAccountId,
 } from "../../routing/session-key.js";
+import {
+  hasMeaningfulChannelConfig,
+  listExplicitlyDisabledChannelIdsForConfig,
+} from "../config-presence.js";
 import { resolveListedDefaultAccountId } from "./account-helpers.js";
 import { getBundledChannelSetupPlugin } from "./bundled.js";
 import type { ManifestChannelPlugin } from "./manifest-channel-plugin.types.js";
-import {
-  isSafeManifestChannelId,
-  normalizeChannelCommandDefaults,
-  readOwnRecordValue,
-  resolveReadOnlyChannelCommandDefaults,
-} from "./read-only-command-defaults.js";
+import { isSafeManifestChannelId, readOwnRecordValue } from "./read-only-command-defaults.js";
 import { listChannelPlugins } from "./registry.js";
 import {
   loadSetupChannelPluginFromManifestRecord,
+  prepareSetupChannelPluginFromManifestRecord,
   type ChannelSetupPluginLoadFailure,
+  type ChannelSetupPluginPreparationFailure,
 } from "./setup-entry-loader.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "./types.plugin.js";
 
@@ -48,7 +51,9 @@ type ReadOnlyChannelPluginOptions = {
   activationSourceConfig?: OpenClawConfig;
   includePersistedAuthState?: boolean;
   includeSetupFallbackPlugins?: boolean;
+  includeDisabledConfiguredChannels?: boolean;
   metadataSnapshot?: PluginMetadataSnapshot;
+  manifestRecords?: readonly PluginManifestRecord[];
 };
 
 type ReadOnlyChannelPluginResolution = {
@@ -136,8 +141,6 @@ function buildManifestChannelPlugin(params: {
   record: PluginManifestRecord;
   channelId: string;
 }): ChannelPlugin | undefined {
-  // Only the adapter is static; its methods receive current account config and
-  // channel selection still reevaluates policy, environment, and persisted auth.
   const adapters = getPluginCache().metadata.channelAdapters;
   let channels = adapters.get(params.record);
   if (!channels) {
@@ -157,7 +160,6 @@ function createManifestChannelPlugin(params: {
   if (!isSafeManifestChannelId(params.channelId)) {
     return undefined;
   }
-  // Package presentation describes one channel, even when the plugin owns several.
   const packageChannel =
     params.record.packageChannel?.id === params.channelId
       ? params.record.packageChannel
@@ -188,7 +190,7 @@ function createManifestChannelPlugin(params: {
   );
   const detailLabel = normalizeManifestText(packageChannel?.detailLabel, "");
   const systemImage = normalizeManifestText(packageChannel?.systemImage, "");
-  const commands = normalizeChannelCommandDefaults(
+  const commands = normalizeManifestChannelCommandDefaults(
     channelConfig?.commands ?? catalogMeta?.commands,
   );
   return {
@@ -270,8 +272,6 @@ function canUseManifestChannelPlugin(record: PluginManifestRecord, channelId: st
   }
   return record.channelCatalogMeta?.id === channelId || !record.setupSource;
 }
-
-export { resolveReadOnlyChannelCommandDefaults };
 
 function rebindChannelPluginConfig(
   config: ChannelPlugin["config"],
@@ -425,8 +425,6 @@ function addManifestChannelPlugins(
       if (!channelIds.has(channelId)) {
         continue;
       }
-      // Inventory can describe accounts without executing setup. Setup-backed callers
-      // must still see missing capabilities when a runtime-dependent setup fails.
       if (options.includeSetupFallbackPlugins && !canUseManifestChannelPlugin(record, channelId)) {
         continue;
       }
@@ -455,29 +453,55 @@ export function resolveReadOnlyChannelPluginsForConfig(
 
 export async function listReadOnlyChannelPluginsForConfigAsync(
   cfg: OpenClawConfig,
-  options?: ReadOnlyChannelPluginOptions,
+  options: ReadOnlyChannelPluginOptions = {},
 ): Promise<ChannelPlugin[]> {
   return (await resolveReadOnlyChannelPluginsForConfigAsync(cfg, options)).plugins;
 }
 
-async function resolveReadOnlyChannelPluginsForConfigAsync(
+export async function resolveReadOnlyChannelPluginsForConfigAsync(
   cfg: OpenClawConfig,
   options: ReadOnlyChannelPluginOptions = {},
 ): Promise<ReadOnlyChannelPluginResolution> {
-  const context = resolveReadOnlyChannelContext(cfg, options);
-  const listConfiguredIds = (config: OpenClawConfig) =>
-    listConfiguredChannelIdsForReadOnlyScopeAsync({
-      config,
-      ...context,
-      includePersistedAuthState: options.includePersistedAuthState,
-    });
-  const configuredChannelIds = uniqueStrings([
-    ...(await listConfiguredIds(cfg)),
-    ...(context.activationSourceConfig === cfg
-      ? []
-      : await listConfiguredIds(context.activationSourceConfig)),
-  ]).filter(isSafeManifestChannelId);
-  return resolveReadOnlyChannelPluginsFromIds(cfg, options, context, configuredChannelIds);
+  return await withPluginSetupPreparation({}, async ({ assertCurrent }) => {
+    assertCurrent();
+    const context = resolveReadOnlyChannelContext(cfg, options);
+    const loadedChannelPlugins = listChannelPlugins();
+    const loadedChannelIds = new Set(loadedChannelPlugins.map((plugin) => plugin.id));
+    const discoveryRecords = context.manifestRecords.filter((record) =>
+      record.channels.some((channelId) => !loadedChannelIds.has(channelId)),
+    );
+    const listConfiguredIds = (config: OpenClawConfig) =>
+      listConfiguredChannelIdsForReadOnlyScopeAsync({
+        config,
+        ...context,
+        manifestRecords: discoveryRecords,
+        includePersistedAuthState: options.includePersistedAuthState,
+      });
+    const configured = await listConfiguredIds(cfg);
+    assertCurrent();
+    if (context.activationSourceConfig !== cfg) {
+      configured.push(...(await listConfiguredIds(context.activationSourceConfig)));
+      assertCurrent();
+    }
+    const configuredChannelIds = uniqueStrings(configured).filter(isSafeManifestChannelId);
+    const steps = resolveReadOnlyChannelPluginsFromIdsSteps(
+      cfg,
+      options,
+      context,
+      configuredChannelIds,
+      loadedChannelPlugins,
+    );
+    let step = steps.next();
+    while (!step.done) {
+      const preparationFailure = await prepareSetupChannelPluginFromManifestRecord(
+        step.value,
+        context.env,
+      );
+      assertCurrent();
+      step = steps.next(preparationFailure);
+    }
+    return step.value;
+  });
 }
 
 function resolveReadOnlyChannelContext(cfg: OpenClawConfig, options: ReadOnlyChannelPluginOptions) {
@@ -485,6 +509,7 @@ function resolveReadOnlyChannelContext(cfg: OpenClawConfig, options: ReadOnlyCha
   const workspaceDir =
     options.workspaceDir ?? tryResolveConfiguredAgentWorkspaceDir(cfg, options.env);
   const manifestRecords =
+    options.manifestRecords ??
     options.metadataSnapshot?.plugins ??
     (options.workspaceDir !== undefined
       ? resolvePluginMetadataSnapshot({
@@ -525,14 +550,29 @@ function listReadOnlyChannelConfiguredIds(
 }
 
 function resolveReadOnlyChannelPluginsFromIds(
+  ...args: Parameters<typeof resolveReadOnlyChannelPluginsFromIdsSteps>
+): ReadOnlyChannelPluginResolution {
+  const steps = resolveReadOnlyChannelPluginsFromIdsSteps(...args);
+  let step = steps.next();
+  while (!step.done) {
+    step = steps.next();
+  }
+  return step.value;
+}
+
+function* resolveReadOnlyChannelPluginsFromIdsSteps(
   cfg: OpenClawConfig,
   options: ReadOnlyChannelPluginOptions,
   context: ReturnType<typeof resolveReadOnlyChannelContext>,
   configuredChannelIds: string[],
-): ReadOnlyChannelPluginResolution {
+  loadedChannelPlugins = listChannelPlugins(),
+): Generator<
+  PluginManifestRecord,
+  ReadOnlyChannelPluginResolution,
+  ChannelSetupPluginPreparationFailure | undefined
+> {
   const { activationSourceConfig, workspaceDir, env, manifestRecords } = context;
   const includeSetupFallbackPlugins = options.includeSetupFallbackPlugins === true;
-  const loadedChannelPlugins = listChannelPlugins();
   const bundledManifestRecords = manifestRecords.filter(
     (plugin) => plugin.origin === "bundled" && plugin.channels.length > 0,
   );
@@ -543,21 +583,34 @@ function resolveReadOnlyChannelPluginsFromIds(
   const loadFailures: ChannelSetupPluginLoadFailure[] = [];
 
   addChannelPlugins(byId, loadedChannelPlugins);
+  if (options.includeDisabledConfiguredChannels) {
+    const disabledChannelIds = listExplicitlyDisabledChannelIdsForConfig(cfg);
+    for (const channelId of disabledChannelIds) {
+      byId.delete(channelId);
+    }
+    addManifestChannelPlugins(byId, manifestRecords, {
+      pluginIds: new Set(manifestRecords.map((record) => record.id)),
+      channelIds: disabledChannelIds.filter((channelId) =>
+        hasMeaningfulChannelConfig(getChannelConfigRecord(cfg, channelId), channelId),
+      ),
+      includeSetupFallbackPlugins: false,
+    });
+  }
 
   if (includeSetupFallbackPlugins) {
     for (const channelId of configuredChannelIds) {
       if (byId.has(channelId)) {
         continue;
       }
-      const setupResults = bundledManifestRecords
-        .filter((record) => record.channels.includes(channelId))
-        .map((record) =>
-          loadSetupChannelPluginFromManifestRecord({
-            record,
-            channelId,
-            env,
-          }),
+      const setupResults: ReturnType<typeof loadSetupChannelPluginFromManifestRecord>[] = [];
+      for (const record of bundledManifestRecords.filter((candidate) =>
+        candidate.channels.includes(channelId),
+      )) {
+        const preparationFailure = yield record;
+        setupResults.push(
+          loadSetupChannelPluginFromManifestRecord({ record, channelId, env, preparationFailure }),
         );
+      }
       loadFailures.push(
         ...setupResults
           .map((result) => result.failure)
@@ -622,10 +675,12 @@ function resolveReadOnlyChannelPluginsFromIds(
         if (!firstChannelId) {
           continue;
         }
+        const preparationFailure = yield record;
         const setupResult = loadSetupChannelPluginFromManifestRecord({
           record,
           channelId: firstChannelId,
           env,
+          preparationFailure,
         });
         const failure = setupResult.failure;
         if (failure) {

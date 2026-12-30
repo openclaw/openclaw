@@ -3,6 +3,7 @@
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
+import type { ApplicationContext } from "../app/context-types.ts";
 import {
   parseApprovalRequestedEvent,
   resolveApprovalRequest,
@@ -10,7 +11,12 @@ import {
   type ExecApprovalRequest,
 } from "../app/exec-approval.ts";
 import { i18n } from "../i18n/index.ts";
+import { ApplicationProvider } from "../lib/reactive/context.ts";
 import { projectSessionApprovalReplay } from "../pages/chat/session-approval-projection.ts";
+import {
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../test-helpers/application-context-fixtures.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import {
@@ -20,6 +26,36 @@ import {
 } from "./exec-approval-card-solid.tsx";
 
 let container: HTMLDivElement;
+const ready = { busy: false, connected: true, canGrant: true, error: null };
+const elements = (selector: string) => Array.from(container.querySelectorAll(selector));
+const buttons = () => Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+const text = (selector: string) => container.querySelector(selector)?.textContent;
+
+function mountUpdatingCard(
+  request: ExecApprovalRequest,
+  overrides: Partial<ExecApprovalCardProps>,
+) {
+  const [props, setProps] = createSignal<ExecApprovalCardProps>({
+    ...ready,
+    approval: request,
+    variant: "inline",
+    onDecision: vi.fn(),
+    ...overrides,
+  });
+  const view = mountSolid(
+    () =>
+      createComponent(ExecApprovalCard, {
+        get props() {
+          return props();
+        },
+      }),
+    { container },
+  );
+  return {
+    ...view,
+    update: (patch: Partial<ExecApprovalCardProps>) => setProps({ ...props(), ...patch }),
+  };
+}
 
 function approval(overrides: Partial<ExecApprovalRequest> = {}): ExecApprovalRequest {
   return {
@@ -59,18 +95,29 @@ function renderSurface(
   variant: "inline" | "modal" | "sidebar" = "modal",
   onDecision: ExecApprovalCardProps["onDecision"] = vi.fn(),
   presentation?: "mobile",
+  canGrant = true,
+  application?: ApplicationContext,
 ) {
-  const props = { approval: request, busy: false, connected: true, canGrant: true, error: null };
+  const props = { ...ready, approval: request, canGrant };
+  const surface = () =>
+    variant === "sidebar"
+      ? createComponent(SidebarApprovalRow, {
+          ...props,
+          onDecision: (_event, id, decision) => void onDecision(id, decision),
+        })
+      : createComponent(ExecApprovalCard, {
+          props: { ...props, variant, presentation, onDecision },
+        });
   const view = mountSolid(
     () =>
-      variant === "sidebar"
-        ? createComponent(SidebarApprovalRow, {
-            ...props,
-            onDecision: (_event, id, decision) => void onDecision(id, decision),
+      application
+        ? createComponent(ApplicationProvider, {
+            value: application,
+            get children() {
+              return surface();
+            },
           })
-        : createComponent(ExecApprovalCard, {
-            props: { ...props, variant, presentation, onDecision },
-          }),
+        : surface(),
     { container },
   );
   return { ...view, card: container.querySelector<HTMLElement>(".exec-approval-card") };
@@ -85,6 +132,38 @@ function renderCard(
 }
 
 describe("exec approval card", () => {
+  it.each(["inline", "modal", "mobile"] as const)(
+    "keeps override names inside request details on the %s surface",
+    (surface) => {
+      const parsed = parseApprovalRequestedEvent("exec.approval.requested", {
+        id: "env-review",
+        createdAtMs: 1000,
+        expiresAtMs: Date.now() + 60_000,
+        request: { command: "git ls-remote origin", envKeys: ["GIT_SSH_COMMAND", "NODE_OPTIONS"] },
+      });
+      if (!parsed) {
+        throw new Error("Expected exec approval");
+      }
+      const view = renderSurface(
+        parsed,
+        surface === "modal" ? "modal" : "inline",
+        undefined,
+        surface === "mobile" ? "mobile" : undefined,
+      );
+      const details = container.querySelector(
+        surface === "mobile" ? "details .exec-approval-meta" : ".exec-approval-details",
+      );
+      expect(details?.textContent).toContain("GIT_SSH_COMMAND, NODE_OPTIONS");
+      expect(container.textContent?.match(/GIT_SSH_COMMAND/g)).toHaveLength(1);
+      view.unmount();
+    },
+  );
+
+  it("omits the info button when there are no details", () => {
+    renderCard(approval({ kind: "exec", request: { command: "pwd", envKeys: [] } }), "inline");
+    expect(container.querySelector(".exec-approval-info")).toBeNull();
+  });
+
   beforeEach(async () => {
     await i18n.setLocale("en");
     container = document.createElement("div");
@@ -97,31 +176,86 @@ describe("exec approval card", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["inline", "modal", "sidebar"] as const)(
+    "routes the %s system-agent grant to complete review and keeps denial local",
+    (variant) => {
+      const onDecision = vi.fn();
+      const request = approval({
+        id: "system-agent:complete",
+        kind: "system-agent",
+        urlPath: "/control/approve/system-agent%3Acomplete",
+        proposalHash: "a".repeat(64),
+        expiresAtMs: Date.now() + 60_000,
+        request: { command: "Change config", allowedDecisions: ["allow-once", "deny"] },
+      });
+      renderSurface(request, variant, onDecision);
+      const review = container.querySelector<HTMLAnchorElement>(
+        'a[href="/control/approve/system-agent%3Acomplete"]',
+      );
+      expect(review?.textContent).toContain("Review change");
+      expect(buttons().some((button) => button.textContent?.includes("Allow"))).toBe(false);
+      expect(onDecision).not.toHaveBeenCalled();
+      buttons()
+        .find((button) => button.textContent?.includes("Deny"))!
+        .click();
+      expect(onDecision).toHaveBeenCalledWith(request.id, "deny");
+    },
+  );
+
+  it.each(["inline", "modal", "sidebar"] as const)(
+    "uses exact eligibility, not turn attribution, for the %s creator controls",
+    (variant) => {
+      const onDecision = vi.fn();
+      const request = approval({
+        kind: "exec",
+        canDecide: true,
+        request: {
+          command: "pwd",
+          turnActor: { id: "participant", label: "Pat <script>" },
+          allowedDecisions: ["allow-once", "deny"],
+        },
+        expiresAtMs: Date.now() + 60_000,
+      });
+      const view = renderSurface(request, variant, onDecision, undefined, false);
+      expect(container.textContent).toContain("For Pat <script>’s turn");
+      expect(container.querySelector("script")).toBeNull();
+      expect(buttons()).toHaveLength(2);
+      const allow = buttons().find((button) => button.textContent?.includes("Allow"));
+      expect(allow?.disabled).toBe(false);
+      allow?.click();
+      expect(onDecision).toHaveBeenCalledWith(request.id, "allow-once");
+      view.unmount();
+      onDecision.mockClear();
+      renderSurface({ ...request, canDecide: undefined }, variant, onDecision, undefined, false);
+      expect(buttons().every((button) => button.disabled)).toBe(true);
+      buttons().forEach((button) => button.click());
+      expect(onDecision).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["Win32", "Linux x86_64", "MacIntel"])(
+    "uses compact non-Mac approval hints on %s",
+    (platform) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      renderCard(approval());
+      const shortcuts =
+        platform === "MacIntel"
+          ? ["Ctrl/Cmd+Enter", "Ctrl/Cmd+Shift+Enter", "Ctrl/Cmd+D"]
+          : ["CtrlEnter", "Ctrl⇧Enter", "CtrlD"];
+      for (const shortcut of shortcuts) {
+        expect(container.querySelector(`button[title$="(${shortcut})"]`)).not.toBeNull();
+      }
+    },
+  );
+
   it("retires a held decision when the displayed approval changes", async () => {
     const pending = createDeferred();
     const request = approval({ expiresAtMs: Date.now() + 60_000 });
-    const [props, setProps] = createSignal<ExecApprovalCardProps>({
-      approval: request,
-      variant: "inline",
-      busy: false,
-      connected: true,
-      canGrant: true,
-      error: null,
-      onDecision: () => pending.promise,
-    });
-    const view = mountSolid(
-      () =>
-        createComponent(ExecApprovalCard, {
-          get props() {
-            return props();
-          },
-        }),
-      { container },
-    );
+    const view = mountUpdatingCard(request, { onDecision: () => pending.promise });
     const allow = () => view.getByRole("button", { name: "Allow once" }) as HTMLButtonElement;
     allow().click();
     await waitForSolid(() => expect(allow().disabled).toBe(true));
-    setProps({ ...props(), approval: { ...request, id: "replacement" } });
+    view.update({ approval: { ...request, id: "replacement" } });
     await waitForSolid(() => {
       expect(
         view.container.querySelector(".exec-approval-card")?.getAttribute("data-approval-id"),
@@ -145,11 +279,8 @@ describe("exec approval card", () => {
     const view = mountSolid(
       () =>
         createComponent(SidebarApprovalRow, {
+          ...ready,
           approval: request,
-          busy: false,
-          connected: true,
-          canGrant: true,
-          error: null,
           openSessionHref: "/chat/synthetic-session",
           onDecision: vi.fn(),
           get onOpenSession() {
@@ -177,29 +308,25 @@ describe("exec approval card", () => {
         expiresAtMs: 61_000,
         request: {
           command: "tail -F app.log",
+          agentId: "release",
           host: "sandbox",
           ask: "always",
           warningText: "Runs after this turn and restarts automatically until stopped.",
-          allowedDecisions: ["allow-once", "deny"],
           streamProposal: { jobId: "watcher-1", name: "Watch application errors", operation },
         },
       });
       expect(request).not.toBeNull();
       const card = renderCard(request!);
-      expect(card?.querySelector(".exec-approval-title")?.textContent).toBe(
-        "Watch application errors",
-      );
-      expect(card?.querySelector(".exec-approval-command")?.textContent).toBe("tail -F app.log");
+      expect(text(".exec-approval-title")).toContain("Watch application errors");
+      expect(text(".exec-approval-command")).toBe("tail -F app.log");
       expect(card?.textContent).toContain(
         "Runs after this turn and restarts automatically until stopped.",
-      );
-      expect(card?.querySelector(".exec-approval-summary")?.textContent).toContain(
-        "Runs in your sandbox after you leave this chat, until stopped.",
       );
       expect(card?.textContent).toContain(
         operation === "add" ? "Start watching" : "Save watcher change",
       );
       expect(card?.textContent).toContain("Cancel");
+      expect(elements(".exec-approval-actions button")).toHaveLength(2);
       expect(card?.textContent).not.toContain("Approved by you");
     },
   );
@@ -251,47 +378,24 @@ describe("exec approval card", () => {
       }
 
       for (const surface of ["inline", "sidebar"] as const) {
-        const view = mountSolid(
-          () =>
-            surface === "inline"
-              ? createComponent(ExecApprovalCard, {
-                  props: {
-                    approval: request,
-                    connected: true,
-                    busy: false,
-                    canGrant: true,
-                    error: null,
-                    variant: "inline",
-                    onDecision: vi.fn(),
-                  },
-                })
-              : createComponent(SidebarApprovalRow, {
-                  approval: request,
-                  connected: true,
-                  busy: false,
-                  canGrant: true,
-                  error: null,
-                  onDecision: vi.fn(),
-                }),
-          { container },
-        );
+        const view = renderSurface(request, surface);
         try {
-          const note = Array.from(container.querySelectorAll('[role="note"]')).find(
+          const note = elements('[role="note"]').find(
             (element) => element.textContent?.trim() === warningText,
           );
-          const buttons = Array.from(container.querySelectorAll("button"));
+          const actions = buttons();
           expect(note, surface).toBeDefined();
           expect(note?.closest("details")).toBeNull();
           expect(container.querySelector("script")).toBeNull();
-          expect(buttons.map((button) => button.textContent?.trim())).toEqual([
+          expect(actions.map((button) => button.textContent?.trim()).toSorted()).toEqual([
             "Allow once",
             "Deny",
           ]);
           expect(
             Boolean(
               note &&
-              buttons[0] &&
-              note.compareDocumentPosition(buttons[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
+              actions[0] &&
+              note.compareDocumentPosition(actions[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
             ),
             surface,
           ).toBe(true);
@@ -308,16 +412,18 @@ describe("exec approval card", () => {
     const onDecision = vi.fn();
     const view = renderSurface(approval({ expiresAtMs: 2_000 }), "sidebar", onDecision);
     const timer = view.getByRole("timer");
-    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
-    expect(buttons).toHaveLength(3);
-    expect(timer.getAttribute("aria-label")).toBe("expires in 00:02");
-    expect(buttons.every((button) => !button.disabled)).toBe(true);
+    const actions = buttons();
+    expect(actions).toHaveLength(3);
+    expect(timer.getAttribute("aria-label")).toBe("expires in 0:02");
+    expect(actions.every((button) => !button.disabled)).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
     await vi.advanceTimersByTimeAsync(2_000);
     flush();
-    expect(timer).toMatchObject({ textContent: "00:00", title: "expired" });
+    expect(timer).toMatchObject({ textContent: "0:00", title: "expired" });
     expect(timer.getAttribute("aria-label")).toBe("expired");
-    expect(buttons.every((button) => button.disabled)).toBe(true);
-    for (const button of buttons) {
+    expect(actions.every((button) => button.disabled)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    for (const button of actions) {
       button.click();
     }
     expect(onDecision).not.toHaveBeenCalled();
@@ -327,7 +433,7 @@ describe("exec approval card", () => {
 
   it("preserves command text while highlighting ordered, non-overlapping valid spans", () => {
     const command = "echo hello | cat";
-    const card = renderCard(
+    renderCard(
       approval({
         kind: "exec",
         request: {
@@ -345,12 +451,8 @@ describe("exec approval card", () => {
         },
       }),
     );
-    expect(card?.querySelector(".exec-approval-command")?.textContent).toBe(command);
-    expect(Array.from(card?.querySelectorAll("mark") ?? [], (mark) => mark.textContent)).toEqual([
-      "echo",
-      "hello",
-      "cat",
-    ]);
+    expect(text(".exec-approval-command")).toBe(command);
+    expect(elements("mark").map((mark) => mark.textContent)).toEqual(["echo", "hello", "cat"]);
   });
 
   it.each(["modal", "sidebar"] as const)(
@@ -380,23 +482,25 @@ describe("exec approval card", () => {
         return resolveApprovalRequest(client, request, decision);
       });
       renderSurface(request, variant, onDecision);
-      const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+      const actions = buttons();
       const expected = [
         ["Allow once", "allow-once"],
         ["Allow while this App is open", "allow-always"],
         ["Deny", "deny"],
       ] as const;
-      // The right-aligned modal footer keeps its primary decision at the trailing edge.
       const order = variant === "modal" ? expected.toReversed() : expected;
-      expect(buttons.map((button) => button.textContent?.trim())).toEqual(
+      expect(actions.map((button) => button.textContent?.trim())).toEqual(
         order.map(([label]) => label),
       );
-      for (const button of buttons) {
+      for (const button of actions) {
         button.click();
       }
       await Promise.all(onDecision.mock.results.map((result) => result.value));
       expect(client.request.mock.calls).toEqual(
-        order.map(([, decision]) => ["plugin.approval.resolve", { id: request.id, decision }]),
+        order.map(([, decision]) => [
+          "approval.resolve",
+          { id: request.id, kind: "plugin", decision },
+        ]),
       );
     },
   );
@@ -411,12 +515,108 @@ describe("exec approval card", () => {
     expect(card?.querySelector("script")).toBeNull();
   });
 
+  it.each([
+    ["a truncated participant request with full arguments", true, true],
+    ["a complete participant request", false, true],
+    ["a truncated request without full arguments", true, false],
+  ] as const)(
+    "shows %s verbatim with Allow once on the card and in the inbox",
+    (_label, truncated, hasReviewEvidence) => {
+      const detail = truncated
+        ? `{\n  "content": "a  b${"x".repeat(40)}…[truncated]`
+        : '{\n  "content": "a  b"\n}';
+      for (const variant of ["inline", "sidebar"] as const) {
+        const view = renderSurface(
+          approval({
+            id: "plugin:long",
+            pluginDetail: detail,
+            pluginHasReviewEvidence: hasReviewEvidence,
+          }),
+          variant,
+        );
+        expect(text("[data-approval-arguments]")).toBe(detail);
+        expect(container.querySelector("[data-approval-arguments-show-all]") !== null).toBe(
+          truncated && hasReviewEvidence,
+        );
+        expect(text("a[href*='plugin%3Along']")).toBe("Details");
+        expect(buttons().some((button) => button.textContent?.includes("Allow"))).toBe(true);
+        expect(buttons().some((button) => button.textContent?.includes("Deny"))).toBe(true);
+        view.unmount();
+      }
+    },
+  );
+
+  it.each(["inline", "modal", "sidebar"] as const)(
+    "expands a participant call's truncated arguments in place on the %s surface",
+    async (variant) => {
+      const full = JSON.stringify(
+        { path: "notes.txt", content: `a  b${"x".repeat(20_000)}\u2066c\u202Ed` },
+        null,
+        2,
+      );
+      const request = {
+        ...plugin(
+          {
+            title: "Allow Carol to use write?",
+            detail: `${full.slice(0, 64)}…[truncated]`,
+            hasReviewEvidence: true,
+            severity: "warning",
+            toolName: "write",
+          },
+          true,
+        ),
+        id: "plugin:participant-write",
+      };
+      const client = {
+        request: vi.fn(async () => ({
+          approval: {
+            id: request.id,
+            urlPath: `/approve/${encodeURIComponent(request.id)}`,
+            status: "pending",
+            createdAtMs: request.createdAtMs,
+            expiresAtMs: request.expiresAtMs,
+            presentation: {
+              kind: "plugin",
+              title: "Allow Carol to use write?",
+              description: "Carol is a participant in this session.",
+              severity: "warning",
+              allowedDecisions: ["allow-once", "deny"],
+            },
+          },
+          reviewEvidence: full,
+        })),
+      };
+      const source = createApplicationGateway(
+        createApplicationGatewaySnapshot({ client: client as never, phase: "connected" }),
+      );
+      const onDecision = vi.fn();
+      renderSurface(request, variant, onDecision, undefined, true, {
+        gateway: source.gateway,
+      } as unknown as ApplicationContext);
+      container.querySelector<HTMLButtonElement>("[data-approval-arguments-show-all]")?.click();
+      await waitForSolid(() =>
+        expect(text("[data-approval-arguments]")).toBe(
+          full.replace("\u2066c\u202Ed", "\\u{2066}c\\u{202E}d"),
+        ),
+      );
+      expect(client.request).toHaveBeenCalledExactlyOnceWith("approval.get", {
+        id: request.id,
+        includeReviewEvidence: true,
+      });
+      expect(container.querySelector("[data-approval-arguments-show-all]")).toBeNull();
+      buttons()
+        .find((button) => button.textContent?.includes("Allow"))!
+        .click();
+      expect(onDecision).toHaveBeenCalledExactlyOnceWith(request.id, "allow-once");
+    },
+  );
+
   it("labels an approval projected from a child session", () => {
     const card = renderCard(approval({ sourceSessionKey: "agent:main:cloud-child" }), "inline");
     expect(card?.textContent).toContain("Approval requested by session cloud-child");
   });
 
-  it("keeps host and cwd visible while collapsing lower-value exec metadata", () => {
+  it("retains command context without exposing the internal session key", () => {
     const card = renderCard(
       approval({
         kind: "exec",
@@ -433,14 +633,11 @@ describe("exec approval card", () => {
       }),
       "inline",
     );
-    const details = card?.querySelector<HTMLDetailsElement>(".exec-approval-details");
-    expect(card?.querySelector(".exec-approval-meta")?.textContent).toContain("gateway");
-    expect(card?.querySelector(".exec-approval-meta")?.textContent).toContain("/workspace");
-    expect(details?.open).toBe(false);
-    expect(details?.textContent).toContain("Resolved");
-    expect(details?.textContent).toContain("Security");
-    expect(details?.textContent).toContain("Ask");
-    expect(card?.querySelector('[data-approval-chip="agent"]')).toBeNull();
+    expect(card?.textContent).toContain("This computer");
+    expect(card?.textContent).toContain("/workspace");
+    expect(card?.textContent).toContain("/usr/bin/pnpm");
+    expect(card?.textContent).toContain("allowlist");
+    expect(card?.textContent).toContain("on-request");
     expect(card?.textContent).not.toContain("agent:main:session-1");
   });
 
@@ -449,32 +646,23 @@ describe("exec approval card", () => {
     const command = "printf '%s\\n' 'a long command that must remain completely readable'";
     const request = approval({
       kind: "exec",
-      request: { command, host: "gateway", cwd: "/workspace/project" },
+      request: {
+        command,
+        host: "gateway",
+        cwd: "/workspace/project",
+        scope: {
+          kind: "standing-grant",
+          automation: "Repository status",
+          command,
+          expiresInDays: 7,
+        },
+      },
       expiresAtMs: Date.now() + 60_000,
     });
-    const [props, setProps] = createSignal<ExecApprovalCardProps>({
-      approval: request,
-      variant: "inline",
-      presentation: "mobile",
-      busy: false,
-      connected: true,
-      canGrant: true,
-      error: null,
-      onDecision,
-    });
-    const view = mountSolid(
-      () =>
-        createComponent(ExecApprovalCard, {
-          get props() {
-            return props();
-          },
-        }),
-      { container },
-    );
+    const view = mountUpdatingCard(request, { presentation: "mobile", onDecision });
     const disclosure = container.querySelector<HTMLDetailsElement>("details")!;
     expect(disclosure.open).toBe(false);
-    expect(view.getByRole("timer").textContent).toContain("expires in");
-    expect(view.getByText("Run this command?")).toBeTruthy();
+    expect(view.getByRole("timer").getAttribute("aria-label")).toContain("expires in");
     disclosure.querySelector("summary")!.click();
     expect(disclosure.open).toBe(true);
     expect(view.getByText(command)).toBeTruthy();
@@ -482,7 +670,7 @@ describe("exec approval card", () => {
     expect(view.getByText("/workspace/project")).toBeTruthy();
     expect(onDecision).not.toHaveBeenCalled();
 
-    setProps({ ...props(), approval: { ...request }, busy: true });
+    view.update({ approval: { ...request }, busy: true });
     flush();
     expect(container.querySelector("details")).toBe(disclosure);
     expect(disclosure.open).toBe(true);
@@ -491,16 +679,20 @@ describe("exec approval card", () => {
     allow.click();
     expect(onDecision).not.toHaveBeenCalled();
 
-    setProps({ ...props(), busy: false, error: "Approval failed: connection lost" });
+    view.update({ busy: false, error: "Approval failed: connection lost" });
     flush();
-    expect(view.getByRole("alert").textContent).toBe("Approval failed: connection lost");
-    allow.click();
-    expect(onDecision).toHaveBeenCalledExactlyOnceWith("approval-1", "allow-once");
+    expect(view.getByRole("alert").textContent?.trim()).not.toBe("");
+    expect(container.querySelector(".exec-approval-mobile-metadata")?.textContent).toContain(
+      "Approval failed: connection lost",
+    );
+    view.getByRole("button", { name: "Always allow (7 days)" }).click();
+    expect(onDecision).toHaveBeenCalledExactlyOnceWith("approval-1", "allow-always");
 
-    setProps({ ...props(), approval: { ...request, id: "approval-2" }, canGrant: false });
+    view.update({ approval: { ...request, id: "approval-2" }, canGrant: false });
     flush();
     expect(container.querySelector<HTMLDetailsElement>("details")!.open).toBe(false);
-    expect(view.getByRole<HTMLButtonElement>("button", { name: "Allow once" }).disabled).toBe(true);
+    expect(view.queryByRole("button", { name: "Allow once" })).toBeNull();
+    expect(view.getByRole("status").textContent).toContain("View only");
   });
 
   it("cancels an active pointer-triggered mobile disclosure animation on unmount", () => {
@@ -516,7 +708,6 @@ describe("exec approval card", () => {
     );
     const disclosure = container.querySelector<HTMLDetailsElement>("details")!;
     const cancel = vi.fn();
-    // JSDOM lacks Web Animations; retain the resource returned to the real click handler.
     const animate = vi.fn(() => ({ cancel, onfinish: null }));
     Object.defineProperty(disclosure, "animate", { configurable: true, value: animate });
     disclosure
@@ -529,47 +720,58 @@ describe("exec approval card", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    [undefined, undefined, ["Always allow", "Deny", "Allow once"]],
-    [undefined, "always", ["Deny", "Allow once"]],
-    [["deny", "allow-once"], undefined, ["Deny", "Allow once"]],
-  ] as const)(
-    "keeps native mobile eligibility for decisions %j and ask %s",
-    (allowed, ask, labels) => {
-      const card = renderCard(
-        approval({
-          kind: "exec",
-          request: { command: "echo review", allowedDecisions: allowed && [...allowed], ask },
-        }),
-        "inline",
-        "mobile",
-      );
-      expect(
-        Array.from(card!.querySelectorAll("button"), (button) => button.textContent?.trim()),
-      ).toEqual(labels);
-      expect(card!.textContent).not.toContain("Allow Always is unavailable");
-      expect(card!.querySelectorAll("summary")).toHaveLength(1);
-    },
-  );
-
-  it.each(["modal", "plugin"] as const)(
-    "ignores the mobile opt-in for the %s presentation",
-    (surface) => {
-      const card = renderCard(
-        surface === "modal"
-          ? approval({ kind: "exec", request: { command: "echo modal" } })
-          : approval(),
-        surface === "modal" ? "modal" : "inline",
-        "mobile",
-      );
-      expect(card!.textContent).toContain(
-        surface === "modal" ? "Exec approval needed" : "Codex approval",
-      );
-      if (surface === "modal") {
-        expect(card!.textContent).toContain("Always allow here");
-      } else {
-        expect(card!.querySelector("details")).toBeNull();
+  it("labels a participant session grant as Allow for this session on live and replayed cards", () => {
+    const sessionKey = "agent:main:session-1";
+    const scope = {
+      kind: "participant-session-grant",
+      participant: "Carol",
+      tool: "write",
+    } as const;
+    const allowedDecisions = ["allow-once", "allow-always", "deny"] as const;
+    const live = plugin({
+      title: "Carol wants to use write",
+      description: "Carol is a participant in this session.",
+      sessionKey,
+      scope,
+      allowedDecisions,
+    });
+    const replayed = projectSessionApprovalReplay(
+      {
+        sessionKey,
+        updatedAtMs: 2,
+        truncated: false,
+        approvals: [
+          {
+            id: "plugin:replayed",
+            status: "pending",
+            urlPath: "/approve/plugin%3Areplayed",
+            createdAtMs: 1,
+            expiresAtMs: 61_000,
+            presentation: {
+              kind: "plugin",
+              title: "Carol wants to use write",
+              description: "Carol is a participant in this session.",
+              severity: "warning",
+              scope,
+              allowedDecisions: [...allowedDecisions],
+            },
+          },
+        ],
+      },
+      sessionKey,
+    )[0]!;
+    for (const request of [live, replayed]) {
+      for (const surface of ["inline", "modal", "sidebar"] as const) {
+        const view = renderSurface(request, surface);
+        try {
+          const labels = buttons().map((button) => button.textContent?.trim());
+          expect(labels).toContain("Allow for this session");
+          expect(labels).not.toContain("Always allow");
+          expect(labels).not.toContain("Always allow here");
+        } finally {
+          view.unmount();
+        }
       }
-    },
-  );
+    }
+  });
 });

@@ -1,11 +1,10 @@
 import type { Event } from "nostr-tools";
-import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
+import { isStateDatabaseAdmissionClosedError, retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 
 const CURSOR_WRITE_RETRY_MS = [0, 100, 300] as const;
 const CURSOR_RECOVERY_RETRY_MS = 1_000;
 
-/** Tracks the largest EOSE-safe Nostr timestamp without skipping undurable relay events. */
 export function createNostrDurableCursor(options: { since: number; replayOverlapSec: number }) {
   let durableCandidate: number | undefined;
   let transientReplayCeiling: number | undefined;
@@ -36,7 +35,6 @@ export function createNostrDurableCursor(options: { since: number; replayOverlap
         return undefined;
       }
       const previousSafeCandidate = safeCandidate();
-      // The next since-overlap must still include this event, which was not durably appended.
       transientReplayCeiling = Math.min(
         transientReplayCeiling ?? Number.MAX_SAFE_INTEGER,
         event.created_at + options.replayOverlapSec,
@@ -53,7 +51,6 @@ export function createNostrDurableCursor(options: { since: number; replayOverlap
   };
 }
 
-/** Serializes cursor writes so a safety rewind always lands after older progress writes. */
 export function createNostrCursorStateWriter(options: {
   initialCursor: number;
   minimumCursor: number;
@@ -64,7 +61,6 @@ export function createNostrCursorStateWriter(options: {
   let desiredCursor = Math.max(options.minimumCursor, options.initialCursor);
   let dirty = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let writeTail: Promise<void> = Promise.resolve();
   let activeFlush: Promise<void> | undefined;
   let recoveryFlush: Promise<void> | undefined;
 
@@ -81,12 +77,6 @@ export function createNostrCursorStateWriter(options: {
     }
   };
 
-  const enqueueWrite = (cursor: number): Promise<void> => {
-    const write = writeTail.then(() => writeWithRetry(cursor));
-    writeTail = write.catch(() => undefined);
-    return write;
-  };
-
   const clearTimer = (): void => {
     clearTimeout(timer);
     timer = undefined;
@@ -95,7 +85,7 @@ export function createNostrCursorStateWriter(options: {
   const runFlush = async (): Promise<void> => {
     for (;;) {
       if (!dirty) {
-        await writeTail;
+        await Promise.resolve();
         if (!dirty) {
           return;
         }
@@ -103,7 +93,7 @@ export function createNostrCursorStateWriter(options: {
       dirty = false;
       const cursor = desiredCursor;
       try {
-        await enqueueWrite(cursor);
+        await Promise.resolve().then(() => writeWithRetry(cursor));
       } catch (error) {
         dirty = true;
         throw error;
@@ -149,6 +139,9 @@ export function createNostrCursorStateWriter(options: {
             await flush();
             return;
           } catch (error) {
+            if (isStateDatabaseAdmissionClosedError(error)) {
+              throw error;
+            }
             options.onBackgroundError?.(error as Error);
             await sleepWithAbort(CURSOR_RECOVERY_RETRY_MS);
           }

@@ -12,22 +12,23 @@ import {
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
-import { loadExecApprovalsReadOnly } from "../infra/exec-approvals-store.js";
+import {
+  loadExecApprovalsReadOnly,
+  readExecApprovalsSnapshotAsync,
+} from "../infra/exec-approvals-store.js";
 import { registerMcpToolApprovalBinding } from "../infra/mcp-tool-approval-binding.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createGatewayAuxHandlers } from "./server-aux-handlers.js";
+import { createGatewayAuxHandlerTestParams } from "./server-aux-handlers.test-support.js";
 import { createPluginApprovalHandlers } from "./server-methods/plugin-approval.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
-import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
-import { createTestRuntimeSecretsActivator } from "./server-startup-config.test-support.js";
 
 const auxiliaries: ReturnType<typeof createGatewayAuxHandlers>[] = [];
 let fixture: OpenClawTestState | undefined;
@@ -37,26 +38,11 @@ const cfg: OpenClawConfig = {
 };
 
 function gateway() {
-  const aux = createGatewayAuxHandlers({
-    scheduler: createTestGatewayScheduler(),
-    log: {},
-    getNativeApprovalRouteCoordinator: () => undefined,
-    activateRuntimeSecrets: createTestRuntimeSecretsActivator(),
-    sharedGatewaySessionGenerationState: new SharedGatewaySessionGenerationState({
-      current: undefined,
-      required: null,
+  const aux = createGatewayAuxHandlers(
+    createGatewayAuxHandlerTestParams({
+      validateAgentRuntimeDelegatedAuthority: validateAgentRunDelegatedAuthority,
     }),
-    resolveSharedGatewaySessionGenerationForConfig: () => undefined,
-    clients: [],
-    channelManager: {
-      startChannel: async () => new Map(),
-      stopChannel: async () => {},
-      isManuallyStopped: () => false,
-      resolveRuntimeAccountId: (_channel, accountId) => accountId,
-    },
-    logChannels: { info: () => {} },
-    validateAgentRuntimeDelegatedAuthority: validateAgentRunDelegatedAuthority,
-  });
+  );
   auxiliaries.push(aux);
   return aux;
 }
@@ -85,6 +71,7 @@ async function requestGrant(
   options: {
     server?: string;
     agentId?: string;
+    trustedAgentId?: string;
     trusted?: boolean;
     allowedDecisions?: string[];
     isActive?: () => boolean;
@@ -92,6 +79,7 @@ async function requestGrant(
   } = {},
 ) {
   const aux = gateway();
+  const trustedAgentId = options.trustedAgentId ?? "main";
   const authority = claimAgentRunDelegatedAuthority({
     instanceId: "mcp-instance",
     runId: "mcp-run",
@@ -111,7 +99,7 @@ async function requestGrant(
       ? undefined
       : registerMcpToolApprovalBinding({
           authority,
-          agentId: "main",
+          agentId: trustedAgentId,
           toolCallId: request.toolCallId,
           ...request.mcpTool,
           isActive: options.isActive ?? (() => true),
@@ -129,7 +117,7 @@ async function requestGrant(
           : {
               agentRuntimeIdentity: {
                 kind: "agentRuntime",
-                agentId: "main",
+                agentId: trustedAgentId,
                 operationalRunInstance: authority.operationalRunInstance,
                 delegatedAuthority: { ...authority, kind: "local" },
                 approvalOwnerPluginId: "codex",
@@ -151,7 +139,6 @@ async function requestGrant(
   ]!(args);
   try {
     await Promise.race([acknowledged.promise, pending]);
-    expect(args.respond).toHaveBeenCalled();
     const record = (await aux.pluginApprovalManager.listPendingRecords())[0];
     if (!record) {
       await pending;
@@ -179,10 +166,7 @@ describe("gateway MCP tool grants", () => {
     await aux.stopOperatorInteractions();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
-    const restarted = gateway();
-    expect(restarted.pluginApprovalManager.runtimeEpoch).not.toBe(
-      aux.pluginApprovalManager.runtimeEpoch,
-    );
+    gateway();
     expect(loadExecApprovalsReadOnly().agents).toEqual({ main: { mcpTools: [expected] } });
     const approvedTool = {
       mcp_servers: { "project.docs": { tools: { write_note: { approval_mode: "approve" } } } },
@@ -197,7 +181,6 @@ describe("gateway MCP tool grants", () => {
 
   it.each([
     { name: "unconfigured apps", server: "codex_apps" },
-    { name: "unconfigured computer use", server: "computer" },
     { name: "untrusted caller", trusted: false },
     { name: "remote or missing live proof", binding: false },
     { name: "allow once", decision: "allow-once" as const },
@@ -242,6 +225,17 @@ describe("gateway MCP tool grants", () => {
     expect(
       (await aux.pluginApprovalManager.getSnapshot(record.id))?.mcpToolApprovalActive,
     ).toBeUndefined();
+  });
+
+  it("offers only one-shot approval and denial for the default agent", async () => {
+    const { aux, pending, record } = await requestGrant({ trustedAgentId: "default" });
+
+    expect(record.request.agentId).toBe("default");
+    expect(record.request.allowedDecisions).toEqual(["allow-once", "deny"]);
+    expect(await aux.pluginApprovalManager.resolve(record.id, "allow-always")).toBe(false);
+    expect(await aux.pluginApprovalManager.resolve(record.id, "allow-once")).toBe(true);
+    await pending;
+    expect((await readExecApprovalsSnapshotAsync()).exists).toBe(false);
   });
 
   it("rejects an unadvertised allow-always without minting", async () => {

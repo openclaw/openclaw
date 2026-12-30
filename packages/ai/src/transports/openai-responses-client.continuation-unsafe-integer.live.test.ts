@@ -1,5 +1,7 @@
 import type { Context, Model } from "@openclaw/llm-core";
 import { afterEach, describe, expect, it } from "vitest";
+import { writerState } from "../provider-state.test-support.js";
+import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { cleanupSessionResources } from "../session-resources.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
@@ -8,18 +10,10 @@ import { captureOpenAIResponses } from "./openai-responses-live-capture.test-sup
 const apiKey = process.env.OPENAI_API_KEY ?? "";
 const describeLive = process.env.OPENCLAW_LIVE_TEST === "1" && apiKey ? describe : describe.skip;
 const modelId = process.env.OPENCLAW_LIVE_RESPONSES_MODEL || "gpt-5.6-luna";
-const model = {
-  id: modelId,
-  name: modelId,
-  api: "openai-responses",
-  provider: "openai",
+const model = makeProviderModel("openai-responses", "openai", modelId, {
   baseUrl: "https://api.openai.com/v1",
-  reasoning: true,
-  input: ["text"],
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 200_000,
-  maxTokens: 8192,
-} satisfies Model<"openai-responses">;
+}) satisfies Model<"openai-responses">;
 const tool = {
   name: "record_value",
   description: "Record the supplied integer value.",
@@ -30,6 +24,7 @@ async function run(messages: Context["messages"]) {
   const options = {
     apiKey,
     sessionId: "live-unsafe-integer-continuation",
+    ...writerState("live-unsafe-integer-continuation"),
     transport: "sse",
     reasoningEffort: "low",
     maxTokens: 256,
@@ -62,7 +57,6 @@ describeLive("native Responses continuation after an unsafe integer tool call", 
       throw new Error("Expected a completed tool call");
     }
 
-    // A provider-quoted string already worked before this fix; prove a bare wire literal.
     const rawArguments = first.responseTexts[0]
       ?.split("\n")
       .filter((line) => line.startsWith("data:") && line.slice(5).trim() !== "[DONE]")
@@ -85,7 +79,6 @@ describeLive("native Responses continuation after an unsafe integer tool call", 
       ]),
     );
     expect(second.result.stopReason).toBe("stop");
-    // A rejected response reference would cause an extra request with full history.
     expect(second.requests).toHaveLength(1);
     expect(second.requests[0]?.previous_response_id).toEqual(expect.any(String));
     expect(second.requests[0]?.input).toEqual([

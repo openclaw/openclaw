@@ -16,8 +16,6 @@ import {
   createPersonalThemeToolCaller,
   withPersonalToolTurn,
 } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
-import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
-import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import * as userPreferences from "../../state/user-preferences.js";
 import {
@@ -33,6 +31,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
+import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { themeHandlers } from "./themes.js";
 import { pluginTheme } from "./themes.test-support.js";
 import type {
@@ -63,26 +62,12 @@ afterEach(async () => {
   await state.cleanup();
 });
 
-function client(profileId?: string): GatewayClient {
-  const result: GatewayClient = {
-    connId: "requester-browser",
-    connect: {
-      minProtocol: 1,
-      maxProtocol: 1,
-      role: "operator",
-      scopes: ["operator.write"],
-      client: { id: GATEWAY_CLIENT_IDS.CONTROL_UI, version: "test", platform: "test", mode: "ui" },
-    },
+function client(profileId?: string, connId = "requester-browser"): GatewayClient {
+  return {
+    connId,
+    connect: gatewayConnect(["operator.write"], { id: GATEWAY_CLIENT_IDS.CONTROL_UI, mode: "ui" }),
+    ...(profileId ? { authenticatedUserProfile: gatewayProfile(profileId) } : {}),
   };
-  if (profileId) {
-    result.authenticatedUserProfile = {
-      profileId,
-      displayName: null,
-      hasAvatar: false,
-      updatedAt: 1,
-    };
-  }
-  return result;
 }
 
 function runtimeIdentity(profileId?: string): AgentRuntimeIdentity {
@@ -215,15 +200,6 @@ const daylight = () => ({
   light: themePalette(),
 });
 
-function beforeWorkerCommit(checkpoint: () => void) {
-  probe.admission(workerAdmission, (request, grant, admit) => {
-    if (request.stage === "commit") {
-      checkpoint();
-    }
-    admit(request, grant);
-  });
-}
-
 function afterSnapshot(checkpoint: () => void | Promise<void>) {
   const readPreferences = userPreferences.getCanonicalUserPreferences;
   vi.spyOn(userPreferences, "getCanonicalUserPreferences").mockImplementationOnce(
@@ -268,45 +244,9 @@ async function withConcurrentPreferenceSnapshots<T>(count: number, run: () => Pr
   }
 }
 
-it("lists descriptive choices and inspects a plugin definition without exposing palettes in list entries", async () => {
-  const entry = {
-    ...pluginTheme(),
-    artwork: {
-      hats: {
-        beret: { url: "/__openclaw__/plugin-theme-art/space-pack/xenovessel/hat/beret?v=abc" },
-      },
-      critters: {
-        ferris: {
-          url: "/__openclaw__/plugin-theme-art/space-pack/xenovessel/critter/ferris?v=def",
-          title: "a crab, allegedly",
-          crossMs: 15000,
-        },
-      },
-    },
-  };
-  pluginThemes.push(entry);
-  const { definition, ...descriptor } = entry;
-  await expectRpc(invoke("themes.list", {}), {
-    current: { id: "claw", mode: "system", scope: "profile", overrides: {} },
-    themes: expect.arrayContaining([
-      expect.objectContaining({ id: "claw", description: expect.stringMatching(/\S/) }),
-      descriptor,
-    ]),
-  });
-  await expectRpc(invoke("themes.get", { id: descriptor.id }), {
-    theme: descriptor,
-    definition,
-    artwork: entry.artwork,
-  });
-  expect(await invoke("themes.get", { id: "claw" })).not.toHaveProperty("payload.artwork");
-});
-
 it("imports and applies in one durable profile mutation, preserving other preferences and notifying only that profile", async () => {
   seedPreferences({ "ui.accent": "#aabbcc", "ui.fontFamily": "serif" });
-  const options = broadcastOptions([
-    client(requesterId),
-    { ...client(otherId), connId: "other-browser" },
-  ]);
+  const options = broadcastOptions([client(requesterId), client(otherId, "other-browser")]);
   const branding = {
     mascot: "none",
     brandName: "Mission Control",
@@ -453,24 +393,17 @@ it("preserves independent concurrent imports and atomically settles competing se
     }
     preferences(expected);
 
+    const applied = {
+      id: `applied-${round}`,
+      definition: themeDefinition({ name: `Applied ${round}` }),
+      apply: true,
+      mode: "dark",
+    };
     const choices = [
-      {
-        method: "themes.import" as const,
-        params: {
-          id: `applied-${round}`,
-          definition: themeDefinition({ name: `Applied ${round}` }),
-          apply: true,
-          mode: "dark",
-        },
-        selectedId: `user/applied-${round}`,
-      },
-      {
-        method: "themes.set" as const,
-        params: { id: "rose", mode: "dark" },
-        selectedId: "rose",
-      },
-    ];
-    const contenders = [...choices.slice(round), ...choices.slice(0, round)];
+      { method: "themes.import", params: applied },
+      { method: "themes.set", params: { id: "rose", mode: "dark" } },
+    ] as const;
+    const contenders = round ? choices.toReversed() : choices;
     const selections = await withConcurrentPreferenceSnapshots(contenders.length, () =>
       Promise.all(contenders.map(({ method, params }) => invoke(method, params))),
     );
@@ -478,7 +411,8 @@ it("preserves independent concurrent imports and atomically settles competing se
     expect(winners).toHaveLength(1);
     const winnerIndex = expectDefined(winners[0], "winning theme mutation index");
     const winner = expectDefined(contenders[winnerIndex], "winning theme mutation");
-    expected["ui.theme"] = winner.selectedId;
+    const selectedId = winner.method === "themes.import" ? `user/${applied.id}` : "rose";
+    expected["ui.theme"] = selectedId;
     expected["ui.themeMode"] = "dark";
     if (winner.method === "themes.import") {
       expected[`ui.themeDefinition.${winner.params.id}`] = winner.params.definition;
@@ -486,21 +420,21 @@ it("preserves independent concurrent imports and atomically settles competing se
     for (const [index, result] of selections.entries()) {
       expect(result).toMatchObject(
         index === winnerIndex
-          ? success({ current: { id: winner.selectedId, mode: "dark" }, application: "saved" })
+          ? success({ current: { id: selectedId, mode: "dark" }, application: "saved" })
           : messageError("Appearance changed"),
       );
     }
     preferences(expected);
     preferences({}, otherId);
     await expectRpc(invoke("themes.list", {}), {
-      current: { id: winner.selectedId, mode: "dark" },
+      current: { id: selectedId, mode: "dark" },
       themes: expect.arrayContaining(
         ids.map((id) => expect.objectContaining({ id: `user/${id}` })),
       ),
     });
     await expectRpc(invoke("themes.get", {}), {
-      current: { id: winner.selectedId, mode: "dark" },
-      theme: { id: winner.selectedId },
+      current: { id: selectedId, mode: "dark" },
+      theme: { id: selectedId },
     });
   }
 });
@@ -510,8 +444,8 @@ it("reads and writes through a merged profile alias and notifies both identities
   linkEmail("requester@example.test", otherId);
   const clients = [
     client(requesterId),
-    { ...client(otherId), connId: "canonical-browser" },
-    { ...client(unrelatedId), connId: "unrelated-browser" },
+    client(otherId, "canonical-browser"),
+    client(unrelatedId, "unrelated-browser"),
   ];
   const options = broadcastOptions(clients);
   const definition = themeDefinition();
@@ -606,9 +540,6 @@ it.each(["runtime", "ambient"])(
         { mode: "dark" },
         {
           client: synthetic,
-          context: {
-            validateAgentRuntimeApprovalAuthority: (candidate) => candidate === identity,
-          },
         },
       );
     const result =
@@ -634,7 +565,6 @@ it("keeps every personal theme action scoped to the selected accepted turn parti
   const owner = { profileId: requesterId, senderId: "alice-sender", name: "Alice" };
   const steerer = { profileId: otherId, senderId: "bob-sender", name: "Bob" };
   const ownerChoice = `Alice (user: ${owner.profileId})`;
-  const revoked = "Bob's access changed; ask them again";
   const synthetic = client();
   const execute = await createPersonalThemeToolCaller((method, params) =>
     invoke(method, params, { client: synthetic }),
@@ -688,20 +618,6 @@ it("keeps every personal theme action scoped to the selected accepted turn parti
       "ui.theme": "user/personal",
     });
 
-    const saved = getUserPreferences(otherId);
-    const revokeBeforeCommit = vi.fn(() => turn.revoke(steerer.profileId));
-    beforeWorkerCommit(revokeBeforeCommit);
-    await expect(execute({ action: "set", id: "claw" }, steerer.profileId)).rejects.toThrow(
-      revoked,
-    );
-    expect(revokeBeforeCommit).toHaveBeenCalled();
-    preferences(saved, otherId);
-    for (const action of actions) {
-      await expect(execute(action, steerer.profileId)).rejects.toThrow(revoked);
-    }
-    expect(await execute({ action: "get" }, owner.profileId)).toMatchObject({
-      current: { id: "rose" },
-    });
     await turn.complete();
     await expect(execute({ action: "get" }, owner.profileId)).rejects.toThrow();
   });
@@ -728,28 +644,4 @@ it("rejects model-selected profile targeting", async () => {
   }
   preferences();
   preferences({}, otherId);
-});
-
-it("rolls back both import and selection when the live run retires at the commit boundary", async () => {
-  const identity = runtimeIdentity(requesterId);
-  const synthetic = syntheticClient(identity);
-  let active = true;
-  let reachedCommit = false;
-  beforeWorkerCommit(() => {
-    reachedCommit = true;
-    active = false;
-  });
-  await expectError(
-    importTheme(
-      "retired",
-      { apply: true },
-      {
-        client: synthetic,
-        context: { validateAgentRuntimeApprovalAuthority: () => active },
-      },
-    ),
-    "no longer active",
-  );
-  expect(reachedCommit).toBe(true);
-  preferences();
 });

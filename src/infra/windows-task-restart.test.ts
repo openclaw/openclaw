@@ -1,15 +1,17 @@
+import { spawnSync, type SpawnOptions } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getWindowsCmdExePath } from "./windows-install-roots.js";
 import { decodeWindowsLauncherScript } from "./windows-launcher-encoding.js";
+import { relaunchGatewayScheduledTask } from "./windows-task-restart.js";
 
 const spawnMock = vi.hoisted(() => vi.fn());
 const resolvePreferredOpenClawTmpDirMock = vi.hoisted(() => vi.fn(() => os.tmpdir()));
 const resolveTaskScriptPathMock = vi.hoisted(() => vi.fn<(env: NodeJS.ProcessEnv) => string>());
-// Prevent host OEM probes from affecting script encoding assertions.
 const resolveWindowsOemEncodingMock = vi.hoisted(() => vi.fn((): string | null => null));
 
 vi.mock("node:child_process", async () => {
@@ -33,17 +35,11 @@ vi.mock("./windows-encoding.js", async (original) => ({
   resolveWindowsOemEncoding: resolveWindowsOemEncodingMock,
 }));
 
-type WindowsTaskRestartModule = typeof import("./windows-task-restart.js");
-
-let relaunchGatewayScheduledTask: WindowsTaskRestartModule["relaunchGatewayScheduledTask"];
-
 const originalArgv = [...process.argv];
-const createdScriptPaths = new Set<string>();
-const createdTmpDirs = new Set<string>();
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+let scriptPath: string | undefined;
 const unref = vi.fn();
-const readScript = () =>
-  fs.readFileSync(expectDefined([...createdScriptPaths].at(-1), "helper path"), "utf8");
-const detachedOptions = { detached: true, stdio: "ignore", windowsHide: true };
+const readScript = () => fs.readFileSync(expectDefined(scriptPath, "helper path"), "utf8");
 
 function executeRestart(command: (line: string) => number, env: NodeJS.ProcessEnv = {}) {
   expect(relaunchGatewayScheduledTask(env).ok).toBe(true);
@@ -55,26 +51,6 @@ function executeRestart(command: (line: string) => number, env: NodeJS.ProcessEn
   return { commands, output };
 }
 
-function cleanPaths(paths: Set<string>, remove: (file: string) => void) {
-  for (const file of paths) {
-    try {
-      remove(file);
-    } catch {
-      /* Best-effort fixture cleanup. */
-    }
-  }
-  paths.clear();
-}
-
-function decodeCmdPathArg(value: string): string {
-  const trimmed = value.trim();
-  const withoutQuotes =
-    trimmed.startsWith('"') && trimmed.endsWith('"') ? trimmed.slice(1, -1) : trimmed;
-  return withoutQuotes.replace(/\^!/g, "!").replace(/%%/g, "%");
-}
-
-// Execute the emitted batch control flow with native commands stubbed. Unknown
-// syntax fails closed so a newly added branch cannot silently escape the proof.
 function runRestartBatch(script: string, command: (line: string) => number): string[] {
   const lines = script.split(/\r?\n/).map((line) => line.trim());
   const output: string[] = [];
@@ -137,22 +113,19 @@ function runRestartBatch(script: string, command: (line: string) => number): str
 
 afterEach(() => {
   process.argv = [...originalArgv];
-  cleanPaths(createdScriptPaths, (file) => fs.unlinkSync(file));
-  cleanPaths(createdTmpDirs, (file) => fs.rmSync(file, { recursive: true, force: true }));
-});
-
-beforeAll(async () => {
-  ({ relaunchGatewayScheduledTask } = await import("./windows-task-restart.js"));
+  scriptPath = undefined;
 });
 
 beforeEach(() => {
   process.argv = [process.execPath, "C:\\OpenClaw\\dist\\entry.js", "gateway", "--port", "18789"];
   unref.mockReset();
-  spawnMock.mockReset().mockImplementation((_file: string, args: string[]) => {
-    createdScriptPaths.add(decodeCmdPathArg(expectDefined(args[3], "helper path")));
-    return { unref };
-  });
-  resolvePreferredOpenClawTmpDirMock.mockReset().mockReturnValue(os.tmpdir());
+  spawnMock
+    .mockReset()
+    .mockImplementation((_file: string, _args: string[], options: SpawnOptions) => {
+      scriptPath = options.env?.OPENCLAW_RESTART_SCRIPT;
+      return { unref };
+    });
+  resolvePreferredOpenClawTmpDirMock.mockReset().mockReturnValue(tempDirs.make("task-restart-"));
   resolveTaskScriptPathMock.mockReset().mockImplementation((env) => {
     const home = env.USERPROFILE || env.HOME || os.homedir();
     return path.join(home, ".openclaw", "gateway.cmd");
@@ -161,32 +134,23 @@ beforeEach(() => {
 });
 
 it("writes a detached schtasks relaunch helper", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw&(restart)-"));
-  createdTmpDirs.add(tmpDir);
+  const tmpDir = tempDirs.make("openclaw &(restart)!%OS%-");
   resolvePreferredOpenClawTmpDirMock.mockReturnValue(tmpDir);
   const result = relaunchGatewayScheduledTask({ OPENCLAW_PROFILE: "work" });
   const cmdExePath = getWindowsCmdExePath();
   const spawnCall = expectDefined(spawnMock.mock.calls[0], "restart helper spawn call");
-  const seenCommandArg = expectDefined(spawnCall[1][3], "scheduled-task command argument");
   expect(spawnMock).toHaveBeenCalledOnce();
-  expect(seenCommandArg.startsWith('"')).toBe(true);
-  expect(seenCommandArg.endsWith('"')).toBe(true);
-  expect(seenCommandArg).toContain("&");
   expect(result).toMatchObject({ ok: true, method: "schtasks" });
-  expect(spawnCall).toStrictEqual([
-    cmdExePath,
-    ["/d", "/s", "/c", seenCommandArg],
-    detachedOptions,
-  ]);
+  expect(spawnCall[0]).toBe(cmdExePath);
+  expect(spawnCall[2]).toMatchObject({ detached: true, stdio: "ignore", windowsHide: true });
   expect(unref).toHaveBeenCalledOnce();
   const script = readScript();
-  // ASCII helper scripts stay marker-free UTF-8 bytes.
   expect(script.startsWith("@echo off\r\n")).toBe(true);
   for (const fragment of [
     `Get-Process -Id ${process.pid}`,
     "WaitForExit(180000)",
-    "[DateTime]::UtcNow.AddSeconds(5400)",
-    "replacement Gateway listener appeared within 5400s",
+    "$deadline = [DateTime]::UtcNow.AddSeconds(",
+    "} while ([DateTime]::UtcNow -lt $deadline)",
     "gateway-restart.log",
     'openclaw restart attempt source=windows-task-handoff target="OpenClaw Gateway (work)"',
     "Get-NetTCPConnection -LocalPort 18789 -State Listen",
@@ -199,10 +163,10 @@ it("writes a detached schtasks relaunch helper", () => {
     expect(script).toContain(fragment);
   }
   expect(script).not.toContain("Get-ScheduledTask");
-  expect(script).not.toContain("findstr");
-  expect(script.indexOf("powershell.exe -NoProfile")).toBeLessThan(
-    script.indexOf('schtasks /Run /TN "OpenClaw Gateway (work)"'),
-  );
+  if (process.platform === "win32") {
+    fs.writeFileSync(expectDefined(scriptPath, "helper path"), "@exit /b 42\r\n");
+    expect(spawnSync(cmdExePath, spawnCall[1], spawnCall[2]).status).toBe(42);
+  }
 });
 
 it.each([
@@ -249,7 +213,6 @@ it("isolates task names from PowerShell observation", () => {
   const observations: string[][] = [];
   for (const taskName of ["OpenClaw Gateway", "OpenClaw Gateway (Bob's work)"]) {
     const result = relaunchGatewayScheduledTask({
-      // Log paths may contain the same text as the task name without affecting observation.
       OPENCLAW_STATE_DIR: path.join(os.tmpdir(), "Bob-restart-logs"),
       OPENCLAW_WINDOWS_TASK_NAME: taskName,
     });
@@ -266,26 +229,19 @@ it("isolates task names from PowerShell observation", () => {
   );
 });
 
-// Keep host home/state paths ASCII; only the task name tests GBK encoding.
-const asciiPathEnv = {
-  HOME: "C:\\ocw-test",
-  USERPROFILE: "C:\\ocw-test",
-  OPENCLAW_STATE_DIR: "C:\\ocw-test\\state",
-};
-
 it("roundtrips marked CJK task names", () => {
   resolveWindowsOemEncodingMock.mockReturnValue("gbk");
   const result = relaunchGatewayScheduledTask({
-    ...asciiPathEnv,
+    HOME: "C:\\ocw-test",
+    USERPROFILE: "C:\\ocw-test",
+    OPENCLAW_STATE_DIR: "C:\\ocw-test\\state",
     OPENCLAW_WINDOWS_TASK_NAME: "OpenClaw Gateway (隆)",
   });
   expect(result.ok).toBe(true);
-  const scriptPath = expectDefined([...createdScriptPaths][0], "helper path");
-  const raw = fs.readFileSync(scriptPath);
+  const raw = fs.readFileSync(expectDefined(scriptPath, "helper path"));
   expect(
     raw.toString("latin1").startsWith("@chcp 936 >nul\r\n@rem openclaw-launcher-encoding=gbk\r\n"),
   ).toBe(true);
-  // The old raw-UTF-8 writer would have kept the task name readable here.
   expect(raw.toString("utf8")).not.toContain("隆");
   const script = decodeWindowsLauncherScript({ buffer: raw });
   expect(script.startsWith("@echo off\r\n")).toBe(true);

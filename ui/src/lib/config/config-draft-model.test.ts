@@ -1,18 +1,120 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import * as json5Runtime from "../json5-runtime.ts";
+import { configRawForDisplay } from "./config-draft-model.ts";
+import { configSnapshot } from "./config-snapshot.test-support.ts";
 import {
   CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS,
-  createGatewayHarness,
   createConfigServerMock,
   createDeferredSetServerMock,
   createConfigCapabilityHarness,
 } from "./config-test-harness.ts";
-import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
+import { loadHarness, makeSnapshot, mockRequest } from "./config-write.test-support.ts";
+
+async function formEditor(read: () => unknown, properties?: Record<string, unknown>) {
+  const request = mockRequest({
+    "config.get": read,
+    "config.schema": () => ({ schema: { type: "object", properties }, uiHints: {} }),
+    "config.set": (params) => ({
+      config: JSON.parse((params as { raw: string }).raw),
+      hash: "hash-2",
+    }),
+  });
+  const { runtimeConfig } = createConfigCapabilityHarness(request);
+  await Promise.all([
+    runtimeConfig.ensureLoaded(),
+    properties && runtimeConfig.ensureSchemaLoaded(),
+  ]);
+  async function saveForm() {
+    await expect(runtimeConfig.save()).resolves.toBe(true);
+    const submission = request.mock.calls.find(([method]) => method === "config.set")?.[1];
+    expect(submission).toMatchObject({ baseHash: "hash-1", raw: expect.any(String) });
+    return JSON.parse((submission as { raw: string }).raw);
+  }
+  return { runtimeConfig, saveForm };
+}
+
+function validationError(issues: { path: string; message: string }[]) {
+  return new GatewayRequestError({
+    code: "INVALID_REQUEST",
+    message: `invalid config: ${issues.map(({ path, message }) => `${path}: ${message}`).join("; ")}`,
+    details: { issues },
+  });
+}
 
 describe("config draft model", () => {
+  it("keeps scalar form edits bounded before and after autosave replay", async () => {
+    vi.useFakeTimers();
+    const config = {
+      messages: { usageTemplate: "x".repeat(2_500_000) },
+      gateway: { port: 18789 },
+    };
+    const { request, firstSet } = createDeferredSetServerMock();
+    await request("config.apply", { raw: JSON.stringify(config), baseHash: "hash-1" });
+    const firstWriteStarted = deferred();
+    const { runtimeConfig } = createConfigCapabilityHarness((method, params) => {
+      const response = request(method, params);
+      if (method === "config.set") {
+        firstWriteStarted.resolve();
+      }
+      return response;
+    });
+    await runtimeConfig.ensureLoaded();
+    expect(runtimeConfig.state.configForm).toEqual(config);
+    const savedConfig = runtimeConfig.state.configSnapshot?.config;
+    const acknowledged = deferred();
+    const stop = runtimeConfig.subscribe((state) => {
+      if (state.configDraftBaseHash === "hash-3") {
+        acknowledged.resolve();
+      }
+    });
+    const clone = vi.spyOn(globalThis, "structuredClone");
+    const stringify = vi.spyOn(JSON, "stringify");
+
+    try {
+      for (const port of [18790, 18791, 18789]) {
+        clone.mockClear();
+        stringify.mockClear();
+        runtimeConfig.patchForm(["gateway", "port"], port);
+        expect({
+          fullDocumentClones: clone.mock.calls.filter(
+            ([value]) => value !== null && typeof value === "object" && "messages" in value,
+          ).length,
+          fullDocumentSerializations: stringify.mock.calls.filter(
+            ([value]) => value !== null && typeof value === "object" && "messages" in value,
+          ).length,
+        }).toEqual({ fullDocumentClones: 0, fullDocumentSerializations: 0 });
+        expect(runtimeConfig.state.configForm?.gateway).toEqual({ port });
+        expect(runtimeConfig.state.configFormDirty).toBe(port !== 18789);
+        expect(savedConfig?.gateway).toEqual({ port: 18789 });
+        expect(JSON.parse(configRawForDisplay(runtimeConfig.state)).gateway).toEqual({ port });
+      }
+
+      runtimeConfig.patchForm(["gateway", "port"], 18790);
+      const flush = runtimeConfig.flushFormChanges();
+      await firstWriteStarted.promise;
+      runtimeConfig.patchForm(["gateway", "port"], 18791);
+      firstSet.resolve({});
+      await acknowledged.promise;
+
+      const messages = runtimeConfig.state.configForm?.messages;
+      const keys = vi.spyOn(Object, "keys");
+      runtimeConfig.patchForm(["gateway", "port"], 18792);
+      expect(keys.mock.calls.filter(([value]) => value === messages)).toHaveLength(0);
+      keys.mockRestore();
+      expect(runtimeConfig.state.configForm?.gateway).toEqual({ port: 18792 });
+      await expect(flush).resolves.toBe(true);
+      expect(runtimeConfig.state.configSnapshot?.config?.gateway).toEqual({ port: 18792 });
+      expect(runtimeConfig.state.configFormDirty).toBe(false);
+    } finally {
+      stop();
+      runtimeConfig.dispose();
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each([
     { edit: "delete", dispose: false, unavailable: false },
     { edit: "revert", dispose: true, unavailable: true },
@@ -25,18 +127,11 @@ describe("config draft model", () => {
       if (unavailable) {
         vi.spyOn(json5Runtime, "parseJson5Text").mockImplementation(JSON.parse);
         vi.spyOn(json5Runtime, "warmJson5").mockRejectedValue(new Error("Chunk unavailable"));
-        request.mockResolvedValueOnce({
-          config: { count: 1 },
-          raw: '// operator comment\n{"count":1}',
-          hash: "hash-1",
-          valid: true,
-          issues: [],
-        });
+        request.mockResolvedValueOnce(
+          configSnapshot({ count: 1 }, "hash-1", '// operator comment\n{"count":1}'),
+        );
       }
-      const { runtimeConfig } = createConfigCapabilityHarness(
-        request as GatewayBrowserClient["request"],
-      );
-      await runtimeConfig.ensureLoaded();
+      const { runtimeConfig } = await loadHarness(request);
       runtimeConfig.patchForm(["count"], 2);
       await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
       if (edit === "revert") {
@@ -70,10 +165,7 @@ describe("config draft model", () => {
     vi.useFakeTimers();
     const canonical = { count: 2, ui: { prefs: { locale: "fr" } } };
     const { request, submissions, firstSet } = createDeferredSetServerMock(canonical);
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
     runtimeConfig.patchForm(["count"], 2);
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
     runtimeConfig.setRaw(raw);
@@ -101,10 +193,7 @@ describe("config draft model", () => {
       ui: { prefs: { locale: "fr" } },
     };
     const { request, submissions, firstSet } = createDeferredSetServerMock(canonical);
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
     const account = { project_id: "fixture-project", client_email: "before@example.invalid" };
     const path = ["channels", "googlechat", "serviceAccount"];
     runtimeConfig.patchForm(path, account);
@@ -133,49 +222,27 @@ describe("config draft model", () => {
   });
 
   it("config.set serializes schema-coerced form values with the draft base hash", async () => {
-    const submitted: Array<{ method: string; params: unknown }> = [];
-    let configGetCount = 0;
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "config.get") {
-        configGetCount += 1;
-        return {
-          config:
-            configGetCount === 1
-              ? { count: 1, composedCount: 2, enabled: false, tags: [1], label: "ok" }
-              : {},
-          hash: configGetCount === 1 ? "hash-1" : "hash-2",
-          valid: true,
-          issues: [],
-        };
-      }
-      if (method === "config.schema") {
-        return {
-          schema: {
-            type: "object",
-            properties: {
-              count: { type: "number" },
-              composedCount: { type: "number", allOf: [{ minimum: 2 }] },
-              enabled: { type: "boolean" },
-              tags: { type: "array", items: { type: "integer" } },
-              label: { type: "string", minLength: 1 },
-              ownMap: {
-                type: "object",
-                properties: { keep: { type: "boolean" } },
-                additionalProperties: { type: "number" },
-              },
-            },
-          },
-          uiHints: {},
-        };
-      }
-      submitted.push({ method, params });
-      return { config: JSON.parse((params as { raw: string }).raw), hash: "hash-2" };
-    });
-    const client = { request } as unknown as GatewayBrowserClient;
-    const { gateway } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
-
-    await Promise.all([runtimeConfig.ensureLoaded(), runtimeConfig.ensureSchemaLoaded()]);
+    let reads = 0;
+    const { runtimeConfig, saveForm } = await formEditor(
+      () =>
+        ++reads === 1
+          ? makeSnapshot({
+              config: { count: 1, composedCount: 2, enabled: false, tags: [1], label: "ok" },
+            })
+          : makeSnapshot({ config: {}, hash: "hash-2" }),
+      {
+        count: { type: "number" },
+        composedCount: { type: "number", allOf: [{ minimum: 2 }] },
+        enabled: { type: "boolean" },
+        tags: { type: "array", items: { type: "integer" } },
+        label: { type: "string", minLength: 1 },
+        ownMap: {
+          type: "object",
+          properties: { keep: { type: "boolean" } },
+          additionalProperties: { type: "number" },
+        },
+      },
+    );
     runtimeConfig.patchForm(["count"], "42.5");
     runtimeConfig.patchForm(["composedCount"], "8.5");
     runtimeConfig.patchForm(["enabled"], "true");
@@ -188,12 +255,8 @@ describe("config draft model", () => {
       ["__proto__"]: "14",
     });
 
-    await expect(runtimeConfig.save()).resolves.toBe(true);
-    const submission = submitted.find((entry) => entry.method === "config.set");
-    expect(submission?.params).toMatchObject({ baseHash: "hash-1" });
-    const raw = (submission?.params as { raw?: unknown } | undefined)?.raw;
-    expect(typeof raw).toBe("string");
-    expect(JSON.parse(raw as string)).toEqual({
+    const saved = await saveForm();
+    expect(saved).toEqual({
       count: 42.5,
       composedCount: 8.5,
       enabled: true,
@@ -204,104 +267,52 @@ describe("config draft model", () => {
   });
 
   it("removes a restored optional override from config.set while preserving siblings", async () => {
-    const submitted: Array<{ method: string; params: unknown }> = [];
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "config.get") {
-        return {
-          config: { runtime: { keep: true, mode: "custom" } },
-          hash: "hash-1",
-          valid: true,
-          issues: [],
-        };
-      }
-      if (method === "config.schema") {
-        return {
-          schema: {
-            type: "object",
-            properties: {
-              runtime: {
-                type: "object",
-                properties: {
-                  keep: { type: "boolean" },
-                  mode: { type: "string", default: "balanced" },
-                },
-              },
-            },
+    const { runtimeConfig, saveForm } = await formEditor(
+      () => makeSnapshot({ config: { runtime: { keep: true, mode: "custom" } } }),
+      {
+        runtime: {
+          type: "object",
+          properties: {
+            keep: { type: "boolean" },
+            mode: { type: "string", default: "balanced" },
           },
-          uiHints: {},
-        };
-      }
-      submitted.push({ method, params });
-      return { config: JSON.parse((params as { raw: string }).raw), hash: "hash-2" };
-    });
-    const client = { request } as unknown as GatewayBrowserClient;
-    const { gateway } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
-
-    await Promise.all([runtimeConfig.ensureLoaded(), runtimeConfig.ensureSchemaLoaded()]);
+        },
+      },
+    );
     runtimeConfig.removeFormValue(["runtime", "mode"]);
 
-    await expect(runtimeConfig.save()).resolves.toBe(true);
-    const submission = submitted.find((entry) => entry.method === "config.set");
-    const raw = (submission?.params as { raw?: unknown } | undefined)?.raw;
-    expect(typeof raw).toBe("string");
-    expect(JSON.parse(raw as string)).toEqual({ runtime: { keep: true } });
+    const saved = await saveForm();
+    expect(saved).toEqual({ runtime: { keep: true } });
     runtimeConfig.dispose();
   });
 
   it("config.set submits only decimal numeric spellings as numbers", async () => {
-    const submitted: Array<{ method: string; params: unknown }> = [];
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "config.get") {
-        return {
-          config: {},
-          hash: "hash-1",
-          valid: true,
-          issues: [],
-        };
-      }
-      if (method === "config.schema") {
-        return {
-          schema: {
-            type: "object",
-            properties: {
-              hex: { type: "number" },
-              binary: { type: "integer" },
-              explicitPlus: { type: "number" },
-              separator: { type: "number" },
-              nonFinite: { type: "number" },
-              scientific: { type: "number" },
-              decimal: { type: "number" },
-              fractionalInteger: { type: "integer" },
-              unionRadix: { anyOf: [{ type: "integer" }, { type: "string" }] },
-              unionScientific: { anyOf: [{ type: "integer" }, { type: "string" }] },
-              unionDigits: {
-                oneOf: [{ type: "integer" }, { type: "string", pattern: "^[0-9]+$" }],
-              },
-              unionEnum: {
-                anyOf: [
-                  { type: "number", const: 60 },
-                  { type: "string", enum: ["60"] },
-                ],
-              },
-              unionConstOnly: { anyOf: [{ const: "60" }, { type: "number" }] },
-              unionEnumOnly: { oneOf: [{ enum: ["60"] }, { type: "number" }] },
-              unionBooleanConstOnly: {
-                anyOf: [{ const: "true" }, { type: "boolean" }],
-              },
-            },
-          },
-          uiHints: {},
-        };
-      }
-      submitted.push({ method, params });
-      return { config: JSON.parse((params as { raw: string }).raw), hash: "hash-2" };
+    const { runtimeConfig, saveForm } = await formEditor(() => makeSnapshot({ config: {} }), {
+      hex: { type: "number" },
+      binary: { type: "integer" },
+      explicitPlus: { type: "number" },
+      separator: { type: "number" },
+      nonFinite: { type: "number" },
+      scientific: { type: "number" },
+      decimal: { type: "number" },
+      fractionalInteger: { type: "integer" },
+      unionRadix: { anyOf: [{ type: "integer" }, { type: "string" }] },
+      unionScientific: { anyOf: [{ type: "integer" }, { type: "string" }] },
+      unionDigits: {
+        oneOf: [{ type: "integer" }, { type: "string", pattern: "^[0-9]+$" }],
+      },
+      unionEnum: {
+        anyOf: [
+          { type: "number", const: 60 },
+          { type: "string", enum: ["60"] },
+        ],
+      },
+      unionConstOnly: { anyOf: [{ const: "60" }, { type: "number" }] },
+      unionEnumOnly: { oneOf: [{ enum: ["60"] }, { type: "number" }] },
+      unionBooleanConstOnly: {
+        anyOf: [{ const: "true" }, { type: "boolean" }],
+      },
     });
-    const client = { request } as unknown as GatewayBrowserClient;
-    const { gateway } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
-
-    await Promise.all([runtimeConfig.ensureLoaded(), runtimeConfig.ensureSchemaLoaded()]);
     runtimeConfig.patchForm(["hex"], "0x10");
     runtimeConfig.patchForm(["binary"], "0b1010");
     runtimeConfig.patchForm(["explicitPlus"], "+5");
@@ -318,11 +329,8 @@ describe("config draft model", () => {
     runtimeConfig.patchForm(["unionEnumOnly"], "60");
     runtimeConfig.patchForm(["unionBooleanConstOnly"], "true");
 
-    await expect(runtimeConfig.save()).resolves.toBe(true);
-    const submission = submitted.find((entry) => entry.method === "config.set");
-    const raw = (submission?.params as { raw?: unknown } | undefined)?.raw;
-    expect(typeof raw).toBe("string");
-    expect(JSON.parse(raw as string)).toEqual({
+    const saved = await saveForm();
+    expect(saved).toEqual({
       hex: "0x10",
       binary: "0b1010",
       explicitPlus: "+5",
@@ -332,7 +340,6 @@ describe("config draft model", () => {
       decimal: 0.5,
       fractionalInteger: "42.5",
       unionRadix: "0o17",
-      // String-capable unions keep the text input; the Gateway owns constraints.
       unionScientific: "1e5",
       unionDigits: "00123",
       unionEnum: "60",
@@ -344,68 +351,38 @@ describe("config draft model", () => {
   });
 
   it("config.set preserves 64-bit id strings through the form submit roundtrip", async () => {
-    const submitted: Array<{ method: string; params: unknown }> = [];
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "config.get") {
-        return {
-          config: {
-            allowFrom: { discord: ["1048113311314608148", 42] },
-            label: "before",
-          },
-          hash: "hash-1",
-          valid: true,
-          issues: [],
-        };
-      }
-      if (method === "config.schema") {
-        return {
-          schema: {
-            type: "object",
-            properties: {
-              allowFrom: {
-                type: "object",
-                additionalProperties: {
-                  type: "array",
-                  items: {
-                    oneOf: [
-                      {
-                        type: "string",
-                        allOf: [{ pattern: "^[0-9]+$" }],
-                        not: { const: "never" },
-                      },
-                      { type: "number" },
-                    ],
-                  },
+    const { runtimeConfig, saveForm } = await formEditor(
+      () =>
+        makeSnapshot({
+          config: { allowFrom: { discord: ["1048113311314608148", 42] }, label: "before" },
+        }),
+      {
+        allowFrom: {
+          type: "object",
+          additionalProperties: {
+            type: "array",
+            items: {
+              oneOf: [
+                {
+                  type: "string",
+                  allOf: [{ pattern: "^[0-9]+$" }],
+                  not: { const: "never" },
                 },
-              },
-              bigInteger: { type: "integer" },
-              label: { type: "string" },
+                { type: "number" },
+              ],
             },
           },
-          uiHints: {},
-        };
-      }
-      submitted.push({ method, params });
-      return { config: JSON.parse((params as { raw: string }).raw), hash: "hash-2" };
-    });
-    const client = { request } as unknown as GatewayBrowserClient;
-    const { gateway } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
-
-    await Promise.all([runtimeConfig.ensureLoaded(), runtimeConfig.ensureSchemaLoaded()]);
-    // Only the unrelated label is edited; the untouched allowFrom entry must
-    // come back byte-identical instead of collapsing to Number precision.
+        },
+        bigInteger: { type: "integer" },
+        label: { type: "string" },
+      },
+    );
     runtimeConfig.patchForm(["label"], "after");
     runtimeConfig.patchForm(["bigInteger"], "10481133113146081487");
 
-    await expect(runtimeConfig.save()).resolves.toBe(true);
-    const submission = submitted.find((entry) => entry.method === "config.set");
-    const raw = (submission?.params as { raw?: unknown } | undefined)?.raw;
-    expect(typeof raw).toBe("string");
-    expect(JSON.parse(raw as string)).toEqual({
+    const saved = await saveForm();
+    expect(saved).toEqual({
       allowFrom: { discord: ["1048113311314608148", 42] },
-      // Beyond 2^53 an unsafe integer parse must not happen even for pure
-      // integer fields; the string is kept for the gateway to reject loudly.
       bigInteger: "10481133113146081487",
       label: "after",
     });
@@ -413,32 +390,21 @@ describe("config draft model", () => {
   });
 
   it("config.set stages inherited agent overrides and the default through the public capability", async () => {
-    const submitted: Array<{ method: string; params: unknown }> = [];
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "config.get") {
-        return {
-          sourceConfig: {
-            agents: {
-              ownership: "explicit",
-              defaults: { systemAgent: { agentId: "reviewer" } },
-              entries: {
-                MAIN: {},
-                reviewer: {},
-              },
-            },
+    const { runtimeConfig, saveForm } = await formEditor(() => ({
+      hash: "hash-1",
+      valid: true,
+      issues: [],
+      sourceConfig: {
+        agents: {
+          ownership: "explicit",
+          defaults: { systemAgent: { agentId: "reviewer" } },
+          entries: {
+            MAIN: {},
+            reviewer: {},
           },
-          hash: "hash-1",
-          valid: true,
-          issues: [],
-        };
-      }
-      submitted.push({ method, params });
-      return { config: JSON.parse((params as { raw: string }).raw), hash: "hash-2" };
-    });
-    const client = { request } as unknown as GatewayBrowserClient;
-    const { gateway } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
-    await runtimeConfig.ensureLoaded();
+        },
+      },
+    }));
 
     const newAgent = runtimeConfig.agentEntry("new-agent", { ensure: true });
     expect(newAgent).toEqual({
@@ -447,7 +413,7 @@ describe("config draft model", () => {
     });
     runtimeConfig.patchForm([...newAgent!.path, "model"], "openai/gpt-5.4");
     expect(runtimeConfig.stageDefaultAgent("main")).toBe(true);
-    expect(runtimeConfig.state.configForm).toEqual({
+    const expected = {
       agents: {
         ownership: "explicit",
         defaults: { systemAgent: { agentId: "MAIN" } },
@@ -457,25 +423,11 @@ describe("config draft model", () => {
           "new-agent": { model: "openai/gpt-5.4" },
         },
       },
-    });
-    await expect(runtimeConfig.save()).resolves.toBe(true);
-    const raw = (
-      submitted.find((entry) => entry.method === "config.set")?.params as
-        | { raw?: unknown }
-        | undefined
-    )?.raw;
-    expect(JSON.parse(String(raw))).toEqual({
-      agents: {
-        ownership: "explicit",
-        defaults: { systemAgent: { agentId: "MAIN" } },
-        entries: {
-          MAIN: {},
-          reviewer: {},
-          "new-agent": { model: "openai/gpt-5.4" },
-        },
-      },
-    });
-    expect(JSON.parse(String(raw)).agents).not.toHaveProperty("list");
+    };
+    expect(runtimeConfig.state.configForm).toEqual(expected);
+    const saved = await saveForm();
+    expect(saved).toEqual(expected);
+    expect(saved.agents).not.toHaveProperty("list");
     runtimeConfig.dispose();
   });
 
@@ -490,10 +442,7 @@ describe("config draft model", () => {
           }
         : {},
     );
-    const client = { request } as unknown as GatewayBrowserClient;
-    const { gateway } = createGatewayHarness(client);
-    const runtimeConfig = createRuntimeConfigCapability(gateway);
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
 
     expect(runtimeConfig.agentEntry("__proto__", { ensure: true })).toBeNull();
     expect(runtimeConfig.agentEntry(" ", { ensure: true })).toBeNull();
@@ -510,11 +459,7 @@ describe("config draft model", () => {
       path: `models.providers.${providerId}.models.3.name`,
       message: "Invalid model name",
     };
-    const rejection = new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: `invalid config: ${issue.path}: ${issue.message}`,
-      details: { issues: [issue] },
-    });
+    const rejection = validationError([issue]);
     const config = {
       models: {
         providers: {
@@ -524,19 +469,15 @@ describe("config draft model", () => {
         },
       },
     };
-    const request = vi.fn(async (method: string) => {
-      if (method === "config.get") {
-        return { config, raw: JSON.stringify(config), hash: "hash-1", valid: true, issues: [] };
-      }
-      if (method === "config.set" || method === "config.apply") {
-        throw rejection;
-      }
-      return {};
+    const fail = () => {
+      throw rejection;
+    };
+    const request = mockRequest({
+      "config.get": () => configSnapshot(config),
+      "config.set": fail,
+      "config.apply": fail,
     });
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
     expect(runtimeConfig.state.configSchema).toBeNull();
 
     await expect(runtimeConfig.apply()).resolves.toBe(false);
@@ -569,23 +510,13 @@ describe("config draft model", () => {
         },
       },
     };
-    const request = vi.fn(async (method: string) => {
-      if (method === "config.get") {
-        return { config, raw: JSON.stringify(config), hash: "hash-1", valid: true, issues: [] };
-      }
-      if (method === "config.set") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: `invalid config: ${issue.path}: ${issue.message}`,
-          details: { issues: [issue] },
-        });
-      }
-      return {};
+    const request = mockRequest({
+      "config.get": () => configSnapshot(config),
+      "config.set": () => {
+        throw validationError([issue]);
+      },
     });
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
     runtimeConfig.patchForm(["models", "providers", "a", "models", 3, "name"], "");
 
     await expect(runtimeConfig.save()).resolves.toBe(false);
@@ -605,24 +536,13 @@ describe("config draft model", () => {
       foo: { items: { "0": { name: "Record" } } },
       items: [{ name: "Array" }],
     };
-    const request = vi.fn(async (method: string) => {
-      if (method === "config.get") {
-        return { config, raw: JSON.stringify(config), hash: "hash-1", valid: true, issues: [] };
-      }
-      if (method === "config.set") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message:
-            "invalid config: foo.items.0.name: Invalid numeric record; items.0.name: Invalid array item",
-          details: { issues },
-        });
-      }
-      return {};
+    const request = mockRequest({
+      "config.get": () => configSnapshot(config),
+      "config.set": () => {
+        throw validationError(issues);
+      },
     });
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
     runtimeConfig.patchForm(["items", 0, "name"], "");
 
     await expect(runtimeConfig.save()).resolves.toBe(false);
@@ -649,25 +569,12 @@ describe("config draft model", () => {
         },
       },
     };
-    const request = vi.fn((method: string) => {
-      if (method === "config.get") {
-        return Promise.resolve({
-          config,
-          raw: JSON.stringify(config),
-          hash: "hash-1",
-          valid: true,
-          issues: [],
-        });
-      }
-      if (method === "config.set" || method === "config.apply") {
-        return pendingWrite.promise;
-      }
-      return Promise.resolve({});
+    const request = mockRequest({
+      "config.get": () => configSnapshot(config),
+      "config.set": () => pendingWrite.promise,
+      "config.apply": () => pendingWrite.promise,
     });
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
 
     const write = runtimeConfig.apply();
     expect(request).toHaveBeenCalledWith("config.apply", expect.any(Object));
@@ -675,13 +582,7 @@ describe("config draft model", () => {
     runtimeConfig.patchForm(["models", "providers", "a"], {
       models: [{}, {}, {}, { models: [{}, {}, {}, { name: "Overlapping provider" }] }],
     });
-    pendingWrite.reject(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: `invalid config: ${issue.path}: ${issue.message}`,
-        details: { issues: [issue] },
-      }),
-    );
+    pendingWrite.reject(validationError([issue]));
     await expect(write).resolves.toBe(false);
 
     expect(runtimeConfig.state.lastError).toBe(
@@ -693,16 +594,12 @@ describe("config draft model", () => {
   it("refuses form patches while an unparseable raw draft is pending", async () => {
     vi.useFakeTimers();
     const server = createConfigServerMock();
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      server.request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(server.request);
 
     const brokenRaw = '{\n  "count": broken';
     runtimeConfig.setRaw(brokenRaw);
     runtimeConfig.patchForm(["count"], 7);
 
-    // The raw draft stays authoritative; the form edit is rejected loudly.
     expect(runtimeConfig.state.configRaw).toBe(brokenRaw);
     expect(runtimeConfig.state.configFormMode).toBe("raw");
     expect(runtimeConfig.state.configAutoSaveStatus).toBe("error");
@@ -717,13 +614,7 @@ describe("config draft model", () => {
     let setCalls = 0;
     const request = vi.fn(async (method: string) => {
       if (method === "config.get") {
-        return {
-          config: { count: 1 },
-          raw: '{\n  "count": 1\n}\n',
-          hash: "hash-1",
-          valid: true,
-          issues: [],
-        };
+        return configSnapshot({ count: 1 }, "hash-1", '{\n  "count": 1\n}\n');
       }
       if (method === "config.set") {
         setCalls += 1;
@@ -731,16 +622,12 @@ describe("config draft model", () => {
       }
       return {};
     });
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(request);
 
     runtimeConfig.patchForm(["count"], 2);
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS);
     expect(runtimeConfig.state.configAutoSaveStatus).toBe("error");
 
-    // Reverting to the original makes the failure moot.
     runtimeConfig.setRaw(runtimeConfig.state.configRawOriginal);
     expect(runtimeConfig.state.configForm).toEqual({ count: 1 });
     expect(runtimeConfig.state.configFormDirty).toBe(false);
@@ -754,16 +641,11 @@ describe("config draft model", () => {
   it("refuses apply while a raw draft is dirty", async () => {
     vi.useFakeTimers();
     const server = createConfigServerMock();
-    const { runtimeConfig } = createConfigCapabilityHarness(
-      server.request as GatewayBrowserClient["request"],
-    );
-    await runtimeConfig.ensureLoaded();
+    const { runtimeConfig } = await loadHarness(server.request);
 
     runtimeConfig.setRaw('{\n  "count": 9\n}\n');
     await expect(runtimeConfig.apply()).resolves.toBe(false);
 
-    // Raw stays explicit-save-only: nothing was written, the user is told to
-    // resolve the raw draft first.
     expect(server.submissions).toHaveLength(0);
     expect(runtimeConfig.state.configAutoSaveStatus).toBe("error");
     expect(runtimeConfig.state.lastError).toContain("Raw editor");

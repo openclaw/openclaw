@@ -5,15 +5,18 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { PresenceEntry } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context-types.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import {
   createInitialDevicesState,
   type DevicesPageDataState,
 } from "../../lib/nodes/page-operations.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
+import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import {
   deviceSystemInfo,
   deviceDesktopEnvironments,
 } from "../../test-helpers/devices-fixtures.ts";
+import { openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
 import { createModalDialogTestFixture } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -47,24 +50,20 @@ export function gatewaySnapshot(
   connected = true,
   methods: string[] = [],
   scopes = ["operator.read", "operator.pairing"],
+  roleAllowsAdmin?: boolean,
 ): ApplicationGatewaySnapshot {
-  return {
+  return createApplicationGatewaySnapshot({
     client,
     phase: connected ? "connected" : "reconnecting",
-    offlineStable: false,
-    canvasPluginSurfaceUrl: null,
-    assistantAgentId: null,
     sessionKey: "main",
-    lastError: null,
-    lastErrorCode: null,
     hello: {
       type: "hello-ok",
       protocol: 1,
-      auth: { role: "operator", scopes },
+      auth: { role: "operator", scopes, roleAllowsAdmin },
       features: { methods },
       snapshot: { presence: [gatewayPresence] },
     },
-  } as ApplicationGatewaySnapshot;
+  }) as ApplicationGatewaySnapshot;
 }
 
 export function gatewayFixture(initial: ApplicationGatewaySnapshot) {
@@ -109,7 +108,7 @@ export function gatewayFixture(initial: ApplicationGatewaySnapshot) {
 export function mountPage(
   fixture: ReturnType<typeof gatewayFixture>,
   initial: Partial<DevicesPageDataState> = {},
-  routeOverride?: Partial<DevicesRouteData>,
+  routeOverride?: Partial<DevicesRouteData> | null,
   runtimeConfig?: ApplicationContext["runtimeConfig"],
 ) {
   const snapshot = fixture.source.snapshot;
@@ -126,9 +125,14 @@ export function mountPage(
     ...routeOverride,
   };
   const [currentGateway, setGateway] = createSignal(fixture.source);
-  const [presentation, setPresentation] = createSignal({ routeData });
+  const [presentation, setPresentation] = createSignal<{ routeData: DevicesRouteData | undefined }>(
+    {
+      routeData: routeOverride === null ? undefined : routeData,
+    },
+  );
   const configListeners = new Set<() => void>();
   const reloadConfig = vi.fn(async () => undefined);
+  const refreshConfig = vi.fn(async () => undefined);
   const router = createRouter({
     routes: [
       definePage({ id: "devices", path: "/devices", component: () => ({}) }),
@@ -142,7 +146,12 @@ export function mountPage(
     basePath: "",
     router,
     runtimeConfig: runtimeConfig ?? {
+      get canPatch() {
+        return canCallGatewayMethod(fixture.source.snapshot, "config.patch", "operator.admin");
+      },
       state: { configSnapshot: {}, configForm: {}, configLoading: false, configFormMode: "form" },
+      ensureLoaded: async () => undefined,
+      refresh: refreshConfig,
       subscribe: (listener: () => void) => {
         configListeners.add(listener);
         return () => configListeners.delete(listener);
@@ -177,6 +186,7 @@ export function mountPage(
     container,
     config: context.runtimeConfig.state,
     reloadConfig,
+    refreshConfig,
     publishConfig: () => configListeners.forEach((listener) => listener()),
     router,
     dispose,
@@ -243,21 +253,15 @@ export async function selectEntryAction(
   action: string,
   name = "MacBook Pro",
 ) {
-  // Let initial native readiness settle before keeping an interactive row reference.
   await waitForSolid(() => expect(container.textContent).toContain(name));
+  openDeviceDisclosures(container);
+  const selector = `[data-device-action="${action}"]`;
   const row = [...container.querySelectorAll(".device-entry")].find(
-    (entry) => entry.querySelector(".settings-row__title")?.textContent === name,
+    (entry) =>
+      entry.querySelector(".settings-row__title")?.textContent === name &&
+      entry.querySelector(selector) !== null,
   );
-  const trigger = expectDefined(
-    row?.querySelector<HTMLButtonElement>(".device-entry__menu-trigger"),
-    "device actions trigger",
-  );
-  trigger.click();
-  await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"));
-  expectDefined(
-    row?.querySelector<HTMLButtonElement>(`[role="menuitem"][data-value="${action}"]`),
-    `device action ${action}`,
-  ).click();
+  expectDefined(row?.querySelector<HTMLButtonElement>(selector), `device action ${action}`).click();
   await Promise.resolve();
   flush();
 }
@@ -277,6 +281,7 @@ export function mountPaired(request: Parameters<typeof clientFor>[0]) {
     devicesList: { paired: [pairedDevice], pending: [] },
     nodes: [{ nodeId: "node-1", displayName: "Office Mac" }],
   });
+  openDeviceDisclosures(page.container);
   return { ...page, fixture, client };
 }
 
@@ -301,7 +306,7 @@ export function setupDevicesPageFixtures() {
   beforeEach(() => {
     dialogs = createModalDialogTestFixture((modal) => {
       const acknowledge = modal.querySelector<HTMLButtonElement>(
-        ".exec-approval-actions button[autofocus]",
+        "openclaw-modal-actions button[autofocus]",
       );
       if (acknowledge) {
         acknowledge.click();

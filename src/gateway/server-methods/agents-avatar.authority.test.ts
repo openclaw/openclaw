@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   isolatedAssistant,
   isolatedCompletionMocks as completion,
@@ -7,7 +7,9 @@ import {
 } from "../../agents/isolated-completion.test-support.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createGardenKeeperDesign } from "../avatar-design.test-support.js";
 import { agentAvatarGenerateHandler } from "./agents-avatar.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
 const utility = vi.hoisted(() => ({ prepare: vi.fn(), provider: vi.fn(), route: vi.fn() }));
@@ -24,14 +26,7 @@ vi.mock("../../agents/isolated-completion-route.js", () => ({
 const cfg: OpenClawConfig = {
   agents: { defaults: { model: { primary: "test-provider/allowed" } } },
 };
-const design = {
-  version: 1,
-  id: "garden-keeper",
-  name: "Garden Keeper",
-  description: "A gardener with a sprout.",
-  palette: { shell: "#87b891", claw: "#5b9471", glint: "#fff0b3" },
-  layers: { back: "", left_prop: "", right_prop: "", shell_overlay: "", accessory: "" },
-};
+const design = createGardenKeeperDesign("A gardener with a sprout.", "");
 
 beforeEach(() => {
   resetIsolatedCompletionTestState();
@@ -65,20 +60,18 @@ beforeEach(() => {
 
 function operator() {
   let allowed = true;
-  const authority = createAdmittedRunOperatorAuthority({
-    profileId: "avatar-operator",
-    scopes: ["operator.admin"],
-    assertCurrent: () => {},
-    get modelPolicy() {
-      return prepareOperatorModelPolicy({
-        cfg,
-        policy: { allow: allowed ? ["test-provider/allowed"] : [] },
-        manifestPlugins: [],
+  return {
+    get authority() {
+      return createTestOperatorAuthority({
+        profileId: "avatar-operator",
+        scopes: ["operator.admin"],
+        modelPolicy: prepareOperatorModelPolicy({
+          cfg,
+          policy: { allow: allowed ? ["test-provider/allowed"] : [] },
+          manifestPlugins: [],
+        }),
       });
     },
-  });
-  return {
-    authority,
     revokeModel: () => {
       allowed = false;
     },
@@ -105,33 +98,16 @@ async function generate(
   return respond;
 }
 
-it("returns a preview through the real handler and isolated completion owner", async () => {
-  const dispatch = vi.fn(async () => ({
-    assistant: {
-      ...isolatedAssistant([{ type: "text", text: JSON.stringify(design) }]),
-      provider: "test-provider",
-      model: "allowed",
-    },
-  }));
-  utility.route.mockResolvedValue({
-    selection: {
-      selectedHarnessId: "test-harness",
-      harness: { id: "test-harness", runIsolatedCompletionV2: dispatch },
-    },
-  });
-  const respond = await generate(operator().authority);
-  expect(dispatch).toHaveBeenCalledOnce();
-  expect(respond).toHaveBeenCalledWith(
-    true,
-    expect.objectContaining({ name: "Garden Keeper", svg: expect.stringContaining("<svg") }),
-    undefined,
-  );
-});
-
 it.each(["device", "model"] as const)(
-  "does not dispatch to the provider after %s authority is revoked during route preparation",
+  "retains the device fence and admitted model policy during route preparation (%s)",
   async (kind) => {
-    const dispatch = vi.fn();
+    const dispatch = vi.fn(async () => ({
+      assistant: {
+        ...isolatedAssistant([{ type: "text", text: JSON.stringify(design) }]),
+        provider: "test-provider",
+        model: "allowed",
+      },
+    }));
     const access = operator();
     let deviceCurrent = true;
     let firstRoute = true;
@@ -152,21 +128,26 @@ it.each(["device", "model"] as const)(
       };
     });
     const respond = await generate(access.authority, () => deviceCurrent);
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: kind === "device" ? "UNAVAILABLE" : "FORBIDDEN",
-      }),
-    );
-    expect(dispatch).not.toHaveBeenCalled();
+    if (kind === "device") {
+      expectRpcError(respond, { code: "UNAVAILABLE" });
+      expect(dispatch).not.toHaveBeenCalled();
+    } else {
+      expectRpcResult(
+        respond,
+        expect.objectContaining({ name: "Garden Keeper", svg: expect.stringContaining("<svg") }),
+      );
+      expect(dispatch).toHaveBeenCalledOnce();
+      expectRpcError(await generate(access.authority), { code: "FORBIDDEN" });
+      expect(dispatch).toHaveBeenCalledOnce();
+    }
   },
 );
 
-it("does not retry or publish after model access is revoked during the first completion", async () => {
+it("does not retry or publish after device authority is revoked during the first completion", async () => {
   const access = operator();
+  let deviceCurrent = true;
   const dispatch = vi.fn(async () => {
-    access.revokeModel();
+    deviceCurrent = false;
     return {
       assistant: {
         ...isolatedAssistant([{ type: "text", text: "invalid design" }]),
@@ -181,11 +162,7 @@ it("does not retry or publish after model access is revoked during the first com
       harness: { id: "test-harness", runIsolatedCompletionV2: dispatch },
     },
   });
-  const respond = await generate(access.authority);
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "FORBIDDEN" }),
-  );
+  const respond = await generate(access.authority, () => deviceCurrent);
+  expectRpcError(respond, { code: "UNAVAILABLE" });
   expect(dispatch).toHaveBeenCalledOnce();
 });

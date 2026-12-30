@@ -1,6 +1,39 @@
 import { expect, it } from "vitest";
-import { resolveSelectedNodeTestRunner } from "../../scripts/lib/ci-node-test-capacity.mts";
+import {
+  resolveBoatNodeJobBudget,
+  resolveSelectedNodeTestRunner,
+} from "../../scripts/lib/ci-node-test-capacity.mts";
 import type { CompactNodeTestShard } from "../../scripts/lib/ci-node-test-plan.mts";
+
+it("paces Boat starts across the day and preserves included headroom", () => {
+  const limits = {
+    canStart: true,
+    starts: {
+      day: { limit: 2400, used: 0, remaining: 2400 },
+      hour: { limit: 600, used: 0, remaining: 600 },
+      minute: { limit: 90, used: 0, remaining: 90 },
+    },
+  };
+  expect(resolveBoatNodeJobBudget(limits)).toBe(20);
+  limits.starts.hour.used = 75;
+  expect(resolveBoatNodeJobBudget(limits)).toBe(5);
+  limits.starts.hour.used = 80;
+  expect(resolveBoatNodeJobBudget(limits)).toBe(0);
+  limits.starts.hour.used = 0;
+  limits.starts.day.used = 1918;
+  expect(resolveBoatNodeJobBudget(limits)).toBe(2);
+  limits.starts.day.used = 1920;
+  expect(resolveBoatNodeJobBudget(limits)).toBe(0);
+  limits.starts.day.used = 5610;
+  limits.starts.day.remaining = 0;
+  expect(resolveBoatNodeJobBudget(limits)).toBe(0);
+});
+
+it("uses no Boat starts when quota or account readiness is unknown", () => {
+  expect(resolveBoatNodeJobBudget({})).toBe(0);
+  expect(resolveBoatNodeJobBudget({ canStart: false })).toBe(0);
+  expect(resolveBoatNodeJobBudget({ canStart: true, starts: {} })).toBe(0);
+});
 
 function selectedCliJob(
   family = "cli",
@@ -29,76 +62,77 @@ const qualifiedCoreSelections = [
   { family: "gateway-core", target: "src/gateway/mcp-app-extension-runtime.test.ts" },
   { family: "agents-core", target: "src/agents/cli-runner.helpers.test.ts" },
 ];
-const serialFamilies = ["cli", "gateway-client", "gateway-server", "agents-embedded-agent"];
-const isolatedTarget =
-  "src/agents/embedded-agent-runner/run/attempt.llm-boundary.cache-stability.test.ts";
+const qualifiedIsolatedSelections = [
+  "src/agents/embedded-agent-runner/run/attempt.llm-boundary.cache-stability.test.ts",
+  "src/gateway/client-callsites.guard.test.ts",
+].map((target) => ({ family: "unit-fast-isolated", target }));
 
 function selectedCoreJob(selection: (typeof qualifiedCoreSelections)[number]) {
   return selectedCliJob(selection.family, [selection.target]);
 }
 
-it("right-sizes qualified serial selections while retaining parallel capacity and scope", () => {
-  const selections = [
-    {
-      family: "agents-embedded-agent",
-      target: "src/agents/embedded-agent-runner/effective-tool-policy.test.ts",
-    },
-    { family: "gateway-client", target: "src/gateway/client-callsites.guard.test.ts" },
-    ...qualifiedCoreSelections,
-  ];
-  const job = selectedCliJob();
-  job.groups = selections.map(({ family, target }) => {
-    const group = selectedCliJob(family, [target]).groups[0]!;
-    group.shard_name = family;
-    return group;
-  });
-  for (const planConcurrency of [1, 2]) {
-    job.planConcurrency = planConcurrency;
-    const before = structuredClone(job);
-    for (const backend of [undefined, "blacksmith", "hybrid"]) {
-      expect(resolveSelectedNodeTestRunner(job, backend)).toBe(
-        planConcurrency === 1 ? "blacksmith-16vcpu-ubuntu-2404" : "blacksmith-32vcpu-ubuntu-2404",
-      );
-      expect(job).toEqual(before);
+it.each([...qualifiedCoreSelections, ...qualifiedIsolatedSelections])(
+  "retains 32-class capacity for unqualified $family siblings",
+  (selection) => {
+    for (const includePatterns of [
+      [selection.target, "src/unqualified.test.ts"],
+      ["src/unqualified.test.ts"],
+    ]) {
+      const job = selectedCoreJob(selection);
+      job.groups[0]!.includePatterns = includePatterns;
+      expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe(job.runner);
     }
-  }
+  },
+);
+
+it("retains capacity when one of several groups is unqualified", () => {
+  const job = selectedCliJob();
+  job.groups.push({ ...job.groups[0]!, configs: ["test/vitest/vitest.tooling.config.ts"] });
+  expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe(job.runner);
+});
+
+it("retains capacity for mixed configs after moving the callsite guard to the fast lane", () => {
+  const job = selectedCliJob("gateway-core", [
+    "src/gateway/mcp-app-extension-runtime.test.ts",
+    "src/gateway/client-callsites.guard.test.ts",
+  ]);
+  job.groups[0]!.configs.push("test/vitest/vitest.gateway-client.config.ts");
+  expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe(job.runner);
 });
 
 it.each([
-  ...qualifiedCoreSelections.map((selection) =>
-    Object.assign({ placements: ["same", "separate", "replacement"] }, selection),
+  { family: "cli", mode: undefined, targets: undefined },
+  { family: "gateway-server", mode: "hybrid", targets: undefined },
+  { family: "agents-embedded-agent", mode: "pinned", targets: undefined },
+  ...qualifiedCoreSelections.map(({ family, target }) => ({
+    family,
+    mode: "hybrid",
+    targets: [target],
+  })),
+  ...qualifiedIsolatedSelections.flatMap(({ family, target }) =>
+    ["hybrid", "pinned", "inherited"].map((mode) => ({ family, mode, targets: [target] })),
   ),
-  { family: "unit-fast-isolated", target: isolatedTarget, placements: ["same", "separate"] },
-])("retains 32-class capacity for unqualified $family siblings", (selection) => {
-  for (const placement of selection.placements) {
-    const job = selectedCoreJob(selection);
-    const group = job.groups[0]!;
-    const sibling = "src/unqualified.test.ts";
-    if (placement === "same") {
-      group.includePatterns!.push(sibling);
-    } else if (placement === "separate") {
-      job.groups.push({ ...group, includePatterns: [sibling] });
-    } else {
-      group.includePatterns = [sibling];
+])(
+  "uses 16-class capacity for qualified $family selections ($mode)",
+  ({ mode, family, targets }) => {
+    const job = selectedCliJob(family, targets);
+    if (mode === "pinned") {
+      delete job.groups[0]!.fallbackMaxWorkers;
+      job.groups[0]!.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
+    } else if (mode === "inherited") {
+      delete job.groups[0]!.fallbackMaxWorkers;
+      job.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
     }
-    expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe(job.runner);
-  }
-});
-
-it.each(
-  [undefined, "blacksmith", "hybrid", "pinned"].flatMap((mode) =>
-    serialFamilies.map((family) => ({ mode, family })),
-  ),
-)("uses 16-class capacity for two-file $family selections ($mode)", ({ mode, family }) => {
-  const job = selectedCliJob(family);
-  if (mode === "pinned") {
-    delete job.groups[0]!.fallbackMaxWorkers;
-    job.groups[0]!.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
-  }
-  expect(resolveSelectedNodeTestRunner(job, mode === "pinned" ? "hybrid" : mode)).toBe(
-    "blacksmith-16vcpu-ubuntu-2404",
-  );
-});
+    const before = structuredClone(job);
+    expect(
+      resolveSelectedNodeTestRunner(
+        job,
+        mode === "pinned" || mode === "inherited" ? "hybrid" : mode,
+      ),
+    ).toBe("blacksmith-16vcpu-ubuntu-2404");
+    expect(job).toEqual(before);
+  },
+);
 
 type Group = CompactNodeTestShard["groups"][number];
 it.each<[string, Partial<CompactNodeTestShard>, Partial<Group>]>([
@@ -107,6 +141,11 @@ it.each<[string, Partial<CompactNodeTestShard>, Partial<Group>]>([
   ["dist preparation", {}, { requiresDist: true }],
   ["memory floor", {}, { minTotalMemoryBytes: 28 * 1024 ** 3 }],
   ["explicit large anchor", {}, { runner: "blacksmith-32vcpu-ubuntu-2404" }],
+  [
+    "explicit wide group pin despite a narrow job cap",
+    { env: { OPENCLAW_VITEST_MAX_WORKERS: "2" } },
+    { env: { OPENCLAW_VITEST_MAX_WORKERS: "4" } },
+  ],
   ["wider worker allowance", {}, { includePatterns: ["first", "second", "third"] }],
   ["whole-config inventory", {}, { includePatterns: undefined }],
   [
@@ -121,46 +160,13 @@ it.each<[string, Partial<CompactNodeTestShard>, Partial<Group>]>([
     {},
     { env: { OPENCLAW_VITEST_MAX_WORKERS: "4" } },
   ],
-  [
-    "resource-gated tooling inventory",
-    {},
-    {
-      configs: ["test/vitest/vitest.tooling.config.ts"],
-      includePatterns: ["test/scripts/vitest-worker-artifacts.ci.test.ts"],
-      env: { OPENCLAW_VITEST_MAX_WORKERS: "2" },
-    },
-  ],
 ])("retains 32-class capacity for %s", (_reason, jobOverrides, groupOverrides) => {
-  for (const job of [selectedCliJob(), ...qualifiedCoreSelections.map(selectedCoreJob)]) {
-    Object.assign(job, jobOverrides);
-    Object.assign(job.groups[0]!, groupOverrides);
-    expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe("blacksmith-32vcpu-ubuntu-2404");
-  }
-});
-
-it("retains 32-class capacity for an unqualified sibling in a mixed selected job", () => {
-  for (const job of [selectedCliJob(), ...qualifiedCoreSelections.map(selectedCoreJob)]) {
-    job.groups[0]!.configs = ["test/vitest/vitest.agents-embedded-agent.config.ts"];
-    job.groups.push({
-      ...job.groups[0]!,
-      shard_name: "agentic-agents-embedded-run",
-      configs: ["test/vitest/vitest.agents-embedded-agent-run.config.ts"],
-      includePatterns: [
-        "src/agents/embedded-agent-runner/run/attempt-transcript-helpers.presence.test.ts",
-      ],
-    });
-    expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe("blacksmith-32vcpu-ubuntu-2404");
-  }
+  const job = Object.assign(selectedCliJob(), jobOverrides);
+  Object.assign(job.groups[0]!, groupOverrides);
+  expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe("blacksmith-32vcpu-ubuntu-2404");
 });
 
 it("retains hosted placement", () => {
-  for (const job of [selectedCliJob(), ...qualifiedCoreSelections.map(selectedCoreJob)]) {
-    expect(resolveSelectedNodeTestRunner(job, "github")).toBe(job.runner);
-  }
-});
-
-it("uses 16-class capacity for the qualified isolated LLM boundary selection", () => {
-  const job = selectedCliJob("unit-fast-isolated", [isolatedTarget]);
-  job.groups[0]!.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
-  expect(resolveSelectedNodeTestRunner(job, "hybrid")).toBe("blacksmith-16vcpu-ubuntu-2404");
+  const job = selectedCliJob();
+  expect(resolveSelectedNodeTestRunner(job, "github")).toBe(job.runner);
 });

@@ -12,10 +12,10 @@ import {
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import {
-  createAdmittedRunOperatorAuthority,
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { registerPendingAgentQuestion } from "../../harness/gateway-question.js";
 import { withPreparedEmbeddedRunToolAuthority } from "../../harness/tool-authority.runtime.js";
 import { prepareOperatorModelPolicy } from "../../operator-model-policy.js";
@@ -38,31 +38,32 @@ type QuestionDispatcher = Extract<
   { version: 2 }
 >;
 
-/** Uses the owning stream suite's real registration and session lifecycle. */
 export function registerReplyPromotionTests() {
   it.each([
-    "required",
-    "result-required",
-    "collaborative-required",
-    "collaborative-result-required",
-    "hidden",
-    "closed",
-    "wrong-authority",
+    ["required", "required", undefined],
+    ["result-required", "result-required", undefined],
+    ["collaborative-required", "required", undefined],
+    ["collaborative-result-required", "result-required", undefined],
+    ["automatic", "required", undefined],
+    ["automatic-optional", "optional", undefined],
+    ["hidden", "required", "input_visibility_mismatch"],
+    ["closed", "required", "injection_unavailable"],
+    ["wrong-authority", "required", "tool_authority_mismatch"],
   ] as const)(
     "adopts the human reply obligation only with real session acceptance: %s",
-    async (scenario) => {
+    async (scenario, expectation, rejection) => {
       const runId = `human-reply-${scenario}`;
       const sessionId = `session-${runId}`;
       const sessionKey = "agent:main:synthetic-human-reply";
       const collaborative = scenario.startsWith("collaborative-");
+      const resolvedExpectation = scenario === "automatic" ? "result-required" : expectation;
       const config = { session: { store: "/synthetic-workspace/sessions.sqlite" } };
       const operator = (profileId: string) =>
-        createAdmittedRunOperatorAuthority({
+        createTestOperatorAuthority({
           profileId,
           scopes: ["operator.read", "operator.write"],
           gatewayAccessGrant: null,
           modelPolicy: prepareOperatorModelPolicy({ cfg: config, policy: {} }),
-          assertCurrent() {},
         });
       const admission = prepareAgentRunAdmission({
         cfg: {},
@@ -115,7 +116,6 @@ export function registerReplyPromotionTests() {
           },
           undefined,
           async (preparedAttempt) => {
-            expect(preparedAttempt.replyOperation).toBe(operation);
             const { session } = await createTestSession();
             const firstRequest = createDeferredCore();
             const held = holdAssistantResponse("Synthetic completion draft.");
@@ -132,6 +132,14 @@ export function registerReplyPromotionTests() {
               ...preparedAttempt,
               admittedRunContext,
               terminalReplyExpectation: "optional" as const,
+              ...(scenario.startsWith("automatic")
+                ? {
+                    inputProvenance: {
+                      kind: "internal_system" as const,
+                      sourceTool: "session_goal_continue",
+                    },
+                  }
+                : {}),
             };
             const prepared = prepareCatalogExecutor({
               activeSession: session,
@@ -140,7 +148,6 @@ export function registerReplyPromotionTests() {
               replyOperation: operation,
             });
             const target = captureReplyMessageInjectionTarget(operation);
-            expect(target).toBeDefined();
             const answerQuestion = vi.fn(async () => ({ status: "answered" }));
             const pendingQuestion = collaborative
               ? registerPendingAgentQuestion({
@@ -160,15 +167,11 @@ export function registerReplyPromotionTests() {
               if (scenario === "closed") {
                 prepared.stopAcceptingSteerMessages();
               }
-              const expectation = scenario.endsWith("result-required")
-                ? "result-required"
-                : "required";
               const injection = await beginReplyMessageInjectionTarget(
                 target!,
                 "Answer this human correction.",
                 {
                   isInboundUserMessage: true,
-                  // This control is ordinary steering, not a hidden question answer.
                   ...(scenario === "hidden" ? { allowPendingUserInputAnswer: false as const } : {}),
                   terminalReplyExpectation: expectation,
                   ...(collaborative
@@ -193,15 +196,13 @@ export function registerReplyPromotionTests() {
                   assertCurrent: () => {},
                 },
               );
-              const accepted =
-                collaborative || scenario === "required" || scenario === "result-required";
+              const accepted = rejection === undefined;
               expect(await injection.acceptance).toBe(accepted);
-              // A copied retry must read the logical run's accepted input, not its old policy.
               expect(resolveReplyExpectation({ ...attempt })).toBe(
-                accepted ? expectation : "optional",
+                accepted ? resolvedExpectation : "optional",
               );
               expect(prepared.queueHandle.terminalReplyExpectation).toBe(
-                accepted ? expectation : "optional",
+                accepted ? resolvedExpectation : "optional",
               );
               if (collaborative) {
                 expect(answerQuestion).not.toHaveBeenCalled();
@@ -212,19 +213,8 @@ export function registerReplyPromotionTests() {
                 expect(shouldDeliverMissingReplyNotice({ ...attempt })).toBe(true);
               }
               held.release();
-              const outcome = await injection.outcome;
-              expect(outcome).toMatchObject(
-                accepted
-                  ? { status: "accepted" }
-                  : {
-                      status: "rejected",
-                      reason:
-                        scenario === "hidden"
-                          ? "input_visibility_mismatch"
-                          : scenario === "closed"
-                            ? "injection_unavailable"
-                            : "tool_authority_mismatch",
-                    },
+              expect(await injection.outcome).toMatchObject(
+                rejection ? { status: "rejected", reason: rejection } : { status: "accepted" },
               );
               await prompt;
               expect(requests).toHaveLength(accepted ? 2 : 1);
@@ -238,6 +228,13 @@ export function registerReplyPromotionTests() {
                 });
               }
               expect(session.getSteeringMessages()).toEqual([]);
+              if (scenario.startsWith("automatic")) {
+                clearAgentRunContext(runId);
+                expect(resolveReplyExpectation({ ...attempt })).toBe(resolvedExpectation);
+                expect(shouldDeliverMissingReplyNotice({ ...attempt })).toBe(
+                  scenario === "automatic",
+                );
+              }
             } finally {
               pendingQuestion?.dispose();
               held.release();

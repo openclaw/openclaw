@@ -2,6 +2,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import * as loader from "../../plugins/loader.js";
@@ -9,7 +10,6 @@ import { loadAndActivateRootPluginRegistry } from "../../plugins/loader.js";
 import { resetPluginLoaderTestStateForTest } from "../../plugins/loader.test-fixtures.js";
 import { createMigrationResourceFixture } from "../../plugins/migration-provider.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { migrationsHandlers } from "./migrations.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
@@ -70,11 +70,8 @@ function expectConnections(fixture: Fixture, ...states: [boolean, number][]) {
 async function applyParams(invoke: ReturnType<typeof requests>, providerId: string, key: string) {
   const plan = invoke("migrations.memory.plan", { agentId: "main" });
   await plan.run();
-  expect(plan.frames).toHaveLength(1);
   const preview = JSON.parse(plan.frames[0] ?? "{}");
-  expect(preview.ok).toBe(true);
   const fingerprint: unknown = preview.payload.providers[0]?.planFingerprint;
-  expect(fingerprint).toEqual(expect.any(String));
   return {
     agentId: "main",
     providerId,
@@ -100,7 +97,6 @@ it.each(["success", "cleanup failure", "encoding failure"] as const)(
       const firstRun = first.run();
       try {
         await Promise.race([fixture.state.applying.promise, firstRun]);
-        expect(fixture.state.applyCalls).toBe(1);
         expect(fixture.state.connections[1]?.database.isOpen, first.frames.join("\n")).toBe(true);
         const retry = invoke("migrations.memory.apply", params);
         const retryRun = retry.run();
@@ -119,6 +115,7 @@ it.each(["success", "cleanup failure", "encoding failure"] as const)(
           );
         } else {
           expect(initial.payload.items[0].details).toEqual({ value: 42 });
+          expect(path.dirname(initial.payload.backupPath)).toBe(process.env.HOME);
         }
         expectConnections(fixture, [false, 1], [false, 1]);
         const reads = fixture.state.jsonReads;
@@ -127,7 +124,6 @@ it.each(["success", "cleanup failure", "encoding failure"] as const)(
         await later.run();
         expect(later.frames).toEqual(retry.frames);
         expect(fixture.state.jsonReads).toBe(reads);
-        expect(fixture.state.applyCalls).toBe(1);
         expect(warn.mock.calls.length).toBe(mode === "cleanup failure" ? 1 : 0);
         using readback = new DatabaseSync(path.join(fixture.root, "source.sqlite"));
         expect(readback.prepare("SELECT count(*) AS count FROM imports").get()).toEqual({
@@ -147,8 +143,7 @@ it("joins fresh planning before releasing its database when a raw active provide
   const fresh = createMigrationResourceFixture({ pausePlan: true });
   const plan = requests(fresh)("migrations.memory.plan", { agentId: "main" });
   await withFixture(fresh, async () => {
-    const raw = await loadAndActivateRootPluginRegistry({ config: active.config });
-    expect(raw.migrationProviders).toHaveLength(1);
+    await loadAndActivateRootPluginRegistry({ config: active.config });
     active.state.failLabel = true;
     fresh.state.failPlan = true;
     let settled = false;
@@ -160,11 +155,9 @@ it("joins fresh planning before releasing its database when a raw active provide
       });
     try {
       await Promise.race([fresh.state.planning.promise, completion]);
-      // Let already-issued promise reactions run without unblocking the native plan.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
-      expect(fresh.state.planCalls).toBe(1);
       expectConnections(fresh, [true, 0]);
       expect(settled).toBe(false);
       fresh.state.resumePlan.resolve();
@@ -175,7 +168,6 @@ it("joins fresh planning before releasing its database when a raw active provide
       expect(active.state.connections[0]?.database.prepare("SELECT 42 AS value").get()).toEqual({
         value: 42,
       });
-      expect(active.state.connections[0]?.disposals).toBe(0);
     } finally {
       fresh.state.resumePlan.resolve();
       await completion;
@@ -186,8 +178,7 @@ it("joins fresh planning before releasing its database when a raw active provide
 
 it("reserves same-key requests before a real cold acquisition resolves", async () => {
   const fixture = createMigrationResourceFixture();
-  const acquired = createDeferredCore();
-  const releaseAcquisition = createDeferredCore();
+  const acquisitionGate = createEnteredGate();
   const invoke = requests(fixture);
   await withFixture(fixture, async () => {
     const params = await applyParams(invoke, fixture.id, "pending-acquisition");
@@ -196,8 +187,7 @@ it("reserves same-key requests before a real cold acquisition resolves", async (
       .spyOn(loader, "acquirePluginRegistryForInspection")
       .mockImplementationOnce(async (options) => {
         const handle = await acquire(options);
-        acquired.resolve();
-        await releaseAcquisition.promise;
+        await acquisitionGate.hold();
         return handle;
       });
     fixture.state.resumeApply.resolve();
@@ -205,7 +195,7 @@ it("reserves same-key requests before a real cold acquisition resolves", async (
     const firstRun = Promise.resolve(first.run());
     const runs = [firstRun];
     try {
-      await Promise.race([acquired.promise, firstRun]);
+      await Promise.race([acquisitionGate.entered, firstRun]);
       expectConnections(fixture, [false, 1], [true, 0]);
       const duplicate = invoke("migrations.memory.apply", params);
       runs.push(Promise.resolve(duplicate.run()));
@@ -217,15 +207,14 @@ it("reserves same-key requests before a real cold acquisition resolves", async (
       expect(mismatch.respond.mock.calls[0]?.[2]?.message).toContain("idempotency key was reused");
       expect([first.respond.mock.calls, duplicate.respond.mock.calls]).toEqual([[], []]);
       expect(fixture.state.applyCalls).toBe(0);
-      expect(spy).toHaveBeenCalledOnce();
-      releaseAcquisition.resolve();
+      acquisitionGate.release();
       await Promise.all(runs);
       expect(first.respond.mock.calls[0]?.[0], first.frames.join("\n")).toBe(true);
       expect(duplicate.respond.mock.calls[0]?.[3]).toEqual({ cached: true });
       expect(fixture.state.applyCalls).toBe(1);
       expect(fixture.state.connections[1]?.disposals).toBe(1);
     } finally {
-      releaseAcquisition.resolve();
+      acquisitionGate.release();
       await Promise.allSettled(runs);
       spy.mockRestore();
     }

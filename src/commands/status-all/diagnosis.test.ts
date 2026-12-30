@@ -17,6 +17,12 @@ function availableDiagnostics(value: unknown) {
 describe("statusAllCommand diagnosis", () => {
   setupStatusAllReportTest();
 
+  it("distinguishes a failed restart check from a missing sentinel", async () => {
+    mocks.readRestartSentinelReadOnly.mockRejectedValueOnce(new Error("unavailable"));
+    expectReport(await reportText(), ["! Restart sentinel: unknown"], ["Restart sentinel: none"]);
+    expect(await reportText()).toContain("✓ Restart sentinel: none");
+  });
+
   it("keeps first config issue locations and exact pairs before applying the display cap", async () => {
     const first = { path: "a", message: "b:c", sourceFile: "legacy.json", line: 7 };
     const repeated = { ...first, sourceFile: "current.json", line: 9 };
@@ -93,6 +99,28 @@ describe("statusAllCommand diagnosis", () => {
     ]);
   });
 
+  it("strips terminal controls from channel issues in the diagnostic report", async () => {
+    const lines = await runStatusAllReport({
+      overview: {
+        channelsStatus: {},
+        channelIssues: [
+          {
+            channel: "evil\u0007channel",
+            accountId: "acct\u0007",
+            kind: "runtime",
+            message: "gateway\u0007 down",
+            fix: "restart\u0007",
+          },
+        ],
+      },
+    });
+
+    const output = lines.join("\n");
+    expect(output).toContain("Channel issues (1)");
+    expect(output).not.toContain("\u0007");
+    expect(output).toContain("evilchannel[acct] runtime: gateway down · fix: restart");
+  });
+
   it("keeps DNS context while daemon state remains unobserved", async () => {
     const output = await reportText({ overview: { tailscaleDns: "box.tail.ts.net" } });
     expectReport(
@@ -162,18 +190,14 @@ describe("statusAllCommand diagnosis", () => {
     {
       status: "error",
       reason: "managed-service-handoff-failed",
-      headline: "⚠️ OpenClaw update failed: managed-service-handoff-failed.",
-      hint: "Run openclaw triage to diagnose and repair the failed update.",
     },
     {
       status: "skipped",
       reason: "restart-health-pending",
-      headline: "⬆️ OpenClaw update in progress: restarting.",
-      hint: "Check progress with openclaw update status.",
     },
   ] as const)(
-    "includes the shared update report for $status sentinels",
-    async ({ status, reason, headline, hint }) => {
+    "shows recorded facts for $status sentinels without projecting a run",
+    async ({ status, reason }) => {
       mocks.readRestartSentinelReadOnly.mockResolvedValueOnce({
         payload: {
           kind: "update",
@@ -183,7 +207,11 @@ describe("statusAllCommand diagnosis", () => {
         },
       });
       const output = await reportText();
-      expectReport(output, [`Update restart: ${headline}`, hint], ["run openclaw gateway restart"]);
+      expectReport(
+        output,
+        [`Update restart: Gateway restart update ${status} (npm)`, `Reason: ${reason}`],
+        ["run openclaw gateway restart"],
+      );
     },
   );
 

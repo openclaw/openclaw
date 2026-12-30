@@ -302,13 +302,13 @@ export function createMemoryWikiCompiledCacheStore(
     overflowPolicy: "evict-oldest",
   });
   return {
-    async read(this: void, config: ResolvedMemoryWikiConfig) {
+    async read(this: void, config: ResolvedMemoryWikiConfig, reload = false) {
       const ownerId = resolveMemoryWikiCompiledCacheOwnerId(config);
       const activeVault = resolveActiveVault(config);
       if (!activeVault?.compiledCachePublicationId) {
         return null;
       }
-      if (activeVault.snapshot) {
+      if (activeVault.snapshot && !reload) {
         return activeVault.snapshot;
       }
       const key = publicationKey(ownerId, activeVault.compiledCachePublicationId);
@@ -324,8 +324,6 @@ export function createMemoryWikiCompiledCacheStore(
       if (!isMetadata(metadata) || metadata.ownerId !== ownerId) {
         return null;
       }
-      // Compile or lifecycle refresh owns source changes; prompt preparation never polls files.
-      // Every run still binds SQLite to that owner snapshot before exposing immutable lines.
       if (
         metadata.vaultPath !== vaultPath ||
         metadata.vaultGeneration !== activeVault.vaultGeneration
@@ -471,8 +469,25 @@ export async function writeMemoryWikiCompiledCache(
   parentPublicationId: string | null,
   commitPublication: () => Promise<void>,
   loadDurableIdentity: () => Promise<DurableVaultIdentity>,
+  options?: { reuseUnchanged: boolean; signal?: AbortSignal },
 ): Promise<void> {
   const store = requireConfiguredStore();
+  const predecessor = resolveActiveVault(config);
+  if (
+    options?.reuseUnchanged &&
+    parentPublicationId &&
+    predecessor?.compiledCachePublicationId === parentPublicationId
+  ) {
+    const persisted = await store.read(config, true);
+    options.signal?.throwIfAborted();
+    if (resolveActiveVault(config) !== predecessor) {
+      throw new Error("Memory Wiki cache owner retired before publication.");
+    }
+    if (JSON.stringify(persisted) === JSON.stringify(snapshot)) {
+      dashboardStates.delete(dashboardStateKey(config));
+      return;
+    }
+  }
   const { activeVault, serializedSnapshot } = await store.write(config, snapshot, publicationId);
   if (resolveActiveVault(config) !== activeVault) {
     await store.deletePublication(config, publicationId);
@@ -487,8 +502,6 @@ export async function writeMemoryWikiCompiledCache(
     }
     throw error;
   }
-  // The publication committed. If validation fails, retain its immutable row
-  // so a later lifecycle refresh can reconcile it.
   const durableIdentity = await loadDurableIdentity();
   if (
     durableIdentity.vaultGeneration !== activeVault.vaultGeneration ||
@@ -510,9 +523,6 @@ export async function writeMemoryWikiCompiledCache(
   activeVaults.set(resolveMemoryWikiCompiledCacheOwnerId(config), {
     ...activeVault,
     compiledCachePublicationId: publicationId,
-    // Own the persisted payload, not compiler strings whose slices can retain entire
-    // source pages. Reuse the serialized snapshot to detach every nested string
-    // without changing its JSON representation (including lone surrogates).
     // SAFETY: The store serialized this typed snapshot and derived its generation before writing.
     snapshot: JSON.parse(serializedSnapshot) as MemoryWikiCompiledCacheSnapshot,
   });

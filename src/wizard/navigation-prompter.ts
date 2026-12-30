@@ -1,15 +1,8 @@
 import type { WizardMultiSelectParams, WizardPrompter, WizardSelectParams } from "./prompts.js";
 import { WizardNavigationError } from "./prompts.js";
 
-type PromptKind = "select" | "multiselect" | "text" | "confirm";
 type WizardTextParams = Parameters<WizardPrompter["text"]>[0];
 type WizardConfirmParams = Parameters<WizardPrompter["confirm"]>[0];
-
-type PromptRecord = {
-  signature: string;
-  answer: unknown;
-  answerKey: string;
-};
 
 type PromptRequest<T, Params> = {
   params: Params;
@@ -47,7 +40,7 @@ function optionSignature(options: Array<{ value: unknown; label: string }>): str
 }
 
 function buildPromptSignature(
-  kind: PromptKind,
+  kind: "select" | "multiselect" | "text" | "confirm",
   params: { message: string; options?: Array<{ value: unknown; label: string }>; layout?: string },
 ): string {
   return stableKey({
@@ -64,13 +57,18 @@ class WizardPromptNavigator {
   private restartRequested = false;
   private boundaryBackRequested = false;
   private backNavigationDisabled = false;
-  private records: Array<PromptRecord | undefined> = [];
+  private records: Array<{ signature: string; answer: unknown; answerKey: string } | undefined> =
+    [];
 
   constructor(
     private readonly base: WizardPrompter,
-    private readonly options: { allowBackFromStart?: boolean } = {},
+    private readonly options: { allowBackFromStart?: boolean; lockAfterAnswer?: boolean } = {},
   ) {
     basePrompterByNavigationPrompter.set(this.prompter, unwrapNavigationPrompter(base));
+    if (options.lockAfterAnswer && base.optionalText) {
+      const optionalText = base.optionalText.bind(base);
+      this.prompter.optionalText = (params) => this.promptText(params, optionalText);
+    }
   }
 
   readonly prompter: WizardPrompter = {
@@ -105,17 +103,7 @@ class WizardPromptNavigator {
         }),
         call: (nextParams) => this.base.multiselect(nextParams),
       }),
-    text: async (params) =>
-      await this.prompt<string, WizardTextParams>({
-        params,
-        signature: buildPromptSignature("text", params),
-        cacheAnswer: params.sensitive !== true,
-        withInitial: (nextParams, answer) => ({
-          ...nextParams,
-          initialValue: typeof answer === "string" ? answer : nextParams.initialValue,
-        }),
-        call: (nextParams) => this.base.text(nextParams),
-      }),
+    text: (params) => this.promptText(params, (nextParams) => this.base.text(nextParams)),
     confirm: async (params) =>
       await this.prompt<boolean, WizardConfirmParams>({
         params,
@@ -209,6 +197,19 @@ class WizardPromptNavigator {
     }
   }
 
+  private promptText(params: WizardTextParams, call: WizardPrompter["text"]) {
+    return this.prompt<string, WizardTextParams>({
+      params,
+      signature: buildPromptSignature("text", params),
+      cacheAnswer: params.sensitive !== true,
+      withInitial: (nextParams, answer) => ({
+        ...nextParams,
+        initialValue: typeof answer === "string" ? answer : nextParams.initialValue,
+      }),
+      call,
+    });
+  }
+
   private async prompt<T, Params extends { navigation?: unknown }>(
     request: PromptRequest<T, Params>,
   ): Promise<T> {
@@ -234,6 +235,10 @@ class WizardPromptNavigator {
 
     try {
       const answer = await request.call(paramsWithNavigation);
+      if (this.options.lockAfterAnswer) {
+        this.backNavigationDisabled = true;
+        return answer;
+      }
       this.remember(index, request, answer);
       this.cursor = index + 1;
       if (this.targetIndex !== undefined && index >= this.targetIndex) {
@@ -274,6 +279,18 @@ export async function runWizardWithPromptNavigationScope<T>(
   return new WizardPromptNavigator(unwrapNavigationPrompter(basePrompter), {
     allowBackFromStart: true,
   }).run(runner);
+}
+
+// Back on the step's first question leaves the step. Any answer locks back again, for steps that
+// cannot be replayed: a provider sign-in, for one, cannot reuse its one-time code.
+export async function runWizardStepWithBackFromFirstPrompt<T>(
+  basePrompter: WizardPrompter,
+  runner: (prompter: WizardPrompter, lockBack: () => void) => Promise<T>,
+): Promise<WizardPromptNavigationScopeOutcome<T>> {
+  return new WizardPromptNavigator(unwrapNavigationPrompter(basePrompter), {
+    allowBackFromStart: true,
+    lockAfterAnswer: true,
+  }).run((prompter) => runner(prompter, () => prompter.disableBackNavigation?.()));
 }
 
 export async function runWizardWithPromptNavigation(

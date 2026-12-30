@@ -18,7 +18,6 @@ import { createPluginStateRuntimeStores } from "../../plugin-state/plugin-state-
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
-  getActivePluginRegistry,
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
@@ -26,16 +25,23 @@ import type { OpenClawPluginDefinition, OpenClawPluginService } from "../../plug
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import {
-  createOperationalRunInstanceRef,
-  prepareAgentRunAdmission,
-} from "../admitted-run-context.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { createEmptyAgentDiscoveryStores } from "../embedded-agent-runner/model.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { registerAgentHarness } from "./registry.js";
 
-const agents = ["opencode", "qwen", "pi", "kilocode"] as const;
+export const nativeFixtureAgents = [
+  "opencode",
+  "qwen",
+  "pi",
+  "kilocode",
+  "copilot",
+  "grok-build",
+  "qoder",
+  "antigravity",
+  "vibe",
+] as const;
 export function useNativeProcessFixture() {
   let snapshot: ReturnType<typeof captureActivePluginRegistrySnapshot>;
   let lifetime: ReturnType<typeof createFixtureLifetime>;
@@ -60,6 +66,7 @@ export async function registerNative(
   config: OpenClawConfig,
   peerName: "owner-agent.mjs" | "approval-effect-agent.mjs",
   peerOptions: {
+    agentArgs?: Partial<Record<(typeof nativeFixtureAgents)[number], readonly string[]>>;
     holdModeControl?: boolean;
     holdNewSession?: boolean;
     holdPromptReply?: boolean;
@@ -67,7 +74,6 @@ export async function registerNative(
     receiptEndpoint?: string;
   } = {},
 ) {
-  // Transcript writes read the Gateway-published runtime config; the test state resets it on exit.
   setRuntimeConfigSnapshot(config);
   const peer = fileURLToPath(new URL(`../../../test/fixtures/acp/${peerName}`, import.meta.url));
   const peerDirectory = state.path("peer");
@@ -102,7 +108,10 @@ export async function registerNative(
       cwd: state.workspaceDir,
       stateDir: state.path("acpx-runtime"),
       agents: Object.fromEntries(
-        agents.map((agent) => [agent, { command: process.execPath, args: [...args] }]),
+        nativeFixtureAgents.map((agent) => [
+          agent,
+          { command: process.execPath, args: [...args, ...(peerOptions.agentArgs?.[agent] ?? [])] },
+        ]),
       ),
     },
     runtime: createPluginRuntimeMock({
@@ -114,13 +123,11 @@ export async function registerNative(
     }),
     registerAgentHarness: (harness) => registerAgentHarness(harness, { ownerPluginId: "acpx" }),
     registerService: (registered) => {
-      assert(registered.apiVersion !== 2, "Expected ACPX service API version 1");
+      assert(
+        registered.apiVersion !== 2 && registered.apiVersion !== 3,
+        "Expected ACPX service API version 1",
+      );
       service = registered;
-    },
-    registerReload: (registration) => {
-      const registry = getActivePluginRegistry();
-      assert(registry, "Native process test registry missing");
-      registry.reloads.push({ pluginId: "acpx", pluginName: "ACPX", source: "test", registration });
     },
   });
   assert(plugin.register, "ACPX registration missing");
@@ -150,15 +157,7 @@ export async function attemptFor(
   const entry = { sessionId: target.sessionId, updatedAt: Date.now() };
   await upsertSessionEntry({ ...target, entry });
   const runId = randomUUID();
-  const admission = prepareAgentRunAdmission({
-    cfg: config,
-    facts: {
-      runId,
-      agentId: "main",
-      ingress: { kind: "system", boundary: "native-execution-test", state: "present" },
-    },
-    operationalRunInstance: createOperationalRunInstanceRef(runId),
-  });
+  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "native-execution-test");
   const admittedRunContext = await admission.admit("plugin-harness", "acpx");
   const provider = `acp-${agent}`;
   const prompt = "Record the requested native effect.";

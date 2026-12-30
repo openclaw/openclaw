@@ -5,6 +5,14 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import type { OpenClawConfig } from "../../../config/config.js";
 import { replaceTranscriptEvents } from "../../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import {
+  captureGatewayDeviceRevocation,
+  retainGatewayDeviceRevocation,
+} from "../../../gateway/device-revocation.js";
+import {
+  getPluginRuntimeGatewayRequestScope,
+  withPluginRuntimeGatewayRequestScope,
+} from "../../../plugins/runtime/gateway-request-scope.js";
+import {
   isGatewaySubordinateWorkAdmissionClosed,
   tryBeginGatewayRootWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
@@ -36,34 +44,23 @@ describe("session-memory gateway admission", () => {
     const sessionKey = "agent:main:main";
     const storePath = path.join(tempDir, "sessions.json");
     const cfg = {
-      agents: { defaults: { workspace: tempDir } },
-      hooks: {
-        internal: {
-          entries: {
-            "session-memory": { enabled: true, llmSlug: true },
-          },
-        },
-      },
+      agents: { defaults: { workspace: tempDir, model: "example/primary" } },
+      hooks: { internal: { entries: { "session-memory": { enabled: true, llmSlug: true } } } },
       session: { store: storePath },
     } satisfies OpenClawConfig;
-    await replaceTranscriptEvents({ agentId: "main", sessionId, sessionKey, storePath }, [
-      {
+    await replaceTranscriptEvents(
+      { agentId: "main", sessionId, sessionKey, storePath },
+      ["user", "assistant"].map((role, index) => ({
         type: "message",
-        id: "manual-reset-user",
-        parentId: null,
+        id: String(index),
+        parentId: index ? "0" : null,
         message: {
-          role: "user",
+          role,
           content: "Keep a descriptive memory filename",
           __openclaw: { senderIsOwner: true },
         },
-      },
-      {
-        type: "message",
-        id: "manual-reset-assistant",
-        parentId: "manual-reset-user",
-        message: { role: "assistant", content: "I will retain the slug generation work" },
-      },
-    ]);
+      })),
+    );
     const event = createInternalHookEvent("command", "reset", sessionKey, {
       agentId: "main",
       cfg,
@@ -71,13 +68,25 @@ describe("session-memory gateway admission", () => {
       workspaceDir: tempDir,
     });
     let subordinateClosedInsideSlug: boolean | undefined;
+    const resolveGatewayContext = () => undefined;
     runEmbeddedAgent.mockImplementationOnce(async () => {
-      subordinateClosedInsideSlug = isGatewaySubordinateWorkAdmissionClosed();
-      return {
-        payloads: subordinateClosedInsideSlug ? [] : [{ text: "admitted-slug" }],
-        meta: { durationMs: 0 },
-      };
+      expect(getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext).toBe(
+        resolveGatewayContext,
+      );
+      const release = retainGatewayDeviceRevocation(
+        getPluginRuntimeGatewayRequestScope()?.hasCurrentClientAuthority,
+      );
+      try {
+        subordinateClosedInsideSlug = isGatewaySubordinateWorkAdmissionClosed();
+        return {
+          payloads: subordinateClosedInsideSlug ? [] : [{ text: "admitted-slug" }],
+          meta: { durationMs: 0 },
+        };
+      } finally {
+        release?.();
+      }
     });
+    const request = captureGatewayDeviceRevocation({}, { deviceId: "reset-request" }, () => true);
 
     await withEnvAsync(
       {
@@ -90,10 +99,20 @@ describe("session-memory gateway admission", () => {
       async () => {
         const admission = tryBeginGatewayRootWorkAdmission();
         expect(admission).not.toBeNull();
-        await admission?.run(async () => {
-          void handler(event);
-          admission.release();
-        });
+        await admission?.run(() =>
+          withPluginRuntimeGatewayRequestScope(
+            {
+              resolveGatewayContext,
+              hasCurrentClientAuthority: request.isCurrent,
+              isWebchatConnect: () => true,
+            },
+            async () => {
+              await handler(event);
+              request.release();
+              admission.release();
+            },
+          ),
+        );
         await flushSessionMemoryWritesForTest();
 
         await expect(fs.readdir(path.join(tempDir, "memory"))).resolves.toEqual([
@@ -103,5 +122,6 @@ describe("session-memory gateway admission", () => {
     );
 
     expect(subordinateClosedInsideSlug).toBe(false);
+    expect(() => retainGatewayDeviceRevocation(request.isCurrent)).toThrow("Gateway request ended");
   });
 });

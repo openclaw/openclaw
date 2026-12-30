@@ -1,12 +1,12 @@
 /* @vitest-environment jsdom */
-import { createSignal } from "solid-js";
+import { For, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
+import { prepareChatMessageRender } from "../../../lib/chat/message-display.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
-import { prepareChatMessageRender } from "./chat-message-markdown-view.tsx";
 import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 
 const { retryStale } = vi.hoisted(() => ({
@@ -14,13 +14,8 @@ const { retryStale } = vi.hoisted(() => ({
 }));
 vi.mock("../../../app/stale-chunk-reload.ts", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../app/stale-chunk-reload.ts")>();
-  return {
-    ...original,
-    // Vitest wraps rejected module factories; browsers expose the import error itself.
-    isStaleChunkImportError: (error: unknown) =>
-      original.isStaleChunkImportError(error instanceof Error ? (error.cause ?? error) : error),
-    retryStaleChunkReloadWhenReachable: retryStale,
-  };
+  const { staleImportOverrides } = await import("../../../app/stale-chunk-reload.test-support.ts");
+  return { ...original, ...staleImportOverrides(original, retryStale) };
 });
 
 it("keeps card chrome through import recovery and retains the current resolved row", async () => {
@@ -43,22 +38,57 @@ it("keeps card chrome through import recovery and retains the current resolved r
     vi.doUnmock("./chat-tool-card-row.solid.tsx");
   });
   const toggle = vi.fn();
+  const pluginToolIcons = { get: () => undefined, shown: vi.fn() };
+  const [messageIcons, setMessageIcons] = createSignal({ get: pluginToolIcons.get });
+  const stream = { isStreaming: true, showReasoning: false, isToolMessageExpanded: () => true };
   const initialCard: ToolCard = {
     id: "exec",
     name: "tool_call",
     args: { id: "exec", args: { command: "echo before" } },
   };
   const [card, setCard] = createSignal(initialCard);
+  const [mutations, setMutations] = createSignal<ToolCard[]>([
+    {
+      id: "edit",
+      name: "edit",
+      args: { path: "/repo/src/edit.ts", oldText: "before", newText: "after" },
+      live: true,
+      liveDiffStat: { added: 1, removed: 1 },
+    },
+    {
+      id: "write",
+      name: "write",
+      args: { path: "/repo/src/write.ts", content: "new file\n" },
+      live: true,
+      liveDiffStat: { added: 1, removed: 0 },
+    },
+  ]);
   const root = mountSolid(() => (
     <>
       <ChatToolCard
         card={card()}
         options={{ messageKey: "lazy-row", expanded: false, onToggleExpanded: toggle }}
       />
+      <For each={mutations()} keyed={(item) => item.id}>
+        {(item) => (
+          <section data-tool-case={item().name}>
+            <ChatToolCard
+              card={item()}
+              options={{
+                messageKey: item().id,
+                pluginToolIcons,
+                expanded: false,
+                onToggleExpanded: toggle,
+                runActive: true,
+              }}
+            />
+          </section>
+        )}
+      </For>
       <GroupedMessage
         preparation={prepareChatMessageRender({ role: "toolResult", content: "Example output" })}
         messageKey="tool-message"
-        options={{ isStreaming: true, showReasoning: false }}
+        options={{ ...stream, pluginToolIcons: messageIcons() }}
       />
       <ChatToolCard
         card={{
@@ -87,16 +117,68 @@ it("keeps card chrome through import recovery and retains the current resolved r
       />
     </>
   ));
-  onTestFinished(root.unmount);
   flush();
   await vi.waitFor(() => expect(load).toHaveBeenCalled());
+  await waitForSolid(() =>
+    expect(root.container.querySelector(".chat-tool-msg-body")?.textContent).toContain(
+      "Example output",
+    ),
+  );
   const placeholder = root.container.querySelector<HTMLButtonElement>(".chat-tool-row[aria-busy]")!;
   expect(placeholder.disabled).toBe(true);
-  expect(placeholder.querySelector(".chat-tool-msg-summary__label")?.textContent).toBe("Exec");
+  expect(pluginToolIcons.shown).not.toHaveBeenCalled();
+  expect(placeholder.querySelector(".chat-tool-msg-summary__label")?.textContent).toBe(
+    "Run echo before",
+  );
   expect(placeholder.querySelector(".chat-tool-disclosure__content")).not.toBeNull();
   expect(placeholder.querySelector(".chat-tool-row__chevron")).not.toBeNull();
-  expect(root.container.querySelector(".chat-permission-card")).not.toBeNull();
+  await waitForSolid(() =>
+    expect(root.container.querySelector(".chat-permission-card")).not.toBeNull(),
+  );
   expect(root.container.querySelector(".chat-progress-card-receipt")).not.toBeNull();
+  for (const [name, verb, removed] of [
+    ["edit", "Editing", "-1"],
+    ["write", "Writing", "-0"],
+  ]) {
+    const mutation = root.container.querySelector(`[data-tool-case="${name}"]`)!;
+    expect(mutation.querySelector(".chat-tool-row[aria-busy]")).not.toBeNull();
+    expect(mutation.querySelector(".chat-tool-row__verb")?.textContent).toBe(verb);
+    expect(mutation.querySelector(".chat-tool-row__target")?.textContent).toBe(`${name}.ts`);
+    expect(mutation.querySelector(".chat-diffstat__add")?.textContent).toBe("+1");
+    expect(mutation.querySelector(".chat-diffstat__del")?.textContent).toBe(removed);
+  }
+  setMutations((items) =>
+    items.map((item) => ({ ...item, liveDiffStat: { added: 4, removed: 2 } })),
+  );
+  flush();
+  for (const mutation of root.container.querySelectorAll("[data-tool-case]")) {
+    expect(mutation.querySelector(".chat-diffstat__add")?.textContent).toBe("+4");
+    expect(mutation.querySelector(".chat-diffstat__del")?.textContent).toBe("-2");
+  }
+  setMutations((items) => items.map((item) => ({ ...item, live: false, completed: true })));
+  flush();
+  for (const [name, verb] of [
+    ["edit", "Edited"],
+    ["write", "Wrote"],
+  ]) {
+    const mutation = root.container.querySelector(`[data-tool-case="${name}"]`)!;
+    expect(mutation.querySelector(".chat-tool-row__verb")?.textContent).toBe(verb);
+  }
+  setMutations([]);
+  setCard({
+    id: "undo",
+    name: "knowledge_merge",
+    args: { undo: true },
+    completed: true,
+    details: { state: "published" },
+  });
+  flush();
+  const busyLabel = () =>
+    root.container.querySelector(".chat-tool-row[aria-busy] .chat-tool-msg-summary__label")
+      ?.textContent;
+  expect(["", "Undid a page merge"]).toContain(busyLabel());
+  await waitForSolid(() => expect(busyLabel()).toBe("Undid a page merge"));
+  flush();
   initialLoad.reject(new Error("Synthetic row import failure"));
   await waitForSolid(() =>
     expect(root.container.querySelectorAll('[role="alert"]')).toHaveLength(2),
@@ -132,13 +214,15 @@ it("keeps card chrome through import recovery and retains the current resolved r
     retry.click();
   }
   await vi.waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(failedCalls));
+  setMessageIcons(pluginToolIcons);
   readyLoad.resolve();
   await vi.dynamicImportSettled();
-  await waitForSolid(() =>
-    expect(root.container.querySelector(".chat-tool-row__cmd")?.textContent).toBe("echo after"),
-  );
-  expect(root.container.querySelectorAll('[role="alert"]')).toHaveLength(0);
-  expect(root.container.querySelector(".chat-tool-msg-summary__names")?.textContent).toBe("tool");
+  await waitForSolid(() => {
+    expect(root.container.querySelector(".chat-tool-row__cmd")?.textContent).toBe("echo after");
+    expect(root.container.querySelector(".chat-tool-msg-summary__names")?.textContent).toBe("tool");
+    expect(root.container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+  });
+  expect(pluginToolIcons.shown).not.toHaveBeenCalled();
   const row = root.container.querySelector<HTMLButtonElement>("button.chat-tool-row")!;
   expect(root.container.querySelector(".chat-tool-row[aria-busy]")).toBeNull();
   row.click();

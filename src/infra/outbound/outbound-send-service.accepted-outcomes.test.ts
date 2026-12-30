@@ -4,7 +4,7 @@ import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js
 import { executeSendAction } from "./outbound-send-service.js";
 
 const mocks = vi.hoisted(() => ({
-  appendAssistantMessageToSessionTranscript: vi.fn(),
+  commitConfirmedVisibleMessage: vi.fn(),
   dispatchChannelMessageAction: vi.fn(),
   sendMessage: vi.fn(),
 }));
@@ -13,9 +13,11 @@ vi.mock("../../channels/plugins/message-action-dispatch.js", () => ({
   dispatchChannelMessageAction: mocks.dispatchChannelMessageAction,
 }));
 
-vi.mock("../../config/sessions/transcript.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../config/sessions/transcript.runtime.js")>()),
-  appendAssistantMessageToSessionTranscript: mocks.appendAssistantMessageToSessionTranscript,
+// mock-isolation: Capture destination history without a session store.
+vi.mock("../../sessions/confirmed-visible-message.js", () => ({
+  commitConfirmedVisibleMessage: mocks.commitConfirmedVisibleMessage,
+  pluginActionSendRecorded: () => false,
+  runPluginActionHistoryScope: (_producer: unknown, run: () => Promise<unknown>) => run(),
 }));
 
 vi.mock("./message.js", () => ({ sendMessage: mocks.sendMessage }));
@@ -34,7 +36,6 @@ function send() {
       params,
       input: { cfg, action: "send", params },
       onSendAccepted,
-      mirror: { sessionKey: "agent:main:demo-outbound:channel:123" },
     },
     to: "channel:123",
     message: "accepted then unsent",
@@ -43,7 +44,7 @@ function send() {
 
 beforeEach(() => vi.clearAllMocks());
 it.each(["thrown", "returned"])(
-  "commits %s partial plugin delivery without mirroring unproven content",
+  "commits %s partial plugin delivery without recording unproven content",
   async (mode) => {
     if (mode === "thrown") {
       mocks.dispatchChannelMessageAction.mockRejectedValueOnce(
@@ -69,7 +70,7 @@ it.each(["thrown", "returned"])(
       });
     }
     expect(onSendAccepted).toHaveBeenCalledOnce();
-    expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+    expect(mocks.commitConfirmedVisibleMessage).not.toHaveBeenCalled();
     expect(mocks.sendMessage).not.toHaveBeenCalled();
   },
 );

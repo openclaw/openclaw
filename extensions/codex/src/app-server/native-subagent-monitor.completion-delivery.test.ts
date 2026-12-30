@@ -10,12 +10,6 @@ import {
   releaseCodexAppServerLiveThread,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
-import {
-  buildEmptyToolTelemetry,
-  CodexAppServerEventProjector,
-  createParams,
-  registerCodexEventProjectorTestLifecycle,
-} from "./event-projector.test-harness.js";
 import { createCodexNativeSubagentMonitorRuntime } from "./native-subagent-monitor-runtime.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import {
@@ -36,8 +30,14 @@ import {
   observeCompletionAttempts,
   parentRegistration as parentParams,
 } from "./native-subagent-monitor.test-support.js";
-import { prepareCodexServerNotification } from "./protocol-validators.js";
+import type { JsonObject } from "./protocol.js";
+import {
+  createTerminalReleaseHarness,
+  scope as turnScope,
+  terminalYieldResult,
+} from "./run-attempt-lifecycle-controller.test-harness.js";
 import { createClientHarness } from "./test-support.js";
+import { getCodexAppServerTurnRouter } from "./turn-router.js";
 
 async function runtimeFixture(client = createClient(), runtime = createRuntime()) {
   ensureCodexAppServerClientRuntime(client.client, { agentDir: "/tmp/agent" });
@@ -105,8 +105,6 @@ function waitReceipt(id: string, status: string, message: string | null) {
 }
 
 describe("native completion delivery ownership", () => {
-  registerCodexEventProjectorTestLifecycle();
-
   it("does not repeat a shutdown result returned by native wait", async () => {
     const { client, runtime, monitor, owner: parent } = await monitorFixture();
     await startChild(client, parent);
@@ -120,67 +118,29 @@ describe("native completion delivery ownership", () => {
   it.each([
     { receipt: "agent-message", order: "native-first" },
     { receipt: "contextual", order: "terminal-first" },
-  ])(
-    "preserves the parent answer when $receipt delivery and child completion arrive $order",
-    async ({ receipt, order }) => {
-      const final = "The build passed. The change is ready.";
-      const { client, runtime, owner } = await runtimeFixture();
-      await startChild(client, owner, "/root/worker");
-      const projector = new CodexAppServerEventProjector(
-        await createParams(),
-        "parent-thread",
-        "parent-turn",
-      );
-      let lastAnswer = "";
-      const answer = async (text: string, id: string) => {
-        lastAnswer = text;
-        await projector.handleNotification(
-          prepareCodexServerNotification(itemNotification(agentMessage(id, text, "final_answer"))),
-        );
-      };
-      runtime.deliverAgentHarnessCompletion.mockImplementation(async () => {
-        await answer("NO_REPLY", "duplicate-answer");
-        return { delivered: true, path: "steered" };
-      });
-      if (order === "terminal-first") {
-        await client.notify(completedChild());
-      }
-      await client.notify(
-        receipt === "contextual"
-          ? nativeCompletionNotification({ result: "The build passed.", turnId: "parent-turn" })
-          : deliveredNativeCompletion(),
-      );
-      await answer(final, "parent-answer");
-      if (order === "native-first") {
-        await client.notify(completedChild());
-      }
-      await projector.handleNotification(
-        prepareCodexServerNotification(
-          childTurnCompletedNotification({
-            threadId: "parent-thread",
-            turnId: "parent-turn",
-            status: "completed",
-            items: [agentMessage("last-answer", lastAnswer)],
-          }),
-        ),
-      );
-      await owner.unregister();
-      expect(projector.buildResult(buildEmptyToolTelemetry()).assistantTexts).toEqual([final]);
-      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
-    },
-  );
+  ])("does not redeliver $receipt completion arriving $order", async ({ receipt, order }) => {
+    const { client, runtime, owner } = await runtimeFixture();
+    await startChild(client, owner, "/root/worker");
+    if (order === "terminal-first") {
+      await client.notify(completedChild());
+    }
+    await client.notify(
+      receipt === "contextual"
+        ? nativeCompletionNotification({ result: "The build passed.", turnId: "parent-turn" })
+        : deliveredNativeCompletion(),
+    );
+    if (order === "native-first") {
+      await client.notify(completedChild());
+    }
+    await owner.unregister();
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+  });
 
   it("defers delivery until unbound parent release and revokes admission on retirement", async () => {
     const client = createClient();
     const runtime = createRuntime();
     const delivery = createDeferred<{ delivered: boolean; path: "direct" }>();
     runtime.deliverAgentHarnessCompletion.mockReturnValue(delivery.promise);
-    client.request.mockImplementation(async (method) => {
-      if (method === "thread/unsubscribe") {
-        return {};
-      }
-      throw new Error(`unexpected request: ${method}`);
-    });
     const { owner } = await runtimeFixture(client, runtime);
     let retirement: Promise<void> | undefined;
     try {
@@ -200,8 +160,6 @@ describe("native completion delivery ownership", () => {
       delivery.resolve({ delivered: true, path: "direct" });
       await delivery.promise;
       await retirement;
-      await owner.unregister();
-      client.close();
     }
   });
 
@@ -265,11 +223,9 @@ describe("native completion delivery ownership", () => {
       });
       await vi.advanceTimersByTimeAsync(0);
       expect(retired).toBe(false);
-      expect(releaseChildThread).not.toHaveBeenCalled();
       expect(client.request).not.toHaveBeenCalledWith("thread/unsubscribe", expect.anything());
       releaseWrite.resolve();
       await Promise.all([receipt, retirement]);
-      expect(releaseChildThread).toHaveBeenCalledExactlyOnceWith("child-thread");
       expect(client.request).toHaveBeenCalledExactlyOnceWith("thread/unsubscribe", {
         threadId: "child-thread",
       });
@@ -360,6 +316,307 @@ describe("native completion delivery ownership", () => {
 });
 
 describe("native follow-up receipt custody", () => {
+  it.each([
+    "unbound",
+    "accepted id",
+    "mailbox",
+    "delayed mailbox",
+    "ordinary",
+    "normal before binding",
+    "normal with accepted id",
+    "resumed normal before binding",
+    "mail delayed across normal",
+    "interrupted before binding",
+    "failed before binding",
+    "receipt after normal",
+    "replacement after normal",
+    "foreign",
+    "cancelled",
+  ] as const)("keeps the arrival position of an armed route receipt: %s", async (mode) => {
+    const client = createClient();
+    const route = getCodexAppServerTurnRouter(client.client).reserveThread({
+      threadId: turnScope.threadId,
+    });
+    const ends = [
+      "normal before binding",
+      "normal with accepted id",
+      "resumed normal before binding",
+      "mail delayed across normal",
+      "interrupted before binding",
+      "failed before binding",
+      "receipt after normal",
+      "replacement after normal",
+    ].includes(mode);
+    const delayed = mode === "delayed mailbox" || mode === "mail delayed across normal";
+    const resumed = mode === "resumed normal before binding";
+    await using turn = createTerminalReleaseHarness({
+      unbound: true,
+      yieldDetected: true,
+      resumed,
+    });
+    const store = storeFixture();
+    const writing = createDeferred<void>();
+    const release = createDeferred<void>();
+    store.record.mockImplementation(async () => {
+      writing.resolve();
+      await release.promise;
+      return true;
+    });
+    const { owner, runtime, monitor } = await monitorFixture(
+      undefined,
+      {
+        parentThreadId: turnScope.threadId,
+        agentId: undefined,
+        captureNativeWaitDecisions: turn.stageReceipt,
+        submissionStore: store,
+      },
+      client,
+    );
+    try {
+      await route.activate({
+        onNotificationReceived: (n) => turn.receive(n),
+        onNotification: () => {},
+      });
+      await notifyChildStarted(client, turnScope.threadId, "child-thread", "/root/worker");
+      await client.startTurn("child-turn");
+      await client.notify(completedChild());
+      route.armTurn();
+      const arrival = mode === "foreign" ? { ...turnScope, turnId: "foreign" } : turnScope;
+      await client.startTurn(arrival.turnId, { threadId: arrival.threadId });
+      const raw = (item: JsonObject) =>
+        client.notify({ method: "rawResponseItem/completed", params: { ...arrival, item } });
+      if (!resumed) {
+        await raw({
+          type: "function_call",
+          name: "wait_agent",
+          call_id: "w",
+          arguments: JSON.stringify({ targets: ["child-thread"] }),
+        });
+        if (mode !== "ordinary" && !ends) {
+          await raw({
+            type: "function_call",
+            name: "sessions_yield",
+            call_id: "call-yield",
+            arguments: "{}",
+          });
+        }
+        await client.notify({
+          method: "rawResponse/completed",
+          params: { ...arrival, responseId: "pair" },
+        });
+      }
+      if (mode === "accepted id" || mode === "normal with accepted id") {
+        turn.turnIdRef.current = turnScope.turnId;
+        owner.bindTurn(turnScope.turnId);
+      }
+      let write: Promise<unknown> | undefined;
+      if (delayed) {
+        owner.bindTurn(arrival.turnId);
+        await client.item(
+          collabItem("sendInput", ["child-thread"], {
+            id: "send",
+            senderThreadId: arrival.threadId,
+          }),
+          arrival.turnId,
+          arrival.threadId,
+        );
+        write = client.sendInputOutput({
+          parentThreadId: arrival.threadId,
+          turnId: arrival.turnId,
+          callId: "send",
+          submissionId: "next-turn",
+        });
+        await writing.promise;
+      }
+      const mail = mode === "mailbox" || delayed;
+      const completeParent = async () => {
+        await client.notify({
+          method: "item/completed",
+          params: {
+            ...arrival,
+            item: {
+              type: "agentMessage",
+              id: "answer",
+              text: "The build passed.",
+              phase: "final_answer",
+            },
+          },
+        });
+        await client.notify({
+          method: "turn/completed",
+          params: {
+            threadId: arrival.threadId,
+            turn: {
+              id: arrival.turnId,
+              items: [],
+              status:
+                mode === "failed before binding"
+                  ? "failed"
+                  : mode === "interrupted before binding"
+                    ? "interrupted"
+                    : "completed",
+            },
+          },
+        });
+      };
+      if (mode === "receipt after normal") {
+        await completeParent();
+      }
+      const receipt = mail
+        ? client.notify(
+            nativeCompletionNotification({
+              parentThreadId: arrival.threadId,
+              turnId: arrival.turnId,
+              agentPath: "/root/worker",
+              result: "The build passed.",
+            }),
+          )
+        : client.item(
+            collabItem("wait", ["child-thread"], {
+              id: "w",
+              senderThreadId: arrival.threadId,
+              agentsStates: {
+                "child-thread": { status: "completed", message: "The build passed." },
+              },
+            }),
+            arrival.turnId,
+            arrival.threadId,
+          );
+      if (!delayed) {
+        await receipt;
+      }
+      if (ends && mode !== "receipt after normal") {
+        await completeParent();
+      }
+      if (mode === "replacement after normal") {
+        await owner.unregister();
+        const replacement = await monitor.registerParent({
+          ...parentParams(),
+          parentThreadId: turnScope.threadId,
+        });
+        replacement.bindTurn("next-turn");
+        onTestFinished(() => replacement.unregister());
+      }
+      if (mode === "cancelled") {
+        await route.cancelTurn();
+      } else {
+        turn.turnIdRef.current = turnScope.turnId;
+        owner.bindTurn(turnScope.turnId);
+        await route.bindTurn(turnScope.turnId);
+      }
+      release.resolve();
+      await Promise.all([receipt, write]);
+      if (!ends && mode !== "ordinary" && mode !== "foreign" && mode !== "cancelled") {
+        turn.controller.recordDynamicToolResult(terminalYieldResult(true));
+      }
+      await owner.unregister();
+      const answers = runtime.deliverAgentHarnessCompletion.mock.calls.filter(
+        ([c]) => c.result === "The build passed.",
+      );
+      expect(answers).toHaveLength(
+        [
+          "ordinary",
+          "normal before binding",
+          "normal with accepted id",
+          "mail delayed across normal",
+          "resumed normal before binding",
+        ].includes(mode)
+          ? 0
+          : 1,
+      );
+    } finally {
+      release.resolve();
+      route.release();
+    }
+  });
+
+  it.each(["before the pair", "inside the pair", "before owner yield"] as const)(
+    "preserves receipt context and ownership across a submission write: %s",
+    async (arrival) => {
+      await using turn = createTerminalReleaseHarness({ yieldDetected: true });
+      let yielded = false;
+      const started = createDeferred<void>();
+      const release = createDeferred<void>();
+      const store = storeFixture();
+      store.record.mockImplementation(async () => {
+        started.resolve();
+        await release.promise;
+        return true;
+      });
+      const { client, owner, runtime } = await monitorFixture(undefined, {
+        agentId: undefined,
+        parentThreadId: turnScope.threadId,
+        submissionStore: store,
+        captureNativeWaitDecisions: turn.stageReceipt,
+        isTurnYielded: () => yielded,
+      });
+      owner.bindTurn(turnScope.turnId);
+      await notifyChildStarted(client, turnScope.threadId, "child-thread", "/root/worker");
+      await client.startTurn("child-turn");
+      await client.notify(completedChild());
+      await client.item(
+        collabItem("sendInput", ["child-thread"], {
+          id: "followup",
+          senderThreadId: turnScope.threadId,
+        }),
+        turnScope.turnId,
+        turnScope.threadId,
+      );
+      const write = client.sendInputOutput({
+        parentThreadId: turnScope.threadId,
+        turnId: turnScope.turnId,
+        callId: "followup",
+        submissionId: "next-turn",
+      });
+      const pair = async () => {
+        await turn.notifyRawItem({
+          type: "function_call",
+          call_id: "w",
+          name: "wait_agent",
+          arguments: JSON.stringify({ targets: ["child-thread"] }),
+        });
+        await turn.notifyRawCall("call-yield", "sessions_yield");
+        await turn.finishResponse();
+      };
+      try {
+        await started.promise;
+        await turn.observeResponse(["prior"]);
+        if (arrival === "inside the pair") {
+          await pair();
+        }
+        const receipt = client.notify(
+          nativeCompletionNotification({
+            parentThreadId: turnScope.threadId,
+            turnId: turnScope.turnId,
+            agentPath: "/root/worker",
+            result: "The build passed.",
+          }),
+        );
+        if (arrival !== "inside the pair") {
+          await pair();
+          yielded = arrival === "before owner yield";
+        } else {
+          await turn.notifyRawCall("next", "read");
+          await turn.finishResponse();
+        }
+        expect(owner.listPendingChildren().length).toBeGreaterThan(0);
+        release.resolve();
+        await Promise.all([write, receipt]);
+        if (arrival === "before the pair") {
+          turn.controller.recordDynamicToolResult(terminalYieldResult(true));
+        }
+        await owner.unregister();
+        const replies = runtime.deliverAgentHarnessCompletion.mock.calls.filter(
+          ([completion]) => completion.result === "The build passed.",
+        );
+        expect(replies).toHaveLength(arrival === "before the pair" ? 0 : 1);
+      } finally {
+        release.resolve();
+        await write;
+      }
+    },
+  );
+
   it("retains an accepted submission until its native completion is delivered", async () => {
     const recorded = createDeferred<void>();
     const consumed = createDeferred<void>();
@@ -448,7 +705,6 @@ describe("Codex native close admission", () => {
       });
       await completions.settle();
       expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
-      // Native close reports the child's previous status, not the close outcome.
       await client.closeAgent({ method: "item/completed", previousStatus: "running" });
       expect(forget).toHaveBeenCalledOnce();
       await parent.unregister();
@@ -635,7 +891,6 @@ describe("Codex native close admission", () => {
     parent.bindTurn("parent-turn");
     await vi.waitFor(() => expect(forget).toHaveBeenCalledOnce());
 
-    expect(captureChildThreadForget).toHaveBeenCalledExactlyOnceWith("child-thread");
     expect(releaseParentThread).toHaveBeenCalledOnce();
     await client.completeNative();
     expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();

@@ -3,7 +3,6 @@ import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.j
 import type { PluginConversationBinding } from "./conversation-binding.types.js";
 import type { AsyncPluginHook } from "./hook-handler.types.js";
 
-/** Provider-owned event before any durable channel ingress payload is written. */
 export type PluginHookBeforeChannelIngressEvent = { event: unknown };
 
 export type PluginHookBeforeChannelIngressResult = { event?: unknown };
@@ -11,14 +10,11 @@ export type PluginHookBeforeChannelIngressResult = { event?: unknown };
 export type PluginHookBeforeChannelIngressContext = {
   channelId: string;
   accountId?: string;
-  /** Admission and participating plugin lifetimes; propagate through awaited policy I/O. */
   signal: AbortSignal;
 };
 
-/** Ordered media fact exposed by inbound message hooks. */
 export type PluginHookMediaFact = MessageHookMediaFact;
 
-/** Channel-neutral geographic fix carried by an inbound provider update. */
 export type PluginHookLocation = {
   latitude: number;
   longitude: number;
@@ -31,7 +27,6 @@ export type PluginHookLocation = {
   caption?: string;
 };
 
-/** Stable provider update identity for transport-level correlation and deduplication. */
 export type PluginHookProviderUpdate = {
   id: string;
   kind: string;
@@ -40,7 +35,6 @@ export type PluginHookProviderUpdate = {
   editedTimestamp?: number;
 };
 
-/** Provider metadata plus deprecated media aliases retained during the SDK migration window. */
 export type PluginHookInboundMessageMetadata = Record<string, unknown> & {
   /** @deprecated Use the first `event.media` fact with a defined `path`. */
   mediaPath?: string;
@@ -74,42 +68,7 @@ export type PluginHookMessageContext = {
   channelId: string;
   accountId?: string;
   conversationId?: string;
-  /**
-   * Canonical session key for this conversation — the same value the agent
-   * runtime sees as `params.sessionKey` for the run that produced the
-   * outbound payload, and the same value `agent_end`/`llm_input`/`llm_output`
-   * fire with. Plugins correlating per-turn state across `agent_end` and
-   * `message_sending` rely on this equality.
-   *
-   * For inbound message hooks (`inbound_claim` etc.), this is the canonical
-   * session for the inbound conversation as resolved by `resolveSessionKey`
-   * / `deriveInboundMessageHookContext`.
-   *
-   * For outbound delivery hooks (`message_sending` and `message_sent`),
-   * this mirrors `OutboundSessionContext.key` from the dispatch path when
-   * delivery has a session attached. When the outbound path has no
-   * resolvable session (e.g. internal smoke runs without
-   * `OutboundSessionContext`), this field is omitted; plugins must treat
-   * it as optional.
-   */
   sessionKey?: string;
-  /**
-   * Per-turn run identifier (UUID), unique to one end-to-end agent turn:
-   * stable across all LLM-call iterations, retry attempts (compaction,
-   * empty-response, planning-only, etc.), and multi-payload reply chunks
-   * within that turn; distinct for each new inbound user message and for
-   * each cron/heartbeat/followup-triggered run.
-   *
-   * Generated once in `agent-runner-execution.ts`/`followup-runner.ts` via
-   * `crypto.randomUUID()`. Currently populated for inbound message hooks
-   * (`inbound_claim`, `message_received`) and for agent-runtime hooks that
-   * already receive the run id (e.g. `agent_end`, `llm_input`, `llm_output`).
-   * It is **not yet** plumbed through the outbound delivery path, so
-   * plugins observing `message_sending` / `message_sent` should not rely
-   * on `runId` to correlate against `agent_end`; use `sessionKey` for
-   * outbound→inbound correlation today (with the caveat that it cannot
-   * disambiguate concurrent turns in the same session).
-   */
   runId?: string;
   messageId?: string;
   senderId?: string;
@@ -126,7 +85,6 @@ export type PluginHookMessageContext = {
 };
 
 export type PluginHookInboundClaimContext = PluginHookMessageContext & {
-  /** Resolved owner for session scopes whose canonical key does not encode an agent id. */
   agentId?: string;
   parentConversationId?: string;
   senderId?: string;
@@ -169,11 +127,8 @@ type PluginHookInboundMessageFacts = {
   parentSpanId?: string;
   location?: PluginHookLocation;
   providerUpdate?: PluginHookProviderUpdate;
-  /** Staged, locally usable attachments in stable source order. */
   media?: PluginHookMediaFact[];
-  /** Original attachment facts when local staging has not completed yet. */
   originalMedia?: PluginHookMediaFact[];
-  /** True when `originalMedia` is present but `media` is intentionally withheld pending staging. */
   mediaStagingPending?: boolean;
   metadata?: PluginHookInboundMessageMetadata;
 };
@@ -190,7 +145,7 @@ export type PluginHookMessageSendingEvent = {
   metadata?: Record<string, unknown>;
 };
 
-export type PluginHookMessageSendingResult = {
+type PluginHookMessageSendingResult = {
   content?: string;
   cancel?: boolean;
   cancelReason?: string;
@@ -211,7 +166,6 @@ export type PluginHookMessageSentEvent = {
   error?: string;
 };
 
-/** Message operation contracts share their provider-event and delivery types. */
 export type PluginMessageHookHandlerMap = {
   before_channel_ingress: AsyncPluginHook<
     PluginHookBeforeChannelIngressEvent,

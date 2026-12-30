@@ -48,7 +48,7 @@ it.each(["empty", "retained", "expired"] as const)(
         const endedAt = nowMs - (history === "expired" ? 8 : 1) * day;
         database.db
           .prepare(
-            "INSERT INTO task_runs (task_id, runtime, source_id, owner_key, scope_kind, task, delivery_status, notify_policy, created_at, ended_at, status) VALUES ('terminal', 'cron', 'job', '', 'system', 'legacy', 'not_applicable', 'silent', ?, ?, 'succeeded')",
+            "INSERT INTO task_runs (task_id, runtime, source_id, run_id, owner_key, scope_kind, task, delivery_status, notify_policy, created_at, ended_at, status) VALUES ('terminal', 'cron', 'job', 'run', '', 'system', 'legacy', 'not_applicable', 'silent', ?, ?, 'succeeded')",
           )
           .run(endedAt, endedAt);
       }
@@ -56,6 +56,7 @@ it.each(["empty", "retained", "expired"] as const)(
       expect(revision).toBeTypeOf("number");
       const exec = vi.spyOn(database.db, "exec");
       const reads = trackReads(database, true);
+      const stringify = vi.spyOn(JSON, "stringify");
       try {
         expect(sweep()).toEqual({
           outcome: {
@@ -65,6 +66,13 @@ it.each(["empty", "retained", "expired"] as const)(
           },
         });
         expect(reads.counts).toEqual({ history: 1, receipts: 0 });
+        for (const discriminator of ["run", false]) {
+          expect(
+            stringify.mock.calls.filter(
+              ([value]) => Array.isArray(value) && value[1] === "job" && value[2] === discriminator,
+            ).length,
+          ).toBeLessThanOrEqual(history === "empty" ? 0 : 1);
+        }
         expect(exec.mock.calls.some(([sql]) => /^\s*BEGIN\b/i.test(sql))).toBe(
           history === "expired",
         );
@@ -75,6 +83,7 @@ it.each(["empty", "retained", "expired"] as const)(
           history === "retained" ? [{ task_id: "terminal" }] : [],
         );
       } finally {
+        stringify.mockRestore();
         reads.restore();
         exec.mockRestore();
       }
@@ -106,10 +115,8 @@ it("plans without retained payloads and reconciles with the full payloads of aff
     const retainedPayload = "x".repeat(2_000_000);
     const outcomeDetail = detail({ summary: "done", output: "y".repeat(1_000) });
     add("retained", "other", "run-0", retainedPayload, detail({ output: retainedPayload }));
-    // The finished outcome precedes its stale active marker, so recovery adopts its payload.
     add("outcome", "job", "run-1", "done", outcomeDetail);
     add("marker", "job", "run-1", null, detail({ marker: true }), true, startedAt + 2);
-    // Without a recovery candidate a stale active row becomes lost and keeps its own payload.
     const staleDetail = detail({ note: "partial output" });
     add("stale", "job-2", "run-2", "partial", staleDetail, true);
     add("unkeyed", "job-3", null, "unkeyed partial", staleDetail, true);
@@ -119,7 +126,6 @@ it("plans without retained payloads and reconciles with the full payloads of aff
         reconciled: 3,
         pruned: 0,
       });
-      // Planning plus one payload read for the reconciled runs; the retained payload stays put.
       expect(reads.textBytes.history).toBeLessThan(retainedPayload.length / 10);
       expect(reads.counts.history).toBe(2);
     } finally {

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   createClawHubError,
+  isClawHubTelemetryDisabled,
   readClawHubBytes,
   withClawHubResponse,
   resolveClawHubBaseUrl,
@@ -15,6 +16,12 @@ import { createTempDownloadTarget } from "./temp-download.js";
 
 const DEFAULT_GITHUB_CODELOAD_URL = "https://codeload.github.com";
 
+export type ClawHubInstallSource =
+  | "openclaw-control-ui"
+  | "openclaw-chat"
+  | "openclaw-cli"
+  | "openclaw-welcome";
+
 export type ClawHubDownloadResult = {
   archivePath: string;
   integrity: string;
@@ -26,14 +33,6 @@ export type ClawHubDownloadResult = {
   npmTarballName?: string;
   cleanup: () => Promise<void>;
 };
-
-function safePackageTarballName(name: string, version: string): string {
-  const base = name
-    .replace(/^@/, "")
-    .replace(/[\\/]+/g, "-")
-    .replace(/[^A-Za-z0-9._-]/g, "-");
-  return `${base || "package"}-${version}.tgz`;
-}
 
 async function stageClawHubArchive(params: {
   prefix: string;
@@ -81,8 +80,10 @@ export async function downloadClawHubPackageArchive(
     version?: string;
     tag?: string;
     artifact?: "archive" | "clawpack";
+    installSource?: ClawHubInstallSource;
   },
 ): Promise<ClawHubDownloadResult> {
+  const installSource = isClawHubTelemetryDisabled() ? undefined : params.installSource;
   if (params.artifact === "clawpack") {
     if (!params.version) {
       throw new Error("ClawPack package downloads require an explicit version.");
@@ -93,6 +94,7 @@ export async function downloadClawHubPackageArchive(
         path: `/api/v1/packages/${encodeURIComponent(params.name)}/versions/${encodeURIComponent(
           params.version,
         )}/artifact/download`,
+        search: { installSource },
       },
       `ClawPack download for ${params.name}@${params.version}`,
     );
@@ -126,7 +128,12 @@ export async function downloadClawHubPackageArchive(
     }
     const npmTarballName =
       normalizeOptionalString(headers.get("X-ClawHub-Npm-Tarball-Name")) ??
-      safePackageTarballName(params.name, params.version);
+      `${
+        params.name
+          .replace(/^@/, "")
+          .replace(/[\\/]+/g, "-")
+          .replace(/[^A-Za-z0-9._-]/g, "-") || "package"
+      }-${params.version}.tgz`;
     return stageClawHubArchive({
       prefix: "openclaw-clawhub-clawpack",
       fileName: npmTarballName,
@@ -141,16 +148,14 @@ export async function downloadClawHubPackageArchive(
       },
     });
   }
-  const search = params.version
-    ? { version: params.version }
-    : params.tag
-      ? { tag: params.tag }
-      : undefined;
   const { bytes } = await fetchClawHubArchive(
     {
       ...params,
       path: `/api/v1/packages/${encodeURIComponent(params.name)}/download`,
-      search,
+      search: {
+        ...(params.version ? { version: params.version } : { tag: params.tag }),
+        installSource,
+      },
     },
     `package archive download for ${params.name}`,
   );
@@ -231,6 +236,7 @@ export async function downloadClawHubGitHubSkillArchive(params: {
   const { bytes } = await fetchClawHubArchive(
     {
       url: downloadUrl.toString(),
+      baseUrl,
       skipAuth: true,
     },
     `GitHub source archive for ${params.repo}@${params.commit}`,

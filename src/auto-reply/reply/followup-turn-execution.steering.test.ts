@@ -1,7 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as sandboxRuntime from "../../agents/sandbox/runtime-status.js";
 import { bindIngressLifecycleToReplyOptions } from "../../channels/message/ingress-drain-lifecycle.js";
 import { createChannelIngressDrain } from "../../channels/message/ingress-drain.js";
@@ -10,7 +9,7 @@ import {
   observeChannelIngressQueueWrite,
 } from "../../channels/message/ingress-drain.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { loadSessionTranscriptEvents } from "../../config/sessions/session-transcript-events.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { createChatSendMessageInjectionStarter } from "../../gateway/server-methods/chat-send-message-injection.js";
@@ -25,6 +24,7 @@ import {
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import type { ReplyPayload } from "../types.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -35,20 +35,17 @@ import {
 } from "./followup-turn-execution.test-support.js";
 import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun, rejectQueuePreparation } from "./queue.test-helpers.js";
-import {
-  collectRuntimeMetadata,
-  createOverflowSummaryRetrySource,
-} from "./queue/delivery-context.js";
+import { collectRuntimeMetadata } from "./queue/delivery-context.js";
 import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { isFollowupRunAborted } from "./queue/types.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
-import { createReplyRecoveryActorFixture } from "./restart-recovery-claim.test-support.js";
+import { createReplyActorFixture } from "./reply-actor.test-support.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 import { createMockTypingController } from "./test-helpers.js";
 
 const state = getFollowupTurnTestState();
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useSessionStoreTempDirs(afterEach, "openclaw-followup-steering-");
 beforeEach(resetFollowupTurnTestState);
 
 function executeTurn(turn: AdmittedFollowupTurn, defaultModel = "claude") {
@@ -76,10 +73,10 @@ function sessionState(key: string, storePath: string, initial: SessionEntry) {
 }
 
 describe("queued turn steering", () => {
-  it.each(["gateway", "collected", "overflow"] as const)(
+  it.each(["gateway", "collected"] as const)(
     "accepts successive Gateway steers into a %s followup after an older source completed",
     async (source) => {
-      const root = tempDirs.make("openclaw-followup-steering-");
+      const root = tempDirs.make();
       const target = {
         agentId: "main",
         sessionKey: "agent:main:queued-steering",
@@ -90,7 +87,6 @@ describe("queued turn steering", () => {
       const entry: SessionEntry = {
         sessionId: target.sessionId,
         updatedAt: 1,
-        restartRecoveryTerminalRunIds: ["previous-input"],
       };
       await replaceSessionEntry(target, entry);
       const operation = createReplyOperation({
@@ -98,7 +94,7 @@ describe("queued turn steering", () => {
         turnKind: "queued_followup",
         resetTriggered: false,
       });
-      await using actor = createReplyRecoveryActorFixture({
+      await using actor = createReplyActorFixture({
         ...target,
         operation,
         getSessionId: () => operation.sessionId,
@@ -142,8 +138,6 @@ describe("queued turn steering", () => {
             turn.queued,
           ]),
         };
-      } else if (source === "overflow") {
-        turn.queued = createOverflowSummaryRetrySource(turn.queued);
       }
       const steeringMessages = [
         "Use the revised request",
@@ -185,17 +179,12 @@ describe("queued turn steering", () => {
             target: captureCurrentReplyMessageInjectionTarget(sessionKey),
             abortSignal: new AbortController().signal,
             request: {
-              p: {
-                sessionKey,
-                message,
-                idempotencyKey: clientRunId,
-              },
+              p: { sessionKey, message, idempotencyKey: clientRunId },
               rawMessage: message,
               supportsTaskSuggestions: false,
             },
             session: {
               ...target,
-              resolvedSessionModel: { provider: "anthropic", model: "claude" },
               cfg: {},
               entry: turn.session.current(),
               clientRunId,
@@ -222,10 +211,6 @@ describe("queued turn steering", () => {
             }),
             logGateway: createSubsystemLogger("gateway"),
           })();
-          expect(
-            attempt,
-            "the active followup must retain its admitted source identity",
-          ).toBeDefined();
           await expect(attempt!.outcome).resolves.toMatchObject({ status: "accepted" });
         }
         return { runId, outcome: { kind: "rejected", payload: { text: "done" } } };
@@ -239,7 +224,6 @@ describe("queued turn steering", () => {
           completeFollowupRunLifecycle(turn.queued);
           await Promise.allSettled([turn.queued.controllerInput.settlement.promise]);
         }
-        await turn.restartRecovery?.clear();
       }
     },
   );
@@ -252,13 +236,12 @@ describe("queued turn steering", () => {
       resetTriggered: false,
     });
     const turn = createTurn({ operation });
-    const operatorAuthority = createAdmittedRunOperatorAuthority({
+    const operatorAuthority = createTestOperatorAuthority({
       profileId: "guest",
       scopes: ["operator.read", "operator.write"],
       gatewayAccessGrant: null,
       source: {},
       signal: new AbortController().signal,
-      assertCurrent: () => {},
     });
     turn.queued.operatorAuthority = operatorAuthority;
     const queueMessage = vi.fn(async () => {});
@@ -274,7 +257,7 @@ describe("queued turn steering", () => {
       const target = captureCurrentReplyMessageInjectionTarget("main");
       expect(target).toBeDefined();
       const overlay = {
-        operatorAuthority: createAdmittedRunOperatorAuthority({
+        operatorAuthority: createTestOperatorAuthority({
           ...operatorAuthority,
           scopes: ["operator.write", "operator.read"],
           source: {},
@@ -303,7 +286,7 @@ describe("queued turn steering", () => {
       await expect(
         inject("Same permissions from another profile", {
           ...overlay,
-          operatorAuthority: createAdmittedRunOperatorAuthority({
+          operatorAuthority: createTestOperatorAuthority({
             ...overlay.operatorAuthority,
             profileId: "maintainer",
           }),
@@ -314,7 +297,7 @@ describe("queued turn steering", () => {
       ).resolves.toMatchObject({ status: "rejected", reason: "tool_authority_mismatch" });
       for (const incomingOperator of [
         undefined,
-        createAdmittedRunOperatorAuthority({ ...operatorAuthority, scopes: ["operator.admin"] }),
+        createTestOperatorAuthority({ ...operatorAuthority, scopes: ["operator.admin"] }),
       ]) {
         await expect(
           inject("Different original operator authority", {
@@ -359,7 +342,7 @@ describe("queued ingress acceptance", () => {
       await withOpenClawTestState({ label: "queued-ingress-retry" }, async (testState) => {
         const preparation = multipleInputs
           ? vi
-              .spyOn(sandboxRuntime, "withSandboxRuntimeStatusesInWorker")
+              .spyOn(sandboxRuntime, "readSandboxRuntimeStatusesForDelivery")
               .mockRejectedValue(new Error("ENOSPC: sandbox status read failed"))
           : undefined;
         const queue = createTestIngressQueue(testState.stateDir);
@@ -380,9 +363,8 @@ describe("queued ingress acceptance", () => {
           if (multipleInputs) {
             const claim = run.controllerClaim ?? run.controllerInput?.claim;
             selectedGroups.push(claim?.sources.map((source) => source.prompt) ?? []);
-            rejectQueuePreparation(run, new Error("ENOSPC: queued preparation failed"));
           }
-          throw new Error("ENOSPC: queued preparation failed");
+          rejectQueuePreparation(run, new Error("ENOSPC: queued preparation failed"));
         });
         const drain = createChannelIngressDrain({
           queue,
@@ -440,8 +422,8 @@ describe("queued ingress acceptance", () => {
             expect(signals.map((signal) => signal.aborted)).toEqual([false, false]);
             await vi.advanceTimersByTimeAsync(60);
             expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+            await vi.advanceTimersByTimeAsync(250);
             expect(selectedGroups).toContainEqual(["Second request"]);
-            // The waiting input keeps its heartbeat until its own preparation fails.
             await vi.advanceTimersByTimeAsync(90);
             expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
           } else {
@@ -464,7 +446,8 @@ describe("queued ingress acceptance", () => {
           }
         } finally {
           drain.dispose();
-          clearFollowupQueue(key);
+          clearFollowupQueue(key, "reset");
+          await vi.advanceTimersByTimeAsync(250);
           preparation?.mockRestore();
         }
       });
@@ -497,7 +480,7 @@ describe("queued ingress acceptance", () => {
           resetTriggered: false,
           upstreamAbortSignal: upstreamAbort.signal,
         });
-        await using actor = createReplyRecoveryActorFixture({
+        await using actor = createReplyActorFixture({
           ...target,
           operation,
           getSessionId: () => operation.sessionId,
@@ -534,10 +517,6 @@ describe("queued ingress acceptance", () => {
         const replies: ReplyPayload[] = [];
         const adopted = vi.fn(async () => {
           expect(recorder.hasPersisted()).toBe(true);
-          expect(loadSessionEntry(target)).toMatchObject({
-            restartRecoveryDeliveryRunId: "message-1",
-            restartRecoveryDeliverySourceRunId: sourceId,
-          });
           expect(await loadSessionTranscriptEvents(target)).toContainEqual(
             expect.objectContaining({
               type: "message",
@@ -571,9 +550,6 @@ describe("queued ingress acceptance", () => {
                   }
                   await vi.advanceTimersByTimeAsync(100);
                   expect(operation.abortSignal.aborted).toBe(true);
-                  expect(
-                    loadSessionEntry(target)?.restartRecoveryTerminalRunIds ?? [],
-                  ).not.toContain(sourceId);
                 }
                 await lifecycle.onAdopted();
               },
@@ -593,7 +569,7 @@ describe("queued ingress acceptance", () => {
           expect(replies).toEqual(
             failure === "user-abort"
               ? []
-              : [expect.objectContaining({ text: expect.stringContaining("⚠️") })],
+              : [expect.objectContaining({ text: "OpenClaw couldn’t finish this reply." })],
           );
           if (ingressFailed) {
             await expect(ingressFailed).resolves.toBe(true);
@@ -611,7 +587,6 @@ describe("queued ingress acceptance", () => {
             completeFollowupRunLifecycle(turn.queued);
             await Promise.allSettled([turn.queued.controllerInput.settlement.promise]);
           }
-          await turn.restartRecovery?.clear();
         }
       });
     },

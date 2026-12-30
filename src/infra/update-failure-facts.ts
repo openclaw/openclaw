@@ -13,7 +13,10 @@ import {
   redactSupportString,
   type SupportRedactionContext,
 } from "../logging/diagnostic-support-redaction.js";
+import { StateLeaseLossSchema, type StateLeaseLoss } from "../shared/state-lease-loss.js";
 import { UPDATE_FOREIGN_DESTINATION_REASON } from "../shared/update-outcome.js";
+import { OpenClawStateLeaseError } from "../state/openclaw-state-lease-error.js";
+import { formatDiskSpaceBytes } from "./disk-space.js";
 import {
   collectErrorGraphCandidates,
   extractErrorCode,
@@ -23,6 +26,7 @@ import {
 } from "./errors.js";
 import { npmFailurePackageName } from "./npm-error.js";
 import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
+import { findUpdateCaptureSpaceError } from "./update-capture-space.js";
 import { formatUpdateFailureFact, type UpdateFailureFact } from "./update-failure-facts-format.js";
 import { isPublicUpdateFailureCode } from "./update-failure-public-codes.js";
 import { UpdateDestinationFailureSchema, UpdateFailureFactSchema } from "./update-run-schema.js";
@@ -39,7 +43,6 @@ type UpdatePreflightDiagnostic = {
   remedy: string;
 };
 
-/** The local report keeps paths; persisted/exported facts use the existing redaction bounds. */
 export function createUpdatePreflightDiagnostics(
   params: UpdatePreflightDiagnostic & { code: string; affectedKey?: string },
 ) {
@@ -112,11 +115,26 @@ export function createUpdateErrorFact(
   error: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): UpdateFailureFact {
-  // The formatter must never reach raw cause identities or stringify private object metadata.
+  const space = findUpdateCaptureSpaceError(error);
+  if (space) {
+    const { requiredBytes, availableBytes, volume } = space.capacity;
+    return createUpdateFailureFact(
+      {
+        check,
+        code: "ENOSPC",
+        message: `Update database ${volume ?? "capture"} volume: needs ${formatDiskSpaceBytes(requiredBytes)}; available ${formatDiskSpaceBytes(availableBytes)}`,
+      },
+      env,
+    );
+  }
+  let leaseLoss: StateLeaseLoss | undefined;
   const errors = collectErrorGraphCandidates(error ?? String(error), (current) => [
     ...(readErrorMetadata(() => readErrorCauses(current)) ?? []),
     readErrorMetadata(() => current.cause),
   ]).map((current) => {
+    if (current instanceof OpenClawStateLeaseError) {
+      leaseLoss ??= current.loss;
+    }
     const rawName = readErrorMetadata(() =>
       current instanceof Error ? current.constructor.name : readErrorName(current),
     );
@@ -159,7 +177,6 @@ export function createUpdateErrorFact(
       ?.replaceAll("\\", "/");
     const prefix = prefixes.find((candidate) => file?.startsWith(candidate));
     const local = prefix && file ? path.posix.normalize(file.slice(prefix.length)) : null;
-    // Private plugin and dependency directories are not public application locations.
     if (
       local &&
       !local.includes("/node_modules/") &&
@@ -176,12 +193,49 @@ export function createUpdateErrorFact(
       errorName: primary?.name ?? "Error",
       location: location ?? null,
       message: formatErrorMessage(new AggregateError(errors, primary?.message)),
+      ...(leaseLoss ? { leaseLoss } : {}),
     },
     env,
   );
 }
 
-/** Capture diagnostics before output is reduced to a command tail. */
+export function createPackageUpdateErrorFacts(
+  check: string,
+  error: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): UpdateFailureFact[] {
+  const facts: UpdateFailureFact[] = [];
+  const seen = new Set<unknown>();
+  for (let current = error; current != null && facts.length < 3 && !seen.has(current);) {
+    seen.add(current);
+    const fact = createUpdateErrorFact(check, current, env);
+    const record = isRecord(current) ? current : {};
+    const metadata = (["errno", "syscall", "path"] as const).map((key) => {
+      const value = readErrorMetadata(
+        () => record[key] ?? (key === "path" ? record.dest : undefined),
+      );
+      const scalar =
+        typeof value === "string" || typeof value === "number" ? String(value) : "unknown";
+      const sanitized = createUpdateFailureFact(
+        { check, code: fact.code, message: scalar },
+        env,
+      ).message;
+      return `${key}=${truncateUtf16Safe(sanitized ?? "unknown", 32)}`;
+    });
+    facts.push(
+      createUpdateFailureFact(
+        {
+          ...fact,
+          message: [...metadata, truncateUtf16Safe(fact.message ?? "", 90)].join("; "),
+        },
+        env,
+      ),
+    );
+    current = readErrorMetadata(() => record.cause);
+  }
+  return facts;
+}
+
 export function createUpdateFailureFact(
   fact: UpdateFailureFact,
   env: NodeJS.ProcessEnv = process.env,
@@ -194,8 +248,6 @@ export function createUpdateFailureFact(
   const issueKind = configFact
     ? publicConfigIssueMessage({ path: fact.affectedKey ?? "", message: fact.message ?? "" })
     : undefined;
-  // Redact credentials and complete email addresses before replacing their host suffixes.
-  // Protocol-1 candidate refusals carry field facts in multiline text; retain them before truncation.
   const configDiagnostic =
     configFact && fact.message
       ? parsePublicConfigDiagnosticLines(fact.message)
@@ -204,7 +256,6 @@ export function createUpdateFailureFact(
       : undefined;
   const diagnostic =
     configDiagnostic ?? (fact.message ? line(fact.message, Number.MAX_SAFE_INTEGER) : undefined);
-  // Closed recovery facts contain generated basenames, not hostnames.
   const recoveryDiagnostic = diagnostic?.startsWith("Package recovery ")
     ? redactPublicSupportDiagnosticLine(diagnostic, context)
     : undefined;
@@ -231,11 +282,10 @@ export function createUpdateFailureFact(
     fact.code === UPDATE_FOREIGN_DESTINATION_REASON && fact.destination
       ? normalizeDestinationFailure(fact.destination, context)
       : undefined;
+  const leaseLoss = StateLeaseLossSchema.safeParse(fact.leaseLoss).data;
   return {
     check: line(fact.check, 128),
     code: line(fact.code, 80),
-    // Closed issue kinds have no values to redact; scanning them as secret assignments
-    // would erase schema fields such as apiKey on a second normalization pass.
     ...(message
       ? { message: configDiagnostic ? truncateUtf16Safe(message, 200) : line(message, 200) }
       : {}),
@@ -248,6 +298,7 @@ export function createUpdateFailureFact(
       : {}),
     ...(fact.pluginId ? { pluginId: line(fact.pluginId, 80) } : {}),
     ...(destination ? { destination } : {}),
+    ...(leaseLoss ? { leaseLoss } : {}),
     ...(fact.npmErrorCode || fact.code === "global-install-failed"
       ? {
           npmErrorCode:
@@ -268,44 +319,6 @@ export function normalizeUpdateFailureFacts(
   return facts.slice(0, 5).map((fact) => createUpdateFailureFact(fact, env));
 }
 
-export function createUpdateCanaryFailureFacts(params: {
-  phase: string;
-  name: string;
-  signal: NodeJS.Signals | null;
-  timedOut: boolean;
-  exitWarning?: string;
-  failureMessage: string;
-  diagnostic?: string;
-  findings?: UpdateFailureFact[];
-  env: NodeJS.ProcessEnv;
-}): UpdateFailureFact[] {
-  const { phase, signal, timedOut, exitWarning, failureMessage, diagnostic, findings, env } =
-    params;
-  if (!signal && findings?.length) {
-    return findings;
-  }
-  const fact = createUpdateFailureFact(
-    {
-      check: phase,
-      code: signal
-        ? "signal"
-        : timedOut && !exitWarning
-          ? "candidate-checks-timeout"
-          : phase === "doctor" || phase === "lint"
-            ? "doctor-failed"
-            : `candidate-${phase}-failed`,
-      message: signal
-        ? `${phase === "doctor" ? "Checking data migrations" : params.name}: terminated by ${signal}`
-        : timedOut
-          ? failureMessage
-          : (diagnostic ?? failureMessage),
-    },
-    env,
-  );
-  return signal ? [fact, ...(findings ?? []).slice(0, 4)] : [fact];
-}
-
-/** Config validation issues are more specific than the CLI's failure envelope. */
 export function parseConfigFailureFacts(
   stdout: string,
   env: NodeJS.ProcessEnv,

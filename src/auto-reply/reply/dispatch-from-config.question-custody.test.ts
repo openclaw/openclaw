@@ -56,6 +56,15 @@ import { bindReplySourceToFollowup } from "./reply-source-binding.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 beforeAll(globalBeforeAll0);
+
+function requireRunState(options: GetReplyOptions | undefined) {
+  const state = resolveReplyOperationRunState(options);
+  if (!state) {
+    throw new Error("missing dispatch run state");
+  }
+  return state;
+}
+
 describe("question custody", () => {
   beforeEach(() => {
     describe0BeforeEach0();
@@ -85,10 +94,7 @@ describe("question custody", () => {
       dispatcher,
       replyResolver: async (_ctx, opts) => {
         await opts?.onToolResult?.(payload);
-        const runState = resolveReplyOperationRunState(opts);
-        if (!runState) {
-          throw new Error("expected reply operation run state");
-        }
+        const runState = requireRunState(opts);
         runState.replyCompletion = resolveReplyCompletion(
           runState.replyCompletion?.expectation ?? "required",
           "blocked",
@@ -150,9 +156,14 @@ describe("question custody", () => {
       if (typeof text !== "string") {
         throw new Error("missing question answer text");
       }
+      // Mirrors agent-runner-run.ts: channel turns bind their source before the probe.
+      const followupRun = createQueueTestRun({ prompt: text, messageId: sessionCtx.MessageSid });
+      followupRun.run.sessionKey = key;
+      followupRun.turnAdoptionLifecycle = opts?.turnAdoptionLifecycle;
+      expect(bindReplySourceToFollowup(opts, followupRun)).toBeDefined();
       const result = await runReplyQuestionInput({
         commandBody: text,
-        followupRun: createQueueTestRun({ prompt: text }),
+        followupRun,
         sessionKey: key,
         sessionCtx,
         opts,
@@ -207,8 +218,6 @@ describe("question custody", () => {
   }
 
   describe("dispatch input custody after a question response", () => {
-    // Real question/receipt classification is covered by the wire regression. Here
-    // the real dispatch owner must preserve that recorded fact through source faults.
     it.each([
       { outcome: "confirmed", failure: "settlement-error" },
       { outcome: "indeterminate", failure: "source-abort" },
@@ -227,10 +236,7 @@ describe("question custody", () => {
         }
       });
       const resolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
-        const state = resolveReplyOperationRunState(opts);
-        if (!state) {
-          throw new Error("missing dispatch run state");
-        }
+        const state = requireRunState(opts);
         state.admission =
           outcome === "confirmed"
             ? { status: "accepted", mode: "steer" }
@@ -244,8 +250,6 @@ describe("question custody", () => {
         }
         await admitFollowupRunLifecycle(input).catch(() => {});
         completeFollowupRunLifecycle(input, "consumed");
-        // The full source receipt also owns this still-running resolver. Join
-        // the adapter cleanup here, not the enclosing invocation itself.
         await source.custody.settling;
         return undefined;
       });
@@ -294,11 +298,7 @@ describe("question custody", () => {
             turnAdoptionLifecycle: { onAdopted: async () => {} },
           },
           replyResolver: (ctx, opts) => {
-            const state = resolveReplyOperationRunState(opts);
-            if (!state) {
-              throw new Error("missing dispatch run state");
-            }
-            state.preRunRejection = "session-directive-rejected";
+            requireRunState(opts).preRunRejection = "session-directive-rejected";
             return fixture.resolveAnswer(ctx, opts);
           },
         });
@@ -346,16 +346,23 @@ describe("question custody", () => {
         },
       };
       const question = fixture.register({ questionId, questions, gatewayCall, answer });
+      // Telegram aborts an abandoned turn, dropping the notice, and replays its update.
+      const onAdopted = vi.fn(async () => {});
+      const onSettled = vi.fn();
+      const onAbandoned = vi.fn();
       const answerQuestion = (text: string, messageId: string) =>
         fixture.dispatch({
           ctx: { ...fixture.ctx, agentText: text, MessageSid: messageId },
           replyOptions: {
             sourceReplyDeliveryMode: "message_tool_only",
-            turnAdoptionLifecycle: { onAdopted: async () => {} },
+            turnAdoptionLifecycle: { onAdopted, onSettled, onAbandoned },
           },
         });
       try {
         await answerQuestion("Lisbon", "incomplete-answer");
+        expect(onAdopted).toHaveBeenCalledOnce();
+        expect(onSettled).toHaveBeenCalledOnce();
+        expect(onAbandoned).not.toHaveBeenCalled();
         expect(dispatcher.sendFinalReply).toHaveBeenCalledOnce();
         fixture.expectError(
           "The answer was not accepted: question 'budget'",
@@ -377,15 +384,16 @@ describe("question custody", () => {
         expect(onResolved).not.toHaveBeenCalled();
 
         await answerQuestion("1: Lisbon\n2: 2000", "complete-answer");
-        expect(broker.get({ id: questionId }).question).toMatchObject({
+        const answered = {
           status: "answered",
           answers: { answers: { destination: ["Lisbon"], budget: ["2000"] } },
-        });
+        };
+        expect(broker.get({ id: questionId }).question).toMatchObject(answered);
         await resumed;
         expect(onResolved).toHaveBeenCalledExactlyOnceWith({
           id: questionId,
-          status: "answered",
-          answers: { answers: { destination: ["Lisbon"], budget: ["2000"] } },
+          ...answered,
+          resolvedBy: "plain-text",
         });
         expect(onResumed).toHaveBeenCalledOnce();
         expect(replyResolver).toHaveBeenCalledTimes(2);
@@ -589,13 +597,10 @@ describe("dispatchReplyFromConfig pre-run directive rejection", () => {
         }),
         dispatcher,
       });
-      // Capture must never hold completion open for a pending delivery: the gate
-      // stays closed until finally, so a regression never settles and times out.
       await pending;
       expect(processedEvents).toEqual([
         expect.objectContaining({ outcome: "completed", reason: "before_dispatch_handled" }),
       ]);
-      // A hook-authored reply is not model output.
       expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
         expect.not.objectContaining({ finalResponse: expect.anything() }),
       );
@@ -704,7 +709,6 @@ describe("dispatchReplyFromConfig pre-run directive rejection", () => {
       };
       await dispatch(
         async (_ctx, opts) => {
-          // Queue and question owners publish their decisions after outer operation admission.
           Object.assign(runState, state);
           if (failed) {
             opts?.onAgentRunTerminalOutcome?.("failed");

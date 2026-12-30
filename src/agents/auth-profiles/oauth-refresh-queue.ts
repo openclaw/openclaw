@@ -8,10 +8,9 @@ export type OAuthRefreshCohort = {
   fail(authPath: string, credential: OAuthCredential, error: OAuthRefreshFailureError): void;
 };
 
-/** Serialize refreshes while sharing a settled transient failure only with waiting admissions. */
 export function createOAuthRefreshQueue() {
   type Admission = OAuthRefreshCohort & { pending: number; retire(): void };
-  let queue = new KeyedAsyncQueue();
+  const queue = new KeyedAsyncQueue();
   const cohorts = new Map<string, Admission>();
 
   return {
@@ -36,8 +35,6 @@ export function createOAuthRefreshQueue() {
             }
           },
           fail(authPath, credential, error) {
-            // Retire immediately so later admissions can retry. Existing waiters
-            // retain this exact owner/generation failure until their queue tasks settle.
             failures.set(authPath, { credential, error });
             admitted.retire();
           },
@@ -59,10 +56,6 @@ export function createOAuthRefreshQueue() {
           }
         },
       });
-    },
-    reset() {
-      queue = new KeyedAsyncQueue();
-      cohorts.clear();
     },
   };
 }

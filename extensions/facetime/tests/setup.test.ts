@@ -28,7 +28,7 @@ const readyRuntime: FaceTimeRuntimeStatus = {
     statusClassifier: "explicit-ended-tu-call-status-v1",
     transportClassifier: "tu-provider-v1",
   },
-  helperTargets: (["FaceTime", "Phone"] as const).map((target) => ({
+  helperTargets: (["FaceTime"] as const).map((target) => ({
     target,
     connected: true,
     attempts: 0,
@@ -70,7 +70,7 @@ function commandRunner(ready = true) {
 
 function runSetup(overrides: Partial<Parameters<typeof runFaceTimeSetup>[0]> = {}) {
   return runFaceTimeSetup({
-    config: resolveFaceTimeConfig({ ownerHandles: ["owner@example.com"] }),
+    config: resolveFaceTimeConfig({ allowedCallers: ["owner@example.com"] }),
     nativePackageReady: true,
     pluginRoot: "/plugin",
     runCommandWithTimeout: commandRunner() as never,

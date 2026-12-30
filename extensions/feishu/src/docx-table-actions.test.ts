@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { buffer as consumeBuffer } from "node:stream/consumers";
 import * as Lark from "@larksuiteoapi/node-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -53,15 +54,28 @@ const actions = [
   },
 ];
 
-function createClient(httpInstance?: Lark.HttpInstance) {
+function createClient(domain: string | Lark.Domain = Lark.Domain.Feishu) {
   return new Lark.Client({
     appId: "loopback-table-app",
     appSecret: "loopback-table-placeholder", // pragma: allowlist secret
-    domain: Lark.Domain.Feishu,
+    domain,
     loggerLevel: Lark.LoggerLevel.error,
     disableTokenCache: true,
-    httpInstance,
   });
+}
+
+function createTableCellClient() {
+  const client = createClient();
+  vi.spyOn(client.docx.documentBlock, "get").mockResolvedValue({
+    code: 0,
+    data: {
+      block: {
+        block_type: 31,
+        table: { property: { row_size: 1, column_size: 1 }, cells: ["cell_existing"] },
+      },
+    },
+  });
+  return client;
 }
 
 function resolveTool(client: Lark.Client) {
@@ -95,7 +109,7 @@ function expectResult(
   };
   expect(content).toHaveLength(1);
   expect(content[0]?.type).toBe("text");
-  expect(content[0]?.text).toContain(`\nSource: API\n---\n${JSON.stringify(details, null, 2)}\n`);
+  expect(content[0]?.text).toContain(`\nSource: API\n---\n${JSON.stringify(details)}\n`);
 }
 
 describe("registered feishu_doc table patches", () => {
@@ -107,17 +121,90 @@ describe("registered feishu_doc table patches", () => {
     createFeishuClientMock.mockReset();
   });
 
-  it("preserves existing table cell content when replacement Markdown conversion fails", async () => {
-    const client = createClient();
-    vi.spyOn(client.docx.documentBlock, "get").mockResolvedValue({
-      code: 0,
-      data: {
-        block: {
-          block_type: 31,
-          table: { property: { row_size: 1, column_size: 1 }, cells: ["cell_existing"] },
-        },
-      },
+  it.each(["wide", "tall", "missing cell", "new wide"] as const)(
+    "rejects a %s matrix before any table changes",
+    async (kind) => {
+      const client = createTableCellClient();
+      if (kind === "missing cell") {
+        vi.mocked(client.docx.documentBlock.get).mockResolvedValue({
+          code: 0,
+          data: {
+            block: {
+              block_type: 31,
+              table: { property: { row_size: 1, column_size: 2 }, cells: ["only"] },
+            },
+          },
+        });
+      }
+      const create = vi.spyOn(client.docx.documentBlockChildren, "create").mockResolvedValue({
+        code: 0,
+        data: { children: [block], client_token: "table-client-token" },
+      });
+      const convert = vi
+        .spyOn(client.docx.document, "convert")
+        .mockResolvedValue({ code: 999, msg: "unexpected conversion" });
+      const target =
+        kind === "new wide"
+          ? { action: "create_table_with_values", row_size: 1, column_size: 1 }
+          : { action: "write_table_cells", table_block_id: "table_target" };
+      const result = await resolveTool(client).execute("matrix", {
+        ...target,
+        doc_token: "doc_table",
+        values: kind === "tall" ? [["A"], ["B"]] : [["A", "B"]],
+      });
+      expect(result.details).toMatchObject({
+        error: expect.stringContaining(kind === "missing cell" ? "cell ID" : "1x1"),
+      });
+      expect(create).not.toHaveBeenCalled();
+      expect(convert).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects an empty first row before reading the table", async () => {
+    const client = createTableCellClient();
+    const result = await resolveTool(client).execute("empty", {
+      action: "write_table_cells",
+      doc_token: "doc_table",
+      table_block_id: "table_target",
+      values: [[]],
     });
+    expect(result.details).toMatchObject({ error: "values must be a non-empty 2D array" });
+    expect(client.docx.documentBlock.get).not.toHaveBeenCalled();
+  });
+
+  it.each([{ cells: ["first"] }, { cells: [] }])(
+    "identifies a created table with missing cell IDs (%j)",
+    async ({ cells }) => {
+      const client = createTableCellClient();
+      const create = vi.spyOn(client.docx.documentBlockChildren, "create").mockResolvedValue({
+        code: 0,
+        data: { children: [block], client_token: "table-client-token" },
+      });
+      vi.mocked(client.docx.documentBlock.get).mockResolvedValue({
+        code: 0,
+        data: {
+          block: {
+            block_type: 31,
+            table: { property: { row_size: 1, column_size: 2 }, cells },
+          },
+        },
+      });
+      const result = await resolveTool(client).execute("create", {
+        action: "create_table_with_values",
+        doc_token: "doc_table",
+        row_size: 1,
+        column_size: 2,
+        values: [["A", "B"]],
+      });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(result.details).toMatchObject({
+        error: expect.stringContaining("get_block on table_reply"),
+      });
+    },
+  );
+
+  it("preserves existing table cell content when replacement Markdown conversion fails", async () => {
+    const client = createTableCellClient();
     vi.spyOn(client.docx.documentBlockChildren, "get").mockResolvedValue({
       code: 0,
       data: { items: [{ block_id: "text_existing", block_type: 2 }] },
@@ -159,16 +246,7 @@ describe("registered feishu_doc table patches", () => {
   });
 
   it("replaces cell content with sequential supported blocks in document order", async () => {
-    const client = createClient();
-    vi.spyOn(client.docx.documentBlock, "get").mockResolvedValue({
-      code: 0,
-      data: {
-        block: {
-          block_type: 31,
-          table: { property: { row_size: 1, column_size: 1 }, cells: ["cell_existing"] },
-        },
-      },
-    });
+    const client = createTableCellClient();
     const first = { block_id: "first", block_type: 2 };
     const second = { block_id: "second", block_type: 2 };
     vi.spyOn(client.docx.document, "convert").mockResolvedValue({
@@ -360,14 +438,11 @@ describe("registered feishu_doc table patches", () => {
     let reply: PatchResponse = { code: 0, data: { block, client_token: "table-client-token" } };
     const server = createServer((request, response) => {
       void (async () => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of request) {
-          chunks.push(Buffer.from(chunk));
-        }
+        const bodyBuffer = await consumeBuffer(request);
         requests.push({
           method: request.method,
           url: request.url,
-          body: Buffer.concat(chunks).toString("utf8"),
+          body: bodyBuffer.toString("utf8"),
         });
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify(reply));
@@ -379,21 +454,7 @@ describe("registered feishu_doc table patches", () => {
     });
     try {
       const address = server.address() as AddressInfo;
-      const transport = Object.create(Lark.defaultHttpInstance) as Lark.HttpInstance;
-      transport.request = async (options) => {
-        const upstream = new URL(options.url ?? "");
-        const target = new URL(
-          `${upstream.pathname}${upstream.search}`,
-          `http://127.0.0.1:${address.port}`,
-        );
-        const response = await fetch(target, {
-          method: options.method,
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(options.data),
-        });
-        return response.json();
-      };
-      const tool = resolveTool(createClient(transport));
+      const tool = resolveTool(createClient(`http://127.0.0.1:${address.port}`));
       for (const sample of actions) {
         reply = { code: 0, data: { block, client_token: "table-client-token" } };
         expectResult(await tool.execute("http-patch", paramsFor(sample)), {

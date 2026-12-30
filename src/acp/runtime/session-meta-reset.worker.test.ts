@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
-import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { expect, it } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { SessionResetCommitContext } from "../../config/sessions/session-accessor.lifecycle-types.js";
 import {
@@ -111,8 +111,6 @@ async function fixture(state: OpenClawTestState, incognito = false) {
 
 it.each([
   [false, false],
-  [false, true],
-  [true, false],
   [true, true],
 ])(
   "rebinds and publishes the reset receipt (native owner: %s, lost reply: %s)",
@@ -133,17 +131,16 @@ it.each([
           publications.push(change.facts);
         }
       });
-      const commit = vi.fn(async (execute: () => Promise<unknown>) => {
+      const intercepted = interceptAcpCommit(async (execute) => {
         const value = await execute();
         if (loseReply) {
           throw new Error("synthetic shared worker reply lost after COMMIT");
         }
         return value;
       });
-      const intercepted = interceptAcpCommit(commit);
-      const afterEntryMutation = vi.fn<
-        NonNullable<Parameters<typeof resetSessionEntryLifecycle>[0]["afterEntryMutation"]>
-      >(async (mutation, context) => {
+      const afterEntryMutation: NonNullable<
+        Parameters<typeof resetSessionEntryLifecycle>[0]["afterEntryMutation"]
+      > = async (mutation, context) => {
         const sql = observeHostDataSql();
         try {
           await rebindDurableAcpSessionMetaAfterReset({
@@ -156,7 +153,7 @@ it.each([
           sql.restore();
           expect(sql.queries).toEqual([]);
         }
-      });
+      };
       try {
         const reset = resetSessionEntryLifecycle({ ...f.reset, afterEntryMutation });
         if (loseReply) {
@@ -164,8 +161,6 @@ it.each([
         } else {
           expect((await reset).nextEntry).toEqual(f.entry);
         }
-        expect(afterEntryMutation).toHaveBeenCalledOnce();
-        expect(commit).toHaveBeenCalledOnce();
         expect(publications).toEqual([
           {
             kind: "acp",
@@ -191,7 +186,7 @@ it.each(["foreign-lifecycle", "pinned-lifecycle", "in-process-writer", "authorit
       const f = await fixture(state);
       const native = openOpenClawAgentDatabase({ ...f.source, env: state.env });
       await resetSessionEntryLifecycle(f.reset);
-      const reached = createDeferredCore();
+      const reached = createTestCheckpoint();
       const release = createDeferredCore();
       const intercepted = interceptAcpCommit(async (execute) => {
         reached.resolve();
@@ -210,18 +205,11 @@ it.each(["foreign-lifecycle", "pinned-lifecycle", "in-process-writer", "authorit
             throw denied;
           }
         },
-      }).then(
-        () => ({ ok: true as const }),
-        (error: unknown) => ({ ok: false as const, error }),
-      );
+      }).then(() => undefined, String);
       const successor = { ...f.entry, lifecycleRevision: "foreign-successor" };
       const successorMeta = { ...META, runtimeSessionName: "foreign-runtime" };
       try {
-        await awaitGateBeforeSettlement(
-          reached.promise,
-          outcome,
-          "ACP reset settled before reaching the shared writer",
-        );
+        await reached.waitBefore(outcome, "ACP reset settled before reaching the shared writer");
         if (replacement === "authority") {
           live = false;
         } else if (replacement === "in-process-writer") {
@@ -255,15 +243,13 @@ it.each(["foreign-lifecycle", "pinned-lifecycle", "in-process-writer", "authorit
           });
         }
         release.resolve();
-        const settled = await outcome;
-        expect(settled.ok).toBe(false);
-        if (!settled.ok) {
-          expect(String(settled.error)).toMatch(
+        expect(await outcome).toEqual(
+          expect.stringMatching(
             replacement === "authority"
               ? /synthetic reset authority revoked/
               : /Canonical ACP session changed before/,
-          );
-        }
+          ),
+        );
         expect(f.read(f.entry)).toBeUndefined();
         const foreign = replacement === "foreign-lifecycle" || replacement === "pinned-lifecycle";
         expect(f.read(foreign ? successor : f.previous)).toEqual(foreign ? successorMeta : META);

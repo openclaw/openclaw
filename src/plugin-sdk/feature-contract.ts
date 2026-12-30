@@ -1,10 +1,8 @@
-/** Browser-safe typed operations over the existing plugin session-action transport. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Static, TSchema } from "typebox";
 
 export type FeatureDisposer = () => void;
 
-/** A connection-owned transport usable from browsers or other feature clients. */
 export type FeatureTransport = {
   readonly pluginId: string;
   readonly signal: AbortSignal;
@@ -19,6 +17,7 @@ export type FeatureOperation = {
   description: string;
   input: TSchema;
   output: TSchema;
+  direct?: { input: TSchema; output: TSchema };
   tool?: { name: string; label?: string; optional?: boolean };
 };
 
@@ -26,6 +25,13 @@ export type FeatureContract = {
   pluginId: string;
   operations: Readonly<Record<string, FeatureOperation>>;
   events: Readonly<Record<string, TSchema>>;
+};
+
+export type FeatureClientContract<C extends FeatureContract> = {
+  pluginId: C["pluginId"];
+  operations: {
+    [K in keyof C["operations"]]: Pick<C["operations"][K], "kind">;
+  };
 };
 
 export type FeatureOperationName<C extends FeatureContract> = keyof C["operations"] & string;
@@ -45,12 +51,8 @@ export type FeatureQueryName<C extends FeatureContract> = {
 export type FeatureRequestOptions = { sessionKey?: string; agentId?: string };
 
 export function defineFeatureContract<const C extends FeatureContract>(contract: C): C {
-  if (
-    !contract.pluginId.trim() ||
-    Object.keys(contract.operations).length > 64 ||
-    Object.keys(contract.events).length > 64
-  ) {
-    throw new Error("Feature contracts require a plugin id and at most 64 operations and events");
+  if (!contract.pluginId.trim()) {
+    throw new Error("Feature contracts require a plugin id");
   }
   for (const id of Object.keys(contract.operations)) {
     if (!/^[a-z][a-z0-9._-]{0,127}$/u.test(id)) {
@@ -86,9 +88,16 @@ export type FeatureClient<C extends FeatureContract> = {
   ) => FeatureDisposer;
 };
 
-/** Uses only the current browser connection; it does not mint scopes or a backend client. */
 export function createFeatureClient<C extends FeatureContract>(
   contract: C,
+  host: FeatureTransport,
+): FeatureClient<C>;
+export function createFeatureClient<C extends FeatureContract>(
+  contract: FeatureClientContract<C>,
+  host: FeatureTransport,
+): FeatureClient<C>;
+export function createFeatureClient<C extends FeatureContract>(
+  contract: FeatureClientContract<C>,
   host: FeatureTransport,
 ): FeatureClient<C> {
   if (host.pluginId !== contract.pluginId) {

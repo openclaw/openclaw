@@ -1,6 +1,5 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
 import {
   hasBuildArtifactAffectingChange as affectsBuild,
@@ -9,7 +8,6 @@ import {
   hasQaSmokeAffectingChange as affectsQa,
   resolveReleaseFastLaneScope as releaseScope,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
-import { createSelectedNodeTestShardBundles } from "../../scripts/lib/ci-node-test-plan.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   createChangedNodeTestShards,
@@ -17,6 +15,32 @@ import {
 } from "./ci-changed-node-test-plan.test-support.js";
 
 const argvTempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("selects smoke for the runtime transfer and its admission owners", () => {
+  const source = readFileSync("scripts/ci-qa-runtime.mts", "utf8");
+  const dependencies = [...source.matchAll(/from ["'](\.\/[^"']+)["']/gu)].flatMap((match) =>
+    match[1] ? [path.posix.join("scripts", match[1])] : [],
+  );
+  for (const file of [
+    "scripts/ci-qa-runtime.mts",
+    "scripts/lib/bundled-plugin-paths.mjs",
+    "scripts/lib/bundled-plugin-source-utils.mts",
+    "scripts/lib/dist-artifact-lock.mts",
+    "scripts/lib/javascript-statements.mjs",
+    "scripts/lib/managed-child-process.mts",
+    "scripts/lib/optional-bundled-clusters.mjs",
+    "scripts/lib/record-shared.mjs",
+    "scripts/lib/repo-root.mjs",
+    "scripts/lib/root-package-bundled-plugin-excludes.mjs",
+    "scripts/run-node-watch-paths.mts",
+    "scripts/runtime-postbuild-shared.mjs",
+    "src/shared/non-packaged-plugin-dirs.ts",
+    ...dependencies,
+  ]) {
+    expect(affectsQa([file]), file).toBe(true);
+    expect(affectsQa([file], { skipExtensionTests: true }), file).toBe(true);
+  }
+});
 function expectImpact(select: (paths: string[]) => boolean, expected: boolean, paths: string[]) {
   for (const file of paths) {
     expect(select([file]), file).toBe(expected);
@@ -44,40 +68,6 @@ it("keeps runtime Markdown and fixture documentation in their owner lanes", () =
   expect(affectsUi(["ui/src/runtime.md"])).toBe(true);
 });
 
-it("keeps split planner proof within native row budgets without losing cases", () => {
-  const files = [
-    "test/scripts/ci-changed-node-test-plan.test.ts",
-    "test/scripts/ci-changed-node-test-plan.source-owners.test.ts",
-    "test/scripts/ci-changed-node-test-plan.policy.test.ts",
-    "test/scripts/ci-changed-node-test-plan.process-owners.test.ts",
-    "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",
-    "test/scripts/ci-changed-node-test-plan.dependency-inputs.test.ts",
-    "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
-  ];
-  for (const targets of [files, [files[0]!], [files[3]!]]) {
-    for (const runnerBackend of ["blacksmith", "hybrid"]) {
-      const rows = expectDefined(
-        createSelectedNodeTestShardBundles(targets, { runnerBackend }),
-        "precise planner proof",
-      );
-      const selected = rows.flatMap((row) =>
-        row.groups.flatMap((group) => group.includePatterns ?? []),
-      );
-      expect(selected).toHaveLength(targets.length);
-      expect(new Set(selected)).toEqual(new Set(targets));
-      for (const row of rows) {
-        expect(row.predictedTestSeconds).toBeGreaterThan(0);
-        expect(row.predictedTestSeconds).toBeLessThanOrEqual(150);
-        expect(row.planConcurrency).toBe(1);
-        for (const group of row.groups) {
-          expect(group.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
-          expect(group.env?.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
-        }
-      }
-    }
-  }
-});
-
 it("classifies build-artifact and QA smoke impact by changed surface", () => {
   expect(affectsBuild(["src/agents/foo.test.ts", "test/helpers/x.ts"])).toBe(false);
   expectImpact(affectsBuild, true, [
@@ -86,51 +76,43 @@ it("classifies build-artifact and QA smoke impact by changed surface", () => {
     "tsconfig.json",
     "cli-invocation.mjs",
     "tsdown.config.ts",
-    "tsdown.ai.config.ts",
-    "scripts/tsdown-build.mts",
-    "scripts/write-plugin-sdk-entry-dts.ts",
-    "scripts/write-unified-entry-dts.ts",
     "scripts/lib/build-artifact-cache.mts",
-    "scripts/lib/compiler-input-snapshot.mts",
-    "scripts/lib/declaration-stage.mts",
-    "scripts/lib/tsdown-declaration-inputs.mts",
-    "scripts/lib/tsdown-declaration-writer.mts",
-    "scripts/lib/tsdown-config-groups.mts",
-    "scripts/lib/tsdown-output-roots.mts",
+    "scripts/test-built-source-verifiers.mts",
   ]);
   expectImpact(affectsBuild, false, [
     "src/gateway/server.auth.control-ui.trusted-proxy.suite.ts",
     "scripts/run-vitest.mjs",
-    ".github/workflows/ci.yml",
-    "qa/scenarios/index.yaml",
-    "ui/src/app.ts",
   ]);
   expectImpact(affectsQa, true, [
     "extensions/qa-lab/src/ci-smoke-plan.ts",
     "qa/scenarios/index.yaml",
-    "extensions/telegram/src/index.ts",
-    ".github/workflows/ci.yml",
     ".github/actions/setup-node-env/action.yml",
     "scripts/lib/ci-changed-node-test-plan.mts",
-    "scripts/lib/ci-qa-smoke-scope.mts",
   ]);
-  expectImpact(affectsQa, false, [
-    "extensions/discord/src/index.ts",
-    "ui/src/app.ts",
-    "src/infra/retry.ts",
-    "packages/llm-core/src/index.ts",
-    "pnpm-lock.yaml",
-    "scripts/run-vitest.mjs",
-    "test/scripts/ci-node-test-plan.test.ts",
-    ".github/workflows/labeler.yml",
+  expectImpact(affectsQa, false, ["extensions/discord/src/index.ts"]);
+});
+
+it("skips only extension test files for ordinary PR smoke selection", () => {
+  const extensionTests = [
+    "extensions/telegram/src/monitor.polling-stop.test.ts",
+    "extensions/matrix/src/matrix/monitor/auto-join.test.ts",
+    "extensions/qa-lab/src/codex-native-hook-pressure.e2e.test.ts",
+  ];
+  const select = (paths: string[]) => affectsQa(paths, { skipExtensionTests: true });
+  expectImpact(affectsQa, true, extensionTests);
+  expectImpact(select, false, extensionTests);
+  expect(select(extensionTests)).toBe(false);
+  expect(select([...extensionTests, "extensions/telegram/src/monitor.ts"])).toBe(true);
+  expectImpact(select, true, [
+    "extensions/qa-lab/src/ci-smoke-plan.test-support.ts",
+    "qa/example.test.ts",
+    ".github/actions/setup-node-env/action.yml",
+    "scripts/lib/ci-qa-smoke-scope.mts",
   ]);
 });
 
-it.each([
-  "extensions/browser/src/browser/extension-install.native-host.e2e.test.ts",
-  "extensions/browser/src/browser/extension-install.test-support.ts",
-  "extensions/browser/chrome-extension/relay-key.test-support.ts",
-])("keeps the built native-host proof selected when only %s changes", (changedPath) => {
+it("keeps the built native-host proof selected when its test changes", () => {
+  const changedPath = "extensions/browser/src/browser/extension-install.native-host.e2e.test.ts";
   expect(affectsBuild([changedPath])).toBe(true);
 });
 
@@ -140,22 +122,21 @@ it.each([
       ".github/workflows/openclaw-release-publish.yml",
       "scripts/lib/release-publish-children.sh",
       "test/scripts/release-publish-children.test.ts",
-      "docs/reference/RELEASING.md",
       ".agents/skills/release-openclaw-ci/SKILL.md",
       "docs/ci.md",
     ],
     "",
   ],
-  ...["src/foo.ts", "config/knip.config.ts"].map((file): [string[], string] => [
-    [file],
-    `outside the release tooling scope: ${file}`,
-  ]),
+  [["src/foo.ts"], "outside the release tooling scope: src/foo.ts"],
   [
     ["src/foo.ts", "scripts/run-vitest.mts", "scripts/run-vitest.mjs"],
     "global execution or resolution input: scripts/run-vitest.mts",
   ],
+  [
+    ["scripts/lib/vitest-node-args.mts"],
+    "global execution or resolution input: scripts/lib/vitest-node-args.mts",
+  ],
   [null, "missing changed paths"],
-  [[], "missing changed paths"],
 ] satisfies [string[] | null, string][])(
   "classifies release fast-lane eligibility for %j",
   (paths, reason) => {

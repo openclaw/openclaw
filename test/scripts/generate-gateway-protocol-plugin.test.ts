@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
 import { afterEach, assert, expect, it } from "vitest";
+import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -19,16 +20,16 @@ it.runIf(process.platform === "darwin")(
       fs.writeFileSync(target, content, { mode });
     };
     const copy = (file: string) => write(file, fs.readFileSync(file, "utf8"));
+    const shell = (file: string, body: string) => write(file, `#!/bin/sh\n${body}\n`, 0o755);
     copy("node-version.mjs");
+    copy("cli-root-options.mjs");
     copy("apps/shared/OpenClawKit/Plugins/GenerateGatewayProtocol/plugin.swift");
     write(
       "apps/shared/OpenClawKit/Package.swift",
       `// swift-tools-version: 6.0
 import PackageDescription
-
 let package = Package(
     name: "OpenClawKit",
-    platforms: [.macOS(.v15)],
     targets: [
         .target(name: "OpenClawProtocol", plugins: ["GenerateGatewayProtocol"]),
         .plugin(name: "GenerateGatewayProtocol", capability: .buildTool()),
@@ -49,22 +50,15 @@ writeFileSync(out + "/GatewayModels.swift", "public let generatedBy = " + runtim
 `,
       0o755,
     );
-    // Skip unsupported Node and resolve an environment-dependent version-manager shim.
     write("old-node.mjs", 'Object.defineProperty(process, "version", { value: "v22.0.0" });\n');
-    write(
-      "old/node",
-      `#!/bin/sh\nexec "${node}" --import "${path.join(root, "old-node.mjs")}" "$@"\n`,
-      0o755,
-    );
-    write(
+    shell("old/node", `exec "${node}" --import "${path.join(root, "old-node.mjs")}" "$@"`);
+    shell(
       "shims/node",
-      '#!/bin/sh\n[ -n "$FIXTURE_NODE" ] || { echo "No version is set for shim: node" >&2; exit 1; }\nexec "$FIXTURE_NODE" "$@"\n',
-      0o755,
+      '[ -n "$FIXTURE_NODE" ] || { echo "No version is set for shim: node" >&2; exit 1; }\nexec "$FIXTURE_NODE" "$@"',
     );
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       FIXTURE_NODE: node,
-      // The plugin's Node probe must not inherit caller startup flags.
       NODE_OPTIONS: "--input-type=module",
       PATH: [path.join(root, "old"), path.join(root, "shims"), "/usr/bin", "/bin"].join(":"),
     };
@@ -74,13 +68,12 @@ writeFileSync(out + "/GatewayModels.swift", "public let generatedBy = " + runtim
       spawnSync("swift", [...args, configuration], {
         encoding: "utf8",
         env,
-        // spawnSync blocks the worker, so the Vitest deadline cannot stop a stuck build.
         timeout: 150_000,
         killSignal: "SIGKILL",
       });
     const result = build("debug");
     expect(result.status, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`).toBe(0);
-    const files = fs.readdirSync(scratch, { recursive: true, encoding: "utf8" });
+    const files = listDirectoryTreeStrictSync(scratch).map((walkEntry) => walkEntry.relativePath);
     const output = files.find((file) =>
       file.endsWith("GenerateGatewayProtocol/GatewayModels.swift"),
     );
@@ -89,7 +82,6 @@ writeFileSync(out + "/GatewayModels.swift", "public let generatedBy = " + runtim
       `public let generatedBy = ${JSON.stringify(`${node} ${process.version}`)}\n`,
     );
     write("node-version.mjs", 'throw new Error("fixture Node probe import failed");\n');
-    // A different configuration replans the build while reusing the compiled plugin.
     const failed = build("release");
     const diagnostic = `${failed.stdout}\n${failed.stderr}`;
     expect(failed.error).toBeUndefined();

@@ -1,30 +1,37 @@
 import fs from "node:fs";
-import Module, { createRequire, isBuiltin } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMainThread, workerData } from "node:worker_threads";
 import type { JitiOptions, JitiResolveOptions } from "jiti";
+import { isNativeEsmPackage } from "../infra/native-module-format.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createJiti } from "./jiti-factory.js";
 import {
   resolvePluginLoaderTryNative,
-  isNativeEsmPackage,
   isPluginSourceModulePath,
   supportsBunRuntimeOnResolveTargets,
   useNodeModuleHooks,
 } from "./native-module-require.js";
 import {
   bundledPluginCaptureInputs,
-  resolveBundledPluginReloadSource,
+  pluginCacheRootFor,
+  withBundledPluginReloadSource,
 } from "./plugin-bundled-reload.js";
 import type { InspectionNativeEsmRetention, PluginModuleLoader } from "./plugin-cache-artifacts.js";
 import { bindPluginCacheRoot, getPluginCache, withPluginCache } from "./plugin-cache.js";
 import {
-  capturePluginGenerationArtifact,
+  capturePluginGenerationArtifactSteps,
   type PluginGenerationArtifact,
 } from "./plugin-generation-artifact.js";
+import { getPluginGenerationMetrics } from "./plugin-generation-metrics.js";
+import { drainPluginGenerationSteps } from "./plugin-generation-steps.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
+import {
+  registerPluginInstanceModuleResolver,
+  retainedNativeEsmOwners,
+} from "./plugin-instance-module-resolver.js";
 import { getPluginInstanceOwner } from "./plugin-instance-scope.js";
 import { getCachedPluginModuleLoader } from "./plugin-module-loader-cache.js";
 import {
@@ -37,7 +44,6 @@ import { bindSharedPluginModuleLoader } from "./plugin-shared-module-loader.js";
 import {
   buildPluginTypeScriptSource,
   PLUGIN_SOURCE_RESOLVE_PREFIX,
-  type PluginSourceBuild,
   type PluginSourceFile,
   type PluginSourceLoadMode,
 } from "./plugin-source-build.js";
@@ -49,14 +55,13 @@ import { getPluginRuntimeLoadContextState } from "./runtime/load-context-state.j
 import { preparePluginLoaderAliases, isPluginSdkAliasSpecifier } from "./sdk-alias.js";
 import { recordPluginSdkDeprecatedImport } from "./sdk-deprecated-imports.js";
 
-type SourceBuilds = Map<string, PluginSourceBuild>;
+type SourceBuilds = Map<string, ReturnType<typeof buildPluginTypeScriptSource>>;
 type RetainedNativeEsm = {
   artifact?: PluginGenerationArtifact;
   builds: SourceBuilds;
   modules: Map<string, unknown>;
   loaded: boolean;
   owners: Set<PluginInstanceModuleLoaderParams["instance"]>;
-  knownOwners: WeakSet<PluginInstanceModuleLoaderParams["instance"]>;
 };
 
 const retainedNativeEsmModules = resolveGlobalMap<string, RetainedNativeEsm>(
@@ -98,7 +103,9 @@ type RetainedNativeEsmTarget = Pick<
 > & { registry: PluginRegistry | undefined };
 
 function retainedNativeEsmLocation(target: RetainedNativeEsmTarget) {
-  // Explicit recovery keeps its own source custody and must not join an installed entry.
+  if (target.origin === "bundled") {
+    return undefined;
+  }
   if (target.nativeRecovery || target.recoverySourceMap) {
     return undefined;
   }
@@ -121,8 +128,6 @@ function retainedNativeEsmLocation(target: RetainedNativeEsmTarget) {
   if (!retention) {
     return { entries: retainedNativeEsmModules, key: `${source}\0${workspace ?? ""}` };
   }
-  // Only the inventory's admitted entry/workspace pairs can grow this map. A replacement
-  // inventory owns new code; old borrowers keep their capture until admission retires.
   if (
     target.origin !== "global" ||
     target.inspectionSourceIdentity === undefined ||
@@ -139,7 +144,6 @@ function retainedNativeEsmLocation(target: RetainedNativeEsmTarget) {
   };
 }
 
-/** Whether a load would reuse an already captured and retained native ESM artifact. */
 export function hasRetainedNativeEsmArtifact(target: RetainedNativeEsmTarget): boolean {
   const location = retainedNativeEsmLocation(target);
   return location !== undefined && location.entries.get(location.key)?.artifact !== undefined;
@@ -163,7 +167,6 @@ function retainedNativeEsmFor(
       modules: new Map(),
       loaded: false,
       owners: new Set(),
-      knownOwners: new WeakSet(),
     };
     entries.set(key, retained);
   }
@@ -216,7 +219,7 @@ function ownsNativeEsmResolution(
   if (!requested) {
     return true;
   }
-  if (!retained.knownOwners.has(requested)) {
+  if (retainedNativeEsmOwners.get(requested) !== retained) {
     return false;
   }
   if (!retained.owners.has(requested)) {
@@ -225,23 +228,23 @@ function ownsNativeEsmResolution(
   return requested === instance;
 }
 
-// These callbacks retain code custody, never the generation that first captured it.
 function retainedNativeEsmExecution(retained: RetainedNativeEsm) {
   return <T>(run: () => T): T => retainedNativeEsmOwner(retained).run(run);
 }
 
-/** Runtime and setup share code identity policy while keeping separate instance authority. */
 export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoaderParams): void {
-  const params =
-    input.origin === "bundled" && input.reloadBundledCode && !input.bundledReloadSource
-      ? { ...input, bundledReloadSource: resolveBundledPluginReloadSource(input.rootDir) }
-      : input;
+  drainPluginGenerationSteps(bindPluginInstanceModuleLoaderSteps(input));
+}
+
+function* bindPluginInstanceModuleLoaderSteps(
+  input: PluginInstanceModuleLoaderParams,
+): Generator<undefined, void, void> {
+  const params = withBundledPluginReloadSource(input);
   const cache = getPluginCache();
   if (params.origin === "bundled" && !params.reloadBundledCode) {
     if (params.expectedSourceDigest !== undefined) {
       throw new Error("Source digest validation is not applicable to core-bundled runtime modules");
     }
-    // Recaptured bundled code leaves native ESM jobs alive after its inventory retires.
     let loader: PluginModuleLoader;
     if (params.createHostModuleLoader) {
       loader = params.createHostModuleLoader();
@@ -262,45 +265,57 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     bindSharedPluginModuleLoader({
       instance: params.instance,
       rootDir: params.rootDir,
+      sourcePath: params.source,
+      preparedIdentity: params.preparedBundledIdentity,
       cache,
       loader,
-      source: captureBundledPluginStateOperationModules({
-        rootDir: params.rootDir,
-        source: params.source,
-        devSourceRoot: params.devSourceRoot,
-        pluginSdkResolution: params.pluginSdkResolution,
-      }),
+      source:
+        params.stateOperations === false
+          ? undefined
+          : captureBundledPluginStateOperationModules({
+              rootDir: params.rootDir,
+              source: params.source,
+              devSourceRoot: params.devSourceRoot,
+              pluginSdkResolution: params.pluginSdkResolution,
+              preparedArtifact: params.preparedArtifact,
+            }),
     });
     return;
   }
-  // Native ESM jobs cannot be unloaded. Reuse code within its worker or inspection
-  // inventory, while each registration owns its authority and resolver hooks.
   const retained = retainedNativeEsmFor(params);
   const sourceBuilds: SourceBuilds = retained?.builds ?? new Map();
   const { sourceForOutput, moduleSource } = createSourceOutputLookup(sourceBuilds);
   retained?.owners.add(params.instance);
-  retained?.knownOwners.add(params.instance);
+  if (retained) {
+    retainedNativeEsmOwners.set(params.instance, retained);
+  }
   const reusedArtifact = retained?.artifact;
+  const metrics = getPluginGenerationMetrics();
+  if (reusedArtifact && metrics) {
+    metrics.captureReuse++;
+  }
   let artifact: PluginGenerationArtifact;
+  const aliases = preparePluginLoaderAliases({
+    modulePath: params.source,
+    argv1: process.argv[1],
+    moduleUrl: import.meta.url,
+    pluginSdkResolution: params.pluginSdkResolution,
+    devSourceRoot: params.devSourceRoot,
+  });
   try {
     params.preparedArtifact?.attachModuleSource(moduleSource);
     artifact =
       reusedArtifact ??
       params.preparedArtifact?.artifact ??
-      capturePluginGenerationArtifact(
-        ...bundledPluginCaptureInputs(
-          params.rootDir,
-          params.source,
-          params.bundledReloadSource,
-          Boolean(params.recoverySourceMap),
-          params.standalone,
-        ),
+      (yield* capturePluginGenerationArtifactSteps(
+        ...bundledPluginCaptureInputs(params),
         retained ? retainedNativeEsmExecution(retained) : (run) => params.instance.run(run),
         moduleSource,
         params.nativeRecovery,
         undefined,
         params.bundledReloadSource,
-      );
+        aliases.packageRoot ? { root: aliases.packageRoot } : undefined,
+      ));
     if (
       params.expectedSourceDigest !== undefined &&
       artifact.sourceDigest !== params.expectedSourceDigest
@@ -319,7 +334,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
   if (retained) {
     retained.artifact = artifact;
   }
-  bindPluginCacheRoot(params.rootDir, artifact.sourceRoot);
+  bindPluginCacheRoot(params.rootDir, pluginCacheRootFor(params, artifact.sourceRoot));
   params.instance.sourceDigest = artifact.sourceDigest;
   params.instance.onModuleDispose(() => {
     retained?.owners.delete(params.instance);
@@ -335,7 +350,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
   const bindRecoveredModuleLoader = preparePluginModuleLoaderRecovery(
     params,
     artifact,
-    bindPluginInstanceModuleLoader,
+    bindPluginInstanceModuleLoaderSteps,
   );
   const capturedEntry = retained && artifact.resolve(params.source);
   const bindModuleLoader: typeof bindRecoveredModuleLoader = (load, hasSource) =>
@@ -353,15 +368,14 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
           }
         : load,
       hasSource,
+      (source) => (artifact.hasSource(source) ? artifact.resolve(source) : undefined),
     );
-  const aliases = preparePluginLoaderAliases({
-    modulePath: params.source,
-    argv1: process.argv[1],
-    moduleUrl: import.meta.url,
-    pluginSdkResolution: params.pluginSdkResolution,
-    devSourceRoot: params.devSourceRoot,
-  });
-  if (aliases.packageRoot && !reusedArtifact) {
+  if (
+    !reusedArtifact &&
+    params.preparedArtifact &&
+    !params.preparedArtifact.hostRoot &&
+    aliases.packageRoot
+  ) {
     artifact.linkHost(aliases.packageRoot);
   }
   bindPluginStateOperationModuleSource({ ...params, artifact });
@@ -390,6 +404,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     }
     const bunNeedsNativeSource =
       Boolean(process.versions.bun) &&
+      !artifact.moduleFacts(capturedSource)?.nativeScope.modeSpecificImports &&
       supportsBunRuntimeOnResolveTargets() &&
       (bunSourceFacts?.hasComputedImport === true ||
         bunSourceFacts?.staticImports.some(
@@ -439,17 +454,11 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     }),
     targets: new Map<string, string | undefined>(),
   });
-  // Match startup's config selection once; unused parents must not validate their configs eagerly.
   const entryPaths = createPaths(params.source);
   const pathResolvers = new Map([[artifact.resolve(params.source), entryPaths]]);
   const tsconfigPaths = entryPaths.resolver.options.tsconfigPaths;
   const demandedModules = new Map<string, { url: string } | { error: unknown }>();
   let resolvingPaths = false;
-  const includeSources = (additions: readonly string[]) => {
-    for (const build of sourceBuilds.values()) {
-      build.include(additions);
-    }
-  };
   const prepareSource = (
     filename: string,
     mode?: PluginSourceLoadMode,
@@ -462,21 +471,19 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     return params.instance.run(() => {
       let build = sourceBuilds.get(root);
       if (!build) {
-        build = buildPluginTypeScriptSource(root);
+        build = buildPluginTypeScriptSource(root, artifact.executionAlias, artifact.sourceText);
         sourceBuilds.set(root, build);
       }
       return build.resolve(filename, mode, nativeFormat);
     });
   };
-  // Captured sources and compiled outputs share this instance's private namespace.
   const boundaryUrl = pathToFileURL(artifact.boundaryRoot + path.sep).href;
-  const hooks = Module.registerHooks({
+  const unregister = registerPluginInstanceModuleResolver(boundaryUrl, {
+    instance: params.instance,
     resolve(specifier, context, nextResolve) {
       if (retained && !ownsNativeEsmResolution(retained, params.instance)) {
         return nextResolve(specifier, context);
       }
-      // Lazy native imports outlive the binding call. Only this graph's importers
-      // borrow its SDK alias cache; callbacks may otherwise use a newer registry.
       const parent = context.parentURL;
       const parentEntry = parent?.startsWith(boundaryUrl)
         ? sourceForOutput(fileURLToPath(parent))
@@ -485,8 +492,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
       const parentRoot = parentSource && artifact.moduleRoot(parentSource);
       const resolverSource =
         parentEntry?.generated && parentSource && artifact.sourceForCaptured(parentSource);
-      // Generated helpers forward Jiti-only resolver options through this instance's owner.
-      // Resolve-only replies carry no module execution or new global callback lifetime.
       if (
         resolverSource &&
         parentSource &&
@@ -503,7 +508,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
             string | JitiResolveOptions,
           ];
           const query = typeof options === "string" ? { parentURL: options } : options;
-          includeSources(artifact.prepareDependency(parentSource, request));
+          artifact.prepareDependency(parentSource, request);
           let paths = pathResolvers.get(parentSource);
           if (!paths) {
             paths = createPaths(resolverSource, entryPaths.resolver.options);
@@ -519,10 +524,9 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
           };
         });
       }
-      // Generated files resolve imports from their captured source's package and directory.
       const sharedModule = parentSource && artifact.sharedModule?.(parentSource, specifier);
       if (sharedModule) {
-        return nextResolve(pathToFileURL(sharedModule).href, context);
+        return { shortCircuit: true, url: pathToFileURL(sharedModule).href };
       }
       const nativeContext =
         parentSource && parentRoot
@@ -559,7 +563,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
                   }
                   const key = JSON.stringify([specifier, context.conditions]);
                   if (!paths.targets.has(key)) {
-                    // Jiti's resolution-only native fallback can reenter these same Node hooks.
                     resolvingPaths = true;
                     try {
                       paths.targets.set(
@@ -593,8 +596,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
                   }
                   return { shortCircuit: true, url: demanded.url };
                 }
-                // A captured ancestor can contain another version; prepare this importer's lookup first.
-                includeSources(artifact.prepareDependency(parentSource, specifier));
+                artifact.prepareDependency(parentSource, specifier);
                 let resolutionFailure: unknown;
                 try {
                   const native = nextResolve(specifier, nativeContext);
@@ -602,7 +604,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
                     !(specifier.startsWith("file:") || path.isAbsolute(specifier)) ||
                     !native.url.startsWith("file:") ||
                     artifact.moduleRoot(sourceForOutput(fileURLToPath(native.url)).source) ||
-                    // Resolved SDK URLs keep host identity just like their public specifiers.
                     aliases.sdkRoots.some((root) => isPathInside(root, fileURLToPath(native.url)))
                   ) {
                     return native;
@@ -629,7 +630,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
                   if (!captured) {
                     throw resolutionFailure;
                   }
-                  includeSources(captured.additions);
                   if ("retryNative" in captured) {
                     const native = nextResolve(specifier, nativeContext);
                     demandedModules.set(key, { url: native.url });
@@ -685,8 +685,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
           resolved = { ...resolved, importAttributes: { ...attributes, type: "json" } };
         }
         artifact.assertModuleAvailable(filename);
-        const additions = artifact.prepareModule(filename);
-        includeSources(additions);
+        artifact.prepareModule(filename);
         if (
           (isPluginSourceModulePath(filename) || filename.endsWith(".jsx")) &&
           artifact.moduleRoot(filename)
@@ -701,7 +700,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
       return resolved;
     },
   });
-  params.instance.onModuleDispose(() => hooks.deregister());
+  params.instance.onModuleDispose(unregister);
   const results = new Map<string, { value: unknown } | { error: unknown }>();
   bindModuleLoader(
     (source) =>
@@ -718,7 +717,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
           } catch (error) {
             result = { error };
           }
-          // Evaluation may have effects before failing. Never retry this entry through another loader.
           results.set(captured, result);
         }
         if ("error" in result) {

@@ -4,7 +4,7 @@ import {
   type CronJobScratchWriteResult,
 } from "../../../src/cron/scratch-contract.js";
 import { writeCronJobScratchInDatabase } from "../../../src/cron/scratch-write.kernel.js";
-import { cronStoreKey } from "../../../src/cron/store/key.js";
+import { resolveCronStoreKeyInDatabase } from "../../../src/cron/store/paths.js";
 import { getCronStoreKysely } from "../../../src/cron/store/schema.js";
 import { executeSqliteQuerySync } from "../../../src/infra/kysely-sync.js";
 import { deferSqlitePostCommitPublication } from "../../../src/infra/sqlite-post-commit.js";
@@ -13,7 +13,6 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../../../src/state/openclaw-state-db.js";
 
-/** Synchronous scratch fixtures use the canonical writer and commit receipts. */
 export function writeCronJobScratchForMaintenance(params: {
   storePath: string;
   jobId: string;
@@ -27,7 +26,6 @@ export function writeCronJobScratchForMaintenance(params: {
     assertCronJobScratchContent(params.content);
   }
   const input = {
-    storeKey: cronStoreKey(params.storePath),
     jobId: params.jobId,
     content: params.content,
     expectedRevision: params.expectedRevision,
@@ -37,7 +35,10 @@ export function writeCronJobScratchForMaintenance(params: {
   const markCommitted = captureCronMutationCommit("cron.scratch.set");
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      const outcome = writeCronJobScratchInDatabase(db, input);
+      const outcome = writeCronJobScratchInDatabase(db, {
+        ...input,
+        storeKey: resolveCronStoreKeyInDatabase(db, params.storePath, params.options?.env),
+      });
       if (outcome.written && markCommitted) {
         deferSqlitePostCommitPublication(db, markCommitted);
       }
@@ -48,7 +49,6 @@ export function writeCronJobScratchForMaintenance(params: {
   );
 }
 
-/** Remove fixture scratch only while its expected revision is still current. */
 export function deleteCronJobScratch(
   storePath: string,
   jobId: string,
@@ -57,7 +57,7 @@ export function deleteCronJobScratch(
 ): boolean {
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      const storeKey = cronStoreKey(storePath);
+      const storeKey = resolveCronStoreKeyInDatabase(db, storePath, options.env);
       const cronDb = getCronStoreKysely(db);
       if (guard) {
         const row = executeSqliteQuerySync(

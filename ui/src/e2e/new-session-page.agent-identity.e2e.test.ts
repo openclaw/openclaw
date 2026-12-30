@@ -12,6 +12,7 @@ import {
 } from "./new-session-page.test-support.ts";
 
 const suite = createNewSessionPageE2eSuite();
+const longName = "Deployment Safety and Release Verification Agent";
 
 const agentsList = {
   agents: [
@@ -29,7 +30,7 @@ const agentIdentities = {
     [
       ["main", "🎬", "Pacino", "workspace"],
       ["research", "A", "Assistant", "default"],
-      ["release", "R", "Deployment Safety and Release Verification Agent", "agent"],
+      ["release", "R", longName, "agent"],
     ] as const
   ).map(([agentId, avatar, name, nameSource]) => ({
     match: { agentId },
@@ -99,6 +100,7 @@ suite.define(() => {
         {
           name: "main_only",
           source: "skill",
+          skillReferenceable: true,
           skillModelVisible: true,
         },
       ],
@@ -112,7 +114,12 @@ suite.define(() => {
   it.each(["dark", "light"] as const)(
     "uses resolved identity in the New Session hero and picker in %s mode",
     async (theme) => {
-      const { page, gateway, picker } = await identityPage();
+      const page = await openPage(CONTEXT);
+      const gateway = await installMockGateway(page, {
+        defaultAgentId: "main",
+        methodResponses: { "agent.identity.get": agentIdentities, "agents.list": agentsList },
+      });
+      const picker = page.locator(".new-session-page__select--agent openclaw-agent-select");
       await setTheme(page, theme);
       await page.goto(`${suite.server.baseUrl}new?agent=main`);
       await gateway.waitForRequest("agent.identity.get");
@@ -121,16 +128,18 @@ suite.define(() => {
       const sidebar = page.locator("openclaw-app-sidebar");
       await pollLocatorText(sidebar.locator(".sidebar-agent-card__name")).toContain("Pacino");
       await hero.waitFor();
-      const welcomeEmoji = page.locator(".agent-chat__welcome-avatar .identity-avatar__text");
+      const welcomeEmoji = page.locator('.agent-arc__face[data-off="0"] .identity-avatar__text');
       await pollAttribute(welcomeEmoji, "data-avatar").toBe("🎬");
       await expect
         .poll(() => welcomeEmoji.evaluate((element) => getComputedStyle(element).fontSize))
-        .toBe("56px");
+        .toBe("51.84px");
       await picker.locator(".agent-select__label").waitFor();
       await page.waitForLoadState("networkidle");
-      const identityRequests = await gateway.getRequests("agent.identity.get");
-      expect(identityRequests).toMatchObject([{ params: { agentId: "main" } }]);
-      await picker.locator(".agent-select__trigger").click();
+      expect(await gateway.getRequests("agent.identity.get")).toMatchObject([
+        { params: { agentId: "main" } },
+      ]);
+      await page.locator(".agent-arc__hit").click();
+      await pollAttribute(picker.locator(".agent-select__trigger"), "aria-expanded").toBe("true");
       await pollLocatorText(hero).toBe("Pacino");
       await pollLocatorText(picker.locator(".agent-select__label")).toBe("Pacino");
       const selectedAgent = picker.locator(
@@ -138,19 +147,26 @@ suite.define(() => {
       );
       await pollLocatorText(selectedAgent).toContain("Pacino");
       await expect
-        .poll(() => selectedAgent.evaluate((element) => document.activeElement === element))
+        .poll(() =>
+          selectedAgent.evaluate(
+            (element) =>
+              document.activeElement?.getAttribute("aria-activedescendant") === element.id,
+          ),
+        )
         .toBe(true);
-      const unnamedAgent = picker.getByRole("menuitemradio", {
+      const unnamedAgent = picker.getByRole("option", {
         name: "research",
         exact: true,
       });
       await pollLocatorText(unnamedAgent).toContain("research");
-      const longName = "Deployment Safety and Release Verification Agent";
-      const longNameAgent = picker.getByRole("menuitemradio", { name: longName, exact: true });
+      const longNameAgent = picker.getByRole("option", { name: longName, exact: true });
       await pollLocatorText(longNameAgent).toContain(longName);
       await longNameAgent.hover();
 
       await unnamedAgent.click();
+      await pollAttribute(page.locator('.agent-arc__face[data-off="0"]'), "data-agent-id").toBe(
+        "research",
+      );
       await pollLocatorText(hero).toBe("research");
       await pollLocatorText(picker.locator(".agent-select__label")).toBe("research");
       await picker.evaluate((element) => {

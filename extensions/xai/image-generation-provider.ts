@@ -16,7 +16,7 @@ import {
   XAI_IMAGE_DEFAULT_TIMEOUT_MS,
   XAI_SUPPORTED_IMAGE_ASPECT_RATIOS,
   createXaiImageGenerationProviderMetadata,
-} from "./capability-provider-metadata.js";
+} from "./capability-provider-metadata-factory.js";
 import { XAI_BASE_URL } from "./model-definitions.js";
 
 function resolveImageForEdit(
@@ -70,8 +70,10 @@ export function buildXaiImageGenerationProvider(): ImageGenerationProvider {
   return createOpenAiCompatibleImageGenerationProvider({
     ...metadata,
     defaultBaseUrl: XAI_BASE_URL,
-    resolveAllowPrivateNetwork: () => false,
+    resolveAllowPrivateNetwork: ({ providerConfig }) =>
+      providerConfig?.request?.allowPrivateNetwork === true,
     defaultTimeoutMs: XAI_IMAGE_DEFAULT_TIMEOUT_MS,
+    response: { sniffMimeType: true },
     buildGenerateRequest: buildRequest,
     buildEditRequest: buildRequest,
     missingApiKeyError: "xAI API key missing",

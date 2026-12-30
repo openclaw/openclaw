@@ -4,6 +4,8 @@ import { stripAnsi, visibleWidth } from "../../packages/terminal-core/src/ansi.j
 import { GatewayCredentialsRequiredError } from "../gateway/call.js";
 import { GatewayTransportError } from "../gateway/transport-error.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { gatewayTransportError } from "./agents.delete.test-helpers.js";
 import { sessionsCleanupLargeLabelsEntrypoint } from "./sessions-cleanup-runtime.test-support.js";
 import { cleanupSummary } from "./sessions-cleanup-summary.test-support.js";
 import { createCapturingTestRuntime as makeRuntime } from "./test-runtime-config-helpers.js";
@@ -17,14 +19,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // mock-isolation: Cleanup routing fixtures supply config without reading operator state.
-vi.mock("../config/config.js", () => ({
-  getRuntimeConfig: mocks.loadConfig,
-  loadConfig: mocks.loadConfig,
-  captureRuntimeConfigAsyncReader:
-    (...args: Parameters<typeof mocks.loadConfig>) =>
-    async () =>
-      mocks.loadConfig(...args),
-}));
+vi.mock("../config/config.js", async () => {
+  const { createTestConfigReadMocks } = await import("./test-runtime-config-helpers.js");
+  return createTestConfigReadMocks(mocks, "loadConfig");
+});
 
 vi.mock("./sessions-cleanup.runtime.js", () => ({
   runLocalSessionsCleanup: mocks.runLocalSessionsCleanup,
@@ -50,15 +48,6 @@ function expectLogsToInclude(logs: readonly string[], text: string): void {
   expect(logs.some((line) => line.includes(text))).toBe(true);
 }
 
-function gatewayTransportError(kind: "closed" | "timeout", code?: number): GatewayTransportError {
-  return new GatewayTransportError({
-    kind,
-    code,
-    message: `gateway ${kind}`,
-    connectionDetails: { url: "ws://127.0.0.1:1", urlSource: "test", message: "test gateway" },
-  });
-}
-
 function gatewayCleanupResult(
   storePath: string,
   overrides: Partial<CleanupPreview["summary"]> = {},
@@ -71,6 +60,7 @@ function gatewayCleanupResult(
       beforeCount: 3,
       afterCount: 1,
       pruned: 2,
+      unreferencedArtifacts: artifactStats(),
       ...overrides,
     }).summary,
     applied: true,
@@ -108,6 +98,10 @@ function previewEntry(sessionId: string, updatedAt: number, label?: string) {
   return { sessionId, updatedAt, model: "test:opus", ...(label === undefined ? {} : { label }) };
 }
 
+function artifactStats(scannedFiles = 0, removedFiles = 0, freedBytes = 0) {
+  return { scannedFiles, removedFiles, freedBytes, olderThanMs: 604800000 };
+}
+
 function mockPreviews(...previewResults: ReturnType<typeof cleanupPreview>[]) {
   mocks.runSessionsCleanup.mockResolvedValue({
     mode: "warn",
@@ -141,8 +135,6 @@ describe("sessionsCleanupCommand", () => {
   });
 
   it("keeps an empty explicit store local instead of delegating default cleanup to the gateway", async () => {
-    // Resolve a full result so a regression that delegates fails on the
-    // gateway assertion below instead of throwing on the beforeEach null.
     mocks.callGateway.mockResolvedValue(gatewayCleanupResult("/gateway/sessions.json"));
     await cleanup({ store: "", enforce: true });
 
@@ -186,8 +178,7 @@ describe("sessionsCleanupCommand", () => {
       ...applied,
       storePath: "/resolved/openclaw-agent.sqlite",
     });
-    expect(mocks.runSessionsCleanup).toHaveBeenCalledOnce();
-    expect(mocks.runSessionsCleanup.mock.calls[0]?.[0]).toEqual({
+    expect(mocks.runSessionsCleanup).toHaveBeenCalledExactlyOnceWith({
       cfg: { session: { store: "/cfg/sessions.json" } },
       opts: expect.objectContaining({ enforce: true, activeKey: "agent:main:main" }),
       targets: [{ agentId: "main", storePath: "/resolved/sessions.json" }],
@@ -246,42 +237,39 @@ describe("sessionsCleanupCommand", () => {
     },
   );
 
-  it("renders rejected Gateway partial details and exits nonzero", async () => {
-    const details = {
-      allAgents: true,
-      mode: "enforce",
-      dryRun: false,
-      stores: [
-        {
-          ...gatewayCleanupResult("/gateway/main/openclaw-agent.sqlite", {
-            beforeCount: 1,
-            afterCount: 0,
-            missing: 1,
-            pruned: 0,
-            unreferencedArtifacts: {
-              scannedFiles: 0,
-              removedFiles: 0,
-              freedBytes: 0,
-              olderThanMs: 0,
-            },
+  it.each([true, false])(
+    "reports a Gateway failure without retrying locally (earlier store=%s)",
+    async (earlierStore) => {
+      const storePath = "/gateway/work/openclaw-agent.sqlite";
+      const details = {
+        allAgents: true,
+        mode: "enforce",
+        dryRun: false,
+        stores: earlierStore ? [gatewayCleanupResult("/gateway/main/openclaw-agent.sqlite")] : [],
+        partialError: {
+          failingAgentId: "work",
+          failingStorePath: storePath,
+          message: "Session cleanup failed for agent 'work': injected failure",
+          lifecycleCommitted: !earlierStore,
+          ...(!earlierStore && {
+            summary: cleanupSummary({
+              agentId: "work",
+              storePath,
+              mode: "enforce",
+              dryRun: false,
+              beforeCount: 5,
+              afterCount: 5,
+            }),
           }),
-          appliedCount: 0,
         },
-      ],
-      partialError: {
-        failingAgentId: "work",
-        failingStorePath: "/gateway/work/openclaw-agent.sqlite",
-        message: "Session cleanup failed for agent 'work': injected failure",
-        lifecycleCommitted: false,
-      },
-    };
-    mocks.callGateway.mockRejectedValue(Object.assign(new Error("request failed"), { details }));
-    await cleanup({ allAgents: true, enforce: true, json: true });
-
-    expect(JSON.parse(logs[0] ?? "{}")).toEqual(details);
-    expect(process.exitCode).toBe(1);
-    expect(mocks.runLocalSessionsCleanup).not.toHaveBeenCalled();
-  });
+      };
+      mocks.callGateway.mockRejectedValue(Object.assign(new Error("request failed"), { details }));
+      await cleanup({ allAgents: earlierStore, enforce: true, json: true });
+      expect(JSON.parse(logs[0] ?? "{}")).toEqual(details);
+      expect(process.exitCode).toBe(1);
+      expect(mocks.runLocalSessionsCleanup).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves a Gateway-owned store path in human output", async () => {
     const remoteStorePath = "C:\\Users\\gateway\\.openclaw\\openclaw-agent.sqlite";
@@ -289,6 +277,26 @@ describe("sessionsCleanupCommand", () => {
     await cleanup({ enforce: true });
 
     expectLogsToInclude(logs, `Session store: ${remoteStorePath}`);
+  });
+
+  it("shows the store agent's default model for a global cleanup row", async () => {
+    mocks.loadConfig.mockReturnValue({
+      agents: {
+        ownership: "explicit",
+        defaults: { model: "openai/gpt-4o" },
+        entries: { main: {}, work: { model: "openai/gpt-4o-mini" } },
+      },
+    });
+    mockPreviews(
+      cleanupPreview(
+        { agentId: "work" },
+        { beforeStore: { global: { sessionId: "example", updatedAt: 1 } } },
+      ),
+    );
+
+    await cleanup({ agent: "work", dryRun: true });
+
+    expectLogsToInclude(logs, "gpt-4o-mini");
   });
 
   it("renders a dry-run action table with keep/archive/prune actions", async () => {
@@ -301,12 +309,7 @@ describe("sessionsCleanupCommand", () => {
           capArchived: 1,
           pruned: 1,
           capped: 1,
-          unreferencedArtifacts: {
-            scannedFiles: 5,
-            removedFiles: 2,
-            freedBytes: 128,
-            olderThanMs: 604800000,
-          },
+          unreferencedArtifacts: artifactStats(5, 2, 128),
         },
         {
           beforeStore: {
@@ -349,7 +352,6 @@ describe("sessionsCleanupCommand", () => {
   });
 
   it("finishes a large distinct-label preview with the normal CLI process stack", () => {
-    // A worker's larger stack can hide the argument limit in label-width spreads.
     const result = spawnSync(
       process.execPath,
       [
@@ -382,12 +384,7 @@ describe("sessionsCleanupCommand", () => {
           afterCount: 3,
           pruned: 3,
           capped: 1,
-          unreferencedArtifacts: {
-            scannedFiles: 0,
-            removedFiles: 0,
-            freedBytes: 0,
-            olderThanMs: 604800000,
-          },
+          unreferencedArtifacts: artifactStats(),
         },
         {
           beforeStore: {
@@ -426,6 +423,17 @@ describe("sessionsCleanupCommand", () => {
     expectLogsToInclude(logs, "Total: 3 kept, 4 pruned");
   });
 
+  it.each([true, false])("groups a single --all-agents store (dryRun=%s)", async (dryRun) => {
+    mockPreviews(cleanupPreview({}));
+    mocks.callGateway.mockResolvedValue(gatewayCleanupResult("/gateway/main.sqlite"));
+    await cleanup({ json: true, dryRun, allAgents: true });
+
+    const { stores, allAgents, ...summary } = JSON.parse(logs[0] ?? "{}");
+    expect(allAgents).toBe(true);
+    expect(summary).toMatchObject({ agentId: "main", dryRun });
+    expect(stores).toEqual([summary]);
+  });
+
   it("returns grouped JSON for --all-agents dry-runs", async () => {
     const targets = ["main", "work"].map((agentId) => ({
       agentId,
@@ -437,11 +445,7 @@ describe("sessionsCleanupCommand", () => {
         cleanupPreview({ ...target, pruned: 1 }, { staleKeys: new Set(["stale"]) }),
       ),
     );
-    await cleanup({
-      json: true,
-      dryRun: true,
-      allAgents: true,
-    });
+    await cleanup({ json: true, dryRun: true, allAgents: true });
 
     expect(logs).toHaveLength(1);
     expect(JSON.parse(logs[0] ?? "{}")).toEqual({
@@ -457,5 +461,19 @@ describe("sessionsCleanupCommand", () => {
         },
       ],
     });
+  });
+
+  it("keeps the canonical abort outcome instead of falling back to local cleanup", async () => {
+    const scope = new AsyncWorkScope();
+    const reason = new Error("sessions cleanup interrupted");
+    mocks.callGateway.mockImplementation(async () => {
+      scope.beginClose(reason);
+      throw gatewayTransportError("closed");
+    });
+
+    await expect(scope.run(() => cleanup({}))).rejects.toBe(reason);
+    expect(mocks.runLocalSessionsCleanup).not.toHaveBeenCalled();
+    expect(logs).toEqual([]);
+    await scope.drain();
   });
 });

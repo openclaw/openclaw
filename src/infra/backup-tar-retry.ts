@@ -1,16 +1,15 @@
 import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { sleep } from "../utils/sleep.js";
+import { BackupSqliteSourceAppearedError } from "./backup-sqlite-discovery-retry.js";
 import { hasErrnoCode } from "./errno.js";
 
 const BACKUP_TAR_MAX_ATTEMPTS = 3;
 const BACKUP_TAR_BACKOFF_MS = [10_000, 20_000];
 
-type BackupTarRetryLogger = (message: string) => void;
-
 export async function writeTarArchiveWithRetry<T>(params: {
   tempArchivePath: string;
   runTar: (tempArchivePath: string) => Promise<T>;
-  log?: BackupTarRetryLogger;
+  log?: (message: string) => void;
 }): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     const attemptTempArchivePath =
@@ -19,6 +18,9 @@ export async function writeTarArchiveWithRetry<T>(params: {
     try {
       return await params.runTar(attemptTempArchivePath);
     } catch (err) {
+      if (err instanceof BackupSqliteSourceAppearedError) {
+        throw err;
+      }
       failure = err;
     }
     if (!hasErrnoCode(failure, "EOF") || attempt === BACKUP_TAR_MAX_ATTEMPTS) {
@@ -30,8 +32,6 @@ export async function writeTarArchiveWithRetry<T>(params: {
         : ` (${attemptSuffix})`;
       throw new Error(`Backup archive write failed: ${final.message}${suffix}`, { cause: final });
     }
-    // The writer owns checked cleanup inside the private staging directory.
-    // A fresh path keeps retries independent when a changed entry is preserved.
     const backoff = BACKUP_TAR_BACKOFF_MS[attempt - 1] ?? 0;
     const offendingPath = (failure as NodeJS.ErrnoException).path;
     params.log?.(

@@ -24,7 +24,7 @@ type MatrixCliAccountAddResult = {
     error?: string;
   };
   verificationBootstrap: Awaited<ReturnType<typeof maybeBootstrapNewEncryptedMatrixAccount>>;
-  profile: Omit<MatrixProfileSyncResult, "skipped" | "uploadedAvatarSource"> & {
+  profile: Omit<MatrixProfileSyncResult, "uploadedAvatarSource"> & {
     attempted: boolean;
     error?: string;
   };
@@ -216,7 +216,6 @@ export function registerMatrixAccountCommands(root: Command): void {
                 profile,
               };
             } finally {
-              // Gateway reload must not start a competing crypto client before setup retires.
               await publishConfig((current) => {
                 const next = applyAccountConfig(current);
                 return convertedAvatarUrl

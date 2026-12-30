@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
+import {
+  createChannelCommandSource,
+  projectChannelCommandText,
+} from "openclaw/plugin-sdk/channel-inbound";
 import type { ChannelMessageSendResult } from "openclaw/plugin-sdk/channel-outbound";
-import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-runtime";
+import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
@@ -12,22 +16,25 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/security-runtime";
 import {
+  asOptionalRecord,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sleep } from "openclaw/plugin-sdk/text-utility-runtime";
-import {
-  ZaloCredentialPersistence,
-  snapshotApiCredentials,
-  type ZaloCredentialPayload,
-} from "./credential-persistence.js";
+import { snapshotApiCredentials, type ZaloCredentialPayload } from "./credential-persistence.js";
 import { buildZaloNameIndex } from "./directory-index.js";
 import { normalizeZaloReactionIcon } from "./reaction.js";
 import { sendZaloTextWithApi } from "./send-api.js";
 import { withZaloSendContext } from "./send-context.js";
 import { createZalouserSendReceipt } from "./send-receipt.js";
+import {
+  getZaloSessionState,
+  invalidateApi,
+  resetQrLogin,
+  type ActiveZaloQrLogin,
+} from "./session-runtime.js";
 import {
   captureZalouserCredentialsEnv,
   loadStoredZaloCredentials,
@@ -61,48 +68,14 @@ const QR_LOGIN_TTL_MS = 3 * 60_000;
 const DEFAULT_QR_START_TIMEOUT_MS = 30_000;
 const DEFAULT_QR_WAIT_TIMEOUT_MS = 120_000;
 const GROUP_INFO_CHUNK_SIZE = 80;
-const GROUP_CONTEXT_CACHE_TTL_MS = 5 * 60_000;
-const GROUP_CONTEXT_CACHE_MAX_ENTRIES = 500;
 const LISTENER_WATCHDOG_INTERVAL_MS = 30_000;
 const LISTENER_WATCHDOG_MAX_GAP_MS = 35_000;
 const LISTENER_HANDSHAKE_TIMEOUT_MS = 30_000;
 const ZALO_TIMESTAMP_MS_THRESHOLD = 1_000_000_000_000;
 const MAX_SAFE_ZALO_TIMESTAMP_SECONDS = Number.MAX_SAFE_INTEGER / 1000;
 
-const apiByProfile = new Map<string, API>();
-const apiInitByProfile = new Map<string, Promise<API>>();
-const credentials = new ZaloCredentialPersistence(
-  (profile, api) => apiByProfile.get(profile) === api,
-);
-
 type CredentialPersistenceMode = "persist" | "read-only";
 type CredentialPersistenceOptions = { credentialPersistence?: CredentialPersistenceMode };
-
-type ActiveZaloQrLogin = {
-  id: string;
-  startedAt: number;
-  beforeCredentialPersistence?: () => Promise<void>;
-  assertCredentialPersistenceCurrent?: () => void;
-  qrDataUrl?: string;
-  connected: boolean;
-  error?: string;
-  abort?: () => void;
-  waitPromise: Promise<void>;
-};
-
-const activeQrLogins = new Map<string, ActiveZaloQrLogin>();
-
-type ActiveZaloListener = {
-  accountId: string;
-  stop: () => void;
-};
-
-const activeListeners = new Map<string, ActiveZaloListener>();
-const groupContextCache = createStaleWhileRevalidateCache<ZaloGroupContext>({
-  maxEntries: GROUP_CONTEXT_CACHE_MAX_ENTRIES,
-  maxPending: Infinity,
-  ttlMs: GROUP_CONTEXT_CACHE_TTL_MS,
-});
 
 type AccountInfoResponse = Awaited<ReturnType<API["fetchAccountInfo"]>>;
 
@@ -228,12 +201,12 @@ function toNonNegativeInteger(value: unknown): number | null {
   return null;
 }
 
-function extractOwnMentionSpans(
+function extractMentionSpans(
   rawMentions: unknown,
-  ownUserId: string,
+  ownUserId: string | undefined,
   contentLength: number,
 ): MentionSpan[] {
-  if (!Array.isArray(rawMentions) || !ownUserId || contentLength <= 0) {
+  if (!Array.isArray(rawMentions) || contentLength <= 0) {
     return [];
   }
   const spans: MentionSpan[] = [];
@@ -250,7 +223,7 @@ function extractOwnMentionSpans(
       length?: unknown;
     };
     const uid = toNumberId(record.uid);
-    if (!uid || uid !== ownUserId) {
+    if (!uid || (ownUserId !== undefined && uid !== ownUserId)) {
       continue;
     }
     const startRaw = toNonNegativeInteger(record.pos ?? record.start ?? record.offset);
@@ -289,7 +262,7 @@ function stripOwnMentionsForCommandBody(
   if (!content || !ownUserId) {
     return content;
   }
-  const spans = extractOwnMentionSpans(rawMentions, ownUserId, content.length);
+  const spans = extractMentionSpans(rawMentions, ownUserId, content.length);
   if (spans.length === 0) {
     return stripLeadingAtMentionForCommand(content);
   }
@@ -301,10 +274,8 @@ function stripOwnMentionsForCommandBody(
     }
     cursor = Math.max(cursor, span.end);
   }
-  if (cursor < content.length) {
-    output += content.slice(cursor);
-  }
-  return output.replace(/\s+/g, " ").trim();
+  output = (output + content.slice(cursor)).trim();
+  return output.startsWith("/") && /[\r\n]/.test(output) ? output : output.replace(/\s+/g, " ");
 }
 
 function stripLeadingAtMentionForCommand(content: string): string {
@@ -372,6 +343,7 @@ async function ensureApi(
   timeoutMs = API_LOGIN_TIMEOUT_MS,
   credentialPersistence: CredentialPersistenceMode = "persist",
 ): Promise<API> {
+  const { apiByProfile, apiInitByProfile, credentials } = getZaloSessionState();
   const env = captureZalouserCredentialsEnv();
   const pendingRevocation = credentials.pendingRevocation(profile);
   if (pendingRevocation) {
@@ -440,12 +412,12 @@ async function withZaloApi<T>(
     handoff?: ZaloSendHandoff;
   } = {},
 ): Promise<T> {
+  const { credentials } = getZaloSessionState();
   const profile = normalizeProfile(profileInput);
   const credentialPersistence = options.credentialPersistence ?? "persist";
   options.handoff?.signal?.throwIfAborted();
   options.handoff?.assertDirectAdapterHandoff?.();
   const api = await ensureApi(profile, options.timeoutMs, credentialPersistence);
-  // Shared profile restoration must not inherit one waiting sender's lifetime.
   const result = options.handoff
     ? await withZaloSendContext(options.handoff, () => operation(api))
     : await operation(api);
@@ -455,34 +427,8 @@ async function withZaloApi<T>(
   return result;
 }
 
-function invalidateApi(profile: string): void {
-  const api = apiByProfile.get(profile);
-  if (api) {
-    try {
-      api.listener.stop();
-    } catch {
-      // ignore
-    }
-  }
-  apiByProfile.delete(profile);
-  apiInitByProfile.delete(profile);
-}
-
 function isQrLoginFresh(login: ActiveZaloQrLogin): boolean {
   return Date.now() - login.startedAt < QR_LOGIN_TTL_MS;
-}
-
-function resetQrLogin(profile: string): void {
-  const active = activeQrLogins.get(profile);
-  if (!active) {
-    return;
-  }
-  try {
-    active.abort?.();
-  } catch {
-    // ignore
-  }
-  activeQrLogins.delete(profile);
 }
 
 async function fetchGroupsByIds(api: API, ids: string[]): Promise<Map<string, GroupInfo>> {
@@ -545,15 +491,32 @@ export function normalizeZaloInboundMessage(
   const wasExplicitlyMentioned = Boolean(
     normalizedOwnUserId && mentionIds.some((id) => id === normalizedOwnUserId),
   );
-  const commandContent = wasExplicitlyMentioned
+  const commandSource = createChannelCommandSource(
+    content,
+    extractMentionSpans(data.mentions, undefined, content.length),
+  );
+  const commandInvocationText = wasExplicitlyMentioned
     ? stripOwnMentionsForCommandBody(content, data.mentions, normalizedOwnUserId)
     : hasAnyMention && !canResolveExplicitMention
       ? stripLeadingAtMentionForCommand(content)
       : content;
+  const commandContent =
+    commandSource.ranges.length > 0
+      ? normalizeCommandBody(projectChannelCommandText(commandSource), { preserveArguments: true })
+      : commandInvocationText;
   const implicitMention = Boolean(
     normalizedOwnUserId && quoteOwnerId && quoteOwnerId === normalizedOwnUserId,
   );
   const eventMessage = buildEventMessage(data);
+  const attachmentKind =
+    data.msgType === "share.file"
+      ? "document"
+      : data.msgType === "chat.photo"
+        ? "image"
+        : data.msgType === "chat.video.msg"
+          ? "video"
+          : undefined;
+  const attachmentContent = asOptionalRecord(data.content);
   return {
     threadId,
     isGroup,
@@ -562,6 +525,8 @@ export function normalizeZaloInboundMessage(
     groupName: isGroup ? resolveGroupNameFromMessageData(data) : undefined,
     content,
     commandContent,
+    commandInvocationText,
+    commandSource,
     timestampMs: resolveInboundTimestamp(data.ts),
     msgId: typeof data.msgId === "string" ? data.msgId : undefined,
     cliMsgId: typeof data.cliMsgId === "string" ? data.cliMsgId : undefined,
@@ -572,6 +537,17 @@ export function normalizeZaloInboundMessage(
     quotedGlobalMsgId: quotedGlobalMsgId || undefined,
     quotedBody: quotedBody || undefined,
     eventMessage,
+    attachment:
+      attachmentKind && typeof attachmentContent?.href === "string"
+        ? {
+            kind: attachmentKind,
+            url: attachmentContent.href,
+            fileName:
+              attachmentKind === "document"
+                ? normalizeOptionalString(attachmentContent.title)
+                : undefined,
+          }
+        : undefined,
   };
 }
 
@@ -579,6 +555,7 @@ export async function checkZaloAuthenticated(
   profileInput?: string | null,
   options?: CredentialPersistenceOptions,
 ): Promise<boolean> {
+  const { apiByProfile } = getZaloSessionState();
   const profile = normalizeProfile(profileInput);
   if (!(await loadStoredZaloCredentials(profile).catch(() => null))) {
     return false;
@@ -685,6 +662,7 @@ export async function listZaloGroups(
 export async function listZaloGroupsMatching(
   profileInput: string | null | undefined,
   query?: string | null,
+  options?: { includeDirectoryId?: boolean },
 ): Promise<ZaloGroup[]> {
   const groups = await listZaloGroups(profileInput);
   const q = normalizeOptionalLowercaseString(query);
@@ -694,7 +672,9 @@ export async function listZaloGroupsMatching(
   return groups.filter((group) => {
     const id = normalizeLowercaseStringOrEmpty(group.groupId);
     const name = normalizeLowercaseStringOrEmpty(group.name);
-    return id.includes(q) || name.includes(q);
+    return (
+      id.includes(q) || name.includes(q) || (options?.includeDirectoryId && q === `group:${id}`)
+    );
   });
 }
 
@@ -763,6 +743,7 @@ export async function resolveZaloGroupContext(
   profileInput: string | null | undefined,
   groupId: string,
 ): Promise<ZaloGroupContext> {
+  const { groupContextCache } = getZaloSessionState();
   const profile = normalizeProfile(profileInput);
   const normalizedGroupId = toNumberId(groupId) || groupId.trim();
   if (!normalizedGroupId) {
@@ -898,7 +879,7 @@ export async function sendZaloLink(
         messageId,
         receipt: createZalouserSendReceipt({
           messageId,
-          threadId: trimmedThreadId,
+          conversationId: trimmedThreadId,
           kind: "card",
         }),
       };
@@ -914,6 +895,8 @@ export async function startZaloQrLogin(params: {
   beforeCredentialPersistence?: () => Promise<void>;
   assertCredentialPersistenceCurrent?: () => void;
 }): Promise<{ qrDataUrl?: string; message: string }> {
+  const state = getZaloSessionState();
+  const { activeQrLogins, apiByProfile, credentials } = state;
   const profile = normalizeProfile(params.profile);
 
   if (!params.force && (await checkZaloAuthenticated(profile))) {
@@ -937,8 +920,6 @@ export async function startZaloQrLogin(params: {
       (params.assertCredentialPersistenceCurrent &&
         existing.assertCredentialPersistenceCurrent !== params.assertCredentialPersistenceCurrent))
   ) {
-    // A QR flow may outlive its setup turn. Never let a new setup owner adopt
-    // another owner's pending login and bypass its persistence revalidation.
     resetQrLogin(profile);
     existing = undefined;
   }
@@ -972,9 +953,13 @@ export async function startZaloQrLogin(params: {
       let capturedCredentials: ZaloCredentialPayload | null = null;
       try {
         const zalo = await createZalo();
+        if (activeQrLogins.get(profile)?.id !== login.id) {
+          return;
+        }
         const api = await zalo.loginQR(undefined, (event: LoginQRCallbackEvent) => {
           const current = activeQrLogins.get(profile);
           if (!current || current.id !== login.id) {
+            event.actions?.abort?.();
             return;
           }
 
@@ -1017,11 +1002,6 @@ export async function startZaloQrLogin(params: {
           }
         });
 
-        const current = activeQrLogins.get(profile);
-        if (!current || current.id !== login.id) {
-          return;
-        }
-
         if (!capturedCredentials) {
           const ctx = api.getContext();
           const cookieJar = api.getCookie();
@@ -1045,9 +1025,9 @@ export async function startZaloQrLogin(params: {
         assertCurrent();
         await credentials.writeApiCredentials(profile, api, assertCurrent, capturedCredentials);
         assertCurrent();
-        invalidateApi(profile);
+        invalidateApi(profile, state);
         apiByProfile.set(profile, api);
-        current.connected = true;
+        login.connected = true;
       } catch (error) {
         const current = activeQrLogins.get(profile);
         if (current && current.id === login.id) {
@@ -1094,6 +1074,7 @@ export async function waitForZaloQrLogin(params: {
   profile?: string | null;
   timeoutMs?: number;
 }): Promise<ZaloAuthStatus> {
+  const { activeQrLogins } = getZaloSessionState();
   const profile = normalizeProfile(params.profile);
   const active = activeQrLogins.get(profile);
 
@@ -1145,19 +1126,17 @@ export async function logoutZaloProfile(
   profileInput?: string | null,
   options?: { assertCurrent?: () => void },
 ) {
+  const { groupContextCache, activeListeners, credentials } = getZaloSessionState();
   const profile = normalizeProfile(profileInput);
   options?.assertCurrent?.();
   resetQrLogin(profile);
-  // Other profiles simply refresh these optional projections on their next lookup.
   groupContextCache.clear();
 
   const listener = activeListeners.get(profile);
   if (listener) {
     try {
       listener.stop();
-    } catch {
-      // ignore
-    }
+    } catch {}
     activeListeners.delete(profile);
   }
 
@@ -1178,6 +1157,8 @@ export async function startZaloListener(params: {
   onMessage: (message: Message) => void | Promise<void>;
   onError: (error: Error) => void;
 }): Promise<{ stop: () => void }> {
+  const state = getZaloSessionState();
+  const { activeListeners } = state;
   const profile = normalizeProfile(params.profile);
   const api = await withZaloApi(profile, async (apiLocal) => apiLocal);
   const existing = activeListeners.get(profile);
@@ -1207,9 +1188,7 @@ export async function startZaloListener(params: {
     api.listener.off("message", onMessage);
     api.listener.off("connected", onConnected);
     activeListeners.delete(profile);
-    // zca-js stop() resets before ws closes. Retire the API so a retry cannot
-    // reuse that listener while its previous socket is still closing.
-    invalidateApi(profile);
+    invalidateApi(profile, state);
   };
   const failListener = (error: Error) => {
     if (stopped || params.abortSignal.aborted) {
@@ -1228,8 +1207,6 @@ export async function startZaloListener(params: {
     void Promise.resolve(params.onMessage(incoming)).catch(onError);
   };
   const onClosed = (code: number, reason: string) => {
-    // Closing a CONNECTING ws emits error on nextTick, then closed. Keep the
-    // guarded error handler until that terminal event to avoid an unhandled error.
     detachTerminalHandlers();
     failListener(new Error(`Zalo listener closed (${code}): ${reason || "no reason"}`));
   };
@@ -1261,7 +1238,6 @@ export async function startZaloListener(params: {
     api.listener.start({ retryOnClose: false });
   } catch (error) {
     cleanup();
-    // A synchronous zca-js start failure did not create a socket to close.
     detachTerminalHandlers();
     throw error;
   }
@@ -1292,10 +1268,9 @@ function resolveZaloEntries<T>(
 export async function resolveZaloGroupsByEntries(params: {
   profile?: string | null;
   entries: string[];
-  credentialPersistence?: CredentialPersistenceMode;
 }): Promise<Array<{ input: string; resolved: boolean; id?: string }>> {
   const groups = await listZaloGroups(params.profile, {
-    credentialPersistence: params.credentialPersistence ?? "persist",
+    credentialPersistence: "read-only",
   });
   const byName = buildZaloNameIndex(groups, (group) => group.name);
 
@@ -1305,10 +1280,9 @@ export async function resolveZaloGroupsByEntries(params: {
 export async function resolveZaloAllowFromEntries(params: {
   profile?: string | null;
   entries: string[];
-  credentialPersistence?: CredentialPersistenceMode;
 }): Promise<Array<{ input: string; resolved: boolean; id?: string; note?: string }>> {
   const friends = await listZaloFriends(params.profile, {
-    credentialPersistence: params.credentialPersistence ?? "persist",
+    credentialPersistence: "read-only",
   });
   const byName = buildZaloNameIndex(friends, (friend) => friend.displayName);
 
@@ -1317,4 +1291,3 @@ export async function resolveZaloAllowFromEntries(params: {
     note: matches.length > 1 ? "multiple matches; chose first" : undefined,
   }));
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

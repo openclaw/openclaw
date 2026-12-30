@@ -16,7 +16,8 @@ it.each([
   { name: "fitting", rows: 10, pendingRows: 0, historyRows: 1, blocked: false },
   { name: "reserve-only pressure", rows: 300, pendingRows: 0, historyRows: 1, blocked: false },
   { name: "fixed-context overflow", rows: 1_000, pendingRows: 0, historyRows: 1, blocked: true },
-  { name: "pending-input overflow", rows: 10, pendingRows: 1_000, historyRows: 1, blocked: true },
+  { name: "pending input fits", rows: 10, pendingRows: 1_000, historyRows: 1, blocked: false },
+  { name: "pending-input overflow", rows: 10, pendingRows: 1_200, historyRows: 1, blocked: true },
   {
     name: "retained-history overflow",
     rows: 10,
@@ -25,7 +26,7 @@ it.each([
     blocked: true,
   },
 ])(
-  "checks $name after a safeguard no-op",
+  "checks $name after a no-op compaction",
   async ({ rows, pendingRows, historyRows, blocked, name }) => {
     const model = { ...testModel, contextWindow: 4_096, maxTokens: 256 };
     const sessionManager = SessionManager.inMemory();
@@ -62,7 +63,7 @@ it.each([
         model.contextWindow,
       );
     }
-    const outcome = session[agentSessionAutomaticCompaction](undefined, "unresolved", undefined, {
+    const outcome = session[agentSessionAutomaticCompaction](undefined, "unresolved", {
       requestBudget,
     });
     if (blocked) {

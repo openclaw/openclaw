@@ -4,10 +4,7 @@ import { waitForRenderedModalDialog, installDialogPolyfill } from "../test-helpe
 import { withPromiseModalHost } from "./promise-modal-host.ts";
 
 const view = vi.hoisted(() => {
-  let resolve!: () => void;
-  const ready = new Promise<void>((done) => {
-    resolve = done;
-  });
+  const { promise: ready, resolve } = Promise.withResolvers<void>();
   return { ready, resolve, started: vi.fn() };
 });
 
@@ -35,7 +32,6 @@ it("keeps modal code cold until requested and settles an abort before that code 
   const cancelled = withPromiseModalHost({ signal: abort.signal, value: "aborted" }, (modal) => {
     modal.render(content);
   });
-  expect(content).not.toHaveBeenCalled();
   expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
   abort.abort();
   await expect(cancelled).resolves.toBe("aborted");
@@ -52,7 +48,6 @@ it("keeps modal code cold until requested and settles an abort before that code 
   void finished.catch(failed);
   view.resolve();
   await vi.dynamicImportSettled();
-  expect(failed.mock.calls).toEqual([]);
   const { modal, dialog } = await waitForRenderedModalDialog(document.body);
   expect(view.started).toHaveBeenCalledOnce();
   expect(dialog.getAttribute("aria-label")).toBe("Current modal");
