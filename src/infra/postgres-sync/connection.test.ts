@@ -2,6 +2,10 @@ import { MessageChannel, receiveMessageOnPort, threadId } from "node:worker_thre
 import pg from "pg";
 import { expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
+import {
+  beginOwnedReadSnapshot,
+  runOwnedReadSnapshotSync as snapshot,
+} from "../database-engine/owned-read-snapshot.js";
 import { createNamedPostgresClient } from "../postgres-application-name.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
@@ -25,6 +29,7 @@ import { PostgresSyncConnection } from "./connection.js";
 import { usePostgresFixture } from "./fixture.test-support.js";
 import type { BridgeReply, BridgeRequest, PostgresErrorData } from "./protocol.js";
 import { observeStatementEvents } from "./sql.test-support.js";
+import { beginPostgresReadOnlyTransaction } from "./transaction.js";
 
 const harness = usePostgresFixture();
 const writeBegin = "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(-42)";
@@ -91,6 +96,31 @@ function transactionFixture() {
   return { db, statements };
 }
 
+it.each([
+  { readOnly: true, fail: false, close: "COMMIT" },
+  { readOnly: true, fail: true, close: "ROLLBACK" },
+  { readOnly: false, fail: false, close: "COMMIT" },
+  { readOnly: false, fail: true, close: "ROLLBACK" },
+])("closes with $close (readOnly=$readOnly, fail=$fail)", ({ readOnly, fail, close }) => {
+  const { db, statements } = transactionFixture();
+  const operation = () => {
+    if (fail) {
+      throw new Error("operation failed");
+    }
+    return 42;
+  };
+  const run = () => (readOnly ? snapshot(db, operation) : db.runTransaction(operation));
+  if (fail) {
+    expect(run).toThrow("operation failed");
+  } else {
+    expect(run()).toBe(42);
+  }
+  expect(statements).toEqual([
+    readOnly ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" : writeBegin,
+    close,
+  ]);
+});
+
 function transportFixture(
   initialMode:
     | "normal"
@@ -102,6 +132,7 @@ function transportFixture(
     | "delayed",
 ) {
   let mode = initialMode;
+  let grantedMs = 0;
   let command: string | undefined;
   let queryError: PostgresErrorData | undefined;
   const { port1, port2 } = new MessageChannel();
@@ -137,6 +168,9 @@ function transportFixture(
       waits.push({ observed, timeout });
       if (mode === "delayed") {
         mode = "normal";
+        if (grantedMs) {
+          Atomics.store(control, 1, grantedMs);
+        }
         now += 121_000;
         return "timed-out";
       }
@@ -202,7 +236,10 @@ function transportFixture(
     suspend: (ms: number) => (wallNow += ms),
     normal: () => (mode = "normal"),
     dropReplies: () => (mode = "missing"),
-    delayNextReply: () => (mode = "delayed"),
+    delayNextReply: (bridgeGrantedMs = 0) => {
+      mode = "delayed";
+      grantedMs = bridgeGrantedMs;
+    },
     command: (value: string) => (command = value),
     rejectQuery: (error: PostgresErrorData) => (queryError = error),
   };
@@ -285,6 +322,28 @@ it("lets maintenance finish beyond the runtime deadline, then restores runtime l
   expect(fixture.db.isOpen).toBe(false);
 });
 
+it("waits past the deadline only while the bridge extends it for the current request", () => {
+  const fixture = transportFixture("normal");
+  fixture.command("COMMIT");
+  fixture.db.exec("BEGIN");
+  fixture.delayNextReply(30_000);
+  fixture.db.exec("COMMIT");
+  expect(fixture.db.isOpen).toBe(true);
+  expect(fixture.db.isTransaction).toBe(false);
+  fixture.db.exec("BEGIN");
+  fixture.delayNextReply();
+  expect(() => fixture.db.exec("COMMIT")).toThrow("PostgreSQL connection lost; outcome unknown");
+});
+
+it("lets only worker requests wait for a busy server", () => {
+  const fixture = transportFixture("normal");
+  fixture.db.exec("SELECT 7");
+  expect(fixture.sent.mock.calls.at(-1)?.[0]).toMatchObject({ busyServerGraceMs: 300_000 });
+  Object.assign(fixture.db, { mainThread: true });
+  withEngineStoreAdmission(() => fixture.db.exec("SELECT 7"));
+  expect(fixture.sent.mock.calls.at(-1)?.[0]).not.toHaveProperty("busyServerGraceMs");
+});
+
 it("validates retained idle connections after suspended wall time, never inside a transaction", () => {
   const fixture = transportFixture("normal");
   fixture.db.exec("SELECT 7");
@@ -323,7 +382,7 @@ it("checks transport status after a query error instead of reusing an earlier id
     fixture.sent.mockClear();
     fixture.db.releaseIdleTransport();
     expect(fixture.sent.mock.calls.map(([request]) => request)).toEqual([
-      { operation: "release", id: 4, deadlineMs: 120_000 },
+      { operation: "release", id: 4, deadlineMs: 120_000, busyServerGraceMs: 300_000 },
     ]);
   } finally {
     vi.advanceTimersByTime(3 * 60_000);
@@ -526,6 +585,68 @@ it("runs the commit authority guard and rolls back when it refuses", () => {
   ).toThrow(refusal);
   expect(statements).toEqual([writeBegin, "ROLLBACK"]);
   expect(db.isTransaction).toBe(false);
+});
+
+it.each([true, false])("settles an owned stream on both engines (success=%s)", (success) => {
+  const { db, statements } = transactionFixture();
+  beginOwnedReadSnapshot(db).close(success);
+  expect(statements).toEqual([
+    "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+    success ? "COMMIT" : "ROLLBACK",
+  ]);
+  const sqlite = harness.nativeDatabase();
+  using exec = vi.spyOn(sqlite, "exec");
+  beginOwnedReadSnapshot(sqlite).close(success);
+  expect(exec.mock.calls).toEqual([["BEGIN DEFERRED"], ["ROLLBACK"]]);
+  expect(sqlite.isTransaction).toBe(false);
+});
+
+it("rolls back a held snapshot that outlives its worker operation", async () => {
+  const { db, statements } = transactionFixture();
+  const admission = harness.admission((_request, grant) => grant());
+  const finished = withAdmission({ port: admission.port }, () => {
+    const close = beginPostgresReadOnlyTransaction(db);
+    return Promise.resolve().then(() => close(true));
+  });
+  await expect(finished).rejects.toThrow("PostgreSQL worker operation is no longer active");
+  expect(statements).toEqual(["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "ROLLBACK"]);
+  expect(db.isTransaction).toBe(false);
+});
+
+it.each(["callback", "held", "stream"] as const)(
+  "reports a lost %s read-only COMMIT reply without invalidating write state",
+  (lifetime) => {
+    const fixture = transportFixture("normal");
+    const before = readToken(fixture.db.anchor, "entry");
+    expect(() => {
+      if (lifetime === "callback") {
+        snapshot(fixture.db, fixture.dropReplies);
+        return;
+      }
+      if (lifetime === "stream") {
+        const stream = beginOwnedReadSnapshot(fixture.db);
+        fixture.dropReplies();
+        stream.close(true);
+        return;
+      }
+      const close = beginPostgresReadOnlyTransaction(fixture.db);
+      fixture.dropReplies();
+      close(true);
+    }).toThrow("PostgreSQL connection lost; read-only transaction close unconfirmed");
+    expect(fixture.db.isOpen).toBe(false);
+    expect(readToken(fixture.db.anchor, "entry")).toBe(before);
+  },
+);
+
+it("retains unknown-write handling for a lost raw batch after a read-only BEGIN", () => {
+  const fixture = transportFixture("normal");
+  fixture.db.exec("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  const before = readToken(fixture.db.anchor, "entry");
+  fixture.dropReplies();
+  expect(() => fixture.db.exec("COMMIT; UPDATE entries SET value = 8")).toThrow(
+    expect.objectContaining({ code: "outcome-unknown" }),
+  );
+  expect(readToken(fixture.db.anchor, "entry")).not.toBe(before);
 });
 
 it("invalidates staged authority after a lost COMMIT reply", () => {

@@ -4,6 +4,7 @@ import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { WorktreeRecordNotFoundError } from "../agents/worktrees/errors.js";
+import { WorktreeSourceInspectionTimeoutError } from "../agents/worktrees/repository-errors.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -11,6 +12,12 @@ import { UnstagedWorkspacePathError } from "../gateway/worker-environments/local
 import { UnsafeWorkspaceManifestPathError } from "../gateway/worker-environments/workspace-manifest.js";
 import { WorkspaceStageCurrentPathError } from "../gateway/worker-environments/workspace-result-inventory.js";
 import { defaultRuntime } from "../runtime.js";
+import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 import { registerWorktreesCli } from "./worktrees-cli.js";
 
@@ -31,9 +38,9 @@ const owner = ManagedWorktreeService.prototype;
 const muteOutput = (json = true) =>
   vi.spyOn(defaultRuntime, json ? "writeJson" : "log").mockImplementation(() => undefined);
 
-describe("worktrees cli", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+describe("worktrees cli", () => {
   it.each(["list", "create"] as const)(
     "escapes %s output but preserves raw JSON",
     async (command) => {
@@ -74,6 +81,22 @@ describe("worktrees cli", () => {
       expect(json).toHaveBeenCalledWith(command === "list" ? { worktrees: [record] } : record);
     },
   );
+  it("explains a source timeout without assuming a chat session", async () => {
+    const repo = tempDirs.make("worktree-create-");
+    vi.spyOn(owner, "create").mockRejectedValue(new WorktreeSourceInspectionTimeoutError());
+    const args = ["create", repo];
+    const error = await run(args).catch((cause: unknown) => cause);
+    const lines = formatCliFailureLines({
+      title: "The CLI command failed.",
+      error,
+      argv: ["node", "openclaw", "worktrees", ...args],
+      env: {},
+    });
+    const message =
+      "OpenClaw timed out checking the worktree source after 30 seconds. Wait for disk activity to settle, then retry.";
+    expect(formatCliJsonFailure(error).error.message).toBe(message);
+    expect(lines).toEqual([message]);
+  });
   it("passes explicit force permission to the removal owner", async () => {
     const remove = vi.spyOn(owner, "remove").mockResolvedValue({ removed: true });
     muteOutput(false);
@@ -277,6 +300,40 @@ describe("worktrees cli", () => {
   });
 });
 
+it.each(["foreign", "unreadable"])(
+  "looks for %s agent databases before cleanup without a Gateway",
+  async (kind) => {
+    const stateDir = await fs.realpath(tempDirs.make("openclaw-worktree-gc-refused-"));
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const database = path.join(stateDir, "agents", "former", "agent", "openclaw-agent.sqlite");
+    openOpenClawAgentDatabase({ agentId: "writer", path: database });
+    openOpenClawAgentDatabase({ agentId: "main" });
+    await closeOpenClawAgentDatabasesAsync(stateDir);
+    if (kind === "unreadable") {
+      await fs.rm(path.dirname(database), { recursive: true });
+      await fs.symlink("agent", path.dirname(database));
+    }
+    const cfg = { agents: { entries: { main: {}, former: {} } } };
+    setRuntimeConfigSnapshot(cfg, cfg);
+    let refused: ReturnType<typeof listAgentDatabaseAdmissionRefusals> = [];
+    vi.spyOn(owner, "gc").mockImplementation(async () => {
+      refused = listAgentDatabaseAdmissionRefusals();
+      throw new Error("stop after inspection");
+    });
+    await expect(run(["gc", "--json"])).rejects.toThrow("stop after inspection");
+    expect(refused).toMatchObject([
+      kind === "foreign"
+        ? { agentId: "former", code: "agent-database-ownership-mismatch" }
+        : {
+            agentId: "unknown",
+            code: "agent-database-inspection-failed",
+            reason: expect.stringContaining(database),
+          },
+    ]);
+    await closeOpenClawStateDatabaseAsync();
+  },
+);
+
 it("keeps an earlier failure reason out of ordinary lossless removal output", async () => {
   const record = makeWorktreeRecord("/repo", "worktree-id", {
     runEndCleanup: { outcome: "failed", at: 1, reason: "earlier failure" },
@@ -290,6 +347,23 @@ it("keeps an earlier failure reason out of ordinary lossless removal output", as
   const text = muteOutput(false);
   await run(["remove", "worktree-id", "--if-lossless"]);
   expect(text).toHaveBeenCalledWith("Retained worktree-id: failed.");
+});
+
+it("reports this attempt's kept reason in ordinary lossless removal output", async () => {
+  const stored = { outcome: "retained-busy" as const, at: 3 };
+  vi.spyOn(owner, "removeIfLossless").mockImplementation(async function (
+    this: ManagedWorktreeService,
+    _id,
+    options,
+  ) {
+    const record = makeWorktreeRecord("/repo", "worktree-id", { runEndCleanup: stored });
+    vi.spyOn(this, "listRegistryRecords").mockResolvedValue([record]);
+    options?.onCleanup?.({ ...stored, reason: "Workspace integration is pending" });
+    return false;
+  });
+  const text = muteOutput(false);
+  await run(["remove", "worktree-id", "--if-lossless"]);
+  expect(text).toHaveBeenCalledWith("Retained worktree-id: Workspace integration is pending.");
 });
 
 it("passes conditional owner cleanup and reports this attempt's retention", async () => {

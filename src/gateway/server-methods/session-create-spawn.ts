@@ -9,6 +9,7 @@ import { executionIdentitySpawnAdmission } from "../../audit/execution-identity-
 import { reportCreatedVisibleWorkSession } from "../../auto-reply/reply/visible-work-sessions.js";
 import { resolveControlUiSessionUrl } from "../../config/control-ui-link-base.js";
 import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
@@ -17,6 +18,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
+import { SESSION_CREATE_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import {
   attachGatewayLocalUserIngress,
@@ -107,9 +109,12 @@ export function prepareSessionCreateOpening(params: {
   params.assertCurrent();
   caller.assertCurrent?.();
   const parent = caller.executionIdentityToken;
-  const depth = session.entry.spawnDepth;
+  const creator = session.entry.$creatorSession;
+  const depth = resolveSessionLimitSource(session.entry).spawnDepth;
   const spawnAdmission =
-    spawn && session.entry.parentSessionKey === caller.sessionKey && depth && depth > 0
+    spawn &&
+    (creator?.sessionKey ?? session.entry.parentSessionKey) === caller.sessionKey &&
+    depth > 0
       ? executionIdentitySpawnAdmission({
           operation: "serialize",
           value: {
@@ -164,7 +169,7 @@ export function prepareSessionCreateOpening(params: {
       systemInputProvenance: {
         kind: "inter_session" as const,
         sourceSessionKey: creation.requesterSessionKey,
-        sourceTool: spawn ? "sessions_spawn" : "sessions_create",
+        sourceTool: spawn && !creator ? "sessions_spawn" : SESSION_CREATE_SOURCE_TOOL,
         ...(spawn
           ? visibleParentInputProvenance(caller.sessionKey, session.key, session.entry)
           : {}),
@@ -180,11 +185,12 @@ export async function reportCreatedVisibleSpawn(
   session: CreatedGatewaySession,
   publicRead: boolean,
 ): Promise<void> {
-  const parentSessionKey = session.entry.parentSessionKey;
+  const requesterSessionKey =
+    session.entry.$creatorSession?.sessionKey ?? session.entry.parentSessionKey;
   if (
     creation.via !== "spawn" ||
-    creation.requesterSessionKey !== parentSessionKey ||
-    !parentSessionKey ||
+    creation.requesterSessionKey !== requesterSessionKey ||
+    !requesterSessionKey ||
     session.entry.visibility === "draft" ||
     session.entry.incognito
   ) {
@@ -195,7 +201,7 @@ export async function reportCreatedVisibleSpawn(
     fallbackAgentId: session.agentId,
   });
   await reportCreatedVisibleWorkSession({
-    requesterSessionKey: parentSessionKey,
+    requesterSessionKey,
     sessionKey: session.key,
     ...(url
       ? {

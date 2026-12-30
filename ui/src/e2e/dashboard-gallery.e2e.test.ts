@@ -87,6 +87,44 @@ async function searchDashboards(gallery: Locator, query: string) {
   await field.fill(query);
 }
 suite.define(() => {
+  it.each([
+    ["America/New_York", "2026-03-10T12:00:00-04:00", "2026-03-04T00:00:00-05:00"],
+    ["America/New_York", "2026-11-03T12:00:00-05:00", "2026-10-28T00:00:00-04:00"],
+    ["UTC", "2026-11-03T12:00:00Z", "2026-10-28T00:00:00Z"],
+  ])(
+    "groups dashboards by complete local dates in %s at %s",
+    async (timezoneId, noon, firstDay) => {
+      const midnight = Date.parse(firstDay);
+      const sessions = [
+        { displayName: "Current", updatedAt: Date.parse(noon) },
+        { displayName: "Midnight", updatedAt: midnight },
+        { displayName: "Just before", updatedAt: midnight - 1 },
+      ].map((row, index) => Object.assign({}, dashboardRows[index]!, row, { hasBoard: true }));
+      await suite.withPage({ locale: "en-US", timezoneId }, async ({ page }) => {
+        await page.clock.setFixedTime(new Date(noon));
+        await installMockGateway(page, { sessions });
+        await page.goto(suite.server.baseUrl + "dashboards");
+        const gallery = page.locator("openclaw-dashboards-page");
+        await gallery.getByRole("button", { name: "Display", exact: true }).click();
+        await page.locator("#dashboards-display").getByLabel("Grouping").selectOption("updated");
+        await page.keyboard.press("Escape");
+        const groups = gallery.locator(".dashboards-group");
+        await groups.first().waitFor();
+        expect(
+          await groups.evaluateAll((sections) =>
+            sections.map((section) =>
+              Array.from(section.querySelectorAll("h3, h2"), (heading) => heading.textContent),
+            ),
+          ),
+        ).toEqual([
+          ["Today", "Current"],
+          ["This week", "Midnight"],
+          ["Earlier", "Just before"],
+        ]);
+      });
+    },
+  );
+
   it("keeps enlarged read failures legible inside a dashboard grid preview", async () => {
     await suite.withPage(
       { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true },

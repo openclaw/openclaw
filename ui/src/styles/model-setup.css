@@ -305,11 +305,6 @@ openclaw-model-setup-page,
   overflow: hidden;
 }
 
-.model-setup-wizard--auth,
-.model-setup-wizard--done {
-  height: min(420px, calc(100dvh - 48px));
-}
-
 .oc-dialog.model-setup-wizard--done {
   grid-template-rows: minmax(0, 1fr) auto;
 }
@@ -317,7 +312,6 @@ openclaw-model-setup-page,
 .oc-dialog.model-setup-wizard--sign-in {
   position: relative;
   grid-template-rows: minmax(0, 1fr);
-  height: auto;
 }
 
 .model-setup-wizard__close {
@@ -347,26 +341,11 @@ openclaw-model-setup-page,
   outline: none;
 }
 
-.model-setup-wizard--auth .model-setup-wizard__body,
-.model-setup-wizard--auth .wizard-step__form {
-  display: flex;
-  flex-direction: column;
-}
-
-.model-setup-wizard--auth .wizard-step__form {
-  flex: 1;
-}
-
-.model-setup-wizard--auth .wizard-step__actions:last-child {
-  margin-top: auto;
-}
-
 .model-setup-wizard__success {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  flex: 1;
   gap: 12px;
   min-height: 96px;
   text-align: center;

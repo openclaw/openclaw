@@ -57,6 +57,7 @@ import {
   readImageProbeFromHeader,
   type ImageMetadata,
 } from "./media-services.js";
+import { confirmPatchMime } from "./patch-media.js";
 import { recordSentMediaDigest } from "./sent-media-digests.js";
 import { extractOriginalFilename, getMediaDir } from "./store.js";
 import { formatMediaSize, SaveMediaSourceError } from "./store.shared.js";
@@ -511,6 +512,53 @@ export async function optimizeImageBufferForWebMedia(params: {
   });
 }
 
+export function resolveWebMediaSourceReadCap(
+  maxBytes: number | undefined,
+  optimizeImages = true,
+): number {
+  if (maxBytes === undefined) {
+    return maxBytesForKind("document");
+  }
+  return optimizeImages
+    ? Math.max(maxBytes, IMAGE_OPTIMIZE_HEADROOM_FACTOR * maxBytesForKind("image"))
+    : maxBytes;
+}
+
+export function rethrowLocalMediaReadError(
+  err: unknown,
+  mediaUrl: string,
+  sourceReadCap: number,
+): never {
+  if (!(err instanceof FsSafeError)) {
+    throw err;
+  }
+  if (err.code === "too-large") {
+    throw new Error(`Media exceeds ${formatMediaSize(sourceReadCap)} limit`, {
+      cause: err,
+    });
+  }
+  if (err.code === "not-found") {
+    throw localMediaNotFoundError(mediaUrl, err);
+  }
+  if (err.code === "not-file") {
+    throw new LocalMediaAccessError("not-file", `Local media path is not a file: ${mediaUrl}`, {
+      cause: err,
+    });
+  }
+  if (err.code === "path-mismatch") {
+    throw new LocalMediaAccessError(
+      "path-not-allowed",
+      `Local media path is not under an allowed directory: ${mediaUrl}`,
+      { cause: err },
+    );
+  }
+  throw new LocalMediaAccessError(
+    "invalid-path",
+    `Local media path is not safe to read: ${mediaUrl}`,
+    { cause: err },
+  );
+}
+
 async function loadWebMediaInternal(
   mediaUrlInput: string,
   options: WebMediaOptions = {},
@@ -580,14 +628,7 @@ async function loadWebMediaInternal(
     };
   };
 
-  const defaultSourceReadCap = maxBytesForKind("document");
-  const imageOptimizeHeadroom = IMAGE_OPTIMIZE_HEADROOM_FACTOR * maxBytesForKind("image");
-  const sourceReadCap =
-    maxBytes === undefined
-      ? defaultSourceReadCap
-      : optimizeImages
-        ? Math.max(maxBytes, imageOptimizeHeadroom)
-        : maxBytes;
+  const sourceReadCap = resolveWebMediaSourceReadCap(maxBytes, optimizeImages);
 
   if (hasHttpUrlPrefix(mediaUrl)) {
     const dispatcherPolicy: PinnedDispatcherPolicy | undefined = proxyUrl
@@ -666,42 +707,14 @@ async function loadWebMediaInternal(
         maxBytes: sourceReadCap,
       });
     } catch (err) {
-      if (err instanceof FsSafeError) {
-        if (err.code === "too-large") {
-          throw new Error(`Media exceeds ${formatMediaSize(sourceReadCap)} limit`, {
-            cause: err,
-          });
-        }
-        if (err.code === "not-found") {
-          throw localMediaNotFoundError(mediaUrl, err);
-        }
-        if (err.code === "not-file") {
-          throw new LocalMediaAccessError(
-            "not-file",
-            `Local media path is not a file: ${mediaUrl}`,
-            { cause: err },
-          );
-        }
-        if (err.code === "path-mismatch") {
-          throw new LocalMediaAccessError(
-            "path-not-allowed",
-            `Local media path is not under an allowed directory: ${mediaUrl}`,
-            { cause: err },
-          );
-        }
-        throw new LocalMediaAccessError(
-          "invalid-path",
-          `Local media path is not safe to read: ${mediaUrl}`,
-          { cause: err },
-        );
-      }
-      throw err;
+      rethrowLocalMediaReadError(err, mediaUrl, sourceReadCap);
     }
   }
   recordSentMediaDigest(mediaUrl, data);
   const validateHostReadMedia = hostReadCapability || explicitHtmlPublication;
   const sniffedMime = validateHostReadMedia ? await detectMime({ buffer: data }) : undefined;
-  const mime = await detectMime({ buffer: data, filePath: mediaUrl });
+  const mime =
+    (await detectMime({ buffer: data, filePath: mediaUrl })) ?? confirmPatchMime(mediaUrl, data);
   const kind = kindFromMime(mime);
   if (validateHostReadMedia) {
     assertHostReadMediaAllowed({

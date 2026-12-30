@@ -5,7 +5,10 @@ import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
-import { summarizeMockInferenceRequest } from "../../../scripts/e2e/lib/mock-inference-facts.ts";
+import {
+  readMockUserText,
+  summarizeMockInferenceRequest,
+} from "../../../scripts/e2e/lib/mock-inference-facts.ts";
 import { loadCronStore, saveCronStore } from "../../../src/cron/store.ts";
 import type { CronStoredJob } from "../../../src/cron/types.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
@@ -92,7 +95,9 @@ const suite = createControlUiE2eSuite({
               });
               return;
             }
-            if (JSON.stringify(body.input)?.includes(namingPrompt)) {
+            const userText =
+              body.input?.map(readMockUserText).findLast((text) => text !== undefined) ?? "";
+            if (userText.includes(namingPrompt)) {
               namingModels.push(body.model);
               writeOpenAiResponsesText(response, {
                 text: namingTitle,
@@ -101,7 +106,7 @@ const suite = createControlUiE2eSuite({
               });
               return;
             }
-            if (JSON.stringify(body.input)?.includes(chatEditRequest)) {
+            if (userText.includes(chatEditRequest)) {
               const result = body.input?.findLast((item) => item.type === "function_call_output");
               if (!result) {
                 writeToolCall(response, "automations", {
@@ -119,7 +124,7 @@ const suite = createControlUiE2eSuite({
               }
               return;
             }
-            if (JSON.stringify(body.input).includes(handoffPrompt)) {
+            if (userText.includes(handoffPrompt)) {
               const account = people.findIndex(
                 (_person, i) => request.headers.authorization === "Bearer synthetic-handoff-" + i,
               );
@@ -739,8 +744,8 @@ suite.define(() => {
     await withEnvAsync(instance.state.envVars, async () => {
       try {
         const stored = await loadCronStore(instance.state.statePath("cron", "jobs.json"));
-        expect(stored.jobs.find((entry) => entry.id === job.id)?.operatorSource).toMatchObject({
-          source: { kind: "gateway", snapshot: { profileId: profiles[2] } },
+        expect(stored.jobs.find((entry) => entry.id === job.id)).toMatchObject({
+          ownerProfileId: profiles[2],
         });
         for (const id of ["legacy-ui-edit", "legacy-agent-edit"]) {
           const saved = stored.jobs.find((entry) => entry.id === id)!;
@@ -750,13 +755,7 @@ suite.define(() => {
           expect(saved.sessionTarget).toBe("session:" + legacyRunKey);
           expect(saved.scheduledToolPolicy).toEqual({ version: 1, mode: "trusted" });
           expect(saved.toolsAllowProvenance).toBeUndefined();
-          if (id === "legacy-ui-edit") {
-            expect(saved.operatorSource).toMatchObject({
-              source: { kind: "gateway", snapshot: { profileId: profiles[0] } },
-            });
-          } else {
-            expect(saved.operatorSource).toBeUndefined();
-          }
+          expect(saved).not.toHaveProperty("operatorSource");
         }
       } finally {
         closeOpenClawStateDatabaseForTest();

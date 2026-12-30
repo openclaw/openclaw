@@ -29,9 +29,11 @@ type PaneMethods = Pick<
 export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
   Pick<
     ChatPaneRuntime,
+    | "transcriptSettled"
     | "transcriptLoading"
     | "transcriptReady"
     | "historyRecovering"
+    | "conversationHidden"
     | "conversationPresented"
     | "hasQueuedMessageEdit"
     | "runActivity"
@@ -83,9 +85,11 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       },
     });
     for (const key of [
+      "transcriptSettled",
       "transcriptLoading",
       "transcriptReady",
       "historyRecovering",
+      "conversationHidden",
       "conversationPresented",
       "hasQueuedMessageEdit",
       "runActivity",

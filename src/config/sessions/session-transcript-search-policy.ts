@@ -181,3 +181,22 @@ export function compareSessionTranscriptSearchHits(
     (left.messageId ?? "").localeCompare(right.messageId ?? "")
   );
 }
+
+export function takeSessionSpreadSearchHits<Hit>(
+  ordered: readonly Hit[],
+  limit: number,
+  sessionOf: (hit: Hit) => unknown,
+): Hit[] {
+  const seen = new Map<unknown, number>();
+  return ordered
+    .map((hit, index) => {
+      const session = sessionOf(hit);
+      const repeat = seen.get(session) ?? 0;
+      seen.set(session, repeat + 1);
+      return { hit, index, repeat };
+    })
+    .toSorted((left, right) => left.repeat - right.repeat || left.index - right.index)
+    .slice(0, limit)
+    .toSorted((left, right) => left.index - right.index)
+    .map(({ hit }) => hit);
+}

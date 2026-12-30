@@ -26,8 +26,10 @@ import { render, renderChatThread } from "../test-helpers/chat-transcript-native
 import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import { getTranscriptState, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import { ChatThread } from "./chat-thread-view.tsx";
+import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
 import * as transcriptIndex from "./chat-transcript-message-index.ts";
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
+import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   installTranscriptDomMocks,
@@ -455,8 +457,10 @@ describe("transcript projection", () => {
   it("updates automatic reply attribution when only the session owner changes", async () => {
     const own = personMessage("alex", "Alex", 1);
     const props = threadProps("projection-owner", "agent:main:main", [
-      own,
-      msg("assistant", "Answer", 2),
+      { ...own, __openclaw: { ...own["__openclaw"], idempotencyKey: "first:user" } },
+      personMessage("alex", "Alex", 2),
+      msg("assistant", "Direct answer", 3),
+      msg("assistant", "Earlier answer", 4, { runId: "first" }),
     ]);
     props.userId = "alex";
     props.selectedSession = { key: props.sessionKey, kind: "direct", updatedAt: 1 };
@@ -468,8 +472,8 @@ describe("transcript projection", () => {
       };
       view.draw();
       await waitForSolid(() => expect(view.query(".chat-bubble")).not.toBeNull());
-      expect(view.query(".chat-reply-attribution__name")?.textContent).toBe(
-        id === "riley" ? "You" : undefined,
+      expect(renderedText(view.container, ".chat-reply-attribution__name")).toEqual(
+        id === "riley" ? ["You"] : [],
       );
     }
   });
@@ -527,6 +531,55 @@ describe("transcript projection", () => {
     props.runActive = false;
     view.draw();
     expect(liveLabels()).toEqual([]);
+  });
+
+  it.each([
+    ["more of its replies", 301, []],
+    ["more of its replies", 300, []],
+    [
+      "the question it answers",
+      301,
+      [
+        msg("user", "please start", 1_000, {
+          idempotencyKey: "long-turn:user",
+          __openclaw: { id: "question", recordTimestampMs: 1_000 },
+        }),
+      ],
+    ],
+  ])("keeps a long turn's rows when a page adds %s to %i replies", (_added, loaded, question) => {
+    const total = loaded + 39;
+    const replies = Array.from({ length: total }, (_reply, index) =>
+      msg("assistant", `step ${index}`, 2_000 + index, {
+        runId: "long-turn",
+        ...(index === total - 1 ? { stopReason: "stop" } : {}),
+        __openclaw: { id: `step-${index}`, recordTimestampMs: 2_000 + index },
+      }),
+    );
+    const props = threadProps("long-turn", "agent:main:long-turn", replies.slice(39));
+    const session = new ChatSessionVirtualizerHost(() => {});
+    cleanups.push(() => session.dispose());
+    const renderSpy = vi.spyOn(session, "render");
+    const project = () => {
+      projectChatTranscript(props, session).renderRows();
+      const [rows, renderRow] = renderSpy.mock.lastCall!;
+      expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+      return new Map(
+        rows.map((row) => {
+          const content = renderRow(row);
+          return [row.key, content instanceof GuardedTranscriptItem ? content.dependencies : []];
+        }),
+      );
+    };
+    const before = project();
+    props.messages = [...question, ...replies];
+    const after = project();
+
+    const kept = [...before.keys()].filter((key) => after.has(key));
+    const redrawn = kept
+      .slice(1, -1)
+      .filter((key) => !transcriptArraysEqual(before.get(key)!, after.get(key)!));
+    expect(kept.length).toBeGreaterThan(100);
+    expect(redrawn).toEqual([]);
   });
 
   it("does not adopt conversation footprints for a matching search row", () => {

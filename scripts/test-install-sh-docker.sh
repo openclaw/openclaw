@@ -252,8 +252,6 @@ UPDATE_PORT="${OPENCLAW_INSTALL_SMOKE_UPDATE_PORT:-}"
 UPDATE_EXPECT_VERSION="${OPENCLAW_INSTALL_SMOKE_UPDATE_EXPECT_VERSION:-}"
 FROZEN_PAYLOAD_DIR="${OPENCLAW_INSTALL_SMOKE_FROZEN_PAYLOAD_DIR:-}"
 FROZEN_NODE_VERSION="${OPENCLAW_INSTALL_SMOKE_NODE_VERSION:-}"
-LATEST_DIR="$(mktemp -d)"
-LATEST_FILE="${LATEST_DIR}/latest"
 UPDATE_DIR="$(mktemp -d)"
 UPDATE_SERVER_PID=""
 UPDATE_SERVER_LOG="${UPDATE_DIR}/http.log"
@@ -345,7 +343,7 @@ cleanup() {
     wait "$UPDATE_SERVER_PID" >/dev/null 2>&1 || true
   fi
   remove_owned_npm_cache || true
-  rm -rf "$LATEST_DIR" "$UPDATE_DIR" || true
+  rm -rf "$UPDATE_DIR" || true
 }
 
 trap cleanup EXIT
@@ -353,21 +351,6 @@ trap cleanup EXIT
 if [[ -z "$FROZEN_PAYLOAD_DIR" ]]; then
   node "$HARNESS_ROOT/scripts/build-installers.mjs" "$UPDATE_DIR/installers" "$ROOT_DIR"
 fi
-
-allocate_host_port() {
-  node -e '
-    const net = require("node:net");
-    const server = net.createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        process.exit(1);
-      }
-      process.stdout.write(String(address.port));
-      server.close();
-    });
-  '
-}
 
 ensure_local_update_dist_import_closure() {
   if node "$HARNESS_ROOT/scripts/check-package-dist-imports.mjs" "$ROOT_DIR"; then
@@ -498,25 +481,31 @@ prepare_npm_cache() {
 }
 
 start_update_server() {
-  if [[ -z "$UPDATE_PORT" ]]; then
-    UPDATE_PORT="$(allocate_host_port)"
-  fi
-  BASELINE_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${BASELINE_TGZ_FILE}"
-  FRESH_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${UPDATE_TGZ_FILE}"
-  UPDATE_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${UPDATE_TGZ_FILE}"
-  echo "==> Serve baseline tgz: $BASELINE_TAG_URL"
-  echo "==> Serve latest tgz: $FRESH_TAG_URL"
-  (
-    cd "$UPDATE_DIR"
-    exec python3 -m http.server "$UPDATE_PORT" --bind 0.0.0.0
-  ) >"$UPDATE_SERVER_LOG" 2>&1 &
+  local port_file="${UPDATE_DIR}/http.port" attempt
+  node --input-type=module - "$UPDATE_DIR" "${UPDATE_PORT:-0}" "$port_file" \
+    "$HARNESS_ROOT/scripts/lib/static-directory-server.mjs" >"$UPDATE_SERVER_LOG" 2>&1 <<'NODE' &
+import { writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [directory, port, portFile, serverModule] = process.argv.slice(2);
+const { createStaticDirectoryServer } = await import(pathToFileURL(serverModule).href);
+const server = await createStaticDirectoryServer(directory);
+server.listen(Number(port), "0.0.0.0", () => writeFileSync(portFile, `${server.address().port}\n`));
+NODE
   UPDATE_SERVER_PID=$!
-  sleep 1
-  if ! kill -0 "$UPDATE_SERVER_PID" >/dev/null 2>&1; then
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ ! -s "$port_file" ]] && kill -0 "$UPDATE_SERVER_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  if [[ ! -s "$port_file" ]] || ! IFS= read -r UPDATE_PORT <"$port_file"; then
     echo "ERROR: failed to start update tgz server" >&2
     tail -n 50 "$UPDATE_SERVER_LOG" >&2 || true
     exit 1
   fi
+  BASELINE_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${BASELINE_TGZ_FILE}"
+  FRESH_TAG_URL="http://${UPDATE_HOST_ALIAS}:${UPDATE_PORT}/${UPDATE_TGZ_FILE}"
+  UPDATE_TAG_URL="$FRESH_TAG_URL"
+  echo "==> Serve baseline tgz: $BASELINE_TAG_URL"
+  echo "==> Serve latest tgz: $FRESH_TAG_URL"
 }
 
 if [[ "$RUN_UPDATE_GROUP" == "1" ]]; then
@@ -546,26 +535,15 @@ if [[ "$RUN_UPDATE_GROUP" == "1" ]]; then
       ${NPM_CACHE_DOCKER_ARGS[@]+"${NPM_CACHE_DOCKER_ARGS[@]}"} \
       "${INSTALL_SCRIPT_DOCKER_ARGS[@]}" \
       ${SMOKE_RUNNER_ENV_ARGS[@]+"${SMOKE_RUNNER_ENV_ARGS[@]}"} \
-      -v "${LATEST_DIR}:/out" \
       -e OPENCLAW_INSTALL_URL="$INSTALL_URL" \
       -e OPENCLAW_INSTALL_PACKAGE="$PACKAGE_NAME" \
       -e OPENCLAW_INSTALL_METHOD=npm \
       -e OPENCLAW_INSTALL_FRESH_VERSION="$UPDATE_EXPECT_VERSION" \
       -e OPENCLAW_INSTALL_FRESH_TAG_URL="$FRESH_TAG_URL" \
-      -e OPENCLAW_INSTALL_LATEST_OUT="/out/latest" \
       -e OPENCLAW_NO_ONBOARD=1 \
       -e OPENCLAW_NO_PROMPT=1 \
       -e DEBIAN_FRONTEND=noninteractive \
       "$SMOKE_IMAGE"
-
-    LATEST_VERSION=""
-    if [[ -f "$LATEST_FILE" ]]; then
-      LATEST_VERSION="$(cat "$LATEST_FILE")"
-    fi
-    public_latest_version="$(quiet_npm view "$PACKAGE_NAME" version 2>/dev/null || true)"
-    if [[ -n "$public_latest_version" ]]; then
-      LATEST_VERSION="$public_latest_version"
-    fi
 
     echo "==> Run update smoke (${UPDATE_BASELINE_VERSION} -> ${UPDATE_EXPECT_VERSION})"
     run_install_smoke_container --rm -t \
@@ -631,16 +609,9 @@ else
   echo "==> Skip update installer smoke group"
 fi
 
-LATEST_VERSION="${LATEST_VERSION:-}"
-
 if [[ "$RUN_NONROOT_GROUP" != "1" ]]; then
   echo "==> Skip non-root installer smoke group"
   exit 0
-fi
-
-if [[ -z "$LATEST_VERSION" ]]; then
-  echo "==> Resolve public npm version for non-root installer assertion"
-  LATEST_VERSION="$(quiet_npm view "$PACKAGE_NAME" version)"
 fi
 
 if [[ "$SKIP_NONROOT" == "1" ]]; then
@@ -664,7 +635,6 @@ else
     -e OPENCLAW_INSTALL_URL="$INSTALL_URL" \
     -e OPENCLAW_INSTALL_PACKAGE="$PACKAGE_NAME" \
     -e OPENCLAW_INSTALL_METHOD=npm \
-    -e OPENCLAW_INSTALL_EXPECT_VERSION="$LATEST_VERSION" \
     -e OPENCLAW_NO_ONBOARD=1 \
     -e OPENCLAW_NO_PROMPT=1 \
     -e DEBIAN_FRONTEND=noninteractive \

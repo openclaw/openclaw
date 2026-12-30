@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
-import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
+import {
+  createDeliveryAttachmentBatch,
+  createStagedAttachment,
+} from "./chat-delivery-attachments.test-support.ts";
 import {
   createBrowserAnnotationAttachment,
   findChatSendPayload,
@@ -100,16 +103,25 @@ describe("handleSendChat browser annotation context", () => {
   );
 
   it.each(["/btw", "/side"])(
-    "retains the %s command after a failed fork and routes retry to the fork",
+    "sends the question and image together on %s and keeps both for retry on failure",
     async (command) => {
-      const chatMessage = `${command} Explain the rollout`;
+      const chatMessage = `${command} Describe this image`;
+      const { attachments, dataUrls } = createDeliveryAttachmentBatch();
       const openSessionCompanion = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-      const host = makeChatHost({ requestHandlers: {}, chatMessage, openSessionCompanion });
+      const host = makeChatHost({
+        requestHandlers: {},
+        chatMessage,
+        chatAttachments: [attachments[0]!],
+        openSessionCompanion,
+      });
       await handleSendChat(host);
       expect(host.chatMessage).toBe(chatMessage);
+      expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(dataUrls[0]);
       await handleSendChat(host);
-      expect(openSessionCompanion).toHaveBeenCalledTimes(2);
+      const turn = ["Describe this image", [expect.objectContaining({ dataUrl: dataUrls[0] })]];
+      expect(openSessionCompanion.mock.calls).toEqual([turn, turn]);
       expect(host.chatMessage).toBe("");
+      expect(host.chatAttachments).toEqual([]);
       expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
     },
   );

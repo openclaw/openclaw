@@ -14,6 +14,7 @@ import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import {
   deliverFormattedTextWithAttachments,
   type OutboundReplyPayload,
+  resolveOutboundMediaUrls,
 } from "openclaw/plugin-sdk/reply-payload";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -40,7 +41,7 @@ import {
   type IrcIngressMonitor,
 } from "./irc-ingress.js";
 import { normalizeIrcAllowEntry } from "./normalize.js";
-import { sanitizeIrcAssistantText } from "./outbound-base.js";
+import { ircLink, sanitizeIrcAssistantText } from "./outbound-base.js";
 import { resolveIrcGroupMatch, resolveIrcGroupRequireMention } from "./policy.js";
 import { createIrcReconnectBackoff } from "./reconnect-backoff.js";
 import { getIrcRuntime } from "./runtime.js";
@@ -147,8 +148,9 @@ export async function monitorIrcProvider(
         return { kind: "completed" };
       }
       const deliverReply = async (target: string, payload: OutboundReplyPayload) => {
+        const mediaUrls = resolveOutboundMediaUrls(payload).map(ircLink);
         await deliverFormattedTextWithAttachments({
-          payload: { ...payload, text: sanitizeIrcAssistantText(payload.text ?? "") },
+          payload: { text: sanitizeIrcAssistantText(payload.text ?? ""), mediaUrls },
           send: async ({ text }) => {
             const replyClient = client;
             if (!replyClient || !replyClient.isReady() || stopped || abortSignal.aborted) {

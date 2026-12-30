@@ -555,7 +555,8 @@ enter_worktree() {
   ensure_gh_api_auth || { PR_MAIN_SHA=""; return 1; }
   # Existing-only entry is validation. Fetch/transition-capable entry retains
   # the normal sticky ownership contract before any possible mutation.
-  if [ "$existing_only" != true ]; then
+  local expected_review_state="${PR_EXISTING_REVIEW_WORKTREE_STATE:-}"
+  if [ "$existing_only" = false ] && [ -z "$expected_review_state" ]; then
     mark_pr_operation_side_effects_started || return 1
   fi
 
@@ -564,13 +565,24 @@ enter_worktree() {
   state=$(pr_worktree_state "$dir" "" entry) || return $?
   resolved_dir=$(printf '%s\n' "$state" | jq -r '.path') || return $?
   registration=$(worktree_registration_state "$resolved_dir") || return $?
-
-  if [ "$registration" != registered ] ||
-    ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
-    if [ "$existing_only" = true ]; then
-      echo "Publisher resume requires the retained registered PR worktree; no checkout was created." >&2
+  if [ -n "$expected_review_state" ]; then
+    if [ "$state" != "$expected_review_state" ] || [ "$registration" != registered ] ||
+      ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
+      echo "Existing-only review setup refused: could not verify that the PR #$pr checkout remained unchanged after qualification. Inspect the checkout and operation state." >&2
       return 1
     fi
+  elif [ "$registration" != registered ] ||
+    ! printf '%s\n' "$state" | jq -e '.present' >/dev/null; then
+    case "$existing_only" in
+      review)
+        echo "Existing-only review setup requires a registered PR #$pr worktree; no checkout was created." >&2
+        return 1
+        ;;
+      true)
+        echo "Publisher resume requires the retained registered PR worktree; no checkout was created." >&2
+        return 1
+        ;;
+    esac
     if [ "$registration" = registered ] ||
       printf '%s\n' "$state" | jq -e '.present or .admin != ""' >/dev/null; then
       echo "Removing exact stale PR worktree .worktrees/pr-$pr"
@@ -607,9 +619,16 @@ enter_worktree() {
     return 1
   fi
 
-  # Resume consumes retained publication authority only. It must not provision,
-  # refresh main, complete a review transition, or change the prepared checkout.
-  [ "$existing_only" != true ] || return 0
+  if [ "$existing_only" = review ]; then
+    # Read the first PR metadata from the canonical root. Keep the locked
+    # snapshot for the next guarded entry.
+    cd "$root" || return 1
+    PR_EXISTING_REVIEW_WORKTREE_STATE="$state"
+  fi
+  [ "$existing_only" = false ] || return 0
+  if [ -n "$expected_review_state" ]; then
+    mark_pr_operation_side_effects_started || return 1
+  fi
 
   [ -n "$PR_MAIN_SHA" ] || refresh_main_snapshot || return 1
   recover_review_transition "$pr" || return 1
@@ -647,7 +666,7 @@ verify_pr_metadata_identity() {
 pr_meta_json() {
   local pr="$1"
   local revalidate="${2:-true}"
-  local metadata files expected_file_count actual_file_count head_before head_after_json
+  local metadata expected_file_count actual_file_count head_before head_after_json
   local repo_json repo_nwo repo_url identity_filter identity_before
   metadata=$(read_pr_view_json "$pr" "number,title,state,isDraft,author,baseRefName,baseRefOid,baseRepository,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,url,body,labels,assignees,changedFiles,additions,deletions,files") || return 1
   repo_json=$(printf '%s\n' "$metadata" | jq -c .baseRepository) || return 1
@@ -685,7 +704,6 @@ pr_meta_json() {
     echo "Invalid PR file metadata for #$pr: files must be an explicit array of unique valid entries consistent with changedFiles; null or missing files are unavailable." >&2
     return 1
   fi
-  files=$(printf '%s\n' "$metadata" | jq -c '.files') || return 1
 
   if [ "$revalidate" = true ]; then
     head_after_json=$(GH_REPO="$repo_url" read_pr_observation "$pr") || return 1
@@ -693,13 +711,9 @@ pr_meta_json() {
   fi
 
   if ! actual_file_count=$(
-    printf '%s\n' "$files" | jq -er '
-      def count: type == "number" and . >= 0 and . == floor;
-      if type == "array" and all(.[];
-          (.path | type == "string" and length > 0)
-          and (.additions | count) and (.deletions | count)
-          and (.changeType | type == "string" and length > 0))
-        and (map(.path) | length == (unique | length))
+    printf '%s\n' "$metadata" | jq -er '
+      .files
+      | if all(.[]; .changeType | type == "string" and length > 0)
       then length else error("invalid or duplicate file entries") end'
   ); then
     echo "Invalid paginated PR file metadata for #$pr: expected unique valid file entries." >&2
@@ -710,7 +724,7 @@ pr_meta_json() {
     return 1
   fi
 
-  printf '%s\n%s\n' "$metadata" "$files" | jq -cs '.[0] + {files: .[1]}'
+  printf '%s\n' "$metadata" | jq -c '.'
 }
 
 write_pr_meta_files() {

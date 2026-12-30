@@ -1,5 +1,9 @@
 import { configureAiTransportHost, getDefaultAiTransportHost } from "@openclaw/ai";
-import { configureProviderErrorRedactor } from "@openclaw/ai/diagnostics";
+import {
+  configureProviderErrorRedactor,
+  configureProviderMessageClassifier,
+} from "@openclaw/ai/diagnostics";
+import { decideDroppedConnection } from "../agents/failover/provider-message-verdict.js";
 import { isLocalGenerationModel } from "../agents/model-provider-local.js";
 import { getModelProviderLocalService } from "../agents/provider-local-service.js";
 import { getModelProviderRequestTransport } from "../agents/provider-request-config.js";
@@ -27,6 +31,7 @@ import { formatModelTransportContext } from "./model-transport-context.js";
 const transportLogBySubsystem = new Map<string, ReturnType<typeof createSubsystemLogger>>();
 
 configureProviderErrorRedactor(redactSecrets);
+configureProviderMessageClassifier(decideDroppedConnection);
 
 function transportLog(subsystem: string): ReturnType<typeof createSubsystemLogger> {
   let log = transportLogBySubsystem.get(subsystem);

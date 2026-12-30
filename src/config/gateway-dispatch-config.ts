@@ -23,6 +23,7 @@ const GATEWAY_DISPATCH_TOP_LEVEL_KEYS = [
   "plugins",
   "secrets",
   "session",
+  "timeouts",
 ] as const;
 
 type GatewayDispatchConfigReadOptions = {

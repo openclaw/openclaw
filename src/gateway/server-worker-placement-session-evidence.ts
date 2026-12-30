@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
+import { keepForHiddenSession } from "../state/agent-database-admission.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { resolveSessionStoreAgentId, resolveSessionStoreKey } from "./session-store-key.js";
 import type { WorkerSessionPlacementIdentity } from "./worker-environments/placement-record.js";
@@ -158,6 +159,12 @@ export async function createWorkerPlacementSessionEvidenceResolver(
         subject.agentId !== placement.agentId ||
         subject.sessionId !== placement.sessionId ||
         subject.sessionKey !== placement.sessionKey
+      ) {
+        return "unknown";
+      }
+      if (
+        subject.evidence === "absent" &&
+        keepForHiddenSession(cfg, "remote machines", subject.sessionKey)
       ) {
         return "unknown";
       }
