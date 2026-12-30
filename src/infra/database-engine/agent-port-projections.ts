@@ -79,7 +79,6 @@ async function readForkSessions(target: PortEndpoint): Promise<ReadonlySet<strin
   return new Set(rows.flatMap(({ session_id: id }) => (typeof id === "string" ? [id] : [])));
 }
 
-/** Messages to index while visiting a fork: its own, and those of archived chats, which are not visited. */
 async function readForkIndexOwners(
   target: PortEndpoint,
   sessionId: string,

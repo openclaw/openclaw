@@ -488,6 +488,7 @@ const reviewedOperations = new Map([
           "readForkMarkers",
           "readForkRowsFrom",
           "readForkEventType",
+          "readTranscriptRewriteTime",
         ],
         evidence:
           "prepareSharedSessionFork and commitSharedSessionFork call mayShareTranscript before any query, and forkSharedSessionAtMessage does so through isTranscriptV2. mayShareTranscript in transcript-v2-read.ts refuses V2 chats on the Gateway main thread and returns false for every other chat there, so this SQL runs only in workers, Doctor and CLI one-shots. transcript-host-access.test.ts covers the refusal.",

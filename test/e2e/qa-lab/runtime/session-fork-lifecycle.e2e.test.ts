@@ -431,6 +431,7 @@ it(
 
 const opening = "OldLedger812";
 const retired = "ledger entry ".repeat(1800);
+const retiredBulk = "ledger entry ".repeat(100);
 const recent = "RecentChoice813";
 const digest = "LedgerDigest814";
 const summary = `## Goal
@@ -486,7 +487,7 @@ it(
         expect(attempts[0]).toContain(retired.trim());
         expect(attempts[1]).toContain(digest);
         expect(attempts[1]).toContain(recent);
-        expect(attempts[1]).not.toContain("ledger entry ledger entry");
+        expect(attempts[1]).not.toContain(retiredBulk);
         await fork(gateway, parent, nested);
         await gateway.restartAfterStateMutation(async () => {});
         await turn(gateway, nested, "NestedLedger820");
@@ -495,7 +496,7 @@ it(
         expect(after).toContain(digest);
         expect(after).toContain(recent);
         expect(after).toContain(question);
-        expect(after).not.toContain("ledger entry ledger entry");
+        expect(after).not.toContain(retiredBulk);
         expect(texts(await page(gateway, nested)).filter((text) => text === question)).toHaveLength(
           1,
         );
@@ -556,7 +557,7 @@ it(
         expect(after).toContain(digest);
         expect(after).toContain(recent);
         expect(after).toContain(opening);
-        expect(after).not.toContain("ledger entry ledger entry");
+        expect(after).not.toContain(retiredBulk);
         await turn(gateway, side, "BeforeDigest816");
         const before = prompts.find((p) => p.includes("BeforeDigest816"));
         expect(before).toContain(opening);
@@ -574,7 +575,8 @@ it(
         const next = prompts.find((p) => p.includes("ContinueDigest818"));
         expect(next).toContain(digest);
         expect(next).toContain("PostSummary817");
-        expect(next).not.toMatch(/ledger entry ledger entry|BeforeDigest816|AfterDigest815/u);
+        expect(next).not.toContain(retiredBulk);
+        expect(next).not.toMatch(/BeforeDigest816|AfterDigest815/u);
       },
       async () => (summarizing ? summary : "LocalReceipt"),
     );

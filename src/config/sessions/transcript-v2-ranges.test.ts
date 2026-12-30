@@ -201,7 +201,6 @@ function linkedHistory(id: string) {
     .where("active.session_id", "=", id)
     .orderBy("active.active_position");
   const { sql, parameters } = query.compile();
-  // SAFETY: this query binds only the string and number values written above.
   const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...(parameters as (string | number)[]));
   return {
     rows: executeSqliteQuerySync(db, query).rows,
@@ -280,7 +279,6 @@ it("resolves index-hinted identity reads to one owner per row", () => {
     "child:4",
   ]);
   const { sql, parameters } = query.compile();
-  // SAFETY: this query binds only the session id string.
   const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...(parameters as string[]));
   expect(plan.filter((row) => /AUTOMATIC|MATERIALIZE/.test(String(row.detail)))).toEqual([]);
 });
@@ -292,7 +290,6 @@ it("goes straight to the rows it needs instead of walking the chat or other chat
   const reader = getTranscriptKysely<DB>(db);
   const read = (query: Parameters<typeof executeSqliteQuerySync>[1]) => {
     const { sql, parameters } = query.compile();
-    // SAFETY: these queries bind only the string and number values written below.
     const plan = db
       .prepare("EXPLAIN QUERY PLAN " + sql)
       .all(...(parameters as (string | number)[]));
@@ -486,7 +483,6 @@ it("keeps required and cross joins on one owner without temporary indexes", () =
       .orderBy("active.active_position");
     return [boundaries, crossed].map((query) => {
       const { sql, parameters } = query.compile();
-      // SAFETY: these queries bind only the string values written above.
       const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...(parameters as string[]));
       return {
         rows: executeSqliteQuerySync(db, query as typeof boundaries).rows,
@@ -539,7 +535,6 @@ it("reads each listed session through its own ranges instead of scanning every s
     { session_id: "parent", event_seq: 4, events: 5 },
   ]);
   const { sql, parameters } = query.compile();
-  // SAFETY: this query binds only string and number literals.
   const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...(parameters as (string | number)[]));
   expect(
     plan

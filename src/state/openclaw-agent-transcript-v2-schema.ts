@@ -26,7 +26,6 @@ export type TranscriptV2Database = {
 
 export const TRANSCRIPT_V2_HEADS = "transcript_v2_heads";
 
-/** The first agent schema version whose builds resolve shared transcript history. */
 export const TRANSCRIPT_V2_MIN_READER = 50;
 
 const TRANSCRIPT_V2_TABLES = [

@@ -482,7 +482,6 @@ function resolveLookups(node: SelectQueryNode): SelectQueryNode {
   };
 }
 
-/** Session IDs that a query names once in a one-row source and then joins to. */
 function namedSessions(node: SelectQueryNode): ReadonlyMap<string, OperationNode> {
   const named = new Map<string, OperationNode>();
   for (const source of node.from?.froms ?? []) {
@@ -564,7 +563,6 @@ function localColumn(
   );
 }
 
-/** Position indexes must stay usable: SQLite otherwise prefers the sequence bounds of a whole chat. */
 function readsByPosition(
   node: SelectQueryNode,
   terms: readonly OperationNode[],
@@ -742,7 +740,6 @@ function sessionOperands(
   ];
 }
 
-/** Whether every transcript row a query can read belongs to a chat that stores its whole history. */
 function readsWholeChats(
   value: unknown,
   isWhole: (sessionId: string) => boolean,

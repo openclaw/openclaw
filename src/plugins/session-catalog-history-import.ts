@@ -181,7 +181,6 @@ export async function readBoundedSessionCatalogHistory(params: {
   return result(false);
 }
 
-/** Lets the transcript worker write while the Gateway checks the guard before each commit. */
 function catalogWriteSource(commitGuard: (() => void) | undefined) {
   return (
     commitGuard &&

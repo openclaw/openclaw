@@ -50,6 +50,8 @@ import {
 } from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
+type SharedForkSizeBound = { tokens: number; rewrittenAt: number };
+
 export type SessionSharedForkIntent = {
   databaseAgentId: string;
   databasePath: string;
@@ -58,7 +60,7 @@ export type SessionSharedForkIntent = {
   forkFrom?: "last-completed";
   sourceVersion: SessionTranscriptContextVersion;
   path: SharedForkPath;
-  limit?: Pick<SharedParentForkLimit, "maxTokens"> & { tokenBound?: number };
+  limit?: Pick<SharedParentForkLimit, "maxTokens"> & { sizeBound?: SharedForkSizeBound };
 };
 
 type SharedForkInput = {
@@ -110,12 +112,12 @@ export function readSharedParentFork(
   if (!shared || !limit) {
     return shared;
   }
-  const { decision, tokenBound } = decideSharedForkLimit(database, request, limit);
+  const { decision, sizeBound } = decideSharedForkLimit(database, request, limit);
   return decision
     ? { decision }
     : {
         ...shared,
-        sharedFork: { ...shared.sharedFork, limit: { maxTokens: limit.maxTokens, tokenBound } },
+        sharedFork: { ...shared.sharedFork, limit: { maxTokens: limit.maxTokens, sizeBound } },
       };
 }
 
@@ -140,7 +142,10 @@ function getForkSelectionKysely(database: OpenClawAgentReadOnlyDatabase) {
   return getTranscriptKysely<
     Pick<
       DB,
-      "session_transcript_active_events" | "transcript_event_identities" | "transcript_events"
+      | "session_transcript_active_events"
+      | "transcript_event_identities"
+      | "transcript_events"
+      | "transcript_rewrite_watermarks"
     >
   >(database.db);
 }
@@ -422,7 +427,16 @@ export function selectSharedSessionFork(
   }
 }
 
-/** Most a chat can have grown by since its plan was read. Undefined: only a full read can tell. */
+function readTranscriptRewriteTime(database: OpenClawAgentReadOnlyDatabase, sessionId: string) {
+  return executeSqliteQueryTakeFirstSync(
+    database.db,
+    getForkSelectionKysely(database)
+      .selectFrom("transcript_rewrite_watermarks")
+      .select("updated_at")
+      .where("session_id", "=", sessionId),
+  )?.updated_at;
+}
+
 function readForkGrowth(
   database: OpenClawAgentReadOnlyDatabase,
   sessionId: string,
@@ -454,7 +468,10 @@ export function decideSharedForkLimit(
   { sessionId, forkFrom }: Pick<SharedForkInput, "sessionId" | "forkFrom">,
   limit: SharedParentForkLimit,
   planned?: Pick<SessionSharedForkIntent, "limit" | "path">,
-): { decision?: Extract<SessionParentForkDecision, { status: "skip" }>; tokenBound?: number } {
+): {
+  decision?: Extract<SessionParentForkDecision, { status: "skip" }>;
+  sizeBound?: SharedForkSizeBound;
+} {
   const { maxTokens, parentEntry } = limit;
   const refuse = (decision: SessionParentForkDecision) =>
     decision.status === "skip" ? { decision } : {};
@@ -463,15 +480,16 @@ export function decideSharedForkLimit(
     return refuse(tail);
   }
   const options = { maxTokens, preferTranscriptEstimate: forkFrom === "last-completed" };
-  const earlier = planned?.limit?.tokenBound;
+  const rewrittenAt = readTranscriptRewriteTime(database, sessionId);
+  const earlier = planned?.limit?.sizeBound;
   const growth =
-    planned && earlier !== undefined
+    planned && earlier && earlier.rewrittenAt === rewrittenAt
       ? readForkGrowth(database, sessionId, planned.path)
       : undefined;
   if (
-    earlier !== undefined &&
+    earlier &&
     growth !== undefined &&
-    planParentForkDecision(parentEntry, earlier + growth, options).status === "fork"
+    planParentForkDecision(parentEntry, earlier.tokens + growth, options).status === "fork"
   ) {
     return {};
   }
@@ -482,7 +500,10 @@ export function decideSharedForkLimit(
   const { tokens, bound } = measureParentForkPrompt(source, (event) =>
     hydrateSqliteParentForkEvent(database, sessionId, event),
   );
-  return { ...refuse(planParentForkDecision(parentEntry, tokens, options)), tokenBound: bound };
+  return {
+    ...refuse(planParentForkDecision(parentEntry, tokens, options)),
+    ...(rewrittenAt !== undefined ? { sizeBound: { tokens: bound, rewrittenAt } } : {}),
+  };
 }
 
 export type SharedMessageCutPath = {

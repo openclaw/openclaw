@@ -37,6 +37,7 @@ import {
 } from "./session-accessor.sqlite-transcript-store.js";
 import { readSessionForkPlan } from "./session-fork-plan.js";
 import { commitSessionForkMessageCut } from "./session-message-cut.worker.js";
+import { capturePreparedTranscriptModelPromptProjection } from "./session-message-rewrite.js";
 import { commitParentFork } from "./session-parent-fork.worker.js";
 import {
   prepareSharedSessionFork,
@@ -349,7 +350,7 @@ it("reads a parent's history before a fork's write transaction, not inside it", 
     expect(await inherited("rewritten")).toEqual(rewritten.slice(1));
   }));
 
-it("checks a waiting fork's size limit from the messages added since it was planned", () =>
+it("checks a waiting fork's size limit against messages added or edited since it was planned", () =>
   withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
     choose("v2");
     await startChat(parent);
@@ -368,7 +369,7 @@ it("checks a waiting fork's size limit from the messages added since it was plan
       { agentId: "main", path: parent.storePath },
     );
     await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: parent.storePath });
-    const plan = async (id: string) => {
+    const plan = async (id: string, maxTokens = 30_000) => {
       const child = transcriptScope(parent.env, id, parent.storePath);
       const prepared = await prepareSessionForkTranscript({
         agentId: "main",
@@ -378,7 +379,7 @@ it("checks a waiting fork's size limit from the messages added since it was plan
         storePath: parent.storePath,
         targetSessionId: id,
         enforceTokenLimit: true,
-        maxTokens: 30_000,
+        maxTokens,
       });
       expect.assert(prepared.status === "prepared" && prepared.sharedFork);
       const { events, sharedFork } = prepared;
@@ -393,7 +394,8 @@ it("checks a waiting fork's size limit from the messages added since it was plan
     };
     const reply = (content: string) =>
       appendTranscriptMessage(parent, { message: { role: "assistant", content } });
-    const [fits, outgrown] = [await plan("fits"), await plan("outgrown")];
+    const fits = await plan("fits");
+    const outgrown = await plan("outgrown");
     await reply("short reply");
     const readOldest = database.db.prepare(
       "SELECT event_json, event_zstd FROM transcript_events WHERE session_id = 'parent' AND seq = 1",
@@ -409,6 +411,13 @@ it("checks a waiting fork's size limit from the messages added since it was plan
     await reply("long reply ".repeat(12_000));
     expect(outgrown).toThrow("too large to fork (");
     expect(owners(parent, "outgrown")).toEqual([]);
+    const content = "question ".repeat(24_000);
+    const question = await appendTranscriptMessage(parent, { message: { role: "user", content } });
+    expect.assert(question?.anchor);
+    const edited = await plan("edited", 130_000);
+    await capturePreparedTranscriptModelPromptProjection(question.anchor, content, () => {});
+    expect(edited).toThrow("too large to fork (");
+    expect(owners(parent, "edited")).toEqual([]);
   }));
 
 it("plans a fork while another chat is still saving", () =>

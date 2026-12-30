@@ -2,7 +2,6 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 
 const MIGRATION_GUIDE = "https://docs.openclaw.ai/plugins/sdk-migration/sqlite-async";
 
-/** Shared by the host and SDK graphs so plugins can recognize the refusal. */
 export const SharedTranscriptSyncAccessError = resolveGlobalSingleton(
   Symbol.for("openclaw.sharedTranscriptSyncAccessError"),
   () =>

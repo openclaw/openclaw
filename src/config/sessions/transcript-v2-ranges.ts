@@ -66,7 +66,6 @@ function readRanges(database: EngineConnection, sessionId: string): TranscriptRa
   ).rows;
 }
 
-/** Consecutive history stored by one chat, as inclusive sequences or active positions. */
 type TranscriptStretch = { ownerId: string; first: number; last: number };
 
 function readStretches(
@@ -224,7 +223,6 @@ function readActiveEdge(
   return edge?.active_position ?? null;
 }
 
-/** Shared history is stored in reading order, so its first and last events hold the bounds. */
 function readActiveBounds(
   database: EngineConnection,
   ownerId: string,

@@ -356,7 +356,6 @@ export async function decideParentForkFromTail(
   return result && "status" in result ? result : undefined;
 }
 
-/** Reads the parent's history before the commit, so other chats can save meanwhile. */
 async function prepareSharedCommit(
   owner: ForkOwner,
   parent: {

@@ -762,7 +762,6 @@ function* readSessionTranscriptSearch(
             hits.pop();
           }
         }
-        // One message's forks arrive together, so only the last one can continue in the next batch.
         const kept = new Set(hits.map((hit) => forks.get(hit)));
         const last = visible.at(-1)?.fts_rowid;
         for (const [id, group] of groups) {

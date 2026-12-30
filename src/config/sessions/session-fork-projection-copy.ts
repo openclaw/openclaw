@@ -108,7 +108,6 @@ function hasHeaderOnlyProjection(database: OpenClawAgentDatabase, targetId: stri
   );
 }
 
-/** Positions are consecutive from zero, so the last one gives the count without reading the rest. */
 function countActive(
   database: OpenClawAgentDatabase,
   sessionId: string,

@@ -1035,7 +1035,7 @@ UNION ALL SELECT ${columns({ kind: "sel-source", k1: sql`json_group_array(DISTIN
   const ownedPopulation = activityCreators
     ? sql`SELECT row_id FROM rowattr WHERE creator_id IN ${activityCreators}`
     : undefined;
-  const statement = /* transcript-allow-stored-rows: usage counts only events a session appended itself; kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH${
+  const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. transcript-allow-stored-rows: usage counts only events a session appended itself. */ sql<ReportRow>`WITH${
     hasRows
       ? sql``
       : sql`

@@ -69,7 +69,7 @@ export class ReadOnlySqliteTranscriptReader {
       : "";
     const rows = this.database
       .prepare(
-        /* transcript-allow-stored-rows: every session stores its own header row. */ `SELECT DISTINCT session_id FROM transcript_events${hotOnly} ORDER BY session_id ASC`,
+        /* sqlite-allow-raw: Doctor's read-only inventory. transcript-allow-stored-rows: every session stores its own header row. */ `SELECT DISTINCT session_id FROM transcript_events${hotOnly} ORDER BY session_id ASC`,
       )
       .all();
     return rows.flatMap((row) => (typeof row.session_id === "string" ? [row.session_id] : []));
