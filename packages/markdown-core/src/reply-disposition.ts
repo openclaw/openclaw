@@ -54,10 +54,7 @@ function filterDeliveryText(source: string, stages = delivery): string {
 }
 
 function prepareDeliveryText(source: string): string {
-  if (!source.includes("<")) {
-    return source;
-  }
-  const text = filterDeliveryText(source, closed);
+  const text = source.includes("<") ? filterDeliveryText(source, closed) : source;
   return stripAssistantInternalTraceLines(text, true);
 }
 
@@ -78,12 +75,13 @@ export function resolveReplyDisposition(
   source: string,
   enforceFinalTag: boolean,
 ): { disposition: "empty" | "silent" } | { disposition: "visible"; text: string } {
-  const answer = source.includes("<")
-    ? stripReasoningTagsFromMarkdown(prepareDeliveryText(source), {
+  const prepared = prepareDeliveryText(source);
+  const answer = prepared.includes("<")
+    ? stripReasoningTagsFromMarkdown(prepared, {
         mode: "strict",
         scope: "all",
       })
-    : source;
+    : prepared;
   const text = filterDeliveryText(answer);
   const hasMarkup = text.includes("<");
   const selected = hasMarkup ? visibleFinalText(text, enforceFinalTag) : text;

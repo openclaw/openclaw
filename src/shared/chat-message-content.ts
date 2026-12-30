@@ -327,6 +327,9 @@ export function resolveAssistantEventPhase(data: unknown): AssistantPhase | unde
   if (!record) {
     return undefined;
   }
+  if (record.role === "assistant" && record.openclawSplitAnswer === true) {
+    return resolveAssistantMessagePhase(record);
+  }
   return (
     normalizeAssistantPhase(record.phase) ??
     resolveAssistantMessagePhase(record.message) ??

@@ -7,7 +7,6 @@ import {
   type FenceScanState,
 } from "./fences.js";
 import { findFinalTagMatches } from "./final-tags.js";
-import { findMarkdownCodeRegions, isInsideMarkdownCodeRegion } from "./markdown-code-regions.js";
 import { parseReasoningTagAt } from "./reasoning-tag-syntax.js";
 
 function isPotentialTrailingFinalTagFragment(fragment: string): boolean {
@@ -173,28 +172,42 @@ function separateFinalFence(
   if (!text.includes(">~~~") && !text.includes(">```")) {
     return parts;
   }
-  const regions = findMarkdownCodeRegions(text);
-  const opening = findFinalTagMatches(text).find((tag) => {
+  const breaks: number[] = [];
+  let cursor = 0;
+  let code: ReturnType<typeof buildCodeSpanIndex> | undefined;
+  for (const tag of findFinalTagMatches(text)) {
     const end = tag.index + tag.text.length;
-    return (
-      !tag.isClose &&
-      !tag.isSelfClosing &&
-      (text.startsWith("~~~", end) || text.startsWith("```", end)) &&
-      !isInsideMarkdownCodeRegion(tag.index, regions)
-    );
-  });
-  if (!opening) {
+    if (
+      tag.isClose ||
+      tag.isSelfClosing ||
+      (!text.startsWith("~~~", end) && !text.startsWith("```", end))
+    ) {
+      continue;
+    }
+    code = buildCodeSpanIndex(text.slice(cursor, end), code?.inlineState, code?.fenceState);
+    if (!code.isInside(tag.index - cursor)) {
+      breaks.push(end);
+      code = buildCodeSpanIndex("\n", code.inlineState, code.fenceState);
+    }
+    cursor = end;
+  }
+  if (!breaks.length) {
     return parts;
   }
-  let end = opening.index + opening.text.length;
-  for (const [index, part] of parts.entries()) {
-    end -= separators[index]?.length ?? 0;
-    if (end < part.length) {
-      return parts.with(index, part.slice(0, end) + "\n" + part.slice(end));
+  let offset = 0;
+  let next = 0;
+  return parts.map((part, index) => {
+    const start = offset + (separators[index]?.length ?? 0);
+    offset = start + part.length;
+    let result = "";
+    let from = 0;
+    for (let pos = breaks[next]; pos !== undefined && pos < offset; pos = breaks[++next]) {
+      const at = pos - start;
+      result += part.slice(from, at) + "\n";
+      from = at;
     }
-    end -= part.length;
-  }
-  return parts;
+    return result + part.slice(from);
+  });
 }
 
 export function assembleReplyBlocks(

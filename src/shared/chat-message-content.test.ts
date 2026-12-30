@@ -87,6 +87,12 @@ it.each(["commentary", "final_answer"] as const)(
     expect(extract(message, { phase })).toBe("Selected.");
     expect(messagePhase(message)).toBe(phase);
     expect(resolveAssistantEventPhase({ message })).toBe(phase);
+    expect(resolveAssistantEventPhase({ message, phase: message.phase })).toBe(message.phase);
+    expect.soft(resolveAssistantEventPhase(message)).toBe(phase);
+    expect.soft(resolveAssistantEventPhase({ ...message, endTurn: false })).toBe("commentary");
+    expect(resolveAssistantEventPhase({ message: { ...message, endTurn: false } })).toBe(
+      "commentary",
+    );
     expect(messagePhase({ ...message, endTurn: false })).toBe("commentary");
   },
 );

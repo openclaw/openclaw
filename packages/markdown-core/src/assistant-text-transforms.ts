@@ -173,7 +173,7 @@ export function scanLegacyBracketToolCallBlocks(
     }
     const payloadStart = openStart + openMatch[0].length;
     const isResult = openMatch[1]?.toUpperCase() === "RESULT";
-    const quoted = /^\s*(?:[{[]|(?:tool|result|output|content)\s*(?:=>|:))/i.test(
+    const quoted = /^\s*(?:(?:tool|result|output|content)\s*(?:=>|:)\s*)?[{["']/i.test(
       text.slice(payloadStart),
     )
       ? createQuotedStringScanner(text, payloadStart)

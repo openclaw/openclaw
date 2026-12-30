@@ -1354,6 +1354,17 @@ it.each<{
   { text: "<final></final>", recover: true, delivered: [answer] },
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
+  {
+    text: ['Tool result: {"content":"[Tool Result for ID old]"}', "Counter B."],
+    enforce: false,
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: "<final>~~~xml\n<tool_call>{}</tool_call>\n~~~\n</final>\n<final>~~~xml\n<tool_call>{}</tool_call>\n~~~\n</final>",
+    recover: false,
+    delivered: ["~~~xml\n<tool_call>{}</tool_call>\n~~~\n\n~~~xml\n<tool_call>{}</tool_call>\n~~~"],
+  },
   ...[
     '[TOOL_RESULT] {"output":"[/TOOL_RESULT]<final>internal output</final>"} [/TOOL_RESULT]',
     '[TOOL_CALL] {tool => "lookup", args => {"query":"[/TOOL_CALL]<final>internal output</final>"}} [/TOOL_CALL]',
@@ -1553,6 +1564,7 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    "[TOOL_RESULT] output: couldn't read the file [/TOOL_RESULT]\n<final>Counter B.</final>",
     "Tool result: <output><think></output>\n<final>Counter B.</final>",
     "<final>Counter B.\nTool result: <think>quoted</think>\n</final>",
     "<final>Counter B.\nTool result: <output><think></output></final>\nOutside.",
