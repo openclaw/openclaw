@@ -148,18 +148,19 @@ function findAgyGenerationFailure(text: string, streaming = false) {
     return undefined;
   }
   const notice = text.slice(start).replaceAll("\r\n", "\n").trimEnd();
-  const details = notice.startsWith(AGY_GENERATION_FAILURE_PREFIX)
-    ? /^(\d+)(.*)$/.exec(notice.slice(AGY_GENERATION_FAILURE_PREFIX.length))
-    : undefined;
-  const complete = details?.[2] === AGY_GENERATION_FAILURE_SUFFIX;
+  const [, attempts, suffix] =
+    (notice.startsWith(AGY_GENERATION_FAILURE_PREFIX)
+      ? /^(\d+)(.*)$/.exec(notice.slice(AGY_GENERATION_FAILURE_PREFIX.length))
+      : undefined) ?? [];
+  const complete = suffix === AGY_GENERATION_FAILURE_SUFFIX;
   const partial =
     streaming &&
     (AGY_GENERATION_FAILURE_PREFIX.startsWith(notice) ||
-      (details && AGY_GENERATION_FAILURE_SUFFIX.startsWith(details[2])));
+      (suffix !== undefined && AGY_GENERATION_FAILURE_SUFFIX.startsWith(suffix)));
   if ((!complete && !partial) || isInsideCode(start, findCodeRegions(text))) {
     return undefined;
   }
-  return { start, attempts: complete ? details[1] : undefined };
+  return { start, attempts: complete ? attempts : undefined };
 }
 
 function stripAgyCompletionMarker(text: string, streaming = false): string {
