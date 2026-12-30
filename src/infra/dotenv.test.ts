@@ -250,9 +250,8 @@ describe("loadCliDotEnv", () => {
 
     it("keeps an explicit process state dir over the profile .env", async () => {
       const explicitStateDir = path.join(fixture.base, "explicit-state");
-      const profileDir = path.join(fixture.base, ".openclaw-work");
       await writeEnvFile(
-        path.join(profileDir, ".env"),
+        path.join(explicitStateDir, ".env"),
         `OPENCLAW_STATE_DIR=${path.join(fixture.base, "work-state")}\n`,
       );
       setTestEnvValue("OPENCLAW_STATE_DIR", explicitStateDir);
@@ -290,6 +289,23 @@ describe("loadCliDotEnv", () => {
 
       expect(process.env.OPENCLAW_STATE_DIR).toBe(profileDir);
       expect(process.env.OPENCLAW_CONFIG_PATH).toBe(customConfigPath);
+    });
+
+    it("keeps a profile .env config path that spells out the projected default", async () => {
+      const profileDir = path.join(fixture.base, ".openclaw-work");
+      const customStateDir = path.join(fixture.base, "work-state");
+      const pinnedConfigPath = path.join(profileDir, "openclaw.json");
+      await writeEnvFile(
+        path.join(profileDir, ".env"),
+        `OPENCLAW_STATE_DIR=${customStateDir}\nOPENCLAW_CONFIG_PATH=${pinnedConfigPath}\n`,
+      );
+
+      applyCliProfileEnv({ profile: "work" });
+      loadCliDotEnv();
+
+      expect(process.env.OPENCLAW_STATE_DIR).toBe(customStateDir);
+      expect(process.env.OPENCLAW_CONFIG_PATH).toBe(pinnedConfigPath);
+      expect(resolveConfigPath(process.env)).toBe(pinnedConfigPath);
     });
 
     it("applies the target profile .env when switching off the inherited default profile", async () => {

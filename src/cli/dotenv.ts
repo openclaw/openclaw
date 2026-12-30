@@ -17,13 +17,18 @@ export function loadCliDotEnv(opts?: { loadGlobalEnv?: boolean }) {
     return;
   }
   const projectedDefaults = readCliProfileProjectedEnvDefaults(process.env);
-  loadGlobalRuntimeDotEnvFiles({
+  const applied = loadGlobalRuntimeDotEnvFiles({
     stateEnvPath: path.join(resolveStateDir(process.env), ".env"),
     overrideKeys: projectedDefaults.keys(),
   });
+  const dotenvAppliedConfigPath = [
+    ...applied.stateEnvAppliedKeys,
+    ...applied.gatewayEnvAppliedKeys,
+  ].some((key) => key.toUpperCase() === "OPENCLAW_CONFIG_PATH");
   const projectedStateDir = projectedDefaults.get("OPENCLAW_STATE_DIR");
   const projectedConfigPath = projectedDefaults.get("OPENCLAW_CONFIG_PATH");
   if (
+    !dotenvAppliedConfigPath &&
     projectedStateDir !== undefined &&
     projectedConfigPath !== undefined &&
     process.env.OPENCLAW_STATE_DIR !== projectedStateDir &&
