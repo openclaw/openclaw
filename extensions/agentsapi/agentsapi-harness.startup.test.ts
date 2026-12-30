@@ -1,4 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -39,13 +40,19 @@ afterEach(() => {
 });
 
 it.each([
-  { phase: "reasoning update", configured: 17_000, expected: 17_000 },
-  { phase: "stream connection", configured: 150_000, expected: 150_000 },
-  { phase: "first event", configured: undefined, expected: 120_000 },
-  { phase: "active native work", configured: -1, expected: 120_000 },
+  { phase: "reasoning update", configured: 17_000, expected: 17_000, execution: 600_000 },
+  { phase: "stream connection", configured: 150_000, expected: 150_000, execution: 600_000 },
+  { phase: "first event", configured: undefined, expected: 120_000, execution: 600_000 },
+  { phase: "active native work", configured: -1, expected: 120_000, execution: 600_000 },
+  ...[MAX_TIMER_TIMEOUT_MS - 1, MAX_TIMER_TIMEOUT_MS].map((configured) => ({
+    phase: "first event",
+    configured,
+    expected: configured,
+    execution: MAX_TIMER_TIMEOUT_MS,
+  })),
 ])(
-  "bounds resumed session startup at $phase without discarding its binding",
-  async ({ phase, configured, expected }) => {
+  "bounds resumed session startup at $phase ($expected ms) without discarding its binding",
+  async ({ phase, configured, expected, execution }) => {
     await withPersistenceFixture("session-fixture", async (fixture) => {
       await fixture.run();
       const saved = await fixture.openStore().lookup(fixture.params.sessionId);
@@ -94,6 +101,7 @@ it.each([
       });
       const controller = new AbortController();
       const onAttemptAbort = vi.fn();
+      const onAttemptDeadlineChanged = vi.fn();
       const result = fixture.harness.runAttempt({
         ...fixture.params,
         config: {
@@ -103,12 +111,18 @@ it.each([
             : { timeouts: { "plugin.agentsapi.startup": configured } }),
         },
         runId: "resumed-stalled-turn",
-        timeoutMs: 600_000,
+        timeoutMs: execution,
+        onAttemptDeadlineChanged,
         abortSignal: controller.signal,
         onAttemptAbort,
       });
       try {
         const signal = await blocked.promise;
+        expect(onAttemptDeadlineChanged).toHaveBeenCalledExactlyOnceWith(
+          execution === MAX_TIMER_TIMEOUT_MS
+            ? { kind: "unlimited" }
+            : { kind: "bounded", deadlineAtMs: expect.any(Number) },
+        );
         await vi.advanceTimersByTimeAsync(expected - 1);
         expect(signal.aborted).toBe(false);
         await vi.advanceTimersByTimeAsync(1);

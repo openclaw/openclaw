@@ -104,9 +104,7 @@ export async function runAgentsApiAttempt(
       }
     : params;
   let timeout: AgentHarnessAttemptTimeout | undefined;
-  let firstProgressDeadline:
-    | ReturnType<typeof createAgentHarnessAttemptDeadlineController>
-    | undefined;
+  let firstProgressTimer: ReturnType<typeof setTimeout> | undefined;
   let firstProgressError: Error | undefined;
   let settling = false;
   let settlementDeadlineAtMs: number | undefined;
@@ -134,8 +132,15 @@ export async function runAgentsApiAttempt(
       cancellation.abortExplicitly(error);
     },
   });
+  const stopStartupTimer = () => {
+    if (firstProgressTimer !== undefined) {
+      clearTimeout(firstProgressTimer);
+      firstProgressTimer = undefined;
+      controller.signal.removeEventListener("abort", stopStartupTimer);
+    }
+  };
   const beginSettlement = () => {
-    firstProgressDeadline?.dispose();
+    stopStartupTimer();
     settling = true;
     deadlines.beginSettlement(Date.now());
   };
@@ -343,18 +348,16 @@ export async function runAgentsApiAttempt(
     );
     assertCurrent();
     const startupTimeoutMs = resolveTimeoutMs("plugin.agentsapi.startup", 120_000, params.config);
-    firstProgressDeadline = createAgentHarnessAttemptDeadlineController({
-      startedAtMs: Date.now(),
-      startedAtMonotonicMs: performance.now(),
-      timeoutMs: startupTimeoutMs,
-      settlementTimeoutMs,
-      signal: controller.signal,
-      onTimeout: () => {
-        const message = `Agents API startup stalled for ${startupTimeoutMs / 1_000} seconds without a native event. Inspect the native session or use /reset to settle it before starting fresh; if reset fails, resolve the native service failure and retry reset. OpenClaw will not replace the native session automatically.`;
-        firstProgressError = new AgentHarnessPreflightError(message, { userMessage: message });
-        controller.abort(firstProgressError);
-      },
-    });
+    firstProgressTimer = setTimeout(() => {
+      if (controller.signal.aborted) {
+        return;
+      }
+      const message = `Agents API startup stalled for ${startupTimeoutMs / 1_000} seconds without a native event. Inspect the native session or use /reset to settle it before starting fresh; if reset fails, resolve the native service failure and retry reset. OpenClaw will not replace the native session automatically.`;
+      firstProgressError = new AgentHarnessPreflightError(message, { userMessage: message });
+      controller.abort(firstProgressError);
+    }, startupTimeoutMs);
+    firstProgressTimer.unref();
+    controller.signal.addEventListener("abort", stopStartupTimer, { once: true });
     if (!remoteSessionId) {
       remoteSessionId = await client.create(
         controller.signal,
@@ -476,7 +479,7 @@ export async function runAgentsApiAttempt(
       onEvent: async (event) => {
         await projection!.observe(event);
         assertCurrent();
-        firstProgressDeadline?.dispose();
+        stopStartupTimer();
         params.onRunProgress?.({
           reason: event.type,
           provider: "openai",
