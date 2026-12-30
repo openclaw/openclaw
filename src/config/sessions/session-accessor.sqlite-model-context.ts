@@ -66,12 +66,11 @@ import {
   projectModelContextJson,
   projectPostgresModelContextRowsSql,
 } from "./session-model-context-projection.js";
-import { projectSessionModelContext } from "./session-model-context-read.js";
-import type {
-  ContextEntry,
-  ModelContextRequest,
-  ModelContextPrefix,
-} from "./session-model-context-window.js";
+import {
+  projectSessionModelContext,
+  type PreparedModelContext,
+} from "./session-model-context-read.js";
+import type { ContextEntry, ModelContextRequest } from "./session-model-context-window.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import {
   resolveSqliteSessionTranscriptReadFence,
@@ -97,7 +96,7 @@ import {
 
 export type { SessionModelContextLimits } from "./session-history-read.types.js";
 type TranscriptContextSnapshot = {
-  prepared?: { requests: ModelContextRequest[]; prefix: ModelContextPrefix };
+  prepared?: PreparedModelContext;
   header: TranscriptEvent;
   entries: ContextEntry[];
   version: SessionTranscriptContextVersion;

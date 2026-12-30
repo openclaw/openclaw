@@ -218,6 +218,7 @@ export type SessionTranscriptActiveContextReadOptions = SessionTranscriptContext
   onOlderOmitted?: (omitted: { reason: string; bytes: number }) => void;
   ignoreReadFence?: boolean;
   held?: HeldTranscriptEntries;
+  onUnavailableResult?: (id: string) => void;
   onEntry?: (event: TranscriptEvent, row: { rawSeq: number; serializedBytes: number }) => void;
   onRead?: (
     projection: CurrentTranscriptProjection,
@@ -667,7 +668,10 @@ export function createSessionTranscriptActiveContextReader(
       options.onOlderOmitted?.({ reason, bytes: fitted.serializedBytes });
       fitted = fit(customRows);
     }
-    reportUnavailableBackgroundResult(fitted.unavailableResultId);
+    if (fitted.unavailableResultId !== undefined) {
+      const report = options.onUnavailableResult ?? reportUnavailableBackgroundResult;
+      report(fitted.unavailableResultId);
+    }
     const contextSequences = fitted.rows.map((row) => row.seq);
     const serializedBytes = fitted.serializedBytes;
     if (

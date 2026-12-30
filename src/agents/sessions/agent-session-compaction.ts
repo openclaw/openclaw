@@ -6,6 +6,7 @@ import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/har
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
 import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/reasoning.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { createBackgroundResultReporter } from "../../config/sessions/session-background-result-dependencies.js";
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
@@ -499,11 +500,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       : this.sessionManager[sessionManagerReadTranscriptBranch]();
     const entryByMessage = new Map<AgentMessage, { id: string }>();
     const entryBytes = options.historyGuard && measureStoredEntryBytes(pathEntries);
+    const branchOptions = { ...options, onUnavailableResult: createBackgroundResultReporter() };
     const prepared = prepareAgentCompactionWork(
       pathEntries,
       options.historyGuard
-        ? { ...options, historyGuard: { ...options.historyGuard, entryBytes } }
-        : options,
+        ? { ...branchOptions, historyGuard: { ...options.historyGuard, entryBytes } }
+        : branchOptions,
       (entry, message) => entryByMessage.set(message, entry),
     );
     if (prepared.status === "skipped") {
@@ -759,7 +761,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         options.itemId,
       );
       const retained = prepareAgentCompactionWork(pathEntries, {
-        ...options,
+        ...branchOptions,
         historyGuard: {
           ...options.historyGuard,
           // A handler may have edited the entries since they were measured.

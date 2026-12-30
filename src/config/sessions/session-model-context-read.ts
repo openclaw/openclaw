@@ -10,7 +10,10 @@ import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/h
 import { retireRuntimeContextPromptUpdate } from "../../../packages/agent-core/src/operator-messages.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
-import { reportUnavailableBackgroundResult } from "./session-background-result-dependencies.js";
+import {
+  reportUnavailableBackgroundResult,
+  type UnavailableBackgroundResult,
+} from "./session-background-result-dependencies.js";
 import type {
   SessionModelContextLimits,
   SessionTranscriptModelContext,
@@ -71,6 +74,12 @@ export function collectSessionPendingBackgroundResultRequests(
   return [...pending.values()];
 }
 
+export type PreparedModelContext = {
+  requests: ModelContextRequest[];
+  prefix: ModelContextPrefix;
+  unavailable?: UnavailableBackgroundResult;
+};
+
 export function projectSessionModelContext(
   {
     header,
@@ -80,7 +89,7 @@ export function projectSessionModelContext(
     version,
     prepared,
   }: {
-    prepared?: { requests: ModelContextRequest[]; prefix: ModelContextPrefix };
+    prepared?: PreparedModelContext;
     header: TranscriptEvent;
     entries: ContextEntry[];
     version: SessionTranscriptContextVersion;
@@ -91,6 +100,9 @@ export function projectSessionModelContext(
   },
   limits?: SessionModelContextLimits,
 ): SessionTranscriptModelContext {
+  if (prepared?.unavailable) {
+    reportUnavailableBackgroundResult(prepared.unavailable);
+  }
   const requests =
     prepared?.requests ??
     collectSessionModelContextRequests(entries, reportUnavailableBackgroundResult);

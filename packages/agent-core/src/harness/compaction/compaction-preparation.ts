@@ -206,11 +206,12 @@ export function prepareCompactionEntries(
   requestState?: "unresolved",
   constraints?: CompactionRetentionConstraints,
   onMessageProjection?: CompactionMessageProjection,
+  onUnavailableResult?: (id: string) => void,
 ): Result<CompactionPreparation | undefined, CompactionError> {
   const result = prepareCompactionSource(pathEntries, settings, requestState, constraints, {
     message: getMessageFromEntryForCompaction,
     resetKept: selectResetKeptEntries,
-    context: (entries) => buildSessionContext(entries).messages,
+    context: (entries) => buildSessionContext(entries, onUnavailableResult).messages,
     previous: (entry) =>
       entry.type === "compaction"
         ? {
@@ -298,18 +299,17 @@ export type CompactionFactPreparation = Omit<
   turnPrefixEntryIndexes: number[];
 };
 
-export function prepareCompactionEntryFacts<T extends CompactionPreparationEntryFact>(
-  entries: readonly T[],
+export function prepareCompactionEntryFacts(
+  entries: readonly CompactionPreparationEntryFact[],
   settings: CompactionSettings,
   requestState?: "unresolved",
-  constraints?: PreparationConstraints,
-  estimateEntryTokens: (entry: T) => number = (entry) => entry.message?.tokens ?? 0,
+  onUnavailableResult?: (id: string) => void,
 ): Result<CompactionFactPreparation | undefined, CompactionError> {
-  const result = prepareCompactionSource(entries, settings, requestState, constraints, {
+  const result = prepareCompactionSource(entries, settings, requestState, undefined, {
     message: (entry) => entry.message,
     resetKept: selectResetKeptContextEntryFacts,
     context: (path) =>
-      Array.from(iterateSessionContextEntryFacts(path)).flatMap(({ entry }) =>
+      Array.from(iterateSessionContextEntryFacts(path, onUnavailableResult)).flatMap(({ entry }) =>
         entry.contextMessage ? [entry.contextMessage] : [],
       ),
     previous: (entry) => ({
@@ -326,11 +326,8 @@ export function prepareCompactionEntryFacts<T extends CompactionPreparationEntry
         start,
         end,
         keepTokens,
-        constraints,
-        (index) => {
-          const entry = path[index];
-          return entry ? estimateEntryTokens(entry) : 0;
-        },
+        undefined,
+        (index) => path[index]?.message?.tokens ?? 0,
       ),
     files: (messages, fileOps) =>
       extractFileOpsFromFacts(

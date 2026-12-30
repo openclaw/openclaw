@@ -149,33 +149,53 @@ it("reports only the first unavailable result per read without exposing identifi
     assert(entryId);
     await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
       afterEntryId: entryId,
+      resultEntryIds: ["missing-only"],
+    });
+    await manager.appendCustomEntryAsync(BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE, {
+      afterEntryId: entryId,
       resultEntryIds: ["never-persisted-result", validId, "another-absent-result", validId],
     });
-    await manager.appendMessageAsync(makeAgentUserMessage({ content: "Second", timestamp: 2 }));
+    const last = await manager.appendMessageAsync(
+      makeAgentUserMessage({ content: "Second", timestamp: 2 }),
+    );
+    assert(last);
     await waitForSessionTranscriptProjection(scope);
     const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => {});
     try {
-      const checkReport = () => {
+      const checkReport = (id = "missing-only") => {
         const reports = warn.mock.calls
           .map(([record]) => record as { event?: string })
           .filter((record) => record?.event === "background-result-placement-unavailable");
         expect(reports).toEqual([
           {
             event: "background-result-placement-unavailable",
-            resultEntryIdHash: redactIdentifier("never-persisted-result"),
+            resultEntryIdHash: redactIdentifier(id),
           },
         ]);
         warn.mockClear();
       };
       readSessionTranscriptContextMessages(scope, (context) => [...context]);
       checkReport();
-      readSessionTranscriptBoundedActiveContextCore(scope, { maxBytes: 16384, maxEvents: 10 });
-      checkReport();
+      const limits = { maxBytes: 16384, maxEvents: 10 };
+      readSessionTranscriptBoundedActiveContextCore(scope, limits);
+      checkReport("never-persisted-result");
       const expected = [
         { role: "user", content: "First" },
         { role: "assistant", content: valid.content },
         { role: "user", content: "Second" },
       ];
+      const read = () => readSessionTranscriptModelContext(scope, undefined, limits);
+      const cold = read();
+      expect(cold.events.slice(1)).toMatchObject(expected.map((message) => ({ message })));
+      checkReport();
+      const sql = observeHostDataSql();
+      try {
+        expect(read()).toEqual(cold);
+        expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(false);
+        checkReport();
+      } finally {
+        sql.restore();
+      }
       expect(manager.buildSessionContext().messages).toMatchObject(expected);
       checkReport();
       expect(buildSessionContext(manager.getBranch()).messages).toMatchObject(expected);
@@ -194,6 +214,20 @@ it("reports only the first unavailable result per read without exposing identifi
       });
       expect(manager.buildSessionContext().messages).toMatchObject(expected);
       checkReport();
+      warn.mockImplementation(() => {});
+      await manager.appendCompactionAsync("Summary", last, 100);
+      await waitForSessionTranscriptProjection(scope);
+      warn.mockClear();
+      const retained = read();
+      expect(retained.events.slice(1)).toHaveLength(2);
+      expect(retained.events).toContainEqual(expect.objectContaining({ id: last }));
+      expect(retained.events).toContainEqual(
+        expect.objectContaining({ type: "compaction", firstKeptEntryId: last }),
+      );
+      expect(read()).toEqual(retained);
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.objectContaining({ event: "background-result-placement-unavailable" }),
+      );
     } finally {
       warn.mockRestore();
     }

@@ -18,6 +18,10 @@ import {
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
+import {
+  captureUnavailableBackgroundResult,
+  type UnavailableBackgroundResult,
+} from "./session-background-result-dependencies.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import { createModelContextPairing } from "./session-model-context-pairing.js";
 import {
@@ -69,6 +73,7 @@ type NavigationSnapshot = {
   rows: Map<number, ModelContextNavigationRow>;
   requests: ModelContextRequest[];
   pending: ModelContextRequest[];
+  unavailable?: UnavailableBackgroundResult;
   entries: ContextEntry[];
   model?: ContextEntry;
   thinking?: ContextEntry;
@@ -393,6 +398,7 @@ export function readModelContextNavigationPages(params: {
         anchorFound: true,
         prepared: {
           requests: snapshot.requests,
+          unavailable: snapshot.unavailable,
           prefix: {
             count: snapshot.prefixCount,
             bytes: snapshot.prefixBytes,
@@ -438,7 +444,10 @@ export function readModelContextNavigationPages(params: {
     if (compacted && [...pages.values()].some((page) => page.token === undefined)) {
       return { rows, entries, anchorFound, prepared: undefined };
     }
-    const requests = collectSessionModelContextRequests(entries);
+    let unavailable: UnavailableBackgroundResult | undefined;
+    const requests = collectSessionModelContextRequests(entries, (id) => {
+      unavailable = captureUnavailableBackgroundResult(id);
+    });
     const pending = collectSessionPendingBackgroundResultRequests(entries);
     snapshot = {
       sessionId,
@@ -453,6 +462,7 @@ export function readModelContextNavigationPages(params: {
       rows: new Map(),
       requests,
       pending,
+      unavailable,
       entries: [],
       prefixCount: 0,
       prefixBytes: 0,

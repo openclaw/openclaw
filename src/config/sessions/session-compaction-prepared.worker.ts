@@ -9,6 +9,7 @@ import { assertOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import { readSessionTranscriptCompactionPlanInTransaction } from "./session-accessor.sqlite-active-context-read.js";
 import { toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
+import { createBackgroundResultReporter } from "./session-background-result-dependencies.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import type {
   SessionPreparedCompactionInput,
@@ -34,6 +35,7 @@ export async function readPreparedSessionCompaction(
 ): Promise<SessionPreparedCompactionWireValue> {
   return await control.runNativeSection(() => {
     control.throwIfCancelled();
+    const onUnavailableResult = createBackgroundResultReporter();
     const reads = { extractedRows: 0, extractedBytes: 0, selectedRows: 0, selectedBytes: 0 };
     const result = withOpenClawAgentDatabaseReadOnly(
       (database) => {
@@ -49,6 +51,7 @@ export async function readPreparedSessionCompaction(
           request.resolvedScope,
           {
             compaction: true,
+            onUnavailableResult,
             onEntry: (event, row) => {
               control.throwIfCancelled();
               reads.extractedRows += 1;
@@ -100,11 +103,16 @@ export async function readPreparedSessionCompaction(
       throw new SessionTranscriptStorageUnavailableError(result.reason);
     }
     const { entries, eventCount, preparation } = result.value;
-    const prepared = prepareCompactionEntryFacts(entries, {
-      enabled: true,
-      reserveTokens: 0,
-      keepRecentTokens: 0,
-    });
+    const prepared = prepareCompactionEntryFacts(
+      entries,
+      {
+        enabled: true,
+        reserveTokens: 0,
+        keepRecentTokens: 0,
+      },
+      undefined,
+      onUnavailableResult,
+    );
     const reason =
       prepared.ok && !prepared.value
         ? entries.at(-1)?.type === "compaction"

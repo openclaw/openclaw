@@ -7,6 +7,7 @@ import type {
   CompactionSettings,
 } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
 import type { CompactionError, Result } from "../../../packages/agent-core/src/harness/types.js";
+import { createBackgroundResultReporter } from "../../config/sessions/session-background-result-dependencies.js";
 import type { SessionEntry } from "./session-manager.js";
 
 type ManualCompactionPreflight<P = CompactionPreparation> =
@@ -18,6 +19,7 @@ export function preflightManualSessionCompaction(
   settings: CompactionSettings,
   onMessageProjection?: CompactionMessageProjection,
 ): ManualCompactionPreflight {
+  const onUnavailableResult = createBackgroundResultReporter();
   return preflightManualCompactionPreparation(
     settings,
     pathEntries.at(-1)?.type,
@@ -28,6 +30,7 @@ export function preflightManualSessionCompaction(
         undefined,
         undefined,
         onMessageProjection,
+        onUnavailableResult,
       ),
   );
 }

@@ -133,14 +133,39 @@ export function fitBackgroundResultDependencies<
   };
 }
 
-export function reportUnavailableBackgroundResult(id?: string): void {
-  if (id === undefined) {
+export type UnavailableBackgroundResult = { readonly resultEntryIdHash: string };
+
+export function captureUnavailableBackgroundResult(
+  id: string,
+): UnavailableBackgroundResult | undefined {
+  try {
+    return { resultEntryIdHash: redactIdentifier(id) };
+  } catch {
+    return undefined;
+  }
+}
+
+export function reportUnavailableBackgroundResult(
+  value?: string | UnavailableBackgroundResult,
+): void {
+  const result = typeof value === "string" ? captureUnavailableBackgroundResult(value) : value;
+  if (!result) {
     return;
   }
   try {
     getLogger().warn({
       event: "background-result-placement-unavailable",
-      resultEntryIdHash: redactIdentifier(id),
+      resultEntryIdHash: result.resultEntryIdHash,
     });
   } catch {}
+}
+
+export function createBackgroundResultReporter() {
+  let reported = false;
+  return (id: string) => {
+    if (!reported) {
+      reported = true;
+      reportUnavailableBackgroundResult(id);
+    }
+  };
 }
