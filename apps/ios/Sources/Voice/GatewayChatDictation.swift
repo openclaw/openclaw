@@ -25,7 +25,8 @@ final class GatewayChatDictation {
     private let capture = IOSRealtimeTalkAudioCapture(voiceProcessing: false)
     private let frames = AsyncThrowingStream<RealtimeTalkAudioFrame, Error>.makeStream()
     private let results = AsyncThrowingStream<String, Error>.makeStream()
-    private let readiness = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+    private enum StartupSignal { case createFinished, ready }
+    private let startup = AsyncStream<StartupSignal>.makeStream(bufferingPolicy: .bufferingOldest(1))
     private var relay: ChatDictationRelay?
     private var cancelled = false
     private var failure: Failure?
@@ -111,7 +112,7 @@ final class GatewayChatDictation {
 
     func cancel() {
         self.cancelled = true
-        self.readiness.continuation.finish()
+        self.startup.continuation.finish()
         self.deadline?.cancel()
         self.pendingClose?.cancel()
         self.relay?.cancel()
@@ -123,7 +124,7 @@ final class GatewayChatDictation {
         guard !self.cancelled, self.failure == nil else { return }
         self.failure = error
         self.phase = .processing
-        self.readiness.continuation.finish()
+        self.startup.continuation.finish()
         self.pendingClose?.cancel()
         self.stopAudio()
         self.results.continuation.finish(throwing: error)
@@ -136,9 +137,7 @@ final class GatewayChatDictation {
     }
 
     private func startAudio() throws {
-        let audio = AVAudioSession.sharedInstance()
-        try audio.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
-        try audio.setActive(true)
+        try TalkModeManager.configureDictationAudioSession()
         self.activated = true
         try self.capture.start(
             targetSampleRate: Double(ChatDictationRelay.AudioEncoder.captureRate),
@@ -175,9 +174,10 @@ final class GatewayChatDictation {
             startAudio: self.startAudio)
     }
 
-    func run(transport: RealtimeTalkRelayTransport, key: String, startAudio: () throws -> Void) async throws -> String {
-        let stream = await transport.subscribeServerEvents(512)
-        try self.check()
+    private static func createRelay(
+        transport: RealtimeTalkRelayTransport,
+        key: String) async throws -> ChatDictationRelay.Created
+    {
         let data: Data
         do {
             data = try await transport.request(
@@ -195,23 +195,35 @@ final class GatewayChatDictation {
         } catch {
             throw Failure.requestError(error)
         }
-        let created = try JSONDecoder().decode(ChatDictationRelay.Created.self, from: data)
-        let session = AnyCodable(created.sessionId)
+        return try JSONDecoder().decode(ChatDictationRelay.Created.self, from: data)
+    }
+
+    func run(transport: RealtimeTalkRelayTransport, key: String, startAudio: () throws -> Void) async throws -> String {
+        let stream = await transport.subscribeServerEvents(512)
+        try self.check()
+        let creation = Task {
+            defer { self.startup.continuation.yield(.createFinished) }
+            try self.check()
+            return try await Self.createRelay(transport: transport, key: key)
+        }
         var delivered = false
         defer {
             self.deadline?.cancel()
             self.stopAudio()
             if !delivered {
                 Task {
+                    guard let created = try? await creation.value else { return }
                     _ = try? await transport.request(
                         "talk.session.close",
-                        [
-                            "sessionId": session, "discard": AnyCodable(true),
-                        ],
+                        ["sessionId": AnyCodable(created.sessionId), "discard": AnyCodable(true)],
                         5000)
                 }
             }
         }
+        var signal = self.startup.stream.makeAsyncIterator()
+        guard await signal.next() == .createFinished else { throw CancellationError() }
+        let created = try await creation.value
+        let session = AnyCodable(created.sessionId)
         try self.check()
         guard created.supported else { throw Failure.unavailable }
         self.relay = ChatDictationRelay(id: created.transcriptionSessionId ?? created.sessionId)
@@ -224,8 +236,8 @@ final class GatewayChatDictation {
                 else { continue }
                 if event.type == "ready", event.transcriptionSessionId == pendingReadyID {
                     pendingReadyID = nil
-                    self.readiness.continuation.yield(())
-                    self.readiness.continuation.finish()
+                    self.startup.continuation.yield(.ready)
+                    self.startup.continuation.finish()
                     continue
                 }
                 do {
@@ -247,11 +259,10 @@ final class GatewayChatDictation {
         defer { events.cancel() }
         if created.transcriptionSessionId != nil {
             self.armEventDeadline(after: 15)
-            var signal = self.readiness.stream.makeAsyncIterator()
-            let received: Void? = await signal.next()
+            let received = await signal.next()
             self.deadline?.cancel()
             try self.check()
-            guard received != nil, await transport.isCurrent() else { throw Failure.unavailable }
+            guard received == .ready, await transport.isCurrent() else { throw Failure.unavailable }
             try self.check()
         }
         try self.startListening(startAudio)

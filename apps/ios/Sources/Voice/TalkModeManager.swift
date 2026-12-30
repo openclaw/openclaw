@@ -645,8 +645,11 @@ final class TalkModeManager {
         self.gatewaySpeechSynthesizerOverride = gatewaySpeechSynthesizer
         self.audioSessionDeactivationAction = audioSessionDeactivationAction
         self.recognitionFinalizationSleep = recognitionFinalizationSleep
-        self.preferredInputDeviceID = UserDefaults.standard.string(
-            forKey: Self.preferredInputDeviceIDKey)
+        self.preferredInputDeviceID = Self.savedInputDeviceID
+    }
+
+    private static var savedInputDeviceID: String? {
+        UserDefaults.standard.string(forKey: self.preferredInputDeviceIDKey)
     }
 
     func selectInputDevice(_ deviceID: String?) {
@@ -4670,6 +4673,13 @@ extension TalkModeManager {
         } catch {
             self.logger.warning("audio session deactivate failed: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    static func configureDictationAudioSession() throws {
+        let audio = AVAudioSession.sharedInstance()
+        try audio.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
+        try audio.setActive(true)
+        self.applyPreferredInput(self.savedInputDeviceID, to: audio)
     }
 
     static func configureAudioSession(preferredInputDeviceID: String? = nil) throws {

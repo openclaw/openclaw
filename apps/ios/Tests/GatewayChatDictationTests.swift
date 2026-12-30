@@ -2,7 +2,9 @@ import AVFAudio
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
+import Synchronization
 import Testing
+import XCTest
 @testable import OpenClaw
 
 @MainActor
@@ -135,6 +137,118 @@ struct GatewayChatDictationTests {
         capture.cancel()
         events.continuation.yield(Self.event(["type": "ready"]))
         await #expect(throws: CancellationError.self) { try await operation.value }
+    }
+
+    @Test func `cancel before create reply discards once and allows another take on the same socket`() async throws {
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        defer { server.stop() }
+        server.acceptedOperatorScopes = GatewayChannelActor.defaultOperatorConnectScopes
+        let received = XCTestExpectation(description: "create received")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let discarded = XCTestExpectation(description: "late session discarded")
+        let calls = Mutex<[String]>([])
+        server.requestHandler = { _, method, params in
+            if method == "talk.session.create" {
+                let first = calls.withLock {
+                    $0.append("create")
+                    return $0.count == 1
+                }
+                if first {
+                    received.fulfill()
+                    guard release.wait(timeout: .now() + 5) == .success else { return nil }
+                }
+                return [
+                    "sessionId": first ? "late" : "retry",
+                    "audio": ["inputEncoding": "g711_ulaw", "inputSampleRateHz": 8000],
+                ]
+            }
+            let id = params["sessionId"] as? String
+            let discard = params["discard"] as? Bool == true
+            calls.withLock { $0.append("\(method):\(id ?? "?"):\(discard)") }
+            if method == "talk.session.close", id == "late", discard { discarded.fulfill() }
+            return [:]
+        }
+        let gateway = GatewayNodeSession()
+        try await gateway.connect(
+            url: server.url(),
+            credentials: .init(),
+            connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+            sessionBox: nil,
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { .init(id: $0.id, ok: true) })
+        do {
+            let route = try #require(await gateway.currentRoute())
+            let transport = RealtimeTalkRelayTransport.ios(gateway: gateway, route: route)
+            let capture = GatewayChatDictation()
+            let operation = Task {
+                try await capture.run(transport: transport, key: "test") {
+                    Issue.record("Canceled take started recording")
+                }
+            }
+            defer { operation.cancel() }
+            try #require(await XCTWaiter.fulfillment(of: [received], timeout: 5) == .completed)
+            operation.cancel()
+            capture.cancel()
+            await #expect(throws: CancellationError.self) { try await operation.value }
+            #expect(!capture.blocksPlayback)
+            release.signal()
+            try #require(await XCTWaiter.fulfillment(of: [discarded], timeout: 5) == .completed)
+            server.eventsBeforeResponse = { method in
+                guard method == "talk.session.close" else { return [] }
+                return [
+                    ["type": "event", "event": "talk.event", "payload": [
+                        "transcriptionSessionId": "retry", "type": "transcript", "final": true, "text": "Bonjour",
+                    ]],
+                    ["type": "event", "event": "talk.event", "payload": [
+                        "transcriptionSessionId": "retry", "type": "close", "reason": "completed",
+                    ]],
+                ]
+            }
+            let retry = GatewayChatDictation()
+            let text = try await retry.run(transport: transport, key: "test") {
+                Task { @MainActor in retry.finish() }
+            }
+            #expect(text == "Bonjour")
+            #expect(await gateway.currentRoute() == route)
+            #expect(server.roles == ["operator"])
+            #expect(calls.withLock { $0 } == [
+                "create", "talk.session.close:late:true", "create", "talk.session.close:retry:false",
+            ])
+        } catch {
+            await gateway.disconnect()
+            throw error
+        }
+        await gateway.disconnect()
+    }
+
+    @Test func `Gateway dictation restores the saved microphone and clears an unavailable route`() throws {
+        let audio = AVAudioSession.sharedInstance()
+        let settings = TalkModeManager()
+        let original = settings.preferredInputDeviceID
+        let previousInput = audio.preferredInput
+        let previousCategory = (audio.category, audio.mode, audio.categoryOptions)
+        defer {
+            settings.selectInputDevice(original)
+            try? audio.setPreferredInput(previousInput)
+            try? audio.setActive(false, options: .notifyOthersOnDeactivation)
+            try? audio.setCategory(previousCategory.0, mode: previousCategory.1, options: previousCategory.2)
+        }
+        try TalkModeManager.configureDictationAudioSession()
+        let input = try #require(audio.availableInputs?.first)
+        settings.selectInputDevice(input.uid)
+        try audio.setPreferredInput(nil)
+        try audio.setActive(false, options: .notifyOthersOnDeactivation)
+        #expect(TalkModeManager().preferredInputDeviceID == input.uid)
+
+        try TalkModeManager.configureDictationAudioSession()
+        #expect(audio.preferredInput?.uid == input.uid)
+
+        settings.selectInputDevice("disconnected-microphone")
+        try TalkModeManager.configureDictationAudioSession()
+        #expect(audio.preferredInput == nil)
+        #expect(TalkModeManager().preferredInputDeviceID == "disconnected-microphone")
     }
 
     @Test func `interruption rejects clipped speech`() async {
