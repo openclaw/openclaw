@@ -457,9 +457,8 @@ async function readPlan(
   });
   const { retention, promptCacheTtl } = resolvePromptCacheInputs(extraParams);
   const refusal = resolvePromptCachePrewarmRefusal(resolved.model, {
-    ...extraParams,
+    ...(ahead ? {} : { ...extraParams, fastMode: requestMode }),
     cacheRetention: retention,
-    fastMode: requestMode,
   });
   if (refusal) {
     return refusal;
