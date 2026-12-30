@@ -732,7 +732,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   parsedPayload?: boolean;
   expansions?: ReadonlySet<number>;
 }): Promise<
-  | { ok: true; argvIndex: number | null; programFile?: string; pythonScript?: true }
+  | { ok: true; argvIndex: number | null; programFile?: string; interpreter?: "python" | "node" }
   | SystemRunBindingFailure
 > {
   const unwrapped = unwrapArgvForMutableOperand(params.argv);
@@ -818,7 +818,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       return {
         ok: true,
         argvIndex: script === null ? null : unwrapped.baseIndex + script,
-        pythonScript: true,
+        interpreter: "python",
       };
     }
     if (executable === "node" || executable === "nodejs") {
@@ -836,7 +836,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       }
       const script = argv[index];
       if (script && script !== "-" && (next === "--" || !script.startsWith("-"))) {
-        return { ok: true, argvIndex: baseIndex + index };
+        return { ok: true, argvIndex: baseIndex + index, interpreter: "node" };
       }
     }
   }

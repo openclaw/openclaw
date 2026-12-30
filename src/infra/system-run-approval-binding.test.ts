@@ -1350,6 +1350,41 @@ describe("mutable file operand binding", () => {
     });
   });
 
+  it.each([
+    ["./report", "report.js"],
+    ["./app", "app/index.js"],
+    ["./app", "app/start.js"],
+  ])("rechecks redirected node %s when it selects %s", async (argument, selected) => {
+    await withTempDir("exec-node-entry-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const script = path.join(cwd, selected);
+      const manifest = path.join(cwd, "app/package.json");
+      fs.mkdirSync(path.dirname(script), { recursive: true });
+      if (selected === "app/start.js") {
+        fs.writeFileSync(manifest, JSON.stringify({ main: "./start" }));
+      }
+      const source = "console.log(1)";
+      fs.writeFileSync(script, source);
+      const command = {
+        kind: "shell",
+        text: `bash -lc 'node --no-warnings ${argument} >report.log'`,
+      } as const;
+      const binding = await bind(command, cwd);
+      expect(scriptPaths(binding)).toEqual([script]);
+      await expectRevalidation(binding, cwd);
+      fs.writeFileSync(script, "console.log(2)");
+      await expectRevalidation(binding, cwd, false);
+      fs.writeFileSync(script, source);
+      const replacement = path.join(cwd, argument === "./report" ? "report" : "app/next.js");
+      fs.writeFileSync(replacement, source);
+      if (argument === "./app") {
+        fs.writeFileSync(manifest, JSON.stringify({ main: "./next.js" }));
+      }
+      await expectRevalidation(binding, cwd, false);
+      expect(scriptPaths(await bind(command, cwd))).toEqual([replacement]);
+    });
+  });
+
   it("rechecks a redirected Python directory's entry file before use", async () => {
     await withTempDir("exec-python-app-", async (root) => {
       const cwd = fs.realpathSync(root);

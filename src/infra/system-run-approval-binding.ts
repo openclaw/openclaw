@@ -22,6 +22,8 @@ import {
 } from "./exec-command-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
+import { readJsonIfExists } from "./json-files.js";
+import { statIfExists } from "./path-existence.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import {
   extractShellWrapperInlineCommand,
@@ -226,6 +228,38 @@ export function toSystemRunApprovalMismatchError(params: {
   };
 }
 
+const NODE_EXTENSIONS = [".js", ".json", ".node"];
+const NODE_FILE_SUFFIXES = ["", ...NODE_EXTENSIONS];
+
+async function findNodeFile(base: string, suffixes: string[]): Promise<string | undefined> {
+  for (const suffix of suffixes) {
+    const candidate = base + suffix;
+    const entry = await statIfExists(candidate);
+    if (entry && !entry.isDirectory()) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+async function resolveNodeEntry(filePath: string): Promise<string | undefined> {
+  const file = await findNodeFile(filePath, NODE_FILE_SUFFIXES);
+  if (file || !(await statIfExists(filePath))?.isDirectory()) {
+    return file;
+  }
+  const pkg = await readJsonIfExists<{ main?: unknown }>(path.join(filePath, "package.json"));
+  if (typeof pkg?.main === "string" && pkg.main) {
+    const main = path.resolve(filePath, pkg.main);
+    const entry =
+      (await findNodeFile(main, NODE_FILE_SUFFIXES)) ??
+      (await findNodeFile(path.join(main, "index"), NODE_EXTENSIONS));
+    if (entry) {
+      return entry;
+    }
+  }
+  return findNodeFile(path.join(filePath, "index"), NODE_EXTENSIONS);
+}
+
 export async function resolveMutableFileOperandSnapshot(params: {
   argv: string[];
   sourceArgv?: string[];
@@ -287,7 +321,17 @@ export async function resolveMutableFileOperandSnapshot(params: {
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
   }
-  if (target.pythonScript) {
+  if (target.interpreter === "node") {
+    const entry = await resolveNodeEntry(filePath).catch(() => undefined);
+    if (!entry) {
+      return {
+        ok: false,
+        message: "SYSTEM_RUN_DENIED: approval requires an existing script operand",
+      };
+    }
+    filePath = entry;
+  }
+  if (target.interpreter === "python") {
     const entries = await readdir(filePath).catch(() => null);
     if (entries) {
       if (
