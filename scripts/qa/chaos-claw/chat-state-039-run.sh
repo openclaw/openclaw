@@ -2,6 +2,13 @@
 set -euo pipefail
 umask 077
 export LC_ALL=C
+exec 3>&2 >/dev/null 2>&1
+failure=preflight
+on_exit() {
+  if (( $1 != 0 )); then printf 'chat-state-039: %s\n' "$failure" >&3; fi
+  exit "$1"
+}
+trap 'on_exit "$?"' EXIT
 [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$DEADLINE" =~ ^[0-9]{10}$ ]]
 [[ "$(id -u)" != 0 && "$(id -g)" != 0 ]]
 source_sha=b74d23f2ad61390eb4c42a1c26bdc5d1b244cbc0
@@ -9,8 +16,11 @@ tree=f1830595a910cf1460e948972fd72b7ca2b1a33d
 stock="$GITHUB_WORKSPACE/source"
 assets="$GITHUB_WORKSPACE/harness/scripts/qa/chaos-claw"
 root="$RUNNER_TEMP/chat-state-039"
+failure=setup
 mkdir -m 700 "$root" "$root/app" "$root/out" "$root/tool"
+failure=integrity
 [[ "$(git -C "$stock" rev-parse HEAD)" == "$source_sha" && "$(git -C "$stock" rev-parse 'HEAD^{tree}')" == "$tree" ]]
+failure=setup
 git -C "$stock" archive "$source_sha" | tar -x -C "$root/app"
 cd "$root/app"
 suite=src/gateway/server.sessions.store-rpc.test.ts
@@ -22,24 +32,50 @@ dab88b926e32d06193c926e77ae38079c7532dd90998e1d300fa5c96c0209e40  $suite
 f3626baf8d8ac31c679367d1092decf4e920d5e4308162e1a76ccfa639387668  $helper
 EOF
 }
+failure=integrity
 original
-pod=(env -i PATH=/usr/bin:/bin HOME="$HOME" LC_ALL=C)
+failure=preflight
+pod=(env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8)
 if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then pod+=(XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR"); fi
 pod+=(/usr/bin/podman --remote=false)
-[[ "$("${pod[@]}" info --format '{{.Host.Security.Rootless}} {{.Host.Security.SeccompEnabled}}')" == 'true true' ]]
 budget() {
   local left=$(( DEADLINE - $(date -u +%s) - 90 ))
   (( left >= 15 )) || return 1
   if (( left > $1 )); then left=$1; fi
   printf '%d' "$left"
 }
+seconds=$(budget 35)
+(cd "$RUNNER_TEMP" && timeout -k 3 "$seconds" "${pod[@]}" info --format json) 3>&- |
+  python3 -I -S -B -c '
+import json, sys
+
+def invalid(*_):
+    raise ValueError
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        invalid()
+    return obj
+
+raw = sys.stdin.buffer.read(1048577)
+if len(raw) > 1048576:
+    invalid()
+host = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)["host"]
+s = host["security"]
+sys.exit(not (s["rootless"] is True and s["seccompEnabled"] is True and
+              s["selinuxEnabled"] is False and host["cgroupVersion"] == "v2"))
+' 3>&-
+failure=setup
 image=docker.io/library/node@sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d
 printf '%s\n' '{"auths":{}}' > "$root/anonymous.json"
 seconds=$(budget 180)
-image_id=$(timeout -k 3 "$seconds" "${pod[@]}" pull --quiet --authfile="$root/anonymous.json" --platform=linux/amd64 "$image")
+image_id=$(timeout -k 3 "$seconds" "${pod[@]}" pull --quiet --authfile="$root/anonymous.json" --platform=linux/amd64 "$image" 3>&-)
+failure=integrity
 image_id=${image_id#sha256:}
 [[ "$image_id" =~ ^[0-9a-f]{64}$ ]]
-[[ "$("${pod[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' "$image_id")" == linux/amd64 ]]
+[[ "$("${pod[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' "$image_id" 3>&-)" == linux/amd64 ]]
+failure=setup
 flags=(--rm --pull=never --userns=keep-id --user="$(id -u):$(id -g)" --cap-drop=all
   --security-opt=no-new-privileges --init --shm-size=512m --pid=private --ipc=private --uts=private --cgroupns=private
   --http-proxy=false --no-hosts --read-only --read-only-tmpfs=false --image-volume=ignore
@@ -50,7 +86,7 @@ flags=(--rm --pull=never --userns=keep-id --user="$(id -u):$(id -g)" --cap-drop=
 seconds=$(budget 840)
 timeout -k 3 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --network=slirp4netns:allow_host_loopback=false \
   --mount="type=bind,src=$root/app,dst=/workspace,rw" --mount="type=bind,src=$root/tool,dst=/tool,rw" \
-  --interactive "$image_id" -eu -s > /dev/null 2>&1 <<'PREP_039'
+  --interactive "$image_id" -eu -s 3>&- <<'PREP_039'
     mkdir -m 700 "$HOME"
     test "$(node -v)" = v24.24.0
     export COREPACK_HOME=/tmp/corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -59,6 +95,7 @@ timeout -k 3 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --net
     printf "%s  %s\n" 8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942 /tool/pnpm | sha256sum -c --status
     /tool/pnpm install --frozen-lockfile --ignore-scripts --store-dir=/tmp/store
 PREP_039
+failure=integrity
 original
 git --git-dir="$stock/.git" --work-tree="$root/app" diff --quiet HEAD --
 printf '%s  %s\n' 56f91dd14cb238c9c2be638de956358a9d785fc7dec5e3751e7d82b7f6eb4d72 "$assets/chat-state-039.patch" | sha256sum -c --status
@@ -73,11 +110,14 @@ c4b738a29a52ebccf98c531a0f604f7cf92140001b90e99ff1b311a50d9aad2a  $helper
 EOF
 }
 patched
+failure=preflight
 seconds=$(budget 600)
+failure=test-reporter-invalid
+test_status=0
 timeout -k 3 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --network=none \
   --mount="type=bind,src=$root/app,dst=/workspace,rw" --mount="type=bind,src=$root/tool,dst=/tool,ro" \
   --mount="type=bind,src=$root/out,dst=/evidence,rw" --env=COREPACK_ENABLE_NETWORK=0 --env=npm_config_offline=true \
-  --env=OPENCLAW_VITEST_RUNTIME=node --interactive "$image_id" -eu -s > /dev/null 2>&1 <<'TEST_039'
+  --env=OPENCLAW_VITEST_RUNTIME=node --interactive "$image_id" -eu -s 3>&- <<'TEST_039' || test_status=$?
     mkdir -m 700 "$HOME"
     test "$(node -v)" = v24.24.0
     test "$(/tool/pnpm --version)" = 12.15.0
@@ -92,4 +132,25 @@ timeout -k 3 "$seconds" "${pod[@]}" run "${flags[@]}" --timeout="$seconds" --net
       -t "^chat-state-039 correlates three unkeyed public writes with finals and transcript rows$" \
       --reporter=json --outputFile.json=/evidence/vitest.json
 TEST_039
+if (( test_status != 0 )); then
+  failure=$(python3 -I -S -B - "$assets/chat-state-039-verify.py" "$root/out" 3>&- <<'REPORT_039'
+import runpy, sys
+
+read = runpy.run_path(sys.argv[1])["read_observation"]
+try:
+    report, _ = read(sys.argv[2], "vitest.json", 1_000_000)
+    failed, suites = report["numFailedTests"], report["numFailedTestSuites"]
+    if any(type(n) is not int or n < 0 for n in (failed, suites)):
+        raise ValueError
+    print("test-reporter-failed-tests" if failed else
+          "test-reporter-failed-suites" if suites else "test-reporter-no-failures-reported")
+except FileNotFoundError:
+    print("test-reporter-missing")
+except (KeyError, TypeError, ValueError, OSError, RecursionError):
+    print("test-reporter-invalid")
+REPORT_039
+  ) || failure=test-reporter-invalid
+  exit "$test_status"
+fi
+failure=integrity
 patched

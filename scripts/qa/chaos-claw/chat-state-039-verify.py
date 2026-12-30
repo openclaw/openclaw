@@ -125,7 +125,7 @@ def verify():
             "dispatch evidence deadline exceeded")
     receipt = {
         "profile": "chat-state-039", "source": "b74d23f2ad61390eb4c42a1c26bdc5d1b244cbc0",
-        "signedParent": "f17a40770f2479a20a7fe8452dad1b3546a6e3c6", "harness": sha,
+        "signedParent": "fd764deced89b5cc60da52245f3be778a3a77161", "harness": sha,
         "run": run, "attempt": 1, "suite": SUITE, "title": TITLE, "reporter": reporter,
         "passed": report["numPassedTests"], "failed": report["numFailedTests"],
         "reportSha256": report_digest, "observationsSha256": observation_digest,

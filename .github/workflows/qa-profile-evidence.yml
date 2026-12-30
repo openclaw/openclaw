@@ -181,7 +181,7 @@ jobs:
             if (process.env.CHECK_PROFILE === "chat-state-039") {
               const branch = "validation/chaos-claw-healthy-abe3dc4a";
               const file = ".github/workflows/qa-profile-evidence.yml";
-              const parent = "f17a40770f2479a20a7fe8452dad1b3546a6e3c6";
+              const parent = "fd764deced89b5cc60da52245f3be778a3a77161";
               const inputs = context.payload.inputs ?? {};
               if (!allowed.has(permission) || context.eventName !== "workflow_dispatch" ||
                   owner !== "openclaw" || repo !== "openclaw" || context.ref !== "refs/heads/" + branch ||
@@ -3094,14 +3094,16 @@ jobs:
         working-directory: harness
         run: |
           set -euo pipefail
-          parent=f17a40770f2479a20a7fe8452dad1b3546a6e3c6
+          parent=fd764deced89b5cc60da52245f3be778a3a77161
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$parent" ]]
-          files=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/chat-state-039-{run.sh,verify.py} scripts/qa/chaos-claw/chat-state-039.patch)
-          for file in "${files[@]}"; do test -f "$file" && test ! -L "$file" || exit 1; done
-          git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
+          changed=(.github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/chat-state-039-{run.sh,verify.py})
+          git diff --name-only --no-renames "$parent" HEAD | cmp - <(printf '%s\n' "${changed[@]}" | LC_ALL=C sort)
+          for file in "${changed[@]}" scripts/qa/chaos-claw/chat-state-039.patch; do
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+          done
           sha256sum -c --strict --status <<'SHA256'
-          3d0311e5874309808a548957a405ca1ef74dfd7e3bd4fd97ad6835fd73b55382  scripts/qa/chaos-claw/chat-state-039-run.sh
-          76e9b455a6c37951fec11eabaee72904fb71cb0d5b6f57f47a29c9fff6c857d0  scripts/qa/chaos-claw/chat-state-039-verify.py
+          697ba6a64fce155098944f06f58c25047337b51bd3354c5789172c4505a50ebf  scripts/qa/chaos-claw/chat-state-039-run.sh
+          04bb6f85e873e4840f6f0acb13b24517fbc8140b9aef5c1ceb119cbc59d6f5f1  scripts/qa/chaos-claw/chat-state-039-verify.py
           56f91dd14cb238c9c2be638de956358a9d785fc7dec5e3751e7d82b7f6eb4d72  scripts/qa/chaos-claw/chat-state-039.patch
           SHA256
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
