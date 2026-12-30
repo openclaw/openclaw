@@ -55,13 +55,13 @@ async function deleteSubvolume(target: string): Promise<void> {
   await run("btrfs", ["subvolume", "delete", "--", target], { maxBuffer: 64 * 1024 });
 }
 
-async function removeNestedSubvolumes(directory: string, dev: number): Promise<boolean> {
+async function removeNestedSubvolumes(parent: string, dev: number): Promise<boolean> {
   let removed = false;
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+  for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
     if (!entry.isDirectory()) {
       continue;
     }
-    const target = path.join(directory, entry.name);
+    const target = path.join(parent, entry.name);
     const stat = fs.lstatSync(target);
     if (stat.dev === dev) {
       removed = (await removeNestedSubvolumes(target, dev)) || removed;

@@ -25,6 +25,8 @@ async function createFixture(root: string) {
   await fs.mkdir(repo);
   await installAgentGitShim(bin, process.env.PATH ?? "");
   git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.name", "Test");
+  git(repo, "config", "user.email", "test@example.com");
   for (const name of ["kept", "changed", "deleted"]) {
     await fs.writeFile(path.join(repo, name), `${name}\n`);
   }
