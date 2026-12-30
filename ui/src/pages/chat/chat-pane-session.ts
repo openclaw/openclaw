@@ -364,13 +364,12 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       (row.lastReadAt == null || failureAt > row.lastReadAt);
     const agentStatusActive = Boolean(row.agentStatus && row.agentStatus.expiresAt > Date.now());
     const unread = row.unread === true || unreadFailure || agentStatusActive;
-    if (!unread) {
+    const ready =
+      this.secondarySessionReadsReady() && !(state.client && pendingReconnectReply(state.client));
+    if (!unread && (ready || this.unreadPatchGuard.hasPendingPatch(state.sessionKey))) {
       this.unreadPatchGuard.shouldPatch(state.sessionKey, false, row.markedUnreadAt);
     }
-    if (
-      !this.secondarySessionReadsReady() ||
-      (state.client && pendingReconnectReply(state.client))
-    ) {
+    if (!ready) {
       return;
     }
     const agentId = parseAgentSessionKey(row.key)?.agentId ?? resolveChatAgentId(state);
