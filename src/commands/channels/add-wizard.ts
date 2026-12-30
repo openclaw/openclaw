@@ -23,6 +23,7 @@ import {
   attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
 } from "../../config/runtime-write-application.js";
+import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
@@ -146,6 +147,15 @@ async function linkOperatorAccount(
         : `Could not link ${account} to ${profile.label}: ${formatErrorMessage(error)}`,
       "Profile link",
     );
+  }
+}
+
+function usesOtherGateway(cfg: OpenClawConfig): boolean {
+  try {
+    const { urlSource } = buildGatewayConnectionDetailsWithResolvers({ config: cfg });
+    return urlSource === "env OPENCLAW_GATEWAY_URL" || urlSource === "config gateway.remote.url";
+  } catch {
+    return true;
   }
 }
 
@@ -381,15 +391,21 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
     })),
   );
   if (!clientHosted) {
-    const remote = nextConfig.gateway?.mode === "remote";
-    await prompter.note(
-      formatRecoveryCommand("openclaw channels status --probe"),
-      remote ? "Check on the Gateway host" : "Check the connection",
-    );
+    const remote = usesOtherGateway(nextConfig);
+    const check = remote
+      ? [
+          "This CLI uses a remote Gateway, which reads its own settings. In the Gateway's own environment, set up the channel and check it:",
+          "openclaw channels add",
+          "openclaw channels status --probe",
+        ].join("\n")
+      : `To check that the channel connects, run:\n${formatRecoveryCommand("openclaw channels status --probe")}`;
+    if (prompter.plain) {
+      await prompter.plain(check);
+    } else {
+      runtime.log(check);
+    }
     await prompter.outro(
-      remote
-        ? "Channel settings saved on this computer. This CLI uses a remote Gateway, which reads its own settings, so set up the channel on the Gateway host and run the check there."
-        : "Channel settings saved. Run the command above to check that they connect.",
+      remote ? "Channel settings saved on this computer only." : "Channel settings saved.",
     );
   }
 }

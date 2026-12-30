@@ -118,55 +118,85 @@ it("does not release WhatsApp linking before the Gateway applies its saved accou
   expect(onConfigured).toHaveBeenCalledWith([{ channel: "whatsapp", accountId: "default" }]);
 });
 
-it.each(["work", "default"])(
-  "ends terminal setup with the %s profile's live connection check",
+const remoteCheck = [
+  "This CLI uses a remote Gateway, which reads its own settings. In the Gateway's own environment, set up the channel and check it:",
+  "openclaw channels add",
+  "openclaw channels status --probe",
+].join("\n");
+
+async function runTerminalSetup(config: OpenClawConfig, prompter = createTerminalPrompter()) {
+  await runChannelsAddWizardFlow({
+    writeSnapshot: { snapshot: createTestConfigSnapshot(config), writeOptions: {} },
+    agentId: "main",
+    runtime,
+    prompter,
+    initialChannel: "whatsapp",
+  });
+  return prompter;
+}
+
+function createTerminalPrompter() {
+  return createWizardPrompter({
+    confirm: vi.fn(async () => true),
+    plain: vi.fn(async () => {}),
+  });
+}
+
+it.each(["work", "default", "customer-support-production-environment-main"])(
+  "ends terminal setup with the %s profile's live connection check as plain text",
   async (profile) => {
     vi.stubEnv("OPENCLAW_PROFILE", profile);
     try {
-      const prompter = createWizardPrompter({ confirm: vi.fn(async () => true) });
+      const prompter = await runTerminalSetup({});
 
-      await runChannelsAddWizardFlow({
-        writeSnapshot: { snapshot: createTestConfigSnapshot({}), writeOptions: {} },
-        agentId: "main",
-        runtime,
-        prompter,
-        initialChannel: "whatsapp",
-      });
-
-      expect(prompter.note).toHaveBeenCalledWith(
-        `openclaw --profile ${profile} channels status --probe`,
-        "Check the connection",
+      expect(prompter.plain).toHaveBeenCalledWith(
+        `To check that the channel connects, run:\nopenclaw --profile ${profile} channels status --probe`,
       );
-      expect(prompter.outro).toHaveBeenCalledWith(
-        "Channel settings saved. Run the command above to check that they connect.",
-      );
+      expect(JSON.stringify(vi.mocked(prompter.note).mock.calls)).not.toContain("channels status");
+      expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved.");
     } finally {
       vi.unstubAllEnvs();
     }
   },
 );
 
-it("sends remote-mode terminal setup to the Gateway host for the connection check", async () => {
-  const prompter = createWizardPrompter({ confirm: vi.fn(async () => true) });
-
-  await runChannelsAddWizardFlow({
-    writeSnapshot: {
-      snapshot: createTestConfigSnapshot({
-        gateway: { mode: "remote", remote: { url: "wss://gateway.example.test" } },
-      }),
-      writeOptions: {},
-    },
-    agentId: "main",
-    runtime,
-    prompter,
-    initialChannel: "whatsapp",
-  });
-
-  expect(prompter.note).toHaveBeenCalledWith(
-    "openclaw channels status --probe",
-    "Check on the Gateway host",
-  );
-  expect(prompter.outro).toHaveBeenCalledWith(
-    "Channel settings saved on this computer. This CLI uses a remote Gateway, which reads its own settings, so set up the channel on the Gateway host and run the check there.",
-  );
+it("logs the connection check when the prompter has no plain output", async () => {
+  const log = vi.spyOn(runtime, "log").mockImplementation(() => {});
+  try {
+    await runTerminalSetup({}, createWizardPrompter({ confirm: vi.fn(async () => true) }));
+    expect(log).toHaveBeenCalledWith(
+      "To check that the channel connects, run:\nopenclaw channels status --probe",
+    );
+  } finally {
+    log.mockRestore();
+  }
 });
+
+it.each([
+  {
+    name: "remote mode",
+    config: { gateway: { mode: "remote", remote: { url: "wss://gateway.example.test" } } },
+    env: {},
+  },
+  {
+    name: "an OPENCLAW_GATEWAY_URL override in local mode",
+    config: { gateway: { mode: "local" } },
+    env: { OPENCLAW_GATEWAY_URL: "wss://gateway.example.test" },
+  },
+] satisfies Array<{ name: string; config: OpenClawConfig; env: Record<string, string> }>)(
+  "sends terminal setup with $name to the Gateway's own environment",
+  async ({ config, env }) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    for (const [key, value] of Object.entries(env)) {
+      vi.stubEnv(key, value);
+    }
+    try {
+      const prompter = await runTerminalSetup(config);
+
+      expect(prompter.plain).toHaveBeenCalledWith(remoteCheck);
+      expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer only.");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
