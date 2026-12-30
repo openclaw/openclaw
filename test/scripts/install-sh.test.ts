@@ -4611,6 +4611,43 @@ SH
   });
 
   it.each([
+    ["resets PATH", "export PATH=/usr/bin:/bin\n", true],
+    ["leaves PATH alone", "echo welcome\n", false],
+  ])("names a zsh login file that runs after .zshrc when it %s", (_name, zlogin, named) => {
+    const home = tempDirs.make("openclaw-install-zlogin-");
+    const bin = join(home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "openclaw"), "#!/bin/sh\necho fixture-openclaw\n");
+    chmodSync(join(bin, "openclaw"), 0o755);
+    writeFileSync(join(home, ".zlogin"), zlogin);
+    const result = runSuccessfulInstall(
+      `source "${SCRIPT_PATH}"; warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"`,
+      { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", NVM_DIR: "", ZDOTDIR: undefined },
+    );
+    const hint = `  Login shells read ${join(home, ".zlogin")} after .zshrc, and it sets PATH, so add the same line at its end too.`;
+    expect(result.stdout.includes(hint)).toBe(named);
+    const command = result.stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
+    expect(command).toBeTruthy();
+    const zsh = runInstallShell("command -v zsh");
+    if (zsh.status !== 0) {
+      return;
+    }
+    const loginShell = () =>
+      spawnSync(zsh.stdout.trim(), ["-lic", "command -v openclaw"], {
+        encoding: "utf8",
+        env: { HOME: home, PATH: "/usr/bin:/bin" },
+      });
+    writeFileSync(join(home, ".zshrc"), `${command}\n`);
+    expect(loginShell().status).toBe(named ? 1 : 0);
+    if (named) {
+      writeFileSync(join(home, ".zlogin"), `${zlogin}${command}\n`);
+      const fixed = loginShell();
+      expect(fixed.status, fixed.stdout + fixed.stderr).toBe(0);
+      expect(fixed.stdout.trim()).toBe(join(bin, "openclaw"));
+    }
+  });
+
+  it.each([
     ["ignores a stale default fish file", ".config/fish/conf.d/openclaw.fish", false],
     ["finds the active fish config", "xdg/fish/config.fish", true],
   ])("uses the active fish config directory: %s", (_name, file, found) => {

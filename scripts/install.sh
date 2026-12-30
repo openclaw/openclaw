@@ -3066,6 +3066,9 @@ warn_shell_path_missing_dir() {
     case "$shell_name" in
         zsh)
             echo "  For future shells, make sure the same line is in ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR), after any line that sets PATH."
+            if [[ -f "$zsh_rc_dir/.zlogin" ]] && grep -Eq '(^|[[:space:];])(export[[:space:]]+)?(PATH|path)\+?=' "$zsh_rc_dir/.zlogin"; then
+                printf '  Login shells read %s after .zshrc, and it sets PATH, so add the same line at its end too.\n' "$zsh_rc_dir/.zlogin"
+            fi
             ;;
         bash)
             echo "  For future shells, make sure the same line is in ~/.bashrc and ~/${bash_login_rc##*/}, after any line that sets PATH."
