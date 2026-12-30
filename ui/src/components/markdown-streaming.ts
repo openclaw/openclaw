@@ -28,6 +28,7 @@ import {
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const FENCE_CONTAINER_PREFIX_RE = /^[ \t]{0,3}(?:(?:>\s?)|(?:(?:[-+*]|\d{1,9}[.)])[ \t]+))/;
 const LIST_ITEM_OPEN_RE = /^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/u;
+const ATX_HEADING_RE = /^#{1,6}[ \t]/u;
 const THEMATIC_BREAK_RE = /^ ?([-*_])(?:[ \t]*\1){2,}[ \t]*$/u;
 const LINK_REFERENCE_START_RE = /^[ \t]*\[/u;
 // CommonMark labels allow at most 999 code points; UTF-16 can use two units each.
@@ -201,9 +202,9 @@ function findCompletedStreamingContainerBoundary(
   end: number,
 ): { boundary: number; containerOffset: number | null } | undefined {
   const source = markdown.slice(start, markdown.lastIndexOf("\n", end - 1) + 1);
-  const opaqueLine = /^[ \t]{0,3}(<|\$\$|\\\[)/mu.exec(source);
+  const opaqueLine = /^([ \t]{0,3})(<|\$\$|\\\[)/mu.exec(source);
   const containerSource = opaqueLine
-    ? `${source.slice(0, opaqueLine.index)}${opaqueLine[1] === "<" ? "" : "math\n"}`
+    ? `${source.slice(0, opaqueLine.index)}${opaqueLine[2] === "<" ? "" : `${opaqueLine[1]}math\n`}`
     : source;
   if (!containerSource || containerSource.includes("<") || /\$\$|\\\[/u.test(containerSource)) {
     return undefined;
@@ -407,10 +408,13 @@ function scanStableStreamingMarkdown(
         !rawHtmlLine &&
         detailsStack.length === 0 &&
         !startsListItem &&
-        /^ ?[^\s<]/u.test(line) &&
-        (nextLineBreak !== -1 || !/^ ?[-+*_\d]/u.test(line)) &&
-        line[0] !== " " &&
-        followsBlankLine(markdownLocal, index)
+        /^[^\s<]/u.test(line) &&
+        ((index - itemOffset > MARKDOWN_PARSE_LIMIT &&
+          (thematicBreak ||
+            ATX_HEADING_RE.test(line) ||
+            (nextLineBreak !== -1 && getFenceMarker(line) !== null))) ||
+          ((nextLineBreak !== -1 || !/^[-+*_\d]/u.test(line)) &&
+            followsBlankLine(markdownLocal, index)))
       ) {
         containerOffset = null;
         boundary = Math.max(boundary, index);
@@ -612,7 +616,7 @@ function canResumeStreamingLine(line: string, fence: FenceMarker | null): boolea
   if (!first || (!fence && (content === "$" || content === "\\" || LIST_ITEM_OPEN_RE.test(line)))) {
     return false;
   }
-  return fence ? first !== fence.marker : !/[\s`~<[\]*+_\-\d>$\\]/u.test(first);
+  return fence ? first !== fence.marker : !/[\s`~<[\]*+_\-\d>$#\\]/u.test(first);
 }
 
 export function streamingTailParseLimit(parseLimit: number, unstableTailLength: number): number {

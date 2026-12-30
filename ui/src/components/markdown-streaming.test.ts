@@ -332,6 +332,29 @@ describe("toStreamingMarkdownParts", () => {
     expect(splitStableStreamingMarkdown(source).boundary).toBeGreaterThanOrEqual(list.length);
   });
 
+  it.each(["## Summary", "---", "```ts"])(
+    "resumes formatting after a single list item over the live budget closes at %j",
+    (closer) => {
+      const list = `- ${"word ".repeat(10_000)}\n`;
+      const source = `${list}${closer}\n**Done**\n`;
+      for (const key of [undefined, `oversized-item-${closer}`]) {
+        if (key) {
+          splitStableStreamingMarkdown(`${list}${closer.slice(0, 1)}`, key);
+        }
+        expect(splitStableStreamingMarkdown(source, key).boundary).toBeGreaterThanOrEqual(
+          list.length,
+        );
+      }
+    },
+  );
+
+  it.each(["  $$x^2$$", "  \\[x^2\\]"])("keeps %j inside its list item", (math) => {
+    const source = `- item\n\n${math}\n`;
+
+    expect(splitStableStreamingMarkdown(source).boundary).toBe(0);
+    expect(streamFragment(source).querySelector("li openclaw-markdown-math")).not.toBeNull();
+  });
+
   it("keeps tab-indented fence content inside its list item", () => {
     const source = "- ```\n\t[ref]: https://example.com\n\t```\n\nDone.\n";
     expect(splitStableStreamingMarkdown(source).requiresWholeReplyParse).toBe(false);
