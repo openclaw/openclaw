@@ -92,7 +92,6 @@ export function resolveUnifiedOpenAIThinkingProfile(
   const withPreparedDefault = (profile: ProviderThinkingProfile): ProviderThinkingProfile =>
     requested !== undefined &&
     (profile.levels.some(({ id }) => id === requested) ||
-      // The host adds mapped levels after the provider returns a nonempty ladder.
       (profile.levels.length > 0 &&
         listMappedAdvancedThinkingLevels({ api, compat }).some((level) => level === requested)))
       ? { ...profile, requestedDefaultLevel: requested }
