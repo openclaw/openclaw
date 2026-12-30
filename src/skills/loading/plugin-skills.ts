@@ -228,7 +228,7 @@ function isMissingPluginSkillPathInside(rootDir: string, candidate: string): boo
 }
 
 function* resolveDeclaredPluginSkillRoots(
-  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir">,
+  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir" | "bundleFormat">,
   roots: readonly string[],
   watchedRoots?: Set<string>,
 ): Generator<PluginSkillRoot> {
@@ -251,7 +251,13 @@ function* resolveDeclaredPluginSkillRoots(
       continue;
     }
     watchedRoots?.add(candidate);
-    yield { dir: candidate, rejectHardlinks };
+    yield {
+      dir: candidate,
+      rejectHardlinks,
+      ...(record.bundleFormat === "claude" && candidate === path.join(record.rootDir, "agents")
+        ? { markdownFiles: true }
+        : {}),
+    };
   }
 }
 
@@ -317,6 +323,7 @@ export async function readPluginSkill(
     pluginRoot,
     rootPath: path.relative(pluginRoot, matches[0]!.skill.baseDir).split(path.sep).join("/") || ".",
     name,
+    entryPath: path.basename(matches[0]!.skill.filePath),
     rejectHardlinks: shouldRejectHardlinkedPluginFiles(record),
     path: selection?.path,
   });

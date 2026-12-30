@@ -124,6 +124,7 @@ function readDeclaredName(fd: number, size: number): string | undefined {
 function readSkillFileSync(params: {
   rootRealPath: string;
   filePath: string;
+  fallbackName?: string;
   maxBytes?: number;
   pluginSkill?: boolean;
   nameQuery?: DeferredNameQuery;
@@ -131,9 +132,11 @@ function readSkillFileSync(params: {
   onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
 }): { raw: string; stat: fs.Stats; path: string } | null {
   const query = params.nameQuery;
-  const fallbackName = query ? path.basename(path.dirname(params.filePath)).trim() : "";
+  const fallbackName = params.fallbackName ?? path.basename(path.dirname(params.filePath)).trim();
   if (query?.stat?.isFile()) {
-    const known = pluginSkillNames.get(path.join(params.rootRealPath, "SKILL.md"));
+    const known = pluginSkillNames.get(
+      path.join(params.rootRealPath, path.basename(params.filePath)),
+    );
     if (
       known?.version === fileVersion(query.stat) &&
       !query.accept(known.declaredName || fallbackName)
@@ -201,6 +204,7 @@ function readSkillFileSync(params: {
 export function loadSingleSkillDirectory(params: {
   skillDir: string;
   fileName?: string;
+  fallbackName?: string;
   source: string;
   rootRealPath: string;
   maxBytes?: number;
@@ -212,6 +216,7 @@ export function loadSingleSkillDirectory(params: {
   const file = readSkillFileSync({
     rootRealPath: params.rootRealPath,
     filePath: skillFilePath,
+    fallbackName: params.fallbackName,
     maxBytes: params.maxBytes,
     pluginSkill: params.source === "openclaw-extra",
     nameQuery: params.nameQuery,
@@ -223,7 +228,7 @@ export function loadSingleSkillDirectory(params: {
   }
   const { raw } = file;
 
-  const fallbackName = path.basename(params.skillDir).trim();
+  const fallbackName = params.fallbackName ?? path.basename(params.skillDir).trim();
   const filePath = path.resolve(skillFilePath);
   const baseDir = path.resolve(params.skillDir);
   let loaded = localSkillContentCache.get(raw);

@@ -106,9 +106,9 @@ function inspectSkills(manifest: PluginManifestRecord, config?: OpenClawConfig) 
 function register(...plugins: PluginManifestRecord[]) {
   hoisted.loadPluginManifestRegistryForInstalledIndex.mockReturnValue({ diagnostics: [], plugins });
 }
-async function write(dir: string, text = "# Skill\n") {
+async function write(dir: string, text = "# Skill\n", fileName = "SKILL.md") {
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, "SKILL.md"), text);
+  await fs.writeFile(path.join(dir, fileName), text);
   return dir;
 }
 async function fixture() {
@@ -330,22 +330,56 @@ describe("resolvePluginSkillRoots", () => {
       false,
     ]);
   });
+  it("loads flat Claude agents alongside directory skills and opens the selected instruction", async () => {
+    const agents = path.join(f.p, "agents");
+    const body = "---\nname: reviewer\ndescription: Review code\n---\nReview instructions.\n";
+    await write(agents, body, "review.md");
+    await write(agents, "---\ndescription: Filename fallback\n---\n", "fallback.md");
+    await write(path.join(agents, "directory"), "---\ndescription: Directory control\n---\n");
+    await write(f.s, "---\nname: ignored\ndescription: Unrelated Markdown\n---\n", "ignored.md");
+    const plugin = makePlugin(f.p, {
+      format: "bundle",
+      bundleFormat: "claude",
+      skills: ["agents", "skills"],
+    });
+    register(plugin);
+    const entries = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m });
+    expect(
+      entries
+        .filter(({ skill }) => skill.filePath.startsWith(f.p) || skill.filePath.startsWith(f.m))
+        .map(({ skill }) => skill.name)
+        .toSorted(),
+    ).toEqual(["directory", "fallback", "reviewer"]);
+    const preview = await readPluginSkill(plugin, "reviewer");
+    expect(preview.entryPath).toBe("review.md");
+    expect(preview.files.find((file) => file.path === preview.entryPath)).toMatchObject({
+      status: "ready",
+      content: body,
+    });
+  });
   it.each([
-    ["agent", "shared-guide", "a-alias"],
-    ["claude", "z-guide", "shared-guide"],
+    ["agent", "shared-guide", "a-alias", false],
+    ["claude", "z-guide", "shared-guide", false],
+    ["claude", "z-guide", "shared-guide", true],
   ] as const)(
-    "keeps the first plugin's skill across discovery limits (%s, %s and %s)",
-    async (bundleFormat, firstDir, secondDir) => {
-      await write(path.join(f.s, "aaa-helper"), "---\ndescription: Helper\n---\n");
-      await write(path.join(f.s, "zzz-unrelated"), "---\ndescription: Extra\n---\n");
-      for (const [dir, description] of [
-        [path.join(f.s, firstDir), "First"],
-        [path.join(f.o, "skills", secondDir), "Second"],
-      ] as const) {
-        await write(dir, `---\nname: shared-guide\ndescription: ${description}\n---\n`);
-      }
+    "keeps the first plugin's skill across discovery limits (%s, %s and %s, flat=%s)",
+    async (bundleFormat, firstDir, secondDir, flat) => {
+      const firstRoot = flat ? path.join(f.p, "agents") : f.s;
+      const writeFirst = (name: string, body: string) =>
+        write(
+          flat ? firstRoot : path.join(firstRoot, name),
+          body,
+          flat ? `${name}.md` : "SKILL.md",
+        );
+      await writeFirst("aaa-helper", "---\ndescription: Helper\n---\n");
+      await writeFirst("zzz-unrelated", "---\ndescription: Extra\n---\n");
+      await writeFirst(firstDir, "---\nname: shared-guide\ndescription: First\n---\n");
+      await write(
+        path.join(f.o, "skills", secondDir),
+        "---\nname: shared-guide\ndescription: Second\n---\n",
+      );
       register(
-        { ...agentPlugin(f.p), bundleFormat },
+        { ...agentPlugin(f.p), bundleFormat, ...(flat ? { skills: ["agents"] } : {}) },
         { ...agentPlugin(f.o), bundleFormat, id: "other" },
       );
       for (const maxSkillsLoadedPerSource of [1, 2]) {

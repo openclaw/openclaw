@@ -69,11 +69,17 @@ function listChildDirectories(
   dir: string,
   opts: {
     followSymlinks?: boolean;
+    includeMarkdownFiles?: boolean;
     maxCandidateDirs?: number;
     budget?: SkillDiscoveryBudget;
     onDiagnostic?: SkillDiscoveryReporter;
   },
-) {
+): {
+  dirs: string[];
+  files?: string[];
+  scannedEntryCount: number;
+  truncated: boolean;
+} {
   const { budget } = opts;
   if (budget && (budget.remainingDirectoryScans <= 0 || budget.remainingRawEntries <= 0)) {
     budget.truncated = true;
@@ -93,11 +99,18 @@ function listChildDirectories(
       : maxRawEntriesToScan,
     symlinks: opts.followSymlinks === false ? "skip" : "include",
     include: (entry) =>
-      (entry.kind === "directory" || entry.kind === "symlink") &&
+      (entry.kind === "directory" ||
+        entry.kind === "symlink" ||
+        (opts.includeMarkdownFiles === true &&
+          entry.kind === "file" &&
+          entry.name.endsWith(".md"))) &&
       !entry.name.startsWith(".") &&
       entry.name !== "node_modules",
   });
   const dirs = scan.entries.flatMap((entry) => {
+    if (entry.kind === "file") {
+      return [];
+    }
     try {
       return entry.kind === "directory" || fs.statSync(entry.path).isDirectory()
         ? [entry.name]
@@ -118,6 +131,7 @@ function listChildDirectories(
   }
   return {
     dirs,
+    files: scan.entries.filter((entry) => entry.kind === "file").map((entry) => entry.name),
     scannedEntryCount: scan.scannedEntryCount,
     truncated: scan.truncated,
   };
@@ -391,6 +405,7 @@ export function discoverSkillCandidates(params: {
   unlimitedDirectSkills?: boolean;
   allowedSymlinkTargetRealPaths: readonly string[];
   terminal?: true;
+  markdownFiles?: boolean;
   acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
 }): {
@@ -434,9 +449,10 @@ export function discoverSkillCandidates(params: {
       : undefined;
   };
   const rootIsContainer = params.source === "openclaw-workshop" || Boolean(acceptDirectChild);
-  const baseDir = rootIsContainer
-    ? rootDir
-    : resolveNestedSkillsRoot(rootDir, params.limits.maxCandidatesPerRoot, legacyMarker);
+  const baseDir =
+    rootIsContainer || params.markdownFiles
+      ? rootDir
+      : resolveNestedSkillsRoot(rootDir, params.limits.maxCandidatesPerRoot, legacyMarker);
   const resolveCandidateDirectory = (candidatePath: string, boundaryRealPath: string) => {
     if (!shouldEnforceConfiguredSkillRootContainment(params.source)) {
       return tryRealpath(candidatePath);
@@ -538,6 +554,7 @@ export function discoverSkillCandidates(params: {
   const childDirScan = listChildDirectories(baseDir, {
     budget: discoveryBudget,
     followSymlinks: !acceptDirectChild,
+    includeMarkdownFiles: params.markdownFiles,
     maxCandidateDirs: maxCandidatesPerRoot,
     onDiagnostic: params.onDiagnostic,
   });
@@ -665,6 +682,21 @@ export function discoverSkillCandidates(params: {
 
   const candidates = skillCandidates.toSorted((a, b) => a.name.localeCompare(b.name));
   candidates.push(...legacy);
+  if (params.markdownFiles && maxSkillsLoadedPerSource > 0) {
+    const available = Math.max(0, maxCandidatesPerRoot - candidates.length);
+    for (const name of (childDirScan.files ?? []).toSorted().slice(0, available)) {
+      const candidate = readCandidate(
+        baseDir,
+        baseDirRealPath,
+        path.basename(name, ".md"),
+        undefined,
+        name,
+      );
+      if (candidate) {
+        candidates.push(candidate);
+      }
+    }
+  }
   return {
     candidates,
     rootIsSkill: false,

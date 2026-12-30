@@ -45,19 +45,22 @@ export async function readPluginSkillBundle(params: {
   pluginRoot: string;
   rootPath: string;
   name: string;
+  entryPath?: string;
   rejectHardlinks: boolean;
   path?: string;
 }): Promise<PluginsSkillsReadResult> {
   if (params.rootPath !== ".") {
     validatePluginSkillPath(params.rootPath);
   }
-  const selectedPath = params.path ?? "SKILL.md";
+  const entryPath = params.entryPath ?? "SKILL.md";
+  validatePluginSkillPath(entryPath);
+  const selectedPath = params.path ?? entryPath;
   validatePluginSkillPath(selectedPath);
   const owner = await root(params.pluginRoot);
   const result: PluginsSkillsReadResult = {
     name: params.name,
     rootPath: params.rootPath,
-    entryPath: "SKILL.md",
+    entryPath,
     files: [],
     directories: [],
     inventoryComplete: true,
