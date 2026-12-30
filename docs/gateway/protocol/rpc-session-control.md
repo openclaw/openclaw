@@ -406,20 +406,20 @@ thinking steps can exceed `limit`. Send one as `cursor` instead of `offset` or `
 | `deltaCursor`                | Catch up from the last page. Returns `{ kind: "delta", messages, deltaCursor, sessionInfo, inFlightRun? }`; apply each message like a live `session.message`. `{ kind: "reset" }` means fetch a normal page: the cursor is stale, or over 200 events behind. |
 | `olderCursor`, `newerCursor` | Page in one direction with the same `sessionKey` and `agentId`. Continue through empty pages while the cursor is present. `windowReset: true` means reopen the history.                                                                                      |
 
-- Without a `deltaCursor` (Claude Code chats), sending `knownState` returns one check value per
-  message in `stateRevision.messages`. Send it back as `knownState.messages`; messages you hold
-  arrive as their zero-based position in it.
+- A latest page (no `cursor`, `offset` or `messageId`) without `deltaCursor`, as in Claude Code
+  chats, returns per-message check values in `stateRevision.messages` when you send `knownState`.
+  Send them back as `knownState.messages`; a number is the row at that index in your list.
 - An oversized message arrives as a `truncated: true` reference with its `__openclaw.id`. Read it
   with `chat.message.get` (`sessionKey`, `agentId?`, `messageId`, the page's `sessionId`).
   `maxChars` allows 8,000,000 characters per text field within the WebSocket payload limit.
 - Reading a deleted session's transcript needs `operator.admin`.
-- Fork and Rewind restore saved videos on clients advertising `session-editor-inline-video`;
-  `editorAttachmentsIncomplete` lists files missing from the restored draft.
+- Fork and Rewind restore saved videos on clients advertising `session-editor-inline-video`.
+  `editorAttachmentsIncomplete: true` means files are missing from the restored draft.
 - `chat.toolTitles` is deprecated and returns no titles.
 
 ## Chat input reconciliation
 
-This shows whether the agent has read a message you sent. It needs the Gateway capability
+This shows whether the agent read a message you sent. It needs the Gateway capability
 `chat-input-custody-v1`, which also means `chat.send` accepts `queueMode`.
 
 Send the submission IDs as `chat.history.inputRunIds`:
@@ -431,17 +431,17 @@ Send the submission IDs as `chat.history.inputRunIds`:
 | `inputConsumptions`                                                 | Consumed-only view for existing v4 clients. |
 
 Keep a message and its `idempotencyKey` until a receipt settles it. A missing receipt proves
-nothing, and `started` does not mean the message was read.
+nothing; `started` does not mean the message was read.
 
 Advertise `chat-history-queue-observation` in `connect.params.caps` to get
-`pendingInputs.hasQueuedInput`, which says whether any message is still queued. If the field is
-missing, the answer is unknown. `queuedCount` counts the live queue.
+`pendingInputs.hasQueuedInput`: whether any message is still queued, unknown when missing.
+`queuedCount` counts the live queue.
 
 ### Steer queued input
 
 `chat.steerNow` makes the agent read a waiting message sooner. Send
 `{ sessionKey, sessionId, runId, agentId? }` with the pending input's `runId`. It
-needs `operator.write`, or `operator.sessions.write` for the caller's own session.
+needs `operator.write`, or `operator.sessions.write` for your own session.
 
 Without `retryQueued`, it asks the tools that delay the input to stop and returns
 `{ status, tools }` (`ChatSteerNowResultSchema`):
@@ -457,10 +457,10 @@ Without `retryQueued`, it asks the tools that delay the input to stop and return
 Pending history items carry
 `steerNow: { status: "available" | "blocked", tools: string[] }`. Offer **Send now**
 only for `available`. `sessions.changed` with reason
-`agent.input.steering` means it changed.
+`agent.input.steering` signals a change.
 
-With `retryQueued: true`, a queued followup joins the current reply (**Steer**). It
-uses that reply's model. The result (`ChatSteerResultSchema`) has no tools list:
+With `retryQueued: true`, a queued followup joins the current reply (**Steer**),
+using that reply's model. The result (`ChatSteerResultSchema`) has no tools list:
 
 | `status`   | Meaning                                                                                                                                                                                       |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
