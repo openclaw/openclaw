@@ -808,7 +808,18 @@ test("does not resample attempts after a fractional sampler drops their operatio
   );
   emit({ type: "run.completed", ...runBase, ...completed, trace: caller });
   await waitForDiagnosticEventsDrained();
+  const attemptFlags: Array<string | undefined> = [];
+  const stop = ctx.internalDiagnostics!.onEvent((event) => {
+    if (
+      (event.type === "model.call.started" || event.type === "model.usage") &&
+      event.purpose === "conversation-label"
+    ) {
+      attemptFlags.push(event.trace?.traceFlags);
+    }
+  });
+  onTestFinished(stop);
   for (const kind of ["run", "harness.run", "message"] as const) {
+    attemptFlags.length = 0;
     const owner = createDiagnosticTraceContext();
     const event = { ...runBase, trace: owner, harnessId: "openclaw", channel: "web" };
     roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
@@ -833,6 +844,7 @@ test("does not resample attempts after a fractional sampler drops their operatio
       await label();
     }
     await waitForDiagnosticEventsDrained();
+    expect.soft(attemptFlags).toEqual(Array<string>(kind === "message" ? 4 : 8).fill("00"));
   }
   roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
   await runWithWorkshopTrace({}, "skill-workshop-review", async () => {

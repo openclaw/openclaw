@@ -48,7 +48,7 @@ it("keeps a dropped operation's child flags separate from caller logs and nested
   expect(end).toHaveBeenCalledExactlyOnceWith(false);
 });
 
-it.each(["absent", "declined", "threw"] as const)(
+it.each(["absent", "declined", "threw", "unresolved"] as const)(
   "preserves request correlation when background export is %s",
   async (availability) => {
     if (availability !== "absent") {
@@ -58,7 +58,7 @@ it.each(["absent", "declined", "threw"] as const)(
           if (availability === "threw") {
             throw new Error("export unavailable");
           }
-          return undefined;
+          return availability === "unresolved" ? () => {} : undefined;
         },
       });
     }

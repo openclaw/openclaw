@@ -330,7 +330,14 @@ export function createDiagnosticsTraceRuntime(
   const resolveTurnContext = (traceContext: DiagnosticTraceContext) => {
     const find = (spanId: string | undefined) => {
       const owner = ownerFor(traceContext, spanId);
-      return owner?.kind === "turn" ? owner.trace : undefined;
+      if (owner?.kind !== "turn") {
+        return undefined;
+      }
+      const exported = "spanContext" in owner.span ? owner.span.spanContext() : owner.span;
+      return {
+        trace: owner.trace,
+        traceFlags: exported.traceFlags.toString(16).padStart(2, "0"),
+      };
     };
     return (
       find(traceContext.spanId) ??

@@ -28,6 +28,7 @@ type PropagatedTraceContext = DiagnosticTraceContext & {
 type ObserverPurpose = "session-observer" | "session-activity-summary";
 type BackgroundCompletionPurpose = ObserverPurpose | "conversation-label" | "skill-diet";
 type BackgroundOperation = BackgroundCompletionPurpose | "skill-workshop-review";
+type ResolvedTurnTrace = { trace: DiagnosticTraceContext; traceFlags: string };
 
 export function isBackgroundCompletionPurpose(
   purpose: string | undefined,
@@ -46,7 +47,7 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     request: McpRequest,
     owner: DiagnosticTraceContext,
   ) => EndMcpRequest | undefined;
-  resolveTurnContext?: (trace: DiagnosticTraceContext) => DiagnosticTraceContext | undefined;
+  resolveTurnContext?: (trace: DiagnosticTraceContext) => ResolvedTurnTrace | undefined;
   startSessionObserver?: (
     trace: DiagnosticTraceContext,
     purpose: ObserverPurpose,
@@ -130,14 +131,14 @@ export function runWithBackgroundCompletionTrace<T>(
   if (purpose === "conversation-label") {
     const active = getActiveDiagnosticTraceContext();
     const harness = dashboardTurn.getStore()?.harness;
-    let turn: DiagnosticTraceContext | undefined;
+    let turn: ResolvedTurnTrace | undefined;
     try {
       turn =
         (harness && bridge?.resolveTurnContext?.(harness)) ??
         (active && bridge?.resolveTurnContext?.(active));
     } catch {}
     if (turn) {
-      return runWithDiagnosticSpanParent(turn, turn.traceFlags ?? "01", run);
+      return runWithDiagnosticSpanParent(turn.trace, turn.traceFlags, run);
     }
   }
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
@@ -168,8 +169,12 @@ export function runWithBackgroundCompletionTrace<T>(
     }
   };
   const flags = end && bridge && resolveExportedTraceContext(bridge, trace)?.traceFlags;
-  return isValidDiagnosticTraceFlags(flags)
-    ? runWithDiagnosticSpanParent(trace, flags, execute)
+  return end
+    ? runWithDiagnosticSpanParent(
+        trace,
+        isValidDiagnosticTraceFlags(flags) ? flags : (trace.traceFlags ?? "01"),
+        execute,
+      )
     : runWithDiagnosticTraceContext(trace, execute);
 }
 
