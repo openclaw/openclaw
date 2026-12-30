@@ -1400,8 +1400,7 @@ async function collectAllowAlwaysPatterns(
     return;
   }
   if (!inlineCommand) {
-    const directRules =
-      powerShellFile && process.platform !== "win32" ? params.directNodeAllowlist : undefined;
+    const directRules = powerShellFile ? params.directNodeAllowlist : undefined;
     const script = await resolveShellScriptCandidate(
       segment,
       params,
@@ -1412,6 +1411,7 @@ async function collectAllowAlwaysPatterns(
     const bindInvocation =
       script &&
       directRules &&
+      process.platform !== "win32" &&
       (script.argv.length === 1 || hasAmbiguousScriptGrant(script, directRules, params.cwd));
     if (
       script &&

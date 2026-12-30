@@ -527,28 +527,44 @@ it("limits script grants to installed PowerShell without profile startup", async
   using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
   roots.mockReturnValue([f.dir]);
   await withMockedPlatform("win32", async () => {
-    const coverage = async (launcher: string) => {
-      const { segments } = await f.analyze([
-        launcher,
-        installed,
-        "-NoProfile",
-        "-File",
-        "report.ps1",
-        "",
-      ]);
+    const coverage = async (argv: string[], directNodeAllowlist?: Allowlist) => {
+      const { segments } = await f.analyze(argv);
       return resolveAllowAlwaysPatternCoverage({
+        directNodeAllowlist,
         segments,
         cwd: f.dir,
         env: f.env,
         platform: "win32",
       });
     };
-    expect(await coverage(env)).toEqual({
+    const prefix = [installed, "-NoProfile"];
+    const report = [...prefix, "-File", "report.ps1"];
+    expect(await coverage([env, ...report, ""])).toEqual({
       complete: true,
       patterns: [{ pattern: script, argPattern: f.hash([script, ""]) }],
     });
-    expect(await coverage(privateEnv)).toEqual({ complete: false, patterns: [] });
-    const prefix = [installed, "-NoProfile"];
+    const unapproved = { complete: false, patterns: [] };
+    expect(await coverage([privateEnv, ...report, ""])).toEqual(unapproved);
+    const receiver = [custom, "-NoProfile", "-File", script, ""] as const;
+    for (const [command, target] of [
+      [report, [script]],
+      [
+        [...report, "two words", ""],
+        [script, "two words", ""],
+      ],
+      [receiver, receiver],
+    ] as const) {
+      const argv = [privateEnv, ...command];
+      const launcher = { pattern: privateEnv, argPattern: f.hash(argv) };
+      const rule = { pattern: target[0], argPattern: f.hash([...target]) };
+      expect(await coverage(argv, [])).toEqual(unapproved);
+      expect(await coverage([...argv, "other"], [launcher])).toEqual(unapproved);
+      expect(await coverage(argv, [launcher])).toEqual({
+        complete: true,
+        patterns: [rule],
+      });
+      expect(await f.allowed(await f.analyze(argv), [launcher, rule])).toBe(true);
+    }
     const file = ["-File", script, "two words", ""];
     const saved = {
       pattern: script,
