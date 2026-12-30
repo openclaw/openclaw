@@ -80,7 +80,7 @@ type NodeExecutionTarget = {
   supportsSystemRunPrepare: boolean;
 };
 
-type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
+type PreparedNodeRun = {
   plan: SystemRunApprovalPlan;
   argv: string[];
   rawCommand: string;
@@ -89,7 +89,9 @@ type PreparedNodeRun = ReturnType<typeof resolveNodeExecTimeouts> & {
   sessionKey: string | undefined;
   execPolicy?: PreparedRunExecPolicy;
   allowAlwaysCoverage?: NodeAllowAlwaysCoverage;
+  execHost?: "app";
   unverifiedCompanion?: boolean;
+  companionProbeMs?: number;
 };
 
 type NodeApprovalAnalysis = {
@@ -282,25 +284,32 @@ export function buildNodeSystemRunInvoke(params: {
   approvalSource?: "ask-fallback";
   runId?: string;
   suppressNotifyOnExit?: boolean;
-}): Parameters<typeof invokeNodeSystemRun>[0]["invoke"] {
+}): Pick<Parameters<typeof invokeNodeSystemRun>[0], "invoke" | "invokeWaitMs"> {
   const { prepared, request } = params;
+  const { runTimeoutMs, invokeDeadlineMs, invokeWaitMs } = resolveNodeExecTimeouts(
+    request.timeoutSec,
+    request.defaultTimeoutSec,
+    prepared.execHost,
+    params.approvalDecision === "allow-always" ? prepared.companionProbeMs : undefined,
+  );
   const machine = params.target.machine;
   if (machine) {
-    return async () => {
+    const invoke = async () => {
       const { runSshMachineCommand } = await import("./bash-tools.exec-ssh.js");
       return runSshMachineCommand({
         machine: resolveCurrentSshMachine({ machine, agentId: request.agentId }),
         argv: prepared.argv,
-        timeoutMs: prepared.runTimeoutMs,
+        timeoutMs: runTimeoutMs,
         signal: request.signal,
       });
     };
+    return { invoke, invokeWaitMs };
   }
   const runId = params.runId ?? crypto.randomUUID();
-  return {
+  const invoke = {
     nodeId: params.target.nodeId,
     command: "system.run",
-    timeoutMs: prepared.invokeDeadlineMs,
+    timeoutMs: invokeDeadlineMs,
     params: {
       command: prepared.argv,
       rawCommand: prepared.rawCommand,
@@ -309,7 +318,7 @@ export function buildNodeSystemRunInvoke(params: {
       env: params.target.env,
       executionContext: params.target.executionContext,
       ...(request.pty === true ? { pty: true } : {}),
-      timeoutMs: prepared.runTimeoutMs,
+      timeoutMs: runTimeoutMs,
       agentId: prepared.agentId,
       sessionKey: prepared.sessionKey,
       ...(request.turnSourceChannel != null
@@ -331,6 +340,7 @@ export function buildNodeSystemRunInvoke(params: {
     },
     idempotencyKey: crypto.randomUUID(),
   };
+  return { invoke, invokeWaitMs };
 }
 
 export async function dispatchNodeSystemRun(params: {
@@ -406,7 +416,6 @@ export async function prepareNodeSystemRun(params: {
     const { agentId, sessionKey, workdir: cwd, command: rawCommand } = params.request;
     const { argv } = params.target;
     return {
-      ...resolveNodeExecTimeouts(params.request.timeoutSec, params.request.defaultTimeoutSec),
       plan: {
         argv,
         commandText: rawCommand,
@@ -462,11 +471,9 @@ export async function prepareNodeSystemRun(params: {
     throw new Error("invalid system.run.prepare response");
   }
   return {
-    ...resolveNodeExecTimeouts(
-      params.request.timeoutSec,
-      params.request.defaultTimeoutSec,
-      prepared.execHost,
-    ),
+    execHost: prepared.execHost,
+    unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
+    companionProbeMs: prepared.appSupportsCwdArgvV2 ? prepareTimeoutMs : undefined,
     plan: prepared.plan,
     argv: prepared.plan.argv,
     rawCommand: prepared.plan.commandText,
@@ -475,7 +482,6 @@ export async function prepareNodeSystemRun(params: {
     sessionKey: prepared.plan.sessionKey ?? params.request.sessionKey,
     ...(prepared.execPolicy ? { execPolicy: prepared.execPolicy } : {}),
     allowAlwaysCoverage: prepared.allowAlwaysCoverage,
-    unverifiedCompanion: prepared.execHost === "app" && !prepared.appSupportsCwdArgvV2,
   };
 }
 

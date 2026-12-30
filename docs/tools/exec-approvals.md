@@ -273,10 +273,10 @@ Inspect with `openclaw approvals get --node <id|name|ip>`. `exec-policy` cannot 
 
 For slow macOS companions, adjust [`timeouts`](/gateway/configuration-reference#operation-timeouts).
 
-| Key                    | Type         | Default | Scope                                                                                                        |
-| ---------------------- | ------------ | ------- | ------------------------------------------------------------------------------------------------------------ |
-| `exec.node-prepare`    | Integer (ms) | 15000   | Gateway preparation request                                                                                  |
-| `exec.companion-probe` | Integer (ms) | 1000    | Node checks before offering and applying permanent approval, each capped at half the caller's remaining time |
+| Key                    | Type         | Default | Scope                                                         |
+| ---------------------- | ------------ | ------- | ------------------------------------------------------------- |
+| `exec.node-prepare`    | Integer (ms) | 15000   | Gateway preparation and separate permanent approval recheck   |
+| `exec.companion-probe` | Integer (ms) | 1000    | Each node check uses at most half the caller's remaining time |
 
 ### Session and turn shortcuts
 

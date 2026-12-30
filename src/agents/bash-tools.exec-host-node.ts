@@ -564,8 +564,7 @@ async function reviewNodeHostCommand(
                   ptyWarning: undefined,
                 }
               : await invokeNodeSystemRun({
-                  invokeWaitMs: prepared.invokeWaitMs,
-                  invoke: buildNodeSystemRunInvoke({
+                  ...buildNodeSystemRunInvoke({
                     target,
                     prepared,
                     request: params,
@@ -715,8 +714,7 @@ async function reviewNodeHostCommand(
   const result = await dispatchNodeSystemRun({
     request: params,
     target,
-    invoke,
-    invokeWaitMs: prepared.invokeWaitMs,
+    ...invoke,
     ...((inlineApprovedByAsk || inlineApprovalSource) && inlineApprovalId
       ? { scopes: APPROVED_NODE_INVOKE_SCOPES }
       : {}),

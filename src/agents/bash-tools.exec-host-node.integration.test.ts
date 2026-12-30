@@ -1006,7 +1006,8 @@ it.each([
 it.each([
   { version: "older app", prepareMs: 15_000, probeMs: 1_000 },
   { version: "older node", prepareMs: 15_000, probeMs: 1_000 },
-  { version: "updated", prepareMs: 30_000, probeMs: 2_500 },
+  { version: "updated", prepareMs: 65_000, probeMs: 30_000 },
+  { version: "updated once", prepareMs: 65_000, probeMs: 30_000 },
   { version: "changed after prepare", prepareMs: 8_000, probeMs: 500 },
 ])(
   "checks the permanent approval writer on a delegated node ($version)",
@@ -1028,7 +1029,7 @@ it.each([
     saveRules([]);
     using capability = vi
       .spyOn(jsonlSocket, "requestJsonlSocket")
-      .mockResolvedValue(version === "updated" ? true : null);
+      .mockResolvedValue(version.startsWith("updated") ? true : null);
     if (version === "changed after prepare") {
       capability.mockResolvedValueOnce(true);
     }
@@ -1041,11 +1042,12 @@ it.each([
       ok: true,
       payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
     });
-    const once = version === "older app" || version === "older node";
+    const unavailable = version === "older app" || version === "older node";
+    const once = unavailable || version === "updated once";
     const decision = once ? "allow-once" : "allow-always";
     resolveDecision({ decision });
     const { signal } = new AbortController();
-    const result = await executeWithApproval({ signal });
+    const result = await executeWithApproval({ signal, timeoutSec: 60 });
     const prepare = rpc.mock.calls.find((call) => call[2]?.command === "system.run.prepare");
     expect(prepare?.[1].timeoutMs).toBe(prepareMs);
     expect(prepare?.[2].timeoutMs).toBe(prepareMs);
@@ -1054,7 +1056,7 @@ it.each([
       once ? [probeMs] : [probeMs, probeMs],
     );
     const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
-    if (once) {
+    if (unavailable) {
       expect(approval).toMatchObject({
         unavailableDecisions: ["allow-always"],
         warningText: expect.stringContaining("macOS companion app"),
@@ -1070,7 +1072,13 @@ it.each([
     } else {
       expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
       expect(companion).toHaveBeenCalledTimes(1);
-      expect(companion.mock.calls[0]?.[0].request.approvalDecision).toBe(decision);
+      expect(companion.mock.calls[0]?.[0].request).toMatchObject({
+        approvalDecision: decision,
+        timeoutMs: 60_000,
+      });
+      const run = rpc.mock.calls.find((call) => call[2]?.command === "system.run");
+      expect(run?.[2].timeoutMs).toBe(once ? 85_000 : 150_000);
+      expect(run?.[1].timeoutMs).toBe(once ? 90_000 : 155_000);
     }
   },
 );

@@ -62,10 +62,13 @@ export async function supportsExecHostApprovalFormat(
   { socketPath, token }: { socketPath: string; token: string },
   signal?: AbortSignal,
   deadline = Infinity,
+  runTimeoutMs = 0,
 ): Promise<boolean> {
+  const remainingMs = Math.floor(deadline - performance.now());
   const timeoutMs = Math.min(
     resolveTimeoutMs("exec.companion-probe", 1_000),
-    Math.floor((deadline - performance.now()) / 2),
+    Math.floor(remainingMs / 2),
+    remainingMs > runTimeoutMs ? remainingMs - runTimeoutMs : remainingMs,
   );
   if (!socketPath || !token || timeoutMs <= 0) {
     return false;

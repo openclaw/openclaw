@@ -731,7 +731,12 @@ async function executeSystemRunPhase(
         : phase.approvalDecision;
     if (
       macApprovalDecision === "allow-always" &&
-      !(await supportsExecHostApprovalFormat(phase.approvals, opts.signal, opts.deadline))
+      !(await supportsExecHostApprovalFormat(
+        phase.approvals,
+        opts.signal,
+        opts.deadline,
+        phase.timeoutMs,
+      ))
     ) {
       await phase.deny(
         "SYSTEM_RUN_DENIED: could not verify permanent approval support. Update the macOS companion app or retry with Allow once.",

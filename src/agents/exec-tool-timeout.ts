@@ -57,12 +57,13 @@ export function resolveNodeExecTimeouts(
   timeoutSec: number | null | undefined,
   defaultTimeoutSec: number,
   execHost?: "app",
+  companionProbeMs = 0,
 ): { runTimeoutMs: number; invokeDeadlineMs: number; invokeWaitMs: number } {
   const runTimeoutSec = resolveExecLifetime(timeoutSec, defaultTimeoutSec, false).killAfterSec;
   const baseTimeoutSec =
     Number.isFinite(runTimeoutSec) && runTimeoutSec > 0 ? runTimeoutSec : defaultTimeoutSec;
-  const invokeGraceMs =
-    5_000 + (execHost === "app" && runTimeoutSec > 0 ? EXEC_HOST_RESPONSE_GRACE_MS : 0);
+  const responseGraceMs = runTimeoutSec > 0 ? EXEC_HOST_RESPONSE_GRACE_MS : 0;
+  const invokeGraceMs = 5_000 + (execHost === "app" ? companionProbeMs + responseGraceMs : 0);
   const invokeDeadlineMs =
     !Number.isFinite(baseTimeoutSec) || baseTimeoutSec <= 0
       ? 10_000
