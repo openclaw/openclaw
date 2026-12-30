@@ -610,8 +610,13 @@ async function verifyAndPublishSqliteSnapshot(
   const stagedPath = privateSourcePath;
   let outputPath = stagedPath;
   let sourceBytes = 0;
+  // Linux Bun reports host memory, which can exceed a container's headroom.
+  // Keep its default reader so the larger pager cannot exhaust a lower limit.
   const measureReads =
-    process.platform === "linux" && !options.preserveRowIds && options.integrity?.check !== "quick";
+    process.platform === "linux" &&
+    !process.versions.bun &&
+    !options.preserveRowIds &&
+    options.integrity?.check !== "quick";
   let sourceDiskReadBytes = 0;
   let stagedIdentity: BigIntStats | undefined;
   try {
