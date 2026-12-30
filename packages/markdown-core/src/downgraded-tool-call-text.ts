@@ -1,7 +1,8 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { consumeLineBreak, skipHorizontalWhitespace } from "../../tool-call-repair/src/grammar.js";
 import {
+  consumeJsonish,
+  type DowngradedToolCallScan,
   INTERNAL_TRACE_LINE_RE,
+  scanDowngradedToolCalls,
   scanLegacyBracketToolCallBlocks,
   stripMinimaxToolCallXml,
   stripRelevantMemoriesTags,
@@ -13,101 +14,6 @@ import {
 } from "./reasoning-tag-parser.js";
 import { stripToolCallXmlTagsInternal } from "./tool-call-xml-transform.js";
 import { trimTextPreservingCode } from "./trim-code-text.js";
-
-function consumeJsonish(input: string, start: number): number | null {
-  let index = start;
-  while (index < input.length && /[ \t\r\n]/.test(input[index] ?? "")) {
-    index += 1;
-  }
-  const opening = input[index];
-  if (opening === undefined) {
-    return null;
-  }
-  if (opening !== "{" && opening !== "[" && opening !== '"') {
-    while (index < input.length && input[index] !== "\n" && input[index] !== "\r") {
-      index += 1;
-    }
-    return index;
-  }
-
-  let depth = opening === '"' ? 0 : 1;
-  let inString = opening === '"';
-  let escaped = false;
-  for (index += 1; index < input.length; index += 1) {
-    const char = input[index];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (char === "\\") {
-        escaped = true;
-      } else if (char === '"') {
-        inString = false;
-      }
-    } else if (char === '"') {
-      inString = true;
-    } else if (char === "{" || char === "[") {
-      depth += 1;
-    } else if (char === "}" || char === "]") {
-      depth -= 1;
-    }
-    if (!inString && depth === 0) {
-      return index + 1;
-    }
-  }
-  return null;
-}
-
-type DowngradedToolCallScan = {
-  text: string;
-  pending: boolean;
-};
-
-function scanDowngradedToolCalls(
-  input: string,
-  protectedRegions?: ReturnType<typeof findCodeRegions>,
-  onClosedPayload?: (start: number, end: number) => void,
-): DowngradedToolCallScan {
-  let codeRegions: ReturnType<typeof findCodeRegions> | undefined = protectedRegions;
-  let result = "";
-  let cursor = 0;
-  const pendingStart = input.lastIndexOf("[");
-  let pending =
-    pendingStart > input.lastIndexOf("]") &&
-    !isInsideCode(pendingStart, (codeRegions ??= findCodeRegions(input)));
-  for (const match of input.matchAll(/\[Tool Call:[^\]]*\]/gi)) {
-    const start = match.index;
-    if (start < cursor || isInsideCode(start, (codeRegions ??= findCodeRegions(input)))) {
-      continue;
-    }
-    result += input.slice(cursor, start);
-    let index = skipHorizontalWhitespace(input, start + match[0].length);
-    index = skipHorizontalWhitespace(input, consumeLineBreak(input, index) ?? index);
-    if (normalizeLowercaseStringOrEmpty(input.slice(index, index + 9)) === "arguments") {
-      index += 9;
-      if (input[index] === ":") {
-        index += 1;
-      }
-      if (input[index] === " ") {
-        index += 1;
-      }
-      const payloadEnd = consumeJsonish(input, index);
-      if (payloadEnd === null) {
-        pending = true;
-      } else {
-        onClosedPayload?.(start, payloadEnd);
-      }
-      index = payloadEnd ?? index;
-    }
-    if (!result || result.endsWith("\n") || result.endsWith("\r")) {
-      index = consumeLineBreak(input, index) ?? index;
-    }
-    cursor = index;
-    if (cursor === input.length || !input.includes("\n", cursor)) {
-      pending = true;
-    }
-  }
-  return { text: result + input.slice(cursor), pending };
-}
 
 export function stripDowngradedToolCallText(
   text: string,

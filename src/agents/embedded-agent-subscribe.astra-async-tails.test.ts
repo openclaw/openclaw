@@ -1608,7 +1608,16 @@ it.each<{
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
     ["[Tool Result for ID lookup]\n<fi", "<final>Counter B.</final> [[reply_to_", "current]]"],
-    '<tool_call>{"query":"<relevant-memories>"}</tool_call><final>Counter B.</final><relevant-memories>internal output</relevant-memories>',
+    ...[
+      '<tool_call>{"query":"<relevant-memories>"}</tool_call>',
+      '[TOOL_RESULT] {"output":"<relevant-memories>"} [/TOOL_RESULT]',
+      '[TOOL_CALL] {tool => "lookup", args => {"query":"<relevant-memories>"}} [/TOOL_CALL]',
+      '[Tool Call: lookup]\nArguments: {"query":"<relevant-memories>"}\n',
+    ].map(
+      (payload) =>
+        payload + "<final>Counter B.</final><relevant-memories>internal output</relevant-memories>",
+    ),
+    '[TOOL_RESULT] {"output":"<relevant-memories>"} [/TOOL_RESULT]\n<final>Counter B.</final>\n<relevant-memories>context</relevant-memories>',
     '[Tool Result for ID lookup]\n{"output":"<final>internal output</final>"}\n<final>Counter B.</final>',
     "<think>Checking.\nTool result: couldn't open file</think>\n<final>Counter B.</final>",
     "[TOOL_RESULT] output: couldn't read the file [/TOOL_RESULT]\n<final>Counter B.</final>",
