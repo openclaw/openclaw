@@ -341,6 +341,7 @@ it("commits authoritative toggle state and advances an open editor revision", as
   });
   const { state } = editJob(loadedJob, request);
   state.cronForm.name = "Unsaved rename";
+  state.cronFormEdited = true;
 
   const toggle = toggleCronJob(state, loadedJob, false);
   try {
