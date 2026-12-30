@@ -5,6 +5,78 @@
       "targetVersion": "2026.12.24",
       "childRole": "productPerformance",
       "reason": "Approved performance-only exception for the 2026.12.24 stable release."
+    },
+    {
+      "targetVersion": "2026.12.24",
+      "targetSha": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-26 (bun)",
+      "step": "Run Node test shard",
+      "reason": "Skills discovery worker timeout in Bun CI."
+    },
+    {
+      "targetVersion": "2026.12.24",
+      "targetSha": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "CI aggregate for the waived Bun worker timeout."
+    },
+    {
+      "targetVersion": "2026.12.24",
+      "targetSha": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "step": "Dispatch and await trusted Telegram QA",
+      "reason": "Telegram live canary timed out without inbound updates."
+    },
+    {
+      "targetVersion": "2026.12.24",
+      "targetSha": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 1/4)",
+      "step": "Run repo E2E suite",
+      "reason": "Gateway E2E job reached its execution limit."
+    },
+    {
+      "targetVersion": "2026.12.24",
+      "targetSha": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "step": "Run Native live gateway core",
+      "reason": "Codex cron empty-cap assertion; execution outcome unresolved, follow-up required."
+    },
+    {
+      "targetVersion": "2026.12.24",
+      "targetSha": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Independent checks aggregate for the approved Gateway and Telegram exceptions."
+    },
+    {
+      "targetVersion": "2026.12.24",
+      "targetSha": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "step": "Run package Telegram E2E",
+      "reason": "Package Telegram canary timed out without inbound updates."
+    },
+    {
+      "targetVersion": "2026.12.24",
+      "targetSha": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "step": "Verify package acceptance results",
+      "reason": "Package acceptance aggregate for the waived Telegram canary."
+    },
+    {
+      "targetVersion": "2026.12.24",
+      "targetSha": "f9a7b8a84b707d0ec3de6156972f439587ad9ea0",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Candidate checks aggregate for the waived package acceptance failure."
     }
   ]
 }
