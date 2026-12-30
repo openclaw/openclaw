@@ -276,23 +276,29 @@ Agents get three tools from the active memory plugin:
 - `memory_forget`: delete by `memoryId`, or by `query`. A single match above 90%
   is deleted automatically; otherwise the tool lists candidate IDs.
 
-A fourth tool, `memory_replace`, corrects one memory by `memoryId` in a single
-write. If the new text can't be saved, the old memory stays. It keeps the ID and
-creation time, and any importance or category you leave out.
+A fourth tool, `memory_replace`, is off by default. It corrects one memory by
+`memoryId` in a single write. If the new text can't be saved, the old memory
+stays. It keeps the ID and creation time, and any importance or category you
+leave out. The replaced text is not kept.
 
-It is an [optional tool](/plugins/building-plugins#registering-tools) because it
-overwrites stored text, even for an agent that is denied `memory_forget`. The
-`full` [tool profile](/gateway/config-tools/tool-policy#tool-profiles), which
-onboarding sets, and allowlists that name the whole plugin include it. Without
-either, add it:
+To turn it on:
 
 ```json5
 {
-  tools: { alsoAllow: ["memory_replace"] },
+  plugins: {
+    entries: {
+      "memory-lancedb": {
+        config: { allowReplace: true },
+      },
+    },
+  },
 }
 ```
 
-To keep it off, put `memory_replace` in `tools.deny`.
+The change applies without a restart, unless `gateway.reload.mode` is `"off"`. The
+tool then follows the normal [tool policy](/gateway/config-tools/tool-policy). An
+agent that is denied `memory_forget` can still overwrite memories with it, so
+deny `memory_replace` for that agent too.
 
 ## Storage
 

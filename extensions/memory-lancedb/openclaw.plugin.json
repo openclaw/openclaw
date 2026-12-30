@@ -52,8 +52,15 @@
       "sideEffecting": true
     },
     "memory_replace": {
-      "optional": true,
-      "sideEffecting": true
+      "sideEffecting": true,
+      "configSignals": [
+        {
+          "rootPath": "plugins.entries.memory-lancedb.config",
+          "required": [
+            "allowReplace"
+          ]
+        }
+      ]
     },
     "memory_store": {
       "sideEffecting": true
@@ -92,6 +99,10 @@
       "label": "Database Path",
       "placeholder": "~/.openclaw/memory/lancedb",
       "advanced": true
+    },
+    "allowReplace": {
+      "label": "Allow Replace",
+      "help": "Give agents the memory_replace tool, which overwrites the text of a stored memory. The old text is not kept. Off by default. While it is on, tools.deny can withhold the tool from an agent; denying memory_forget does not."
     },
     "autoCapture": {
       "label": "Auto-Capture",
@@ -138,6 +149,7 @@
       "title": "Storage",
       "order": 20,
       "properties": [
+        "allowReplace",
         "dbPath",
         "storageOptions"
       ]
@@ -191,6 +203,9 @@
       },
       "dbPath": {
         "type": "string"
+      },
+      "allowReplace": {
+        "type": "boolean"
       },
       "autoCapture": {
         "type": "boolean"

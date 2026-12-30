@@ -1073,19 +1073,14 @@ describe("memory plugin e2e", () => {
           getRuntimeConfig: () => configFile,
         }),
       );
-    expect(toolsFor()).toEqual([null, null, null, null]);
-    expect(toolsFor("xiaohuo")).toEqual([null, null, null, null]);
+    expect(toolsFor()).toEqual([null, null, null]);
+    expect(toolsFor("xiaohuo")).toEqual([null, null, null]);
     const enabledTools = toolsFor("main");
     expect(enabledTools).toMatchObject([
       { name: "memory_recall" },
       { name: "memory_store" },
-      { name: "memory_replace" },
       { name: "memory_forget" },
     ]);
-    expect(mockApi.registerTool.mock.calls.map(([, options]) => options)).toContainEqual({
-      name: "memory_replace",
-      optional: true,
-    });
 
     const recallEvent = {
       prompt: "what editor should i use?",
@@ -2037,6 +2032,16 @@ describe("memory plugin e2e", () => {
   });
 
   describe("memory_replace", () => {
+    test.each([
+      { config: {}, extra: [] },
+      { config: { allowReplace: false }, extra: [] },
+      { config: { allowReplace: true }, extra: ["memory_replace"] },
+    ])("is registered only when allowed: $config", ({ config, extra }) => {
+      const { api } = setupMemoryHarness(config);
+      const names = api.registerTool.mock.calls.map(([, options]) => options?.name);
+      expect(names).toEqual(["memory_recall", "memory_store", ...extra, "memory_forget"]);
+    });
+
     const office = "My office is in Berlin";
     const vectors: Record<string, number[]> = {
       [office]: [1, 0, 0],
@@ -2050,6 +2055,7 @@ describe("memory plugin e2e", () => {
       }));
       const harness = setupMemoryHarness({
         embedding: { apiKey: OPENAI_API_KEY, model: "text-embedding-3-small", dimensions: 3 },
+        allowReplace: true,
         table: {
           embeddingsCreate,
           loadLanceDbModule: vi.fn(async () => {
@@ -2113,6 +2119,10 @@ describe("memory plugin e2e", () => {
     test("changes nothing for an unknown or another agent's memory, invalid input, or a text already stored", async () => {
       const { api, recall, replace, store } = setupRealStore();
       const { id } = (await store.execute("store", { text: office })).details;
+      const list = vi.spyOn(MemoryDB.prototype, "list");
+      onTestFinished(() => list.mockRestore());
+      await replace.execute("empty", { text: "I drink tea", memoryId: "" });
+      expect(list).not.toHaveBeenCalled();
       const other = registeredTool(api.registerTool, "memory_replace", { agentId: "other" });
       const unknown = "890e1fae-1234-4678-abcd-ef0123456789";
       for (const [tool, memoryId] of [

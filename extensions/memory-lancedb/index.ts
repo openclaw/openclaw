@@ -317,7 +317,6 @@ export default definePluginEntry({
     const registerMemoryTool = (
       name: string,
       create: (ctx: OpenClawPluginToolContext, agentId: string) => Omit<AnyAgentTool, "name">,
-      options?: { optional: true },
     ) => {
       api.registerTool(
         (ctx) => {
@@ -327,7 +326,7 @@ export default definePluginEntry({
           );
           return agentId ? { name, ...create(ctx, agentId) } : null;
         },
-        { name, ...options },
+        { name },
       );
     };
 
@@ -449,9 +448,8 @@ export default definePluginEntry({
       },
     }));
 
-    registerMemoryTool(
-      "memory_replace",
-      (ctx, agentId) => ({
+    if (cfg.allowReplace) {
+      registerMemoryTool("memory_replace", (ctx, agentId) => ({
         label: "Memory Replace",
         description:
           "Correct or update one stored memory in place. The old text stays unless the new text is saved.",
@@ -483,6 +481,9 @@ export default definePluginEntry({
               "not_found",
               "it was not found. Use memory_recall to get its current ID.",
             );
+          if (!memoryId) {
+            return missing();
+          }
           const memories = await db.list(agentId);
           const previous = memories.find(({ id }) => id === memoryId);
           if (!previous) {
@@ -516,9 +517,8 @@ export default definePluginEntry({
             id: memoryId,
           });
         },
-      }),
-      { optional: true },
-    );
+      }));
+    }
 
     registerMemoryTool("memory_forget", (ctx, agentId) => ({
       label: "Memory Forget",
