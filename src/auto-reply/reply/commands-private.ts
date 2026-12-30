@@ -39,9 +39,9 @@ const NOT_PRIVATE_REPLY =
 const UNAVAILABLE_REPLY =
   "/private isn't available here: OpenClaw can't move this conversation to a separate session. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";
 const UNKNOWN_ROUTE_REPLY =
-  "This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private status to check.";
+  "This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private on again to finish, or restart the Gateway and then check with /private status.";
 const UNKNOWN_EXIT_REPLY =
-  "This conversation may already be back on its normal session, or return to it after the Gateway restarts, so don't rely on it being private. Send /private status to check.";
+  "This conversation may already be back on its normal session, or return to it after the Gateway restarts, so don't rely on it being private. Send /private off again to finish leaving, or restart the Gateway and then check with /private status.";
 const STILL_PRIVATE_REPLY = "This session is still private.";
 const NOT_DURABLE_REPLY =
   "/private isn't available here: this channel can't keep a private conversation separate after the Gateway restarts. Your current session is unchanged. Use /private in a DM on a channel that supports it, such as Telegram, Discord or Matrix.";

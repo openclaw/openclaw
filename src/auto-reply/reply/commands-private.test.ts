@@ -297,7 +297,7 @@ it("keeps the private session when it cannot tell whether the bind took effect",
     resolveFailsAfterBind = true;
     const result = await handlePrivateCommand(params("/private on", cfg), true);
     expect(result?.reply?.text).toBe(
-      "Could not complete /private on: connection lost. This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private status to check.",
+      "Could not complete /private on: connection lost. This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private on again to finish, or restart the Gateway and then check with /private status.",
     );
     expect(privateSessionKeys(cfg)).toEqual(records.map((record) => record.targetSessionKey));
   });
@@ -311,7 +311,7 @@ it("keeps the private session when the binding write has an unknown outcome", as
     bindFailure = unknownOutcome();
     const result = await handlePrivateCommand(params("/private on", cfg), true);
     expect(result?.reply?.text).toBe(
-      "Could not complete /private on: restart the account | worker lost | outcome-unknown. This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private status to check.",
+      "Could not complete /private on: restart the account | worker lost | outcome-unknown. This conversation may already use the new private session, or start using it after the Gateway restarts. Send /private on again to finish, or restart the Gateway and then check with /private status.",
     );
     expect(privateSessionKeys(cfg)).toHaveLength(1);
   });
@@ -415,7 +415,7 @@ it("stays private when the normal session cannot be reset on /private off", asyn
 });
 
 const unknownExit =
-  "This conversation may already be back on its normal session, or return to it after the Gateway restarts, so don't rely on it being private. Send /private status to check.";
+  "This conversation may already be back on its normal session, or return to it after the Gateway restarts, so don't rely on it being private. Send /private off again to finish leaving, or restart the Gateway and then check with /private status.";
 
 it.each([
   { step: "removing the route", from: dmKey, resetFails: false, resets: 0 },
@@ -452,6 +452,17 @@ it.each([
       expect(reply).toContain(unknownExit);
       expect(reply).not.toContain("still private");
       expect(resetMock).toHaveBeenCalledTimes(resets);
+
+      bindFailure = undefined;
+      unbindFailure = undefined;
+      if (records.length > 0) {
+        expect((await handlePrivateCommand(off, true))?.reply?.text).toContain(
+          "Private session closed and sealed.",
+        );
+      }
+      expect(records.map((record) => record.targetSessionKey)).toEqual(
+        from === dmKey ? [] : [from],
+      );
     });
   },
 );
