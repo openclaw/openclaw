@@ -8,7 +8,7 @@ import {
 } from "../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
-  getActiveDiagnosticTraceContext,
+  getDiagnosticTraceParent,
 } from "../infra/diagnostic-trace-context.js";
 import { isBackgroundCompletionPurpose } from "../infra/diagnostic-trace-propagation.js";
 import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
@@ -50,7 +50,7 @@ async function emitIsolatedCompletionUsage(
   const available = hasObservedModelUsage(usage) && usage.usageReport?.state !== "unavailable";
   const provider = result?.provider ?? params.provider;
   const model = result?.model ?? params.model;
-  const parent = isBackgroundCompletionPurpose(params.purpose) && getActiveDiagnosticTraceContext();
+  const parent = isBackgroundCompletionPurpose(params.purpose) && getDiagnosticTraceParent();
   emitTrustedDiagnosticEvent({
     type: "model.usage",
     ...(parent ? { trace: createChildDiagnosticTraceContext(parent) } : {}),

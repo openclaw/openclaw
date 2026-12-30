@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
   getActiveDiagnosticTraceContext,
   runWithDiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
@@ -15,6 +16,37 @@ import {
 } from "./diagnostic-trace-propagation.js";
 
 afterEach(resetDiagnosticTracePropagationForTest);
+
+it("keeps a dropped operation's child flags separate from caller logs and nested runs", async () => {
+  const request = createDiagnosticTraceContext();
+  const nested = createDiagnosticTraceContext();
+  const end = vi.fn();
+  let operationId: string | undefined;
+  registerDiagnosticTracePropagationBridge({
+    resolveTraceContext: (context) => ({ ...context, traceFlags: "00" }),
+    startBackgroundCompletion(context) {
+      operationId = context.spanId;
+      return end;
+    },
+  });
+  await runWithDiagnosticTraceContext(request, async () => {
+    await runWithBackgroundCompletionTrace("skill-diet", async () => {
+      expect(getActiveDiagnosticTraceContext()).toEqual(request);
+      await runWithDiagnosticTraceContext(nested, async () => {
+        expect(createDiagnosticTraceContextFromActiveScope().parentSpanId).toBe(nested.spanId);
+      });
+      expect(createDiagnosticTraceContextFromActiveScope()).toMatchObject({
+        parentSpanId: operationId,
+        traceFlags: "00",
+      });
+    });
+    expect(createDiagnosticTraceContextFromActiveScope()).toMatchObject({
+      parentSpanId: request.spanId,
+      traceFlags: "01",
+    });
+  });
+  expect(end).toHaveBeenCalledExactlyOnceWith(false);
+});
 
 it.each(["absent", "declined", "threw"] as const)(
   "preserves request correlation when background export is %s",

@@ -703,10 +703,6 @@ export function createDiagnosticsOtelService(
                 undefined,
                 { parentContext: dispatchSpans.parentContext(dispatch) ?? ROOT_CONTEXT },
               );
-              if (!span.isRecording()) {
-                span.end();
-                return undefined;
-              }
               diagnosticsTrace.activeTrustedSpans.set(spanId, span);
               if (purpose === "skill-workshop-review") {
                 diagnosticsTrace.trackReview(span, context);

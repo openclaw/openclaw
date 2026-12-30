@@ -757,6 +757,57 @@ test("keeps request IDs on warnings when the sampler drops background spans", as
   }
 });
 
+test("does not resample attempts after a fractional sampler drops their operation", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: "http://127.0.0.1:" + port,
+    traces: true,
+    configure(fixture) {
+      fixture.config.diagnostics!.otel!.sampleRate = 0.25;
+    },
+  });
+  const roots = vi
+    .spyOn(TraceIdRatioBasedSampler.prototype, "shouldSample")
+    .mockReturnValue({ decision: SamplingDecision.RECORD_AND_SAMPLED });
+  onTestFinished(() => roots.mockRestore());
+  for (const purpose of [
+    "session-observer",
+    "session-activity-summary",
+    "conversation-label",
+    "skill-diet",
+  ] as const) {
+    roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
+    await runOtelBackgroundCompletion(purpose);
+    await waitForDiagnosticEventsDrained();
+  }
+  roots.mockReturnValueOnce({ decision: SamplingDecision.NOT_RECORD });
+  await runWithWorkshopTrace({}, "skill-workshop-review", async () => {
+    const harness = {
+      ...runBase,
+      harnessId: "openclaw",
+      trace: createDiagnosticTraceContextFromActiveScope(),
+    };
+    emit({ type: "harness.run.started", ...harness });
+    emit({ type: "harness.run.completed", ...harness, ...completed });
+  });
+  await waitForDiagnosticEventsDrained();
+  await runOtelBackgroundCompletion("skill-diet");
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  expect.soft(roots).toHaveBeenCalledTimes(6);
+  const spans = receiver.capturedSpans;
+  expect(spans.map((span) => span.name).toSorted()).toEqual([
+    "openclaw.model.usage",
+    "openclaw.model.usage",
+    "openclaw.skill_diet.run",
+  ]);
+  const diet = spans.find((span) => span.name === "openclaw.skill_diet.run");
+  expect(spans.filter((span) => span.parentSpanId === diet?.spanId)).toHaveLength(2);
+});
+
 test("exports background attempts under their run and cron delivery under its ended harness", async () => {
   const receiver = startLocalOtlpReceiver();
   const port = await receiver.listen();

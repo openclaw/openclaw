@@ -8,6 +8,7 @@ import {
   getActiveDiagnosticTraceContext,
   isValidDiagnosticTraceFlags,
   runWithDiagnosticTraceContext,
+  runWithUnsampledDiagnosticParent,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
@@ -149,7 +150,7 @@ export function runWithBackgroundCompletionTrace<T>(
   if (!observer && !end) {
     return run();
   }
-  return runWithDiagnosticTraceContext(trace, async () => {
+  const execute = async () => {
     let failed = true;
     try {
       const result = await run();
@@ -160,7 +161,11 @@ export function runWithBackgroundCompletionTrace<T>(
         end?.(failed);
       } catch {}
     }
-  });
+  };
+  const flags = end && bridge && resolveExportedTraceContext(bridge, trace)?.traceFlags;
+  return isValidDiagnosticTraceFlags(flags) && (Number.parseInt(flags, 16) & 1) === 0
+    ? runWithUnsampledDiagnosticParent(trace, flags, execute)
+    : runWithDiagnosticTraceContext(trace, execute);
 }
 
 export function hasDiagnosticTracePropagationConsumer(): boolean {
