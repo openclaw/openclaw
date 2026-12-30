@@ -24,6 +24,8 @@ export type {
 const SESSION_BRANCH_CACHE_MAX_ENTRIES = 64;
 const SESSION_BRANCH_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 
+type BranchPosition = Pick<SessionBranchSummarySnapshot, "generation" | "maxSeq" | "source">;
+
 type SessionBranchCacheEntry = SessionBranchSummarySnapshot & {
   writeToken: string | undefined;
   scopedWriteToken?: string;
@@ -181,7 +183,7 @@ export function cacheSessionBranchSummaries(
   sessionKey: string,
   writeToken: string | undefined,
   snapshot: SessionBranchSummarySnapshot,
-  sent?: SessionBranchPosition,
+  sent?: BranchPosition,
 ): void {
   if (writeToken === undefined) {
     return;
@@ -221,8 +223,6 @@ export function cacheSessionBranchSummaries(
   }
   retainBranches(cacheKey, entry);
 }
-
-type BranchPosition = Pick<SessionBranchSummarySnapshot, "generation" | "maxSeq" | "source">;
 
 function isSameTranscript(left: BranchPosition, right: BranchPosition): boolean {
   return (
@@ -265,7 +265,7 @@ export function readSessionBranchScan(
 export function advanceSessionBranchScan(
   databasePath: string,
   sessionKey: string,
-  sent: SessionBranchSummarySnapshot | SessionBranchScan | undefined,
+  sent: BranchPosition | undefined,
   scan: SessionBranchScan,
 ): SessionBranchScan {
   const key = sessionBranchCacheKey(databasePath, sessionKey);

@@ -18,7 +18,11 @@ import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 
 const BRANCH_SCAN_PART_ROWS = 5_000;
-const pendingBranchReads = new Map<string, Promise<SessionBranchSummaryReadResult>>();
+type BranchListRead = {
+  result: SessionBranchSummaryReadResult;
+  scan: ReturnType<typeof readSessionBranchScan>;
+};
+const pendingBranchReads = new Map<string, Promise<BranchListRead>>();
 
 export async function listSessionBranches(
   params: SessionBranchListParams,
@@ -68,7 +72,7 @@ export async function listSessionBranches(
       return { status: "ok", branches: cached.branches };
     }
     const key = JSON.stringify([database.path, sourceKey, writeToken]);
-    const load = async () => {
+    const load = async (): Promise<BranchListRead> => {
       const { runSessionBranchSummaryWorkerRequest } =
         await import("./session-transcript-worker-runtime.js");
       let scan = readSessionBranchScan(database.path, sourceKey);
