@@ -59,6 +59,9 @@ struct AuthenticatedControlUIDocumentTests {
         defer { fixture.stop() }
         _ = try await fixture.load()
         #expect(state.phase == .loading)
+        try await fixture.showPendingBoard()
+        try await TestWait.state("board checked") { fixture.boardWasChecked }
+        #expect(state.phase == .loading)
         try await fixture.showDesktop()
         try await TestWait.state("Desktop opens") { state.phase == .ready }
 

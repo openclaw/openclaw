@@ -18,14 +18,14 @@ final class AuthenticatedControlUIDocumentState {
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var presentationTask: Task<Void, Never>?
     @ObservationIgnored private weak var currentView: WKWebView?
-    @ObservationIgnored private var lastProgress = ContinuousClock.now
+    @ObservationIgnored private var idleSamples = 0
 
     func begin(in webView: WKWebView) {
         self.cancel()
         self.phase = .loading
         self.failureMessage = nil
         self.currentView = webView
-        self.lastProgress = .now
+        self.idleSamples = 0
         self.progressTask = Task { [weak self, weak webView] in
             var progress = 0.0
             while !Task.isCancelled {
@@ -33,10 +33,15 @@ final class AuthenticatedControlUIDocumentState {
                     try await Task.sleep(for: .seconds(1))
                 } catch { return }
                 guard !Task.isCancelled, let self, let webView else { return }
-                if webView.window?.windowScene?.activationState == .background || webView.estimatedProgress > progress {
-                    self.lastProgress = .now
+                if webView.window?.windowScene?.activationState != .foregroundActive ||
+                    webView.estimatedProgress > progress
+                {
+                    self.idleSamples = 0
                     progress = webView.estimatedProgress
-                } else if self.lastProgress.duration(to: .now) >= .seconds(15) {
+                    continue
+                }
+                self.idleSamples += 1
+                if self.idleSamples >= 15 {
                     self.phase = .slow
                     return
                 }
@@ -46,7 +51,7 @@ final class AuthenticatedControlUIDocumentState {
 
     func didFinishLoading(in webView: WKWebView) {
         guard self.currentView === webView else { return }
-        self.lastProgress = .now
+        self.idleSamples = 0
         self.presentationTask?.cancel()
         self.presentationTask = Task { [weak self, weak webView] in
             var resources = 0
@@ -61,7 +66,7 @@ final class AuthenticatedControlUIDocumentState {
                 }
                 if let count = sample?["resources"], count > resources {
                     resources = count
-                    self.lastProgress = .now
+                    self.idleSamples = 0
                 }
                 do {
                     try await Task.sleep(for: self.phase == .slow ? .seconds(2) : .milliseconds(350))
@@ -74,14 +79,15 @@ final class AuthenticatedControlUIDocumentState {
     (() => {
       const app = document.querySelector('openclaw-app');
       const recovery = document.querySelector('#openclaw-mount-fallback:not([hidden])');
-      if (recovery) return recovery.dataset.recovery === 'stopped' ? {presented: 1} : {};
+      const waiting = () => ({resources: performance.getEntriesByType('resource').length});
+      if (recovery) return recovery.dataset.recovery === 'stopped' ? {presented: 1} : waiting();
       if (!app || app.querySelector('.lazy-view-error, .connect-splash[role="alert"]')) return {presented: 1};
       const state = window.openclawControlUi?.snapshot?.();
       const loading = app.querySelector('.connect-splash--skeleton, .lazy-view-state--loading, '
         + '[data-connection-state="connecting"], [data-panel-skeleton="desktop"], '
-        + '[data-panel-skeleton="terminal"]');
+        + '[data-panel-skeleton="terminal"], [data-panel-skeleton="board"]');
       const ready = state?.ready ?? (app.innerText.trim().length > 0);
-      return ready && !loading ? {presented: 1} : {resources: performance.getEntriesByType('resource').length};
+      return ready && !loading ? {presented: 1} : waiting();
     })()
     """
 
