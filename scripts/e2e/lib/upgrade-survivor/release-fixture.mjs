@@ -13,7 +13,7 @@ const previous = {
   version: manifest.version,
   buildId: build.buildId,
   commit: build.commit,
-  schema: manifest.openclaw.schemaVersions.state,
+  schema: writtenSchemas(manifest.openclaw.schemaVersions).state,
   agentSchema: manifest.openclaw.schemaVersions.agent,
 };
 assert(previous.buildId && previous.commit, "T must carry its source/build identity");
@@ -69,6 +69,7 @@ fs.writeFileSync(
   path.join(tree, "src/state/openclaw-state-db-schema-fixture.ts"),
   `
 import type { DatabaseSync } from "node:sqlite";
+import { writtenSchemas } from "./written-schemas.mjs";
 export const fixtureUpdateMigration = {
   version: ${schema}, tables: ["fixture_update_migration", "mcp_oauth_stores"], columns: [],
   migrate(db: DatabaseSync, previousVersion: number): boolean {
