@@ -123,6 +123,60 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
 
   const toolNames = (tools: Array<{ name: string }>) => tools.map((tool) => tool.name);
 
+  it("projects plugin node offers from known routes without narrowing inherited tools", async () => {
+    const transfer = createStubTool("fixture_transfer");
+    setPluginToolMeta(transfer, {
+      pluginId: "fixture",
+      optional: false,
+      nodeToolOffer: { commands: ["fixture.fetch"], platform: "macos" },
+    });
+    const inherited = ["nodes", transfer.name];
+    const input = createInput(inherited, [createStubTool("nodes"), transfer]);
+    const context = createSessionMutationTestContext(input.attempt.config ?? {});
+    context.nodeRegistry = new NodeRegistry();
+    using catalog = vi.spyOn(nodeCatalog, "readKnownNodeCatalog");
+    const render = (bound = true) =>
+      withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: "agent:main:plugin-node-offers",
+          ...(bound ? { gatewayContextResolver: () => context } : {}),
+        },
+        () => prepare(input),
+      );
+    catalog.mockResolvedValue({ nodes: [], connectedNodes: [] });
+    const absent = await render();
+    expect(toolNames(absent.uncompactedEffectiveTools)).toEqual(["nodes"]);
+    expect(absent.absentPluginNodeOffers?.get(transfer.name)).toBe(true);
+    expect(inherited).toContain(transfer.name);
+    expect(input.preparedToolBase.cronCreatorToolAllowlist).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: transfer.name })]),
+    );
+
+    const node = { nodeId: "fixture-node", commands: ["fixture.fetch"], connected: false };
+    for (const [candidate, offered] of [
+      [{ ...node, platform: "linux" }, false],
+      [{ ...node, platform: "macOS 15" }, true],
+      [node, true],
+    ] as const) {
+      catalog.mockResolvedValue({ nodes: [candidate], connectedNodes: [] });
+      expect(toolNames((await render()).uncompactedEffectiveTools).includes(transfer.name)).toBe(
+        offered,
+      );
+    }
+    catalog.mockRejectedValue(new Error("inventory unavailable"));
+    expect(toolNames((await render()).uncompactedEffectiveTools)).toContain(transfer.name);
+    catalog.mockClear();
+    expect(toolNames((await render(false)).uncompactedEffectiveTools)).toContain(transfer.name);
+    input.attempt.sessionForkRequest = {
+      ownOutputLimit: false,
+      cachedReply: true,
+      pin: { prefix: "Pinned", tools: [transfer] },
+    };
+    expect(toolNames((await render()).uncompactedEffectiveTools)).toContain(transfer.name);
+    expect(catalog).not.toHaveBeenCalled();
+  });
+
   it("omits an absent local mobile UI route without narrowing inherited tools", async () => {
     const inherited = ["mobile_ui", "nodes"];
     const input = createInput(inherited, ["nodes", "mobile_ui"].map(createStubTool));

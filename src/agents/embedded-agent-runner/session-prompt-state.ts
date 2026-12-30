@@ -570,6 +570,7 @@ export function prepareSessionToolSurface(
   params: ToolSurfaceInput & {
     sessionId?: string;
     mobileUiUnavailable?: boolean;
+    absentPluginNodeOffers?: ReadonlyMap<string, boolean>;
     sessionToolDenylist?: string[];
     legacyRefusalAliases?: ReadonlySet<string>;
     clientTools?: ClientToolDefinition[];
@@ -629,19 +630,27 @@ export function prepareSessionToolSurface(
     }
   }
   const mobileUi = built.get(MOBILE_UI_TOOL_NAME);
-  const appendMobileUi =
-    mobileUi !== undefined &&
-    isBuiltInMobileUiTool(mobileUi) &&
-    isAgentToolExecutionAvailable(mobileUi) &&
-    !pinned?.some(({ name }) => name === mobileUi.name);
+  const isNodeOffer = (tool: AnyAgentTool) =>
+    isBuiltInMobileUiTool(tool) || Boolean(getPluginToolMeta(tool)?.nodeToolOffer);
+  const appendNodeOffers =
+    pinned &&
+    (mobileUi !== undefined || params.tools.some((tool) => getPluginToolMeta(tool)?.nodeToolOffer));
   if (
     pinned &&
     !legacy &&
-    (unverified || params.legacyRefusalAliases?.size || pending?.size || appendMobileUi)
+    (unverified || params.legacyRefusalAliases?.size || pending?.size || appendNodeOffers)
   ) {
-    const listed = new Set((recovered ?? pinned).map((tool) => tool.mcpIdentity ?? tool.name));
+    const existing = recovered ?? pinned;
+    const listed = new Set(existing.map((tool) => tool.mcpIdentity ?? tool.name));
+    const reservedNames = appendNodeOffers
+      ? normalizeReservedToolNames(existing.map((tool) => tool.name))
+      : undefined;
     for (const [identity, tool] of built) {
       if (listed.has(identity)) {
+        continue;
+      }
+      const nodeOffer = isNodeOffer(tool);
+      if (nodeOffer && reservedNames?.has(tool.name.toLowerCase())) {
         continue;
       }
       const mcp = getPluginToolMeta(tool)?.mcp;
@@ -660,7 +669,7 @@ export function prepareSessionToolSurface(
           })
         : params.legacyRefusalAliases?.has(tool.name) ||
           (pending?.has(tool.name) && !isUnverifiedMcpName(tool.name));
-      if (returning || (appendMobileUi && tool === mobileUi)) {
+      if (returning || (nodeOffer && isAgentToolExecutionAvailable(tool))) {
         (additions ??= []).push(tool);
       }
     }
@@ -795,10 +804,16 @@ export function prepareSessionToolSurface(
     };
   }
   const current = params.state.pendingToolSurface ?? known;
-  const isMobileUiPin = (pin: ToolDefinition) =>
-    pin.name === MOBILE_UI_TOOL_NAME && pin.mcpIdentity == null;
-  if (params.mobileUiUnavailable && current && pinned.some(isMobileUiPin)) {
-    pinned = pinned.filter((pin) => !isMobileUiPin(pin));
+  const isUnavailableNodePin = (pin: ToolDefinition) =>
+    pin.mcpIdentity == null &&
+    ((params.mobileUiUnavailable && pin.name === MOBILE_UI_TOOL_NAME) ||
+      params.absentPluginNodeOffers?.has(pin.name));
+  if (
+    current &&
+    (params.mobileUiUnavailable || params.absentPluginNodeOffers?.size) &&
+    pinned.some(isUnavailableNodePin)
+  ) {
+    pinned = pinned.filter((pin) => !isUnavailableNodePin(pin));
     params.state.pendingToolSurface = { ...current, tools: pinned };
   }
   const unresolved = current?.unresolvedToolNames;
