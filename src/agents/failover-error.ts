@@ -1,3 +1,4 @@
+import { readProviderResponseStatus } from "@openclaw/ai/internal/shared";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalObjectRecord,
@@ -591,7 +592,7 @@ export function describeFailoverError(err: unknown): {
     message,
     reason: resolveFailoverReasonFromError(err) ?? undefined,
     status: signal.status,
-    responseStatus: signal.status,
+    responseStatus: signal.status ?? findErrorProperty(err, readProviderResponseStatus),
     code: signal.code,
     provider: signal.provider,
   };
@@ -698,7 +699,7 @@ export function coerceToFailoverError(
         sessionId: context?.sessionId,
         lane: context?.lane,
         status,
-        responseStatus: signal.status,
+        responseStatus: signal.status ?? findErrorProperty(err, readProviderResponseStatus),
         code,
         rawError: message,
         cause: err instanceof Error ? err : undefined,

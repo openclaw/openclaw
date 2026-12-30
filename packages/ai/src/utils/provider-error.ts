@@ -124,6 +124,14 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
   return maxLength === undefined ? text : truncateField(text, maxLength);
 }
 
+export function readProviderResponseStatus(value: unknown): number | undefined {
+  const error = asOptionalRecord(value);
+  const response = asOptionalRecord(error?.response);
+  return [error?.status, error?.statusCode, response?.status, response?.statusCode].find(
+    (status): status is number => typeof status === "number" && Number.isFinite(status),
+  );
+}
+
 function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   const error = asOptionalRecord(snapshot);
   const response = asOptionalRecord(error?.response);
@@ -131,9 +139,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
     asOptionalRecord(error?.error) ??
     asOptionalRecord(response?.error) ??
     asOptionalRecord(asOptionalRecord(error?.payload)?.error);
-  const status = [error?.status, error?.statusCode, response?.status, response?.statusCode].find(
-    (value): value is number => typeof value === "number" && Number.isFinite(value),
-  );
+  const status = readProviderResponseStatus(error);
   const bodyValue =
     error?.errorBody ?? error?.body ?? response?.body ?? response?.data ?? nestedError;
   const body = stringifyField(bodyValue);

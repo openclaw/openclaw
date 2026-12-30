@@ -349,6 +349,7 @@ describe("handleEmbeddedAssistantFailure", () => {
     Object.assign(new Error(message), { code: "ECONNREFUSED", ...(status && { status }) });
   const refused = socketError("connect ECONNREFUSED 127.0.0.1:8000");
   const answered408 = socketError("connection error", 408);
+  const wrapped408 = Object.assign(socketError("connection error"), { response: { status: 408 } });
 
   it.each(
     ["thrown", "reported"].flatMap(
@@ -358,10 +359,12 @@ describe("handleEmbeddedAssistantFailure", () => {
           [path, "HTTP 408 answer", answered408, undefined, false],
           [path, "refused route before an HTTP 408 answer", refused, answered408, true],
           [path, "HTTP 408 answer before a refused route", answered408, refused, false],
+          [path, "HTTP 408 response object", wrapped408, undefined, false],
         ] as const,
     ),
   )("names only a selected route that refused the connection: %s %s", async (...row) => {
     const [path, , selected, fallback, named] = row;
+    const reported: unknown[] = [];
     const err = await runWithModelFallback({
       cfg: {},
       provider: "local",
@@ -371,18 +374,25 @@ describe("handleEmbeddedAssistantFailure", () => {
       run: async (provider, model) => {
         const error = provider === "backup" && fallback ? fallback : selected;
         if (path === "reported") {
-          await handleEmbeddedAssistantFailure(
+          const failure = await handleEmbeddedAssistantFailure(
             makeAssistantFailureInput({
               provider,
               model,
               content: [],
               ...projectProviderError(error),
             }),
-          );
+          ).catch((caught: unknown) => caught);
+          assert(failure instanceof FailoverError);
+          reported.push(failure.responseStatus);
+          throw failure;
         }
         throw error;
       },
     }).catch((error: unknown) => error);
+    const routes = fallback ? [selected, fallback] : [selected];
+    expect(reported).toEqual(
+      path === "reported" ? routes.map((error) => (error === refused ? undefined : 408)) : [],
+    );
     const reply = buildKnownAgentRunFailureReplyPayload({
       err,
       ownerTurn: true,
