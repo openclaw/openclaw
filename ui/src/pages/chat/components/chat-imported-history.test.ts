@@ -284,11 +284,7 @@ it.each([
 });
 
 it.each([
-  [
-    "warning",
-    legacyFrame("Evidence", true).trim(),
-    { idempotencyKey: importKey },
-  ],
+  ["warning", legacyFrame("Evidence", true).trim(), { idempotencyKey: importKey }],
   ["no provenance", wrap("A literal wrapper example"), {}],
   ["ordinary provenance", wrap("A literal wrapper example"), { idempotencyKey: "ordinary:user" }],
 ] as const)("preserves %s framing", (_name, content, metadata) => {

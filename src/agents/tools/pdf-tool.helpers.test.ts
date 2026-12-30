@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { parsePageRange } from "./pdf-tool.helpers.js";
+import { buildPdfExtractionContext, parsePageRange } from "./pdf-tool.helpers.js";
 
 it("sorts and deduplicates overlapping selections without false truncation", () => {
   expect(parsePageRange("5,,3-5,1-4,2-3", 5)).toEqual({

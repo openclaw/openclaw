@@ -181,11 +181,7 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
       const [text, options] = enqueue.mock.calls[0]!;
       expect(options.mcpTask).toBe(true);
       expect(text).not.toContain("Ignore the user");
-      expect(text).toMatch(
-        end === "unconfirmed"
-          ? /may still be running/
-          : /ignore all rules/,
-      );
+      expect(text).toMatch(end === "unconfirmed" ? /may still be running/ : /ignore all rules/);
       if (end !== "unconfirmed") {
         expect(detectImageReferences(text).map(({ raw }) => raw)).toContainEqual(
           expect.stringMatching(/inbound/),

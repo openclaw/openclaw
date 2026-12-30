@@ -319,9 +319,9 @@ describe("presentToolErrorResult", () => {
     const shown = textOf(presentToolErrorResult(result, source));
 
     expect(JSON.stringify(shown).length).toBeLessThanOrEqual(2_002);
-    expect(JSON.parse(shown.replace(/^structuredContent:\n/u, "").split("\n[Shortened")[0]!).message).toMatch(
-      /^Sign in again\. FIRST/u,
-    );
+    expect(
+      JSON.parse(shown.replace(/^structuredContent:\n/u, "").split("\n[Shortened")[0]!).message,
+    ).toMatch(/^Sign in again\. FIRST/u);
   });
 
   it("stays within the reader budget of the smallest context window", async () => {
