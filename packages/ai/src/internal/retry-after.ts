@@ -258,7 +258,8 @@ export function parseRetryAfterTextSeconds(
       if (unitMilliseconds === undefined) {
         return undefined;
       }
-      seconds += unitMilliseconds === 1 ? value / MS_PER_SECOND : value * (unitMilliseconds / MS_PER_SECOND);
+      seconds +=
+        unitMilliseconds === 1 ? value / MS_PER_SECOND : value * (unitMilliseconds / MS_PER_SECOND);
       remaining = remaining.slice(secondsMatch[0].length).trimStart();
       secondsMatch = RETRY_TEXT_NUMBER_RE.exec(remaining);
       if (!secondsMatch?.[2] || !RETRY_TEXT_UNIT_MS.has(secondsMatch[2].toLowerCase())) {

@@ -281,7 +281,8 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         ),
       });
       const { cron, id } = await runLearning(run);
-      const offsets = reason === "billing" ? [0, 24 * 60 * MINUTE, 48 * 60 * MINUTE] : [0, 30_000, 90_000];
+      const offsets =
+        reason === "billing" ? [0, 24 * 60 * MINUTE, 48 * 60 * MINUTE] : [0, 30_000, 90_000];
       for (const [index, offset] of offsets.entries()) {
         if (offset) {
           vi.setSystemTime(FIRST_RUN_AT + offset);
