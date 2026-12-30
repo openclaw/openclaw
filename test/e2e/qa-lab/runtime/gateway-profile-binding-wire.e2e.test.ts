@@ -41,14 +41,6 @@ async function expectOpenClawRuntime(client: SkillLibraryWireClient, key: string
   });
 }
 
-function waitForAgent(client: SkillLibraryWireClient, runId: string) {
-  return client.request(
-    "agent.wait",
-    { runId, timeoutMs: PROOF_TIMEOUT_MS },
-    PROOF_TIMEOUT_MS + 5_000,
-  );
-}
-
 async function expectHistory(
   client: SkillLibraryWireClient,
   key: string,
@@ -278,7 +270,9 @@ describe("profile binding through an authenticated child Gateway", () => {
                 expectedProfileId,
               }),
             ).resolves.toMatchObject({ runId: marker, status: "started" });
-            await expect(waitForAgent(alice, marker)).resolves.toMatchObject({ status: "ok" });
+            await expect(alice.waitForRun(marker, PROOF_TIMEOUT_MS)).resolves.toMatchObject({
+              status: "ok",
+            });
             await vi.waitFor(
               async () => {
                 const replies = (await history(alice, key)).filter(
@@ -366,7 +360,7 @@ describe("profile binding through an authenticated child Gateway", () => {
           expect(provider.requests).toHaveLength(1);
           expect(await history(reconnected, key)).toEqual(committed);
           provider.release();
-          await expect(waitForAgent(reconnected, runId)).resolves.toMatchObject({
+          await expect(reconnected.waitForRun(runId, PROOF_TIMEOUT_MS)).resolves.toMatchObject({
             status: "ok",
             runId,
           });

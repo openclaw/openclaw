@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import {
   isGatewayEventFrame,
@@ -178,6 +179,27 @@ export class SkillLibraryWireClient {
         }),
       );
     });
+  }
+
+  async waitForRun(runId: string, budgetMs: number) {
+    // A queued turn answers agent.wait immediately. Observe the same run
+    // within the original budget without resubmitting the message.
+    const deadline = performance.now() + budgetMs;
+    for (;;) {
+      const timeoutMs = Math.ceil(deadline - performance.now());
+      if (timeoutMs <= 0) {
+        throw new Error(`Run ${runId} was still queued after ${budgetMs}ms`);
+      }
+      const result = await this.request<{ status: string }>(
+        "agent.wait",
+        { runId, timeoutMs },
+        timeoutMs + 5_000,
+      );
+      if (result.status !== "pending") {
+        return result;
+      }
+      await delay(Math.min(50, Math.max(0, deadline - performance.now())));
+    }
   }
 
   waitForCloseCode(): Promise<number> {
