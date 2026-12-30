@@ -18,7 +18,10 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { compileSafeRegexDetailed } from "openclaw/plugin-sdk/security-runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  appendSessionTranscriptMessageByIdentity,
+  readVisibleSessionTranscriptMessageEntries,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedSlackAccount } from "../../accounts.js";
@@ -1882,8 +1885,13 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         user: "U1",
         ts: `${threadNumber}.000`,
       };
+      const mentionHeavyEdit = batched && editReply;
       const sibling = {
-        text: editReply ? "Use port 3000" : "also check metrics",
+        text: mentionHeavyEdit
+          ? "Use port 3000 <@UCAPTURED>"
+          : editReply
+            ? "Use port 3000"
+            : "also check metrics",
         user: "U1",
         ts: `${threadNumber}.100`,
       };
@@ -1895,7 +1903,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           content: restoreOpener
             ? "the service uses port 3000"
             : batched
-              ? `${root.text}\n${sibling.text}`
+              ? `${root.text}\n${sibling.text}${mentionHeavyEdit ? " (Alice)" : ""}`
               : root.text,
           timestamp: now,
           __openclaw: {
@@ -1945,9 +1953,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         }
         return slackReply(history.slice(0, params.limit === 1 ? 1 : history.length));
       });
-      const threadFetch: NonNullable<WebClientOptions["fetch"]> = async (_url, init) => {
+      let profileLookups = 0;
+      const threadFetch: NonNullable<WebClientOptions["fetch"]> = async (url, init) => {
         assert(typeof init?.body === "string");
         const fields = new URLSearchParams(init.body);
+        if (String(url).endsWith("/users.info")) {
+          profileLookups += 1;
+          return Response.json({
+            ok: true,
+            user: { id: fields.get("user"), profile: { display_name: "Alice" } },
+          });
+        }
         return Response.json({
           ok: true,
           ...(await replies({ limit: Number(fields.get("limit")) })),
@@ -2023,11 +2039,27 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         return;
       }
       const editedMessage = editReply ? sibling : root;
-      const editedText = editReply
-        ? "Use port 4000"
-        : restoreOpener
-          ? "the service uses port 3000"
-          : "the service uses port 4000";
+      const editedText = mentionHeavyEdit
+        ? `Use port 4000 ${Array.from({ length: 20 }, (_, index) => `<@U${100 + index}>`).join(" ")}`
+        : editReply
+          ? "Use port 4000"
+          : restoreOpener
+            ? "the service uses port 3000"
+            : "the service uses port 4000";
+      const canonicalBefore = mentionHeavyEdit
+        ? await readVisibleSessionTranscriptMessageEntries(target)
+        : undefined;
+      if (mentionHeavyEdit) {
+        const canonicalUser = canonicalBefore?.[0]?.message;
+        assert(canonicalUser?.role === "user");
+        expect(canonicalUser.content).toBe(
+          "Let us discuss the deployment\nUse port 3000 <@UCAPTURED> (Alice)",
+        );
+        expect(await ctx.resolveUserName("UCAPTURED", undefined, "cache-only")).toMatchObject({
+          name: "Alice",
+        });
+      }
+      const profileLookupsBefore = profileLookups;
       const editedEntry = { ...editedMessage, text: editedText };
       await invalidate(editedMessage.ts);
       replies.mockImplementation(async (params: { limit?: number }) =>
@@ -2051,6 +2083,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           filter?.mockRejectedValue(new Error("transcript history unavailable"));
         }
         const edited = await refreshedBody();
+        if (mentionHeavyEdit) {
+          expect(await readVisibleSessionTranscriptMessageEntries(target)).toEqual(canonicalBefore);
+          expect(profileLookups - profileLookupsBefore).toBe(0);
+          expect({
+            correctedBody: (edited ?? "").split(editedText).length - 1,
+            unchangedMember: (edited ?? "").split(root.text).length - 1,
+            capturedMention: (edited ?? "").split("<@UCAPTURED>").length - 1,
+          }).toEqual({ correctedBody: 1, unchangedMember: 0, capturedMention: 0 });
+        }
         if (restoreOpener) {
           expect(edited).toContain(sibling.text);
           expect(edited).not.toContain("port 3000");

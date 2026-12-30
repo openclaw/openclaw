@@ -376,10 +376,10 @@ export async function resolveSlackThreadContextData(params: {
         for (const entry of entries) {
           const body = readBody(entry);
           const versions = [...new Set([body, ...(previousBody ? [previousBody(entry)] : [])])];
-          const { render } = await resolveSlackUserMentions(versions, (id) =>
-            params.ctx.resolveUserName(id, params.eventScope, lookupMode),
-          );
           for (const version of versions) {
+            const { render } = await resolveSlackUserMentions([version], (id) =>
+              params.ctx.resolveUserName(id, params.eventScope, lookupMode),
+            );
             const candidate = {
               sender: entry.userId ?? entry.botId ?? "",
               messageId: entry.ts,
