@@ -661,6 +661,10 @@ export function createModelObserver(params: {
       const timing = isRecord(chunk) ? getAssistantEventTimes(chunk, observeTiming) : undefined;
       if (request.onCompletionChunk && timing) {
         state.timeToFirstByteMs ??= Math.max(0, timing.first - startedAt);
+        if (isRecord(chunk) && (chunk.type === "done" || chunk.type === "error")) {
+          state.lastStreamActivityAtMs = timing.last;
+          return;
+        }
       }
       const elapsed = observeModelResponse(
         state,

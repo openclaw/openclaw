@@ -6,6 +6,7 @@ import type {
 import {
   createAssistantMessageEventStream,
   getEventStreamCompletion,
+  setStreamTimingInterest,
 } from "@openclaw/llm-core/event-stream";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createApiRegistry, type ApiStreamFunction } from "./api-registry.js";
@@ -21,6 +22,7 @@ import {
   defaultApiRegistry,
   streamSimple as streamSimpleDefault,
 } from "./internal/default-runtime.js";
+import { providerRequestObservation } from "./provider-options.js";
 import {
   anthropicModel,
   assistantMessage,
@@ -164,6 +166,30 @@ describe("transport host installation and registry", () => {
   });
 });
 describe("runtime-owned transport host", () => {
+  it.each([false, true])(
+    "preserves the completion when its timing observer throws: rejected=%s",
+    async (rejected) => {
+      const output = createAssistantMessageEventStream();
+      const final = message("kept");
+      setStreamTimingInterest(output, true);
+      output.push({ type: "text_delta", contentIndex: 0, delta: "kept" }, 60);
+      output.end(rejected ? undefined : final);
+      const providerResult = await output.result().catch((error: unknown) => error);
+      const observe = vi.fn(() => {
+        throw new Error("diagnostic failure");
+      });
+      const options = providerRequestObservation.attach(
+        {},
+        { observeOutputTiming: true, onCompletionChunk: observe },
+      );
+      const runtime = createLlmRuntime(registryForStream(() => output));
+      const received = await runtime
+        .completeSimple(model, context, options)
+        .catch((error: unknown) => error);
+      expect(observe).toHaveBeenCalled();
+      expect(received).toBe(providerResult);
+    },
+  );
   it("shares default and scoped host policy with duplicated transport modules", async () => {
     const duplicate = (await import(
       /* @vite-ignore */ new URL("./host.ts?duplicate-host-scope", import.meta.url).href

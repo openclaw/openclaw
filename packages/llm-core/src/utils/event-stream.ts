@@ -33,7 +33,8 @@ function createStreamState(readTimingContext?: StreamTimingContext) {
       object,
       {
         result: Promise<unknown>;
-        events?: readonly (AssistantMessageEvent | undefined)[];
+        pending?: () => readonly (AssistantMessageEvent | undefined)[];
+        observe?: (event: AssistantMessageEvent) => void;
         endedAt?: number;
       }
     >(),
@@ -974,19 +975,34 @@ export function getEventStreamCompletion(stream: object): Promise<unknown> | und
   return eventStreamCompletions.get(stream)?.result;
 }
 
-export function observeCompletedStream(
+export function observeCompletionStream(
   stream: object,
-  observe: (chunk: AssistantMessageEvent) => void,
+  observe: (event: AssistantMessageEvent) => void,
 ) {
   const completion = eventStreamCompletions.get(stream);
-  if (completion?.events) {
-    for (const event of completion.events) {
-      if (event) {
-        observe(event);
-      }
+  if (!completion?.pending) {
+    return undefined;
+  }
+  const receive = (event: AssistantMessageEvent) => {
+    try {
+      observe(event);
+      return true;
+    } catch {
+      completion.observe = undefined;
+      return false;
+    }
+  };
+  setStreamTimingInterest(stream, true);
+  completion.observe = receive;
+  for (const event of completion.pending()) {
+    if (event && !receive(event)) {
+      break;
     }
   }
-  return completion?.endedAt;
+  return () => {
+    completion.observe = undefined;
+    return completion.endedAt;
+  };
 }
 
 export function bindAssistantMessageEventStream(
@@ -1198,6 +1214,9 @@ export class AssistantMessageEventStream
         });
       }
     }
+    if (!this.done && interested === true) {
+      eventStreamCompletions.get(this)?.observe?.(event);
+    }
     if (!this.done && event.type === "text_delta" && !event.partial) {
       const previous = this.queue[this.queue.length - 1];
       if (
@@ -1280,22 +1299,14 @@ export class AssistantMessageEventStream
       this.clearThinkingAppends(event.type === "done" ? event.message : event.error);
     }
     super.push(event);
-    if (this.done && interested === true) {
-      this.retainCompletion();
-    }
-  }
-
-  private retainCompletion(endedAt?: number) {
-    const completion = eventStreamCompletions.get(this);
-    if (completion && !completion.events) {
-      completion.events = this.queue;
-      completion.endedAt = endedAt;
-    }
   }
 
   override end(result?: AssistantMessage): void {
     if (!this.done && getStreamTimingInterest(this) === true) {
-      this.retainCompletion(Date.now());
+      const completion = eventStreamCompletions.get(this);
+      if (completion) {
+        completion.endedAt = Date.now();
+      }
     }
     this.clearThinkingAppends(result);
     super.end(result);
@@ -1325,6 +1336,10 @@ export class AssistantMessageEventStream
         throw new Error("Unexpected event type for final result");
       },
     );
+    const completion = eventStreamCompletions.get(this);
+    if (completion) {
+      completion.pending = () => this.queue;
+    }
     const interest = streamState.readTimingContext?.()?.observeOutputTiming;
     if (interest !== undefined) {
       setStreamTimingInterest(this, interest);

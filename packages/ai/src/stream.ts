@@ -12,7 +12,7 @@ import type {
 import {
   bindAssistantMessageEventStream,
   getEventStreamCompletion,
-  observeCompletedStream,
+  observeCompletionStream,
 } from "@openclaw/llm-core/event-stream";
 import { createApiRegistry, type ApiRegistry } from "./api-registry.js";
 import {
@@ -214,10 +214,11 @@ function createRuntime(registry: ApiRegistry, transportHost?: Partial<AiTranspor
     if (!observation?.onCompletionChunk) {
       return response.result();
     }
+    const finish = observeCompletionStream(response, observation.onCompletionChunk);
     try {
       return await response.result();
     } finally {
-      observation.completionEndAt = observeCompletedStream(response, observation.onCompletionChunk);
+      observation.completionEndAt = finish?.();
     }
   }
 

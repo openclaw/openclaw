@@ -33,6 +33,8 @@ it.each([
   "opaque result",
   "opaque ended",
   "rejected",
+  "recovered",
+  "drained",
   "end only",
   "failed",
 ] as const)("isolated completion timing: %s", async (mode) => {
@@ -111,9 +113,15 @@ it.each([
         return;
       }
       output.push(
-        failed
-          ? { type: "error", reason: "error", error: final }
-          : { type: "done", reason: "stop", message },
+        mode === "recovered"
+          ? {
+              type: "error",
+              reason: "error",
+              error: { ...message, stopReason: "error", errorMessage: "recovered" },
+            }
+          : failed
+            ? { type: "error", reason: "error", error: final }
+            : { type: "done", reason: "stop", message },
       );
     };
     if (mode !== "result driven") {
@@ -140,7 +148,14 @@ it.each([
         produce();
       }
       clock.mockReturnValue(origin + 750);
-      if (mode === "opaque result") {
+      if (mode === "drained") {
+        for await (const event of output) {
+          if (event.type === "done") {
+            expect(event.message).toBe(final);
+          }
+        }
+      }
+      if (mode === "opaque result" || mode === "recovered") {
         return final;
       }
       try {
@@ -202,7 +217,13 @@ it.each([
       expect(calls[0]).toHaveProperty("timeToFirstTokenMs", 60);
       expect(calls[0]).not.toHaveProperty("timeToFirstTokenUpperBoundMs");
     }
-    if (mode === "traced" || mode === "end only" || mode === "result driven") {
+    if (
+      mode === "traced" ||
+      mode === "end only" ||
+      mode === "result driven" ||
+      mode === "drained" ||
+      mode === "recovered"
+    ) {
       expect(calls[0]).toHaveProperty("generationDurationMs", 40);
     } else {
       expect(calls[0]).not.toHaveProperty("generationDurationMs");
