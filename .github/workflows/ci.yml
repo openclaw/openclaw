@@ -5010,7 +5010,7 @@ jobs:
       contents: read
     needs: [preflight]
     if: needs.preflight.outputs.run_schema_reader_floor == 'true'
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    continue-on-error: ${{ github.base_ref == 'main' }}
     runs-on: *shared_small_linux_runner
     timeout-minutes: 10
     env:

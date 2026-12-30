@@ -1132,7 +1132,7 @@ includes a maintainer who merged `main` into the branch. Bots cannot approve. If
 GitHub does not return every commit, or cannot link a commit identity to an
 account, nobody can approve until the commits are corrected.
 
-On PRs, the job does not fail the native CI gate; this review decides instead,
+On PRs to `main`, the job does not fail the native CI gate; this review decides instead,
 and the combined `openclaw/ci-gate` status stays red until approval. Other CI
 failures still block. An exact-head release-gate run does not run the job, so it
 needs approval when a watched file changed.

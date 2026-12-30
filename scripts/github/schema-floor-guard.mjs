@@ -29,14 +29,11 @@ function code(value) {
 }
 
 function floorResult(job, runConclusion) {
-  const failed = job?.steps?.filter((step) => step.conclusion === "failure") ?? [];
-  if (
-    ["success", "failure"].includes(job?.conclusion) &&
-    failed.some((step) => step.name === checkStep)
-  ) {
+  const check = job?.steps?.find((step) => step.name === checkStep)?.conclusion;
+  if (["success", "failure"].includes(job?.conclusion) && check === "failure") {
     return "failure";
   }
-  if (job?.conclusion === "success" && failed.length === 0) {
+  if (job?.conclusion === "success" && check === "success") {
     return "success";
   }
   return (!job || job.conclusion === "skipped") && ["success", "failure"].includes(runConclusion)

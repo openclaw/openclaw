@@ -2453,6 +2453,11 @@ describe("combined security review entry point", () => {
     html_url: "https://github.com/openclaw/openclaw/actions/runs/10/job/61",
     steps: [{ name: "Check reader floors", conclusion: "failure" }],
   };
+  const passedJob = {
+    ...floorJob,
+    conclusion: "success",
+    steps: [{ name: "Check reader floors", conclusion: "success" }],
+  };
   const floorNotice = {
     id: 70,
     user: { login: "github-actions[bot]", type: "Bot" },
@@ -2558,7 +2563,12 @@ describe("combined security review entry point", () => {
   });
 
   it.each([
-    { name: "passed", job: { ...floorJob, conclusion: "success", steps: [] }, floor: "success" },
+    { name: "passed", job: passedJob, floor: "success" },
+    {
+      name: "passed without the check step",
+      job: { ...passedJob, steps: [{ name: "Checkout", conclusion: "success" }] },
+      floor: "failure",
+    },
     { name: "failed", job: floorJob, floor: "pending" },
     {
       name: "passed with a failed step",
@@ -2603,7 +2613,7 @@ describe("combined security review entry point", () => {
   });
 
   it("requires approval for an edit of the check even when its job passed", () => {
-    const job = { ...floorJob, conclusion: "success", steps: [] };
+    const job = passedJob;
     const filenames = [checkFile];
     const { notice } = expectFloor({ filenames, job }, "pending", "failure");
     expect(notice).toContain(checkFile);
