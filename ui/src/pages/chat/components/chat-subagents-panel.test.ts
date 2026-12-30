@@ -1341,7 +1341,7 @@ it.each(["complete roster", "parent event"])(
         reason: "patch",
         ts: Date.now(),
       });
-    } else
+    } else {
       for (const subagentView of ["working", "finished"] as const) {
         await f.sessions.refreshList({
           ...childSessionListQuery("global", subagentView === "finished" ? 10 : 100),
@@ -1350,6 +1350,7 @@ it.each(["complete roster", "parent event"])(
           force: true,
         });
       }
+    }
     await waitForSolid(() => {
       expect(f.find(recoveryButtons)).toBeNull();
       expect(f.find(openSelector(false))?.textContent).toContain(visible.label);
