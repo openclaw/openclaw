@@ -46,7 +46,7 @@ export function splitColumnWidths(
   }
   const content = Math.max(0, total - Math.max(0, options.dividers ?? 0));
   const minWidth = Math.min(options.minWidth ?? SPLIT_COLUMN_MIN_WIDTH_PX, total);
-  const widths = new Array<number>(weights.length).fill(0);
+  const widths = Array.from({ length: weights.length }, () => 0);
   let remaining = content;
   let free = splitWeights(weights).map((weight, index) => ({ index, weight }));
   while (free.length > 0) {
