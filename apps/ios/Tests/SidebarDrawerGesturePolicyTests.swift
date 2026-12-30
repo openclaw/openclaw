@@ -166,6 +166,11 @@ struct SidebarDrawerGesturePolicyTests {
         #expect(action.currentAccessibilityLabel.text == Text("Show Sidebar"))
         presentation.isPresented = true
         #expect(action.isShown == staysShown)
+        #expect(!action.usesSplitRail)
+        var split = action
+        split.drawerPresentation = nil
+        #expect(split.usesSplitRail == staysShown)
+        #expect(split.isShown)
         #expect(action.currentAccessibilityLabel.text == RootTabs.sidebarHideLabel.text)
     }
 

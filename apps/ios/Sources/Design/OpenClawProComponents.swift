@@ -171,6 +171,10 @@ struct OpenClawSidebarHeaderAction {
     var hasApprovalAttention = false
     let action: () -> Void
 
+    var usesSplitRail: Bool {
+        self.sideRail != nil && self.drawerPresentation == nil
+    }
+
     /// Read only in the button to avoid rebuilding the destination or its toolbar.
     var isShown: Bool {
         self.sideRail != nil || self.drawerPresentation?.isPresented != true
@@ -228,14 +232,23 @@ struct OpenClawSidebarControlButton: View {
     }
 
     var body: some View {
-        self.identified(self.button.buttonStyle(.plain))
-            .glassEffect(.regular.interactive(), in: Circle())
-            .opacity(self.action.isShown ? 1 : 0)
+        self.control
             .onGeometryChange(for: CGFloat?.self) { [measuresTop = self.action.sideRail != nil] proxy in
                 measuresTop ? proxy.frame(in: .global).minY : nil
             } action: { top in
                 if let top { self.action.sideRail?.menuButtonTop = top }
             }
+    }
+
+    @ViewBuilder
+    private var control: some View {
+        if self.action.usesSplitRail {
+            self.identified(self.button)
+        } else {
+            self.identified(self.button.buttonStyle(.plain))
+                .glassEffect(.regular.interactive(), in: Circle())
+                .opacity(self.action.isShown ? 1 : 0)
+        }
     }
 
     private var button: some View {
@@ -290,7 +303,15 @@ struct OpenClawSidebarToolbarItem: ToolbarContent {
     @ToolbarContentBuilder
     var body: some ToolbarContent {
         if #available(iOS 27.1, *) {
-            self.item.axisBehavior(.verticalPreferred).visibilityPriority(.high)
+            if self.action.usesSplitRail {
+                ToolbarItem(placement: self.placement) {
+                    OpenClawSidebarControlButton(action: self.action)
+                }
+                .axisBehavior(.verticalPreferred)
+                .visibilityPriority(.high)
+            } else {
+                self.item.axisBehavior(.verticalPreferred).visibilityPriority(.high)
+            }
         } else {
             self.item
         }

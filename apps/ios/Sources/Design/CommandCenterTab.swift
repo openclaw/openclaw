@@ -303,7 +303,7 @@ struct CommandSessionsScreen: View {
                 }
                 .axisBehavior(.verticalPreferred)
                 .sharedBackgroundVisibility(.hidden)
-                if let action = self.headerSidebarAction, action.drawerPresentation == nil,
+                if let action = self.headerSidebarAction, action.usesSplitRail,
                    action.sideRail?.isSettledPresented == false
                 {
                     ToolbarItem(placement: .topBarTrailing) {
