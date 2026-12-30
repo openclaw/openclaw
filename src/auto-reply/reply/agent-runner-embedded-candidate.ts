@@ -137,6 +137,7 @@ export async function runEmbeddedFallbackCandidate(
         beforeRecoveryCompaction: async ({
           preflightAdmission,
           onlyAccount,
+          servedSpeed,
           reuseChatPrompt,
           ...recovery
         }) => {
@@ -164,6 +165,7 @@ export async function runEmbeddedFallbackCandidate(
             recoveryContextTokenBudget: recovery.contextTokenBudget,
             preflightAdmission,
             onlyAccount,
+            servedSpeed,
             reuseChatPrompt,
             defaultModel: recovery.model,
             resolvedVerboseLevel: turn.resolvedVerboseLevel,
