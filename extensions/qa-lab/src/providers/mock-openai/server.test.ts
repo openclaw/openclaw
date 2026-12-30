@@ -4660,7 +4660,21 @@ describe("qa mock openai server", () => {
     await openAiReply(server, userInputs(first, old), options);
     const previous = await read(primary, "bbbbbbbb-2222");
     await openAiReply(server, userInputs(primary, previous), options);
-    const current = await read(followup, "cccccccc-3333", alternate);
+    const alt = { ...options, model: alternate };
+    const pending = findToolCall(await respondOpenAi(server, followup, alt), "read");
+    for (const tail of [
+      [pending, previous],
+      [previous, pending],
+    ]) {
+      const response = await respondOpenAi(
+        server,
+        userInputs(first, old, primary, previous, followup, ...tail),
+        alt,
+      );
+      expectNoTool(response);
+      expect(outputText(response)).toBe("");
+    }
+    const current = toolResult(callIdOf(pending, "read"), "Read code: cccccccc-3333");
     for (const results of [
       [current, old],
       [old, current],
@@ -4993,6 +5007,47 @@ describe("qa mock openai server", () => {
           expectNoTool(response);
           expect(outputText(response)).toBe(ok ? "" : "The previous reply could not be delivered.");
         }
+      }
+      for (const scenario of [
+        { native: false, wait: false, status: "failed" },
+        { native: false, wait: true, status: "completed" },
+        { native: true, wait: false, status: "failed" },
+        { native: true, wait: true, status: "terminated" },
+        { native: true, wait: false, status: "completed" },
+      ]) {
+        const { native, wait, status } = scenario;
+        const session = {
+          ...options,
+          instructions: "## Messaging\n### message tool",
+          tools: native ? NATIVE_CODE_MODE_TOOLS : CODE_MODE_TOOLS,
+          client_metadata: { session_id: "send-" + [native, wait, status].join("-") },
+        };
+        const exec = outputItem(await respondOpenAi(server, retry(answer), session));
+        const id = callIdOf(exec, "exec");
+        const respondTo = (output: unknown, pollId?: string) => {
+          const receipt = toolResult(pollId ?? id, output);
+          return respondOpenAi(
+            server,
+            [native && !pollId ? { ...receipt, type: "custom_tool_call_output" } : receipt],
+            session,
+          );
+        };
+        const running = native
+          ? "Script running with cell ID sending\nOutput:\n"
+          : JSON.stringify({ status: "waiting", runId: "sending" });
+        const pollId = wait
+          ? callIdOf(findToolCall(await respondTo(running), "wait"), "wait")
+          : undefined;
+        const ok = status === "completed";
+        const output = native
+          ? [
+              textBlock(`Script ${status}\nWall time 0.1 seconds\nOutput:\n`),
+              textBlock(ok ? '{"ok":true}' : "delivery unavailable"),
+            ]
+          : completedResult({ ok });
+        const response = await respondTo(output, pollId);
+        expectNoTool(response);
+        expect(outputText(response)).toBe(ok ? "" : "The previous reply could not be delivered.");
       }
       expect(await openAiReply(server, result('{"ok":true}'), options)).toBe("");
       expect(await openAiReply(server, result('{"ok":false}'), options)).toBe(

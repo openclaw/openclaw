@@ -599,36 +599,39 @@ export function readToolTurn(
             splitMockConversationContext(extractInputText(input[start - 1]?.content)).current,
           ),
         ));
-  if (!unanchored && (!call || input.lastIndexOf(call) >= start) && !lastPlan?.retired) {
-    if (lastPlan?.plannedToolName === "read" && lastPlan.cursor !== undefined) {
-      let selected = output;
-      let cursor = lastPlan.cursor;
-      for (let i = end - 1; i >= start; i--) {
-        const candidate = input[i];
-        if (!candidate || !isResponsesToolCallOutput(candidate)) {
-          continue;
-        }
-        const plan = findPlan?.(readToolOutputCallId(candidate));
-        if (
-          plan?.plannedToolName === "read" &&
-          !plan.retired &&
-          plan.cursor !== undefined &&
-          plan.cursor > cursor &&
-          plan.plannedToolArgs?.path === lastPlan.plannedToolArgs?.path
-        ) {
-          selected = candidate;
-          cursor = plan.cursor;
-        }
-      }
-      return { output: selected };
+  const selectRead = (receipt: ResponsesInputItem, last: ReturnType<FindMockToolPlan>) => {
+    if (last?.plannedToolName !== "read" || last.cursor === undefined) {
+      return { output: receipt };
     }
-    return { output };
+    let selected = receipt;
+    let cursor = last.cursor;
+    for (let i = end - 1; i >= start; i--) {
+      const candidate = input[i];
+      if (!candidate || !isResponsesToolCallOutput(candidate)) {
+        continue;
+      }
+      const plan = findPlan?.(readToolOutputCallId(candidate));
+      if (
+        plan?.plannedToolName === "read" &&
+        !plan.retired &&
+        plan.cursor !== undefined &&
+        plan.cursor > cursor &&
+        plan.plannedToolArgs?.path === last.plannedToolArgs?.path
+      ) {
+        selected = candidate;
+        cursor = plan.cursor;
+      }
+    }
+    return { output: selected };
+  };
+  if (!unanchored && (!call || input.lastIndexOf(call) >= start) && !lastPlan?.retired) {
+    return selectRead(output, lastPlan);
   }
 
   const calls = new Map<string, ResponsesInputItem>();
   let current: ResponsesInputItem | undefined;
   let activeCall: ResponsesInputItem | undefined;
-  for (const item of input.slice(start, end)) {
+  for (const item of input.slice(start)) {
     if (
       (item.type === "function_call" || item.type === "custom_tool_call") &&
       typeof item.call_id === "string"
@@ -638,7 +641,7 @@ export function readToolTurn(
       if (plan && !plan.retired) {
         activeCall = item;
       }
-    } else if (isResponsesToolCallOutput(item)) {
+    } else if (item !== output && isResponsesToolCallOutput(item)) {
       const id = readToolOutputCallId(item);
       const plan = findPlan?.(id);
       const base = baseCallId(id);
@@ -652,7 +655,7 @@ export function readToolTurn(
     }
   }
   return current
-    ? { output: current }
+    ? selectRead(current, findPlan?.(readToolOutputCallId(current)))
     : { output, activeCall: unanchored ? undefined : activeCall };
 }
 

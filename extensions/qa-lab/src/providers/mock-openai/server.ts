@@ -1829,11 +1829,7 @@ async function buildResponsesPayload(
         })))
   ) {
     return buildAssistantEvents(
-      options.completion.toolOutputStructuredError ||
-        toolJson?.ok === false ||
-        hasToolErrorOutput(toolJson, toolOutput)
-        ? "The previous reply could not be delivered."
-        : "",
+      options.completion.messageFailed ? "The previous reply could not be delivered." : "",
     );
   }
   if (retryingRead && requestedReadPath(readPrompt, providerVariant)) {
@@ -2454,8 +2450,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (plan.plannedToolName === "write" && task.compactionRetry === "active") {
         task.write = plan;
       } else if (plan.plannedWireToolName === "exec") {
-        task.exec =
-          plan.plannedToolName === "read" ? { ...plan, cursor: recorded.cursor, readReply } : plan;
+        task.exec = { ...plan, cursor: recorded.cursor, readReply: task.issued.get(recorded) };
       } else if (plan.plannedToolName === "wait" && root && !replay) {
         if (task.waits.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.waits.shift();

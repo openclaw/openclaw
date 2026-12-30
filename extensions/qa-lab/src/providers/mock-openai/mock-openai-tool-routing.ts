@@ -870,6 +870,7 @@ export function readScenarioToolCompletion(
   const receipts = new Map<string, ResponsesInputItem>();
   const completedCalls = new Map<string, ResponsesInputItem>();
   const conflictingEcho = Boolean(
+    (activeCall && plan?.retired) ||
     (wait !== undefined && (plan?.retired || !wait.target || (!plan && !currentCall))) ||
     conflictsWithWaitTarget(wait, chain?.args) ||
     recovered === null ||
@@ -960,6 +961,11 @@ export function readScenarioToolCompletion(
     scenarioToolOutput,
     toolJson,
     writeState,
+    messageFailed:
+      completedToolName === "message" &&
+      (readToolOutputState(output, rawToolOutput, completedToolName) === "failed" ||
+        toolJson?.ok === false ||
+        hasToolErrorOutput(toolJson, toolOutput)),
     readState:
       completedToolName === "read"
         ? readToolOutputState(output, rawToolOutput, completedToolName)
