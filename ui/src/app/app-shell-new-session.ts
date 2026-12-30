@@ -41,10 +41,15 @@ export function openShellNewSession(
   ) {
     return false;
   }
+  const agentId = context.agentSelection.state.selectedId ?? "";
+  const outlet = host.routeOutlet;
+  if (source !== "shortcut" || !outlet) {
+    host.shellNavigation.openNewSession(agentId);
+    return true;
+  }
   const previousFocus = document.activeElement;
-  const focusDraft = () => {
-    const outlet = host.routeOutlet;
-    void outlet?.settlePresentation().then((settled) => {
+  host.shellNavigation.openNewSession(agentId, undefined, () => {
+    void outlet.settlePresentation().then((settled) => {
       if (
         settled &&
         host.routeOutlet === outlet &&
@@ -54,11 +59,6 @@ export function openShellNewSession(
         outlet.renderedElement?.("openclaw-new-session-page")?.focusComposer();
       }
     });
-  };
-  host.shellNavigation.openNewSession(
-    context.agentSelection.state.selectedId ?? "",
-    undefined,
-    source === "shortcut" ? focusDraft : undefined,
-  );
+  });
   return true;
 }

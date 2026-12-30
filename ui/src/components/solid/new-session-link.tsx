@@ -79,6 +79,7 @@ const NewSessionLink = renderNewSessionLink;
 
 export function ContextNewSessionAction(props: {
   context: ApplicationContext;
+  onNavigate?: () => void;
   class: string;
   agentId?: string;
   label?: string;
@@ -107,6 +108,7 @@ export function ContextNewSessionAction(props: {
   const onOpen = (id: string) => {
     if (readAccess().allowed) {
       props.context.navigate("new-session", { search: newSessionSearch(id) });
+      props.onNavigate?.();
     }
   };
   return (

@@ -80,6 +80,24 @@ suite.define(() => {
     });
   });
 
+  it.each(["drawer", "header"])("returns mobile %s link focus to main content", async (source) => {
+    await suite.withPage({ ...mobile, isMobile: true, userAgent: "iPhone" }, async ({ page }) => {
+      await installScenario(page, undefined, true);
+      await page.goto(suite.server.baseUrl + "sessions");
+      if (source === "drawer") {
+        await navigationDrawerToggle(page).tap();
+        await waitForMobileSidebarDrawerOpen(page);
+      }
+      const selector =
+        source === "drawer"
+          ? ".sidebar-session-toolbar .sidebar-new-session"
+          : ".header-new-session";
+      await page.locator(selector).press("Enter");
+      await page.locator(".new-session-page__message").waitFor();
+      await page.locator("#control-ui-main:focus").waitFor();
+    });
+  });
+
   it("focuses a cold New Session opened by an iPad keyboard shortcut", async () => {
     await suite.withPage(
       { ...mobile, viewport: { width: 951, height: 585 }, isMobile: true, userAgent: "iPad" },
