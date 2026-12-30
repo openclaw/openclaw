@@ -425,6 +425,9 @@ export class SessionManagerEntries extends SessionManagerAppend {
   }
 
   async appendLabelChangeAsync(targetId: string, label: string | undefined): Promise<string> {
+    if (!this.byId.has(targetId)) {
+      await this[sessionManagerRestoreReplacedMessages]();
+    }
     const entry: LabelEntry = this.createEntry({
       type: "label",
       targetId,
@@ -438,6 +441,9 @@ export class SessionManagerEntries extends SessionManagerAppend {
   appendLabelChange(targetId: string, label: string | undefined): string {
     prepareSessionManagerSync("appendLabelChange", this.persistenceTarget, this);
     this.assertTranscriptViewAvailable();
+    if (!this.byId.has(targetId)) {
+      this.restoreReplacedMessagesSync();
+    }
     if (!this.byId.has(targetId)) {
       throw new Error(`Entry ${targetId} not found`);
     }

@@ -989,7 +989,7 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
     ).toEqual(["beyond", "replaced", "kept", "rewritten"]);
   });
 
-  it.each(["branchAsync", "branch", "branch summary", "rewrite kept", "rewrite replaced"])(
+  it.each(["branchAsync", "branch", "branch summary", "rewrite kept", "rewrite replaced", "label"])(
     "finds after later messages what it held: %s",
     async (kind) => {
       const { directory, target } = await persistedTarget("later-messages");
@@ -1025,6 +1025,12 @@ describe("rewriteTranscriptEntriesInSessionManager", () => {
             : ["beyond", "rewritten", "kept"],
         );
         expect(texts).toHaveLength(11);
+        return;
+      }
+      if (kind === "label") {
+        await bounded.appendLabelChangeAsync(ids[1]!, "noted");
+        const reopened = await SessionManager.openAsync(target, directory);
+        expect(reopened.getLabel(ids[1]!)).toBe("noted");
         return;
       }
       if (kind === "branchAsync") {
