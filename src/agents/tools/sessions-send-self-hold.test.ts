@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
@@ -435,6 +436,181 @@ it.each([
         resolve.mockRestore();
         timeout.mockRestore();
         subagentRuns.delete("paused-resume");
+      }
+    }),
+);
+
+it.each(["spent", "unspent", "uncapped"] as const)(
+  "keeps one queued self-send on its original task over a held reload (%s)",
+  async (budget) =>
+    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const { prepareLaunchTurn, reserveTaskLaunch } =
+        await import("../subagents/spawn/subagent-launch-budget.js");
+      const { createHostedConversationTools } = await import("./conversation-tools.js");
+      const config: OpenClawConfig = {
+        agents: {
+          ownership: "explicit",
+          entries: { main: {} },
+          defaults: { subagents: budget === "uncapped" ? {} : { maxLaunchesPerTask: 1 } },
+        },
+        tools: { sessions: { visibility: "all" } },
+      };
+      setRuntimeConfigSnapshot(config);
+      setActivePluginRegistry(createSessionConversationTestRegistry());
+      const source = {
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:self",
+        sessionId: "self",
+      };
+      const runId = "original";
+      const other = "independent";
+      await replaceSessionEntry(source, { sessionId: source.sessionId, updatedAt: 1 });
+      const read = () => loadSessionEntry(source);
+      const launch = (turnId: string, requestId: string) =>
+        reserveTaskLaunch({ ...source, entry: read(), limit: 1, turnId, requestId });
+      const spend = async (turnId: string, taskId: string) => {
+        const slot = await launch(turnId, "first");
+        assert("origin" in slot);
+        expect(slot.origin.taskId).toBe(taskId);
+        slot.dispatch();
+      };
+      await spend(other, other);
+      if (budget !== "uncapped") {
+        await prepareLaunchTurn({ ...source, runId, userTurn: true });
+      }
+      if (budget === "spent") {
+        await spend(runId, runId);
+      }
+      const before = read()?.$subagentTaskLaunches;
+      const instance = new PluginInstance("self-held-plugin");
+      const consumer = instance.retainConsumer();
+      const settled = createDeferred<PluginReplacementOutcome>();
+      const release = instance.reserveReplacement({
+        operationId: "reload",
+        settled: settled.promise,
+      });
+      const handle = createEmbeddedRunHandle({ runId });
+      const operation = registerTestEmbeddedRun(
+        source.sessionId,
+        handle,
+        source.sessionKey,
+        undefined,
+        source.agentId,
+      );
+      const caller = {
+        agentId: source.agentId,
+        sessionKey: source.sessionKey,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      };
+      const scope = { signal: new AbortController().signal, assertCurrent() {} };
+      const handoffs = vi
+        .spyOn(handoff, "handoffSessionTool")
+        .mockResolvedValue(jsonResult({ status: "started", async: true }));
+      const resolve = vi
+        .spyOn(gateway, "callAgentToolGatewayRequest")
+        .mockResolvedValue({ key: source.sessionKey, agentId: source.agentId });
+      const reply = vi
+        .spyOn(await import("./sessions-send-tool.a2a.js"), "runSessionsSendA2AFlow")
+        .mockResolvedValue(undefined);
+      const attempts: string[] = [];
+      const dispatch = vi
+        .spyOn(delivery, "callSessionsSendGateway")
+        .mockImplementation(async ({ params }) => {
+          assert(isRecord(params) && typeof params.idempotencyKey === "string");
+          attempts.push(params.idempotencyKey);
+          try {
+            assertPreparedModelRuntimeAdmissionCanWait();
+          } catch (error) {
+            await refuseSelfHeldAdmission(error);
+            throw error;
+          }
+          return { status: "accepted", runId: params.idempotencyKey };
+        });
+      try {
+        const tool = createHostedConversationTools(
+          {
+            agentSessionKey: source.sessionKey,
+            sessionId: source.sessionId,
+            runId,
+            config,
+            onYield: vi.fn(),
+          },
+          source.agentId,
+          config,
+        ).find((item) => item.name === "sessions_send");
+        assert(tool);
+        const result = await withGatewayToolCallerIdentity(caller, () =>
+          consumer.run(() =>
+            tool.execute(other, {
+              sessionKey: source.sessionKey,
+              message: "continue",
+              mode: "followup",
+              timeoutSeconds: 0,
+            }),
+          ),
+        );
+        expect(result.details).toMatchObject({
+          status: "started",
+          retained: { acceptance: "not_accepted" },
+        });
+        const [queued] = attempts;
+        assert(queued);
+        expect(result.details).toMatchObject({ runId: queued });
+        expect(queued).not.toBe(other);
+        expect(handoffs).toHaveBeenCalledOnce();
+        const replaySend = handoffs.mock.calls[0]?.[0].run;
+        assert(replaySend);
+        release();
+        consumer.release();
+        settled.resolve({ kind: "applied", committed: true, unavailablePluginIds: [] });
+        clearTestEmbeddedRun(source.sessionId, handle, source.sessionKey);
+        await operation.ownerSettlement;
+        const replay = await withGatewayToolCallerIdentity(caller, () => replaySend(scope));
+        expect(replay).toMatchObject({
+          outcomes: [
+            {
+              status: "accepted",
+              runId: queued,
+              targetDisposition: "queued",
+              delivery: { status: "pending" },
+            },
+          ],
+        });
+        expect(attempts).toEqual([queued, queued]);
+        expect(read()?.$subagentTaskLaunches).toEqual(before);
+        expect(subagentRuns.has(queued)).toBe(false);
+        if (budget === "uncapped") {
+          expect(read()?.$subagentLaunchTurns).toBeUndefined();
+          return;
+        }
+        expect(read()?.$subagentLaunchTurns).toMatchObject([
+          { runId: queued, origin: { taskId: runId } },
+        ]);
+        if (budget === "unspent") {
+          await spend(queued, runId);
+        }
+        for (const turn of [queued, runId, other]) {
+          expect(await launch(turn, "extra")).toEqual({
+            error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+          });
+        }
+        expect(
+          read()?.$subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+        ).toEqual([
+          [other, 1],
+          [runId, 1],
+        ]);
+      } finally {
+        release();
+        consumer.release();
+        settled.resolve({ kind: "failed", committed: false, unavailablePluginIds: [] });
+        clearTestEmbeddedRun(source.sessionId, handle, source.sessionKey);
+        await Promise.all([operation.ownerSettlement, instance.dispose()]);
+        dispatch.mockRestore();
+        resolve.mockRestore();
+        handoffs.mockRestore();
+        reply.mockRestore();
       }
     }),
 );

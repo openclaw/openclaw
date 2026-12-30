@@ -15,6 +15,7 @@ import type { FollowupRequest } from "../subagents/completion/session-followup-c
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
+import type { LaunchBinding } from "../subagents/spawn/subagent-launch-budget.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   getInProcessGatewayToolContext,
@@ -109,6 +110,7 @@ export async function dispatchSessionsSendFollowup(
     persistentChildAccess?: boolean;
     nativeChild: boolean;
     nativePeer?: boolean;
+    retainedSelfLaunch?: LaunchBinding;
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
@@ -139,8 +141,8 @@ export async function dispatchSessionsSendFollowup(
   const { agentId, canonicalKey: sessionKey } = params.sessionStoreTarget;
   const sameSession =
     options.requesterAgentId === agentId && options.requesterSessionKey === sessionKey;
-  const requiresTaskBinding =
-    (options.ownChild && options.nativeChild) || (options.nativePeer && sameSession);
+  const nativeSelf = options.nativePeer && sameSession;
+  const requiresTaskBinding = (options.ownChild && options.nativeChild) || nativeSelf;
   const peer =
     options.nativePeer &&
     !sameSession &&
@@ -151,6 +153,7 @@ export async function dispatchSessionsSendFollowup(
       ? options.targetSession
       : undefined;
   let launch: Pick<SubagentRunRecord, "launchOrigin" | "restrictedLaunchOrigin"> | undefined;
+  let selfLaunch = nativeSelf ? options.retainedSelfLaunch : undefined;
   let restriction: SessionSendLaunchRestriction | undefined;
   if (
     !("ok" in active) &&
@@ -163,31 +166,33 @@ export async function dispatchSessionsSendFollowup(
     const missingTask = sameSession
       ? "Self-send requires its original task session."
       : "Child followup requires its original task session.";
-    if (!sender || !options.targetSession || !options.requesterTurnRunId) {
+    if (!sender || !options.targetSession || (!options.requesterTurnRunId && !selfLaunch)) {
       throw new Error(missingTask);
     }
     const { bindContinuationTurn, prepareLaunchContinuation } =
       await import("../subagents/spawn/subagent-launch-budget.js");
     params.assertSendCurrent?.();
-    const prepared = await prepareLaunchContinuation({
-      agentId: options.requesterAgentId,
-      sessionKey: options.requesterSessionKey,
-      sessionId: sender.sessionId,
-      storePath: options.requesterSession?.storePath,
-      runId: options.requesterTurnRunId,
-      liveRestriction: () =>
-        readRpcSourceLaunchRestriction(
-          options.requesterTurnRunId,
-          {
-            agentId: options.requesterAgentId,
-            sessionKey: options.requesterSessionKey,
-            sessionId: sender.sessionId,
-          },
-          instance,
-          caller?.gatewayContextResolver,
-        ),
-      sharedWith: peer ? { agentId, sessionKey, entry: peer } : undefined,
-    });
+    const prepared = options.requesterTurnRunId
+      ? await prepareLaunchContinuation({
+          agentId: options.requesterAgentId,
+          sessionKey: options.requesterSessionKey,
+          sessionId: sender.sessionId,
+          storePath: options.requesterSession?.storePath,
+          runId: options.requesterTurnRunId,
+          liveRestriction: () =>
+            readRpcSourceLaunchRestriction(
+              options.requesterTurnRunId,
+              {
+                agentId: options.requesterAgentId,
+                sessionKey: options.requesterSessionKey,
+                sessionId: sender.sessionId,
+              },
+              instance,
+              caller?.gatewayContextResolver,
+            ),
+          sharedWith: peer ? { agentId, sessionKey, entry: peer } : undefined,
+        })
+      : selfLaunch;
     if (prepared === undefined && requiresTaskBinding) {
       throw new Error(missingTask);
     }
@@ -205,6 +210,9 @@ export async function dispatchSessionsSendFollowup(
         runId: params.runId,
       });
       const related = prepared.origin ?? prepared.restrictedOrigin;
+      if (nativeSelf) {
+        selfLaunch = bound ? prepared : { origin: null, restrictedOrigin: related };
+      }
       if (!bound && related) {
         restriction = { runId: params.runId, target, origin: related };
       }
@@ -387,5 +395,6 @@ export async function dispatchSessionsSendFollowup(
     start,
     completion,
     registryCompletion: Boolean(start.ok && completionTurn),
+    selfLaunch: !start.ok && start.selfHeld ? selfLaunch : undefined,
   };
 }

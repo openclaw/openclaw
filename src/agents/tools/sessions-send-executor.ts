@@ -800,15 +800,14 @@ export async function executeSessionsSend(
             requesterChannel: opts?.agentChannel,
           },
         });
-        const { start, completion, registryCompletion } = await dispatchSessionsSendFollowup(
-          startParams,
-          replyContext,
-          {
+        const { start, completion, registryCompletion, selfLaunch } =
+          await dispatchSessionsSendFollowup(startParams, replyContext, {
             message,
             ownChild,
             persistentChildAccess,
             nativeChild,
             nativePeer: !ownChild && !targetAcpMeta,
+            retainedSelfLaunch: opts.retainedReplay?.selfLaunch,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,
@@ -819,10 +818,9 @@ export async function executeSessionsSend(
             targetStorePath: targetSession.readSource?.path ?? targetSession.storePath,
             targetSession: targetSessionEntry,
             withRequesterAuthority,
-          },
-        );
+          });
         if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
-          return retainedSend(start.selfHeld, "followup");
+          return retainedSend(start.selfHeld, "followup", selfLaunch);
         }
         onAdmissionComplete();
         return await finishSessionsSendReply({

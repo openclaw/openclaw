@@ -143,7 +143,7 @@ type LaunchEntry = Pick<
   "sessionId" | "$subagentLaunchTurns" | "$subagentTaskLaunches" | "$subagentLaunchHistoryPruned"
 >;
 
-type LaunchBinding = Pick<
+export type LaunchBinding = Pick<
   NonNullable<LaunchEntry["$subagentLaunchTurns"]>[number],
   "origin" | "restrictedOrigin"
 >;
