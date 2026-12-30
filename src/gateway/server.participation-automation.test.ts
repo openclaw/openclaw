@@ -41,11 +41,11 @@ it.each(["isolated", "current"] as const)(
         let tools: string[] = [];
         const turns: string[] = [];
         const text = (response: ServerResponse, value: string) => {
-          const id = `guest-automation-${++sequence}`;
+          const messageId = `guest-automation-${++sequence}`;
           writeOpenAiResponsesText(response, {
             text: value,
-            messageId: id,
-            responseId: `${id}-response`,
+            messageId,
+            responseId: `${messageId}-response`,
           });
         };
         providerReplies.reply = (body, response) => {

@@ -65,7 +65,6 @@ import {
 import { admitCronHostRun } from "../cron-owner-admission.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { cronListShareKey } from "../methods/read-share-keys.js";
-import { setOpenClawIdOwnerAccountResolver } from "../openclaw-id/owner-account.js";
 import {
   guardBrowserChannel,
   setOpenClawIdTunnelPrincipalLookup,
