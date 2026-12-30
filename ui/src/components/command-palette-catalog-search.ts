@@ -318,8 +318,8 @@ export function commandPaletteCatalogReads(params: {
         offset: 0,
         sortBy: "name",
         sortDir: "asc",
-      }).catch(() => null);
-      return (automations?.jobs ?? []).map((job) => ({
+      });
+      return automations.jobs.map((job) => ({
         id: `automation-${job.id}`,
         label: job.displayName ?? job.name,
         icon: "automations" as const,

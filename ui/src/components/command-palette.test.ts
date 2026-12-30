@@ -101,6 +101,39 @@ function agentContext(
 describe("CommandPalette search", () => {
   registerCommandPaletteTestHooks();
 
+  it("distinguishes a failed automation search from no matches and retries on edit", async () => {
+    let reads = 0;
+    const { palette, query } = await mountSearch(
+      {
+        methods: ["cron.list", "sessions.search"],
+        request: async (method: string) => {
+          if (method === "sessions.search") {
+            return { sessions: [], results: [] };
+          }
+          if (method !== "cron.list") {
+            return { models: [] };
+          }
+          if (++reads === 1) {
+            throw new Error("unavailable");
+          }
+          return automationPage("nightly", "Nightly invoices");
+        },
+      },
+      vi.fn(async () => ({ ...createSessionResult("agent:main:none", "None"), sessions: [] })),
+    );
+
+    await searchPalette(palette, "Nightly invoices");
+    expect(query(".cmd-palette__source-error")?.textContent).toContain(
+      "Edit your search to try again.",
+    );
+    expect(palette.textContent).not.toContain("No results match your search.");
+    setInputValue(paletteInput(palette), "Nightly invoice");
+    await settlePalette(palette);
+    expect(findPaletteOption(palette, "Nightly invoices")).toBeDefined();
+    expect(query(".cmd-palette__source-error")).toBeNull();
+    expect(reads).toBe(2);
+  });
+
   it("lazily searches compact automation names once per connection", async () => {
     const request = catalogRequest({
       "models.list": { models: [] },
