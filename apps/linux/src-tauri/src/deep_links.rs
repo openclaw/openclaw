@@ -1290,6 +1290,20 @@ pub(crate) fn register_linux(
         (&prior_order, advertises),
     )?;
     let mut cached = prior_order.contains(&generated);
+    // A missing timeout utility or XDG backend leaves no answer. A new
+    // index would outrank a working router found only by desktop scan.
+    if !installed
+        && default.is_err()
+        && current.is_none()
+        && prior_order.is_empty()
+        && matches!(action, Registration::Repair)
+        && declared_backup(application_directories(), &mime, |id| {
+            id != generated && (id != launcher || matches!(package, PackageLauncher::Other))
+        })
+        .unwrap_or(true)
+    {
+        return Ok(());
+    }
     let set_position = |position| {
         update_cached_handler(
             &applications.join("mimeinfo.cache"),
@@ -1353,14 +1367,12 @@ pub(crate) fn register_linux(
     let quoted_fallback = exec.as_deref().is_some_and(|line| line.starts_with('"'))
         && match action {
             Registration::Offer { protect_backup, .. } => protect_backup,
-            Registration::Selected { .. } => {
-                default.as_deref().is_ok_and(|id| {
-                    !id.is_empty()
-                        && id != generated
-                        && (id != launcher || !drops_url)
-                        && installed_handler(id)
-                })
-            }
+            Registration::Selected { .. } => default.as_deref().is_ok_and(|id| {
+                !id.is_empty()
+                    && id != generated
+                    && (id != launcher || !drops_url)
+                    && installed_handler(id)
+            }),
             _ => false,
         };
     let selection_only = desktop_only || quoted_fallback;

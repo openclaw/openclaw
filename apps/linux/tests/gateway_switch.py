@@ -632,6 +632,16 @@ class GatewaySwitchFixture(GatewayFixture):
         cache.unlink(missing_ok=True)
         preferences.unlink(missing_ok=True)
         os.environ["XDG_DATA_DIRS"] = system_data
+        # A route discovered by scanning declarations can be invisible
+        # to GIO. Don't index ahead of it while the query is unavailable.
+        unindexed = applications / "unindexed.desktop"
+        unindexed.write_text(
+            f"[Desktop Entry]\nType=Application\nName=Router\nExec=echo %u\nMimeType={mime};\n"
+        )
+        app = restart_for_registration()
+        if generated.exists() or cache.exists() or preferences.exists() or attempted.exists():
+            raise RuntimeError("A failed query displaced a cacheless router")
+        unindexed.unlink()
         app = restart_for_registration()
         expect_current_handler()
         if preferences.exists() or attempted.exists():
