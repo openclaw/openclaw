@@ -753,11 +753,26 @@ describe("session organizer destructive confirmations", () => {
     async (count) => {
       patchSettings({ sessionDeleteConfirm: false });
       const info = vi.spyOn(console, "info").mockImplementation(() => {});
-      const h = createHarness(destructiveHarness);
+      const h = createHarness({
+        ...destructiveHarness,
+        methods: [...destructiveHarness.methods, "cron.list", "cron.update"],
+      });
       const original = h.request.getMockImplementation()!;
       h.request.mockImplementation(async (method, params, options) =>
         method === "cron.list"
-          ? { jobs: [{ id: "job-1", name: "Nightly digest" }], total: 1 }
+          ? {
+              jobs: [
+                {
+                  id: "job-1",
+                  name: "Nightly digest",
+                  enabled: true,
+                  configRevision: "v1",
+                  sessionRelation: "source",
+                  canManage: true,
+                },
+              ],
+              total: 1,
+            }
           : original(method, params, options),
       );
       const rows = Array.from({ length: count }, (_, index) =>
@@ -768,22 +783,17 @@ describe("session organizer destructive confirmations", () => {
           ? h.remove(rows[0]!, { offerSkip: true })
           : deleteSessionsBatch(h.host, rows, h.scope);
       const actions = await waitForConfirmDialogActions();
+      expect(document.body.textContent).toContain("Nightly digest — Pauses");
+      expect(actions.textContent).toContain("Manage automations");
       expect
         .soft(document.body.textContent)
         .toContain(
-          count === 1
-            ? 'Automations linked to "Batch 0" may keep running after deletion.'
-            : "Automations linked to 2 of these conversations may keep running after deletion.",
-        );
-      expect
-        .soft(document.body.textContent)
-        .toContain(
-          "In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.",
+          "Unchanged automations may keep running. In Automations, disable them to stop future runs. Edit or delete automations to remove copied chat text.",
         );
       expect(document.body.textContent).toContain("Nightly digest");
       expect(document.body.textContent).not.toContain("job-1");
       expect(document.body.querySelector(".exec-approval-skip")).toBeNull();
-      expect(actions.textContent).toContain("Delete anyway");
+      expect(actions.textContent).toContain(count === 1 ? "Delete chat" : "Delete chats");
       answerConfirmDialog(actions, "cancel");
       await pending;
       expect(h.deleteOne).not.toHaveBeenCalled();

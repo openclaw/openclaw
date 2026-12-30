@@ -243,8 +243,8 @@ function BoundAutomationCards(props: {
   );
 }
 
-function logBoundAutomationConfirm(
-  notice: BoundAutomationNotice,
+export function logBoundAutomationConfirm(
+  notice: Pick<BoundAutomationNotice, "action" | "automationCount">,
   outcome: "shown" | "confirmed" | "cancelled",
 ) {
   console.info("[session-automation-confirm] " + notice.action + " " + outcome, {

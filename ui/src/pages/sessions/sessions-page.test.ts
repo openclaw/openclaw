@@ -1,9 +1,10 @@
 /* @vitest-environment jsdom */
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ControlUiAction } from "../../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { showConfirmChoiceDialog, showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { showInputDialog } from "../../components/input-dialog.tsx";
 import * as sessionMenuWork from "../../components/session-menu-work.ts";
 import { agentRoster } from "../../e2e/agent-roster.test-support.ts";
@@ -54,6 +55,7 @@ import {
 vi.mock("../../components/confirm-dialog.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/confirm-dialog.ts")>()),
   showConfirmDialog: vi.fn(),
+  showConfirmChoiceDialog: vi.fn(),
 }));
 vi.mock("../../components/input-dialog.tsx", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/input-dialog.tsx")>()),
@@ -121,6 +123,7 @@ async function createDeletionPage(rows: GatewaySessionRow[], agentId = "main") {
 afterEach(() => {
   document.body.replaceChildren();
   vi.mocked(showConfirmDialog).mockReset();
+  vi.mocked(showConfirmChoiceDialog).mockReset();
   vi.mocked(showInputDialog).mockReset();
   vi.restoreAllMocks();
 });
@@ -604,7 +607,7 @@ describe("sessions page lifecycle", () => {
     expect(sessions.deleteMany).toHaveBeenCalledWith([capturedTarget(target)]);
   });
 
-  it("warns about automations added to a selected conversation after selection", async () => {
+  it("stops when a newly linked automation cannot be inspected after selection", async () => {
     vi.mocked(showConfirmDialog).mockResolvedValue(false);
     const target = sessionRow("gained-automation");
     const { page, sessions } = await mountMutation();
@@ -614,10 +617,128 @@ describe("sessions page lifecycle", () => {
     await page.deleteSelected();
     expect(showConfirmDialog).toHaveBeenCalledOnce();
     expect(showConfirmDialog).toHaveBeenCalledWith(
-      expect.objectContaining({ confirmLabel: "Delete anyway" }),
+      expect.objectContaining({ title: "Deletion stopped", confirmLabel: "Manage automations" }),
     );
     expect(sessions.deleteMany).not.toHaveBeenCalled();
   });
+
+  it.each(["manage", "partial", "archived", "changed", "period", "writer"] as const)(
+    "reviews all source jobs before %s deletion",
+    async (mode) => {
+      const rows = [
+        sessionRow("first", { archived: true }),
+        sessionRow("second", { archived: true }),
+      ];
+      const { page, sessions, connection, context } = await mountMutation({
+        list: vi.fn(async () => sessionsResult(rows)),
+      });
+      const updates: unknown[] = [];
+      let reviewed = false;
+      const client = createTestGatewayClient(async (method, params) => {
+        if (method === "cron.list") {
+          const id = asOptionalRecord(params)?.sessionId;
+          const jobs = [
+            {
+              id,
+              name: id,
+              enabled: mode !== "archived",
+              sessionRelation: "source",
+              configRevision: reviewed && mode === "changed" ? "edited" : "reviewed",
+            },
+            {
+              id: "temporary",
+              name: "Reminder",
+              enabled: true,
+              sessionRelation: "source",
+              lifetime: "temporary",
+              retirementRetentionMs: reviewed && mode === "period" ? 3600000 : 604800000,
+            },
+            {
+              id: "retired",
+              name: "Previous check",
+              enabled: false,
+              lifetime: "temporary",
+              sessionRelation: "source",
+              state: { retiredAtMs: 1000 },
+            },
+            { id: "target", name: "Remote", enabled: true, sessionRelation: "target" },
+            { id: "unknown", name: "Old", enabled: true, sessionRelation: "unresolved" },
+          ];
+          return { jobs, total: jobs.length, hasMore: false };
+        }
+        if (method === "cron.update") {
+          updates.push(params);
+          if (updates.length === 2) {
+            throw new Error("revision mismatch");
+          }
+          return { id: asOptionalRecord(params)?.id, enabled: false };
+        }
+        return { profiles: [] };
+      });
+      connection.emit({
+        client,
+        hello: gatewayHelloForMethods(
+          ["sessions.delete", "cron.list", "cron.update"],
+          mode === "writer" ? ["operator.write"] : ["operator.admin"],
+        ),
+      });
+      page.result = sessionsResult(rows);
+      selectRows(page, ...rows);
+      vi.mocked(showConfirmChoiceDialog).mockImplementation(async () => {
+        reviewed = true;
+        return mode === "manage" ? "alternative" : "confirm";
+      });
+      vi.mocked(showConfirmDialog).mockResolvedValue(false);
+      if (mode === "archived") {
+        await page.deleteAllArchived();
+      } else {
+        await page.deleteSelected();
+      }
+      if (mode !== "partial") {
+        expect(updates).toEqual([]);
+      }
+      if (mode === "writer") {
+        expect(showConfirmDialog).toHaveBeenCalledWith(
+          expect.objectContaining({ message: expect.stringContaining("Only an administrator") }),
+        );
+        expect(sessions.deleteMany).not.toHaveBeenCalled();
+        return;
+      }
+      const prompt = vi.mocked(showConfirmChoiceDialog).mock.calls[0]?.[0];
+      expect(prompt?.confirmLabel).toBe("Delete chats");
+      if (mode === "archived") {
+        expect(prompt?.message).toContain("Reminder — Stops now · Temporary");
+        expect(prompt?.message).toContain(
+          "7 days to recover newly stopped temporary automations in Automations before permanent deletion",
+        );
+        expect(prompt?.message).toContain("Previous check — Already stopped · Deadline unchanged");
+        expect(prompt?.message).toContain("Remote — Unchanged · Delivery only");
+        expect(prompt?.message).toContain("Old — Unchanged · Owner unclear");
+        expect(prompt?.message).toContain("second-id — Stays paused");
+        expect(sessions.deleteMany).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(sessions.deleteMany).not.toHaveBeenCalled();
+      if (mode === "changed" || mode === "period") {
+        expect(showConfirmDialog).toHaveBeenCalledWith(
+          expect.objectContaining({ title: "Deletion stopped" }),
+        );
+      } else if (mode === "manage") {
+        expect(context.navigate).toHaveBeenCalledWith("cron");
+      } else {
+        expect(updates).toEqual(
+          rows.map((row) => ({
+            id: row.sessionId,
+            expectedConfigRevision: "reviewed",
+            patch: { enabled: false },
+          })),
+        );
+        expect(showConfirmDialog).toHaveBeenCalledWith(
+          expect.objectContaining({ message: expect.stringContaining("Confirmed pauses: 1") }),
+        );
+      }
+    },
+  );
 
   it("publishes unrelated roster updates while an optimistic deletion is pending", async () => {
     const target = sessionRow("before");
