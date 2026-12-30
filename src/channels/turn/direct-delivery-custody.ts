@@ -12,7 +12,10 @@ import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-
 import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
 import type { ChannelDeliveryInfo } from "./types.js";
 
-type DirectPendingFinalCustody = Pick<ChannelDeliveryInfo, "bindPendingFinalDelivery"> & {
+type DirectPendingFinalCustody = Pick<
+  ChannelDeliveryInfo,
+  "bindPendingFinalDelivery" | "onPlatformSendRejected"
+> & {
   assertPlatformSendAuthorized: () => void;
   onPlatformSendDispatch: () => Promise<void>;
   release: () => void;
@@ -61,6 +64,13 @@ export async function createDirectPendingFinalCustody(
       }),
     assertPlatformSendAuthorized: () => assertSessionWriterDeliveryAuthorized(authority),
     release,
+    onPlatformSendRejected: async () => {
+      if (completion && admission) {
+        await admission;
+        await settlePendingFinalDelivery(completion, "prepared", ["unknown"]);
+        admission = undefined;
+      }
+    },
     onPlatformSendDispatch: async () => {
       await (admission ??= (async () => {
         if (!completion) {

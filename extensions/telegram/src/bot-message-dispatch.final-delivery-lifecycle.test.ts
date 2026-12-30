@@ -1,4 +1,4 @@
-import { Bot } from "grammy";
+import { Bot, GrammyError } from "grammy";
 import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
@@ -394,7 +394,12 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
       const send = sendMessage.getMockImplementation();
       sendMessage.mockImplementation(async (...args) => {
         if (args[1] === refused) {
-          throw new Error("Bad Request: message refused");
+          throw new GrammyError(
+            "sendMessage failed",
+            { ok: false, error_code: 400, description: "Bad Request: message refused" },
+            "sendMessage",
+            {},
+          );
         }
         return await send!(...args);
       });

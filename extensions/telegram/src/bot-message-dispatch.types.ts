@@ -106,6 +106,7 @@ export type TelegramQueuedAnswerBlockRotation = {
 type TelegramBufferedFinalSettlement = {
   visibleReplySent: boolean;
   onPlatformSendDispatch?: () => Promise<void>;
+  onPlatformSendRejected?: () => Promise<void>;
   assertPlatformSendAuthorized?: () => void;
   bindPendingFinalDelivery?: <T extends ReplyPayload>(payload: T) => T;
   resolve: (result: LivePreviewDeliveryResult) => void;
