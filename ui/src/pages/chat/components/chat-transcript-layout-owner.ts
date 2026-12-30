@@ -310,9 +310,7 @@ export class TranscriptLayoutOwner {
       geometry.bounds.top + footprint.top < baselineBottom &&
       geometry.bounds.top + footprint.bottom > baselineBottom - buttonHalf * 2;
     const clearance = `${
-      overlapsCenter
-        ? Math.max(0, buttonBoundary - geometry.bounds.top - footprint.top)
-        : 0
+      overlapsCenter ? Math.max(0, buttonBoundary - geometry.bounds.top - footprint.top) : 0
     }px`;
     if (
       this.geometryTarget?.style.getPropertyValue("--chat-scroll-to-bottom-clearance") !== clearance
