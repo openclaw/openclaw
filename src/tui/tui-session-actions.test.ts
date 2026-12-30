@@ -1261,6 +1261,29 @@ describe("tui session actions", () => {
     },
   );
 
+  it.each([
+    { later: 19, tail: "" },
+    { later: 18, tail: "\n\nNOTE-2" },
+    { later: 17, tail: "\n\nNOTE-2" },
+  ])(
+    "keeps the partial reply before the abort notice with $later later rows",
+    async ({ later, tail }) => {
+      const { chatLog, events, prefix } = await loadBoundedHistory(1, later);
+      const handlers = events();
+      try {
+        handlers.handleChatEvent({
+          ...assistantEvent("active", mainSession.key, 1, "final", prefix + tail),
+          state: "aborted",
+        });
+        expect(renderChat(chatLog).match(/NOTE-\d|run aborted/g)).toEqual(
+          tail ? ["NOTE-1", "NOTE-2", "run aborted"] : ["NOTE-1", "run aborted"],
+        );
+      } finally {
+        handlers.dispose();
+      }
+    },
+  );
+
   it("keeps live progress before its tool after the saved row scrolls out", async () => {
     const { chatLog } = await loadBoundedHistory(1, 18);
     chatLog.updateAssistant("NOTE-1\n\nNOTE-2", "active");

@@ -324,7 +324,7 @@ export function createEventHandlers(context: EventHandlerContext) {
         const hasDisplayableAbortedText = hasAbortedText(evt);
         const abortedText = streamAssembler.finalize(evt.runId, evt.message, state.showThinking);
         if (hasDisplayableAbortedText) {
-          chatLog.finalizeAssistant(abortedText, evt.runId);
+          chatLog.finalizeAssistant(abortedText, evt.runId, [], { followingRows: 1 });
         }
         const diagnostic = formatTuiAbortDiagnostic(evt.errorMessage);
         chatLog.addSystem(diagnostic ? `run aborted: ${diagnostic}` : "run aborted");
