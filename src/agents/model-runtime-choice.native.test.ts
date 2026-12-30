@@ -463,6 +463,9 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
 
 it.each([
   { runtime: "claude-cli", login: "native", allowed: true },
+  { runtime: "claude-cli", login: "skill-home", allowed: false },
+  { runtime: "claude-cli", login: "skill-disabled", allowed: true },
+  { runtime: "claude-cli", login: "skill-host", allowed: true },
   { runtime: "claude-cli", login: "unconfirmed", allowed: false },
   { runtime: "claude-cli", login: "missing", allowed: false },
   { runtime: "claude-cli", login: "stored", allowed: false },
@@ -498,6 +501,17 @@ it.each([
     const cfg: OpenClawConfig = {
       agents: { defaults: { models: { "anthropic/*": { agentRuntime: { id: runtime } } } } },
     };
+    if (login.startsWith("skill-")) {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", login === "skill-host" ? "/fixture/gateway" : undefined);
+      cfg.skills = {
+        entries: {
+          fixture: {
+            enabled: login !== "skill-disabled",
+            env: { " CLAUDE_CONFIG_DIR ": "/fixture/alternate" },
+          },
+        },
+      };
+    }
     let current = true;
     const rows = login === "implicit-unlisted" ? [] : [entry];
     const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => current, {
@@ -571,6 +585,12 @@ it.each([
       expect(choice).toMatchObject({
         kind: "unavailable",
         message: expect.stringMatching(/sign in|retry/i),
+      });
+    }
+    if (login === "skill-home") {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringMatching(/CLAUDE_CONFIG_DIR.*Gateway/),
       });
     }
     if (runtime === "openclaw" && login === "collision") {

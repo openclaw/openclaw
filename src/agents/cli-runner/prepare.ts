@@ -2,7 +2,6 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import { getRuntimeConfig } from "../../config/config.js";
-import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -54,7 +53,6 @@ import { hasUsableOAuthCredential } from "../auth-profiles/credential-state.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
 import { resolveApiKeyForProfile } from "../auth-profiles/oauth.js";
 import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
-import { CLAUDE_CLI_PROFILE_ID } from "../auth-profiles/profile-ids.js";
 import { isSetupCredentialAccessible } from "../auth-profiles/setup-access.js";
 import { loadAuthProfileStoreForRuntimeAsync } from "../auth-profiles/store-runtime.js";
 import { resolveRuntimeAuthProfileAgentDir } from "../auth-profiles/store.js";
@@ -1335,24 +1333,6 @@ async function prepareCliRunContextWithinReadFence(
       }
     }, preparedBackendCleanup);
     const { liveSession: _liveSession, ...processPerTurnBackend } = preparedBackend.backend;
-    const skillEnv =
-      params.skillsSnapshot && !params.controlOperation
-        ? { ...resolveSkillEnvFromSnapshot({ snapshot: params.skillsSnapshot, config: runConfig }) }
-        : undefined;
-    if (skillEnv && backendResolved.id === "claude-cli" && !effectiveAuthProfileId) {
-      const explicitProfile =
-        requestedAuthProfileId ??
-        (resolveCollapsedSessionAuthPinSource(params.sessionEntry) === "user"
-          ? params.sessionEntry?.authProfileOverride
-          : undefined);
-      if (explicitProfile === CLAUDE_CLI_PROFILE_ID) {
-        for (const key of Object.keys(skillEnv)) {
-          if (key.toUpperCase() === "CLAUDE_CONFIG_DIR") {
-            delete skillEnv[key];
-          }
-        }
-      }
-    }
     const preparedBackendFinal: PreparedCliRunContext["preparedBackend"] = {
       ...preparedBackend,
       ...(backendAuthPolicy &&
@@ -1367,7 +1347,14 @@ async function prepareCliRunContextWithinReadFence(
             ? processPerTurnBackend
             : preparedBackend.backend,
       ...(preparedExecution?.clearEnv ? { resetEnv: preparedExecution.clearEnv } : {}),
-      ...(skillEnv ? { skillEnv } : {}),
+      ...(params.skillsSnapshot && !params.controlOperation
+        ? {
+            skillEnv: resolveSkillEnvFromSnapshot({
+              snapshot: params.skillsSnapshot,
+              config: runConfig,
+            }),
+          }
+        : {}),
       backendPreparedEnv: preparedExecution?.env,
       claimLiveSessionResources: nativeSkills.claim,
       secretInput: preparedExecution?.secretInput,

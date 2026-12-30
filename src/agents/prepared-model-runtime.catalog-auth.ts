@@ -544,6 +544,7 @@ export function createNativeLoginRecheck(
   let checkedAt = Date.now();
   let pending: Promise<void | false> | undefined;
   let pendingSwitch = false;
+  let probeConfig = owner.agentFacts.input.config;
   const recheck = async (accountSwitch: boolean) => {
     owner.assertCurrent();
     const { input, env } = owner.agentFacts;
@@ -554,8 +555,12 @@ export function createNativeLoginRecheck(
         pluginRegistry: owner.pluginGeneration.pluginRegistry,
       },
       async () => {
+        // The provider caches by config identity. Recovery must reuse the last switch's capture.
+        if (accountSwitch) {
+          probeConfig = { ...input.config };
+        }
         const credentials = await prepareAmbientAgentCredentialsForDiscovery({
-          config: accountSwitch ? { ...input.config } : input.config,
+          config: probeConfig,
           env,
           workspaceDir: input.workspaceDir,
           authoritativeSyntheticAuthProviderRefs: providerIds,

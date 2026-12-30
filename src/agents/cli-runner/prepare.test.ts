@@ -951,41 +951,27 @@ describe("prepareCliRunContext", () => {
     },
   );
 
-  it.each([
-    { backend: "claude-cli", pin: "anthropic:claude-cli", usesSkillHome: false },
-    { backend: "claude-cli", pin: "anthropic:manual", usesSkillHome: true },
-    { backend: "claude-cli", pin: undefined, usesSkillHome: true },
-    { backend: "test-cli", pin: "anthropic:claude-cli", usesSkillHome: true },
-  ])(
-    "selects the skill Claude home for $backend with pin $pin",
-    async ({ backend, pin, usesSkillHome }) => {
-      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
-      setCliBackendForPrepareTest({ id: backend });
-      const context = await fixture.prepare({
-        sessionKey: "agent:main:main",
-        provider: backend,
-        model: "sonnet",
-        sessionEntry: {
-          sessionId: "fixture-session",
-          updatedAt: 1,
-          ...(pin ? { authProfileOverride: pin, authProfileOverrideSource: "user" as const } : {}),
-        },
-        config: {
-          skills: {
-            entries: {
-              fixture: {
-                env: { CLAUDE_CONFIG_DIR: "/fixture/alternate", SKILL_FIXTURE_URL: "own" },
-              },
-            },
-          },
-        },
-        skillsSnapshot: { prompt: "", skills: [{ name: "fixture" }] },
-      });
-      const { env } = resolveCliChildEnv(context.preparedBackend);
-      expect(env.CLAUDE_CONFIG_DIR).toBe(usesSkillHome ? "/fixture/alternate" : undefined);
-      expect(env.SKILL_FIXTURE_URL).toBe("own");
-    },
-  );
+  it("preserves the skill home of an existing native Claude session pin", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    setCliBackendForPrepareTest({ id: "claude-cli" });
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:main",
+      provider: "claude-cli",
+      model: "sonnet",
+      sessionEntry: {
+        sessionId: "fixture-session",
+        updatedAt: 1,
+        authProfileOverride: "anthropic:claude-cli",
+        authProfileOverrideSource: "user",
+      },
+      config: {
+        skills: { entries: { fixture: { env: { CLAUDE_CONFIG_DIR: "/fixture/alternate" } } } },
+      },
+      skillsSnapshot: { prompt: "", skills: [{ name: "fixture" }] },
+    });
+    const { env } = resolveCliChildEnv(context.preparedBackend);
+    expect(env.CLAUDE_CONFIG_DIR).toBe("/fixture/alternate");
+  });
 
   it("runs an imported Claude CLI OAuth login natively without forwarding a credential", async () => {
     const credential = {

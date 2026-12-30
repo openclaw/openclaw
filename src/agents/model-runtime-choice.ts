@@ -4,12 +4,14 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
+import { resolveEnvironmentValue } from "../infra/process-env.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import {
   CLAUDE_CLI_SETUP_GUIDANCE,
   resolveModelRuntimeRoute,
 } from "../shared/model-runtime-route.js";
+import { resolveSkillRuntimeConfig } from "../skills/loading/runtime-config.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { CLAUDE_CLI_PROFILE_ID } from "./auth-profiles/profile-ids.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
@@ -521,6 +523,27 @@ export async function preparePublishedModelRuntimeChoice(params: {
     }
     if (!native || runtimeId !== native) {
       return undefined;
+    }
+    if (
+      required === CLAUDE_CLI_PROFILE_ID &&
+      resolveEnvironmentValue(process.env, "CLAUDE_CONFIG_DIR") === undefined &&
+      Object.values(resolveSkillRuntimeConfig(params.cfg)?.skills?.entries ?? {}).some(
+        (skill) =>
+          skill.enabled !== false &&
+          Object.entries(skill.env ?? {}).some(([key, value]) => {
+            const name = key.trim();
+            return (
+              Boolean(value) &&
+              (process.platform === "win32" ? name.toUpperCase() : name) === "CLAUDE_CONFIG_DIR"
+            );
+          }),
+      )
+    ) {
+      return {
+        kind: "unavailable",
+        message:
+          "A skill may override CLAUDE_CONFIG_DIR. Set it on the Gateway host or remove the skill override before selecting the Claude CLI sign-in.",
+      } as const;
     }
     const mode = owner.authModes?.[native];
     if (

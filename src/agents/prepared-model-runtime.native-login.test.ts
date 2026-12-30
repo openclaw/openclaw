@@ -206,6 +206,9 @@ it("refreshes a config-scoped native probe for an explicit switch inside the TTL
   expect(native.probe).toHaveBeenCalledOnce();
   await recheck({ reason: "account-switch" });
   expect(readAuth().authModes[native.id]).toBeUndefined();
+  await recheck({ force: true });
+  expect(readAuth().authModes[native.id]).toBeUndefined();
+  expect(readAuth().credentials?.[native.id]).toBeUndefined();
   signedIn = true;
   await recheck({ reason: "account-switch" });
   expect(readAuth().authModes[native.id]).toMatchObject({ source: "native" });
