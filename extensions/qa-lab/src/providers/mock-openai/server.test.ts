@@ -4213,16 +4213,26 @@ describe("qa mock openai server", () => {
     },
   );
 
-  it.each(["commentary", "partial_answer"])(
-    "ignores %s while resuming a pending model-switch read",
+  it.each(["commentary", "partial_answer", "final_answer", "projected final"])(
+    "retries a pending model-switch read without code evidence from %s",
     async (phase) => {
       const server = await startMockServer();
       const options = { tools: [READ_TOOL], client_metadata: { session_id: "pending-read" } };
-      const pending = userInputs(
-        "Read QA_MODEL_SWITCH.md first.",
-        { role: "assistant", phase, content: "Read code: dddddddd-4444" },
-        "Continue after compaction.",
-      );
+      const prompt = "Read QA_MODEL_SWITCH.md first.";
+      const resume = "Continue after compaction.";
+      const progress = "I'll check the file.";
+      const pending =
+        phase === "projected final"
+          ? userInputs(project(`[user]\n${prompt}\n\n[assistant]\n${progress}`, resume))
+          : userInputs(
+              prompt,
+              {
+                role: "assistant",
+                phase,
+                content: phase === "final_answer" ? progress : "Read code: dddddddd-4444",
+              },
+              resume,
+            );
       const call = findToolCall(await respondOpenAi(server, pending, options), "read");
       expect(callArgs(call)).toEqual({ path: "QA_MODEL_SWITCH.md" });
       const current = toolResult(callIdOf(call, "read"), "Read code: cccccccc-3333");

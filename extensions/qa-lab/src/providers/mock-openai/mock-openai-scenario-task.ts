@@ -233,15 +233,15 @@ export function resolveActiveScenarioTask(
       pastReadRetry ||= /^retry[.!?]?$/iu.test(instruction);
       retryUnexecutedCall ||= continuation === "tool-retry";
       if (!continuation) {
+        const seededRead = text.includes("QA_MODEL_SWITCH.md");
         const previous =
-          /tool continuity check/i.test(text) || text.includes("QA_MODEL_SWITCH.md")
-            ? priorReadCodes(history)
-            : undefined;
+          seededRead || /tool continuity check/i.test(text) ? priorReadCodes(history) : undefined;
         return {
           prompt: text,
-          readAnswered: previous?.length
-            ? Boolean(answerCode && !previous.includes(answerCode))
-            : readAnswered,
+          readAnswered:
+            previous && (seededRead || previous.length > 0)
+              ? Boolean(answerCode && !previous.includes(answerCode))
+              : readAnswered,
           priorReadCodes: previous,
           userItem: "item" in turn ? turn.item : undefined,
           startsTask: "currentUser" in turn && turn.currentUser,
