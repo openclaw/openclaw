@@ -4210,6 +4210,8 @@ describe("qa mock openai server", () => {
       expect(answer).toContain("aaaaaaaa-1111");
       expect(answer).toContain("bbbbbbbb-2222");
       expectNoTool(await respondOpenAi(server, retained(answer), options));
+      const both = retained(`${primary}\nRead code: bbbbbbbb-2222`);
+      expectNoTool(await respondOpenAi(server, both, options));
     },
   );
 

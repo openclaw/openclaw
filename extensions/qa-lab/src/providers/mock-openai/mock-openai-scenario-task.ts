@@ -146,23 +146,29 @@ export const QA_SOURCE_READ_REPORT = [
 export const QA_MODEL_SWITCH_MISSION =
   "QA mission: understand this OpenClaw repo from source + docs before acting.";
 
-function modelSwitchAnswer(turn: { text: string; phase?: unknown }) {
+function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
   if (turn.phase !== undefined && turn.phase !== null && turn.phase !== "final_answer") {
-    return undefined;
+    return [];
+  }
+  const labels: string[] = [];
+  for (const [, code] of turn.text.matchAll(/^Read code: ([a-f0-9-]+)\b/gmu)) {
+    if (code) {
+      labels.push(code);
+    }
+  }
+  if (labels.length) {
+    return labels;
   }
   const summary = turn.text.split(QA_MODEL_SWITCH_MISSION)[1]?.trim();
-  return (
-    /^Read code: ([a-f0-9-]+)\b/mu.exec(turn.text)?.[1] ??
-    (summary && /^(?:[a-f0-9-]+ )?([a-f0-9-]+)$/u.exec(summary)?.[1])
-  );
+  const code = summary && /^(?:[a-f0-9-]+ )?([a-f0-9-]+)$/u.exec(summary)?.[1];
+  return code ? [code] : [];
 }
 
 function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
   const codes: string[] = [];
   for (const turn of history) {
     if (turn.role === "assistant") {
-      const code = modelSwitchAnswer(turn);
-      if (code) {
+      for (const code of modelSwitchAnswerCodes(turn).reverse()) {
         codes.push(code);
       }
     } else if (turn.role === "toolResult") {
@@ -186,17 +192,19 @@ export function resolveActiveScenarioTask(
   let projectedReadError: string | null | undefined;
   let pastReadRetry = false;
   let readAnswered = false;
-  let answerCode: string | undefined;
+  let answerCodes: string[] = [];
   const history = scenarioHistory(input, boundary);
   for (const turn of history) {
     const { role, text } = turn;
     if (role === "assistant") {
       if (!retryUnexecutedCall && !("leadsToolCall" in turn && turn.leadsToolCall)) {
-        answerCode ??= modelSwitchAnswer(turn);
+        if (!answerCodes.length) {
+          answerCodes = modelSwitchAnswerCodes(turn);
+        }
         const phase = "phase" in turn ? turn.phase : undefined;
         readAnswered ||=
           (phase === "final_answer" && Boolean(text.trim())) ||
-          Boolean(answerCode) ||
+          answerCodes.length > 0 ||
           ((phase === undefined || phase === null) &&
             ((text.startsWith(QA_READ_EVIDENCE_PREFIX) &&
               text.length > QA_READ_EVIDENCE_PREFIX.length) ||
@@ -240,7 +248,7 @@ export function resolveActiveScenarioTask(
           prompt: text,
           readAnswered:
             previous && (seededRead || previous.length > 0)
-              ? Boolean(answerCode && !previous.includes(answerCode))
+              ? answerCodes.some((code) => !previous.includes(code))
               : readAnswered,
           priorReadCodes: previous,
           userItem: "item" in turn ? turn.item : undefined,
