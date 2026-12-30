@@ -4,11 +4,21 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { describePendingFakeTimers } from "../../test/helpers/fake-timer-diagnostics.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import {
+  persistSessionTranscriptTurn,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import {
+  resolvePhysicalSessionStorePath,
+  resolveSessionStorePathForScope,
+} from "../config/sessions/session-store-path.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -18,7 +28,10 @@ import {
   refreshCostUsageCacheForAgent as refreshAgent,
   USAGE_COST_REFRESH_BATCH_SIZE,
 } from "./session-cost-usage-aggregation.js";
-import { requestCostUsageCacheRefresh as requestRefresh } from "./session-cost-usage-cache-runtime.js";
+import {
+  loadUsageOverviewSqlFromCache,
+  requestCostUsageCacheRefresh as requestRefresh,
+} from "./session-cost-usage-cache-runtime.js";
 import { acquireUsageLock } from "./session-cost-usage-cache.fixtures.test-support.js";
 import {
   loadCostUsageSummary,
@@ -936,6 +949,182 @@ test("returns the committed overview while its refresh is still pending", async 
     cacheStatus: { status: "refreshing", pendingFiles: 1 },
   });
   expect(refreshOwner.signal.aborted).toBe(false);
+});
+
+function usageMarkers(agentId: string) {
+  const marker = (storePath: string) =>
+    formatSqliteSessionFileMarker({ agentId, sessionId: "shared-id", storePath });
+  const logical = resolveSessionStorePathForScope({ agentId }, config);
+  const physical = resolvePhysicalSessionStorePath({ agentId }, config);
+  expect(physical).not.toBe(logical);
+  return {
+    storePath: logical,
+    logical: marker(logical),
+    physical: marker(physical),
+    other: marker(path.join(path.dirname(physical), "other.sqlite")),
+  };
+}
+
+test.for(["pending", "running"] as const)(
+  "matches SQLite publications by store at zero wait (%s)",
+  async (phase, { usage: { agentId, refresh, newScope, request, hold } }) => {
+    const { logical, physical, storePath, other } = usageMarkers(agentId);
+    const block = hold("refreshed");
+    refresh.mockResolvedValue("refreshed");
+    request({ storePath, sessionFiles: [logical], coalesce: true }, newScope());
+    if (phase === "running") {
+      refresh.mockReturnValueOnce(block.promise);
+      await tick(30_000, 1);
+    }
+    const report = await newScope().track(() =>
+      loadSessions({
+        config,
+        agentId,
+        sessions: [physical, other].map((sessionFile) => ({ sessionFile })),
+        maxPublicationWaitMs: 0,
+      }),
+    );
+    expect(report.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 2 });
+    await tick(0, phase === "running" ? 2 : 1);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([other]);
+    block.resolve("refreshed");
+    if (phase === "pending") {
+      await tick(29_999, 1);
+      await tick(1, 2);
+    }
+    expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toEqual(
+      phase === "running" ? [[logical], [other]] : [[other], [logical]],
+    );
+  },
+);
+
+test.for([
+  { writer: "logical", next: "logical" },
+  { writer: "physical", next: "physical" },
+  { writer: "logical", next: "physical" },
+  { writer: "physical", next: "logical" },
+] as const)(
+  "matches SQLite publications across a $writer append then a $next append",
+  async ({ writer, next }, { usage: { agentId, refresh, request, hold, read } }) => {
+    const markers = usageMarkers(agentId);
+    const append = (source: "physical" | "logical") =>
+      request({ storePath: markers.storePath, sessionFiles: [markers[source]], coalesce: true });
+    const first = hold("refreshed");
+    const second = hold("refreshed");
+    refresh.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    append(writer);
+    const reading = read(writer === "logical" ? markers.physical : markers.logical);
+    const settled = vi.fn();
+    void reading.then(settled, settled);
+    await tick(0, 1);
+    append(next);
+    first.resolve("refreshed");
+    await tick(1, 2);
+    expect(refresh.mock.calls.map(([p]) => p.sessionFiles)).toEqual([
+      [markers[writer]],
+      [markers[writer]],
+    ]);
+    expect(settled).not.toHaveBeenCalled();
+    second.resolve("refreshed");
+    await tick(1, 2);
+    await reading;
+    expectNoTimers();
+  },
+);
+
+it("matches SQLite publications for SQL and packed overviews across scopes", async () => {
+  await withRefreshFixture(
+    async ({ agentId, refresh, newScope, request }) => {
+      const { logical, physical, storePath } = usageMarkers(agentId);
+      const now = Date.now() - 1_000;
+      const startMs = Math.floor(now / 86_400_000) * 86_400_000;
+      const target = {
+        agentId,
+        storePath,
+        sessionId: "shared-id",
+        sessionKey: `agent:${agentId}:dashboard:shared-id`,
+      };
+      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: now });
+      await persistSessionTranscriptTurn(target, {
+        config,
+        updateMode: "none",
+        messages: [
+          {
+            now,
+            message: {
+              role: "assistant",
+              timestamp: now,
+              provider: "fixture",
+              model: "test",
+              content: [{ type: "text", text: "Sample" }],
+              usage: { input: 10, output: 0, totalTokens: 10 },
+            },
+          },
+        ],
+      });
+      const rebuild = await useRealRefresh();
+      expect(await rebuild({ config, agentId, storePath, waitForRefresh: true })).toBe("refreshed");
+      // Simulate a missed usage write. SQL checks the sequence while the packed
+      // overview compares the checkpoint time with the transcript's last write.
+      openOpenClawAgentDatabase({ agentId }).db.exec(`
+        UPDATE session_usage_sources SET applied_seq = applied_seq - 1, checkpoint_mtime_ms = 0, scanned_at = 0
+        WHERE applied_seq > 0 AND session_id = 'shared-id'`);
+      const range = {
+        config,
+        agentId,
+        startMs,
+        endMs: startMs + 86_400_000 - 1,
+        dayBucket: { mode: "utc-offset" as const, utcOffsetMinutes: 0 },
+      };
+      vi.useFakeTimers();
+      refresh.mockResolvedValue("refreshed");
+      request({ storePath, sessionFiles: [logical], coalesce: true }, newScope());
+      const sql = await newScope().track(() =>
+        loadUsageOverviewSqlFromCache({
+          ...range,
+          grouping: "instance",
+          page: { size: 10, sort: "recent", ascending: false, selected: [] },
+        }),
+      );
+      expect(sql).toMatchObject({ queued: 1, staleSessionFiles: [physical] });
+      await tick(0, 0);
+      const packed = await newScope().track(() =>
+        loadOverview({
+          ...range,
+          families: [[{ sessionFile: physical, sessionId: target.sessionId }]],
+        }),
+      );
+      expect(packed).toMatchObject({
+        cacheStatus: { status: "refreshing" },
+        usage: { kind: "packed", refreshing: true },
+      });
+      await tick(29_999, 0);
+      await tick(1, 1);
+      expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([logical]);
+    },
+    { fileCount: 0, fakeTimers: false },
+  );
+});
+
+test("matches SQLite publication loss to the marker requested by the reader", async ({
+  usage: { agentId, request, read, refresh, event },
+}) => {
+  const { storePath, logical, physical } = usageMarkers(agentId);
+  const missing = event();
+  refresh
+    .mockImplementationOnce(async () => {
+      await missing.promise;
+      throw new MissingUsageTranscriptsError([logical]);
+    })
+    .mockResolvedValue("refreshed");
+  request({ storePath, sessionFiles: [logical], coalesce: true });
+  const reading = read(physical, { requestRefresh: true });
+  await tick(0, 1);
+  expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([logical]);
+  missing.resolve();
+  await tick(1, 2);
+  expect(await reading).toMatchObject({ cacheStatus: { status: "partial" } });
+  expect(refresh.mock.lastCall?.[0].sessionFiles).toBeUndefined();
 });
 
 test("keeps an exact logical-selector read pending across a deferred rebuild", async ({

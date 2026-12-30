@@ -1,3 +1,7 @@
+import {
+  formatSqliteSessionFileMarker,
+  parseSqliteSessionFileMarker,
+} from "../config/sessions/legacy-sqlite-marker.js";
 import type { SessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -63,11 +67,42 @@ type UsageCostPublicationReader = Pick<Deferred, "resolve" | "reject">;
 
 class UsageCostPublication {
   readonly readers = new Set<UsageCostPublicationReader>();
+  #aliases?: Set<string>;
 
   constructor(
     readonly state: UsageCostRefreshState,
     readonly file: string,
   ) {}
+
+  watchAliases(files: readonly string[]) {
+    const index = this.state.readingAliases;
+    for (const file of files) {
+      if (file === this.file) {
+        continue;
+      }
+      (this.#aliases ??= new Set()).add(file);
+      const active = index.get(file) ?? new Set<UsageCostPublication>();
+      active.add(this);
+      index.set(file, active);
+    }
+  }
+
+  detach(reader: UsageCostPublicationReader) {
+    this.readers.delete(reader);
+    if (this.readers.size > 0) {
+      return;
+    }
+    const { readingSessionFiles, readingAliases } = this.state;
+    if (readingSessionFiles.get(this.file) === this) {
+      readingSessionFiles.delete(this.file);
+    }
+    for (const alias of this.#aliases ?? []) {
+      const active = readingAliases.get(alias);
+      if (active?.delete(this) && !active.size) {
+        readingAliases.delete(alias);
+      }
+    }
+  }
 
   resolve(): void {
     for (const reader of this.readers) {
@@ -103,6 +138,7 @@ type UsageCostRefreshState = {
   storePath: string;
   dirtySessionFiles: Set<string>;
   readingSessionFiles: Map<string, UsageCostPublication>;
+  readingAliases: Map<string, Set<UsageCostPublication>>;
   runningSessionFiles: UsageCostRefreshBatch | "all";
   agentBusy: boolean;
   idleAt: number;
@@ -134,12 +170,13 @@ function isUsageCostRefreshQueued(databasePath: string): boolean {
   return usageCostRefreshes.get(getAsyncWorkSignal())?.has(databasePath) === true;
 }
 
-function usageCostRefreshQueueSize(databasePath: string): number {
+function usageCostRefreshQueueSize(databasePath: string, files: Set<string>): number {
+  // A quiet publisher can cover a stale SQL row in another scope. It still
+  // counts as pending for this report even if this scope submitted nothing.
   const state = usageCostRefreshes.get(getAsyncWorkSignal())?.get(databasePath);
   if (!state) {
-    return 0;
+    return files.size;
   }
-  const files = new Set<string>();
   for (const [file, pending] of state.pendingSessionFiles) {
     if (pending === null || !state.dirtySessionFiles.has(file)) {
       files.add(file);
@@ -172,6 +209,38 @@ function collectMissingTranscripts() {
   return { missing, handleMissing, record };
 }
 
+function usagePublicationFiles(stores: PreparedUsageCostWorker["stores"]) {
+  // Keep the publisher's original selector and deadline. Only the worker's captured
+  // store bindings can tell which logical and physical markers name one transcript.
+  const groups = new Map<string, string[]>();
+  for (const { agentId, storePath, database } of stores) {
+    const key = JSON.stringify([agentId, database.path]);
+    const paths = groups.get(key) ?? [];
+    paths.push(storePath);
+    groups.set(key, paths);
+    groups.set(JSON.stringify([agentId, storePath]), paths);
+  }
+  return (file: string) => {
+    const marker = parseSqliteSessionFileMarker(file);
+    const paths = marker && groups.get(JSON.stringify([marker.agentId, marker.storePath]));
+    if (!marker || !paths || paths.length === 1) {
+      return [file];
+    }
+    return paths.map((storePath) =>
+      storePath === marker.storePath
+        ? file
+        : formatSqliteSessionFileMarker({ ...marker, storePath }),
+    );
+  };
+}
+
+function hasUsagePublication(state: UsageCostRefreshState, file: string) {
+  return (
+    state.pendingSessionFiles.has(file) ||
+    (state.runningSessionFiles !== "all" && state.runningSessionFiles.has(file))
+  );
+}
+
 async function flushPendingUsageCostRefresh(
   prepared: PreparedUsageCostWorker,
   record: (files: string[]) => void,
@@ -180,13 +249,16 @@ async function flushPendingUsageCostRefresh(
 ): Promise<void> {
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   signal?.throwIfAborted();
-  if (maxPublicationWaitMs <= 0) {
+  if (maxPublicationWaitMs <= 0 || usageCostRefreshes.size === 0) {
     return;
   }
   const key = prepared.location.databasePath;
   const watching: UsageCostRefreshState[] = [];
+  const aliases = usagePublicationFiles(prepared.stores);
+  const selectors = sessionFiles && new Set(sessionFiles);
   const recordLoss = (files: string[]) => {
-    record(sessionFiles ? files.filter((file) => sessionFiles.includes(file)) : files);
+    const lost = files.flatMap(aliases);
+    record(selectors ? lost.filter((file) => selectors.has(file)) : lost);
   };
   const pending = new Set<UsageCostPublication>();
   for (const refreshes of usageCostRefreshes.values()) {
@@ -195,21 +267,25 @@ async function flushPendingUsageCostRefresh(
       continue;
     }
     const before = pending.size;
-    for (const file of sessionFiles ?? state.dirtySessionFiles) {
-      if (
-        !state.fullRefreshRequested &&
-        state.runningSessionFiles !== "all" &&
-        !state.runningSessionFiles.has(file) &&
-        !state.pendingSessionFiles.has(file)
-      ) {
-        continue;
+    for (const requested of selectors ?? state.dirtySessionFiles) {
+      const equivalents = aliases(requested);
+      const files = selectors
+        ? equivalents.filter((file) => hasUsagePublication(state, file))
+        : hasUsagePublication(state, requested)
+          ? [requested]
+          : [];
+      if (!files.length && (state.fullRefreshRequested || state.runningSessionFiles === "all")) {
+        files.push(requested);
       }
-      let completion = state.readingSessionFiles.get(file);
-      if (!completion) {
-        completion = new UsageCostPublication(state, file);
-        state.readingSessionFiles.set(file, completion);
+      for (const file of files) {
+        let completion = state.readingSessionFiles.get(file);
+        if (!completion) {
+          completion = new UsageCostPublication(state, file);
+          state.readingSessionFiles.set(file, completion);
+        }
+        completion.watchAliases(equivalents);
+        pending.add(completion);
       }
-      pending.add(completion);
     }
     if (pending.size > before) {
       state.lossReaders.add(recordLoss);
@@ -235,11 +311,7 @@ async function flushPendingUsageCostRefresh(
       await waitForUsageCostPublication(published.promise, maxPublicationWaitMs, signal);
     } finally {
       for (const completion of pending) {
-        const { file, state } = completion;
-        completion.readers.delete(reader);
-        if (completion.readers.size === 0 && state.readingSessionFiles.get(file) === completion) {
-          state.readingSessionFiles.delete(file);
-        }
+        completion.detach(reader);
       }
       for (const state of watching) {
         state.lossReaders.delete(recordLoss);
@@ -384,18 +456,28 @@ async function loadAggregateCostUsageSummary(
 }
 
 function requestUsageReportRepair(
+  stores: PreparedUsageCostWorker["stores"],
   params: UsageCostRefreshRequest & { databasePath: string },
+  covered?: Set<string>,
 ): UsageCostRefreshState | undefined {
   let publisher: UsageCostRefreshState | undefined;
-  const sessionFiles = params.sessionFiles?.filter((file) => {
+  if (!params.sessionFiles?.length || !usageCostRefreshes.size) {
+    return enqueueUsageCostCacheRefresh(params);
+  }
+  const aliases = usagePublicationFiles(stores);
+  const sessionFiles = params.sessionFiles.filter((file) => {
+    const candidates = aliases(file);
     for (const [signal, refreshes] of usageCostRefreshes) {
       const state = refreshes.get(params.databasePath);
-      if (
-        !signal?.aborted &&
-        state?.dirtySessionFiles.has(file) &&
-        (state.pendingSessionFiles.has(file) ||
-          (state.runningSessionFiles !== "all" && state.runningSessionFiles.has(file)))
-      ) {
+      if (signal?.aborted || !state) {
+        continue;
+      }
+      const active = candidates.find(
+        (candidate) =>
+          state.dirtySessionFiles.has(candidate) && hasUsagePublication(state, candidate),
+      );
+      if (active !== undefined) {
+        covered?.add(active);
         publisher = state;
         return false;
       }
@@ -440,7 +522,7 @@ export async function runUsageReportAfterRefresh<
     if (!wholeActor && !result.staleSessionFiles.length && !result.invalidRows.length) {
       return undefined;
     }
-    return requestUsageReportRepair({
+    return requestUsageReportRepair(prepared.stores, {
       config: params.config,
       agentId: params.agentId,
       storePath: prepared.location.storePath,
@@ -556,7 +638,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
   const refreshRequested =
     params.requestRefresh !== false &&
     staleSessionFiles.length > 0 &&
-    requestUsageReportRepair({
+    requestUsageReportRepair(prepared.stores, {
       config: params.config,
       agentId: params.agentId,
       storePath,
@@ -624,7 +706,7 @@ export async function loadSessionUsageOverviewFromCache(params: {
   const { batch, ...status } = result;
   const refreshing =
     (status.staleSessionFiles.length > 0 || status.invalidRows.length > 0) &&
-    enqueueUsageCostCacheRefresh({
+    requestUsageReportRepair(prepared.stores, {
       config: params.config,
       agentId: params.agentId,
       storePath: prepared.location.storePath,
@@ -678,22 +760,27 @@ export async function loadUsageOverviewSqlFromCache(params: {
   if ("refusal" in result) {
     return result;
   }
+  const covered = new Set<string>();
   if (result.staleSessionFiles.length > 0) {
-    requestCostUsageCacheRefresh({
-      config: params.config,
-      agentId: params.agentId,
-      storePath: prepared.location.storePath,
-      databasePath: prepared.location.databasePath,
-      env: prepared.location.env,
-      sessionFiles: result.staleSessionFiles,
-      rebuildRows: [],
-    });
+    requestUsageReportRepair(
+      prepared.stores,
+      {
+        config: params.config,
+        agentId: params.agentId,
+        storePath: prepared.location.storePath,
+        databasePath: prepared.location.databasePath,
+        env: prepared.location.env,
+        sessionFiles: result.staleSessionFiles,
+        rebuildRows: [],
+      },
+      covered,
+    );
   }
   return {
     ...result,
     queued: params.page.creatorsOnly
       ? result.staleSessionFiles.length
-      : usageCostRefreshQueueSize(prepared.location.databasePath),
+      : usageCostRefreshQueueSize(prepared.location.databasePath, covered),
   };
 }
 
@@ -779,6 +866,7 @@ function enqueueUsageCostCacheRefresh(
     storePath: params.storePath,
     dirtySessionFiles: new Set(),
     readingSessionFiles: new Map(),
+    readingAliases: new Map(),
     lossReaders: new Set(),
     runningSessionFiles: new Map(),
     agentBusy: false,
@@ -808,8 +896,18 @@ function mergeUsageCostRefreshRequest(
     return;
   }
   const now = monotonicNow();
-  for (const sessionFile of params.sessionFiles) {
+  for (let sessionFile of params.sessionFiles) {
     if (params.coalesce) {
+      // A second append can use a different selector while the worker is running.
+      // Keep it on the reader's publication so the first result cannot release it.
+      if (!state.readingSessionFiles.has(sessionFile)) {
+        for (const active of state.readingAliases.get(sessionFile) ?? []) {
+          if (state.readingSessionFiles.get(active.file) === active) {
+            sessionFile = active.file;
+            break;
+          }
+        }
+      }
       state.dirtySessionFiles.add(sessionFile);
     }
     const pending = state.pendingSessionFiles.get(sessionFile);
