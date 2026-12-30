@@ -36,29 +36,36 @@ export function exportChatMarkdown(messages: unknown[], assistantName: string): 
   return "downloaded";
 }
 
-const closeFence = (text: string, fence: string) =>
-  `${text}${/[\r\n]$/u.test(text) ? "" : "\n"}${fence}`;
+const findMarkdownBlocks = (text: string) =>
+  findMarkdownCodeRegions(text, { includeFenceBounds: true, includeHtmlFlow: true });
 
 function joinMarkdownTurns(turns: string[][]): string {
   let openHtml = "";
   const closed = turns.map((blocks) => {
     let text = "";
     let open = "";
-    let fence = "";
-    for (const block of blocks) {
-      if (fence && !new RegExp(`^ {0,3}${fence}+[ \\t]*(?:[\\r\\n]|$)`, "u").test(block)) {
-        text = closeFence(text, fence);
-      }
+    for (const [index, block] of blocks.entries()) {
       text = text ? `${text}\n\n${block}` : block;
       const context = `${openHtml}\n\n${text}\n\n`;
       const last = /[`~<]/u.test(context)
-        ? findMarkdownCodeRegions(`${context}\`x\``, { includeHtmlFlow: true }).at(-1)
+        ? findMarkdownBlocks(`${context}\`x\``).at(-1)
         : undefined;
       open = last ? context.slice(last.start) : "";
-      fence = /^(?:`+|~+)/u.exec(open)?.[0] ?? "";
+      const fence = /^(?:`+|~+)/u.exec(open)?.[0];
+      if (!fence) {
+        continue;
+      }
+      open = "";
+      const turn = context + blocks.slice(index + 1).join("\n\n");
+      const closedLater = findMarkdownBlocks(turn).some(
+        (region) => region.start === last?.start && region.fence?.closeStart !== undefined,
+      );
+      if (!closedLater) {
+        text += `${/[\r\n]$/u.test(text) ? "" : "\n"}${fence}`;
+      }
     }
-    openHtml = fence ? "" : (open.split(/[\r\n]/u, 1)[0] ?? "");
-    return fence ? closeFence(text, fence) : text;
+    openHtml = open.split(/[\r\n]/u, 1)[0] ?? "";
+    return text;
   });
   return `${closed.join("\n\n")}\n`;
 }

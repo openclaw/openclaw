@@ -201,13 +201,13 @@ it("closes unclosed fenced code blocks at turn boundaries without swallowing lat
     expect(headingsIn(markdown)).toHaveLength(2);
   }
 
-  const withSummary = (text: string, summary: string) =>
+  const withSummaries = (text: string, summaries: string[]) =>
     transcript([
       {
         role: "assistant",
         content: [
           { type: "text", text },
-          {
+          ...summaries.map((summary, index) => ({
             type: "toolResult",
             details: {
               pluginView: {
@@ -217,44 +217,59 @@ it("closes unclosed fenced code blocks at turn boundaries without swallowing lat
                 version: 7,
                 payload: {},
                 summary,
-                toolCallId: "call",
+                toolCallId: `call-${index}`,
                 toolName: "show_incident",
               },
             },
-          },
+          })),
         ],
       },
       msg("user", "Next turn", { senderLabel: "Kai" }),
     ]);
-  for (const { text, summary, expected } of [
+  for (const { text, summaries, expected } of [
     {
       text: "```ts\nconst cut = 1;",
-      summary: "Incident summary.",
+      summaries: ["Incident summary."],
       expected: "```ts\nconst cut = 1;\n```\n\nIncident summary.",
     },
     {
       text: "- Item\n\n  ```text\n  value",
-      summary: "  ```",
+      summaries: ["  ```"],
       expected: "- Item\n\n  ```text\n  value\n\n  ```",
     },
     {
       text: "> ```\n> value",
-      summary: "> ```",
+      summaries: ["> ```"],
       expected: "> ```\n> value\n\n> ```",
     },
-    { text: "```\nvalue", summary: "```\nDone.", expected: "```\nvalue\n\n```\nDone." },
+    { text: "```\nvalue", summaries: ["```\nDone."], expected: "```\nvalue\n\n```\nDone." },
     {
       text: "<!-- notes",
-      summary: "```\n-->\nIncident summary.",
+      summaries: ["```\n-->\nIncident summary."],
       expected: "<!-- notes\n\n```\n-->\nIncident summary.",
     },
     {
       text: "<!-- notes",
-      summary: "```\n-->\n~~~\ncut",
+      summaries: ["```\n-->\n~~~\ncut"],
       expected: "<!-- notes\n\n```\n-->\n~~~\ncut\n~~~",
     },
+    {
+      text: "~~~text\nfirst",
+      summaries: ["second\n~~~\n**Done**"],
+      expected: "~~~text\nfirst\n\nsecond\n~~~\n**Done**",
+    },
+    {
+      text: "```\nfirst",
+      summaries: ["second", "third\n```", "Incident summary."],
+      expected: "```\nfirst\n\nsecond\n\nthird\n```\n\nIncident summary.",
+    },
+    {
+      text: "````\nfirst",
+      summaries: ["```\nsecond\n```", "Incident summary."],
+      expected: "````\nfirst\n````\n\n```\nsecond\n```\n\nIncident summary.",
+    },
   ]) {
-    const markdown = withSummary(text, summary);
+    const markdown = withSummaries(text, summaries);
     expect(markdown).toBe(`${header}## OpenClaw\n\n${expected}\n\n## Kai\n\nNext turn\n`);
     expect(headingsIn(markdown)).toHaveLength(2);
   }
