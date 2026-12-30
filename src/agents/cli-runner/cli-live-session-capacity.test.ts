@@ -149,7 +149,7 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
     }
   });
 
-  it("checks the memory floor after retiring a process and before replacing it", async () => {
+  it("checks the memory floor for a retired process but not for a settings change", async () => {
     expect(registerBusyLiveSession("replaced")).toBeUndefined();
     const capability = createCliLiveSessionCapability({
       context: buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "replaced" }),
@@ -159,10 +159,15 @@ describe("a local CLI live-session refusal versus a provider rate limit", () => 
       abortSignal: new AbortController().signal,
     });
     expect(capability.current()).toBeDefined();
+    await expect(capability.restart()).resolves.toBeUndefined();
+    expect(capability.current()).toBeUndefined();
+
+    expect(registerBusyLiveSession("replaced")).toBeUndefined();
+    capability.current()?.close("restart");
+    expect(capability.current()).toBeUndefined();
     await expect(capability.restart()).rejects.toMatchObject({
       code: "cli_live_session_host_memory",
     });
-    expect(capability.current()).toBeUndefined();
   });
 
   function refuseAtCapacity() {

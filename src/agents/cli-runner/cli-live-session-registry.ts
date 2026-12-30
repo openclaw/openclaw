@@ -383,8 +383,11 @@ export function createCliLiveSessionCapability(params: {
       if (params.requiredGeneration) {
         throw requiredSessionError("cli_live_session_changed");
       }
+      const replacesRegisteredSession = liveSessions.has(ownerKey);
       await restartCliLiveSession(params.context, params.abortSignal);
-      await ensureCliLiveSessionMemory(params.context, params.abortSignal);
+      if (!replacesRegisteredSession) {
+        await ensureCliLiveSessionMemory(params.context, params.abortSignal);
+      }
     },
     register: (handle) => {
       params.abortSignal?.throwIfAborted();
