@@ -8,6 +8,12 @@ const mocks = vi.hoisted(() => ({
   resolveApiKeyForProviderCore: vi.fn(),
   scanOpenRouterModels: vi.fn(),
   updateConfig: vi.fn(),
+  multiselect: vi.fn(),
+}));
+
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  multiselect: mocks.multiselect,
 }));
 
 // mock-isolation: Scan tests use synthetic catalog, credentials, and results without provider discovery or config reads.
@@ -203,5 +209,57 @@ describe("models scan command", () => {
     expect(output()).toContain(
       "Scan results: tested 5, tool ok 3, image ok 3, tool+image ok 2, image only 1",
     );
+  });
+
+  it("formats million-token context windows in scan tables and picker hints", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "sk-or-test");
+    mocks.scanOpenRouterModels.mockResolvedValue([
+      scanResult({
+        modelRef: modelRef("million"),
+        contextLength: 1_048_576,
+        tool: { ok: true, latencyMs: 5, skipped: false },
+      }),
+      scanResult({
+        modelRef: modelRef("standard"),
+        contextLength: 200_000,
+        tool: { ok: true, latencyMs: 6, skipped: false },
+      }),
+    ]);
+    mocks.updateConfig.mockImplementation(async (mutate: (cfg: OpenClawConfig) => OpenClawConfig) =>
+      mutate({}),
+    );
+    const hints: string[] = [];
+    mocks.multiselect.mockImplementation(
+      async (params: { options: Array<{ value: string; hint?: string }> }) => {
+        for (const option of params.options) {
+          hints.push(option.hint ?? "");
+        }
+        return [params.options[0]!.value];
+      },
+    );
+    const originalIsTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+    try {
+      await scan({});
+    } finally {
+      if (originalIsTty) {
+        Object.defineProperty(process.stdin, "isTTY", originalIsTty);
+      } else {
+        Reflect.deleteProperty(process.stdin, "isTTY");
+      }
+    }
+    const header = output().find((line) => line.startsWith("Model "));
+    expect(header).toBeDefined();
+    const paramsCol = header!.indexOf("Params");
+    const millionRow = output().find((line) => line.includes(modelRef("million")));
+    const standardRow = output().find((line) => line.includes(modelRef("standard")));
+    expect(millionRow).toContain("1.0m    ");
+    expect(standardRow).toContain("200k    ");
+    expect(millionRow?.slice(paramsCol, paramsCol + 3)).toBe("70b");
+    expect(standardRow?.slice(paramsCol, paramsCol + 3)).toBe("70b");
+    expect(hints).toEqual([
+      expect.stringContaining("ctx 1.0m"),
+      expect.stringContaining("ctx 200k"),
+    ]);
   });
 });
