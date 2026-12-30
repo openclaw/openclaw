@@ -1,6 +1,7 @@
 import type { CronJob } from "../api/types.ts";
 import { readGatewayOperatorAccess } from "../app/operator-access.ts";
 import { t } from "../i18n/index.ts";
+import { registerSessionAutomationEnglish } from "../i18n/locales/en-session-automation.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import { canManageCronJob } from "../lib/cron/human-owner.ts";
 import { patchCronJobDefinition } from "../lib/cron/job-definition.ts";
@@ -19,6 +20,11 @@ import {
 } from "./session-automation-read.ts";
 
 registerSessionOrganizationEnglish();
+registerSessionAutomationEnglish();
+
+function confirmedPause(updated: { id?: string; enabled?: boolean } | null, id: string) {
+  return updated?.id === id && updated.enabled === false;
+}
 
 export async function confirmAutomationDelete(
   scope: Scope,
@@ -189,7 +195,7 @@ export async function confirmAutomationDelete(
     const updated = canPause(job)
       ? await patchCronJobDefinition(scope.client, job, { enabled: false }).catch(() => null)
       : null;
-    if (updated?.id === job.id && updated.enabled === false) {
+    if (confirmedPause(updated, job.id)) {
       paused++;
       continue;
     }
