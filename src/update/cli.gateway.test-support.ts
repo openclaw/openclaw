@@ -184,7 +184,6 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     signal,
   }) => {
     const reads: WireRequest[] = [];
-    const stalled = createDeferred();
     let running: UpdateRunRecord;
     await withWireGateway(
       {
@@ -197,11 +196,7 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
             sendMinimalGatewayResponse(request.ws, request.id, { run: running });
             return true;
           }
-          if (reads.length === 7) {
-            stalled.resolve();
-            return true;
-          }
-          return false;
+          return reads.length === 7;
         },
       },
       async (peer) => {
@@ -213,16 +208,18 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
         });
         try {
           const result = peer.update({ timeoutMs: 60_000 });
-          await withinTest(stalled.promise, signal);
-          await vi.advanceTimersByTimeAsync(9_999);
-          expect(reads[6].ws.readyState).toBe(WebSocket.OPEN);
-          await vi.advanceTimersByTimeAsync(1);
+          await waitForFast(() => expect(reads.length).toBe(7));
+          await vi.advanceTimersByTimeAsync(9_000);
+          expect(reads[6]?.ws.readyState).toBe(WebSocket.OPEN);
+          await vi.advanceTimersByTimeAsync(1_000);
+          await waitForFast(() => expect(reads.length).toBe(8));
           await withinTest(result, signal);
         } finally {
           vi.mocked(sleep).mockReset();
         }
         expect(new Set(reads.slice(0, 7).map((read) => read.ws)).size).toBe(1);
-        expect(reads[7].ws).not.toBe(reads[6].ws);
+        expect(reads[7]?.ws).not.toBe(reads[6]?.ws);
+        expect(peer.tokens).toHaveLength(3);
         expect(peer.requests).toEqual(["update.run", ...Array(8).fill("update.runs.get")]);
         expect(reads.every((read) => read.params?.runId === peer.runId)).toBe(true);
         expect(peer.json).toEqual([peer.output]);

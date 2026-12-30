@@ -685,8 +685,8 @@ async function followRun(
   };
   const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
   return await runWithSignalExitAbort({ reason: new Error(stopped) }, async (signal) => {
-    const pause = (signal: AbortSignal) =>
-      sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, { signal });
+    const pause = (active: AbortSignal) =>
+      sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, { signal: active });
     const poll = { method: "update.runs.get", params: { runId }, timeoutMs: 10_000 };
     while (remainingUpdateBudget(deadline) > 0) {
       try {

@@ -648,6 +648,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       startAbort.abort();
       opts.signal?.removeEventListener("abort", abortHandler);
       clearTimeout(timer);
+      timer = undefined;
     };
     const stopClientThenSettle = (err?: Error, value?: T) => {
       const complete = () => {
