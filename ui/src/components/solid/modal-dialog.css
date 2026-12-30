@@ -112,17 +112,6 @@ openclaw-modal-dialog {
   overflow-wrap: anywhere;
 }
 
-@media (min-width: 641px) {
-  .oc-modal-dialog openclaw-modal-actions {
-    width: fit-content;
-    margin-inline-start: auto;
-
-    &:has(> [role="status"]) {
-      width: 100%;
-    }
-  }
-}
-
 .oc-modal-dialog openclaw-modal-actions > [role="status"] {
   flex: 9999 1 0;
 }
@@ -141,6 +130,22 @@ openclaw-modal-dialog {
 
 .oc-modal-dialog openclaw-modal-actions :is(button, .btn, :has(> .btn)) {
   flex: auto;
+}
+
+@media (min-width: 641px) {
+  .oc-modal-dialog openclaw-modal-actions {
+    width: fit-content;
+    margin-inline-start: auto;
+
+    &:is(.modal-actions--wide, :has(> [role="status"])) {
+      width: auto;
+      margin-inline-start: 0;
+    }
+
+    &.modal-actions--wide > * {
+      flex-grow: 0;
+    }
+  }
 }
 
 .oc-modal-dialog openclaw-modal-actions.confirm-dialog-actions--stacked {

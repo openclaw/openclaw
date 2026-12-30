@@ -215,7 +215,12 @@ describe("shared dialog action row", () => {
     const fits = width === 1280 && label === "Remove and delete checkout";
     expect(lines.size === 1).toBe(fits);
     if (fits) {
-      expect(box(buttons[0]!).left).toBeGreaterThan(left + 50);
+      const start = box(buttons[0]!).left;
+      expect(start).toBeGreaterThan(left + 50);
+      row.classList.add("modal-actions--wide");
+      expect(box(row).left).toBeCloseTo(box(row.parentElement!).left, 0);
+      expect(box(buttons[0]!).left).toBeCloseTo(start, 0);
+      row.classList.remove("modal-actions--wide");
     }
     for (const line of lines.values()) {
       if (!fits) {
