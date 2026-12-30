@@ -1,12 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
 } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "../agents/auth-profiles/path-resolve.native.js";
-import { writePersistedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
+import {
+  clearRuntimeAuthProfileStoreSnapshots,
+  setRuntimeAuthProfileStoreSnapshot,
+} from "../agents/auth-profiles/runtime-snapshots.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { formatAudioTranscriptForAgent } from "../plugin-sdk/media-understanding-runtime.js";
@@ -114,6 +117,8 @@ describe("audio preflight attachment handoff", () => {
     });
   });
 
+  afterEach(clearRuntimeAuthProfileStoreSnapshots);
+
   it.each([
     { name: "no login", expected: undefined },
     { name: "only another service's login", login: "other", expected: undefined },
@@ -135,7 +140,7 @@ describe("audio preflight attachment handoff", () => {
         await withEnvAsync({ OPENCLAW_STATE_DIR: dir }, async () => {
           prepareSharedAuthStoreOwnershipForNative();
           if (login) {
-            writePersistedAuthProfileStoreRaw(
+            setRuntimeAuthProfileStoreSnapshot(
               createAuthProfileStoreFixture({
                 [`${login}:own`]: createApiKeyCredential(login, "own-key"),
               }),
