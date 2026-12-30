@@ -185,7 +185,7 @@ function preserveCredentialTextValue(
   );
 }
 
-function redactCredentialText(value: string): string {
+export function redactCredentialText(value: string): string {
   const sourceValue = createDiagnosticSourceValuePredicate();
   return value
     .replace(AUTHORIZATION_VALUE_RE, "$1 <redacted>")

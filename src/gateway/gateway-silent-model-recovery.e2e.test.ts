@@ -34,7 +34,7 @@ const EARLIER_ANSWER = "Saving the note now completes your request.";
 const ANSWERING_PRIMARY = "answering-primary";
 const UNREACHABLE_PRIMARY = "unreachable-primary";
 const OVERLOADED_PRIMARY = "overloaded-primary";
-const DROP_SECRET = "synthetic-drop-credential-7f3a91";
+const DROP_SECRET = "synthetic-expired-7f3a91";
 const BRACKETED_RESET = `read tcp [2001:db8::10]:52044->[2001:db8::20]:443: read: connection reset by peer; authorization: Bearer ${DROP_SECRET}`;
 const OVERLOAD_NOTICE = /(?:is|temporarily) overloaded\b/;
 

@@ -6,6 +6,7 @@ import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
 import {
   isRedactedDiagnosticJson,
   projectDiagnosticValue,
+  redactCredentialText,
   redactDiagnosticText,
 } from "./credential-redaction.js";
 import {
@@ -60,8 +61,9 @@ export function configureProviderMessageClassifier(
   return previous;
 }
 
-// Redaction can remove the only words that name the cause, so the host reads
-// the original message here and keeps its verdict instead of the text.
+// Redacting malformed JSON can remove the only words that name the cause. The
+// host reads the message with just its credentials removed, so their characters
+// cannot sway the verdict, and keeps the verdict instead of the text.
 function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjection) {
   if (!providerMessageClassifier || projection.stopReason !== "error") {
     return undefined;
@@ -73,12 +75,14 @@ function classifyRedactedMessage(error: unknown, projection: ProviderErrorProjec
       asOptionalRecord(record?.error) ??
       asOptionalRecord(response?.error) ??
       asOptionalRecord(asOptionalRecord(record?.payload)?.error);
-    const message = (
+    const original = (
       (typeof error === "string" ? error : undefined) ??
       readProviderErrorField(record, "message") ??
       readProviderErrorField(nested, "message")
     )?.trim();
-    if (!message || projection.errorMessage.includes(message)) {
+    const scrubbed = original && redactCredentialText(original);
+    const message = providerErrorRedactor?.(scrubbed) ?? scrubbed;
+    if (typeof message !== "string" || !message || projection.errorMessage.includes(message)) {
       return undefined;
     }
     const status = [

@@ -195,7 +195,7 @@ it("redacts registered opaque secrets from ordinary provider error messages", ()
 });
 
 it("decides why a redacted provider message failed without keeping its text", () => {
-  const secret = "synthetic-credential-7f3a91";
+  const secret = "synthetic-expired-7f3a91";
   const reset = `read tcp [2001:db8::10]:52044->[2001:db8::20]:443: read: connection reset by peer; authorization: Bearer ${secret}`;
   const decide = (error: unknown, signal?: AbortSignal) => {
     const projected = projectProviderError(error, signal);
@@ -209,7 +209,19 @@ it("decides why a redacted provider message failed without keeping its text", ()
   });
   expect(
     decide({ status: 401, message: `Incorrect API key provided. api_key: ${secret}` }),
-  ).toEqual({ classification: { kind: "reason", reason: "auth" }, transient: false });
+  ).toBeUndefined();
+  expect(decide(new Error("[2001:db8::10] Tokens per minute exceeded"))).toHaveProperty(
+    "classification",
+    { kind: "reason", reason: "rate_limit" },
+  );
+  expect(decide(new Error("[2001:db8::10] Rate limit: requests per day exceeded"))).toHaveProperty(
+    "classification",
+    {
+      kind: "reason",
+      reason: "rate_limit",
+      sameModelRetry: false,
+    },
+  );
   expect(decide(new Error('{"unexpected": [1, 2'))).toEqual({
     classification: null,
     transient: false,
