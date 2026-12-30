@@ -448,6 +448,36 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it.skipIf(process.platform === "win32").each([{ args: ["saved", ""] }, { args: [] }])(
+  "requires a matching launcher grant to save a direct PowerShell call with args $args",
+  async ({ args }) => {
+    const f = fixture();
+    const nice = f.exe("nice");
+    const pwsh = f.exe("pwsh");
+    const script = f.write("report.ps1");
+    using installed = vi.spyOn(
+      await import("./exec-command-resolution.js"),
+      "isInstalledPowerShell",
+    );
+    installed.mockResolvedValue(true);
+    const file = [script, ...args];
+    const invocation = [pwsh, "-NoProfile", "-File", ...file];
+    const argv = [nice, "-n", "7", ...invocation];
+    const { segments } = await f.analyze(argv);
+    const save = (directNodeAllowlist: Allowlist) =>
+      resolveAllowAlwaysPersistenceDecision({ segments, directNodeAllowlist, cwd: f.dir });
+    expect((await save([])).kind).toBe("one-shot");
+    const other = { pattern: nice, argPattern: f.hash([nice, "-n", "6", ...invocation]) };
+    expect((await save([other])).kind).toBe("one-shot");
+    const launcher = { pattern: nice, argPattern: f.hash(argv) };
+    const target = args.length ? file : invocation;
+    expect(await save([launcher])).toEqual({
+      kind: "patterns",
+      patterns: [{ pattern: target[0], argPattern: f.hash(target) }],
+    });
+  },
+);
+
 it("selects each saved Windows PowerShell script by file identity in either rule order", async () => {
   const f = fixture();
   const installed = f.write("powershell.exe", "", true);

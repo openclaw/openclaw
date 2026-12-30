@@ -1027,7 +1027,7 @@ type ShellScriptContext = Pick<
 async function matchRetainedShellLaunchers(
   source: ExecCommandSegment,
   context: ShellScriptContext,
-  allowlist?: ExecAllowlistEntry[],
+  allowlist?: readonly ExecAllowlistEntry[],
   scriptPath?: string,
 ) {
   const { cwd, env } = context;
@@ -1133,7 +1133,7 @@ async function resolveShellScriptCandidate(
   context: ShellScriptContext,
   powerShellFile: ReturnType<typeof resolvePowerShellFileOperand>,
   source: ExecCommandSegment,
-  allowlist?: ExecAllowlistEntry[],
+  allowlist?: readonly ExecAllowlistEntry[],
 ) {
   const { cwd } = context;
   const operand = powerShellFile
@@ -1400,14 +1400,19 @@ async function collectAllowAlwaysPatterns(
     return;
   }
   if (!inlineCommand) {
-    const script = await resolveShellScriptCandidate(segment, params, powerShellFile, inputSegment);
+    const directRules =
+      powerShellFile && process.platform !== "win32" ? params.directNodeAllowlist : undefined;
+    const script = await resolveShellScriptCandidate(
+      segment,
+      params,
+      powerShellFile,
+      inputSegment,
+      directRules,
+    );
     const bindInvocation =
       script &&
-      powerShellFile &&
-      params.directNodeAllowlist &&
-      process.platform !== "win32" &&
-      (script.argv.length === 1 ||
-        hasAmbiguousScriptGrant(script, params.directNodeAllowlist, params.cwd));
+      directRules &&
+      (script.argv.length === 1 || hasAmbiguousScriptGrant(script, directRules, params.cwd));
     if (
       script &&
       !bindInvocation &&
@@ -1423,7 +1428,8 @@ async function collectAllowAlwaysPatterns(
     } else if (
       powerShellFile &&
       segment.resolution?.execution.resolvedRealPath === candidatePath &&
-      (await matchRetainedShellLaunchers(inputSegment, params))
+      (script?.launcherMatches ??
+        (await matchRetainedShellLaunchers(inputSegment, params, directRules)))
     ) {
       addAllowAlwaysPattern(
         out,
