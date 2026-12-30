@@ -587,6 +587,7 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored var gapReleasedRunIDs = Set<String>()
     @ObservationIgnored var runsHeldAcrossGap: RunsHeldAcrossGap?
     @ObservationIgnored var heldReply: HeldReply?
+    var liveWake: ChatLiveWake?
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000

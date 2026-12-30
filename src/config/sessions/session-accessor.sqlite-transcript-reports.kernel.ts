@@ -118,7 +118,11 @@ export function appendAbortedSessionTranscriptPartialInTransaction(
   ) {
     return { skipped: true };
   }
-  if (entry.activeWriterRunId !== undefined && entry.activeWriterRunId !== partial.runId) {
+  if (
+    entry.activeWriterRunId !== undefined &&
+    entry.activeWriterRunId !== partial.runId &&
+    entry.activeWriterRunId !== partial.previousWriterRunId
+  ) {
     throw new SessionTranscriptWriterClaimReboundError();
   }
   const committed = appendTranscriptMessageInTransaction(

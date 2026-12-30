@@ -895,6 +895,44 @@ it("gives the native Antigravity launch the turn's tool server although it does 
   });
 });
 
+it.each([
+  {
+    agent: "antigravity",
+    toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+    targetToolNames: ["automations"],
+    shown: true,
+  },
+  {
+    agent: "antigravity",
+    toolNames: ["automations", "dispatch_action"],
+    targetToolNames: ["automations"],
+    shown: false,
+  },
+  {
+    agent: "antigravity",
+    toolNames: ["tool_describe"],
+    targetToolNames: ["automations"],
+    shown: false,
+  },
+  {
+    agent: "claude",
+    toolNames: ["tool_search", "tool_describe", "dispatch_action"],
+    targetToolNames: ["automations"],
+    shown: false,
+  },
+])(
+  "guides $agent to dispatch catalog-only tools only when the dispatcher is exposed ($toolNames)",
+  async ({ agent, toolNames, targetToolNames, shown }) => {
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    toolsMock.open.mockResolvedValueOnce({ ...loopback(), toolNames, targetToolNames });
+    const command = agent === "antigravity" ? ["agy", "acp"] : [agent];
+    const result = await runAttempt(withTools(), toolsRuntime(), command, agent);
+    expect(result.terminal.kind).toBe("ok");
+    const prompt = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+    expect(prompt.includes("call `dispatch_action` with its exact `id` and `args`")).toBe(shown);
+  },
+);
+
 it.each([true, false])(
   "sends a fresh Antigravity session its workspace instructions as a system prompt append (advertised=%s)",
   async (advertised) => {
