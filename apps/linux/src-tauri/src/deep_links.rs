@@ -595,31 +595,52 @@ fn generic_program(entry: &str) -> Option<&str> {
 }
 
 #[cfg(target_os = "linux")]
-fn generic_handler(dir: &Path, id: &str) -> bool {
+fn generic_handler(dir: &Path, id: &str) -> std::io::Result<Option<bool>> {
     if !id.ends_with(".desktop") || id.contains('/') {
-        return false;
+        return Ok(None);
     }
     // Check the same two filenames as xdg-open, including vendor/app.
     let nested = id
         .split_once('-')
         .filter(|(prefix, _)| !matches!(*prefix, "" | "." | ".."));
-    std::iter::once(dir.join(id))
+    for path in std::iter::once(dir.join(id))
         .chain(nested.map(|(prefix, file)| dir.join(prefix).join(file)))
-        .any(|path| {
-            if !path.is_file() {
-                return false;
-            }
-            let mut bytes = Vec::new();
-            !read_desktop(&path, &mut bytes, 1024 * 1024).unwrap_or(false)
-                || generic_program(&String::from_utf8_lossy(&bytes))
-                    .and_then(glib::find_program_in_path)
-                    .is_some()
-        })
+    {
+        if !path.try_exists()? {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if !path.is_file() || !read_desktop(&path, &mut bytes, 1024 * 1024)? {
+            return Err(std::io::Error::other("Incomplete desktop command"));
+        }
+        return Ok(Some(
+            generic_program(&String::from_utf8_lossy(&bytes))
+                .and_then(glib::find_program_in_path)
+                .is_some(),
+        ));
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "linux")]
+fn generic_route(id: &str) -> std::io::Result<bool> {
+    application_directories()
+        .find_map(|dir| generic_handler(&dir, id).transpose())
+        .unwrap_or(Ok(false))
 }
 
 #[cfg(target_os = "linux")]
 fn resolved_handler(id: &str) -> bool {
-    installed_handler(id) || application_directories().any(|dir| generic_handler(&dir, id))
+    installed_handler(id) || generic_route(id).unwrap_or(true)
+}
+
+#[cfg(target_os = "linux")]
+fn runnable_backup(mime: &str, generated: &str) -> bool {
+    // Protect an uncertain route from promotion, but require positive
+    // evidence before giving up an already working unquoted command.
+    application_directories()
+        .find_map(|dir| cached_handlers(&dir, mime)?.into_iter().next())
+        .is_some_and(|id| id != generated && generic_route(&id).unwrap_or(false))
 }
 
 #[cfg(target_os = "linux")]
@@ -951,8 +972,13 @@ fn saved_registration(
             // associations. The first mention wins through the directory
             // containing our launcher, even without a saved default.
             let associations = check_association && name == "mimeapps.list";
-            if let Some(old) = &mut legacy_profile {
-                old.observe(&entry, mime, generated, associations);
+            // A per-desktop default can still open a withdrawn handler.
+            // Only a shared choice can cancel the inherited opt-out.
+            let desktop_only = name != "mimeapps.list" && name != "defaults.list";
+            if !desktop_only {
+                if let Some(old) = &mut legacy_profile {
+                    old.observe(&entry, mime, generated, associations);
+                }
             }
             if associations {
                 let lists = |group| lists_handler(&entry, group, mime, generated);
@@ -978,7 +1004,6 @@ fn saved_registration(
             };
             // Legacy defaults.list can also name a shared backup. Membership
             // protects its existing slot independently of cache promotion.
-            let desktop_only = name != "mimeapps.list" && name != "defaults.list";
             let shared = !desktop_only
                 && matches!(
                     selected,
@@ -1742,10 +1767,10 @@ fn register_handler(
                 // a backup. Keep it when the new command would be GIO-only
                 // and no separate route can still receive generic opens.
                 if needs_quotes
-                    && !quoted_fallback
                     && !command.starts_with('"')
                     && previous != target
                     && glib::find_program_in_path(&previous).is_some()
+                    && !(quoted_fallback && default.is_ok() && runnable_backup(&mime, &generated))
                 {
                     return false;
                 }
@@ -2202,12 +2227,16 @@ mod tests {
         let backup = vendor.join("backup.desktop");
         let generic = declaration.replace("Exec=/missing", "TryExec=/missing\nExec=/usr/bin/echo");
         std::fs::write(&backup, format!("{generic}invalid line\n")).unwrap();
-        assert!(generic_handler(&applications, "vendor-backup.desktop"));
-        assert!(!generic_handler(
-            &applications,
-            "../elsewhere/backup.desktop"
-        ));
-        assert!(!generic_handler(&applications, "..-backup.desktop"));
+        let works = |id| generic_handler(&applications, id).unwrap();
+        assert_eq!(works("vendor-backup.desktop"), Some(true));
+        assert_eq!(works("../elsewhere/backup.desktop"), None);
+        assert_eq!(works("..-backup.desktop"), None);
+        std::fs::write(
+            &backup,
+            generic.replace("/usr/bin/echo", "\"/usr/bin/echo\""),
+        )
+        .unwrap();
+        assert_eq!(works("vendor-backup.desktop"), Some(false));
         assert!(generic_program("[Desktop Action Edit]\nExec=/usr/bin/echo").is_none());
         std::fs::write(&backup, declaration.replace(mime, &format!("{mime}-aot"))).unwrap();
         std::os::unix::fs::symlink(&applications, vendor.join("loop")).unwrap();
