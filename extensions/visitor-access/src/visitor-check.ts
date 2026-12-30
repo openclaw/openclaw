@@ -1,4 +1,4 @@
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveCloudflareAccessIdentityConfigIssue } from "openclaw/plugin-sdk/gateway-config-runtime";
 import type { PluginRuntime, PluginStateKeyedStore } from "../api.js";
 import type { VisitorPolicyClient } from "./cloudflare.js";
 import type { VisitorAccessConfig } from "./config.js";
@@ -16,26 +16,21 @@ export type VisitorSetupReader = Pick<
 type GatewayConfig = NonNullable<ReturnType<PluginRuntime["config"]["current"]>["gateway"]>;
 
 export function assertGithubSignIn(auth: GatewayConfig["auth"]) {
-  if (auth?.mode !== "trusted-proxy") {
-    throw new VisitorAccessError('GitHub invitations require gateway.auth.mode: "trusted-proxy".');
-  }
-  const proxy = auth.trustedProxy;
-  if (normalizeLowercaseStringOrEmpty(proxy?.userHeader) !== "cf-access-authenticated-user-email") {
+  const issue = resolveCloudflareAccessIdentityConfigIssue(auth);
+  if (issue) {
     throw new VisitorAccessError(
-      'GitHub invitations require gateway.auth.trustedProxy.userHeader: "cf-access-authenticated-user-email".',
+      {
+        "auth-mode": 'GitHub invitations require gateway.auth.mode: "trusted-proxy".',
+        "user-header":
+          'GitHub invitations require gateway.auth.trustedProxy.userHeader: "cf-access-authenticated-user-email".',
+        "assertion-header":
+          'GitHub invitations require "cf-access-jwt-assertion" in gateway.auth.trustedProxy.requiredHeaders.',
+      }[issue],
     );
   }
+  const proxy = auth?.trustedProxy;
   if (
-    !proxy?.requiredHeaders?.some(
-      (header) => normalizeLowercaseStringOrEmpty(header) === "cf-access-jwt-assertion",
-    )
-  ) {
-    throw new VisitorAccessError(
-      'GitHub invitations require "cf-access-jwt-assertion" in gateway.auth.trustedProxy.requiredHeaders.',
-    );
-  }
-  if (
-    proxy.cloudflareAccessJwt &&
+    proxy?.cloudflareAccessJwt &&
     proxy.cloudflareAccessJwt.issuer !== proxy.cloudflareAccessOidc?.issuer
   ) {
     throw new VisitorAccessError(

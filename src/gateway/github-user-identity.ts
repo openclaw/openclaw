@@ -24,6 +24,7 @@ import { classifyTailscaleLogin } from "../state/user-profiles-tailscale-login.j
 import type { CachedGitHubIdentityBinding } from "../state/user-profiles.types.js";
 import { normalizeGitHubLogin } from "../utils/github-login.js";
 import type { GatewayAuthResult } from "./auth.js";
+import { resolveCloudflareAccessIdentityConfigIssue } from "./cloudflare-access-identity-config.js";
 import { gitHubPublicApi, githubApiToken } from "./github-public-api.js";
 import type {
   AuthenticatedGitHubIdentitySync,
@@ -31,7 +32,6 @@ import type {
 } from "./github-user-identity.types.js";
 import { firstHeaderValue } from "./http-header-value.js";
 
-const CLOUDFLARE_ACCESS_USER_HEADER = "cf-access-authenticated-user-email";
 const CLOUDFLARE_ACCESS_ASSERTION_HEADER = "cf-access-jwt-assertion";
 const CLOUDFLARE_ACCESS_HOST_SUFFIX = ".cloudflareaccess.com";
 const CLOUDFLARE_ACCESS_IDENTITY_PATH = "/cdn-cgi/access/get-identity";
@@ -526,15 +526,10 @@ export function createAuthenticatedGitHubIdentitySync(params: {
     });
   }
 
-  const trustedProxy = params.authConfig?.trustedProxy;
   if (
     !params.authResult.ok ||
     params.authResult.method !== "trusted-proxy" ||
-    params.authConfig?.mode !== "trusted-proxy" ||
-    normalizeLowercaseStringOrEmpty(trustedProxy?.userHeader) !== CLOUDFLARE_ACCESS_USER_HEADER ||
-    !trustedProxy?.requiredHeaders?.some(
-      (header) => normalizeLowercaseStringOrEmpty(header) === CLOUDFLARE_ACCESS_ASSERTION_HEADER,
-    )
+    resolveCloudflareAccessIdentityConfigIssue(params.authConfig)
   ) {
     return undefined;
   }
