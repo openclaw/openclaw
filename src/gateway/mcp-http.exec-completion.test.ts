@@ -270,6 +270,8 @@ it.for<[string, string, string, string, string[] | undefined, ("native" | "exact
           expect(allowed).toMatchObject({ status: 200, body: { result: { isError: false } } });
           expect(await fs.readFile(workspacePath(allowedName), "utf8")).toBe("allowed");
           expect(launches).toHaveBeenCalledOnce();
+          const retained = await call("tools/call", {}, "session_status");
+          expect(retained).toMatchObject({ status: 200, body: { result: { isError: false } } });
           launches.mockClear();
           if (toolsAllow) {
             const forbidden = await call(
