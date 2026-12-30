@@ -304,8 +304,10 @@ describe("CI automation popup scope", () => {
         }),
       );
     };
+    const reads = h.calls("cron.list").length;
     h.checkbox().click();
     await waitForSolid(() => h.toggles(true, false));
+    expect(h.calls("cron.list")).toHaveLength(reads + 1);
     expect(h.root.querySelector('[role="alert"]')).toBeNull();
     expect(h.calls("cron.add")).toHaveLength(1);
   });

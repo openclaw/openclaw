@@ -372,10 +372,7 @@ function createCiAutomation(props: Props, host: SolidBridgeElement<Props>) {
           showToast({ severity: "warning", message: outcome.warning });
         }
         if (outcome && !job) {
-          inventoryVersion = -1;
-          setState((draft) => {
-            draft.inventoryReady = false;
-          });
+          refreshPending = true;
         }
         if (accepted) {
           accepted = { ...accepted, jobs: { ...accepted.jobs, [option]: job } };
