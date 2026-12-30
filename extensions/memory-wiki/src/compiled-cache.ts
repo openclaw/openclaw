@@ -366,7 +366,6 @@ export function createMemoryWikiCompiledCacheStore(
         generation: createHash("sha256").update(serialized).digest("hex"),
         encoding: "gzip-json",
       };
-      // Freeze prior candidates before registering this one; later writers keep their rows.
       const priorPublicationIds = (await store.entries()).flatMap(({ metadata: previous }) =>
         isMetadata(previous) &&
         previous.ownerId === ownerId &&
@@ -530,7 +529,6 @@ export async function writeMemoryWikiCompiledCache(
     parentPublicationId ? [parentPublicationId, ...priorPublicationIds] : priorPublicationIds,
   );
   superseded.delete(publicationId);
-  // Only the confirmed causal publication retires candidates captured before its write.
   for (const priorPublicationId of superseded) {
     await store.deletePublication(config, priorPublicationId);
   }
