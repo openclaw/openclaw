@@ -52,7 +52,7 @@ import {
   resolveScheduledTaskCommandPort,
   shouldManageGatewayListenerPort,
   terminateGatewayProcessTree,
-  terminateStartupProcesses,
+  terminateStartupGateway,
 } from "./schtasks-process.js";
 import {
   probeScheduledTaskExists,
@@ -581,7 +581,7 @@ export async function stopStartupEntry(
 ): Promise<void> {
   const runtime = await resolveControllableFallbackRuntime(env);
   if (runtime.pid) {
-    await terminateStartupProcesses(env, runtime.pid, assertCurrent);
+    await terminateStartupGateway(env, runtime.pid, assertCurrent);
   }
   onMutation?.();
   stdout.write(`${formatLine("Stopped Windows login item", resolveTaskName(env))}\n`);
@@ -612,7 +612,7 @@ export async function restartStartupEntry(
 ): Promise<GatewayServiceRestartResult> {
   const runtime = await resolveControllableFallbackRuntime(env);
   if (runtime.pid) {
-    await terminateStartupProcesses(env, runtime.pid, assertCurrent);
+    await terminateStartupGateway(env, runtime.pid, assertCurrent);
     onMutation?.("stop");
   }
   await launchFallbackTaskScript(env, undefined, assertCurrent);

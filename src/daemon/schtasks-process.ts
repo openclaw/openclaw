@@ -110,6 +110,7 @@ export function resolveGatewayListenerPids(listeners: PortListener[]): number[] 
 async function resolveScheduledTaskGatewayOwnership(
   env: GatewayServiceEnv,
   context?: { port: number | null; probeHosts?: readonly string[] },
+  captureRelated = true,
 ) {
   const command = await readScheduledTaskCommand(env).catch(() => null);
   const port = context ? context.port : resolveScheduledTaskCommandPort(env, command);
@@ -140,7 +141,7 @@ async function resolveScheduledTaskGatewayOwnership(
   if (stalled) {
     pids.splice(0, pids.length, stalled.pid);
   }
-  if (owner && pids.length > 0) {
+  if (captureRelated && owner && pids.length > 0) {
     const captured = await resolveLegacyScheduledTaskOwnedGatewayPids(
       env,
       command,
@@ -188,23 +189,6 @@ async function resolveScheduledTaskGatewayOwnership(
       }
     }
   };
-  const captureProcessStarts = (captured: readonly number[]) => {
-    for (const pid of captured) {
-      if (!starts.has(pid)) {
-        starts.set(
-          pid,
-          pid === owner?.pid
-            ? owner.startedAt
-            : readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv),
-        );
-      }
-    }
-    return captured.every((pid) => typeof starts.get(pid) === "number");
-  };
-  const isProcessReplaced = (pid: number) => {
-    const currentStart = readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv);
-    return currentStart !== null && currentStart !== starts.get(pid);
-  };
   return {
     owner,
     pids,
@@ -212,11 +196,19 @@ async function resolveScheduledTaskGatewayOwnership(
     env: ownerEnv,
     exited,
     assertProcessCurrent,
-    captureProcessStarts,
-    isProcessReplaced,
     acquireTerminationExclusion() {
       if (process.platform === "win32") {
-        captureProcessStarts(pids);
+        for (const pid of pids) {
+          if (starts.has(pid)) {
+            continue;
+          }
+          starts.set(
+            pid,
+            pid === owner?.pid
+              ? owner.startedAt
+              : readWindowsProcessStartTimeSync(pid, 5_000, ownerEnv),
+          );
+        }
       }
       if (
         owner?.port === port &&
@@ -459,7 +451,7 @@ type ScheduledTaskGatewayOwnership = NonNullable<
 async function requestGatewayStop(
   ownership: ScheduledTaskGatewayOwnership,
   assertCurrent?: () => void,
-): Promise<void> {
+): Promise<boolean> {
   const owner = ownership.owner;
   const lock =
     !owner && ownership.pids.length > 0
@@ -474,7 +466,7 @@ async function requestGatewayStop(
       ? lock
       : undefined;
   if (!target || !ownership.pids.includes(target.pid)) {
-    return;
+    return false;
   }
   let dispatched = false;
   try {
@@ -499,36 +491,34 @@ async function requestGatewayStop(
       dispatched = false;
     }
   }
-  await waitForProcessExit(target.pid, dispatched ? GATEWAY_SERVICE_STOP_TIMEOUT_MS : 0);
+  return await waitForProcessExit(target.pid, dispatched ? GATEWAY_SERVICE_STOP_TIMEOUT_MS : 0);
 }
 
-export async function terminateStartupProcesses(
+export async function terminateStartupGateway(
   env: GatewayServiceEnv,
   pid: number,
   assertCurrent?: () => void,
 ): Promise<void> {
-  const ownership = shouldManageGatewayListenerPort(env)
-    ? await resolveScheduledTaskGatewayOwnership(env).catch(ignoreNonCleanupCommandError)
-    : null;
-  const pids = [...new Set([pid, ...(ownership?.pids ?? [])])];
-  if (!ownership?.pids.length || !ownership.captureProcessStarts(pids)) {
-    await terminateGatewayProcessTree(pid, assertCurrent);
-    return;
-  }
-  await requestGatewayStop(ownership, assertCurrent);
-  for (const captured of pids) {
-    if ((await waitForProcessExit(captured, 0)) || ownership.isProcessReplaced(captured)) {
-      continue;
-    }
-    try {
-      await terminateGatewayProcessTree(captured, () => {
-        assertCurrent?.();
-        ownership.assertProcessCurrent(captured);
-      });
-    } catch (error) {
-      if (error !== ownership.exited) {
-        throw error;
+  const startedAt = readWindowsProcessStartTimeSync(pid, 5_000);
+  const ownership =
+    startedAt !== null && shouldManageGatewayListenerPort(env)
+      ? await resolveScheduledTaskGatewayOwnership(env, undefined, false).catch(
+          ignoreNonCleanupCommandError,
+        )
+      : null;
+  const stopped = ownership ? await requestGatewayStop(ownership, assertCurrent) : false;
+  const gone = new Error("Login item process exited after the Gateway stopped");
+  try {
+    await terminateGatewayProcessTree(pid, () => {
+      assertCurrent?.();
+      const current = startedAt === null ? null : readWindowsProcessStartTimeSync(pid, 5_000);
+      if (current !== startedAt && (stopped || current !== null)) {
+        throw gone;
       }
+    });
+  } catch (error) {
+    if (error !== gone) {
+      throw error;
     }
   }
 }

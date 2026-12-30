@@ -427,7 +427,9 @@ describe("Windows Startup launcher", () => {
     { action: "restart", owner: "own", request: "both exit", killed: [] },
     { action: "stop", owner: "own", request: "supervisor pid reused", killed: [] },
     { action: "restart", owner: "own", request: "supervisor stays", killed: [5151] },
+    { action: "restart", owner: "own", request: "supervisor unreadable", killed: [] },
     { action: "stop", owner: "own", request: "refused", killed: [5151] },
+    { action: "restart", owner: "own", request: "refused, supervisor unreadable", killed: [5151] },
     { action: "restart", owner: "unreadable", request: "none", killed: [5151] },
     { action: "stop", owner: "foreground", request: "none", killed: [5151] },
     { action: "stop", owner: "own", request: "authority lost", killed: [] },
@@ -448,7 +450,10 @@ describe("Windows Startup launcher", () => {
         ]);
         const taskkilled = new Set<number>();
         let pollsUntilExit = Number.POSITIVE_INFINITY;
-        readWindowsProcessStartTimeSync.mockImplementation((pid) => started.get(pid) ?? null);
+        let unreadable = false;
+        readWindowsProcessStartTimeSync.mockImplementation((pid) =>
+          unreadable && pid === 5151 ? null : (started.get(pid) ?? null),
+        );
         spawnSync.mockImplementation((executable, args) => {
           if (args?.some((arg) => arg.includes("Win32_Process"))) {
             return makeSpawnSyncResult({
@@ -460,7 +465,7 @@ describe("Windows Startup launcher", () => {
             const listed = Number(args?.[1]?.split(" ").at(-1));
             if (listed === 4242 && --pollsUntilExit === 0) {
               started.delete(4242);
-              if (request !== "supervisor stays") {
+              if (!["supervisor stays", "supervisor unreadable"].includes(request)) {
                 started.delete(5151);
               }
               if (request === "supervisor pid reused") {
@@ -496,13 +501,15 @@ describe("Windows Startup launcher", () => {
             ? { ...lease, pid: 6262, mode: "foreground", supervisor: null }
             : lease;
         });
-        if (request !== "refused") {
-          callGatewayCli.mockImplementation(async (options) => {
-            await options.prepareDispatchCurrent();
-            options.assertDispatchCurrent();
-            pollsUntilExit = 3;
-          });
-        }
+        callGatewayCli.mockImplementation(async (options) => {
+          unreadable = request.endsWith("supervisor unreadable");
+          if (request.startsWith("refused")) {
+            throw new Error("connection refused");
+          }
+          await options.prepareDispatchCurrent();
+          options.assertDispatchCurrent();
+          pollsUntilExit = 3;
+        });
 
         const result = (action === "stop" ? stopStartupEntry : restartStartupEntry)(
           env,
