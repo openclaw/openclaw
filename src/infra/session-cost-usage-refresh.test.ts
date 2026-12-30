@@ -889,6 +889,9 @@ test.for(["published", "missing"] as const)(
   ) => {
     const params = { config, agentId, startMs: 0, endMs: Date.now() };
     await expectStale(params);
+    const warm = await useRealRefresh();
+    await fs.writeFile(first, usageLine("selected"));
+    await warm({ config, agentId, sessionFiles: [first] });
     const selected = event();
     const replacement = event();
     refresh
@@ -915,6 +918,22 @@ test.for(["published", "missing"] as const)(
     request({ sessionFiles: [other] });
     await tick(0, 1);
     dirty(first);
+    const captured = event();
+    const exact = scope.track(() =>
+      loadSessionCostSummary({
+        config,
+        agentId,
+        sessionFile: first,
+        onSourceCaptured: () => captured.resolve(),
+      }),
+    );
+    const exactSettled = vi.fn();
+    void exact.then(exactSettled, exactSettled);
+    await awaitGateBeforeSettlement(
+      captured.promise,
+      exact,
+      "Expected the first session to be captured",
+    );
     const report = scope.track(() => loadSummary({ ...params, requestRefresh: false }));
     const settled = vi.fn();
     void report.then(settled, settled);
@@ -923,6 +942,8 @@ test.for(["published", "missing"] as const)(
     selected.resolve();
     await tick(1, 3);
     expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([first, other]);
+    await vi.waitFor(() => expect(exactSettled).toHaveBeenCalled());
+    expect(await exact).toMatchObject({ totalTokens: 10, totalCost: 1 });
     expect(settled).not.toHaveBeenCalled();
     replacement.resolve();
     await vi.advanceTimersByTimeAsync(0);
@@ -1303,6 +1324,43 @@ it("matches SQLite publications for SQL and packed overviews across scopes", asy
     },
     { fileCount: 0, fakeTimers: false },
   );
+});
+
+test("reports an unreadable archive to its physical reader during a queued replacement", async ({
+  usage: {
+    files: [selected, physical],
+    refresh,
+    event,
+    request,
+    read,
+    dirty,
+  },
+}) => {
+  const first = event();
+  const replacement = event();
+  refresh
+    .mockImplementationOnce(async (batch) => {
+      await first.promise;
+      batch.onUnreadableTranscripts?.([physical], [selected]);
+      return "refreshed";
+    })
+    .mockImplementationOnce(async () => {
+      await replacement.promise;
+      return "refreshed";
+    });
+  request({ sessionFiles: [selected] });
+  await tick(0, 1);
+  dirty(physical);
+  const bounded = read(physical, { maxPublicationWaitMs: 100 });
+  const logical = read(selected);
+  first.resolve();
+  await tick(1, 2);
+  expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([physical]);
+  await tick(99, 2);
+  expect((await bounded).cacheStatus.status).toBe("partial");
+  expect((await logical).cacheStatus.status).toBe("partial");
+  replacement.resolve();
+  await tick(1, 2);
 });
 
 test("matches SQLite publication loss to the marker requested by the reader", async ({

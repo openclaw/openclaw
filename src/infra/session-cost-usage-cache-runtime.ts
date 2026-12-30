@@ -606,7 +606,12 @@ export async function runUsageReportAfterRefresh<
   T extends Extract<UsageCostWorkerResult, { kind: "summary" | "sessions" }>,
 >(
   prepared: PreparedUsageCostWorker,
-  params: { config?: OpenClawConfig; agentId: string; publicationDeadline?: number },
+  params: {
+    config?: OpenClawConfig;
+    agentId: string;
+    publicationDeadline?: number;
+    sessionFiles?: string[];
+  },
   run: () => Promise<T>,
   { missing, record, handleMissing } = collectMissingTranscripts(),
   onInterim?: (result: T) => void,
@@ -642,7 +647,7 @@ export async function runUsageReportAfterRefresh<
     }
     return result;
   };
-  await flushPendingUsageCostRefresh(prepared, record, undefined, remaining());
+  await flushPendingUsageCostRefresh(prepared, record, params.sessionFiles, remaining());
   const first = await read();
   const refresh = request(first);
   if (!refresh) {
@@ -1227,8 +1232,8 @@ async function runQueuedUsageCostRefresh(
               if (files.length) {
                 rememberUnreadableUsageSources(state, files);
               }
-              unreadable = new Set(selectors);
-              missing.push(...selectors);
+              unreadable = new Set([...files, ...selectors]);
+              missing.push(...unreadable);
             },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {
