@@ -398,11 +398,10 @@ extension ChatTranscriptRow {
         failed: Set<Int>,
         runDurations: [String: Double]) -> [Self]
     {
-        var work: [OpenClawChatMessage] = []
-        var answers: [(row: Self, cursor: Int)] = []
+        var segments: [[(row: Self, cursor: Int, isWork: Bool)]] = [[]]
         for cursor in range {
             guard let source = turn[cursor].workMessage else {
-                answers.append((turn[cursor], cursor))
+                segments[segments.count - 1].append((turn[cursor], cursor, false))
                 continue
             }
             if source.isEmptyAssistantRow {
@@ -417,38 +416,49 @@ extension ChatTranscriptRow {
             if canFold, cursor != finalIndex, source.foldsAsWork,
                !source.standsAlone
             {
-                work.append(source)
+                segments[segments.count - 1].append((turn[cursor], cursor, true))
                 continue
             }
             // Answers keep their text; tools recorded inside an answer's envelope still fold.
             for part in source.workPresentationParts {
-                if canFold, part.isCollapsibleWork, !part.standsAlone {
-                    work.append(part)
-                } else {
-                    answers.append((Self.message(part), cursor))
-                }
+                let standsAlone = part.standsAlone
+                segments[segments.count - 1].append(
+                    (Self.message(part), cursor, canFold && part.isCollapsibleWork && !standsAlone))
+                if standsAlone, !part.recordsSessionLaunch { segments.append([]) }
             }
         }
         // Text alone is not work: a fold needs tool activity in its output segment (calls,
         // results or reasoning, folded or kept on an unresolved row), so a turn of plain
         // replies (a greeting, an opening message) never folds.
-        guard let last = work.last,
-              turn[range].contains(where: { $0.workMessage?.recordsWork == true })
-        else { return Array(turn[range]) }
-        // History prepends change the first work row, but not the visible boundary
-        // that follows it (including a continuing steer turn).
-        let anchor = answers.first?.row.id ?? continuationID ?? last.presentationID
-        let owner: String? = finalIndex.flatMap { final in
-            guard let runID = turn[final].workMessage?.workRunID,
-                  answers.filter({ $0.cursor < final }).allSatisfy({ $0.row.workMessage?.workRunID == runID }),
-                  work.allSatisfy({ $0.belongsToWorkRun(runID, allowUnknown: true) })
-            else { return nil }
-            return runID
+        func folds(_ segment: [(row: Self, cursor: Int, isWork: Bool)]) -> Bool {
+            segment.contains(where: \.isWork) && segment.contains { $0.row.workMessage?.recordsWork == true }
         }
-        return [.completedWork(CompletedWork(
-            anchorID: anchor,
-            messages: work,
-            durationMilliseconds: owner.flatMap { runDurations[$0] }))] + answers.map(\.row)
+        let foldCount = segments.count(where: folds)
+        guard foldCount > 0 else { return Array(turn[range]) }
+        return segments.indices.flatMap { index -> [Self] in
+            let segment = segments[index]
+            let work = segment.compactMap { $0.isWork ? $0.row.workMessage : nil }
+            guard folds(segment), let last = work.last else { return segment.map(\.row) }
+            let answers = segment.filter { !$0.isWork }
+            // History prepends change the first work row, but not the visible boundary
+            // that follows it (including a continuing steer turn).
+            let anchor = answers.first?.row.id ?? segments[(index + 1)...].lazy.flatMap(\.self).first?.row.id ??
+                continuationID ?? last.presentationID
+            // One interval can describe a single fold, never several separate ones.
+            let owner: String? = finalIndex.flatMap { final in
+                guard foldCount == 1, let runID = turn[final].workMessage?.workRunID,
+                      segments.joined().allSatisfy({
+                          $0.isWork || $0.cursor >= final || $0.row.workMessage?.workRunID == runID
+                      }),
+                      work.allSatisfy({ $0.belongsToWorkRun(runID, allowUnknown: true) })
+                else { return nil }
+                return runID
+            }
+            return [.completedWork(CompletedWork(
+                anchorID: anchor,
+                messages: work,
+                durationMilliseconds: owner.flatMap { runDurations[$0] }))] + answers.map(\.row)
+        }
     }
 
     /// Elapsed run time: the user input's timestamp to the latest `recordTimestampMs` among the

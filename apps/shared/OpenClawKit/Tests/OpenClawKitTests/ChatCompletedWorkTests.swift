@@ -581,6 +581,55 @@ struct ChatCompletedWorkTests {
         #expect(Self.work(in: done).map(\.isActivityRun) == [false])
     }
 
+    #if os(iOS)
+    @Test func `ordinary work stays on its own side of a standalone action`() {
+        func step(_ id: String, details: [String: Any]? = nil) -> [OpenClawChatMessage] {
+            [
+                OpenClawChatMessage(
+                    role: "assistant",
+                    content: [OpenClawChatMessageContent(
+                        type: "toolCall", id: id, name: "read", arguments: AnyCodable([String: String]()))],
+                    timestamp: 1,
+                    transcriptRunID: "r",
+                    stopReason: "toolUse"),
+                OpenClawChatMessage(
+                    role: "toolResult",
+                    content: [OpenClawChatMessageContent(type: "text", text: "ok")],
+                    timestamp: 2,
+                    transcriptRunID: "r",
+                    toolCallId: id,
+                    toolName: "read",
+                    details: details.map { AnyCodable($0) }),
+            ]
+        }
+        let user = Self.message("user", "Check the notes.", at: 0, run: "r")
+        let answer = Self.message("assistant", "Done.", at: 3, run: "r", phase: "final_answer")
+        let permission = step("permission", details: ["permissionMissing": [
+            "nodeId": "example-mac",
+            "nodeName": "Example Mac",
+            "command": "screen.capture",
+            "capabilities": ["screenRecording"],
+            "state": "denied",
+        ] as [String: Any]])
+        let merged = ChatTranscriptRow.mergeToolResults(
+            in: [user] + step("a") + permission + step("b") + [answer])
+        let rows = Self.collapse(merged)
+        #expect(Self.visibleIDs(rows) == [user.id, merged[2].id, answer.id])
+        #expect(rows.map(Self.callIDs) == [[], ["a"], ["permission"], ["b"], []])
+        #expect(Self.work(in: rows).count == 2)
+        #expect(Set(Self.work(in: rows).map(\.id)).count == 2)
+    }
+
+    private static func callIDs(_ row: ChatTranscriptRow) -> [String] {
+        let messages: [OpenClawChatMessage] = switch row {
+        case let .completedWork(work): work.messages
+        case let .message(message): [message]
+        default: []
+        }
+        return messages.flatMap { $0.content.filter(\.isToolCall).compactMap(\.id) }
+    }
+    #endif
+
     private static func decode(_ json: String) throws -> OpenClawChatMessage {
         try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
     }
