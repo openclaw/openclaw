@@ -1121,6 +1121,52 @@ it.each(["spent", "fresh", "expired", "resumed", "caller-owned"] as const)(
   },
 );
 
+it.each(["physical", "logical", "alias"] as const)(
+  "resolves prepared launch store paths without redundant work (%s)",
+  async (kind) => {
+    const fs = await import("node:fs/promises");
+    const paths = await import("../../../config/sessions/session-store-path.js");
+    const { getSqliteDatabaseAdmissionSourceForPath } =
+      await import("../../../infra/sqlite-database-admission.js");
+    await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: 1 });
+    const selected = await resolveGatewaySessionStoreTargetInWorker({
+      cfg: {},
+      key: parent.sessionKey,
+      agentId: parent.agentId,
+      projection: "full",
+    });
+    const physical = selected.readSource?.path ?? selected.storePath;
+    expect(getSqliteDatabaseAdmissionSourceForPath(physical)?.canonicalPath).toBe(physical);
+    let storePath = physical;
+    if (kind === "logical") {
+      storePath = path.join(path.dirname(path.dirname(physical)), "sessions", "sessions.json");
+    } else if (kind === "alias") {
+      const alias = path.join(dirs.make("launch-alias-"), "main");
+      await fs.symlink(path.dirname(path.dirname(physical)), alias, "dir");
+      storePath = path.join(alias, "agent", "openclaw-agent.sqlite");
+    }
+    using prepare = vi.spyOn(paths, "preparePhysicalSessionStorePath");
+    const slot = await reserveTaskLaunch({
+      ...parent,
+      storePath,
+      entry: selected.store[selected.canonicalKey],
+      limit: 1,
+      turnId: "root-turn",
+      requestId: "first",
+    });
+    assert("origin" in slot);
+    expect.soft(prepare).toHaveBeenCalledTimes(kind === "physical" ? 0 : 1);
+    prepare.mockClear();
+    await bindLaunchTurn(slot.origin, { ...parent, storePath, runId: "continued" });
+    expect.soft(prepare).toHaveBeenCalledTimes(kind === "physical" ? 0 : 1);
+    expect((await read(parent)).$subagentLaunchTurns).toContainEqual(
+      expect.objectContaining({ runId: "continued", origin: slot.origin }),
+    );
+    await slot.releaseUnsent();
+    expect((await read(parent)).$subagentTaskLaunches?.[0]?.requests).toEqual([]);
+  },
+);
+
 it("reserves and refunds against the Gateway-selected existing store instead of the configured store", async () => {
   const { loadSessionEntry } = await import("../../../config/sessions/session-accessor.js");
   const { preparePhysicalSessionStorePath } =

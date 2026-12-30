@@ -7,6 +7,7 @@ import { preparePhysicalSessionStorePath } from "../../../config/sessions/sessio
 import type { InternalSessionEntry, SubagentLaunchOrigin } from "../../../config/sessions/types.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../../../gateway/server-constants.js";
 import { getAgentRunContext, hasLiveAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { getSqliteDatabaseAdmissionSourceForPath } from "../../../infra/sqlite-database-admission.js";
 import {
   isIncognitoSessionKey,
   resolveAgentIdFromSessionKey,
@@ -96,10 +97,14 @@ async function launchScope(
     });
     storePath = target.readSource?.path ?? target.storePath;
   }
+  const admitted = getSqliteDatabaseAdmissionSourceForPath(storePath);
   return {
     agentId,
     sessionKey,
-    storePath: await preparePhysicalSessionStorePath({ agentId, sessionKey, storePath }),
+    storePath:
+      admitted?.canonicalPath === storePath
+        ? admitted.canonicalPath
+        : await preparePhysicalSessionStorePath({ agentId, sessionKey, storePath }),
   };
 }
 
@@ -612,16 +617,14 @@ export async function reserveTaskLaunch(params: {
     }
     const requests = task?.requests ?? [];
     const admission = resolveTaskLaunchAdmission(requests, request, limit);
-    if (!admission.ok) {
-      denial = admission.error;
+    const patch = admission.ok && taskHistoryPatch(current, origin, [...requests, request], target);
+    if (!patch) {
+      denial = admission.ok ? historyFull : admission.error;
       refusedBeforeWrite = !resolved.unboundPredecessor;
       return null;
     }
-    const patch = taskHistoryPatch(current, origin, [...requests, request], target);
-    denial = patch ? undefined : historyFull;
-    if (patch) {
-      params.effects?.start();
-    }
+    denial = undefined;
+    params.effects?.start();
     return patch;
   });
   if (denial || !written) {

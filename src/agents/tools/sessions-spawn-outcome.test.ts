@@ -63,6 +63,14 @@ const spawnTool = (options: Parameters<typeof createSessionsSpawnTool>[0] = {}) 
     ...options,
   });
 
+function executeCappedSpawn(options: Parameters<typeof spawnTool>[0], args = task) {
+  const context = createContext([], () => capped);
+  const tool = spawnTool({ config: capped, callGateway: undefined, ...options });
+  return withGatewayToolCallerIdentity({ ...parent, gatewayContextResolver: () => context }, () =>
+    tool.execute("spawn", args),
+  );
+}
+
 async function withSpawnConfig(cfg: OpenClawConfig, run: () => Promise<void>) {
   const previous = getRuntimeConfigSnapshot();
   const previousSource = getRuntimeConfigSourceSnapshot();
@@ -164,26 +172,41 @@ describe("sessions_spawn terminal effects", () => {
   });
 
   it.each([
-    { visible: false, bind: false },
-    { visible: true, bind: false },
-    { visible: false, bind: true },
-    { visible: true, bind: true },
+    { visible: false, bind: false, history: false },
+    { visible: true, bind: false, history: false },
+    { visible: false, bind: true, history: false },
+    { visible: true, bind: true, history: false },
+    { visible: false, bind: false, history: true },
+    { visible: true, bind: false, history: true },
+    { visible: false, bind: true, history: true },
+    { visible: true, bind: true, history: true },
   ])(
-    "classifies a task limit refusal (visible=$visible, new binding=$bind)",
-    async ({ visible, bind }) => {
+    "classifies a task refusal (visible=$visible, new binding=$bind, full history=$history)",
+    async ({ visible, bind, history }) => {
       await withSpawnConfig(capped, async () => {
         const runId = bind ? "resumed-turn" : "root-turn";
-        const launches = [{ taskId: "root-turn", updatedAt: 1, requests: ["spent"] }];
+        const { DEDUPE_MAX } = await import("../../gateway/server-constants.js");
+        const launches = history
+          ? Array.from({ length: DEDUPE_MAX }, (_, index) => ({
+              taskId: "older-" + index,
+              updatedAt: Date.now(),
+              requests: ["spent"],
+            }))
+          : [{ taskId: "root-turn", updatedAt: 1, requests: ["spent"] }];
         await sessions.upsertSessionEntryCore(parent, {
           sessionId: parent.sessionId,
           updatedAt: 1,
           $subagentTaskLaunches: launches,
         });
         const read = () => sessions.loadExactSessionEntryReadOnly(parent)?.entry;
-        const before = read();
+        const before = structuredClone(read());
         const callGateway = vi.spyOn(inProcessGateway, "callInProcessGatewayTool");
+        const create = vi.spyOn(inProcessGateway, "callInProcessGatewayToolWithCreation");
+        const dispatch = vi.spyOn(
+          await import("../subagents/spawn/subagent-spawn-gateway.js"),
+          "callNativeSubagentGateway",
+        );
         const registerRun = vi.fn();
-        const tool = spawnTool({ config: capped, requesterTurnRunId: runId, registerRun });
         const args = { ...task, visible };
         const claim = claimAgentRunContext(
           runId,
@@ -195,13 +218,17 @@ describe("sessions_spawn terminal effects", () => {
         );
         try {
           expect(claim).toBeDefined();
-          const result = await tool.execute("spawn", args);
+          const result = await executeCappedSpawn({ requesterTurnRunId: runId, registerRun }, args);
           expect(result.details).toMatchObject({
             status: "forbidden",
-            error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+            error: expect.stringContaining(
+              history ? "older launches can still replay" : "maxLaunchesPerTask (1/1)",
+            ),
           });
           expect(isToolResultError(result)).toBe(true);
           expect(callGateway).not.toHaveBeenCalled();
+          expect(create).not.toHaveBeenCalled();
+          expect(dispatch).not.toHaveBeenCalled();
           expect(registerRun).not.toHaveBeenCalled();
           expect(sessions.listSessionEntriesReadOnly({ agentId: parent.agentId })).toHaveLength(1);
           const after = read();
@@ -303,7 +330,7 @@ describe("sessions_spawn terminal effects", () => {
 
   it("keeps an unresolved task owner conservative", async () => {
     await withSpawnConfig(capped, async () => {
-      const result = await spawnTool({ config: capped }).execute("spawn", task);
+      const result = await executeCappedSpawn({});
       expect(result.details).toMatchObject({
         status: "forbidden",
         error: expect.stringContaining("could not verify"),
@@ -325,9 +352,9 @@ describe("sessions_spawn terminal effects", () => {
         );
         vi.spyOn(sessions, "patchSessionEntryCore").mockRejectedValueOnce(failure);
         const args = { ...task, visible };
-        const error = await spawnTool({ config: capped, requesterTurnRunId: "root-turn" })
-          .execute("spawn", args)
-          .catch((cause: unknown) => cause);
+        const error = await executeCappedSpawn({ requesterTurnRunId: "root-turn" }, args).catch(
+          (cause: unknown) => cause,
+        );
         expect(error).toBe(failure);
         observeRecoveredSpawn(error, true, args);
       });

@@ -584,7 +584,6 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/transcript-commit.lazy.test.ts",
   "src/gateway/worker-environments/transcript-commit.test.ts",
   "src/gateway/worker-environments/worker-portal-tool-executor.test.ts",
-  "src/gateway/worker-environments/worker-session-tool-executor.test.ts",
   "src/gateway/worker-environments/worker-turn-attachments.boundary.test.ts",
   "src/gateway/worker-environments/worker-turn-early-final.test.ts",
   "src/gateway/worker-environments/worker-turn-finalization-reconnect.test.ts",

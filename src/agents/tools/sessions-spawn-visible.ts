@@ -47,7 +47,6 @@ import { resolveSpawnBillingRoute } from "../subagents/spawn/subagent-spawn-bill
 import { terminateAcceptedCollectorRun } from "../subagents/spawn/subagent-spawn-cleanup.js";
 import {
   callNativeSubagentGateway,
-  confirmedSubagentNonStart,
   trackLaunchAttempt,
   captureSubagentSpawnGatewayContext,
   resolveSubagentAgentGatewayTimeoutMs,
@@ -408,7 +407,7 @@ export async function maybeSpawnVisibleSession(
   try {
     const limit = cfg.agents?.defaults?.subagents?.maxLaunchesPerTask;
     if (limit !== undefined && params.runtime === "subagent" && !independent) {
-      if (!params.options?.callGateway && !hasInProcessGatewayToolContext()) {
+      if (params.options?.callGateway ? !remote : !hasInProcessGatewayToolContext()) {
         throw new Error(VISIBLE_LAUNCH_REQUIRES_GATEWAY);
       }
       using effects = deferTaskLaunchEffects(params.options?.onSpawnEffectsStart);
@@ -532,7 +531,6 @@ export async function maybeSpawnVisibleSession(
                 ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
               }),
       };
-      const attempt = taskLaunch?.dispatch;
       response = await runWithAgentToolSourceExecutionScope(assertActive, () =>
         remote
           ? createGatewayCall("sessions.create", createParams, {
@@ -545,26 +543,9 @@ export async function maybeSpawnVisibleSession(
                 requesterCommitGuard: assertActive,
                 timeoutMs: null,
               })
-            : taskLaunch && attempt && params.options?.callGateway
-              ? createGatewayCall("sessions.create", createParams, {
-                  bindSubagentLaunch: taskLaunch.bindTurn,
-                  trackSubagentLaunch: (send) => trackLaunchAttempt(attempt, send),
-                })
-              : createGatewayCall("sessions.create", createParams),
+            : createGatewayCall("sessions.create", createParams),
       );
     } catch (error) {
-      if (
-        taskLaunch &&
-        !taskLaunch.wasDispatched() &&
-        error instanceof Error &&
-        confirmedSubagentNonStart(error.cause)
-      ) {
-        return {
-          status: "error",
-          initialTaskStatus: "not-sent",
-          error: summarizeVisibleSessionSpawnError(error.cause),
-        };
-      }
       const missingScope = readMissingScopeErrorDetails(
         error && typeof error === "object" && "details" in error ? error.details : undefined,
       );

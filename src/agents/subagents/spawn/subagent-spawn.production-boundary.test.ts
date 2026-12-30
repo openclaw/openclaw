@@ -1602,56 +1602,29 @@ describe("recursive spawn production boundary", () => {
     },
   );
 
-  it("retains a pinned worker follow-up only while its accepted child is live", () =>
-    pinnedFollowup("live"));
-  it("retains an unspent root while a pinned child owes its exec wake", () =>
-    pinnedFollowup("wait"));
-  it("keeps a full pinned worker child on its task across an exec wake and replay", () =>
-    pinnedFollowup("overflow"));
+  it("retains a Gateway peer follow-up only while its accepted turn is live", () =>
+    peerFollowup("live"));
+  it("retains an unspent root while a Gateway peer owes its exec wake", () => peerFollowup("wait"));
+  it("keeps a full Gateway peer on its task across an exec wake and replay", () =>
+    peerFollowup("overflow"));
 
   const prunablePaths = ["native", "visible", "omitted", "logical"] as const;
   it.each(prunablePaths)(
-    "keeps pinned task membership when a denied spawn can save a pruned binding (%s)",
-    (store) => pinnedFollowup("overflow", store),
+    "keeps Gateway peer task membership when a denied spawn can save a pruned binding (%s)",
+    (store) => peerFollowup("overflow", store),
   );
 
-  async function pinnedFollowup(
+  async function peerFollowup(
     mode: "live" | "wait" | "overflow",
     store?: (typeof prunablePaths)[number],
   ) {
     const overflow = mode === "overflow";
     const limit = mode === "wait" ? 1 : 2;
-    const { DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
-    const { executeWorkerSessionSend } =
-      await import("../../../gateway/worker-environments/worker-session-tool-send.js");
-    const { resolveWorkerSessionToolTarget, resolveWorkerSessionToolSource } =
-      await import("../../../gateway/worker-environments/worker-session-tool-topology.js");
-    const { createWorkerConnectionIdentity } =
-      await import("../../../gateway/worker-environments/connection-identity.test-support.js");
-    const { advancePlacementFixtureToActive } =
-      await import("../../../gateway/worker-environments/placement-test-fixtures.js");
-    const { createWorkerSessionPlacementStore } =
-      await import("../../../gateway/worker-environments/placement-store.js");
-    const { openOpenClawStateDatabase } = await import("../../../state/openclaw-state-db.js");
+    const { DEDUPE_MAX, DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
     const { reserveTaskLaunch, prepareLaunchTurn } = await import("./subagent-launch-budget.js");
-    await boundSpawnFixture.configure((cfg) => ({
-      ...cfg,
-      ...(overflow ? { tools: { ...cfg.tools, sessions: { visibility: "agent" as const } } } : {}),
-      agents: {
-        ...cfg.agents,
-        defaults: {
-          ...cfg.agents?.defaults,
-          subagents: { maxLaunchesPerTask: limit, maxSpawnDepth: 5 },
-        },
-      },
-    }));
-    const parentKey = "agent:main:dashboard:placed-parent";
-    const childKey = "agent:main:dashboard:placed-child";
-    const bound = await createSpawnBoundaryParent({
-      stateDir: boundSpawnFixture.stateDir(),
-      parentSessionKey: parentKey,
-      parentRunId,
-    });
+    const bound = await createFollowupParent(limit);
+    const parentKey = bound.parentSessionKey;
+    const childKey = "agent:main:dashboard:relay";
     const { runtime, context } = await createBoundGateway(bound);
     const parent = {
       agentId: "main",
@@ -1659,8 +1632,8 @@ describe("recursive spawn production boundary", () => {
       sessionKey: parentKey,
       sessionId: "parent-session",
     };
-    const child = { ...parent, sessionKey: childKey, sessionId: "placed-child" };
-    const followup = "worker-session-send:followup";
+    const child = { ...parent, sessionKey: childKey, sessionId: "relay" };
+    const followup = "peer-followup";
     const held = holdModelRun(bound, "child result");
     const failures: unknown[] = [];
     const readParent = () => readSession(bound, parentKey);
@@ -1700,14 +1673,8 @@ describe("recursive spawn production boundary", () => {
     };
     try {
       const first = await startTask();
-      await upsertSessionEntryCore(child, {
-        sessionId: child.sessionId,
-        updatedAt: Date.now(),
-        parentSessionKey: parentKey,
-        parentSessionId: parent.sessionId,
-        spawnedBy: parentKey,
-        spawnDepth: 1,
-      });
+      const updatedAt = Date.now();
+      const priorTurns = [{ runId: "shared", origin: first.origin, updatedAt }];
       const peer = {
         ...parent,
         sessionKey: "agent:main:dashboard:current-peer",
@@ -1719,7 +1686,6 @@ describe("recursive spawn production boundary", () => {
         sessionId: "older-peer",
       };
       if (overflow) {
-        const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
         const earlier = await reserveTaskLaunch({
           ...parent,
           entry: readParent(),
@@ -1731,14 +1697,9 @@ describe("recursive spawn production boundary", () => {
           throw new Error(earlier.error);
         }
         earlier.dispatch();
-        const updatedAt = Date.now();
-        await upsertSessionEntryCore(child, {
-          $subagentLaunchTurns: Array.from({ length: DEDUPE_MAX }, (_, i) => ({
-            runId: "older-" + i,
-            origin: earlier.origin,
-            updatedAt,
-          })),
-        });
+        for (let i = 1; i < DEDUPE_MAX; i++) {
+          priorTurns.push({ runId: "older-" + i, origin: earlier.origin, updatedAt });
+        }
         for (const [target, origin] of [
           [peer, first.origin],
           [other, earlier.origin],
@@ -1754,6 +1715,11 @@ describe("recursive spawn production boundary", () => {
           });
         }
       }
+      await upsertSessionEntryCore(child, {
+        sessionId: child.sessionId,
+        updatedAt,
+        $subagentLaunchTurns: priorTurns,
+      });
       const { createSessionRowProjection } =
         await import("../../../gateway/session-row-projection.js");
       const { bindSessionRowProjection } =
@@ -1761,88 +1727,21 @@ describe("recursive spawn production boundary", () => {
       const projection = await createSessionRowProjection({ cfg: bound.cfg, modelCatalog: [] });
       onTestFinished(() => projection.dispose());
       bindSessionRowProjection(context, () => projection);
-      const database = openOpenClawStateDatabase();
-      const placements = createWorkerSessionPlacementStore({ database });
-      const identity = {
-        agentId: parent.agentId,
-        sessionId: parent.sessionId,
-        sessionKey: parentKey,
-      };
-      const active = await advancePlacementFixtureToActive(placements, database, {
-        ...identity,
-        executionMode: "worker-turn",
+      const sent = await sendFollowup(bound, childKey, followup, undefined, false);
+      expect(sent.details).not.toHaveProperty("error");
+      expect(sent.details).toMatchObject({
+        status: "accepted",
+        runId: followup,
+        delivery: { status: "skipped" },
       });
-      const claim = await placements.claimTurn({
-        ...identity,
-        claimId: "send-claim",
-        runId: parentRunId,
-        owner: {
-          kind: "worker",
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
-      });
-      try {
-        await placements.authorizeWorkerTurnTools(claim, ["sessions_send"]);
-        const source = await resolveWorkerSessionToolSource({
-          identity: createWorkerConnectionIdentity(claim),
-          placements,
-        });
-        const target = await resolveWorkerSessionToolTarget({
-          source,
-          requestedSessionKey: childKey,
-        });
-        const caller = createAdmittedGatewayToolCallerIdentity({
-          ...identity,
-          admittedRunContext: bound.admitted,
-        });
-        const sent = await withPluginRuntimeGatewayRequestScope(
-          {
-            context,
-            resolveGatewayContext: bound.resolveGatewayContext,
-            isWebchatConnect: () => false,
-          },
-          () =>
-            withGatewayToolCallerIdentity(caller, () =>
-              executeWorkerSessionSend({
-                source,
-                target,
-                request: {
-                  sessionKey: childKey,
-                  toolCallId: "send",
-                  message: "continue",
-                  timeoutSeconds: 0,
-                },
-                idempotencyKey: followup,
-                assertSource: () => {
-                  bound.admission.assertSourceCurrent();
-                  if (!placements.isWorkerTurnToolAuthorized(claim, "sessions_send")) {
-                    throw new Error("worker turn ended");
-                  }
-                },
-                callGateway: callAgentToolGatewayRequest,
-              }),
-            ),
-        );
-        expect(sent.details).not.toHaveProperty("error");
-        expect(sent.details).toMatchObject({
-          status: "accepted",
-          runId: followup,
-          delivery: { status: "skipped" },
-        });
-        await waitForEmbeddedRun(bound, followup, held.started);
-      } finally {
-        await placements.closeWorkerTurnToolState(claim);
-        await placements.releaseTurn(claim);
-      }
+      await waitForEmbeddedRun(bound, followup, held.started);
       bound.admission.close();
       bound.parent.cleanup();
       expect(getRpcSource(parentRunId)).toBeUndefined();
       expect(hasLiveAgentRunContext(parentRunId)).toBe(false);
-      const live = expectDefined(getRpcSource(followup), "admitted worker follow-up");
+      const live = expectDefined(getRpcSource(followup), "admitted peer follow-up");
       expect(subagentRuns.has(followup)).toBe(false);
       if (mode !== "live") {
-        const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
         const current = () => readSession(bound, childKey);
         if (overflow) {
           expect(current()?.$subagentLaunchHistoryPruned).toBe("untracked-turn");
@@ -1854,7 +1753,7 @@ describe("recursive spawn production boundary", () => {
           expect(task()?.requests).toEqual([]);
         }
         expect(live.adapter.subagentLaunchOrigin).toEqual(first.origin);
-        const params = expectDefined(runEmbeddedAgent.mock.calls[0]?.[0], "pinned child");
+        const params = expectDefined(runEmbeddedAgent.mock.calls[0]?.[0], "peer turn");
         const admitted = await resolvePreparedRunAdmission({
           runId: params.runId,
           runtimeKind: "embedded",
@@ -1932,7 +1831,7 @@ describe("recursive spawn production boundary", () => {
           expect(readParent()?.$subagentTaskLaunches).toHaveLength(32);
           return;
         }
-        let source = await resumeCommand(bound, child, await cmd.exit(), "pinned-exec-resume");
+        let source = await resumeCommand(bound, child, await cmd.exit(), "peer-exec-resume");
         for (const id of ["second-exec-resume", "third-exec-resume"]) {
           expect(subagentRuns.has(source.runId)).toBe(false);
           cmd = await nextCommand(bound, child, source, cmd);
@@ -1944,9 +1843,13 @@ describe("recursive spawn production boundary", () => {
         const denied = { error: expect.stringContaining("cannot safely track this continuation") };
         if (store) {
           const links = expectDefined(current()?.$subagentLaunchTurns, "full at wake");
-          const updatedAt = Date.now() - DEDUPE_TTL_MS - 1;
+          const expired = Date.now() - DEDUPE_TTL_MS - 1;
           await upsertSessionEntryCore(child, {
-            $subagentLaunchTurns: links.map(({ runId, origin }) => ({ runId, origin, updatedAt })),
+            $subagentLaunchTurns: links.map(({ runId, origin }) => ({
+              runId,
+              origin,
+              updatedAt: expired,
+            })),
           });
         }
         if (store === "visible" || store === "native") {

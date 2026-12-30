@@ -6,7 +6,10 @@ import {
   readChildSessionPublication,
 } from "../../channels/message-access/child-session-publication.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
-import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import type { TrustedSessionCreation } from "../../gateway/session-creation-provenance.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -323,25 +326,30 @@ describe("sessions_spawn visible work receipts", () => {
         });
         return (await spawn("same-call", "review")).details;
       };
-      const setupFailure = createSessionsSpawnTool({
+      const callGateway = vi.fn().mockRejectedValue(new Error("unbound creator called"));
+      const unsupported = createVisibleGatewaySpawn({
         agentSessionKey: parent,
         requesterTurnRunId: "root",
         config,
         registerRun,
         countActiveRuns: () => 0,
-        callGateway: async () => {
-          throw new Error("worker setup failed before launch");
-        },
+        callGateway,
       });
-      await expect(
-        setupFailure.execute("same-call", { task: "review", visible: true }),
-      ).rejects.toThrow("worker setup failed before launch");
+      await expect(unsupported("same-call", "review")).rejects.toThrow(
+        "requires in-process Gateway dispatch",
+      );
+      expect(callGateway).not.toHaveBeenCalled();
+      expect(
+        loadSessionEntry({ agentId: "main", sessionKey: parent })?.$subagentTaskLaunches,
+      ).toBeUndefined();
+      hoisted.inProcessCreationMock.mockRejectedValueOnce(new Error("setup failed before launch"));
+      await expect(launch(parent, "root")).rejects.toThrow("setup failed before launch");
       expect(await launch(parent, "root")).toMatchObject({ status: "accepted" });
       expect(await launch(child, "initial")).toMatchObject({
         status: "forbidden",
         error: expect.stringContaining("maxLaunchesPerTask"),
       });
-      expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(1);
+      expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(2);
       hoisted.inProcessCreationMock.mockResolvedValue({
         key: "agent:main:dashboard:later",
         sessionId: "later",
@@ -349,308 +357,30 @@ describe("sessions_spawn visible work receipts", () => {
         runId: "later-run",
       });
       expect(await launch(child, "user")).toMatchObject({ status: "accepted" });
-      const uncertain = createSessionsSpawnTool({
-        agentSessionKey: parent,
-        requesterTurnRunId: "other",
-        config,
-        registerRun,
-        countActiveRuns: () => 0,
-        callGateway: async (_method, _request, options) => {
-          await options?.bindSubagentLaunch?.({
+      hoisted.inProcessCreationMock.mockImplementationOnce(
+        async (_method, _params, creation: TrustedSessionCreation) => {
+          await creation.bindSubagentLaunch?.({
             agentId: "main",
             sessionKey: child,
             sessionId: "child",
             runId: "other-child",
           });
-          if (!options?.trackSubagentLaunch) {
-            throw new Error("Missing launch owner");
-          }
-          return options.trackSubagentLaunch(async () => {
-            throw new Error("worker acknowledgement lost");
-          });
+          creation.onSubagentDispatch?.();
+          throw new Error("Gateway acknowledgement lost");
         },
-      });
-      await expect(uncertain.execute("sent", { task: "review", visible: true })).rejects.toThrow(
-        "worker acknowledgement lost",
       );
+      const uncertain = createVisibleGatewaySpawn({
+        agentSessionKey: parent,
+        requesterTurnRunId: "other",
+        config,
+        registerRun,
+        countActiveRuns: () => 0,
+      });
+      await expect(uncertain("sent", "review")).rejects.toThrow("Gateway acknowledgement lost");
       expect(await launch(parent, "other")).toMatchObject({
         status: "forbidden",
         error: expect.stringContaining("maxLaunchesPerTask"),
       });
-    });
-  });
-
-  it.each([false, true])(
-    "settles worker initial-turn refusal per attempt (lost acknowledgement=%s)",
-    async (lost) => {
-      await withOpenClawTestState({ prefix: "worker-slot-" }, async () => {
-        const config = {
-          agents: {
-            defaults: { model: "mock-provider/primary", subagents: { maxLaunchesPerTask: 1 } },
-            entries: { main: {} },
-          },
-        };
-        setRuntimeConfigSnapshot(config);
-        const parent = "agent:main:main";
-        const child = "agent:main:dashboard:worker";
-        await upsertSessionEntryCore(
-          { sessionKey: parent, agentId: "main" },
-          { sessionId: "parent", updatedAt: 1 },
-        );
-        await upsertSessionEntryCore(
-          { sessionKey: child, agentId: "main" },
-          { sessionId: "worker", updatedAt: 1 },
-        );
-        const options = {
-          agentSessionKey: parent,
-          requesterTurnRunId: "root",
-          config,
-          registerRun: vi.fn(),
-          countActiveRuns: () => 0,
-        };
-        const call = createSessionsSpawnTool({
-          ...options,
-          callGateway: async (_method, _params, launch) => {
-            const { executeWorkerSessionToolWithReplay } =
-              await import("../../gateway/worker-environments/worker-session-tool-result.js");
-            const { unwrapGatewayMethodDispatchResponse } =
-              await import("../../gateway/server-in-process-dispatch.js");
-            return executeWorkerSessionToolWithReplay(async (replay) => {
-              await launch?.bindSubagentLaunch?.({
-                agentId: "main",
-                sessionKey: child,
-                sessionId: "worker",
-                runId: "worker-turn",
-              });
-              if (!launch?.trackSubagentLaunch) {
-                throw new Error("Missing worker launch owner");
-              }
-              return launch.trackSubagentLaunch(async () => {
-                if (lost && !replay) {
-                  throw new Error("acknowledgement lost");
-                }
-                unwrapGatewayMethodDispatchResponse("agent", {
-                  ok: false,
-                  error: { code: "FORBIDDEN", message: "initial turn refused" },
-                });
-                throw new Error("unexpected acceptance");
-              });
-            });
-          },
-        });
-        const first = call.execute("first", { task: "review", visible: true });
-        if (lost) {
-          await expect(first).rejects.toThrow("outcome is unknown");
-        } else {
-          const details = {
-            status: "error",
-            initialTaskStatus: "not-sent",
-            error: "initial turn refused",
-          };
-          await expect(first).resolves.toStrictEqual({
-            content: [{ type: "text", text: JSON.stringify(details) }],
-            details,
-          });
-        }
-        expect(options.registerRun).not.toHaveBeenCalled();
-        hoisted.inProcessCreationMock.mockResolvedValue({
-          key: child,
-          sessionId: "worker",
-          runStarted: true,
-          runId: "retry",
-        });
-        const retry = createVisibleGatewaySpawn(options);
-        const result = await retry("next", "review");
-        expect(result.details).toMatchObject({ status: lost ? "forbidden" : "accepted" });
-        expect((await retry("extra", "review")).details).toMatchObject({ status: "forbidden" });
-        expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(lost ? 0 : 1);
-      });
-    },
-  );
-
-  async function prepareWorkerSource(parent: string) {
-    const entry = await upsertSessionEntryCore(
-      { agentId: "main", sessionKey: parent },
-      { sessionId: "parent", updatedAt: 1 },
-    );
-    if (!entry) {
-      throw new Error("missing worker parent");
-    }
-    return {
-      agentId: "main",
-      sessionKey: parent,
-      sessionId: entry.sessionId,
-      entry,
-      turnClaim: {
-        sessionId: entry.sessionId,
-        runId: "admitted-turn",
-        claimId: "test-claim",
-        placementGeneration: 1,
-        owner: { kind: "worker" as const, environmentId: "fixture", ownerEpoch: 1 },
-      },
-    };
-  }
-
-  it.each([0, 1])(
-    "keeps pinned worker sends caller-owned with no launch limit (wait=%s)",
-    async (timeoutSeconds) => {
-      const { executeWorkerSessionSend } =
-        await import("../../gateway/worker-environments/worker-session-tool-send.js");
-      const { resolveWorkerSessionToolTarget } =
-        await import("../../gateway/worker-environments/worker-session-tool-topology.js");
-      const sender = await import("./sessions-send-tool.js");
-      const custody = await import("./sessions-send-followup-custody.js");
-      const { loadSessionEntry } = await import("../../config/sessions/session-accessor.js");
-      await withOpenClawTestState({ prefix: "pinned-send-" }, async () => {
-        setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
-        const source = await prepareWorkerSource("agent:main:dashboard:parent");
-        const child = "agent:main:dashboard:child";
-        await upsertSessionEntryCore(
-          { agentId: source.agentId, sessionKey: child },
-          {
-            sessionId: "child",
-            updatedAt: 1,
-            parentSessionKey: source.sessionKey,
-            parentSessionId: source.sessionId,
-            spawnedBy: source.sessionKey,
-            spawnDepth: 1,
-          },
-        );
-        const target = await resolveWorkerSessionToolTarget({ source, requestedSessionKey: child });
-        const create = sender.createSessionsSendTool;
-        using factory = vi.spyOn(sender, "createSessionsSendTool");
-        using prepare = vi.spyOn(custody, "prepareSessionsSendFollowup");
-        hoisted.registerSubagentRunMock.mockClear();
-        const send = async () => {
-          const callGateway = vi
-            .fn()
-            .mockResolvedValueOnce({ key: child, agentId: source.agentId })
-            .mockResolvedValueOnce({ status: "accepted", runId: "followup" })
-            .mockResolvedValue({
-              status: "ok",
-              runId: "followup",
-              terminalReply: { disposition: "visible", text: "Done" },
-            });
-          const response = await executeWorkerSessionSend({
-            source,
-            target,
-            request: { toolCallId: "send", sessionKey: child, message: "next", timeoutSeconds },
-            idempotencyKey: "followup",
-            assertSource: () => {},
-            callGateway,
-          });
-          return {
-            details: response.details,
-            methods: callGateway.mock.calls.map(([request]) => request.method),
-            agentParams: callGateway.mock.calls.find(([request]) => request.method === "agent")?.[0]
-              .params,
-          };
-        };
-        factory.mockImplementationOnce((options) =>
-          create({ ...options, requesterTurnRunId: undefined }),
-        );
-        const original = await send();
-        const forwarded = await send();
-        expect(factory.mock.calls[1]?.[0]).toMatchObject({
-          expectedTargetSessionId: target.sessionId,
-          completionOwner: "caller",
-          requesterTurnRunId: source.turnClaim.runId,
-        });
-        expect(forwarded).toEqual(original);
-        expect(forwarded.methods).toEqual(
-          timeoutSeconds === 0
-            ? ["sessions.resolve", "agent"]
-            : ["sessions.resolve", "agent", "agent.wait"],
-        );
-        expect(forwarded.agentParams).toMatchObject({
-          sessionKey: child,
-          idempotencyKey: "followup",
-        });
-        expect(forwarded.details).toMatchObject(
-          timeoutSeconds === 0
-            ? { status: "accepted", delivery: { status: "skipped" } }
-            : { status: "ok", reply: "Done", delivery: { status: "skipped" } },
-        );
-        expect(prepare).not.toHaveBeenCalled();
-        expect(hoisted.registerSubagentRunMock).not.toHaveBeenCalled();
-        expect(loadSessionEntry(source)?.$subagentTaskLaunches).toBeUndefined();
-        expect(loadSessionEntry(target)?.$subagentLaunchTurns).toBeUndefined();
-      });
-    },
-  );
-
-  it("keeps the worker parent's spent task through sessions_send to its idle child", async () => {
-    const { executeWorkerSessionSend } =
-      await import("../../gateway/worker-environments/worker-session-tool-send.js");
-    const { resolveWorkerSessionToolTarget } =
-      await import("../../gateway/worker-environments/worker-session-tool-topology.js");
-    await withOpenClawTestState({ prefix: "worker-task-limit-" }, async () => {
-      const config = {
-        agents: {
-          defaults: { model: "mock-provider/primary", subagents: { maxLaunchesPerTask: 1 } },
-          entries: { main: {} },
-        },
-      };
-      setRuntimeConfigSnapshot(config);
-      const parent = "agent:main:dashboard:parent";
-      const child = "agent:main:dashboard:child";
-      const source = await prepareWorkerSource(parent);
-      const { entry } = source;
-      hoisted.inProcessCreationMock.mockImplementation(
-        async (_method, _params, creation: TrustedSessionCreation) => {
-          await upsertSessionEntryCore(
-            { agentId: "main", sessionKey: child },
-            {
-              sessionId: "child",
-              updatedAt: 1,
-              parentSessionKey: parent,
-              parentSessionId: entry.sessionId,
-              spawnedBy: parent,
-              spawnDepth: 1,
-            },
-          );
-          await creation.bindSubagentLaunch?.({
-            agentId: "main",
-            sessionKey: child,
-            sessionId: "child",
-            runId: "initial",
-          });
-          return { key: child, sessionId: "child", runStarted: true, runId: "initial" };
-        },
-      );
-      const invoke = (agentSessionKey: string, requesterTurnRunId: string) =>
-        createVisibleGatewaySpawn({
-          agentSessionKey,
-          requesterTurnRunId,
-          config,
-          countActiveRuns: () => 0,
-          registerRun: vi.fn(),
-        })("launch", "check");
-      expect((await invoke(parent, source.turnClaim.runId)).details).toMatchObject({
-        status: "accepted",
-      });
-      const callGateway = vi.fn().mockResolvedValue({ status: "accepted", runId: "followup" });
-      const target = await resolveWorkerSessionToolTarget({ source, requestedSessionKey: child });
-      const sent = await executeWorkerSessionSend({
-        source,
-        target,
-        request: { toolCallId: "send", sessionKey: child, message: "next", timeoutSeconds: 0 },
-        idempotencyKey: "followup",
-        assertSource: () => {},
-        callGateway,
-      });
-      expect(sent.details).toMatchObject({ status: "accepted" });
-      expect(callGateway).toHaveBeenCalledWith(
-        expect.objectContaining({
-          method: "agent",
-          params: expect.objectContaining({ idempotencyKey: "followup" }),
-        }),
-      );
-      expect((await invoke(child, "followup")).details).toMatchObject({
-        status: "forbidden",
-        error: expect.stringContaining("maxLaunchesPerTask"),
-      });
-      expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(1);
     });
   });
 

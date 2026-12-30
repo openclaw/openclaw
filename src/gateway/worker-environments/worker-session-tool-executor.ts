@@ -269,7 +269,6 @@ export function createWorkerSessionToolExecutor(
     const gatewayCall: InProcessGatewayCaller = async <T = Record<string, unknown>>(
       method: string,
       requestParams: Record<string, unknown>,
-      options?: Parameters<InProcessGatewayCaller>[2],
     ): Promise<T> => {
       if (method !== "sessions.create") {
         return await runWithGatewayToolCleanupContext(
@@ -400,37 +399,26 @@ export function createWorkerSessionToolExecutor(
             const run = await executeWorkerSessionToolWithReplay(async () => {
               assertSource();
               await assertChild();
-              if (options?.bindSubagentLaunch) {
-                await options.bindSubagentLaunch({
-                  agentId: targetAgentId,
-                  storePath: loaded.storePath,
-                  sessionKey: operation.childSessionKey,
-                  sessionId: childSessionId,
-                  runId: `worker-session-spawn:${childRunId}`,
-                });
-              }
               assertSource();
               assertActiveChildPlacement();
-              const send = () =>
-                callGateway(
-                  {
-                    method: "agent",
-                    agentRunTracking: "native_subagent",
-                    params: {
-                      sessionKey: operation.childSessionKey,
-                      sessionId: childSessionId,
-                      expectedExistingSessionId: childSessionId,
-                      message: operation.request.task,
-                      deliver: false,
-                      sessionEffects: "visible",
-                      idempotencyKey: `worker-session-spawn:${childRunId}`,
-                    },
-                    ...(operation.signal ? { signal: operation.signal } : {}),
-                    timeoutMs: null,
+              return callGateway(
+                {
+                  method: "agent",
+                  agentRunTracking: "native_subagent",
+                  params: {
+                    sessionKey: operation.childSessionKey,
+                    sessionId: childSessionId,
+                    expectedExistingSessionId: childSessionId,
+                    message: operation.request.task,
+                    deliver: false,
+                    sessionEffects: "visible",
+                    idempotencyKey: `worker-session-spawn:${childRunId}`,
                   },
-                  sessionSpawnContext,
-                );
-              return options?.trackSubagentLaunch ? options.trackSubagentLaunch(send) : send();
+                  ...(operation.signal ? { signal: operation.signal } : {}),
+                  timeoutMs: null,
+                },
+                sessionSpawnContext,
+              );
             });
             const runId = typeof run.runId === "string" ? run.runId : undefined;
             return {

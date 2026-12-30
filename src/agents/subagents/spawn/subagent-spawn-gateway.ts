@@ -341,7 +341,7 @@ export async function trackLaunchAttempt<T>(
   }
 }
 
-export function confirmedSubagentNonStart(error: unknown) {
+function confirmedSubagentNonStart(error: unknown) {
   if (isGatewayTransportError(error)) {
     return error.requestDispatched === false;
   }

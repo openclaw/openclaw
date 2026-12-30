@@ -52,8 +52,6 @@ import { runWithGatewaySessionSpawnContext } from "./gateway-session-spawn-conte
 import { callGatewayTool } from "./gateway.js";
 
 type InProcessGatewayCallOptions = {
-  bindSubagentLaunch?: TrustedSessionCreation["bindSubagentLaunch"];
-  trackSubagentLaunch?: <T>(send: () => Promise<T>) => Promise<T>;
   scopes?: CallGatewayOptions["scopes"];
   onExecution?: (execution: Promise<void>) => void;
   resolveGatewayContext?: GatewayContextResolver;
