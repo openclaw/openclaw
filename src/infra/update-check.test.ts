@@ -11,6 +11,7 @@ import { useMockHttp } from "../test-utils/mock-http.js";
 import { createCommandResult } from "../test-utils/process-result.js";
 import * as executablePath from "./executable-path.js";
 import {
+  createNpmMetadataCommandRunner,
   fetchNpmPackageTargetStatus,
   type NpmMetadataCommandRunner,
 } from "./update-check-package-target.js";
@@ -38,6 +39,11 @@ const legacySchemaVersions = { state: 1, agent: 1 };
 const packageMetadata = (version: string, node = ">=22.19.0") => ({
   version,
   engines: { node },
+});
+const packageDocument = JSON.stringify({
+  name: "openclaw",
+  "dist-tags": { latest: "2026.6.6" },
+  versions: { "2026.6.6": { name: "openclaw", ...packageMetadata("2026.6.6") } },
 });
 const expectedMetadata = (
   version: string,
@@ -182,13 +188,7 @@ it("normalizes npm 12 singleton-array metadata", async () => {
 it("checks package status through the registry npm is configured to use", async () => {
   await using mirror = http.createServer((_req, res) => {
     res.setHeader("content-type", "application/json");
-    res.end(
-      JSON.stringify({
-        name: "openclaw",
-        "dist-tags": { latest: "2026.6.6" },
-        versions: { "2026.6.6": { name: "openclaw", ...packageMetadata("2026.6.6") } },
-      }),
-    );
+    res.end(packageDocument);
   });
   await new Promise<void>((resolve) => {
     mirror.listen(0, "127.0.0.1", resolve);
@@ -321,18 +321,7 @@ it("uses npm global scope, user config auth, and ignores project npmrc for real 
         authorization: req.headers.authorization,
       });
       res.setHeader("content-type", "application/json");
-      res.end(
-        JSON.stringify({
-          name: "openclaw",
-          "dist-tags": { latest: "2026.6.6" },
-          versions: {
-            "2026.6.6": {
-              name: "openclaw",
-              ...packageMetadata("2026.6.6"),
-            },
-          },
-        }),
-      );
+      res.end(packageDocument);
     });
 
     await new Promise<void>((resolve) => {
@@ -370,6 +359,43 @@ it("uses npm global scope, user config auth, and ignores project npmrc for real 
     expect(requests.some((request) => request.url.startsWith("/user/openclaw"))).toBe(true);
     expect(requests.some((request) => request.url.startsWith("/project/"))).toBe(false);
     expect(requests.some((request) => request.authorization === "Bearer test-token")).toBe(true);
+  });
+});
+
+it("reports an unreachable registry instead of the release npm cached earlier", async () => {
+  await withTestDir({ prefix: "openclaw-update-check-offline-" }, async (base) => {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      npm_config_cache: path.join(base, "npm-cache"),
+      npm_config_fetch_retries: "0",
+      npm_config_userconfig: path.join(base, "npmrc"),
+    };
+    {
+      await using server = http.createServer((_request, response) => {
+        response.writeHead(200, {
+          "content-type": "application/json",
+          "cache-control": "public, max-age=300",
+        });
+        response.end(packageDocument);
+      });
+      await new Promise<void>((resolve) => {
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      env.npm_config_registry = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      const seeded = await runCommandWithTimeout(
+        ["npm", "view", "openclaw@latest", "version", "--global"],
+        { timeoutMs: 30_000, env },
+      );
+      expect(seeded.stdout.trim()).toBe("2026.6.6");
+    }
+
+    const runCommand = createNpmMetadataCommandRunner();
+    expect(runCommand).toBeDefined();
+    for (const npm of [{ runCommand }, { command: "npm" }]) {
+      await expect(
+        fetchNpmPackageTargetStatus({ target: "latest", timeoutMs: 30_000, env, ...npm }),
+      ).resolves.toMatchObject({ version: null, error: expect.stringContaining("ECONNREFUSED") });
+    }
   });
 });
 

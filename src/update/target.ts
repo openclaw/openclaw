@@ -10,7 +10,7 @@ import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { createNpmMetadataCommandRunner } from "../infra/update-check-package-target.js";
-import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
+import { fetchNpmTagVersion, resolveNpmChannelTag, toLookupError } from "../infra/update-check.js";
 import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
@@ -221,7 +221,7 @@ export async function resolveTarget(params: {
       ? await fetchNpmTagVersion({ tag: params.tag, timeoutMs, runCommand })
       : await resolveNpmChannelTag({ channel: params.channel, timeoutMs, runCommand });
     if (!selected.version) {
-      throw new Error(selected.error ?? "No release is available for this channel.");
+      throw toLookupError(selected);
     }
     if (!isExactRegistryVersion(selected.version)) {
       throw new Error(
