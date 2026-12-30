@@ -1886,6 +1886,41 @@ div.shell.shell--onboarding {
   color: var(--text-strong);
 }
 
+.sidebar-recent-session.sidebar-recent-session--active:hover,
+.sidebar-recent-session.sidebar-recent-session--active.sidebar-recent-session--menu-open {
+  --session-row-bg: var(--surface-selected-hover);
+}
+
+.sidebar-recent-session--colored.sidebar-recent-session--active:not(
+    .sidebar-recent-session--selected
+  ) {
+  --session-row-bg: color-mix(
+    in srgb,
+    var(--session-color) calc(var(--session-color-tint) * 2),
+    transparent
+  );
+}
+
+.sidebar-recent-session--colored.sidebar-recent-session--active:not(
+    .sidebar-recent-session--selected
+  ):hover,
+.sidebar-recent-session--colored.sidebar-recent-session--active.sidebar-recent-session--menu-open:not(
+    .sidebar-recent-session--selected
+  ) {
+  --session-row-bg: color-mix(
+    in srgb,
+    var(--session-color) calc(var(--session-color-tint) * 2.4),
+    transparent
+  );
+}
+
+.sidebar-recent-session.sidebar-recent-session--selected,
+.sidebar-recent-session.sidebar-recent-session--selected:hover {
+  --session-row-bg: color-mix(in srgb, var(--accent) 14%, transparent);
+
+  color: var(--text-strong);
+}
+
 .sidebar-recent-session__link {
   display: flex;
   align-items: center;
@@ -2964,41 +2999,6 @@ a:is(
   .sidebar-recent-session__text {
     --session-row-actions-reserve: 0px;
   }
-}
-
-.sidebar-recent-session.sidebar-recent-session--active:hover,
-.sidebar-recent-session.sidebar-recent-session--active.sidebar-recent-session--menu-open {
-  --session-row-bg: var(--surface-selected-hover);
-}
-
-.sidebar-recent-session--colored.sidebar-recent-session--active:not(
-    .sidebar-recent-session--selected
-  ) {
-  --session-row-bg: color-mix(
-    in srgb,
-    var(--session-color) calc(var(--session-color-tint) * 2),
-    transparent
-  );
-}
-
-.sidebar-recent-session--colored.sidebar-recent-session--active:not(
-    .sidebar-recent-session--selected
-  ):hover,
-.sidebar-recent-session--colored.sidebar-recent-session--active.sidebar-recent-session--menu-open:not(
-    .sidebar-recent-session--selected
-  ) {
-  --session-row-bg: color-mix(
-    in srgb,
-    var(--session-color) calc(var(--session-color-tint) * 2.4),
-    transparent
-  );
-}
-
-.sidebar-recent-session.sidebar-recent-session--selected,
-.sidebar-recent-session.sidebar-recent-session--selected:hover {
-  --session-row-bg: color-mix(in srgb, var(--accent) 14%, transparent);
-
-  color: var(--text-strong);
 }
 
 .sidebar-workspace-header {

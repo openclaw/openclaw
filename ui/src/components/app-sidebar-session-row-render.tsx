@@ -32,10 +32,7 @@ import { renderSidebarSessionIndicators } from "./app-sidebar-session-indicators
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { canWriteSidebarGroups, visibleSessionChildren } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
-import {
-  resolveSidebarSessionSubtitle,
-  sidebarSessionRowSubtitleParams,
-} from "./session-row-subtitle.ts";
+import { resolveSidebarSessionRowSubtitle } from "./session-row-subtitle.ts";
 import { sameSidebarPresentation } from "./sidebar-projection-cache.ts";
 import type { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
 import { Icon } from "./solid/icon.tsx";
@@ -120,27 +117,10 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     () => (team() ? (session().ownAttention ?? session().attention) : session().attention).kind,
   );
   const label = createMemo(() => session().label);
-  const subtitleInput = createMemo(
-    () => {
-      const snapshot = session().snapshot ? session().snapshotSubtitle : undefined;
-      const input = snapshot ? null : sidebarSessionRowSubtitleParams(host(), session(), display());
-      return {
-        input,
-        value: snapshot ?? (input ? host().sessionProjection.heldSubtitle(input) : undefined),
-      };
-    },
+  const subtitleState = createMemo(
+    () => resolveSidebarSessionRowSubtitle(host(), session(), display()),
     { equals: sameSidebarPresentation },
   );
-  const subtitleState = createMemo(() => {
-    const { input, value } = subtitleInput();
-    return (
-      value ??
-      (input ? resolveSidebarSessionSubtitle(input) : { subtitle: undefined, narration: undefined })
-    );
-  });
-  const subtitle = createMemo(() => subtitleState().subtitle),
-    narration = createMemo(() => subtitleState().narration),
-    toolName = createMemo(() => subtitleState().toolName);
   const indicators = renderSidebarSessionIndicators(host, session, display, icon);
   const { running, stateId, metaId, pullRequest, childrenExpanded } = indicators;
   const controls: CatalogRowControls = {};
@@ -244,7 +224,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--child": session().isChild,
           "sidebar-recent-session--nest":
             host().sessionOrganizer.parentDropTarget === session().key,
-          "sidebar-recent-session--single-line": team() || !subtitle(),
+          "sidebar-recent-session--single-line": team() || !subtitleState().subtitle,
           "sidebar-session--archived": session().archived,
           "sidebar-recent-session--active": highlighted(),
           "sidebar-recent-session--selected": host().selectedSessionKeys.has(session().key),
@@ -367,13 +347,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           </span>
           <span class="sidebar-recent-session__details">
             <span class="sidebar-recent-session__preview">
-              {team() ? undefined : (
-                <SidebarSessionSubtitle
-                  subtitle={subtitle()}
-                  narration={narration()}
-                  toolName={toolName()}
-                />
-              )}
+              {team() ? undefined : <SidebarSessionSubtitle {...subtitleState()} />}
             </span>
             {indicators.content}
           </span>

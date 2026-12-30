@@ -301,6 +301,42 @@ suite.define(() => {
     },
   );
 
+  it("keeps linked sessions usable when source artwork fails to load", async () => {
+    const chat = sessionRow("agent:main:telegram:direct:123", "Workshop", now, {
+      channel: "telegram",
+    });
+    await withSessions(
+      [chat, selected],
+      async ({ page }) => {
+        const row = rowFor(page, chat.key);
+        const link = row.getByRole("link", { name: /Linked to Telegram/ });
+        await link.waitFor();
+        const href = await link.getAttribute("href");
+        const failed = page.waitForEvent("requestfailed", (request) =>
+          request.url().includes("session-source-icon-"),
+        );
+        await page.route("**/session-source-icon-*.js", (route) => route.abort());
+        const menu = await openSidebarMenu(page);
+        await menu.getByRole("switch", { name: "Show source icons" }).click();
+        await page.keyboard.press("Escape");
+        await failed;
+        await expect
+          .poll(() =>
+            row.getByRole("img", { name: "Linked to Telegram" }).textContent({ timeout: 1000 }),
+          )
+          .toBe("T");
+        expect(await link.getAttribute("href")).toBe(href);
+        expect(await link.textContent()).toContain("Workshop");
+        await row.hover();
+        const pin = row.locator("[data-sidebar-session-pin]");
+        await pin.focus();
+        expect(await pin.evaluate((el) => document.activeElement === el)).toBe(true);
+        expect(await row.locator("[data-sidebar-session-archive]").isVisible()).toBe(true);
+      },
+      false,
+    );
+  });
+
   it("keeps source positions through delayed artwork and a cached reload", async () => {
     const chat = sessionRow("agent:main:telegram:direct:123", "Workshop", now, {
       channel: "telegram",

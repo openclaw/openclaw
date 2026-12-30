@@ -12,7 +12,11 @@ const sidebarArtwork = import.meta.glob<string>(
   },
 );
 
-export default function SessionSourceArtwork(props: { artwork?: string; channelMark?: string }) {
+export default function SessionSourceArtwork(props: {
+  artwork?: string;
+  channelMark?: string;
+  fallback: string;
+}) {
   const source = () => {
     if (props.artwork) {
       return props.artwork === "beam"

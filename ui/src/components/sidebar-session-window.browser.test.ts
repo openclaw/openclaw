@@ -90,6 +90,64 @@ it("keeps linked rows compact until previews appear and preserves measured two-l
   await waitForSolid(() => expect(rows()).toHaveLength(5));
 });
 
+it("drops offscreen live subtitle height when previews are disabled", async () => {
+  const keys = Array.from({ length: 32 }, (_, i) => `agent:main:telegram:group:work:topic:${i}`);
+  const sessions = createSessionsHarness("main", keys);
+  for (const row of sessions.sessions.state.result!.sessions) {
+    const runId = `run-${row.key}`;
+    Object.assign(row, {
+      channel: "telegram",
+      kind: "group",
+      lastMessagePreview: undefined,
+      hasActiveRun: true,
+      activeRunIds: [runId],
+      status: "running",
+      observerDigest: {
+        runId,
+        headline: "Reviewing source",
+        health: "on-track",
+        revision: 1,
+        updatedAt: Date.now(),
+      },
+    });
+  }
+  const { sidebar } = await mountSidebar(
+    createGateway(createTestGatewayClient(async () => ({}))),
+    sessions.sessions,
+  );
+  sidebar.style.cssText = "display:block;width:300px;height:600px";
+  const scroller = sidebar.querySelector<HTMLElement>(".sidebar-shell__body")!;
+  scroller.style.cssText = "height:300px;flex:none;overflow:auto";
+  sidebar.connected = true;
+  sidebar.sessionsShowPreview = false;
+  const list = sidebar.querySelector<HTMLElement>(".sidebar-session-window")!;
+  const rows = () => list.querySelectorAll<HTMLElement>("[data-session-window-key]");
+  await waitForSolid(() => {
+    expect(rows().length).toBeLessThan(keys.length);
+    expect(rows()[0]?.offsetHeight).toBe(32);
+    expect(list.offsetHeight).toBeGreaterThan(scroller.clientHeight);
+  });
+  const size = Number(rows()[0]!.getAttribute("aria-setsize"));
+  sidebar.sessionsShowPreview = true;
+  await waitForSolid(() => {
+    expect(rows()[0]?.textContent).toContain("Reviewing source");
+    expect(rows()[0]?.offsetHeight).toBe(44);
+    const remaining = size - Number(rows()[rows().length - 1]!.getAttribute("aria-posinset"));
+    expect(remaining).toBeGreaterThan(0);
+    expect(list.style.paddingBlockEnd).toBe(`${remaining * 44}px`);
+  });
+  const first = rows()[0]!;
+  scroller.scrollTop = scroller.scrollHeight;
+  await waitForSolid(() => expect(first.isConnected).toBe(false));
+  sidebar.sessionsShowPreview = false;
+  await waitForSolid(() => {
+    expect(rows()[0]?.offsetHeight).toBe(32);
+    const preceding = Number(rows()[0]!.getAttribute("aria-posinset")) - 1;
+    expect(preceding).toBeGreaterThan(0);
+    expect(rows()[0]!.style.marginBlockStart).toBe(`${preceding * 32}px`);
+  });
+});
+
 it("keeps enlarged child groups apart when child loading settles after reopening", async () => {
   const parentKey = "agent:main:parent";
   const nextKey = "agent:main:next";
