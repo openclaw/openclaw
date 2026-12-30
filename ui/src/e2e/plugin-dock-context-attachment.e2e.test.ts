@@ -14,16 +14,26 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Plugin dock context attachment" });
 const card = { page: "proof", title: "Welcome email", detail: { cardId: "card-1" } };
-const pluginModule = `export default {
+const pluginModule = (sessionKey: string, focusComposer?: boolean) => `export default {
   id: "ui-fixture",
   activate(host) {
     host.ui.registerPage({id: "proof", label: "UI fixture", mount(container, context) {
       const open = document.createElement("button");
       open.textContent = "Open card";
       open.onclick = () => context.host.dock.openSession({
-        sessionKey: "agent:main:card", agentId: "main", label: "Card chat", context: ${JSON.stringify(card)},
+        sessionKey: ${JSON.stringify(sessionKey)}, agentId: "main", label: "Card chat", context: ${JSON.stringify(card)},
+        ${focusComposer ? "focusComposer: true," : ""}
       });
-      container.append(open);
+      const editor = document.createElement("card-editor");
+      const notes = document.createElement("textarea");
+      notes.placeholder = "Card notes";
+      editor.attachShadow({ mode: "open" }).append(notes);
+      const rich = document.createElement("rich-editor");
+      rich.role = "textbox";
+      const surface = document.createElement("div");
+      surface.tabIndex = 0;
+      rich.attachShadow({ mode: "open" }).append(surface);
+      container.append(open, editor, rich);
     }});
   },
 };`;
@@ -48,18 +58,25 @@ suite.define(() => {
         deferredMethods: ["chat.send"],
       });
       await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
-        route.fulfill({ status: 200, contentType: "text/javascript", body: pluginModule }),
+        route.fulfill({
+          status: 200,
+          contentType: "text/javascript",
+          body: pluginModule("agent:main:main", true),
+        }),
       );
       await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
-      await page.getByRole("button", { name: "Open card", exact: true }).click();
       const dock = page.locator("openclaw-assistant-panel");
       const composer = dock.locator(".agent-chat__input");
-      const chip = composer.locator(".composer-context-strip", { hasText: card.title });
+      const textarea = composer.locator("textarea").first();
+      await page.getByRole("button", { name: "Talk to your Home agent", exact: true }).click();
+      await textarea.waitFor();
+      const open = page.getByRole("button", { name: "Open card", exact: true });
+      await open.click();
+      const chip = composer.locator(".chat-attachment-thumb", { hasText: card.title });
       await chip.waitFor();
-      expect(await chip.textContent()).toContain("Working on:");
-      expect(await dock.locator(".assistant-panel-context").getByText("Working on:").count()).toBe(
-        0,
-      );
+      expect(await textarea.evaluate((element) => document.activeElement === element)).toBe(true);
+      expect(await dock.getByText("Working on:").count()).toBe(0);
+      expect(await chip.locator(".chat-attachment-preview-icon svg").count()).toBe(1);
       const frame = await takeControlUiScreenshotFrame(page, composer, [chip], {
         elements: [chip],
         animations: "disabled",
@@ -83,17 +100,20 @@ suite.define(() => {
         }),
       );
 
-      const textarea = composer.locator("textarea").first();
       const send = dock.getByRole("button", { name: "Send message", exact: true });
       expect((await send.isVisible()) && (await send.isEnabled())).toBe(false);
-      const sendAndWait = async (text: string) => {
+      const sendAndWait = async (text: string, submit = () => send.click()) => {
         const count = (await gateway.getRequests("chat.send")).length;
         await textarea.fill(text);
-        await send.click();
+        await submit();
         return (await gateway.waitForRequest("chat.send", { after: count })).params;
       };
-      expect(await sendAndWait("Draft a reply")).toMatchObject({ workContext: card });
+      expect(await sendAndWait("Draft a reply", () => textarea.press("Enter"))).toMatchObject({
+        message: "Draft a reply",
+        workContext: card,
+      });
       await chip.waitFor({ state: "detached" });
+      expect(await textarea.inputValue()).toBe("");
       await gateway.rejectDeferred("chat.send", { code: "INVALID_REQUEST", message: "Refused." });
       const retried = (await gateway.getRequests("chat.send")).length;
       await dock.getByText("Retry", { exact: true }).click();
@@ -102,9 +122,16 @@ suite.define(() => {
         workContext: card,
       });
       expect(await sendAndWait("Thanks")).not.toHaveProperty("workContext");
-      await page.getByRole("button", { name: "Open card", exact: true }).click();
-      await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
-      await chip.waitFor({ state: "detached" });
+      for (const field of [page.getByPlaceholder("Card notes"), page.locator("rich-editor div")]) {
+        await field.evaluate((element) =>
+          document.addEventListener("click", () => element.focus(), { once: true }),
+        );
+        await open.click();
+        await chip.waitFor();
+        expect(await field.evaluate((element) => element.matches(":focus"))).toBe(true);
+        await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
+        await chip.waitFor({ state: "detached" });
+      }
       expect(await sendAndWait("Without the card")).not.toHaveProperty("workContext");
     });
   });
@@ -113,16 +140,20 @@ suite.define(() => {
     await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
       await installMockGateway(page, gatewayOptions);
       await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
-        route.fulfill({ status: 200, contentType: "text/javascript", body: pluginModule }),
+        route.fulfill({
+          status: 200,
+          contentType: "text/javascript",
+          body: pluginModule("agent:main:card"),
+        }),
       );
       const pluginUrl = `${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`;
-      const openCard = () => page.getByRole("button", { name: "Open card", exact: true }).click();
+      const openCard = page.getByRole("button", { name: "Open card", exact: true });
       const dock = page.locator("openclaw-assistant-panel");
-      const reference = dock.locator(".agent-chat__input .composer-context-strip");
       const chips = dock.locator(".agent-chat__input .chat-attachment-thumb");
       await page.goto(pluginUrl);
-      await openCard();
-      await reference.filter({ hasText: card.title }).waitFor();
+      await openCard.press("Enter");
+      await chips.filter({ hasText: card.title }).waitFor();
+      expect(await openCard.evaluate((button) => document.activeElement === button)).toBe(true);
       await dock.locator(".agent-chat__file-input").setInputFiles({
         name: "brief.txt",
         mimeType: "text/plain",
@@ -131,10 +162,10 @@ suite.define(() => {
       const scopeKey = `chat:v3:${storedChatOutboxScopeKey({ sessionKey: "agent:main:card", agentId: "main" })}`;
       await waitForCommittedComposerDraft(page, scopeKey, "", [card.title, "brief.txt"]);
       await page.goto(pluginUrl);
-      await openCard();
-      await reference.filter({ hasText: card.title }).waitFor();
+      await openCard.press("Enter");
+      await chips.filter({ hasText: card.title }).waitFor();
       await chips.filter({ hasText: "brief.txt" }).waitFor();
-      expect([await reference.count(), await chips.count()]).toEqual([1, 1]);
+      expect(await chips.count()).toBe(2);
       await waitForCommittedComposerDraft(page, scopeKey, "", ["brief.txt", card.title]);
     });
   });

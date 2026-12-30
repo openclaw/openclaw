@@ -34,7 +34,6 @@ import {
   withOwnedSessionTranscriptWriterFence,
 } from "./transcript-write-context.js";
 
-/** Retain the selected reader through the canonical writer's acknowledged event append. */
 export async function appendPreparedTranscriptEvent(
   requested: SessionTranscriptAccessScope & SessionTranscriptWriteScope,
   event: TranscriptEvent,
@@ -90,7 +89,6 @@ export async function appendPreparedTranscriptEvent(
   const database = { ...toDatabaseOptions(scope), path: scope.path };
   assertCurrent();
   if (!isMainThread) {
-    // Maintenance retains its existing transaction owner.
     return appendTranscriptEvent(fenced, JSON.parse(eventJson), {
       beforeCommitInTransaction() {
         assertCurrent();
@@ -101,7 +99,6 @@ export async function appendPreparedTranscriptEvent(
   return appendTranscriptEventInWorker({ scope, event, fence: fenced, assertCurrent });
 }
 
-/** Raw and guarded event appends share the canonical transcript writer operation. */
 export async function appendTranscriptEventInWorker(params: {
   scope: ResolvedTranscriptScope & { env: NodeJS.ProcessEnv; path: string };
   event: TranscriptEvent;

@@ -74,7 +74,6 @@ test("confines worker writes and deletion to the onboarding namespace", async (_
   writeConfigMachineState("authProfiles.store", credentials, options);
   const context = captureOpenClawStateWorkerContext(options);
   const read = (key: string) => readConfigMachineStateWithMetadata(key, options)?.value;
-  // A raw key from a retained caller must not override the worker's namespace.
   const input = {
     workspaceKey: "authProfiles.store",
     configKey: "authProfiles.store",

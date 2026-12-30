@@ -1,4 +1,3 @@
-// Qa Lab plugin module implements Matrix live transport CLI behavior.
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   createLiveTransportQaAdapterFactory,
@@ -48,7 +47,6 @@ export const matrixQaCliRegistration: LiveTransportQaCliRegistration =
     adapterFactory: createLiveTransportQaAdapterFactory({
       id: "matrix",
       supportsModuleFlows: true,
-      // Every worker owns a uniquely named disposable homeserver, Gateway, and state tree.
       isolatesInstances: true,
       async prepareSelectedScenarios(scenarioIds) {
         await (await loadMatrixQaAdapterRuntime()).prepareMatrixQaSelectedScenarios(scenarioIds);

@@ -1,4 +1,3 @@
-// Offline extension of the shared Team fixture; only synthetic paths and owner writes.
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -86,7 +85,6 @@ export async function seedOldGenerationFixture(stateDir: string, env: NodeJS.Pro
         );
         database.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
         databaseBytes.push(statSync(database.path).size);
-        // Close through the owner so every extra agent receives genuine clean-close proof.
         await owner.closeOpenClawAgentDatabasesAsync();
       }
     }

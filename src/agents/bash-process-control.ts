@@ -1,9 +1,13 @@
+import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import {
   activeExecRequestOwners,
   cancelExecRequestOwners,
   execRequestMatches,
   readExecRequestOwners,
+  waitingExecRequestOwners,
+  withholdWaitingResults,
   type ExecRequestIdentity,
+  type ExecRequestOwner,
 } from "../infra/exec-request-context.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -12,12 +16,14 @@ import {
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { forgetReleasedProcesses } from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   removeNotifyOnExit,
   getSession,
   listExecSessionsForCancellation,
   markCancellationRequested,
   markExecSessionReleased,
+  retireExecExitWakes,
   waitForExecSession,
   waitForExecScope,
   type ProcessSession,
@@ -35,7 +41,6 @@ export function isBackgroundExecCancellable(
   );
 }
 
-/** One-shot runs retain process cleanup and backend finalization for the same exec scope. */
 export function registerOneShotExecScopeCleanup(
   options:
     | {
@@ -49,17 +54,10 @@ export function registerOneShotExecScopeCleanup(
     return;
   }
   const supervisor = getProcessSupervisor();
-  // Sandbox runtimes retain their configured lifetime; host commands still
-  // need tree cleanup, including elevated commands from sandboxed sessions.
   const cleanupScope = supervisor.acquireScopeCleanup(scopeKey, { processTree: "owned-only" });
   options.registerRunCleanup(async () => {
-    // Explicit services outlive the one-shot run. Hand them off first; the
-    // scope cleanup then stops only in-flight work and whatever could not be handed off.
     const services = await releaseIndependentExecServices(scopeKey);
-    // Transport closure can precede backend finalization. Join both owners
-    // before their local artifacts or the invocation state can be released.
     const settled = await Promise.allSettled([cleanupScope(), waitForExecScope(scopeKey)]);
-    // The run ends here, so everything it left running keeps running without OpenClaw.
     const handedOff = [...services, ...(await forgetReleasedProcesses(scopeKey))];
     if (handedOff.length > 0) {
       process.stderr.write(
@@ -73,6 +71,20 @@ export function registerOneShotExecScopeCleanup(
       throw failed.reason;
     }
   });
+}
+
+export function listInFlightExec(scopeKey: string): ProcessSession[] {
+  return listExecSessionsForCancellation().filter(
+    (session) =>
+      session.scopeKey === scopeKey &&
+      !session.independentService &&
+      !session.adopted &&
+      (!session.exited || session.finalizing),
+  );
+}
+
+export async function waitForInFlightExec(scopeKey: string): Promise<void> {
+  await Promise.all(listInFlightExec(scopeKey).map(waitForExecSession));
 }
 
 async function releaseIndependentExecServices(scopeKey: string): Promise<ReleasedProcess[]> {
@@ -102,13 +114,14 @@ export function cancelBackgroundExecSession(sessionId: string): boolean {
   if (!isBackgroundExecCancellable(session)) {
     return false;
   }
+  session.cleanupUncertain = false;
   if (session.adopted) {
     markCancellationRequested(session);
     void session.adopted.stop();
     return true;
   }
   if (session.durable) {
-    session.durable.cancel();
+    void session.durable.cancel();
   } else {
     getProcessSupervisor().cancel(sessionId, "manual-cancel");
   }
@@ -116,7 +129,6 @@ export function cancelBackgroundExecSession(sessionId: string): boolean {
   return true;
 }
 
-/** A requested cancellation is successful only after its own terminal reason and cleanup. */
 export function isConfirmedRequestedStop(session: ProcessSession): boolean {
   return (
     session.cancellationRequested === true &&
@@ -125,27 +137,27 @@ export function isConfirmedRequestedStop(session: ProcessSession): boolean {
   );
 }
 
-/** Stop the selected exec processes and join their cleanup before reporting completion. */
 async function drainExecSessions(
   sessions: ProcessSession[],
   assertCurrent: () => void,
   label: string,
 ): Promise<void> {
   const accepted: ProcessSession[] = [];
-  const adoptedStops: Promise<unknown>[] = [];
+  const stops: Promise<unknown>[] = [];
   const failures: unknown[] = [];
   try {
     for (const session of sessions) {
       assertCurrent();
-      accepted.push(session);
+      if (!session.mcpTask || !session.exited) {
+        accepted.push(session);
+      }
       session.requestCancelled = true;
       if (!session.exited && !session.finalizing) {
         markCancellationRequested(session);
         if (session.adopted) {
-          // Adopted processes have no run to join; the stop outcome is the confirmation.
-          adoptedStops.push(session.adopted.stop());
+          stops.push(session.adopted.stop());
         } else if (session.durable) {
-          session.durable.cancel(assertCurrent);
+          stops.push(session.durable.cancel(assertCurrent));
         } else {
           getProcessSupervisor().cancel(session.id, "manual-cancel");
         }
@@ -155,22 +167,32 @@ async function drainExecSessions(
   } catch (error) {
     failures.push(error);
   }
-  // Losing cancellation authority cannot release an already accepted process's cleanup.
-  await Promise.all([
-    ...adoptedStops,
-    ...accepted.filter((session) => !session.adopted).map(waitForExecSession),
-  ]);
-  if (accepted.some((session) => session.finalizationFailed || session.cleanupUncertain)) {
+  await Promise.all(stops);
+  const unconfirmed = accepted.filter((session) => session.durable && session.cleanupUncertain);
+  await Promise.all(
+    accepted
+      .filter((session) => !session.adopted && !unconfirmed.includes(session))
+      .map(waitForExecSession),
+  );
+  if (
+    unconfirmed.length > 0 ||
+    accepted.some((session) => session.finalizationFailed || session.cleanupUncertain)
+  ) {
     failures.push(
       new Error("Command cleanup could not be confirmed; inspect retained process output."),
     );
   }
   if (failures.length > 0) {
-    throw new AggregateError(failures, `${label} command cleanup is still draining`);
+    const pids = accepted.flatMap(({ adopted, exited, pid }) =>
+      adopted && !exited && pid ? [pid] : [],
+    );
+    throw new AggregateError(
+      failures,
+      `${label} command cleanup is still draining${pids.length > 0 ? ` (pid ${pids.join(", ")})` : ""}`,
+    );
   }
 }
 
-/** Agent retirement also owns independent services after their creating turns settle. */
 export async function drainAgentExecProcesses(
   agentId: string,
   assertCurrent: () => void,
@@ -182,12 +204,50 @@ export async function drainAgentExecProcesses(
   );
 }
 
-/**
- * Session reset and delete end everything the session still runs: in-flight
- * commands, `background: true` services and adopted survivors. After a reset
- * nothing would manage them. Durable processes deliberately survive. `startedBy`
- * leaves processes a later incarnation of the same key started after that time.
- */
+export async function stopTaskExecProcesses(
+  matches: (session: ProcessSession) => boolean,
+  assertCurrent: () => void,
+): Promise<void> {
+  const selected = new WeakSet<ProcessSession>();
+  const scan = async (): Promise<void> => {
+    const sessions = listExecSessionsForCancellation().filter(
+      (session) =>
+        !selected.has(session) &&
+        !session.exited &&
+        !session.pendingSubagentTask &&
+        matches(session),
+    );
+    if (sessions.length === 0) {
+      return;
+    }
+    const settled = await Promise.allSettled(
+      sessions.map(async (session) => {
+        selected.add(session);
+        const finish = async () => {
+          if (session.exited || session.processActivity?.resultSettled) {
+            await waitForExecSession(session);
+          } else if (matches(session)) {
+            await drainExecSessions([session], assertCurrent, "Task");
+          }
+        };
+        if (session.durable && !session.processActivity?.resultSettled) {
+          await session.durable.observe(async () => {
+            await finish();
+            await scan();
+          });
+        }
+        await finish();
+      }),
+    );
+    await scan();
+    const failure = settled.find((result) => result.status === "rejected");
+    if (failure) {
+      throw failure.reason;
+    }
+  };
+  await scan();
+}
+
 export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
   assertCurrent: () => void,
@@ -200,7 +260,6 @@ export async function stopSessionExecProcesses(
         session.scopeKey !== undefined &&
         keys.has(session.scopeKey) &&
         session.startedAt <= startedBy &&
-        !session.durable &&
         (!session.exited || session.finalizing),
     ),
     assertCurrent,
@@ -208,8 +267,90 @@ export async function stopSessionExecProcesses(
   );
 }
 
-/** Select before awaited cancellation work; a later human turn cannot enter this plan. */
-export function captureExecRequestCancellation(
+type RestoredRequester = (source: NonNullable<ProcessSession["operatorSource"]>) => boolean;
+let restoration = newRestoration();
+let restorationFailed = false;
+
+function newRestoration() {
+  const next = createDeferredCore();
+  // Nobody may be waiting when it fails.
+  next.promise.catch(() => {});
+  return next;
+}
+
+export function finishRestoringServices(): void {
+  restoration.resolve();
+}
+
+/** With `closing`, they're restored at the next start instead. */
+export function failRestoringServices(error: unknown, closing = false): void {
+  restorationFailed ||= !closing;
+  restoration.reject(error);
+}
+
+/** This Gateway can't tell which background commands of the last one still run. */
+export function couldNotRestoreServices(): boolean {
+  return restorationFailed;
+}
+
+/** The next Gateway in this process restores its services again. */
+export function resetRestoredServices(): void {
+  restoration.reject(new Error("The Gateway closed before its background commands were restored."));
+  restoration = newRestoration();
+  restorationFailed = false;
+}
+
+/**
+ * Stops services restored after a restart, whose requester is known only from their saved record.
+ * Waits until all of them are restored.
+ */
+export async function stopRestoredExecServices(
+  startedBy: RestoredRequester | Promise<RestoredRequester>,
+): Promise<void> {
+  await restoration.promise;
+  const isStartedBy = await startedBy;
+  await drainExecSessions(
+    listExecSessionsForCancellation().filter(
+      (session) =>
+        session.durable &&
+        !session.accessLossOwners &&
+        session.operatorSource &&
+        (!session.exited || session.finalizing) &&
+        isStartedBy(session.operatorSource),
+    ),
+    () => {},
+    "Service",
+  );
+}
+
+/**
+ * The units of restored services that still run, as far as this Gateway knows, and whose record
+ * doesn't say who started them.
+ */
+export function knownServicesWithoutRequester(): string[] {
+  return runningWithoutRequester().map((session) => session.unitWithoutRequester!);
+}
+
+/** Checks each unit first. One that can't be checked may still run. */
+export async function listServicesWithoutRequester(): Promise<string[]> {
+  await restoration.promise;
+  await Promise.allSettled(
+    runningWithoutRequester().map(async (session) => session.durable?.observe()),
+  );
+  return knownServicesWithoutRequester();
+}
+
+function runningWithoutRequester(): ProcessSession[] {
+  return listExecSessionsForCancellation().filter(
+    (session) =>
+      session.unitWithoutRequester &&
+      !session.exited &&
+      !session.finalizing &&
+      !session.processActivity?.resultSettled,
+  );
+}
+
+function collectExecRequestOwners(
   target: ExecRequestIdentity,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
@@ -220,24 +361,73 @@ export function captureExecRequestCancellation(
     ...(readExecRequestOwners(session) ?? []),
     ...(options?.includeIndependentServices ? (session.accessLossOwners ?? []) : []),
   ];
+  const serviceWakes = initialSessions.filter(
+    (session) => session.wakeOwners && (session.notifyOnExit || session.notifyOnExitRemoval),
+  );
   const residualOwners = [
-    ...initialSessions.flatMap((session) =>
-      !session.exited || session.finalizing ? sessionOwners(session) : [],
-    ),
+    ...initialSessions.flatMap((session) => {
+      if (
+        session.adopted &&
+        !session.mcpTask &&
+        !session.requestCancelled &&
+        !options?.includeIndependentServices
+      ) {
+        return [];
+      }
+      // An exit parked behind a full wake queue has no queued event, so its removal keeps the
+      // request that started it stoppable after that turn ends.
+      return !session.exited || session.finalizing || session.notifyOnExitRemoval
+        ? sessionOwners(session)
+        : [];
+    }),
+    ...serviceWakes.flatMap((session) => session.wakeOwners ?? []),
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
     ),
+    ...waitingExecRequestOwners(),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
+  return { owners, queued, initialSessions, sessionOwners, serviceWakes };
+}
+
+export function captureExecRequestPresence() {
+  const byRun = new Map<string, ExecRequestOwner[]>();
+  for (const owner of collectExecRequestOwners({}).owners) {
+    for (const runId of owner.turnRunIds) {
+      const bucket = byRun.get(runId) ?? [];
+      bucket.push(owner);
+      byRun.set(runId, bucket);
+    }
+  }
+  return (target: ExecRequestIdentity & { runId: string }) => {
+    const candidates = byRun.get(target.runId);
+    return (
+      candidates !== undefined &&
+      (candidates.some((owner) => execRequestMatches(owner, target)) ||
+        activeExecRequestOwners(target, () => true).length > 0)
+    );
+  };
+}
+
+export function captureExecRequestCancellation(
+  target: ExecRequestIdentity,
+  accept?: (identity: ExecRequestIdentity) => boolean,
+  options?: { includeIndependentServices?: boolean },
+) {
+  const { owners, queued, initialSessions, sessionOwners, serviceWakes } = collectExecRequestOwners(
+    target,
+    accept,
+    options,
+  );
   const matching = (session: ProcessSession) =>
     sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);
+  let wakeSettlement: Promise<PromiseSettledResult<void>[]> | undefined;
   let cancelled = false;
   return {
     owners: [...owners],
-    // Ancestry selects descendants without rewriting completed model receipts.
     requestRunIds: [...new Set([...owners].flatMap((owner) => Array.from(owner.turnRunIds)))],
-    cancel(select: (identity: ExecRequestIdentity) => boolean = () => true) {
+    cancel(select: (identity: ExecRequestIdentity) => boolean = () => true, reason?: unknown) {
       if (cancelled || owners.size === 0) {
         return false;
       }
@@ -250,9 +440,14 @@ export function captureExecRequestCancellation(
       if (owners.size === 0) {
         return false;
       }
-      // An owner an earlier Stop already cancelled is not stopped again: report new work only.
-      const newlyCancelled = [...owners].some((owner) => !owner.signal.aborted);
-      cancelExecRequestOwners([...owners]);
+      const wakes = serviceWakes.filter((session) =>
+        session.wakeOwners?.some((owner) => owners.has(owner)),
+      );
+      const newlyCancelled = wakes.length > 0 || [...owners].some((owner) => !owner.signal.aborted);
+      cancelExecRequestOwners([...owners], reason);
+      if (wakes.length) {
+        wakeSettlement = Promise.allSettled(retireExecExitWakes(wakes));
+      }
       for (const session of listExecSessionsForCancellation().filter(matching)) {
         removeNotifyOnExit(session);
       }
@@ -271,23 +466,52 @@ export function captureExecRequestCancellation(
       if (stoppedOwners.size === 0) {
         return;
       }
-      // Accepted Stop may reach the owner through another cancellation path. Keep
-      // captured records even if output eviction precedes this cleanup verdict.
+      const belongsToStop = (session: ProcessSession) =>
+        sessionOwners(session).some((owner) => stoppedOwners.has(owner));
       const sessions = [
         ...new Set([...capturedSessions, ...listExecSessionsForCancellation()]),
-      ].filter((session) => sessionOwners(session).some((owner) => stoppedOwners.has(owner)));
-      const pending = sessions.map((session) =>
-        session.adopted ? session.adopted.stop().then(() => {}) : waitForExecSession(session),
+      ].filter(belongsToStop);
+      let refused = false;
+      await Promise.all(
+        sessions.map(async (session) => {
+          if (session.adopted) {
+            return session.adopted.stop();
+          }
+          if (session.durable && !session.exited && !session.finalizing) {
+            await session.durable.cancel();
+            if (session.cleanupUncertain) {
+              refused = true;
+              return;
+            }
+          }
+          return waitForExecSession(session);
+        }),
       );
+      const pending: Promise<void>[] = [];
       for (const owner of stoppedOwners) {
         for (const settlement of owner.pendingProcesses.keys()) {
           pending.push(settlement);
         }
       }
-      await Promise.all(pending);
+      // A command that refused to stop may never exit, so don't wait for it.
+      if (!refused) {
+        await Promise.all(pending);
+      }
+      // Last, because a command that is still finishing can add its result until here.
+      throwIfSettledRejected(
+        await Promise.allSettled(withholdWaitingResults(stoppedOwners)),
+        "Could not cancel waiting command results",
+      );
+      if (wakeSettlement) {
+        throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
+      }
       if (
+        refused ||
         [...stoppedOwners].some((owner) => owner.cleanupUncertain) ||
-        sessions.some((session) => session.finalizationFailed || session.cleanupUncertain)
+        sessions.some((session) => session.finalizationFailed || session.cleanupUncertain) ||
+        listExecSessionsForCancellation().some(
+          (session) => session.adopted && session.cleanupUncertain && belongsToStop(session),
+        )
       ) {
         throw new Error(
           "Request stopped, but command cleanup could not be confirmed. Inspect its retained process output before retrying.",

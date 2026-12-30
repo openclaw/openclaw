@@ -4,11 +4,8 @@ import { mock } from "node:test";
 import { GCProfiler, getHeapStatistics, setFlagsFromString } from "node:v8";
 import vm from "node:vm";
 
-// The shared thread-watchdog fixture also runs on Bun; only the native-GC probe needs V8 GC.
 let collectGarbage: () => void = () => {
-  // Inject GC pressure that V8 does not retire first; native OOM uses the normal worker.
   setFlagsFromString("--expose_gc --no-detect-ineffective-gcs-near-heap-limit");
-  // Cheap major collections must retire a near-limit worker regardless of GC time share.
   const profilerPrototype: {
     stop: (this: GCProfiler) => ReturnType<GCProfiler["stop"]>;
   } = GCProfiler.prototype;
@@ -24,7 +21,6 @@ let collectGarbage: () => void = () => {
   collectGarbage();
 };
 
-// Patch the shared prototype used by the worker's named Script import.
 const scriptPrototype: {
   runInContext: (this: vm.Script, ...args: Parameters<vm.Script["runInContext"]>) => unknown;
 } = vm.Script.prototype;
@@ -37,7 +33,6 @@ mock.method(
   function (this: vm.Script, ...args: Parameters<vm.Script["runInContext"]>) {
     args[0].heapStatistics = getHeapStatistics;
     args[0].collectGarbage = collectGarbage;
-    // strace writes successful clone calls to the creator TID's file before resuming it.
     const start = trace ? statSync(trace).size : 0;
     const watchdogThreads = () => {
       assert.ok(trace, "thread observation requires a traced evaluator");
@@ -50,7 +45,6 @@ mock.method(
     try {
       return runInContext.apply(this, args);
     } finally {
-      // Controller evaluations may start and join a thread before any guest callback runs.
       if (trace) {
         assert.deepEqual(watchdogThreads(), []);
       }

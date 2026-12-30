@@ -36,7 +36,6 @@ function resolveBrowserManagementTimeout(
   command: Command,
   fallbackMs = BROWSER_MANAGE_REQUEST_TIMEOUT_MS,
 ): number {
-  // Management budgets replace Commander's default, never an operator's authored timeout.
   const timeout = inheritOptionFromParent<string>(command, "timeout", "cli");
   return timeout === undefined
     ? fallbackMs
@@ -52,8 +51,6 @@ type BrowserDoctorCheck = {
 };
 
 function sanitizeTableCell(value: string): string {
-  // Strip C0/C1 control characters (Unicode Cc) so profile names cannot inject
-  // terminal escapes into the printed table.
   return value.replace(/\p{Cc}/gu, " ");
 }
 
@@ -84,7 +81,6 @@ async function runBrowserToggle(
     path: params.path,
     query: resolveProfileQuery(profile, params.query),
   });
-  // This read settles an acknowledged action; retain its existing status-shaped output.
   const status = await callBrowserRequest<BrowserStatus>(
     parent,
     { method: "GET", path: "/", query: resolveProfileQuery(profile) },
@@ -247,7 +243,6 @@ async function runBrowserDoctor(
 
   if (deep && status.running) {
     await probe("live-snapshot", async () => {
-      // Keep the diagnostic snapshot bounded independently of management request budgets.
       const result = await callBrowserRequest<
         | { ok: true; format: "aria"; nodes?: unknown[] }
         | { ok: true; format: "ai"; snapshot?: string }
@@ -490,7 +485,6 @@ export function registerBrowserManageCommands(
         const parent = parentOpts(cmd);
         if (index !== undefined && (!Number.isSafeInteger(index) || index < 1)) {
           const message = "index must be a positive integer";
-          // Let the host render JSON; a completed runtime exit would leave stdout empty.
           if (parent.json) {
             throw new Error(message);
           }

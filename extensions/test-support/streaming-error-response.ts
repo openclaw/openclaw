@@ -1,4 +1,3 @@
-// Test Support plugin module implements streaming response fixtures.
 export function createClosedChunkStream(chunks: readonly Uint8Array[]) {
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -53,8 +52,6 @@ export function createStreamingResponse(params: {
   };
 }
 
-// Keep the body open after its first chunk so cancellation reaches the source.
-// Provider 404 and overflow tests observe that callback.
 export function cancelTrackedTextResponse(
   text: string,
   init?: ResponseInit,

@@ -67,7 +67,6 @@ suite.define(() =>
         await composer.fill("");
         await waitForSettledFormControls(page, [{ locator: composer, value: "" }]);
         await expect.poll(() => draft.count()).toBe(0);
-        // Opening Home collapses the desktop list while keeping the rail available.
         await page.locator('.sidebar-rail [data-navigation-view="sessions"]').click();
         await secondRow.getByRole("link").click();
         await ui.expectSessionPath(page, secondKey);

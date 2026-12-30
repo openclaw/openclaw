@@ -31,7 +31,6 @@ export function resolveChatPaneDesktopTarget(
   }
   const placement = session.placement;
   if (placement && placement.state !== "local") {
-    // Wait for the active owner; starting or reclaimed sessions do not own a desktop yet.
     if (placement.state !== "active") {
       return null;
     }
@@ -45,7 +44,6 @@ export function resolveChatPaneDesktopTarget(
   if (execNode) {
     return `node:${execNode}`;
   }
-  // A persistent local chat can own a secondary desktop without moving its workspace.
   return session.sessionId && !session.incognito && !isIncognitoSessionKey(session.key)
     ? { sessionKey: session.key, sessionId: session.sessionId, agentId }
     : "gateway";
@@ -55,7 +53,6 @@ async function requestDesktopEnvironments(
   client: Pick<GatewayBrowserClient, "request">,
   sessionTarget: string | null | undefined,
 ): Promise<EnvironmentSummary[]> {
-  // An unavailable session target is not the global picker.
   if (sessionTarget === null) {
     return [];
   }
@@ -127,7 +124,6 @@ export async function loadDesktopEnvironments(
     selectedTarget !== undefined &&
     !environments.some((environment) => environment.id === selectedTarget && environment.desktop)
   ) {
-    // Only a proven unavailable target enters the document's existing picker recovery.
     environments = await requestDesktopEnvironments(client, undefined);
     if (!options.isCurrent()) {
       return undefined;
@@ -141,12 +137,10 @@ export async function loadDesktopEnvironments(
   )?.id;
   let hostSetup: EnvironmentSummary | undefined;
   if (
-    !options.recoverToPicker &&
     selectedTarget === "gateway" &&
     selectedSource === undefined &&
     selectedEnvironment?.status === "available"
   ) {
-    // Host Desktop is off: ask what setup the host needs; a failed check keeps the generic notice.
     const listed = await client
       .request<EnvironmentsListResult>("environments.list", { includeDesktopSetup: true })
       .catch(() => undefined);

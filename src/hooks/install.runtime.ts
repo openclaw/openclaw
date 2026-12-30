@@ -1,4 +1,3 @@
-/** Lazy facade kept separate so hook metadata paths do not eagerly load install tooling. */
 export { resolveArchiveKind } from "../infra/archive.js";
 export { pathExists as fileExists } from "../infra/fs-safe.js";
 export { resolveExistingInstallPath, withExtractedArchiveRoot } from "../infra/install-flow.js";

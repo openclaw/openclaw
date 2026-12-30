@@ -165,7 +165,6 @@ it("falls back when a moved input no longer names its staging descriptor", async
       if (args[0] !== ".input.caf.stage" || args[1] !== "input.caf") {
         return await move(...args);
       }
-      // Observe the producer's handle without opening another one that would pin the inode.
       writerWasOpenAtMove = writer !== undefined && writer.fd >= 0;
       await move(...args);
       const inputPath = workspace.path(args[1]);

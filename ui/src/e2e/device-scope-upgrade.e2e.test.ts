@@ -202,7 +202,6 @@ suite.define(() => {
       await gateway.waitForRequest(method);
       const denial =
         "Requested scopes exceed your assigned operator role; ask a gateway administrator to change your role.";
-      // Role denials omit retryable on the wire; the request-error contract defaults it to false.
       await gateway.rejectDeferred(method, { code: "INVALID_REQUEST", message: denial });
       await item
 
@@ -235,7 +234,11 @@ suite.define(() => {
           status,
           requestId: "upgrade-1",
         });
-        await item.getByText(new RegExp(status)).waitFor();
+        const message =
+          status === "expired"
+            ? "The admin access request expired. Select Retry to request access again."
+            : "The admin access request wasn’t approved. Select Retry to request access again.";
+        await item.getByText(message, { exact: true }).waitFor();
         await gateway.deferNext("device.scopes.waitUpgrade");
         await item.getByRole("button", { name: "Retry", exact: true }).click();
         await expect
@@ -288,8 +291,6 @@ suite.define(() => {
     });
     await page.goto(`${suite.server.baseUrl}settings/profile`);
 
-    // Pure-JS Ed25519 keeps signed scope-upgrade requests available when
-    // WebCrypto lacks subtle crypto (for example, an insecure LAN origin).
     const item = page.locator("#settings-profile-access");
     await item.getByRole("button", { name: "Request admin" }).waitFor();
     expect(await gateway.getRequests("device.scopes.requestUpgrade")).toHaveLength(0);
@@ -311,8 +312,6 @@ suite.define(() => {
     const gateway = await installMockGateway(page, { operatorScopes: LIMITED_SCOPES });
     await page.goto(`${suite.server.baseUrl}settings/profile`);
 
-    // Without a secure RNG the client cannot mint the device identity that
-    // binds an upgrade request, so Profile must show manual repair guidance.
     const item = page.locator("#settings-profile-access");
     await item
 

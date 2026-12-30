@@ -8,7 +8,6 @@ export type PublicWorkerIngressContext = {
 
 const publicWorkerIngressContexts = new WeakMap<WebSocket, PublicWorkerIngressContext>();
 
-/** Carry route-authenticated public ingress facts into the shared connection owner. */
 export function markPublicWorkerIngress(
   socket: WebSocket,
   context: PublicWorkerIngressContext,

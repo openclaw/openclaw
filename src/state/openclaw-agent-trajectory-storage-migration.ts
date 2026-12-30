@@ -1,6 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
 
-/** Historical readers retain the exact text-only table and retention index. */
 export function withoutTrajectoryPayloadColumns(schema: string): string {
   return schema
     .replace("  event_utf8_bytes INTEGER,\n  event_payload BLOB,\n  event_codec TEXT,\n", "")
@@ -30,7 +29,6 @@ export const AGENT_TRAJECTORY_STORAGE_POSTGRES_MIGRATION_SQL = `
       (COALESCE("event_utf8_bytes", octet_length("event_json"))) ASC NULLS FIRST);
 `;
 
-/** Leave old payloads untouched; retained rows age out under the existing logical-byte budget. */
 export function migrateAgentTrajectoryStorageInTransaction(database: DatabaseSync): void {
   database.exec(`
     ALTER TABLE trajectory_runtime_events ADD COLUMN event_utf8_bytes INTEGER;

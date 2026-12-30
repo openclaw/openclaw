@@ -49,7 +49,6 @@ describe("memory_search local provider degradation", () => {
           results: [expect.objectContaining({ path: "memory/2026-01-12.md" })],
         });
         if (mismatch) {
-          // Search retains its captured generation; seed offline corruption after its owner closes.
           const db = memoryIndexFixtureWriter(manager);
           await manager.close();
           db.prepare(

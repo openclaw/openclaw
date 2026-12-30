@@ -10,7 +10,7 @@ import { SessionHovercard } from "./session-hovercard-solid.tsx";
 
 function mountCard(
   initial: SidebarSessionHovercardRow,
-  initialProps: Omit<Parameters<typeof SessionHovercard>[0], "row"> = {},
+  initialProps: Omit<Parameters<typeof SessionHovercard>[0], "row">,
 ) {
   const [row, setRow] = createSignal<SidebarSessionHovercardRow | undefined>(initial);
   const [props, setProps] = createSignal(initialProps);

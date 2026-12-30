@@ -7,22 +7,11 @@ disable-model-invocation: true
 
 # Prototype OpenClaw TUI
 
-Use this skill to isolate one OpenClaw terminal surface, render it with the
-real OpenClaw TUI stack, and compare two to six design variants in tmux.
-
 ## Rules
 
-- Read the root and scoped `AGENTS.md` files before editing.
-- Keep the prototype beside the target and name it `*.prototype.ts`.
-- When iterating on an existing surface, include its current implementation as
-  the first `baseline` variant with the same fixture data. Only omit the
-  baseline when the user explicitly asks for a greenfield comparison.
-- Use the real OpenClaw renderer, theme, copy, and component where practical.
-- Replace scanning, models, network calls, installs, config writes, SQLite, and
-  other durable effects with deterministic in-memory fixtures.
-- Do not run the full OpenClaw application when the isolated surface is enough.
-- Treat prototype code as throwaway. Do not promote it directly to production.
-- Preserve unrelated and pre-existing worktree changes.
+- Read root and scoped `AGENTS.md`. Preserve unrelated and pre-existing changes.
+- Put a throwaway `*.prototype.ts` beside the target. Use the real renderer, theme, copy, and component where practical, not the full app when isolation suffices.
+- Replace scanning, models, network, installs, config writes, SQLite, and other durable effects with deterministic in-memory fixtures.
 
 ## Choose the renderer
 
@@ -36,24 +25,14 @@ recipes joined only by the tmux comparison loop.
 
 ## Workflow
 
-1. Read the target module, its renderer adapter, callers, and adjacent tests.
-2. Create the smallest executable harness that reaches the target surface.
-3. If the surface already exists, make the no-argument invocation render its
-   current implementation unchanged as `--variant=baseline`.
-4. Add structurally different alternatives behind `--variant=<id>`, for two
-   to six total variants including the baseline.
-5. Give every variant the same fixture data and terminal dimensions.
-6. Run each variant directly in its own tmux pane. Do not pipe interactive TUI
-   output; tmux must provide the PTY.
-7. Iterate on the harness with the launcher's `--refresh` mode. Replace the
-   comparison grid in the existing session without reopening the user's terminal.
-8. Record the chosen direction at handoff. Implement it in production only
-   if the task includes implementation; use normal tests and validation then.
+1. Read the target, renderer adapter, callers, and nearby tests. Build the smallest executable harness.
+2. Compare two to six structurally distinct `--variant=<id>` options with identical fixtures and terminal dimensions. Unless explicitly comparing greenfield designs, show the unchanged implementation first as `--variant=baseline` and the no-argument default.
+3. Give each variant its own tmux pane and PTY. Never pipe interactive output.
+4. Record the chosen direction at handoff. Only implement if tasked, with normal validation and tests. Never promote the prototype directly.
 
 ## Launch the comparison grid
 
-Run the bundled launcher with a session name, repository path, then title and
-command pairs:
+Pass the session name, repo path, then title/command pairs:
 
 ```bash
 .agents/skills/prototype-openclaw-tui/scripts/launch-tmux-grid.sh \
@@ -64,10 +43,7 @@ command pairs:
   "C - Focused" "node --import tsx src/wizard/setup.app-recommendations.prototype.ts --variant=focused"
 ```
 
-After editing the prototype, run the same command with `--refresh` instead of
-`--open`. This preserves the tmux session and attached external terminal.
-The launcher builds a replacement window and grid before removing the old window
-and its panes. Window and pane IDs change, and the old pane commands stop:
+After edits, `--refresh` keeps the session and attached terminal but builds a new grid before removing the old window. Window and pane IDs change and old commands stop. Without `--refresh`, the launcher refuses to replace a session.
 
 ```bash
 .agents/skills/prototype-openclaw-tui/scripts/launch-tmux-grid.sh \
@@ -78,8 +54,7 @@ and its panes. Window and pane IDs change, and the old pane commands stop:
   "C - Focused" "node --import tsx src/wizard/setup.app-recommendations.prototype.ts --variant=focused"
 ```
 
-The launcher refuses to replace an existing session unless `--refresh` is
-explicitly provided. `--open` uses the user's
+`--open` uses the user's
 `.command`-associated terminal app on macOS, Windows Terminal from WSL, or the
 first available Linux launcher from `xdg-terminal-exec`, `$TERMINAL`, and
 `x-terminal-emulator`. If no supported launcher is available, the tmux session

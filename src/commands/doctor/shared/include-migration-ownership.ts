@@ -1,10 +1,49 @@
 import fs from "node:fs";
 import path from "node:path";
-import { resolveIncludeWriteBoundary } from "../../../config/include-write-boundary.js";
+import { isDeepStrictEqual } from "node:util";
+import {
+  collectChangedConfigPaths,
+  resolveIncludeWriteBoundary,
+  resolveKeyedAgentEntryIncludePreservation,
+} from "../../../config/include-write-boundary.js";
 import { INCLUDE_KEY, isInternalIncludeWriteTarget } from "../../../config/includes.js";
-import type { ConfigFileSnapshot } from "../../../config/types.openclaw.js";
+import {
+  normalizeConfigIoDeps,
+  resolveConfigIncludesForRead,
+} from "../../../config/io.read-helpers.js";
+import { resolvePersistCandidateForWrite } from "../../../config/io.write-prepare.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isRootFileMissingFailure, openRootFileSync } from "../../../infra/boundary-file-read.js";
+import { readObjectPath } from "../../../shared/dot-path.js";
 import { isRecord } from "../../../utils.js";
+
+export function canRepairMainConfig(
+  snapshot: ConfigFileSnapshot,
+  nextConfig: OpenClawConfig,
+): boolean {
+  const { parsed, path: configPath, sourceConfig, includeProvenance: provenance } = snapshot;
+  const { paths } = collectChangedConfigPaths(sourceConfig, nextConfig);
+  const pick = (root: unknown) =>
+    paths.map((segments) => readObjectPath(root, segments, "bounded"));
+  const keyed = resolveKeyedAgentEntryIncludePreservation({ configPath, provenance });
+  const deps = normalizeConfigIoDeps({ configPath, observe: false });
+  try {
+    const written = resolvePersistCandidateForWrite({
+      ...snapshot,
+      inputBasis: { kind: "source", config: sourceConfig },
+      nextConfig,
+      rootAuthoredConfig: parsed,
+      keyedAgentEntryIncludePaths: keyed?.includePaths,
+      persistCanonicalAgentRoster: true,
+    });
+    const reloaded = resolveConfigIncludesForRead(written, configPath, deps);
+    const authored = pick(parsed);
+    const owned = pick(sourceConfig).every((v, i) => v === undefined || authored[i] !== undefined);
+    return owned && isDeepStrictEqual(pick(reloaded), pick(nextConfig));
+  } catch {
+    return false;
+  }
+}
 
 export function containsAuthoredInclude(value: unknown): boolean {
   if (Array.isArray(value)) {
@@ -23,7 +62,6 @@ type ConfigPathMigrationOwnership =
 
 type OtelGrpcMigrationOwnership = ConfigPathMigrationOwnership | { kind: "resolved-only" };
 
-/** Classify whether Doctor can safely persist a migration at one resolved config path. */
 function classifyConfigPathMigrationOwnership(params: {
   snapshot: Pick<ConfigFileSnapshot, "path" | "includeProvenance">;
   configPath: readonly string[];
@@ -46,8 +84,6 @@ function classifyConfigPathMigrationOwnership(params: {
     provenance: params.snapshot.includeProvenance,
     changed: { paths: [params.configPath], rootChanged: false },
   });
-  // Canonical containment, not lexical: a symlink beneath the config directory
-  // can target an external file the guarded writer rejects; that is manual.
   if (
     boundary &&
     isInternalIncludeWriteTarget({
@@ -68,7 +104,6 @@ function readOtelProtocol(config: unknown): unknown {
   return otel?.protocol;
 }
 
-/** Classify ownership for the sole legacy migration that consults resolved config values. */
 export function classifyOtelGrpcMigrationOwnership(params: {
   snapshot: Pick<ConfigFileSnapshot, "path" | "includeProvenance">;
   authoredConfig: unknown;
@@ -87,7 +122,6 @@ export function classifyOtelGrpcMigrationOwnership(params: {
   return readOtelProtocol(params.authoredConfig) === "grpc" ? ownership : { kind: "resolved-only" };
 }
 
-/** Read historical config evidence without following a backup outside its directory. */
 export function readDoctorConfigBackup(backupPath: string): string | undefined {
   const opened = openRootFileSync({
     absolutePath: backupPath,

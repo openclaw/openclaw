@@ -107,7 +107,6 @@ export async function serveModelsEndpoint(server: Server, rejectErrors = false) 
   };
 }
 
-// A separate writer supplies no in-process Gateway receipt; refresh must load the durable change.
 export async function writeAuthStoreExternally(state: OpenClawTestState, databasePath: string) {
   const result = await promisify(execFile)(
     resolveTestNodeExecPath(state.env),

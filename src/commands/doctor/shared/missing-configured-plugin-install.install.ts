@@ -18,7 +18,6 @@ import {
 } from "../../../plugins/capability-consent.js";
 import { isUnavailableClawHubTarget } from "../../../plugins/clawhub-error-codes.js";
 import { buildClawHubPluginInstallRecordFields } from "../../../plugins/clawhub-install-records.js";
-import { installPluginFromClawHub } from "../../../plugins/clawhub.js";
 import {
   installWithSourceFallback,
   NpmChannelResolutionError,
@@ -37,7 +36,6 @@ import {
   copyPluginInstallTransactionRequest,
   retainPluginInstallTransaction,
 } from "../../../plugins/install-transaction.js";
-import { installPluginFromNpmSpec } from "../../../plugins/install.js";
 import {
   buildNpmResolutionInstallFields,
   resolveNpmInstallRecordSpec,
@@ -123,12 +121,7 @@ async function installCandidatePackage(
   });
   const extensionsDir = resolveDefaultPluginExtensionsDir(params.env);
   const warnings: string[] = [];
-  // A channel fallback changes which artifact the operator gets, so it must stay
-  // visible on the success path instead of being dropped with the attempt log.
   const channelNotices: string[] = [];
-  // A stale version-bound runtime repair must preserve an operator's exact npm
-  // pin: persisting the floating catalog spec would downgrade it and trigger
-  // `installs_unpinned_npm_specs` in the deep security audit.
   const pinResolvedSpecForStaleRepair =
     staleRuntimeRepair &&
     parseRegistryNpmSpec(params.records[candidate.pluginId]?.spec ?? "")?.selectorKind ===
@@ -228,9 +221,11 @@ async function installCandidatePackage(
           extensionsDir,
           expectedPluginId: candidate.pluginId,
           expectedIntegrity: source.expectedIntegrity,
+          onPluginArtifactAccept: capabilityConsent.onPluginArtifactAccept,
           onBeforePluginArtifactCommit: capabilityConsent.onBeforePluginArtifactCommit,
         });
         if (source.source === "clawhub") {
+          const { installPluginFromClawHub } = await import("../../../plugins/clawhub.js");
           const result = await installPluginFromClawHub({
             ...options,
             env: params.env,
@@ -245,6 +240,7 @@ async function installCandidatePackage(
           return { result, capabilityConsent };
         }
         const mode = params.mode === "update" || existingNpmPackagePath ? "update" : "install";
+        const { installPluginFromNpmSpec } = await import("../../../plugins/install.js");
         const installNpm = (installMode: "install" | "update") =>
           installPluginFromNpmSpec({
             ...options,
@@ -262,7 +258,6 @@ async function installCandidatePackage(
       if (source.source === "npm") {
         return await install(npmSpecs?.installSpec ?? source.spec);
       }
-      // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
       clawhubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
         spec: source.spec,
         updateChannel: params.updateChannel,
@@ -279,7 +274,6 @@ async function installCandidatePackage(
         ...(source.expectedIntegrity ? {} : { fallbackSpec: clawhubSpecs.fallbackSpec }),
         install,
         isRetryable: (attempt) => !attempt.result.ok && isUnavailableClawHubTarget(attempt.result),
-        onFallback: (message) => void channelNotices.push(message),
       });
     },
     result: (attempt) => attempt.result,
@@ -293,7 +287,9 @@ async function installCandidatePackage(
       warnings: [
         ...warnings,
         ...channelNotices,
-        `Failed to install missing configured plugin "${candidate.pluginId}" from ${installedSource.spec}: ${installResult.error}`,
+        params.repairReason === "source-checkout-replacement"
+          ? `Failed to replace source-checkout copy of plugin "${candidate.pluginId}" with ${installedSource.spec}: ${installResult.error}`
+          : `Failed to install missing configured plugin "${candidate.pluginId}" from ${installedSource.spec}: ${installResult.error}`,
       ],
       failedPluginId: candidate.pluginId,
     };
@@ -335,7 +331,9 @@ async function installCandidatePackage(
     changes: [
       staleRuntimeRepair
         ? `Refreshed stale configured plugin "${pluginId}" from ${installSpec}.`
-        : `Installed missing configured plugin "${pluginId}" from ${installSpec}.`,
+        : params.repairReason === "source-checkout-replacement"
+          ? `Replaced source-checkout copy of plugin "${pluginId}" with ${installSpec}.`
+          : `Installed missing configured plugin "${pluginId}" from ${installSpec}.`,
     ],
     notices: [...channelNotices, ...warnings],
     warnings: [],

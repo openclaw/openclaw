@@ -39,14 +39,12 @@ workspaceStatePublication.subscribeFacts((change) => {
         store.snapshots.delete(aliasKey);
       }
     }
-    // An in-flight read must not overwrite the committed postimage.
     stores.set(key, { ...store });
   }
 });
 
 registerOpenClawStatePathCacheInvalidation(stores);
 
-/** Owning writes publish snapshots; alias changes retire the resolution cache. */
 export async function readCachedWorkspaceStateSnapshot(
   context: OpenClawStateWorkerContext,
   aliasKey: string,
@@ -73,10 +71,7 @@ export async function readCachedWorkspaceStateSnapshot(
   }
   const snapshot = await read();
   context.admission.assertCurrent();
-  // A write that settled during the read owns the next snapshot.
   if (stores.get(key) === store) {
-    // First creation promotes the admission from a pathname to a physical file.
-    // Only that physical owner can receive the subsequent write receipts.
     if (store.identity !== context.admission.identity.key) {
       stores.delete(key);
     } else {

@@ -1,9 +1,3 @@
-// Synthetic owner proof; seed with session-actor-retention-seed.ts or transcript-broadcast-measure.ts.
-// node --import ./scripts/tsx.mjs scripts/perf/session-actor-retention-measure.ts \
-//   --state-dir <synthetic-state> --output <new-directory> --sessions 4 --reads 1400 --writes 280 --snapshot
-// Repeat with --sessions 140 for byte pressure. Alternate --baseline-dir <original-source-tree>
-// and candidate in fresh processes. Allocation and traced promotion are separate passes:
-// --allocation includes collected objects; --trace-gc emits isolate-matched promotion traces.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
@@ -183,7 +177,6 @@ try {
   const startedAt = Date.now();
   await command(worker, "start");
   for (let index = 0; index < reads; index++) {
-    // Invalidate only the host replica; measure a read of the warm native actor.
     replicas[index % sessions]!.invalidate();
     const started = performance.now();
     const facts = await actors[index % sessions]!.read(authority);

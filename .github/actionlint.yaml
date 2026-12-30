@@ -31,7 +31,7 @@ paths:
       - 'constant expression "false" in condition'
       # actionlint's built-in runner label allowlist lags Blacksmith additions.
       - 'label "blacksmith-16vcpu-[^"]+" is unknown\.'
-  # GitHub enforces job cache-mode with scoped tokens; the pinned parser predates it.
+  # GitHub enforces cache-mode with scoped tokens; the pinned parser predates it.
   # https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching
   .github/workflows/android-release-e2e.yml:
     ignore:
@@ -39,9 +39,19 @@ paths:
   .github/workflows/ios-release-e2e.yml:
     ignore:
       - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/openclaw-live-and-e2e-checks-reusable.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/package-acceptance.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "workflow" section\.'
   # GitHub Actions supports concurrency.queue, but actionlint does not yet model it.
+  .github/workflows/control-ui-locale-refresh.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/openclaw-performance.yml:
     ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
       - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/postgres-conformance-weekly.yml:
     ignore:
@@ -54,6 +64,7 @@ paths:
       - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/qa-live-transports-convex.yml:
     ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
       - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/full-release-candidate.yml:
     ignore:
@@ -100,3 +111,18 @@ paths:
   .github/workflows/ci-check-routine-testbox.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/openclaw-release-checks.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/openclaw-release-telegram-qa.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/plugin-clawhub-release.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/plugin-npm-release.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/openclaw-repo-e2e-reusable.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'

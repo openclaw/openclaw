@@ -38,7 +38,7 @@ export function applyReplyTagsToPayload(params: {
   );
 
   let resolved: ReplyPayload =
-    payload.replyToId ||
+    payload.replyToId != null ||
     payload.replyToCurrent === false ||
     !implicitReplyToId ||
     !allowImplicitReplyToCurrentMessage
@@ -48,7 +48,6 @@ export function applyReplyTagsToPayload(params: {
           { replyToIdExplicit: Boolean(payload.replyToTag || payload.replyToCurrent) },
         );
 
-  // Inline reply tags override implicit threading without losing payload metadata.
   if (!resolved.failure && resolved.text?.includes("[[")) {
     const tags = parseInlineDirectives(resolved.text, {
       currentMessageId,

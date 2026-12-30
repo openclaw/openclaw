@@ -47,9 +47,7 @@ class DiagnosticForksPoolWorker extends ForksPoolWorker {
           "--report-exclude-network",
           `--import=${new URL("./vitest.fork-diagnostics.mjs", import.meta.url).href}`,
         ];
-      } catch {
-        // Missing diagnostic storage must not prevent a worker from starting.
-      }
+      } catch {}
     }
     const children: ChildProcess[] = [];
     const observe = (message: unknown) => {
@@ -57,9 +55,6 @@ class DiagnosticForksPoolWorker extends ForksPoolWorker {
         children.push(message.process);
       }
     };
-    // Vitest 5.0.5 + patches/vitest@5.0.5.patch starts
-    // forks synchronously and calls stop() after its deadline or joined exit.
-    // Recheck that contract on upgrades; the transport remains Vitest-owned.
     childProcesses.subscribe(observe);
     let started: Promise<void>;
     try {
@@ -90,16 +85,13 @@ class DiagnosticForksPoolWorker extends ForksPoolWorker {
         try {
           fs.rmSync(path.join(this.reportDir, "exit-entry.json"), { force: true });
           this.exitEntryReset = true;
-        } catch {
-          // A stale marker must not become evidence for this stop request.
-        }
+        } catch {}
       }
     }
     super.send(message);
   }
 
   override waitForExit(): Promise<void> {
-    // The public pool hook runs after the transport acknowledges its graceful exit.
     this.stopAcknowledged = true;
     return super.waitForExit();
   }

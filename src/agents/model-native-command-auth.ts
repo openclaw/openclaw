@@ -18,7 +18,6 @@ type NativeCommandAuthRoute =
   | { supported: false; reason: string }
   | { supported: true; runtimeId: "codex"; api: "openai-responses"; baseUrl: string };
 
-/** Configured eligibility only: the native runtime validates and executes its own command. */
 export function resolveNativeCommandAuthRoute(params: {
   config?: OpenClawConfig;
   provider: string;
@@ -82,7 +81,6 @@ export function resolveNativeCommandAuthRoute(params: {
   return { supported: true, runtimeId: "codex", api, baseUrl };
 }
 
-/** Native auth never enters host profile ordering or direct credential discovery. */
 export function prepareNativeCommandAuth(
   input: PrepareAgentRuntimeAuthPlanParams,
 ): PreparedAgentRuntimeAuth | undefined {

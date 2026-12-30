@@ -1,7 +1,6 @@
 import { consumeRootOptionToken } from "openclaw/plugin-sdk/cli-argv";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/** Inspect the published index through the read-only status manager, never status --index. */
 function assertQaMemoryIndexStatus(payload: unknown, selectedAgent?: string): void {
   if (!Array.isArray(payload) || payload.length === 0) {
     throw new Error("Memory indexing reported success without an agent index status");
@@ -77,7 +76,6 @@ export async function verifyQaMemoryIndexCommand(
       break;
     }
     if (token === "--") {
-      // Commander can still dispatch literal command names, but never options after `--`.
       const remainingNames = 2 - command.length;
       if (remainingNames > 0) {
         command.push(...args.slice(i + 1, i + 1 + remainingNames));

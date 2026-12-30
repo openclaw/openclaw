@@ -71,6 +71,36 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
     );
     onSettled(() => props.onStore?.(store()));
     const variant = () => projection().read().store.activeVariant;
+    const showConversation = createMemo(() => props.destination !== "custodian");
+    const conversationTarget = createMemo(
+      () => {
+        const gateway = projection().read().context?.gateway;
+        return {
+          destination: props.destination,
+          sessionKey: props.sessionKey,
+          agentId: props.agentId,
+          gateway,
+          client: gateway?.snapshot.client,
+        };
+      },
+      {
+        equals: (previous, next) =>
+          previous.destination === next.destination &&
+          previous.sessionKey === next.sessionKey &&
+          previous.agentId === next.agentId &&
+          previous.gateway === next.gateway &&
+          previous.client === next.client,
+      },
+    );
+    const openedConversation = createMemo<ReturnType<typeof conversationTarget> | undefined>(
+      (opened) => {
+        const current = conversationTarget();
+        if (props.active && showConversation()) {
+          return current;
+        }
+        return opened === current ? opened : undefined;
+      },
+    );
     const workContext = createMemo(() => {
       const current = projection().read().context;
       return (
@@ -80,18 +110,19 @@ export const AssistantPanelContent = defineSolidBridge<Props>(
     });
     return (
       <>
-        {props.active &&
-          (props.destination !== "custodian" ? (
+        {(openedConversation() || props.active) &&
+          (showConversation() ? (
             <HomeSession
+              active={props.active}
               sessionKey={props.sessionKey}
               agentId={props.agentId}
               homeDock={props.destination === "home"}
               workContext={workContext()}
               workContextAttachment={props.sessionContext}
             />
-          ) : (
+          ) : props.active ? (
             <ActiveCustodian store={store()} variant={variant()} />
-          ))}
+          ) : null)}
       </>
     );
   },

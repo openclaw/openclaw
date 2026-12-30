@@ -21,12 +21,6 @@ export type SubagentExecutionObservation = {
   };
 };
 
-/**
- * Age of a pause that only an external continuation can end. The yield records
- * the pause as `execution.endedAt`, so the age is read from that persisted fact.
- * Absent unless the run is a continuable yielded leaf: orchestrators waiting on
- * children, collectors, running runs, and ordinary finished runs report nothing.
- */
 export function resolveYieldedLeafPausedForMs(
   entry: SubagentRunRecord,
   observation: SubagentExecutionObservation,
@@ -45,7 +39,6 @@ export function resolveYieldedLeafPausedForMs(
   return Math.max(0, now - pausedAt);
 }
 
-/** Project recorded execution separately from completion and requester delivery. */
 export function observeSubagentExecution(
   entry: SubagentRunRecord,
   children: Iterable<SubagentRunRecord>,
@@ -96,7 +89,6 @@ export function observeSubagentExecution(
   if (entry.execution.status === "interrupted") {
     return { state: "unknown" };
   }
-  // Data-only snapshots may observe matching current execution, but carry no callback custody.
   const current = subagentRuns.get(entry.runId);
   if (!current || !isSameSubagentRun(current, entry)) {
     return { state: "unknown" };

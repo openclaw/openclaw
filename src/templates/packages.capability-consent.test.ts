@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildPluginCapabilityConsentReview,
   buildPluginCapabilitySummary,
-  computeDeclaredSurfaceHash,
 } from "../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import type { installManagedPlugin } from "../plugins/management-mutations.js";
 import {
   installTemplatePackages,

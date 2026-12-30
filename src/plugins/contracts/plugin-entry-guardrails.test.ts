@@ -1,4 +1,3 @@
-// Plugin entry guardrail tests cover allowed plugin entrypoint imports and exports.
 import { existsSync, readFileSync } from "node:fs";
 import path, { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -251,9 +250,7 @@ describe("plugin entry guardrails", () => {
         if (analyzeSourceModule(source).importsDefinePluginEntryFromCore) {
           failures.push(`extensions/${plugin.pluginId}/index.ts`);
         }
-      } catch {
-        // Skip extensions without index.ts entry modules.
-      }
+      } catch {}
     }
 
     expect(failures).toStrictEqual([]);
@@ -276,9 +273,7 @@ describe("plugin entry guardrails", () => {
         ) {
           failures.push(`extensions/${plugin.pluginId}/package.json`);
         }
-      } catch {
-        // Skip directories without package metadata.
-      }
+      } catch {}
     }
 
     expect(failures).toStrictEqual([]);

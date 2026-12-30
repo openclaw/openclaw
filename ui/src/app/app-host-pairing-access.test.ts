@@ -22,6 +22,7 @@ import {
   createGatewayHarness,
   createSessionsHarness,
 } from "../test-helpers/app-sidebar.ts";
+import { emptySidebarAttentionStore } from "../test-helpers/application-context-fixtures.ts";
 import {
   createApplicationContextProvider,
   createNavigationPreferencesFixture,
@@ -29,7 +30,6 @@ import {
 import { allMutationObserverOptions } from "../test-helpers/dom-probe.ts";
 import { settleLitElements } from "../test-helpers/lit-settle.ts";
 import "../components/app-sidebar.tsx";
-// A preceding shard file can register the palette before the pairing shell mounts.
 import "../components/command-palette.tsx";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
@@ -54,6 +54,7 @@ function outboxes(sessionKey: string, total: number, draft: boolean) {
       : [],
     attentionCountForSession: () => total,
     hasSessionDraft: () => draft,
+    retainSessions: () => undefined,
   };
 }
 
@@ -138,6 +139,7 @@ function createPairingShell(params: {
       setScope: vi.fn(),
       subscribe: () => () => undefined,
     },
+    sidebarAttention: emptySidebarAttentionStore,
   } as unknown as ApplicationContext;
   const shell = createShellOwner();
   shell.runtime = {
@@ -159,7 +161,6 @@ function createPairingShell(params: {
     location: { pathname: "/chat", search: "", hash: "" },
   };
   const container = shell.element;
-  // Production's application root provides context to independently mounted shell leaves.
   const disposeProvider = render(
     () => createComponent(ApplicationProvider, { value: context, host: container }),
     document.createDocumentFragment(),
@@ -253,7 +254,6 @@ describe("application shell pairing access", () => {
     expect(first.total).toBe(1);
     expect(first.attentionCountForSession(host.sessionKey)).toBe(1);
     expect(first.hasSessionDraft(host.sessionKey)).toBe(true);
-    // Same client and unchanged live recovery fields: only retained admission retired.
     client.retireOfflineRecoveryScope();
     const retired = (await renderSidebar()).storedOutboxes!;
     expect(retired.total).toBe(0);
@@ -272,7 +272,6 @@ describe("application shell pairing access", () => {
   });
 
   it("retains navigation chrome for unrelated shell updates and refreshes changed outboxes", async () => {
-    // No stylesheet is loaded: row estimates must settle before CSS is available.
     vi.useFakeTimers();
     const sessionKey = "agent:main:queued";
     const { shell, context, renderSidebar, container, overlaySnapshot, refresh } =

@@ -1,5 +1,14 @@
 const ALLOWED_VCARD_KEYS = new Set(["FN", "N", "TEL"]);
 
+export type WhatsAppStructuredContactContext = {
+  kind: "contact" | "contacts";
+  total: number;
+  contacts: Array<{
+    name?: string;
+    phones?: string[];
+  }>;
+};
+
 export function parseVcard(vcard?: string) {
   if (!vcard) {
     return { phones: [] };
@@ -26,7 +35,6 @@ export function parseVcard(vcard?: string) {
     if (!baseKey || !ALLOWED_VCARD_KEYS.has(baseKey)) {
       continue;
     }
-    // Consume escape pairs before interpreting bare semicolons as N component separators.
     const value = rawValue
       .replace(/\\[\\,;nN]|;/g, (token) => {
         if (token === ";") {

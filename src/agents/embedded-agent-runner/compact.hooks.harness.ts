@@ -31,8 +31,8 @@ import {
   mockCompactHooksPluginMetadata,
   resolveCompactHooksApiKeyMock,
   type CompactHooksQueuedCompaction,
-  wrapCompactHooksEntryPoints,
   type MockResolvedModel,
+  wrapCompactHooksEntryPoints,
 } from "./compact.hooks.metadata.test-support.js";
 import { mockNonDurableCompactionRuntime } from "./compact.hooks.non-durable-mocks.test-support.js";
 import {
@@ -42,7 +42,6 @@ import {
 import { mockCompactionPreparation } from "./compact.preparation.test-support.js";
 import { createCompactionSessionManagerMock } from "./compact.session-manager.test-support.js";
 import type { resolveModelAsync } from "./model.js";
-import type { attemptServerEndpointCompaction } from "./server-endpoint-compaction.js";
 
 export {
   getMemorySearchManagerMock,
@@ -88,7 +87,7 @@ export const sessionCompactImpl = vi.fn(async () => ({
   tokensBefore: 120,
   details: { ok: true },
 }));
-export const getHistoryLimitFromSessionKeyMock = vi.fn<
+const getHistoryLimitFromSessionKeyMock = vi.fn<
   typeof import("./history.js").getHistoryLimitFromSessionKey
 >(() => undefined);
 export const limitHistoryTurnsMock = vi.fn<typeof import("./history.js").limitHistoryTurns>(
@@ -96,18 +95,12 @@ export const limitHistoryTurnsMock = vi.fn<typeof import("./history.js").limitHi
 );
 export const sessionManualCompactionMock = vi.fn();
 export const sessionAutomaticCompactionMock = vi.fn();
-// Bootstrap context for prepared compaction. Returns the production
-// BootstrapContext shape so the budget chain runs; tests override with
-// mockResolvedValueOnce to inject aggregate-exhaustion scenarios.
 export const resolveBootstrapContextForRunMock = vi.fn<
   typeof import("../bootstrap-files.js").resolveBootstrapContextForRun
 >(async () => ({
   bootstrapFiles: [],
   contextFiles: [],
 }));
-export const attemptServerEndpointCompactionMock: Mock<
-  (params: Parameters<typeof attemptServerEndpointCompaction>[0]) => Promise<unknown>
-> = vi.fn(async () => undefined);
 export const triggerInternalHookMock: Mock<(event?: unknown) => void> = vi.fn();
 export const sanitizeSessionHistoryMock = vi.fn(
   async (params: { messages: unknown[] }) => params.messages,
@@ -193,8 +186,8 @@ function createMockCompactionSession() {
       return (await completeCompaction()).result;
     }),
     [agentSessionAutomaticCompaction]: vi.fn<AgentSession[typeof agentSessionAutomaticCompaction]>(
-      async (customInstructions, requestState, summaryOutputPolicy) => {
-        sessionAutomaticCompactionMock(customInstructions, requestState, summaryOutputPolicy);
+      async (customInstructions, requestState, constraints) => {
+        sessionAutomaticCompactionMock(customInstructions, requestState, constraints);
         return { status: "completed" as const, ...(await completeCompaction()) };
       },
     ),
@@ -228,10 +221,9 @@ export const createAgentSessionMock = vi.fn(async (..._args: [unknown?, unknown?
 export const createOpenClawCodingToolsMock = vi.fn<typeof createOpenClawCodingToolsInternal>(
   () => [],
 );
-export const buildEmbeddedExtensionFactoriesMock = vi.fn<
+const buildEmbeddedExtensionFactoriesMock = vi.fn<
   typeof import("./extensions.js").buildEmbeddedExtensionFactories
 >(() => []);
-export const resolveEffectiveCompactionModeMock = vi.fn(() => "default");
 const guardSessionManagerMock = vi.fn((sessionManager: Record<string, unknown>) => ({
   ...sessionManager,
   flushPendingToolResultsAsync: vi.fn(async () => undefined),
@@ -248,7 +240,7 @@ const listRegisteredPluginAgentPromptGuidanceMock = vi.fn((params?: { surface?: 
 export const buildConfiguredAgentSystemPromptMock = vi.fn<typeof buildConfiguredAgentSystemPrompt>(
   async () => "",
 );
-export const resolveSkillsPromptMock = vi.fn<
+const resolveSkillsPromptMock = vi.fn<
   typeof import("../../skills/loading/workspace-skill-prompt.js").resolveSkillsPrompt
 >(async () => "");
 export const resolveEmbeddedAgentStreamMock: Mock<
@@ -326,8 +318,6 @@ function createCompactHooksRuntimePlan(params: BuildAgentRuntimePlanParams): Age
         : {}),
       ...(params.sessionAuthProfileId && params.sessionAuthProfileSource
         ? {
-            // Person-linked pins forward at user-pin strength, matching
-            // buildAgentRuntimeAuthPlan.
             forwardedAuthProfileSource:
               params.sessionAuthProfileSource === "auto" ? ("auto" as const) : ("user" as const),
           }
@@ -402,8 +392,6 @@ function resetCompactSessionStateMocks(): void {
     bootstrapFiles: [],
     contextFiles: [],
   });
-  attemptServerEndpointCompactionMock.mockReset();
-  resolveEffectiveCompactionModeMock.mockReset();
   createAgentSessionMock.mockReset();
   resolveEmbeddedAgentStreamMock.mockReset();
   getModelRegistryRuntimeMock.mockReset();
@@ -496,7 +484,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   // mock-isolation: Keep the real availability owner that fixture tools share across the module reset.
   vi.doMock("../agent-tool-availability.js", () => agentToolAvailability);
   if (options.durableSession) {
-    vi.doUnmock("./server-endpoint-compaction.js");
     vi.doUnmock("../sessions/model-registry-runtime.js");
     vi.doUnmock("../sessions/resource-loader.js");
     vi.doUnmock("../sessions/session-manager.js");
@@ -505,12 +492,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     vi.doUnmock("../session-tool-result-guard-wrapper.js");
     vi.doUnmock("../agent-settings.js");
     vi.doUnmock("../agent-project-settings.js");
-  }
-
-  if (!options.durableSession) {
-    vi.doMock("./server-endpoint-compaction.js", () => ({
-      attemptServerEndpointCompaction: attemptServerEndpointCompactionMock,
-    }));
   }
 
   vi.doMock("../../plugins/hook-runner-global.js", () => ({
@@ -614,11 +595,9 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
       guardSessionManager: guardSessionManagerMock,
     }));
 
-    vi.doMock("../agent-settings.js", () => ({
-      applyAgentAutoCompactionGuard: vi.fn(() => ({ supported: true, disabled: false })),
+    vi.doMock("../agent-settings.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../agent-settings.js")>()),
       applyAgentCompactionSettingsFromConfig: applyAgentCompactionSettingsFromConfigMock,
-      isSilentOverflowProneModel: vi.fn(() => false),
-      resolveEffectiveCompactionMode: resolveEffectiveCompactionModeMock,
     }));
   }
 
@@ -720,11 +699,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     })),
   }));
 
-  // mock-isolation: Compaction hooks use fixture tools without consulting the active channel registry.
-  vi.doMock("../channel-tools.js", () => ({
-    resolveChannelMessageToolHints: vi.fn(() => undefined),
-  }));
-
   mockCompactHooksTools(createOpenClawCodingToolsMock);
 
   vi.doMock("./replay-history.js", () => ({
@@ -751,7 +725,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     return {
       compactWithSafetyTimeout: actual.compactWithSafetyTimeout,
       resolveCompactionTimeoutMs: vi.fn(() => 30_000),
-      // Exercise delegate tagging, progress resets, and caller cancellation at their real owner.
       compactContextEngineWithSafetyTimeout: vi.fn(actual.compactContextEngineWithSafetyTimeout),
     };
   });
@@ -838,12 +811,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     };
   });
 
-  vi.doMock("../defaults.js", () => ({
-    DEFAULT_MODEL: "fake-model",
-    DEFAULT_PROVIDER: "openai",
-    DEFAULT_CONTEXT_TOKENS: 128_000,
-  }));
-
   vi.doMock("../utils.js", () => ({
     resolveUserPath: vi.fn((p: string) => p),
   }));
@@ -855,16 +822,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   vi.doMock("../../config/channel-capabilities.js", () => ({
     resolveChannelCapabilities: vi.fn(() => undefined),
   }));
-
-  vi.doMock("../../utils/message-channel.js", async () => {
-    const actual = await vi.importActual<typeof import("../../utils/message-channel.js")>(
-      "../../utils/message-channel.js",
-    );
-    return {
-      ...actual,
-      normalizeMessageChannel: vi.fn(() => undefined),
-    };
-  });
 
   vi.doMock("../embedded-agent-helpers/turns.js", async () => {
     const actual = await vi.importActual<typeof import("../embedded-agent-helpers/turns.js")>(
@@ -895,7 +852,8 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   }));
 
   // mock-isolation: Compaction fixtures capture prepared prompt inputs without loading ambient prompt owners.
-  vi.doMock("../system-prompt-config.js", () => ({
+  vi.doMock("../system-prompt-config.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../system-prompt-config.js")>()),
     buildConfiguredAgentSystemPrompt: buildConfiguredAgentSystemPromptMock,
   }));
 

@@ -46,8 +46,6 @@ export function deleteSessionEntryInAgentWorker(
   const preparedOwners = new Map<string, Map<string, string>>();
   const source = context.open();
   const revision = readSessionEntryCacheValidityToken(source.db);
-  // Empty-transcript deletion only rehomes retained windows. Prepare its survivor
-  // scan before BEGIN; any intervening write makes the commit use current rows.
   if (
     plan.materializedPlans.length === 0 &&
     revision.siblingWriteRevision !== undefined &&

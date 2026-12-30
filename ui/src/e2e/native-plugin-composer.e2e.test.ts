@@ -5,6 +5,7 @@ import {
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { listChats, showChat } from "./chat-switch.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Native plugin composer seams" });
@@ -13,7 +14,6 @@ const otherSessionKey = "agent:main:composer-seams-other";
 const DRAFT = "first draft";
 const PROPOSED = "A rewritten draft.";
 
-// An icon composer action runs a host task: working with steps, then a proposal or a failure.
 const fixture = `export default { id: "composer-fixture", activate(host) {
   const proof = globalThis.composerProof = { outcomes: [], runs: 0, mode: "propose" };
   host.ui.registerAction({
@@ -58,6 +58,10 @@ const fixture = `export default { id: "composer-fixture", activate(host) {
       const task = composer.startTask({ title: "Sending" });
       proof.outcomes.push(await task.propose(${JSON.stringify(PROPOSED)}, { title: "Fixture send", send: true }));
     },
+  });
+  host.ui.registerAction({
+    id: "files", label: "Check files", icon: "pencilLine", placement: "composer",
+    run({ composer }) { proof.outcomes.push(String(composer.hasAttachments)); },
   });
   host.ui.registerAction({
     id: "replace", label: "Replace draft", icon: "pencil", placement: "composer",
@@ -133,7 +137,6 @@ async function open(page: Page) {
   return { gateway, textarea };
 }
 
-// Globals the fixture plugin and the mock Gateway install in the page.
 type ComposerProofWindow = Window & {
   composerProof?: {
     finish?: () => boolean;
@@ -167,7 +170,6 @@ suite.define(() => {
       const action = lead.getByRole("button", { name: "Rewrite", exact: true });
       await action.waitFor();
       expect(await action.getAttribute("aria-pressed")).toBe("false");
-      // Idle: no card and no text action bar above the composer.
       expect(await page.locator(".chat-footer__context").isVisible()).toBe(false);
       await action.click();
       const card = page.locator('.agent-chat__composer-task[data-state="working"]');
@@ -401,29 +403,44 @@ suite.define(() => {
       await page.getByRole("button", { name: "Resumable rewrite", exact: true }).click();
       const working = page.locator('.agent-chat__composer-task[data-state="working"]');
       await working.getByText("Resuming").waitFor();
-      await gateway.setSessionsListResponse({
-        sessions: [
-          { key: sessionKey, kind: "direct", label: "First", updatedAt: 2 },
-          { key: otherSessionKey, kind: "direct", label: "Second", updatedAt: 1 },
-        ],
-      });
-      const go = (url: string) =>
-        page.evaluate((target) => {
-          history.pushState(null, "", target);
-          window.dispatchEvent(new PopStateEvent("popstate"));
-        }, url);
-      await go(controlUiSessionUrl(suite.server.baseUrl, otherSessionKey));
+      await listChats(gateway, [sessionKey, otherSessionKey]);
+      await showChat(page, suite.server.baseUrl, otherSessionKey);
       await expect.poll(() => working.count()).toBe(0);
-      await go(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await showChat(page, suite.server.baseUrl, sessionKey);
       await working.getByText("Resuming").waitFor();
-      // The clock continues from the original start, not from the return.
       await working.getByText(/^1m 0\ds$/).waitFor();
       await page.waitForFunction(() =>
         (window as unknown as ComposerProofWindow).composerProof?.finishResume?.(),
       );
-      // The other chat's pane stays mounted, hidden; the result lands in this chat's composer.
       const shown = page.locator(".agent-chat__composer-combobox textarea:visible");
       await expect.poll(() => shown.inputValue()).toBe(PROPOSED);
+    });
+  });
+
+  it("tells an action whether its chat's composer holds files, across chat switches", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const { gateway } = await open(page);
+      const check = page.getByRole("button", { name: "Check files", exact: true });
+      await check.click();
+      await expect.poll(() => outcomes(page)).toEqual(["false"]);
+      await page.locator(".agent-chat__input .agent-chat__file-input").setInputFiles({
+        name: "notes.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("composer notes"),
+      });
+      await page.getByText("notes.txt").first().waitFor();
+      await check.click();
+      await expect.poll(() => outcomes(page)).toEqual(["false", "true"]);
+      await listChats(gateway, [sessionKey, otherSessionKey]);
+      const shown = page.locator('button[aria-label="Check files"]:visible');
+      await showChat(page, suite.server.baseUrl, otherSessionKey);
+      await expect.poll(() => page.locator(":text('notes.txt'):visible").count()).toBe(0);
+      await shown.click();
+      await expect.poll(() => outcomes(page)).toEqual(["false", "true", "false"]);
+      await showChat(page, suite.server.baseUrl, sessionKey);
+      await page.locator(":text('notes.txt'):visible").first().waitFor();
+      await shown.click();
+      await expect.poll(() => outcomes(page)).toEqual(["false", "true", "false", "true"]);
     });
   });
 
@@ -443,19 +460,8 @@ suite.define(() => {
       await rewrite.click();
       await finish(page);
       await page.getByRole("region", { name: "Fixture rewrite" }).waitFor();
-      await gateway.setSessionsListResponse({
-        sessions: [
-          { key: sessionKey, kind: "direct", label: "First", updatedAt: 2 },
-          { key: otherSessionKey, kind: "direct", label: "Second", updatedAt: 1 },
-        ],
-      });
-      // In-app navigation keeps the pane and its composer state; only the chat changes.
-      const other = controlUiSessionUrl(suite.server.baseUrl, otherSessionKey);
-      await page.evaluate((url) => {
-        history.pushState(null, "", url);
-        window.dispatchEvent(new PopStateEvent("popstate"));
-      }, other);
-      await page.waitForURL(other);
+      await listChats(gateway, [sessionKey, otherSessionKey]);
+      await showChat(page, suite.server.baseUrl, otherSessionKey);
       await expect.poll(() => outcomes(page)).toEqual(["dismissed", "dismissed"]);
       expect(await page.locator(".agent-chat__composer-task").count()).toBe(0);
     });

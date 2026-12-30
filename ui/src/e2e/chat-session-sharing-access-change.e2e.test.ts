@@ -67,7 +67,6 @@ suite.define(() => {
         await gateway.waitForRequest("session.members.setAccess");
         await expect.poll(() => control.getAttribute("title")).toBe("Loading…");
 
-        // The Gateway broadcasts the sharing change before it answers the write.
         await gateway.setMethodResponse("session.members.listEvidence", roster("suggest"));
         await gateway.emitGatewayEvent("sessions.changed", {
           reason: "sharing",

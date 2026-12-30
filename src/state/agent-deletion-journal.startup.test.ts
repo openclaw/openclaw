@@ -252,7 +252,6 @@ function agentFixture(state: OpenClawTestState, agentId = "doomed") {
     blocked(expected: boolean) {
       using exits = vi.spyOn(AsyncLocalStorage.prototype, "exit");
       expect(isAgentDeletionBlocked(agentId, options)).toBe(expected);
-      // Published authority must not switch discovery contexts on each effect guard.
       expect(exits).not.toHaveBeenCalled();
     },
     async deleting(run: () => Promise<void>) {

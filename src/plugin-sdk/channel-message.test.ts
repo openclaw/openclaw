@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import * as channelInbound from "./channel-inbound.js";
 import {
   defineChannelMessageAdapter,
@@ -63,13 +63,12 @@ describe("defineChannelMessageAdapter", () => {
   });
 
   it("exposes the synchronous deferred-delivery admission contract", () => {
-    const admitDeferredDelivery = vi.fn<
-      NonNullable<ChannelMessageDurableFinalAdapter["admitDeferredDelivery"]>
-    >((ctx) =>
+    const admitDeferredDelivery: NonNullable<
+      ChannelMessageDurableFinalAdapter["admitDeferredDelivery"]
+    > = (ctx) =>
       ctx.phase === "recovery"
         ? { status: "permanent_rejection", reason: "account no longer supports replay" }
-        : { status: "allowed" },
-    );
+        : { status: "allowed" };
     const adapter = defineChannelMessageAdapter({
       id: "demo",
       durableFinal: { admitDeferredDelivery },

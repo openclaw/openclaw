@@ -18,7 +18,6 @@ type ConfigurablePlugin = {
   id: string;
   name: string;
   uiHints: Record<string, PluginConfigUiHint>;
-  /** JSON schema from the plugin manifest (used for type/enum info). */
   jsonSchema?: JsonSchemaObject;
 };
 
@@ -50,7 +49,6 @@ function resolvePluginField(
   const pathSegments = segments.map((segment) => {
     const schema =
       cursor && typeof cursor === "object" ? (cursor as Record<string, unknown>) : undefined;
-    // Existing containers own their shape; the schema recovers arrays not created yet.
     const arrayContainer = Array.isArray(value) || (value == null && schema?.type === "array");
     const arrayIndex =
       typeof segment === "string" && arrayContainer
@@ -148,7 +146,6 @@ async function promptPluginFields(params: {
   plugin: ConfigurablePlugin;
   config: OpenClawConfig;
   prompter: WizardPrompter;
-  /** When true, show all fields including already-configured ones (for configure flow). */
   showConfigured?: boolean;
 }): Promise<OpenClawConfig> {
   const { plugin, config, prompter } = params;
@@ -168,7 +165,6 @@ async function promptPluginFields(params: {
     const label = terminalText`${hint.label ?? key}`;
     const helpSuffix = hint.help ? terminalText` — ${hint.help}` : "";
 
-    // Plugin secrets stay with config set and the Web UI's secret-storage flow.
     if (hint.sensitive) {
       await prompter.note(
         t("wizard.plugins.sensitiveField", {

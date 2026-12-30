@@ -2,13 +2,11 @@ import { z } from "zod";
 
 const SnapshotPathSchema = z.object({ artifact: z.object({ path: z.string() }) });
 
-/** Even malformed named snapshots retain their path for diagnosis and retirement. */
 export function pluginSourceSnapshotArtifactPath(value: unknown): string | undefined {
   const parsed = SnapshotPathSchema.safeParse(value);
   return parsed.success ? parsed.data.artifact.path : undefined;
 }
 
-/** Persistent source facts only: runtime instances and admissions remain independently owned. */
 export const PluginSourceSnapshotDescriptorSchema = z.strictObject({
   formatVersion: z.number().int().positive(),
   generation: z.string().min(1),

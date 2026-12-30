@@ -1,9 +1,3 @@
-/**
- * Loopback browser bridge server.
- *
- * Hosts the browser control routes on an authenticated local port for sandbox,
- * host, and node browser integrations that need HTTP access to browser control.
- */
 import type { Server } from "node:http";
 import { isIPv6, type AddressInfo } from "node:net";
 import { promisify } from "node:util";
@@ -195,12 +189,8 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
     if (address?.port) {
       port = address.port;
     }
-  } catch {
-    // ignore
-  }
+  } catch {}
   const state = bridgeStates.get(server);
-  // Calling close stops new accepts synchronously; its callback waits for
-  // already-admitted requests, which runtime invalidation below will abort.
   const httpClose = closeBridgeHttpServer(server);
   if (state) {
     deleteBridgeAuthForPort(state.port);
@@ -213,7 +203,6 @@ async function stopBrowserBridgeServerOnce(server: Server): Promise<void> {
   }
   const runtimeClose = stopBrowserBridgeRuntime({
     current: state,
-    // Retain the exact state until ingress and resource cleanup both succeed.
     clearState: () => {},
     onWarn: () => {},
   });

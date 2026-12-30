@@ -8,9 +8,11 @@ import {
   workerPreparationSourceKey,
 } from "./preparation-identity.schema.js";
 import type { PreparedPoolPresenceDemand } from "./prepared-pool-presence.types.js";
+import { readWorkerProjectSnapshot } from "./project-preparation.js";
 import type { RepositoryWorkerProjectSnapshot } from "./repository-project-source.schema.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
+import type { WorkerProjectSnapshot } from "./workspace-git-base.js";
 
 const HUMAN_PRESENCE_RETIRE_AFTER_MS = 15 * 60 * 1_000;
 const REPOSITORY_REF_REFRESH_INTERVAL_MS = 60_000;
@@ -24,7 +26,6 @@ type StandingImageDemand = {
   retireAtMs: null;
 };
 type EffectivePreparedDemand = PreparedPoolPresenceDemand | StandingImageDemand;
-// undefined is confirmed absence; null is unavailable validation.
 type PreparedDemandObservation = EffectivePreparedDemand | undefined | null;
 
 export function preparedDemandSourceKey(demand: EffectivePreparedDemand): string {
@@ -46,7 +47,6 @@ export function isSupersededPresenceReserve(
   record: WorkerEnvironmentRecord,
   demand: PreparedDemandObservation,
 ): boolean {
-  // Only managed demand admission grants an unbounded reserve deadline.
   if (
     record.preparation?.purpose !== "reserve" ||
     record.preparation.expiresAtMs !== PRESENCE_RESERVE_EXPIRY_MS
@@ -66,11 +66,17 @@ export type PreparedPoolPresenceOptions = {
       projectRepository?: RepositoryWorkerProjectSnapshot;
       repository?: { agentId: string; url: string; ref?: string };
       executionMode?: "worker-turn" | "remote-exec";
+      reusePreparedSetup?: true;
       assertCurrent?: () => void;
       signal?: AbortSignal;
     },
   ) => Promise<WorkerProviderPreparedIntent>;
   assertIntentCurrent: (profileId: string, intent: WorkerProviderPreparedIntent) => void;
+  refreshIdle?: (
+    record: WorkerEnvironmentRecord,
+    intent: WorkerProviderPreparedIntent,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   resolveHumanPresenceDemand?: () =>
     | {
         profileId: string;
@@ -90,7 +96,10 @@ export type PreparedPoolPresenceOptions = {
   schedule: () => Promise<void>;
 };
 
-export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions) {
+export function createPreparedPoolPresence(
+  options: PreparedPoolPresenceOptions,
+  refillProjects: ReadonlyMap<string, WorkerProjectSnapshot>,
+) {
   const { store, signal, now } = options;
   let humanPresent = false;
   let humanPresenceObserved = false;
@@ -189,6 +198,9 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
     limits: { target: number; maxTotal: number },
     assertDemandCurrent: () => void,
   ) => {
+    if (refillProjects.has(active.preparationKey)) {
+      return;
+    }
     const sourceKey = preparedDemandSourceKey(active);
     const slots = store.preparedCapacity({
       profileId: active.profileId,
@@ -222,7 +234,7 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
       }
     }
   };
-  const maintainStanding = async () => {
+  const maintainStanding = async (paused: boolean) => {
     const source = standingSource();
     const limits = source && standingLimits(source.profileId);
     if (!source || !limits || limits.target <= 0 || limits.maxTotal <= 0) {
@@ -240,7 +252,7 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
       }
     };
     assertSourceCurrent();
-    if (!standing) {
+    if (!standing || paused) {
       reconstructing = (record) => {
         try {
           assertSourceCurrent();
@@ -254,6 +266,9 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
           return false;
         }
       };
+    }
+    if (paused) {
+      return undefined;
     }
     try {
       const preparedAtMs = now();
@@ -283,15 +298,15 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
       reconstructing = undefined;
     }
   };
-  const maintain = async () => {
+  const maintain = async (paused = false) => {
     let state = await read();
+    reconstructing = undefined;
     current();
     if (getRepositoryIntegration()?.preparedCapacity === "image") {
-      // Standing capacity carries runtime facts only; repository authority belongs to session claim.
       if (state) {
         await write(null);
       }
-      return maintainStanding();
+      return maintainStanding(paused);
     }
     standing = undefined;
     const source = policy();
@@ -318,6 +333,9 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
       }
       return state;
     }
+    if (paused) {
+      return state;
+    }
     const config = options.getConfig().cloudWorkers;
     const profile = config?.profiles?.[source.profileId];
     if (!profile) {
@@ -334,13 +352,12 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
       matches(previous, source) &&
       refResolvedAtMs !== undefined &&
       now() - refResolvedAtMs < REPOSITORY_REF_REFRESH_INTERVAL_MS;
-    // Refill reuses admitted content between bounded ref resolutions. Live
-    // reserves must not pin a mutable ref indefinitely, including after restart.
     const resolutionStartedAtMs = now();
     const intent = await options.prepareIntent(source.profileId, {
       ...(retained && previous
         ? { projectRepository: previous.project }
         : { repository: source.repository }),
+      reusePreparedSetup: true,
       executionMode: source.executionMode,
       signal,
     });
@@ -348,7 +365,9 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
     const admittedProject = intent.profileSnapshot.project;
     const preparation = admittedProject?.preparation;
     if (!admittedProject || !("source" in admittedProject) || !preparation) {
-      throw new Error("Human-presence demand requires an admitted repository preparation");
+      throw new Error(
+        "Presence could not admit repository preparation. Start a session as an administrator to authorize the current setup recipe.",
+      );
     }
     const { preparation: _preparation, ...project } = admittedProject;
     state = {
@@ -369,6 +388,28 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
         throw new Error("Authenticated human presence changed before reserve admission");
       }
     });
+    const active = state;
+    for (const record of store.list()) {
+      if (!humanPresent) {
+        break;
+      }
+      if (
+        options.refreshIdle &&
+        limits.target > 0 &&
+        limits.maxTotal > 0 &&
+        record.state === "ready" &&
+        record.preparation?.purpose === "reserve" &&
+        record.preparation.consumedAtMs === null &&
+        record.destroyRequestedAtMs === null &&
+        matchingPreparedPoolPresenceDemand(record, active) &&
+        readWorkerProjectSnapshot(record.profileSnapshot.project)?.baseCommit !== project.baseCommit
+      ) {
+        await options.refreshIdle(record, intent, () => {
+          current();
+          options.assertIntentCurrent(active.profileId, intent);
+        });
+      }
+    }
     return state;
   };
 
@@ -377,8 +418,6 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
       if (getRepositoryIntegration()?.preparedCapacity === "image") {
         return readStanding();
       }
-      // A held repository admission must not extend the last browser's grace.
-      // Persistence catches up through maintain; reads use the same observed departure.
       if (demand?.retireAtMs === null && !humanPresent) {
         const absentAtMs = humanPresenceObserved
           ? humanPresenceChangedAtMs
@@ -387,8 +426,6 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
       }
       return demand;
     } catch {
-      // Unavailable policy refuses demand, never inventory expiry or physical cleanup.
-      // maintain still reports the admission failure and owns its retry/settlement.
       return null;
     }
   };
@@ -398,8 +435,6 @@ export function createPreparedPoolPresence(options: PreparedPoolPresenceOptions)
     ready: read,
     current: currentDemand,
     captureImagePolicy,
-    // A pass keeps its reconstruction observation until it finishes, even if admission
-    // settles meanwhile. This preserves inventory only, never authorizes provider I/O.
     captureReconstruction: () => reconstructing,
     set: (present: boolean) => {
       humanPresenceObserved = true;

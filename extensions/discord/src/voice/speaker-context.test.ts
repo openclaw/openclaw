@@ -1,4 +1,3 @@
-// Discord tests cover speaker context plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { DiscordError, RESTJSONErrorCodes, type Client } from "../internal/discord.js";
 import {

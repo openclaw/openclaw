@@ -3,8 +3,6 @@ import OpenClawKit
 import SwiftUI
 
 struct CommandSessionActionsModifier: ViewModifier {
-    typealias Mutation = (any OpenClawChatTransport) async throws -> Void
-
     private enum Editor {
         case rename
         case newGroup
@@ -18,7 +16,7 @@ struct CommandSessionActionsModifier: ViewModifier {
     let canArchive: Bool
     let canDelete: Bool
     let archivesSession: () -> Bool
-    let performMutation: (String?, @escaping Mutation) -> Void
+    let refresh: () async -> Void
     let fork: () -> Void
     let preview: (() -> AnyView)?
 
@@ -153,27 +151,30 @@ struct CommandSessionActionsModifier: ViewModifier {
         String(format: format, SessionPresentation.title(self.session))
     }
 
-    /// Runs a row action through the screen that owns the list. A failure is a toast with Try again,
-    /// which repeats the same action; `success` shows once the action lands.
     private func run(
         _ failure: String,
         resetActiveSessionKey: String?,
         success: OpenClawToast? = nil,
-        _ operation: @escaping Mutation)
+        _ operation: @escaping (any OpenClawChatTransport) async throws -> Void)
     {
+        let appModel = self.appModel
         let toasts = self.toastPresenter
-        let perform = self.performMutation
+        let refresh = self.refresh
         func attempt() {
-            perform(resetActiveSessionKey) { transport in
+            Task { @MainActor in
                 do {
-                    try await operation(transport)
+                    try await operation(appModel.makeChatTransport())
                 } catch {
                     if !(error is CancellationError) {
-                        await toasts?.post(.failure(failure, retry: attempt))
+                        toasts?.post(.failure(failure, retry: attempt))
                     }
-                    throw error
+                    return
                 }
-                if let success { await toasts?.post(success) }
+                if let success { toasts?.post(success) }
+                if resetActiveSessionKey == appModel.chatSessionKey {
+                    appModel.focusChatSession(nil)
+                }
+                await refresh()
             }
         }
         attempt()
@@ -394,7 +395,7 @@ extension View {
         canArchive: Bool = true,
         canDelete: Bool = true,
         archivesSession: @escaping () -> Bool = { true },
-        performMutation: @escaping (String?, @escaping CommandSessionActionsModifier.Mutation) -> Void,
+        refresh: @escaping () async -> Void,
         fork: @escaping () -> Void,
         preview: (() -> AnyView)? = nil) -> some View
     {
@@ -407,7 +408,7 @@ extension View {
             canArchive: canArchive,
             canDelete: canDelete,
             archivesSession: archivesSession,
-            performMutation: performMutation,
+            refresh: refresh,
             fork: fork,
             preview: preview))
     }

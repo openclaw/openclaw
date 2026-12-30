@@ -2,7 +2,6 @@ import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.j
 
 export const OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY_ENV = "OPENCLAW_TOOLS_MCP_AGENT_SESSION_KEY";
 
-/** Private generated-helper argv selects context, never approval or execution authority. */
 export function resolveToolsMcpAgentId(
   argv: readonly string[] = process.argv.slice(2),
 ): string | undefined {

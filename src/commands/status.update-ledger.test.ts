@@ -171,8 +171,7 @@ describe("status update ledger evidence", () => {
         expect(rows[0]?.Value).toContain("Last update run failed (post-update-failed)");
         expect(rows[0]?.Value).not.toContain("openclaw update");
       } else {
-        expect(rows[0]?.Value).toContain("(post-update-failed)");
-        expect(rows[0]?.Value).toContain("gateway verification");
+        expect(rows[0]?.Value).not.toContain("(post-update-failed)");
         expect(rows[0]?.Value).toContain(
           "Gateway did not settle; startup phase: waiting for managed service",
         );
@@ -283,6 +282,20 @@ describe("status update ledger evidence", () => {
     expect(formatUpdateOneLiner(update)).not.toContain("up to date");
     expect(mocks.checkUpdateStatus).toHaveBeenCalledWith(
       expect.objectContaining({ fetchGit: false }),
+    );
+  });
+
+  it("omits the stale fetch-failure age when the recorded timestamp is zero", async () => {
+    recordRun({
+      status: "failed",
+      reason: "fetch-failed",
+      steps: [{ step: "git fetch", status: "failed", endedAtMs: 0, detail: "network error" }],
+    });
+    now += 300_000;
+    const update = await readStatus();
+    expect(update.git?.stale).toMatchObject({ failedAtMs: 0, detail: "network error" });
+    expect(formatUpdateOneLiner(update)).toContain(
+      "update check stale: last update fetch failed (network error)",
     );
   });
 
@@ -507,6 +520,52 @@ describe("update formatting", () => {
       },
       expected: "Update: npm · npm latest unknown · deps missing",
     },
+    {
+      name: "npm package with no published lockfile",
+      update: {
+        installKind: "package",
+        packageManager: "npm",
+        registry: { latestVersion: VERSION },
+        deps: {
+          manager: "npm",
+          status: "unknown",
+          lockfilePath: "package-lock.json",
+          markerPath: "node_modules",
+          reason: "lockfile missing",
+        },
+      },
+      expected: `Update: npm · up to date · npm latest ${VERSION}`,
+    },
+    {
+      name: "pnpm package with no published lockfile",
+      update: {
+        installKind: "package",
+        packageManager: "pnpm",
+        deps: {
+          manager: "pnpm",
+          status: "unknown",
+          lockfilePath: "pnpm-lock.yaml",
+          markerPath: "node_modules/.modules.yaml",
+          reason: "lockfile missing",
+        },
+      },
+      expected: "Update: pnpm",
+    },
+    {
+      name: "unrelated dependency uncertainty",
+      update: {
+        installKind: "unknown",
+        packageManager: "unknown",
+        deps: {
+          manager: "unknown",
+          status: "unknown",
+          lockfilePath: null,
+          markerPath: null,
+          reason: "unknown package manager",
+        },
+      },
+      expected: "Update: pkg · deps unknown",
+    },
   ])("renders $name", ({ update, expected, contains, excludes }) => {
     const line = formatUpdateOneLiner(buildUpdate(update));
     if (expected !== undefined) {
@@ -574,4 +633,17 @@ describe("update formatting", () => {
         : `Update available (${cached ? "git behind 2 (cached) · " : ""}npm ${latestVersion}). Run: openclaw update`,
     );
   });
+});
+
+it.each([
+  { error: "TimeoutError: request timed out", expected: "npm latest unknown (check timed out)" },
+  { error: "npm view failed: E503", expected: "npm latest unknown" },
+])("shows a failed release check as $expected", ({ error, expected }) => {
+  const line = formatUpdateOneLiner({
+    root: "/fixture/openclaw",
+    installKind: "package",
+    packageManager: "npm",
+    registry: { latestVersion: null, error },
+  });
+  expect(line.endsWith(` · ${expected}`)).toBe(true);
 });

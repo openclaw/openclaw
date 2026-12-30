@@ -1,8 +1,10 @@
 import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { markdownToTelegramHtml } from "./format.js";
 import {
   inputRichBlocksToPlainText,
+  countRichTextChars,
+  richTextToPlainString,
   measureInputRichBlocks,
   type InputRichBlock,
   type RichText,
@@ -207,6 +209,107 @@ describe("markdownToTelegramRichBlocks", () => {
 });
 
 describe("splitTelegramRichBlocks", () => {
+  it("uses the same text positions in every kind of rich node", () => {
+    const text = "🍎e\u0301";
+    const styles: RichText[] = (
+      [
+        "bold",
+        "italic",
+        "underline",
+        "strikethrough",
+        "code",
+        "spoiler",
+        "marked",
+        "subscript",
+        "superscript",
+      ] as const
+    ).map((type) => ({ type, text }));
+    const nodes: RichText[] = [
+      "",
+      text,
+      ...styles,
+      mention(1),
+      { type: "url", url: "https://example.org", text },
+      { type: "anchor_link", anchor_name: "target", text },
+      { type: "custom_emoji", alternative_text: text, custom_emoji_id: "42" },
+      { type: "mathematical_expression", expression: text },
+      { type: "date_time", unix_time: 123, date_time_format: "r", text: styles },
+    ];
+    for (const node of [...nodes, nodes]) {
+      expect(countRichTextChars(node)).toBe(richTextToPlainString(node).length);
+    }
+  });
+
+  it("keeps an oversized atom intact and starts the following page at the right character", () => {
+    const atom: RichText = { type: "mathematical_expression", expression: "x+y+z" };
+    expect(splitTelegramRichBlocks([paragraph([atom, "ab🍎c"])], { textLimit: 3 })).toEqual([
+      [paragraph(atom)],
+      [paragraph("ab")],
+      [paragraph("🍎c")],
+    ]);
+  });
+
+  it("makes progress through a cluster larger than a page", () => {
+    const text = "👩🏾‍🚀!";
+    const pages = splitTelegramRichBlocks([paragraph(text)], { textLimit: 2 });
+    const parts = pages.map((page) => inputRichBlocksToPlainText(page));
+    expect(parts.join("")).toBe(text);
+    expect(parts.every((part) => part.length > 0 && part.length <= 2 && part.isWellFormed())).toBe(
+      true,
+    );
+    expect(splitTelegramRichBlocks([], { textLimit: 2 })).toEqual([]);
+    expect(splitTelegramRichBlocks([paragraph("")], { textLimit: 2 })).toEqual([[paragraph("")]]);
+  });
+
+  it("moves both styled halves of a cluster to the next page", () => {
+    const bold = (text: string): RichText => ({ type: "bold", text });
+    const italic: RichText = { type: "italic", text: "🏾!" };
+    expect(
+      splitTelegramRichBlocks([paragraph([bold("abcd👍"), italic])], { textLimit: 6 }),
+    ).toEqual([[paragraph(bold("abcd"))], [paragraph([bold("👍"), italic])]]);
+  });
+
+  it("keeps a separately styled accent with its letter", () => {
+    const prefix = "a".repeat(11);
+    const accent = { type: "bold", text: "\u0301end" } as const;
+    const pages = splitTelegramRichBlocks([{ type: "paragraph", text: [prefix + "e", accent] }], {
+      textLimit: 12,
+    });
+    expect(pages).toEqual([
+      [{ type: "paragraph", text: prefix }],
+      [{ type: "paragraph", text: ["e", accent] }],
+    ]);
+  });
+
+  it("bounds segmentation across many non-ASCII pages", () => {
+    const text = "日".repeat(8192);
+    const segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
+    try {
+      const pages = splitTelegramRichBlocks([{ type: "paragraph", text }], { textLimit: 64 });
+      expect(pages.map((page) => inputRichBlocksToPlainText(page)).join("")).toBe(text);
+      expect(segment.mock.calls.reduce((sum, [part]) => sum + part.length, 0)).toBeLessThan(
+        text.length * 3,
+      );
+    } finally {
+      segment.mockRestore();
+    }
+  });
+
+  it.each(["👍🏾", "👩🏾‍🚀", "🇬🇱", "e\u0301", "🍎"])(
+    "moves the whole %s to the next rich paragraph when it fits there",
+    (character) => {
+      const prefix = "a".repeat(12 - Math.floor(character.length / 2));
+      const chunks = splitTelegramRichBlocks(
+        [{ type: "paragraph", text: prefix + character + "end" }],
+        { textLimit: 12 },
+      );
+      expect(chunks).toEqual([
+        [{ type: "paragraph", text: prefix }],
+        [{ type: "paragraph", text: character + "end" }],
+      ]);
+    },
+  );
+
   it("does not split surrogate pairs at oversized-block boundaries", () => {
     const text = `${"a".repeat(63)}😀tail`;
     const chunks = splitTelegramRichBlocks([{ type: "pre", text }], { textLimit: 64 });
@@ -312,7 +415,6 @@ describe("rich message plan wiring", () => {
     ["A&#10; &#10; &#10;B", "A\n \n \nB", "\n\n"],
     ["A&#10; &#10;&#9;&#10;B", "A\n \n\t\nB", "\n\n"],
   ])("preserves the parsed paragraph separator in %j", (markdown, parsedText, paragraphBreak) => {
-    // Raw blank lines normalize; decoded entities can retain additional rows.
     expect(markdownToIRWithMeta(markdown).ir.text).toBe(parsedText);
     const [page] = pagesFor(markdown);
     expect(page?.richMessage?.blocks).toEqual([paragraph("A"), paragraph([paragraphBreak, "B"])]);
@@ -341,8 +443,6 @@ describe("rich message plan wiring", () => {
     for (const plan of plans) {
       const original = structuredClone(plan.richMessage.blocks);
       const chunks = splitTelegramRichMessageTextChunks({ plan, textLimit: 2 });
-      // Diagnostic: the synthesized gap currently starts page two. Its client
-      // rendering is unverified; a generic trim would also erase native content.
       expect(chunks.map((chunk) => chunk.plainText)).toEqual(["A", "\nB", "C"]);
       expect(chunks.slice(1).map((chunk) => chunk.richMessage.blocks)).toEqual([
         [paragraph(["\n", styledLink("B")])],
@@ -417,7 +517,6 @@ describe("rich message plan wiring", () => {
   });
 
   it("applies the document-level skip flag to every chunk", () => {
-    // The later email disables detection document-wide, protecting README.md in earlier chunks.
     const chunks = pagesFor(
       `see README.md for details\n\n${"filler ".repeat(20)}\n\nping owner@example.com`,
       80,

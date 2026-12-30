@@ -1,4 +1,3 @@
-/** Real embedded subscriber/catalog executor shared by bridge lifecycle regressions. */
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import type { CodeModeExecutorId } from "./code-mode-executor-types.js";
@@ -39,7 +38,6 @@ export function createSubscribedCodeModeHarness(params: {
       codeMode: {
         enabled: true,
         executor: params.executor,
-        // Lifecycle cases use product admission defaults; deadline tests opt into their own budget.
         timeoutMs: params.timeoutMs,
       },
     },

@@ -41,9 +41,6 @@ describe("worker Gateway tool transport", () => {
       type: "req" as const,
       id: "unreadable",
       method: "worker.transcript.commit" as const,
-      toJSON: () => {
-        throw new Error("unserializable transcript");
-      },
       get params(): never {
         throw new Error("unreadable transcript");
       },

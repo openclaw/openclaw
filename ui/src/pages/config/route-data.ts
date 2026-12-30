@@ -2,7 +2,6 @@ import type { RouteLocation } from "@openclaw/uirouter";
 import { INTERNAL_MEMORY_PATH_PARAM, pathForRoute } from "../../app-route-paths.ts";
 import type { AgentSelectionCapability } from "../../app/agent-selection.ts";
 
-// Blocks on the Models page that older links and settings search name.
 export const MODEL_SETTINGS_TARGET_IDS = {
   behavior: "settings-model-behavior",
   providers: "settings-model-providers",
@@ -36,7 +35,6 @@ export const SETTINGS_ROUTE_TARGETS = {
 } as const;
 
 export type ConfigRouteData = ReturnType<typeof configRouteData> & {
-  /** Memory URL intent is applied only if a newer sidebar choice has not superseded it. */
   agentSelectionIntent?: { owner: AgentSelectionCapability; revision: number };
 };
 
@@ -77,10 +75,8 @@ export function configRouteData(location: RouteLocation) {
     pathname,
     search: search ? `?${search}` : "",
     hash: location.hash,
-    // A link to one setting omits both; the config page resolves them from its setting ID.
     section: searchParams.get("section")?.trim() || null,
     advanced: searchParams.get("advanced") === "1",
-    /** Raw `?tab=`; curated hub pages normalize it against their own tab set. */
     tab: searchParams.get("tab")?.trim() || null,
     targetBlockId: configTargetIdFromHash(location.hash),
   };

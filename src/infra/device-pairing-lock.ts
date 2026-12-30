@@ -27,7 +27,6 @@ const owner = resolveGlobalSingleton<{
   waits: new AsyncLocalStorage<DevicePairingWaitObservation>(),
 }));
 
-/** The existing slow-connect logger consumes at most one contended pairing wait. */
 export function withDevicePairingWaitObservation<T>(
   observation: DevicePairingWaitObservation,
   run: () => T,
@@ -35,7 +34,6 @@ export function withDevicePairingWaitObservation<T>(
   return owner.waits.run(observation, run);
 }
 
-/** Domain facades and their broker adapter share one admission interval. */
 export async function withDevicePairingLock<T>(
   operate: () => Promise<T>,
   operation = "devicePairing",

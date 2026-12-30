@@ -8,7 +8,6 @@ import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.t
 
 export type ScopeUpgradeCapability = ReturnType<typeof createScopeUpgradeCapability>;
 
-/** Keep an explicit access request alive when the user leaves Profile. */
 export function createScopeUpgradeCapability(gateway: ApplicationGateway) {
   const listeners = createChangeListeners();
   let snapshot = gateway.snapshot;
@@ -32,7 +31,6 @@ export function createScopeUpgradeCapability(gateway: ApplicationGateway) {
     owner?.sync(snapshot);
     publish(owner?.state ?? readScopeUpgradeAvailability(snapshot));
   };
-  // Refresh upgrade authority even while the lazy prompt is not mounted.
   const stopGateway = gateway.subscribe(syncGateway);
 
   return {

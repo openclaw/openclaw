@@ -84,7 +84,6 @@ export async function validateAcpResumeSessionOwnership(
     };
   }
 
-  // Released spawns stored canonical rows under the harness. Read that owner until Doctor migrates it.
   for (const agentId of new Set([params.ownerAgentId, params.runtimeAgentId])) {
     const owner = await readAcpResumeSessionOwner({
       ...params,

@@ -1,9 +1,3 @@
-/* Memory Import keeps custom styling only for what the settings design
-   language cannot express: the collection review list (select-all checkbox +
-   collapsible per-file status list), the apply-result report, the loading
-   skeleton, and the confirmation dialog spacing. Everything else renders
-   through settings-ui primitives (ui/src/styles/settings.css). */
-
 .memory-import__provider-title {
   display: inline-flex;
   align-items: center;
@@ -305,8 +299,6 @@
   font-size: 10px;
 }
 
-/* Let compact import values share their label's line, without stealing the width
-   a long workspace path or agent name needs when it wraps to the next line. */
 @media (max-width: 640px) {
   .memory-import
     .settings-row:has(> .settings-row__control > :is(openclaw-agent-select, .settings-row__value)) {

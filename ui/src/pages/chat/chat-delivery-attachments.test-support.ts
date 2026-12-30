@@ -49,7 +49,6 @@ export function reloadChatDocumentStorage(attachments: readonly ChatAttachment[]
       reloaded.setItem(key, previous.getItem(key)!);
     }
   }
-  // A reload retains persisted metadata/IDB, not the old document's projections.
   releaseChatAttachmentPayloads(attachments);
   vi.stubGlobal("sessionStorage", reloaded);
 }

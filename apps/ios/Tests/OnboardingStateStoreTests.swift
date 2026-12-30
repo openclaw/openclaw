@@ -1,9 +1,10 @@
 import Foundation
+import OpenClawKit
 import Testing
 @testable import OpenClaw
 
 @Suite(.serialized) struct OnboardingStateStoreTests {
-    @Test @MainActor func shouldPresentWhenFreshAndDisconnected() {
+    @Test @MainActor func `should present when fresh and disconnected`() {
         let testDefaults = self.makeDefaults()
         let defaults = testDefaults.defaults
         defer { self.reset(testDefaults) }
@@ -15,7 +16,7 @@ import Testing
             hasSavedGatewayConnection: false))
     }
 
-    @Test @MainActor func doesNotPresentWhenConnected() {
+    @Test @MainActor func `does not present when connected`() {
         let testDefaults = self.makeDefaults()
         let defaults = testDefaults.defaults
         defer { self.reset(testDefaults) }
@@ -28,7 +29,7 @@ import Testing
             hasSavedGatewayConnection: false))
     }
 
-    @Test @MainActor func doesNotPresentForSavedGatewayBeforeReconnectCompletes() {
+    @Test @MainActor func `does not present for saved gateway before reconnect completes`() {
         let testDefaults = self.makeDefaults()
         let defaults = testDefaults.defaults
         defer { self.reset(testDefaults) }
@@ -40,7 +41,32 @@ import Testing
             hasSavedGatewayConnection: true))
     }
 
-    @Test @MainActor func markCompletedPersistsMode() {
+    @Test @MainActor func `uses loaded active gateway when registry read is unavailable`() async throws {
+        let registry = await GatewayRegistryTestIsolation()
+        defer { registry.restore() }
+        let testDefaults = self.makeDefaults()
+        defer { self.reset(testDefaults) }
+
+        let stableID = "onboarding-saved-gateway"
+        try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(.init(
+            stableID: stableID, kind: .manual, name: "Saved Gateway", host: "localhost", port: 443,
+            useTLS: true, contextPath: nil, lastConnectedAtMs: nil), activate: true))
+        let appModel = NodeAppModel()
+        defer { appModel.voiceWake.stop() }
+
+        let service = GatewaySettingsStore._testGatewayService
+        let account = "gateway-registry"
+        let savedRegistry = try #require(GenericPasswordKeychainStore.loadString(service: service, account: account))
+        // Simulate an unavailable persistence read without reporting a committed removal.
+        try #require(GenericPasswordKeychainStore.delete(service: service, account: account))
+        #expect(!OnboardingStateStore.shouldPresentOnLaunch(appModel: appModel, defaults: testDefaults.defaults))
+
+        try #require(GenericPasswordKeychainStore.saveString(savedRegistry, service: service, account: account))
+        try #require(GatewaySettingsStore.removeGatewayRegistryEntry(stableID: stableID))
+        #expect(OnboardingStateStore.shouldPresentOnLaunch(appModel: appModel, defaults: testDefaults.defaults))
+    }
+
+    @Test @MainActor func `mark completed persists mode`() {
         let testDefaults = self.makeDefaults()
         let defaults = testDefaults.defaults
         defer { self.reset(testDefaults) }
@@ -55,7 +81,7 @@ import Testing
             hasSavedGatewayConnection: false))
     }
 
-    @Test func firstRunIntroDefaultsToVisibleThenPersists() {
+    @Test func `first run intro defaults to visible then persists`() {
         let testDefaults = self.makeDefaults()
         let defaults = testDefaults.defaults
         defer { self.reset(testDefaults) }
@@ -66,7 +92,7 @@ import Testing
         #expect(!OnboardingStateStore.shouldPresentFirstRunIntro(defaults: defaults))
     }
 
-    @Test @MainActor func resetClearsCompletionAndIntroSeen() {
+    @Test @MainActor func `reset clears completion and intro seen`() {
         let testDefaults = self.makeDefaults()
         let defaults = testDefaults.defaults
         defer { self.reset(testDefaults) }

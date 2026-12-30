@@ -34,12 +34,14 @@ import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.
 import { createEmbeddedRunHandle } from "../../embedded-agent-runner/runs.test-support.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
 } from "./subagent-control-native.test-support.js";
 import { prepareSubagentKillSession } from "./subagent-control-session.js";
-import { getSubagentRunsForChildSession } from "./subagent-registry-memory.js";
+import { getSubagentRunsForChildSession, subagentRuns } from "./subagent-registry-memory.js";
+import { countPendingDescendantRuns } from "./subagent-registry-read.js";
 import { reconcileDurableSubagentKillIntent } from "./subagent-registry-sweep-kill.js";
 import { registerSubagentSweepKillCustodyTests } from "./subagent-registry-sweeper-kill-custody.test-support.js";
 import { retireSupersededSubagentRun } from "./subagent-registry-sweeper-retire.js";
@@ -89,6 +91,8 @@ vi.mock("../../../infra/agent-run-registry.js", async (importOriginal) => ({
 // mock-isolation: Observe session-effect cleanup without touching live session state.
 vi.mock("../../internal-session-effects.js", () => ({ removeInternalSessionEffectsSession }));
 vi.mock("./subagent-control-session.js", { spy: true });
+// Scheduling-only cases provide logical sessions; source-identity cases restore real reads.
+vi.mock("../announce/subagent-announce-delivery.runtime.js", { spy: true });
 vi.mock("./subagent-session-reconciliation.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./subagent-session-reconciliation.js")>();
   return {
@@ -124,6 +128,19 @@ describe("subagent registry cleanup scheduling", () => {
     });
     getAgentRunContext.mockReset().mockReturnValue(undefined);
     killSessionEntry.current = makeSessionEntry("session-id", "session-revision");
+    vi.mocked(loadRequesterSessionEntry)
+      .mockReset()
+      .mockImplementation(async (sessionKey, requestedAgentId) => {
+        const cfg = getRuntimeConfig();
+        const agentId = requestedAgentId ?? "main";
+        return {
+          cfg,
+          agentId,
+          canonicalKey: sessionKey,
+          storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+          entry: killSessionEntry.current,
+        };
+      });
     removeInternalSessionEffectsSession.mockReset();
   });
 
@@ -133,6 +150,41 @@ describe("subagent registry cleanup scheduling", () => {
   });
 
   registerSubagentSweepRetainedAuthorityTests(killSessionEntry);
+
+  it("keeps a yielded parent's turn only while the agent can resume it", async () => {
+    const endedAt = Date.now() - 6 * 60_000;
+    const { entry, runs, sweeper } = createHarness(
+      createSubagentRunRecord({
+        runId: "delivered",
+        createdAt: endedAt - 1000,
+        endedAt,
+        spawnMode: "session",
+        expectsCompletionMessage: true,
+        cleanupCompletedAt: endedAt,
+        delivery: { status: "delivered" },
+        requesterSettleWake: { status: "dispatching", attemptCount: 1, requesterYieldBatch: true },
+      }),
+    );
+    const orphan = {
+      ...entry,
+      runId: "orphan",
+      childSessionKey: "agent:main:subagent:orphan",
+      requesterAgentId: "removed",
+      requesterSessionKey: "agent:removed:main",
+    };
+    runs.set(orphan.runId, orphan);
+    subagentRuns.retireCompletionAuthority(entry);
+    subagentRuns.retireCompletionAuthority(orphan);
+
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(true);
+    expect(runs.has(orphan.runId)).toBe(false);
+
+    const settled = { ...entry, requesterSettleWake: undefined };
+    runs.set(entry.runId, copySubagentRunRuntimeOwner(entry, settled));
+    await sweeper.sweepOnce();
+    expect(runs.has(entry.runId)).toBe(false);
+  });
 
   it.each(["terminal", "running"] as const)(
     "only gives ended %s children requester-wake priority over pending cleanup",
@@ -189,6 +241,95 @@ describe("subagent registry cleanup scheduling", () => {
         expect(await finish()).toBeUndefined();
         expect(deleteSession).not.toHaveBeenCalled();
         expect(runs.get(entry.runId)).toBe(retained);
+      });
+    },
+  );
+
+  it.each(["research", "worker"] as const)(
+    "scopes raw child archive cleanup to requester owner %s",
+    async (requesterAgentId) => {
+      await withRealSessionReads(async (state) => {
+        const cfg = getRuntimeConfig();
+        setRuntimeConfigSnapshot({
+          ...cfg,
+          agents: { entries: { main: {}, worker: {}, research: {} } },
+        });
+        for (const agentId of ["worker", "research"]) {
+          replaceSessionEntrySync(
+            { sessionKey: "global", agentId, env: state.env },
+            makeSessionEntry(`${agentId}-global`, "original-revision"),
+          );
+        }
+        const previous = new Map(subagentRuns);
+        subagentRuns.clear();
+        const entry = archivedRun({
+          runId: "raw-owner-root",
+          childSessionKey: "global",
+          childAgentId: "worker",
+          childSessionIdentity: {
+            sessionId: "worker-global",
+            lifecycleRevision: "original-revision",
+          },
+        });
+        const descendant = createSubagentRunRecord({
+          runId: "raw-owner-descendant",
+          requesterSessionKey: "global",
+          requesterAgentId,
+          childSessionKey: "agent:research:subagent:raw-owner-descendant",
+          childAgentId: "research",
+          childSessionIdentity: {
+            sessionId: "raw-owner-descendant-session",
+            lifecycleRevision: "descendant-revision",
+          },
+          createdAt: Date.now(),
+          startedAt: Date.now(),
+          execution: { status: "running", startedAt: Date.now() },
+        });
+        subagentRuns.set(descendant.runId, descendant);
+        const active = createEmbeddedRunHandle();
+        attachActiveEmbeddedRun("raw-owner-descendant-session", active, descendant.childSessionKey);
+        const { sweeper, callGateway } = createHarness(entry, subagentRuns, {
+          countPendingDescendantRuns,
+        });
+        callGateway.mockImplementation(async ({ params: request }) =>
+          deleteSessionEntryLifecycle({
+            agentId: "worker",
+            storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: "worker" }),
+            target: { canonicalKey: request.key, storeKeys: [request.key] },
+            expectedSessionId: request.expectedSessionId,
+            expectedLifecycleRevision: request.expectedLifecycleRevision,
+            archiveTranscript: false,
+            deleteTranscriptWithoutArchive: true,
+          }),
+        );
+        try {
+          await sweeper.sweepOnce();
+          const ownDescendant = requesterAgentId === "worker";
+          expect(callGateway).toHaveBeenCalledTimes(ownDescendant ? 0 : 1);
+          expect(subagentRuns.has(entry.runId)).toBe(ownDescendant);
+          expect(
+            loadSessionEntryReadOnly({
+              sessionKey: "global",
+              agentId: "worker",
+              env: state.env,
+            }) !== undefined,
+          ).toBe(ownDescendant);
+          expect(
+            loadSessionEntryReadOnly({ sessionKey: "global", agentId: "research", env: state.env }),
+          ).toMatchObject({ sessionId: "research-global" });
+          expect(subagentRuns.get(descendant.runId)?.execution.status).toBe("running");
+        } finally {
+          await detachActiveEmbeddedRun(
+            "raw-owner-descendant-session",
+            active,
+            descendant.childSessionKey,
+          );
+          await sweeper.reset();
+          subagentRuns.clear();
+          for (const [runId, retained] of previous) {
+            subagentRuns.set(runId, retained);
+          }
+        }
       });
     },
   );
@@ -256,6 +397,9 @@ describe("subagent registry cleanup scheduling", () => {
             sessionId: sibling.runId,
             lifecycleRevision: "reset-revision",
           });
+          if (kind === "collector group") {
+            expect(runs.has(sibling.runId)).toBe(false);
+          }
         } finally {
           await sweeper.reset();
         }
@@ -569,6 +713,8 @@ describe("subagent registry cleanup scheduling", () => {
           },
           timeoutMs: 10_000,
           assertDispatchCurrent: expect.any(Function),
+          prepareDispatchCurrent: expect.any(Function),
+          onDispatch: expect.any(Function),
         });
       }
       expect(runs.has(entry.runId)).toBe(false);

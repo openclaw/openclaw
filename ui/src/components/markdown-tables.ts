@@ -6,10 +6,10 @@ import { formatUiError, UserFacingError } from "../lib/format-error.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { showToast } from "../lib/toast.ts";
-import { isMarkdownBlockParked } from "./markdown-block-presentation.ts";
 import { copyMarkdownText } from "./markdown-copy.ts";
 import { createIconElement } from "./markdown-icon.ts";
 import { registerSessionTitleTarget } from "./markdown-link-display.ts";
+import { getRenderedMarkdownMathSource } from "./markdown-math-element.ts";
 import { SESSION_TITLE_TARGET_SELECTOR } from "./session-progress-hovercard-target.ts";
 
 const loadTableDialog = lazyModule(() => import("./markdown-table-dialog.ts"));
@@ -19,7 +19,6 @@ const tableViewportSelector = ".markdown-table__viewport";
 const enhancedTableShells = new WeakSet<HTMLElement>();
 const tableCopyStatuses = new WeakMap<HTMLElement, HTMLElement>();
 const tableOwnerStates = new WeakMap<HTMLElement, TableOwnerState>();
-// The DOM survives enhancer replacement and may have nested enhancement owners.
 const tableBounds = new WeakMap<HTMLElement, TableBounds>();
 
 type TableOwnerState = {
@@ -63,6 +62,12 @@ export function markdownTableCopyText(table: HTMLTableElement): string {
           const walker = cell.ownerDocument.createTreeWalker(
             cell,
             NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+            {
+              acceptNode: (node) =>
+                getRenderedMarkdownMathSource(node.parentNode)
+                  ? NodeFilter.FILTER_REJECT
+                  : NodeFilter.FILTER_ACCEPT,
+            },
           );
           let text = "";
           for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -70,6 +75,8 @@ export function markdownTableCopyText(table: HTMLTableElement): string {
               text += node.textContent;
             } else if (node.nodeName === "BR") {
               text += "\n";
+            } else {
+              text += getRenderedMarkdownMathSource(node)?.literal ?? "";
             }
           }
           text = text.trim();
@@ -81,9 +88,6 @@ export function markdownTableCopyText(table: HTMLTableElement): string {
 }
 
 function measureTableOverflow(shell: HTMLElement, bounds: TableBounds): (() => void) | undefined {
-  if (isMarkdownBlockParked(shell)) {
-    return undefined;
-  }
   if (bounds.viewport === undefined || bounds.table === undefined) {
     return undefined;
   }
@@ -129,11 +133,9 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
     const observedNodes = new Set<HTMLElement>();
     const pendingOverflow = new Map<HTMLElement, TableBounds>();
     const resizeObserver = new ResizeObserver((entries) => {
-      // Earlier resize subscribers may have dirtied layout. Consume the delivered
-      // boxes instead of forcing another layout for scrollWidth/clientWidth.
       for (const entry of entries) {
         const shell = entry.target.closest<HTMLElement>(tableShellSelector);
-        if (!shell || isMarkdownBlockParked(shell)) {
+        if (!shell) {
           continue;
         }
         const viewport = entry.target.closest<HTMLElement>(tableViewportSelector)!;
@@ -147,7 +149,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         pendingOverflow.set(shell, bounds);
       }
       if (pendingOverflow.size) {
-        // Overflow chrome can affect layout; publish it after resize delivery.
         scheduleLayout(pendingOverflow, () => {
           const updates = [...pendingOverflow].map(([shell, bounds]) =>
             owner.contains(shell) ? measureTableOverflow(shell, bounds) : undefined,
@@ -162,18 +163,7 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         if (!owner.contains(shell)) {
           continue;
         }
-        if (isMarkdownBlockParked(shell)) {
-          for (const node of observedNodes) {
-            if (shell.contains(node)) {
-              observedNodes.delete(node);
-              resizeObserver.unobserve(node);
-            }
-          }
-          continue;
-        }
         enhanceTableShell(shell);
-        // Both boxes are observed after layout; mutation-time reads would force
-        // layout again after each table's chrome is installed.
         for (const node of shell.querySelectorAll<HTMLElement>(`${tableViewportSelector}, table`)) {
           if (!observedNodes.has(node)) {
             observedNodes.add(node);
@@ -188,7 +178,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         if (node.matches(tableShellSelector)) {
           shells.add(node);
         }
-        // Syntax highlighting inserts many leaf spans, which cannot contain tables.
         if (node.firstElementChild) {
           for (const shell of node.querySelectorAll<HTMLElement>(tableShellSelector)) {
             shells.add(shell);
@@ -199,10 +188,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         const target =
           record.target instanceof Element ? record.target : record.target.parentElement;
         const shell = target?.closest<HTMLElement>(tableShellSelector);
-        if (record.type === "attributes" && target instanceof HTMLElement) {
-          collectShells(target);
-        }
-        // Icon/copy feedback belongs to the controls and cannot change the table's width.
         if (shell && (target === shell || target?.closest(tableViewportSelector))) {
           shells.add(shell);
         }
@@ -229,7 +214,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
           }
         }
       }
-      // Reconciliation can move a table within the transcript in the same batch.
       if (state?.dialog && !owner.contains(state.dialog.source)) {
         state.dialog.close();
       }
@@ -243,7 +227,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
         if (!(viewport instanceof HTMLElement) || !viewport.matches(tableViewportSelector)) {
           return;
         }
-        // Message roots and their transcript can both own table enhancements.
         const nearestOwner = event
           .composedPath()
           .find((node) => node instanceof HTMLElement && tableOwnerStates.has(node));
@@ -275,8 +258,6 @@ export function enhanceMarkdownTables(owner: HTMLElement): TableOwnerState {
       childList: true,
       subtree: true,
       characterData: true,
-      attributes: true,
-      attributeFilter: ["data-prepared-row", "data-preparing-row"],
     });
   }
   return state;
@@ -309,7 +290,6 @@ async function showTableDialog(
     }
     dialog?.remove();
   };
-  // Reserve through teardown before loading; reconnect cannot revive this request.
   state.dialog = { source: table, close };
   try {
     let mountExpandedMarkdownTable: typeof import("./markdown-table-dialog.ts").mountExpandedMarkdownTable;
@@ -325,7 +305,6 @@ async function showTableDialog(
     }
     dialog = document.createElement("openclaw-modal-dialog");
     const content = mountExpandedMarkdownTable(dialog, table, trigger, owner, close, stopListeners);
-    // Cloned anchors need their own href lifetime before the source is decorated.
     for (const target of content.querySelectorAll<HTMLElement>(SESSION_TITLE_TARGET_SELECTOR)) {
       stopListeners.push(registerSessionTitleTarget(target, document.createElement("span")));
     }

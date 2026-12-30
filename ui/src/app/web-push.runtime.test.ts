@@ -78,16 +78,19 @@ it("treats a registration without PushManager as unsupported instead of throwing
   await expect(getExistingSubscription()).resolves.toBeNull();
 });
 
-it("still rejects when service worker readiness times out", async () => {
+it("reports notification setup timeout before contacting the Gateway", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   installServiceWorker(new Promise<ServiceWorkerRegistration>(() => {}));
   grantPermission();
 
-  const subscription = subscribeToWebPush(gatewayClient().client, () => {});
-  const rejection = expect(subscription).rejects.toThrow("Service worker not ready (timed out)");
-  await vi.advanceTimersByTimeAsync(10_000);
+  const { client, request } = gatewayClient();
+  const subscription = subscribeToWebPush(client, () => {});
+  const rejection = expect(subscription).rejects.toMatchObject({
+    message: "Notification setup timed out. Try enabling notifications again.",
+  });
+  await Promise.all([rejection, vi.advanceTimersByTimeAsync(10_000)]);
 
-  await rejection;
+  expect(request).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
 });
 

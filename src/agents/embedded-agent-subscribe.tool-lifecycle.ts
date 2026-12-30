@@ -33,7 +33,6 @@ type EmbeddedToolLifecycleParams<T> = {
   replaySafe?: boolean;
   hideFromChannelProgress?: boolean;
   execute: (onImplementationStart: () => void) => Promise<T>;
-  /** Accept display activity before publication; false discards stale presentation only. */
   onTerminal?: (terminal: ToolTerminal) => void | false | Promise<void | false>;
 };
 
@@ -69,16 +68,10 @@ export function createEmbeddedToolLifecycleRunner(
       };
       const readSanitizedResult = prepareToolResult(result);
       recordEmbeddedToolTrajectoryEvent(ctx, endEvent, readSanitizedResult);
-      // Once the tool returned, its outcome is fixed: a failure while recording it is logged,
-      // never reported to the model as the tool's failure.
       const record = async <R>(phase: string, run: () => R | Promise<R>) => {
         try {
           return await run();
         } catch (error) {
-          // Stop and a lost session still end the call. So does any error marked as a model
-          // fallback stop ("do not retry on another model"). That mark is wider than "committed";
-          // it is not a committed-error check. A committed-but-unadopted append carries it, and
-          // anything marked keeps today's behavior, the safe direction.
           if (
             isAbortError(error) ||
             error instanceof SessionTranscriptWriterClaimReboundError ||
@@ -99,15 +92,12 @@ export function createEmbeddedToolLifecycleRunner(
           return undefined;
         }
       };
-      // Preparation builds the only end-event producer, so its failure keeps today's behavior.
       const terminal = await prepareToolExecutionEnd(
         ctx,
         endEvent,
         readSanitizedResult,
-        // Nested callers must never inherit the identity of a same-name direct tool.
         toolParams.toolUsageId ?? null,
       );
-      // A failed activity row still publishes the terminal event, so the card does not stay running.
       const accepted = await record("activity", () =>
         toolParams.onTerminal?.({
           result,
@@ -132,7 +122,6 @@ export function createEmbeddedToolLifecycleRunner(
       if (trustedNoStart) {
         markToolExecutionNotStarted(result);
       }
-      // The tool's own error wins over any recording error, including Stop or a lost session.
       await finishToolLifecycle(true, result).catch(() => undefined);
       throw error;
     }

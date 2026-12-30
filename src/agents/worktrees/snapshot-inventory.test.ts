@@ -33,8 +33,6 @@ it.skipIf(process.platform === "win32").each(["entries", "ENOENT", "ENAMETOOLONG
     await fs.mkdir(physical, { recursive: true });
     const knownFile = path.join(fast, "known.txt");
     await fs.writeFile(knownFile, "typed file\n");
-    // APFS cannot create invalid UTF-8 names; virtualize only that directory's
-    // filesystem bytes. The sibling and all metadata still use real files.
     const physicalPath = (target: Parameters<typeof fs.lstat>[0]) =>
       Buffer.isBuffer(target) && target.subarray(0, virtual.length).equals(virtual)
         ? Buffer.concat([Buffer.from(physical), target.subarray(virtual.length)])

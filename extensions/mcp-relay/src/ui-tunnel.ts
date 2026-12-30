@@ -94,7 +94,6 @@ export class UiTunnel {
       }
       const stream = this.#streams.get(sid);
       if (!stream) {
-        // Cancellation and close can arrive after the local terminal frame.
         if (frame.type !== "ui.cancel" && frame.type !== "ui.ws.close") {
           invalid("Unknown Control UI stream.");
         }
@@ -468,8 +467,6 @@ export class UiTunnel {
     const partial = stream.partial ?? { kind, bytes, length };
     if (stream.partial) {
       if (length > partial.bytes.byteLength) {
-        // Geometric growth avoids recopying every prefix, with constant metadata
-        // even for empty or tiny fragments and capacity bounded by the message limit.
         const grown = Buffer.allocUnsafe(
           Math.min(maxBytes, Math.max(length, partial.bytes.byteLength * 2)),
         );

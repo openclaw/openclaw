@@ -16,28 +16,13 @@ final class SessionSnoozeUITests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let app = XCUIApplication()
         defer { app.terminate() }
-        addUIInterruptionMonitor(withDescription: "Local network access") { alert in
-            guard alert.buttons["Allow"].exists else { return false }
-            alert.buttons["Allow"].tap()
-            return true
-        }
         app.launchArguments = [
             "--openclaw-reset-onboarding", "--openclaw-initial-tab", "chat",
             "--openclaw-initial-destination", "chat", "-AppleLanguages", "(en)",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setupField = app.textFields["Enter setup code"]
-        XCTAssertTrue(setupField.waitForExistence(timeout: 5))
-        setupField.tap()
-        setupField.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
-        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 30))
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
+        XCTAssertTrue(app.staticTexts["Your research workspace is ready."].waitForExistence(timeout: 60))
         app.buttons["RootTabs.Sidebar.Show"].tap()
         let sessions = app.buttons["RootTabs.Sidebar.Destination.sessions"]
         XCTAssertTrue(sessions.waitForExistence(timeout: 10))

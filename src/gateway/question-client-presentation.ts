@@ -8,7 +8,6 @@ export function supportsQuestionRequester(caps?: string[]) {
   return hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION);
 }
 
-/** Older clients validate closed question records. Keep the explanation visible in their existing prompt. */
 export function questionForClient(
   record: QuestionRecord,
   caps?: string[],

@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { createRouter } from "@openclaw/uirouter";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { assert, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { RouteId } from "../../app-route-paths.ts";
@@ -147,6 +147,27 @@ async function mountSessionDraft(agents = [{ id: "main", name: "Assistant" }]) {
   return { context, page, recent, pin, describe, defaults, pet };
 }
 
+it("requests mounted agent identities without republishing or synchronizing the draft", async () => {
+  const sync = vi.spyOn(NewSessionPageOwner.prototype, "synchronize");
+  const { context, page } = await mountSessionDraft([
+    { id: "main", name: "Assistant" },
+    { id: "research", name: "Research" },
+  ]);
+  const picker = page.querySelector("openclaw-agent-select")!;
+  const owner = sync.mock.contexts[0];
+  assert.instanceOf(owner, NewSessionPageOwner);
+  const publish = vi.fn();
+  onTestFinished(owner.subscribe(publish));
+  const ensure = vi.spyOn(context.agentIdentity, "ensure").mockResolvedValue();
+  sync.mockClear();
+  picker.identityTargetsRef!(() => ["main", "research"]);
+  picker.onIdentityTargetsChange!();
+  await page.updateComplete;
+  expect(ensure).toHaveBeenCalledWith(["main", "research"]);
+  expect(publish).not.toHaveBeenCalled();
+  expect(sync).not.toHaveBeenCalled();
+});
+
 it("retains the welcome agent selector across draft publications and removes it for catalog targets", async () => {
   const renderSelector = vi.spyOn(targetControls, "AgentSelect");
   const { page } = await mountSessionDraft([
@@ -183,7 +204,6 @@ it("keeps pin detail enrichment out of composer preparation while live recents u
   input.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true }));
   await page.updateComplete;
   const prepare = vi.spyOn(NewSessionPageOwner.prototype, "composerOptions");
-  // This is the production pin path: full-row read, captured reconciliation, and global publication.
   await describe({ ...pin, rowMode: undefined, thinkingLevel: "high" });
   expect(
     context.sessions.state.result?.sessions.find((row) => row.key === pin.key)?.thinkingLevel,
@@ -192,7 +212,6 @@ it("keeps pin detail enrichment out of composer preparation while live recents u
   expect(page.querySelector("textarea")).toBe(input);
   expect(input.value).toBe("Keep this unsent draft");
 
-  // Reveal recents again; their independent owner must still publish a real title update.
   input.value = "";
   input.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true }));
   await page.updateComplete;
@@ -208,7 +227,6 @@ it("keeps default models, group loading, and run presentation live", async () =>
   const { context, page, recent, pin, describe, defaults, pet } = await mountSessionDraft();
   const currentDefaults = context.sessions.state.result!.defaults;
   currentDefaults.model = "changed-model";
-  // Preserve the defaults object's identity while a new row receipt publishes the owner.
   await describe({ ...pin, rowMode: undefined, thinkingLevel: "low" });
   await waitForSolid(() =>
     expect(page.querySelector("[data-chat-model-select]")?.textContent).toContain("Changed model"),

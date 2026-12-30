@@ -1,8 +1,8 @@
 import path from "node:path";
 import { readProcessIdentity } from "@openclaw/proc-safe/identity";
 import { bindCurrentProcessLifetimeTo, PinnedProcess } from "@openclaw/proc-safe/windows-job";
+import { holdPackageReleaseLeaseForModule } from "../../infra/package-release-lease.js";
 
-/** Bind the generated launch to its verified, still-live Task Scheduler process. */
 export function bindWindowsTaskLauncher(launcherKind: "wscript" | "cmd" = "wscript"): void {
   const requireProcess = (
     pid: number,
@@ -20,6 +20,8 @@ export function bindWindowsTaskLauncher(launcherKind: "wscript" | "cmd" = "wscri
       throw new Error(`Windows task ${role} is no longer live`);
     }
   };
+  // The resident launcher loads proc-safe outside runCli and outlives Gateway restarts.
+  holdPackageReleaseLeaseForModule(import.meta.url);
   const self = readProcessIdentity(process.pid);
   if (!self) {
     throw new Error("Windows task supervisor is no longer present");
@@ -52,7 +54,6 @@ export function bindWindowsTaskLauncher(launcherKind: "wscript" | "cmd" = "wscri
     ) {
       throw new Error("Windows task supervisor lost its original WScript launcher");
     }
-    // Retained handles pin identities; creation ordering rejects recycled parent PIDs.
     requireLive(cmd, "CMD launcher");
     requireLive(launcher, "WScript launcher");
     bindCurrentProcessLifetimeTo(launcher);

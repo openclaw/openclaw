@@ -54,6 +54,7 @@ export async function prepareCrabboxWorkerRuntime(params: {
   preparationSignal?: AbortSignal;
   assertCurrent: () => void;
   onSetupFailure: () => void;
+  deferCleanup?: boolean;
 }) {
   if (!params.prepareNodeRuntime) {
     throw new Error("Crabbox project snapshots require node runtime preparation");
@@ -79,7 +80,7 @@ export async function prepareCrabboxWorkerRuntime(params: {
         await runProvisionSetup({
           ...params.context,
           phase: "node runtime preparation",
-          // Node clears its own environment; scrub must also inherit no shell credentials.
+          deferCleanup: params.deferCleanup,
           setup: scrubScript
             ? `${setup.command}\nunset ${Object.keys(setup.forwardedEnv).join(" ")}\n${scrubScript}`
             : setup.command,
@@ -91,7 +92,6 @@ export async function prepareCrabboxWorkerRuntime(params: {
               : (params.preparationSignal ?? runtime.signal),
         });
       } catch (error) {
-        // The command owner stops on failure; callers must not stop the lease twice.
         params.onSetupFailure();
         throw error;
       }
@@ -99,8 +99,7 @@ export async function prepareCrabboxWorkerRuntime(params: {
   };
 }
 
-/** Core owns Git contents; this adapter owns only the existing lease's transport. */
-export async function prepareCrabboxProjectFiles(params: {
+type CrabboxProjectFilesOptions = {
   project: ProjectPreparation;
   binary: string;
   provider: string;
@@ -111,7 +110,15 @@ export async function prepareCrabboxProjectFiles(params: {
   recordRecipePreparation?: (metadata: RecipePreparation) => Promise<void>;
   setupSecrets?: Readonly<Record<string, SecretRef>>;
   assertCurrent?: () => void;
-}) {
+};
+
+export function prepareCrabboxProjectFiles(
+  params: CrabboxProjectFilesOptions & { inspectPrepared: true },
+): Promise<undefined>;
+export function prepareCrabboxProjectFiles(
+  params: CrabboxProjectFilesOptions & { inspectPrepared?: never },
+): ReturnType<ProjectPreparation["prepare"]>;
+export async function prepareCrabboxProjectFiles(params: CrabboxProjectFilesOptions) {
   const run = async (
     args: string[],
     signal: AbortSignal,
@@ -151,10 +158,13 @@ export async function prepareCrabboxProjectFiles(params: {
     if (!params.project.inspectPreparedWorkspace) {
       throw new Error("Enrolled project cannot verify its completed workspace");
     }
-    await params.project.inspectPreparedWorkspace({
+    const completed = await params.project.inspectPreparedWorkspace({
       recordRecipePreparation: params.recordRecipePreparation,
       runScript: (input, signal) => run(leaseRunArgs(params), signal, () => input),
     });
+    if (completed === false) {
+      throw new Error("Enrolled project has no matching completed workspace");
+    }
     return undefined;
   }
   return await params.project.prepare({

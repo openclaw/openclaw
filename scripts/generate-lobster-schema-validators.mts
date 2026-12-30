@@ -50,7 +50,6 @@ export async function generateLobsterValidators(options: {
     validatePayload: "lobster-payload",
     validateResponseEnvelope: "lobster-response",
   });
-  // Inline Ajv's helper so native ESM and bundled ESM share its Unicode semantics.
   const helper = 'require("ajv/dist/runtime/ucs2length").default';
   const require = createRequire(import.meta.url);
   const ajvPackage: unknown = require("ajv/package.json");

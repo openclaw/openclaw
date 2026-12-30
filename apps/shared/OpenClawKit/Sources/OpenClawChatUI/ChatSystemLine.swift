@@ -33,20 +33,22 @@ struct ChatSystemLine: View {
 }
 
 struct ChatSystemRules<Label: View>: View {
+    var spacing: CGFloat = 8
+    var thickness: CGFloat = 1
     @ViewBuilder let label: Label
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: self.spacing) {
             Rectangle()
                 .fill(OpenClawChatTheme.divider)
-                .frame(height: 1)
+                .frame(height: self.thickness)
             self.label
                 // The rules take what the label leaves; equal thirds truncated any label longer than a third of the
                 // row.
                     .layoutPriority(1)
             Rectangle()
                 .fill(OpenClawChatTheme.divider)
-                .frame(height: 1)
+                .frame(height: self.thickness)
         }
     }
 }

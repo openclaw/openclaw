@@ -83,8 +83,6 @@ function currentLocalRunSessions(cfg: OpenClawConfig) {
       ...mailbox.entries.flatMap((input) => input.source ?? []),
       ...(mailbox.claim?.sources ?? []),
     ];
-    // Bound queued sources retain their actual checkout alongside the current
-    // execution or any reservation that has not selected its directories yet.
     const paths = sourcePaths.get(key) ?? [];
     for (const { run } of sources) {
       for (const value of [run.workspaceDir, run.cwd, run.sessionRoot]) {
@@ -101,7 +99,6 @@ function currentLocalRunSessions(cfg: OpenClawConfig) {
   return { keys, sourcePaths, needsBinding, unboundSince, unboundPaths, startedAtByKey };
 }
 
-/** Read only current run bindings; scratch never consults transcripts or artifact references. */
 export async function prepareScratchMaintenanceTargets(
   cfg: OpenClawConfig,
 ): Promise<{ targets: ScratchCleanupTarget[]; release: () => void }> {
@@ -146,7 +143,6 @@ export async function prepareScratchMaintenanceTargets(
     const roots = new Map<string, string[]>();
     const createdAtByRoot = new Map<string, number>();
     const rootsBySession = new Map<string, string[]>();
-    // Registry rows are newest-first; a fresh prefix can consume every restarted pass.
     for (let index = state.records.length - 1; index >= 0; index--) {
       const record = state.records[index]!;
       if (record.removedAt === undefined) {
@@ -172,8 +168,6 @@ export async function prepareScratchMaintenanceTargets(
         resolveAgentRunCwd(cfg, id),
       ]),
     ];
-    // Container retirement preserves workspace bytes but removes its registry row.
-    // Keep their scratch discoverable under the configured workspace owner afterward.
     const sandboxRoots = new Set(
       listAgentIds(cfg).flatMap((id) => {
         const sandbox = resolveSandboxConfigForAgent(cfg, id);
@@ -217,8 +211,6 @@ export async function prepareScratchMaintenanceTargets(
         createdAtByRoot.set(root, stat && stat.birthtimeMs > 0 ? stat.birthtimeMs : Infinity);
       }
     }
-    // Inventory coherence is checked once; unrelated worktree turns must not
-    // invalidate this checkout during a paced sweep.
     const guards = new Map(
       Array.from(roots, ([root, ids]) => [
         root,
@@ -327,8 +319,6 @@ export async function prepareScratchMaintenanceTargets(
     const isLive = (root: string, worktreeIds: readonly string[]) => {
       guards.get(root)!();
       placements.assertCurrent();
-      // This pass consumes prepared custody facts until their owners publish a change.
-      // Custody checks do not rescan every run or query session storage.
       if (runsChanged) {
         const currentRoots = new Set<string>();
         const current = runSessions();
@@ -340,7 +330,6 @@ export async function prepareScratchMaintenanceTargets(
           paths.push(...(binding ?? []), ...(current.sourcePaths.get(key) ?? []));
           if (current.needsBinding.has(key) && (!binding || allChanged || changedKeys.has(key))) {
             pending = true;
-            // Churn retains this session's possible owners, not every unrelated checkout.
             const owned = rootsBySession.get(key) ?? [];
             paths.push(...owned);
             if (!binding?.length && !owned.length) {
@@ -385,7 +374,6 @@ export async function prepareScratchMaintenanceTargets(
       prepare,
       isLive: () => isLive(root, ids),
     }));
-    // Coverage has no checkout/run binding; unrelated activity is not a retention veto.
     targets.push({ root: os.tmpdir(), kind: "coverage", isLive: () => false });
     return { targets, release };
   } catch (error) {

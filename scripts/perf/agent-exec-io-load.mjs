@@ -1,7 +1,3 @@
-// Synthetic host-exec workload for team-shape-stress.ts --exec-io-storm.
-// Invoked through the real model exec tool, never directly by the controller.
-// Arguments: existing artifact directory (on the state filesystem), runner index, lifetime ms.
-// Each writer owns at most 128 MiB and records cgroup/IO progress every ten seconds.
 import { randomFillSync } from "node:crypto";
 import {
   appendFileSync,
@@ -78,7 +74,6 @@ try {
     if (stopping) {
       break;
     }
-    // Bounded overwrite avoids consuming the VM disk; random bytes resist compression.
     for (let block = 0; block < 8; block++) {
       let written = 0;
       while (written < buffer.length) {

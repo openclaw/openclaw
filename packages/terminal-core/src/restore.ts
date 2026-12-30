@@ -6,33 +6,13 @@ const RESET_SEQUENCE =
 export function restoreTerminalState(
   reason?: string,
   options: {
-    /**
-     * Resumes paused stdin after restoring terminal mode.
-     * Keep this off when the process should exit immediately after cleanup.
-     *
-     * Default: false (safer for "cleanup then exit" call sites).
-     */
     resumeStdin?: boolean;
 
-    /**
-     * Alias for resumeStdin. Prefer this name to make the behavior explicit.
-     *
-     * Default: false.
-     */
     resumeStdinIfPaused?: boolean;
 
-    /**
-     * Stream to write the ANSI reset sequence to.
-     * Callers that emit structured data to stdout should route the reset to
-     * stderr so parseable output stays clean.
-     *
-     * Default: process.stdout.
-     */
     resetStream?: NodeJS.WriteStream;
   } = {},
 ): void {
-  // Docker TTY note: resuming stdin can keep a container process alive even
-  // after the wizard is "done" (stdin_open: true), making installers appear hung.
   const resumeStdin = options.resumeStdinIfPaused ?? options.resumeStdin ?? false;
   const resetStream = options.resetStream ?? process.stdout;
   const restore = (scope: string, action: () => void) => {

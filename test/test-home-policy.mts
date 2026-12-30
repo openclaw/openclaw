@@ -1,4 +1,3 @@
-// Shared by native launchers and worker setup; keep this closure free of application imports.
 type TestHomeMode = "hermetic" | "live-aware";
 export type TestHomeSelection = TestHomeMode | "mixed" | "unknown";
 

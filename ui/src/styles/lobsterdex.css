@@ -1,16 +1,10 @@
 /* stylelint-disable color-no-hex -- Preserve the lobster artwork’s fixed gold palette. */
-.lobsterdex-page {
-  display: grid;
-  gap: 22px;
-}
-
 .lobsterdex-page__card h3,
 .lobsterdex-page__card p {
   margin: 0;
 }
 
 .lobsterdex-page__count {
-  flex: 0 0 auto;
   padding: 5px 9px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -18,6 +12,7 @@
   background: color-mix(in srgb, var(--card) 75%, transparent);
   font-size: 12px;
   font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
 .lobsterdex-page__count--complete {
@@ -37,7 +32,6 @@
   grid-template-rows: subgrid;
   gap: 7px;
   justify-items: center;
-  min-width: 0;
   padding: 16px 13px 13px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -76,7 +70,6 @@
   width: 90px;
   height: auto;
   aspect-ratio: 120 / 105;
-  /* Center the sprite in its 94px artwork slot without an extra grid item. */
   margin-block: calc((94px - 90px * 105 / 120) / 2);
   align-self: center;
   transform: none;
@@ -112,7 +105,6 @@
   filter: drop-shadow(0 0 4px rgba(244, 184, 64, 0.4));
 }
 
-/* The phone toolbar owns the title. Keep the visited count beside its description. */
 @media (max-width: 640px) {
   openclaw-lobsterdex-page > .content-header--intro {
     display: grid;

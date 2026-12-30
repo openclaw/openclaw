@@ -37,7 +37,6 @@ export async function completeRecoveredWorkspaceTeardown(params: {
   });
 }
 
-/** Close the workspace-result fence, then advance the exact drained owner into reconciliation. */
 export async function completeWorkerWorkspaceTeardown(params: {
   placements: PlacementTeardownStore;
   turnClaim: WorkerSessionTurnClaim;
@@ -86,8 +85,6 @@ export async function completeWorkerWorkspaceTeardown(params: {
       if (!(error instanceof RequiredWorkerProfileError)) {
         throw error;
       }
-      // Destruction is committed, but destination admission was refused and rolled back.
-      // The existing reclaimed transition settles only this source and retires its Move.
     }
   }
   const completed = await params.placements.transition({

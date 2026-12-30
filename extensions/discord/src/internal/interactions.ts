@@ -109,14 +109,12 @@ class BaseInteraction {
     return this.responseState !== "unacknowledged";
   }
 
-  // Follow-ups produce visible output without advancing responseState.
   get hasSentFollowUp(): boolean {
     return this.sentFollowUp;
   }
 
   private enqueueResponse<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.pendingResponse.then(operation);
-    // Keep the per-interaction queue live after provider rejection without swallowing it for callers.
     this.pendingResponse = result.then(
       () => undefined,
       () => undefined,
@@ -174,8 +172,6 @@ class BaseInteraction {
     return await this.enqueueResponse(() => this.performReplyEdit(payload));
   }
 
-  // Recheck inside the queue: an in-flight follow-up may answer the spinner
-  // before this edit runs.
   async editDeferredPlaceholderIfUnanswered(payload: MessagePayload): Promise<boolean> {
     return await this.enqueueResponse(async () => {
       if (this.responseState !== "deferred" || this.sentFollowUp) {

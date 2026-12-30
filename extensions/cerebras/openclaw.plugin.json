@@ -1,6 +1,9 @@
 {
   "id": "cerebras",
   "categories": ["models"],
+  "homepage": "https://www.cerebras.ai/inference",
+  "privacyPolicyUrl": "https://www.cerebras.ai/privacy-policy",
+  "termsOfServiceUrl": "https://cloud.cerebras.ai/terms",
   "activation": {
     "onStartup": false
   },

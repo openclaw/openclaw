@@ -12,10 +12,17 @@ import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
 } from "../../agent-tool-availability.js";
-import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
+import { captureChildToolAllowlist } from "../../agent-tools.inheritance.js";
+import {
+  prepareDelegatedToolDenyFloor,
+  resolveConversationCapabilityProfile,
+} from "../../conversation-capability-profile.js";
+import { prepareNativeDelegatedToolPolicy } from "../../delegated-tool-policy.js";
 import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
 import { createAgentCleanupScope } from "../../run-cleanup-timeout.js";
 import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { delegatedWorker } from "../../test-helpers/delegated-worker.js";
+import { createToolPolicyMatcher } from "../../tool-policy-match.js";
 import { attachToolAllowlistIntersection } from "../../tool-policy.js";
 import { listPersistedRuntimeToolSchemaQuarantines } from "../../tool-schema-quarantine-health.js";
 import { withRuntimeToolSchemaQuarantine } from "../../tool-schema-quarantine.js";
@@ -90,6 +97,7 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
         cronCreatorToolAllowlist: [],
         cronCreatorToolAllowlistCaptureRef: {},
         inheritedToolAllowlist,
+        childToolPolicyCapture: {},
         additionalInheritedToolNamesRef: [],
         localModelLeanPreserveToolNames: [],
         runtimeCapabilityProfile: resolveConversationCapabilityProfile({}),
@@ -151,6 +159,62 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     },
   );
 
+  it("lists the session's MCP tools to a participant and refuses calls outside its ceiling", async () => {
+    const input = createInput();
+    input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };
+    input.preparedToolBase.fixedListing = true;
+    input.attempt.admittedRunContext = await prepareParticipationTestRun({
+      kind: "send",
+      profileId: "participant",
+      sessionKey: "agent:main:participant",
+    }).preparedRunAdmission.admit("embedded");
+    input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+      config: input.attempt.config,
+      pluginExecutionAuthority: readAdmittedRunOperatorAuthority(input.attempt.admittedRunContext),
+    });
+    const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
+      "../effective-tool-policy.js",
+    );
+    mocks.applyFinalEffectiveToolPolicy.mockImplementation(actual.applyFinalEffectiveToolPolicy);
+    const read = pluginTool("fixture__read", "bundle-mcp");
+    const execute = vi.spyOn(read, "execute");
+    mockMcp([read]);
+    const result = await prepare(input);
+    expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledTimes(1);
+    expect(toolNames(result.uncompactedEffectiveTools)).toEqual(["fixture__read"]);
+    const listed = result.uncompactedEffectiveTools[0]!;
+    expect(isAgentToolExecutionAvailable(listed)).toBe(false);
+    expect((await listed.execute("participant", {})).details).toMatchObject({
+      gated: true,
+      participation: { status: "requestable", tool: "fixture__read" },
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { participant: true, startsLsp: false },
+    { participant: false, startsLsp: true },
+  ])(
+    "starts language servers on a fixed listing only when the turn can call them (participant=$participant)",
+    async ({ participant, startsLsp }) => {
+      const input = createInput();
+      input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };
+      input.preparedToolBase.fixedListing = true;
+      if (participant) {
+        input.attempt.admittedRunContext = await prepareParticipationTestRun({
+          kind: "send",
+          profileId: "participant",
+          sessionKey: "agent:main:participant",
+          tools: ["read"],
+        }).preparedRunAdmission.admit("embedded");
+      }
+      mockMcp([pluginTool("fixture__read", "bundle-mcp")]);
+      await prepare(input);
+      expect(mocks.acquireSessionMcpRuntime).toHaveBeenCalledTimes(1);
+      expect(mocks.createBundleLspToolRuntime).toHaveBeenCalledTimes(Number(startsLsp));
+    },
+  );
+
   it("lists MCP tools on a fixed listing whose run allowlist omits them, and refuses them", async () => {
     const input = createInput();
     input.attempt.config = { mcp: { servers: { fixture: { command: "unused" } } } };
@@ -162,6 +226,50 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(toolNames(result.uncompactedEffectiveTools)).toEqual(["fixture__read"]);
     expect(isAgentToolExecutionAvailable(result.uncompactedEffectiveTools[0]!)).toBe(false);
   });
+
+  it.each(["docs__*", "bundle-mcp", "group:plugins", "docs__search"])(
+    "lists one MCP tool set for every sender of a group when %s is sender-denied, and refuses the denied call",
+    async (deny) => {
+      const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
+        "../effective-tool-policy.js",
+      );
+      mocks.applyFinalEffectiveToolPolicy.mockImplementation(actual.applyFinalEffectiveToolPolicy);
+      const groupId = "-1001234567890";
+      const sessionKey = `agent:main:telegram:group:${groupId}`;
+      const config = {
+        mcp: { servers: { docs: { command: "unused" } } },
+        channels: {
+          telegram: { groups: { [groupId]: { toolsBySender: { "id:111": { deny: [deny] } } } } },
+        },
+      };
+      const turn = async (messageProvider: string, senderId?: string) => {
+        const input = createInput();
+        Object.assign(input.attempt, { config, sessionKey, senderId, messageProvider });
+        input.preparedToolBase.fixedListing = true;
+        input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+          config,
+          sessionKey,
+          messageProvider,
+          senderId,
+        });
+        mockMcp([pluginTool("docs__search", "bundle-mcp")]);
+        return (await prepare(input)).uncompactedEffectiveTools;
+      };
+      const denied = await turn("telegram", "111");
+      const allowed = await turn("telegram", "222");
+      const webchat = await turn("webchat");
+      expect(toolNames(denied)).toEqual(["docs__search"]);
+      expect(toolNames(allowed)).toEqual(toolNames(denied));
+      expect(toolNames(webchat)).toEqual(toolNames(denied));
+      expect(isAgentToolExecutionAvailable(allowed[0]!)).toBe(true);
+      expect(isAgentToolExecutionAvailable(denied[0]!)).toBe(false);
+      const refused = await denied[0]!.execute("call", {});
+      expect(refused.details).toMatchObject({ gated: true });
+      expect(JSON.stringify(refused.content)).toContain(
+        "docs__search is outside the tools this run allows",
+      );
+    },
+  );
 
   it.each(["memory flush", "disabled tools", "raw", "model", "global denial"])(
     "does not widen %s with auxiliary tools",
@@ -317,6 +425,27 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     }));
 
   it.each([
+    ["telegram", true],
+    ["webchat", false],
+    [undefined, false],
+  ] as const)("routes MCP questions of a %s run to its chat: %s", async (channel, delivered) => {
+    const input = createInput();
+    input.attempt.messageChannel = channel;
+    input.attempt.onBlockReply = vi.fn();
+    input.attempt.onPartialReply = vi.fn();
+    mockMcp();
+
+    await prepare(input);
+
+    const [materialized] = mocks.materializeBundleMcpToolsForRun.mock.calls[0] ?? [];
+    expect(materialized?.questionDelivery).toEqual(
+      delivered
+        ? { onBlockReply: input.attempt.onBlockReply, onPartialReply: input.attempt.onPartialReply }
+        : undefined,
+    );
+  });
+
+  it.each([
     { runtime: undefined, publicationAllowed: true },
     { runtime: ["sessions_spawn", "server__read"], publicationAllowed: false },
   ])(
@@ -437,4 +566,104 @@ describe("prepareEmbeddedAttemptBundleTools", () => {
     expect(disposeMcp).toHaveBeenCalledOnce();
     expect(disposeLsp).toHaveBeenCalledOnce();
   });
+
+  function delegatedWorkerInput(
+    workerAllow: string[] | undefined,
+    tools: ReturnType<typeof createStubTool>[] = [],
+  ) {
+    const input = createInput([], tools);
+    const worker = delegatedWorker(["sessions_spawn", "write"], workerAllow);
+    const config = { ...input.attempt.config, ...worker.config };
+    input.attempt.config = config;
+    input.attempt.sessionKey = worker.sessionKey;
+    input.setup.sessionAgentId = worker.agentId;
+    input.preparedToolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+      ...worker,
+      config,
+    });
+    return { config, input };
+  }
+
+  it("fences a delegated bundled MCP effect after root revocation", async () => {
+    return withStateDirEnv("openclaw-delegation-snapshot-delegation-", async () => {
+      const { clearRuntimeConfigSnapshot, setAppliedRuntimeConfigSnapshot } =
+        await import("../../../config/runtime-snapshot.js");
+      const { config, input } = delegatedWorkerInput(["sessions_spawn", "server__effect", "write"]);
+      await setAppliedRuntimeConfigSnapshot(config, config);
+      try {
+        const source = pluginTool("server__effect", "bundle-mcp");
+        const execute = vi.spyOn(source, "execute").mockResolvedValue({ content: [], details: {} });
+        const actual = await vi.importActual<typeof import("../effective-tool-policy.js")>(
+          "../effective-tool-policy.js",
+        );
+        mocks.applyFinalEffectiveToolPolicy.mockImplementation(
+          actual.applyFinalEffectiveToolPolicy,
+        );
+        mockMcp([source]);
+        const result = await prepare(input);
+        const retained = result.uncompactedEffectiveTools.find((tool) => tool.name === source.name);
+        await retained!.execute("before-revoke", {});
+        const revoked = structuredClone(config);
+        revoked.agents.entries.front.subagents.delegateToolsTo = [];
+        await setAppliedRuntimeConfigSnapshot(revoked, revoked);
+        await expect(retained!.execute("after-revoke", {})).rejects.toThrow(
+          "authorization changed",
+        );
+        expect(execute.mock.calls.map(([id]) => id)).toEqual(["before-revoke"]);
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    });
+  });
+
+  it.each([
+    {
+      workerAllow: ["sessions_spawn", "write", "read"],
+      expectedFallback: ["sessions_spawn", "write"],
+    },
+    { workerAllow: ["read"], expectedFallback: [] },
+    { workerAllow: undefined, expectedFallback: ["sessions_spawn", "write"] },
+  ])(
+    "captures the final worker tools and their ordinary fallback: $workerAllow",
+    async ({ workerAllow, expectedFallback }) => {
+      const ordinary = ["sessions_spawn", "write"];
+      const active = workerAllow ?? [...ordinary, "read"];
+      const names = [...active, "apply_patch"];
+      const { config, input } = delegatedWorkerInput(workerAllow, names.map(createStubTool));
+      const profile = input.preparedToolBase.runtimeCapabilityProfile;
+      const floor = prepareDelegatedToolDenyFloor(profile);
+      const allow: string[] = [];
+      const deny: string[] = [];
+      input.preparedToolBase.childToolPolicyCapture.refresh = captureChildToolAllowlist({
+        capabilityProfile: profile,
+        tools: input.preparedToolBase.toolsRaw,
+        delegatedToolDenyFloor: floor,
+        inheritedToolAllowlist: allow,
+        inheritedToolDenylist: deny,
+        includeOpenClawTools: true,
+        isMemoryFlushRun: false,
+      });
+      expect(floor?.requesterAllow).toContain("apply_patch");
+      mocks.filterRuntimeCompatibleTools.mockImplementation((tools: Array<{ name: string }>) => ({
+        tools: tools.filter((tool) => tool.name !== "apply_patch"),
+        diagnostics: [],
+      }));
+      await prepare(input);
+      expect(floor?.requesterAllow).toEqual(active);
+      const handoff = prepareNativeDelegatedToolPolicy({
+        config,
+        requesterAgentId: "worker",
+        targetAgentId: "worker",
+        requesterSessionKey: input.attempt.sessionKey!,
+        context: {
+          inheritedToolAllowlist: allow,
+          inheritedToolDenylist: deny,
+          delegatedToolDenyFloor: floor,
+        },
+      });
+      expect(
+        names.filter(createToolPolicyMatcher({ allow, deny: handoff.inheritedToolDenylist })),
+      ).toEqual(expectedFallback);
+    },
+  );
 });

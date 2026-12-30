@@ -1,25 +1,3 @@
-/**
- * Native versus worker-owned runtime lease verification with real synthetic SQLite.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sqlite-native-lease-measure.mjs
- *   [--baseline] [--iterations 2000] [--delay-ms 20]
- * --existing-read measures executeExistingOpenClawStateRead with no host SQLite
- * handle. --owner-dir selects a sparse source overlay for before/after runs.
- * --trace-io prints synchronous call stacks only during the delayed probe.
- * --assert-no-host-io requires zero warm main-thread filesystem and SQLite calls.
- * --assert-no-source-io fails if warm reads synchronously inspect the state DB.
- * --delay-source-only injects latency only for that file; other host I/O is counted.
- * Read fixtures include the quarantine store normally created during agent DB
- * setup; --missing-quarantine separately exercises an empty installation.
- *
- * --baseline selects the native lease API; omit it for the async counterpart.
- * Compare native revisions with --baseline on both arms and --owner-dir on base.
- * Seed 10,000 retained lease keys across 40 scopes, then warm one
- * held lease before measuring repeated effect admission.
- * CPU, sampled allocation, and filesystem counts use separate passes. Counting
- * wrappers are absent from CPU/allocation measurement. A final operation
- * injects latency into host synchronous filesystem/SQLite calls and awaited stats. This is an owner
- * benchmark, not Gateway load. State stays under .local and is removed on exit.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -28,6 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate as immediate, setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 
 const { values } = parseArgs({
   options: {
@@ -43,10 +22,7 @@ const { values } = parseArgs({
     "missing-quarantine": { type: "boolean", default: false },
   },
 });
-if (values["owner-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["owner-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["owner-dir"]);
 const { readGatewayLockProcessNamespace } = await import("../../src/infra/gateway-lock-payload.ts");
 const { acquireGatewayStateOwner } = await import("../../src/infra/gateway-state-owner.ts");
 const {

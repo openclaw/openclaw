@@ -182,15 +182,11 @@ export function createNostrIngress(options: {
     onError: (error) => options.onError?.(error as Error, "ingress drain"),
   });
   const monitorStart = (async () => {
-    // Open through the shared monitor first so a denied queue is classified for
-    // gateway health before Nostr's legacy tombstone migration touches it.
     monitor.ensureQueueAvailable();
     await migrateNostrLegacyRecentEventIds({
       queue: getQueue(),
       eventIds: options.legacyEventIds ?? [],
     });
-    // stop() may run while the legacy migration is pending. Do not let that
-    // deferred startup revive polling after shutdown has begun.
     if (!stopping) {
       monitor.start();
     }
@@ -271,7 +267,6 @@ export function createNostrIngress(options: {
         return stopTask;
       }
       stopping = true;
-      // Pause delivery before joining the monitor's accepted durable admissions.
       const pauseTask = monitor.pause();
       stopTask = (async () => {
         await monitorStart.catch(() => undefined);

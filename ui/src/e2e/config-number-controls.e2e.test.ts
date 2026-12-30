@@ -54,7 +54,6 @@ suite.define(() => {
         const before = (await gateway.getRequests("config.set")).length;
         const step = `${field.direction === 1 ? "+" : "-"}${field.multipleOf}`;
         await page.getByRole("button", { name: `${field.title}: ${step}`, exact: true }).click();
-        // Each native edit has synchronously armed the owner's 800 ms autosave.
         await page.clock.runFor(801);
         const request = await gateway.waitForRequest("config.set", { after: before });
         buttonValues[field.key] = values(request)[field.key]!;

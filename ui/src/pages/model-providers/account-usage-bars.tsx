@@ -1,11 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Loading, omit, Show } from "solid-js";
-import {
-  remainingPercent,
-  remainingTone,
-  resetText,
-} from "../../components/solid/provider-usage.tsx";
+import { remainingPercent, remainingTone } from "../../components/solid/provider-usage.tsx";
 import { moveArrayEntry } from "../../lib/array-order.ts";
+import { resetText } from "../../lib/provider-usage-format.ts";
 import { formatNumber } from "../../lib/reactive/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
@@ -27,7 +24,6 @@ function UsageTrack(props: { label?: string; heading?: JSX.Element; children: JS
   );
 }
 
-/** Equal slots compare accounts, not token capacity. Only windows with the same label share a track. */
 export function AccountUsageBars(props: {
   readings: (AccountUsageRead & {
     name: () => string;
@@ -53,7 +49,6 @@ export function AccountUsageBars(props: {
           value.snapshot?.windows.filter((w) => !w.groupLabel).map((w) => w.label) ?? [],
       ),
     );
-    // Reserve the common Codex slots, not entitlements. Only a reported window gets a label.
     const slots = new Set(["5h", "Week", ...labels]);
     return [...slots]
       .filter((label) => pending() || labels.has(label))
@@ -134,7 +129,6 @@ export function AccountUsageBars(props: {
     if (!track || !first || !second) {
       return;
     }
-    // Equal-width columns: measure the original slot pitch, never the moving cells.
     const pitch = second.getBoundingClientRect().x - first.getBoundingClientRect().x;
     const initialIds = ids();
     let dragged = false;

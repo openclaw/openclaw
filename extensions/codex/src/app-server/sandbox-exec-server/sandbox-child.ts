@@ -1,4 +1,3 @@
-/** Owns one sandbox subprocess tree through close, reaping, and backend finalization. */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -11,7 +10,6 @@ import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 
 const SANDBOX_CHILD_TERM_GRACE_MS = 1_000;
-// Covers the post-TERM tree kill plus Windows taskkill completion before failure is reported.
 const SANDBOX_CHILD_REAP_TIMEOUT_MS = 4_500;
 const SANDBOX_CHILD_INTERRUPT_POLL_MS = 50;
 
@@ -19,7 +17,6 @@ type SandboxChildOutcome = { exitCode: number; signal: NodeJS.Signals | number |
 
 export type SandboxChildOwner = {
   prepareCurrent?: () => Promise<void>;
-  /** Retained input uses the same captured authority as process admission. */
   assertCurrent: () => void;
   exited: Promise<SandboxChildOutcome>;
   closed: Promise<SandboxChildOutcome>;
@@ -198,7 +195,6 @@ export async function spawnSandboxChild(params: SandboxChildStartParams): Promis
     }
     const interruption = (async () => {
       const deadline = performance.now() + SANDBOX_CHILD_REAP_TIMEOUT_MS;
-      // The local transport can be ready before the marked process exists on its target.
       while (true) {
         if (exitOutcome || terminationRequested) {
           return;
@@ -241,7 +237,6 @@ export async function spawnSandboxChild(params: SandboxChildStartParams): Promis
         { assertCurrent, prepareCurrent: params.prepareCurrent },
       );
       pty.onExit(({ exitCode, signal }) => {
-        // node-pty leaves exitCode at zero on a signal; native PTY execution reports failure.
         recordClose(signal ? 1 : exitCode, signal || null);
       });
       return { ...owner, pty, interrupt };

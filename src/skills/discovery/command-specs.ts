@@ -16,7 +16,7 @@ import { createDedupeCache } from "../../infra/dedupe.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { walkDirectorySync } from "../../infra/fs-safe.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { readBundleCommandPaths } from "../../plugins/bundle-manifest.js";
+import { readBundleCommandPaths, readBundleNamedCommands } from "../../plugins/bundle-manifest.js";
 import {
   hasExplicitPluginConfig,
   normalizePluginsConfig,
@@ -39,7 +39,11 @@ import type {
 } from "../types.js";
 import { resolveEffectiveAgentSkillFilter } from "./agent-filter.js";
 import { sanitizeSkillCommandName, SKILL_COMMAND_MAX_LENGTH } from "./command-name.js";
-import { recordSkillCommandFileHost } from "./skill-command-provenance.js";
+import { normalizeSkillFilter } from "./filter.js";
+import {
+  recordNamedBundleCommand,
+  recordSkillCommandFileHost,
+} from "./skill-command-provenance.js";
 import { isSkillPromptVisible, isSkillUserInvocable } from "./skill-index.js";
 
 const skillsLogger = createSubsystemLogger("skills");
@@ -67,12 +71,10 @@ function toDefaultCommandName(rootDir: string, filePath: string): string {
 }
 
 function toDefaultDescription(promptTemplate: string): string {
-  // stripFrontmatterBlock already normalized line endings and trimmed the nonempty body.
   const lineEnd = promptTemplate.indexOf("\n");
   return (lineEnd < 0 ? promptTemplate : promptTemplate.slice(0, lineEnd)).trimEnd();
 }
 
-// De-duplicate noisy skill command diagnostics across large workspace scans.
 function logSkillCommandOnce(
   messageKey: string,
   message: string,
@@ -113,6 +115,7 @@ type WorkspaceSkillCommandOptions = {
   eligibility?: SkillEligibilityContext;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   reservedNames?: Set<string>;
+  libraryOnly?: boolean;
   gatewayOnly?: boolean;
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
@@ -129,16 +132,17 @@ function resolveCommandSkillLoadOptions(opts?: WorkspaceSkillCommandOptions) {
     agentSkillFilter: opts?.includeAllowlistHidden ? ("ignore" as const) : ("apply" as const),
     skillFilter: opts?.includeAllowlistHidden
       ? undefined
-      : (opts?.skillFilter ?? resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId)),
+      : (normalizeSkillFilter(opts?.skillFilter) ??
+        resolveEffectiveAgentSkillFilter(opts?.config, opts?.agentId)),
     eligibility: opts?.eligibility,
     pluginMetadataSnapshot: opts?.pluginMetadataSnapshot,
+    libraryOnly: opts?.libraryOnly,
     gatewayOnly: opts?.gatewayOnly,
     executionWorkspaceDir: opts?.executionWorkspaceDir,
     executionWorkspaceFileHost: opts?.executionWorkspaceFileHost,
   };
 }
 
-/** Builds user-invocable slash command specs for synchronous SDK consumers. */
 export function buildWorkspaceSkillCommandSpecs(
   workspaceDir: string,
   opts?: WorkspaceSkillCommandOptions,
@@ -147,10 +151,9 @@ export function buildWorkspaceSkillCommandSpecs(
   const eligible = opts?.entries
     ? filterSkillEntries(opts.entries, loadOptions)
     : loadVisibleSkills(workspaceDir, loadOptions);
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, opts);
+  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
 }
 
-/** Prepares eligibility once before sharing the synchronous command assembly. */
 export async function prepareWorkspaceSkillCommandSpecs(
   workspaceDir: string,
   opts: Omit<WorkspaceSkillCommandOptions, "entries" | "eligibility"> & {
@@ -158,18 +161,16 @@ export async function prepareWorkspaceSkillCommandSpecs(
   },
   assertCurrent?: () => void,
 ): Promise<SkillCommandSpec[]> {
-  const eligible = await prepareWorkspaceSkills(
-    workspaceDir,
-    resolveCommandSkillLoadOptions(opts),
-    assertCurrent,
-  );
+  const loadOptions = resolveCommandSkillLoadOptions(opts);
+  const eligible = await prepareWorkspaceSkills(workspaceDir, loadOptions, assertCurrent);
   assertCurrent?.();
-  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, opts);
+  return assembleWorkspaceSkillCommandSpecs(workspaceDir, eligible, loadOptions.skillFilter, opts);
 }
 
 function assembleWorkspaceSkillCommandSpecs(
   workspaceDir: string,
   eligible: SkillEntry[],
+  skillFilter: readonly string[] | undefined,
   opts?: WorkspaceSkillCommandOptions,
 ): SkillCommandSpec[] {
   const used = new Set<string>();
@@ -205,7 +206,6 @@ function assembleWorkspaceSkillCommandSpecs(
     return unique;
   };
   for (const entry of eligible) {
-    // A chat can hide an eligible command, not grant one excluded by its channel or agent.
     if (
       !isSkillUserInvocable(entry) ||
       !isSkillEntrySelected(entry, undefined, opts?.skillOverrides)
@@ -255,22 +255,32 @@ function assembleWorkspaceSkillCommandSpecs(
       description,
       modelVisible: isSkillPromptVisible(entry),
       skillSource: resolveSkillTelemetrySource(entry.skill),
+      ...(entry.librarySlug ? { librarySlug: entry.librarySlug } : {}),
       ...(dispatch ? { dispatch } : {}),
     };
     const fileHost = resolveSkillFileHost(entry.skill);
     if (fileHost) {
-      recordSkillCommandFileHost(spec, fileHost);
+      recordSkillCommandFileHost(spec, fileHost, workspaceDir);
     }
     specs.push(spec);
   }
 
-  if (hasExplicitPluginConfig(opts?.config?.plugins)) {
+  if (
+    !opts?.libraryOnly &&
+    skillFilter?.length !== 0 &&
+    hasExplicitPluginConfig(opts?.config?.plugins)
+  ) {
     const registry = loadPluginManifestRegistryForPluginRegistry({
       workspaceDir,
       config: opts?.config,
       includeDisabled: true,
     });
     const normalizedPlugins = normalizePluginsConfig(opts?.config?.plugins);
+    const namedCommands: Array<{
+      command: ReturnType<typeof readBundleNamedCommands>[number];
+      rootDir: string;
+      bundleFormat: "claude" | "cursor";
+    }> = [];
     for (const record of registry.plugins) {
       if (
         record.format !== "bundle" ||
@@ -324,19 +334,99 @@ function assembleWorkspaceSkillCommandSpecs(
           if (!rawName) {
             continue;
           }
+          const name = claimName(rawName, true);
+          if (skillFilter && !skillFilter.includes(rawName)) {
+            continue;
+          }
           const description =
             normalizeOptionalString(frontmatter.description) ||
             toDefaultDescription(promptTemplate);
           specs.push({
-            name: claimName(rawName, true),
+            name,
             skillName: rawName,
             description,
             modelVisible: false,
             promptTemplate,
+            bundleFormat: record.bundleFormat,
             sourceFilePath: filePath,
           });
         }
       }
+      for (const command of readBundleNamedCommands(record.rootDir, record.bundleFormat)) {
+        namedCommands.push({ command, rootDir: record.rootDir, bundleFormat: record.bundleFormat });
+      }
+    }
+    const parsedSources = new Map<string, { promptTemplate: string; description: string }>();
+    for (const spec of namedCommands.length > 0 ? specs : []) {
+      if (spec.sourceFilePath && spec.promptTemplate) {
+        parsedSources.set(canonicalizePath(spec.sourceFilePath), {
+          promptTemplate: spec.promptTemplate,
+          description: spec.description,
+        });
+      }
+    }
+    for (const { command, rootDir, bundleFormat } of namedCommands) {
+      const filePath = path.resolve(rootDir, command.source);
+      if (
+        !fs.existsSync(filePath) ||
+        !isPathInsideWithRealpath(rootDir, filePath, { requireRealpath: true })
+      ) {
+        continue;
+      }
+      const sourcePath = canonicalizePath(filePath);
+      const sameName = specs.find(
+        (spec) =>
+          spec.skillName === command.name &&
+          spec.sourceFilePath &&
+          canonicalizePath(spec.sourceFilePath) === sourcePath,
+      );
+      if (sameName) {
+        sameName.description = command.description ?? sameName.description;
+        continue;
+      }
+      let parsed = parsedSources.get(sourcePath);
+      if (!parsed) {
+        let raw: string;
+        try {
+          raw = readRegularFileSync({
+            filePath,
+            maxBytes: BUNDLE_COMMAND_MAX_BYTES,
+          }).buffer.toString("utf-8");
+        } catch (error) {
+          bundleCommandsLogger.warn(
+            `skipping unreadable bundle command file ${filePath}: ${formatErrorMessage(error)}`,
+          );
+          continue;
+        }
+        const frontmatter = parseFrontmatterBlock(raw);
+        const promptTemplate = stripFrontmatterBlock(raw);
+        if (!promptTemplate || !parseFrontmatterBool(frontmatter["user-invocable"], true)) {
+          continue;
+        }
+        parsed = {
+          promptTemplate,
+          description:
+            normalizeOptionalString(frontmatter.description) ||
+            toDefaultDescription(promptTemplate),
+        };
+        parsedSources.set(sourcePath, parsed);
+      }
+      const name = claimName(command.name, true);
+      const skillName = name === sanitizeSkillCommandName(command.name) ? command.name : name;
+      if (skillFilter && !skillFilter.includes(skillName)) {
+        continue;
+      }
+      specs.push(
+        recordNamedBundleCommand({
+          name,
+          skillName,
+          description: command.description ?? parsed.description,
+          modelVisible: false,
+          promptTemplate: parsed.promptTemplate,
+          bundleFormat,
+          sourceFilePath: filePath,
+        }),
+      );
     }
   }
   return specs;

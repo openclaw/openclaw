@@ -1,4 +1,3 @@
-// Pure plugin config cleanup shared by doctor repair and full uninstall flows.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   mergePluginConfigUninstallActions,
@@ -14,7 +13,6 @@ export {
   type PluginConfigUninstallActions,
 } from "./uninstall-package-config.js";
 
-/** Remove plugin references from config without loading uninstall process/runtime dependencies. */
 export function removePluginFromConfig(
   cfg: OpenClawConfig,
   pluginId: string,

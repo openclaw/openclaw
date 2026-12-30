@@ -1,34 +1,3 @@
-// Owner microbenchmark, not a whole-Gateway load test. Run separate CPU and allocation passes:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-pr-currency-measure.ts
-//   --output .local/currency.json [--allocations] [--base-owner-suffix base]
-// --base-owner-suffix compares control-ui-session-pr-{read,source,subscriptions}.<suffix>.ts.
-// Subscription snapshots must expose the current four-argument replace API.
-// --base-projection-suffix compares session-row-projection.<suffix>.ts (redirect its
-// materialize import to the matching baseline snapshot). --captures isolates row capture.
-// --unrelated-churn updates an unrelated archived session between batches of 64 validations/polls;
-// baseline read imports must point at control-ui-session-task-prs.<suffix>.ts as well.
-// --subscribe measures real subscribe handlers plus settled passive watcher work.
-// Its baseline also needs server-methods/control-ui.<suffix>.ts.
-// --subscriptions measures passive watcher polls with a runtime publication per poll;
-// iterations must be divisible by --clients and count watcher validations, not polls.
-// --task-receipts seeds one acknowledged synthetic PR per root/descendant and verifies delivery.
-// --count-membership instruments owner reads; run separately from CPU/allocation measurements.
-// --notifications --clients 65 measures participant-fact notifications (one event per turn);
-// --transcript-notifications measures metadata-only transcript notifications instead.
-// --entry-notifications publishes timestamp-only entry writes through the real writer.
-// --receipt-changes inserts one receipt per turn and waits for its subscriber delivery.
-// --allocation-control runs separate unsampled/sampled passes on one prepared fixture.
-// --controls interleaves an extra baseline arm with each A/B pair.
-// --aa uses the baseline source for both arms as an identical-source control.
-// --large-state fills 35 GiB of real transcript pages and 62k workspace files before sampling.
-// --idle supplies the matching event-loop-only control. Iterations count events/idle turns.
-// Subscription arms install and stop their subscriptions outside each sample, so global
-// publications never exercise the other arm's watchers. Report checks separately from events.
-// Both arms share one prepared fixture; five pairs alternate AB/BA without rebuilding state.
-// Fixture setup is excluded: 10k persisted rows, 40 configured agents, 64 retained readers.
-// Each reader has four shared descendants created by a different profile.
-// Each arm acquires one physical source, then checks it at every reader's final assertion.
-// Preserve every arm, report host load, and interpret allocation-mode timing separately.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -304,7 +273,6 @@ try {
     { agentId: "main" },
   );
   if (values["large-state"]) {
-    // Offline synthetic fixture: canonical tables and allocated pages, never a sparse extension.
     const { db } = openOpenClawAgentDatabase({ agentId: "main" });
     const pageSize = Number(db.prepare("PRAGMA page_size").get()!.page_size);
     const bytes = () => Number(db.prepare("PRAGMA page_count").get()!.page_count) * pageSize;
@@ -520,7 +488,6 @@ try {
           }
           const slot = index % readerCount;
           const target = await reads[slot]!();
-          // Churn may reacquire a grant; its source and task audience must stay identical.
           assert.equal(
             values["unrelated-churn"] ? target?.identity : target,
             values["unrelated-churn"] ? targets[slot]?.identity : targets[slot],
@@ -598,7 +565,6 @@ try {
           await subscriptions.stop();
           await scheduler.stop();
         };
-        // Capture the native owner during setup; instrumentation is absent from measured work.
         // oxlint-disable-next-line typescript/unbound-method -- Proxy preserves the receiver and setup restores the method.
         const track = AsyncWorkScope.prototype.track;
         if (values["receipt-changes"]) {
@@ -664,7 +630,6 @@ try {
                 : { facts: { kind: "participants", projectionChanged: false } as const }),
             });
           }
-          // Drain the owner's existing deferred pass, without adding a poll.
           await nextTurn();
         }
       };
@@ -714,7 +679,6 @@ try {
         const requests = owner.handler
           ? clients.map((client, index) => {
               const params = { sessionKeys: [], passiveSessionKeys: [keyFor(index)] };
-              // This owner benchmark supplies only the context consumed by the subscribe RPC.
               const context = {
                 controlUiSessionPullRequests: requestSubscriptions,
                 logGateway: {
@@ -758,7 +722,6 @@ try {
               await Promise.all(
                 requests.map((request) => Promise.resolve(owner.handler!(request))),
               );
-              // Include exactly the work scheduled by the request, without an extra poll.
               await settleReplacements();
             } else {
               if (values["unrelated-churn"]) {
@@ -767,7 +730,6 @@ try {
                   { label: `Churn ${index}` },
                 );
                 await projection.ensureMaterialized();
-                // Consume the publication's deferred audience pass before the explicit poll.
                 await nextTurn();
               }
               sessionChanges.emit({

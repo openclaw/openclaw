@@ -100,7 +100,6 @@ function measureNodeHost(
   diagnostics: ReturnType<typeof currentCodexCatalogListDiagnostics>,
   started: number,
 ): Promise<CodexSessionCatalogHost> {
-  // The node can outlive the list; retain diagnostics without the request's lexical context.
   return diagnostics
     ? host.finally(() => {
         if (!diagnostics.closed) {
@@ -241,13 +240,11 @@ function createNodePublicationTracker(
   };
   return (completion: Promise<void>) => {
     publications.pending++;
-    // Keep long-lived node callbacks outside the driver's request scope.
     void completion.then(settled, settled);
     waitUntil?.(completion);
   };
 }
 
-/** Holds only one logical filled list; no native producer is suspended between next calls. */
 class CodexCatalogListDriver {
   private params: ListParams | undefined;
   private prepared: PreparedList | undefined;
@@ -339,7 +336,6 @@ class CodexCatalogListDriver {
         completion: createDeferred<CodexSessionCatalogHost>(),
       };
       this.locals.push(host);
-      // Register before starting any pages; close can settle an inert host if registration fails.
       publishSessionCatalogHost(params, host.completion.promise);
     }
   }
@@ -356,7 +352,6 @@ class CodexCatalogListDriver {
   private async readHost(host: LocalHost): Promise<void> {
     const params = this.request();
     if (params.allowPartialResults === true && params.onHost && params.waitUntil) {
-      // The registered publication owns completion after the foreground driver closes.
       host.background = true;
       const completion = finishLocalHost(params, this.selection().agentId, host);
       void completion.then(host.completion.resolve, host.completion.reject);
@@ -391,7 +386,6 @@ class CodexCatalogListDriver {
       () => {
         host.active = undefined;
         this.active--;
-        // Keep a fast home's original independent progress while any sibling is still active.
         if (!host.value && (!this.canPause() || this.active > 0)) {
           this.startHost(host);
         }
@@ -538,7 +532,6 @@ class CodexCatalogListDriver {
     try {
       return await Promise.all(pendingHosts);
     } catch (error) {
-      // A fatal callback still owns every started node's fail-soft foreground result.
       await Promise.allSettled(pendingHosts);
       throw error;
     }

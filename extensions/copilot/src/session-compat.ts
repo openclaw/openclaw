@@ -30,8 +30,6 @@ function computeSessionKey(
   input: CopilotSessionCompatInput,
   options: { includeApi: boolean; includeAuth: boolean },
 ): string {
-  // Match the pool's effective auth resolution; hash tokens so rotation invalidates
-  // replay without retaining the credential itself.
   const attempt = input.kind === "attempt" ? input.params : undefined;
   const compact = input.kind === "compact" ? input.params : undefined;
   const attemptModel = attempt?.model;
@@ -60,8 +58,6 @@ function computeSessionKey(
   const azureApiVersion = normalizeOptionalString(
     modelObj.azureApiVersion ?? modelObj.params?.azureApiVersion,
   );
-  // Invalid explicit auth fails in resolvePoolAcquire; keep its fingerprint
-  // deterministic here without allowing it to match a valid session.
   let authParts: string[];
   let resolvedAgentId = "";
   let resolvedCopilotHome = "";

@@ -7,7 +7,6 @@ import "../../styles/plugins.css";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
-/** Shared identity treatment for recommendations and their editable composer reference. */
 export function PluginPromptMention(props: {
   id: string;
   name: string;

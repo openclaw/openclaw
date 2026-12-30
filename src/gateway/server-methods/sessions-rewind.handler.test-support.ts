@@ -1,12 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
 import { harnessRegistry } from "../../agents/model-catalog-fixtures.test-support.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import {
   ensureCanonicalUserProfileForEmail,
   setCanonicalUserProfileRole,
@@ -52,19 +52,17 @@ export async function holdLifecycle(
   sessionId: string,
   afterRelease?: () => Promise<void>,
 ) {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   const settled = runSessionMutation({
     scope: storePath,
     identities: [sessionId],
     run: async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       await afterRelease?.();
     },
   });
-  await entered.promise;
-  return { release: () => release.resolve(), settled };
+  await gate.entered;
+  return { release: () => gate.release(), settled };
 }
 type MessageCutMethod =
   | "sessions.branches.list"

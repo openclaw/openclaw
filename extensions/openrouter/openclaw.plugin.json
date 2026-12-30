@@ -1,6 +1,9 @@
 {
   "id": "openrouter",
   "categories": ["models"],
+  "homepage": "https://openrouter.ai/",
+  "privacyPolicyUrl": "https://openrouter.ai/privacy",
+  "termsOfServiceUrl": "https://openrouter.ai/terms",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
@@ -17,6 +20,7 @@
     },
     "providers": {
       "openrouter": {
+        "api": "openai-completions",
         "models": [
           {
             "id": "parallel/decisions-fast",
@@ -315,7 +319,8 @@
   "providerRequest": {
     "providers": {
       "openrouter": {
-        "family": "openrouter"
+        "family": "openrouter",
+        "appliesToUsage": true
       }
     }
   },
@@ -357,8 +362,23 @@
       "groupHint": "OAuth or API key",
       "onboardingScopes": ["text-inference", "music-generation"],
       "onboardingFeatured": true
+    },
+    {
+      "provider": "openrouter",
+      "method": "free",
+      "choiceId": "openrouter-free",
+      "credentialOnly": true,
+      "appGuidedAuth": "oauth",
+      "choiceLabel": "OpenRouter free models",
+      "choiceHint": "Browser sign-in, daily limit, messages may be used for training",
+      "groupId": "openrouter",
+      "groupLabel": "OpenRouter",
+      "groupHint": "OAuth or API key",
+      "onboardingScopes": ["text-inference"],
+      "onboardingFree": true
     }
   ],
+  "providerUsageProfileTypes": { "openrouter": ["api_key"] },
   "contracts": {
     "mediaUnderstandingProviders": ["openrouter"],
     "imageGenerationProviders": ["openrouter"],

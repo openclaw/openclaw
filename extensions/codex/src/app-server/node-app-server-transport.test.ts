@@ -193,7 +193,6 @@ it("rejects request effects after the admitted owner retires", async () => {
   expect(settled).toBe(true);
 });
 
-// Factory-only proof misses the late attempt initializer installing host auth.
 it("keeps worker refresh outside host auth after attempt startup without losing thread custody", async () => {
   const paths = createAttemptPaths(tempRoots);
   const readHostProfiles = vi.fn(

@@ -218,7 +218,6 @@ describe("openclaw-file-preview-modal", () => {
       expect(body).toMatchObject({ scrollTop: 240, scrollLeft: 40 });
       expect(body.textContent).toContain("Morning digest template");
 
-      // Changing the requested path still reveals a row, but an unchanged resolved file stays put.
       const reveal = vi.spyOn(Element.prototype, "scrollIntoView");
       modal.activePath = "missing-file.md";
       await modal.updateComplete;

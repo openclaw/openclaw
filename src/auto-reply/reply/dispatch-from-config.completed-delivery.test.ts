@@ -145,7 +145,6 @@ it.each([
     expect(tts.synthesizeMock.mock.calls.map(([request]) => request.text)).toEqual(
       scenario.speech ? [scenario.speech] : [],
     );
-    // Project text explicitly so an absent property still compares as undefined.
     expect({ ...delivered, text: delivered?.text }).toMatchObject(
       scenario.speech
         ? { text: scenario.visible, mediaUrl: audioUrl, audioAsVoice: true }

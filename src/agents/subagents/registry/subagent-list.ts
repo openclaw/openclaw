@@ -40,7 +40,6 @@ export type SubagentListReadContext = {
   execution: ReadonlyMap<string, SubagentExecutionObservation>;
 };
 
-/** Capture live classification before the prepared registry view crosses a Promise boundary. */
 export function captureSubagentListReadContext(
   runs: SubagentRunRecord[],
   readIndex: SubagentRunReadIndex<SubagentRunReadRecord>,
@@ -85,7 +84,6 @@ export async function readSubagentListSessionEntries(
 ): Promise<Map<string, SessionEntry>> {
   const runs = [...context.view.active, ...context.view.recent];
   const privateReads: Array<Promise<void>> = [];
-  // Raw session keys can repeat across agents; keep each run's metadata separate.
   const entries = new Map<string, SessionEntry>();
   const batches = new Map<
     string,
@@ -146,7 +144,7 @@ function buildChildSessionIndex(
   for (const [childSessionKey, entry] of readIndex.latestRunsByChildSessionKey) {
     const controllerSessionKey =
       entry.controllerSessionKey?.trim() || entry.requesterSessionKey?.trim();
-    if (!controllerSessionKey) {
+    if (!controllerSessionKey || controllerSessionKey === childSessionKey) {
       continue;
     }
     if (
@@ -155,8 +153,6 @@ function buildChildSessionIndex(
         now,
       })
     ) {
-      // Completed child links age out unless active descendants still depend on
-      // the controller relationship.
       continue;
     }
     const children = childSessionsByController.get(controllerSessionKey) ?? [];

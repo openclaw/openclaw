@@ -1,6 +1,5 @@
 import { listen } from "../../../lib/reactive/listener.ts";
 
-/** Binds fades to the existing reader scrollport; no scroll position or navigation state is stored. */
 export function observeFileScroll(
   scroll: HTMLElement,
   content: HTMLElement,
@@ -34,7 +33,6 @@ export function observeFileScroll(
   };
 }
 
-// Shared read/write pair for native layout batches and the imperative code editor.
 export function measureFileScroll(scroll: HTMLElement, enabled: boolean): () => void {
   const atTop = scroll.scrollTop > 1;
   const atBottom = scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1;

@@ -12,8 +12,6 @@ export function resolveAgentGatewayIdentity(
   return {
     clientName: needsAdmin ? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT : GATEWAY_CLIENT_NAMES.CLI,
     mode: needsAdmin ? GATEWAY_CLIENT_MODES.BACKEND : GATEWAY_CLIENT_MODES.CLI,
-    // Overrides/resets require admin; otherwise only the local operator requests
-    // owner scope, and remote callers keep the agent method's least-privilege scope.
     ...(needsAdmin || !remoteGateway ? { scopes: [ADMIN_SCOPE] } : {}),
   };
 }

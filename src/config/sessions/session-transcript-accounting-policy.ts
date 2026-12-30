@@ -30,7 +30,6 @@ function deriveTranscriptUsageSnapshot(
   trailingMessages: AgentMessage[],
 ): SessionTranscriptUsageSnapshot | undefined {
   const promptTokens = deriveContextPromptTokens({ lastCallUsage: usage });
-  // Counters can cover a whole multi-call turn; the context marker keeps the latest call.
   const outputTokens = asPositiveFiniteNumber(
     usage.contextUsage?.state === "available"
       ? usage.contextUsage.totalTokens - usage.contextUsage.promptTokens
@@ -113,7 +112,6 @@ function readTranscriptAccountingSnapshot(
   };
 }
 
-/** Select navigation before reading bodies: an older control can change the apparent tail. */
 export function selectSessionTranscriptAccountingTail<T>(
   entries: readonly T[],
   recordOf: (entry: T) => unknown,
@@ -124,7 +122,6 @@ export function selectSessionTranscriptAccountingTail<T>(
     : entries;
 }
 
-/** Consume only the required newest-first suffix of an already selected bounded path. */
 export function readSessionTranscriptAccountingTail(
   events: Iterable<unknown>,
   options: SessionTranscriptAccountingOptions,

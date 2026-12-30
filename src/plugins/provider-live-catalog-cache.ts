@@ -26,8 +26,6 @@ type LiveCatalogCache = {
 };
 
 const LIVE_CATALOG_CACHE_MAX_ENTRIES = 100;
-// Preserve the TTL cache across restarts and registry replacement, but release
-// its payloads when the final runtime closes.
 const cache = resolveGlobalSingleton<LiveCatalogCache>(
   Symbol.for("openclaw.providerLiveCatalogCache"),
   () => ({ entries: new Map() }),
@@ -48,7 +46,6 @@ function armLiveCatalogExpiry(delayMs: number): void {
     return;
   }
   cache.expiry?.cancel();
-  // One owner wake must not retain the request context that first populated the cache.
   cache.expiry = {
     at,
     cancel: runInDetachedAsyncContext(() =>
@@ -90,33 +87,22 @@ async function consumeLiveCatalog<T>(entry: LiveCatalogCacheEntry<T>, signal?: A
   return value;
 }
 
-/**
- * Shares pending loads and caches successful values for a short TTL after completion.
- */
 export async function getCachedLiveCatalogValue<T>(params: {
-  /** Stable JSON-serializable values identifying one provider/config load and result type. */
   keyParts: readonly unknown[];
-  /** Loader for the live catalog value when no fresh cache entry exists. */
   load: (signal?: AbortSignal) => Promise<T>;
-  /** Cancels this consumer; admitted metadata loads finish within their own deadline. */
   signal?: AbortSignal;
-  /** Optional predicate for values that are healthy enough to retain. */
   shouldCache?: (value: T) => boolean;
-  /** Successful-value cache lifetime in milliseconds; defaults to a short discovery TTL. */
   ttlMs?: number;
-  /** Test hook for deterministic cache expiry. */
   now?: () => number;
 }): Promise<T> {
   params.signal?.throwIfAborted();
   const rawNow = params.now?.() ?? Date.now();
   const ttlMs = params.ttlMs ?? 30_000;
-  // Uncached callers must neither reuse nor disturb an existing entry.
   if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
     return await params.load(params.signal);
   }
   const key = sha256Hex(JSON.stringify(params.keyParts));
   const refresh = consumeLiveCatalogRefresh(key);
-  // Different acquisition budgets must not inherit each other's pending transport deadline.
   const budget = getProviderCatalogDiscoveryBudget();
   const pendingKey =
     key +
@@ -133,7 +119,6 @@ export async function getCachedLiveCatalogValue<T>(params: {
     return await consumeLiveCatalog(shared, params.signal);
   }
   liveCatalogCache.delete(key);
-  // Read-only metadata may finish and warm the cache after every observer cancels.
   const pending = { state: "pending" as const, value: params.load() };
   const entry: LiveCatalogCacheEntry<T> = {
     key,
@@ -146,7 +131,6 @@ export async function getCachedLiveCatalogValue<T>(params: {
   pending.value = pending.value
     .then((resolved) => {
       if (params.shouldCache?.(resolved) ?? true) {
-        // A slow success gets a complete TTL without reviving an evicted entry.
         entry.expiresAt = (params.now?.() ?? Date.now()) + ttlMs;
         entry.retained = true;
       }
@@ -161,30 +145,22 @@ export async function getCachedLiveCatalogValue<T>(params: {
       if (ownsPending) {
         liveCatalogCache.delete(pendingKey);
       }
-      // Returned healthy values retain their own TTL, but an older or evicted load
-      // cannot replace a newer generation's globally reusable result.
       if (liveCatalogCache.get(key) === entry && (!entry.retained || !ownsPending)) {
         liveCatalogCache.delete(key);
       } else if (liveCatalogCache.get(key) === entry) {
         armLiveCatalogExpiry(ttlMs);
       }
     });
-  // Auth-scoped catalogs vary by token. Bound retained entries without rejecting
-  // new catalogs or canceling consumers of an evicted load.
   pruneMapToMaxSize(liveCatalogCache, LIVE_CATALOG_CACHE_MAX_ENTRIES - 2);
   liveCatalogCache.set(key, entry);
   liveCatalogCache.set(pendingKey, entry);
   return await consumeLiveCatalog(entry, params.signal);
 }
 
-/**
- * Clears the process-local live catalog cache for tests and isolated plugin probes.
- */
 export function clearLiveCatalogCacheForTests(): void {
   clearLiveCatalogCache(cache);
 }
 
-/** Retire both completed responses and their in-flight aliases after a catalog worker refresh. */
 export function invalidateLiveCatalogResponses(keys: ReadonlySet<string>): void {
   for (const [alias, entry] of liveCatalogCache) {
     if (keys.has(entry.key)) {
@@ -193,7 +169,6 @@ export function invalidateLiveCatalogResponses(keys: ReadonlySet<string>): void 
   }
 }
 
-/** Count owner-held payloads without exposing cache keys or inspecting pending work. */
 export function getLiveCatalogRetainedData(): DiagnosticWorkerRetainedData[] {
   const values: unknown[] = [];
   let pending = 0;

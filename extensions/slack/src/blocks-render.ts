@@ -103,8 +103,6 @@ function resolveSlackActionTarget(
     return value ? { kind: "callback", value } : undefined;
   }
   const command = normalizeOptionalString(action.command);
-  // Command-backed approvals are a shipped legacy input with no trustworthy
-  // owner field. Keep them on the kind-specific compatibility resolver.
   return command && parseExecApprovalCommandText(command)
     ? { kind: "reply", value: command }
     : undefined;
@@ -113,8 +111,6 @@ function resolveSlackActionTarget(
 function isSlackTextFallbackButton(
   button: MessagePresentationButtonsBlock["buttons"][number],
 ): boolean {
-  // ask_user already names the free-text path in visible copy. Omitting only
-  // this action keeps declared choices native without a composer hook.
   const action = resolveMessagePresentationButtonAction(button);
   return action?.type === "question" && "intent" in action && action.intent === "custom-input";
 }
@@ -127,7 +123,6 @@ function readSlackOpenClawBlockIndex(blockId: string, prefix: string): number | 
   return Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-/** Resolve existing Block Kit indexes and native-data budgets before appending portable blocks. */
 export function resolveSlackBlockOffsets(
   blocks?: readonly SlackBlock[],
   mode: "all" | "controls" = "all",
@@ -185,7 +180,6 @@ export function buildSlackPresentationBlocks(
   return compileSlackPresentationBlocks(presentation, options, false) ?? [];
 }
 
-/** Return native blocks only when every portable control and data block fits. */
 export function buildSlackPresentationBlocksIfComplete(
   presentation: MessagePresentation,
   options: SlackBlockRenderOptions = {},
@@ -193,7 +187,6 @@ export function buildSlackPresentationBlocksIfComplete(
   return compileSlackPresentationBlocks(presentation, options, true);
 }
 
-/** Percent-encodes the characters that end or split a Slack `<url|label>` link. */
 function encodeSlackLinkUrl(url: string): string {
   return url.replace(/[<>|]/g, (character) => encodeURIComponent(character));
 }
@@ -219,7 +212,6 @@ function compileSlackPresentationBlocks(
   ) {
     return undefined;
   }
-  // Admit tables together: one invalid or over-budget table keeps every table on the text path.
   let tables: SlackBlock[] | undefined = [];
   let cellCharacterCount = options.dataTableCellCharacterCountOffset ?? 0;
   for (const block of presentation.blocks) {
@@ -241,14 +233,12 @@ function compileSlackPresentationBlocks(
   }
   const blocks: SlackBlock[] = [];
   if (linkedTitle !== undefined && linkedTitle.length <= SLACK_SECTION_TEXT_MAX) {
-    // Header blocks cannot hold links, so a linked title is a bold mrkdwn link instead.
     blocks.push({ type: "section", text: { type: "mrkdwn", text: linkedTitle } });
   } else if (presentation.title) {
     blocks.push({
       type: "header",
       text: buildSlackPlainText(presentation.title, SLACK_HEADER_TEXT_MAX),
     });
-    // A link too long for one section follows as plain text chunks.
     for (const chunk of presentation.titleUrl
       ? chunkSlackMrkdwnText(escapeSlackMrkdwn(presentation.titleUrl), SLACK_SECTION_TEXT_MAX)
       : []) {
@@ -292,8 +282,6 @@ function compileSlackPresentationBlocks(
             const action = resolveMessagePresentationButtonAction(button);
             target = action ? resolveSlackActionTarget(action, questionOptionIndices) : undefined;
           } else {
-            // Legacy buttons could carry both a URL and callback fallback. Preserve the
-            // callback when Slack cannot accept the URL; typed actions stay authoritative.
             const legacyUrl = normalizeOptionalString(
               button.url ?? button.webApp?.url ?? button.web_app?.url,
             );
@@ -331,7 +319,6 @@ function compileSlackPresentationBlocks(
           return [
             {
               type: "button" as const,
-              // Slack emits block_actions even for URL buttons; link-only actions must be ignored.
               action_id: `${SLACK_BUTTON_ACTION_IDS[target.kind]}:${index}:${choiceIndex + 1}`,
               text: buildSlackPlainText(button.label, SLACK_ACTION_LABEL_MAX),
               ...(target.kind === "link" ? { url: target.url } : { value: target.value }),

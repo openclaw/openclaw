@@ -1,4 +1,4 @@
-import { ChannelType } from "discord-api-types/v10";
+import { ChannelType, MessageType } from "discord-api-types/v10";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordError } from "./internal/rest-errors.js";
@@ -27,6 +27,105 @@ it("plain text delegates to sendText", async () => {
   });
   expect(sendDiscord).toHaveBeenCalledExactlyOnceWith("channel:123456", "hello", expect.anything());
   expect(result.channel).toBe("discord");
+});
+
+describe("Discord starter reply delivery", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    {
+      name: "system starter",
+      type: MessageType.ThreadStarterMessage,
+      replyToId: "789",
+      quoted: false,
+    },
+    { name: "forum starter", type: MessageType.Default, replyToId: "789", quoted: true },
+    {
+      name: "unavailable system starter",
+      type: MessageType.ThreadStarterMessage,
+      replyToId: "789",
+      quoted: false,
+      lookupFails: true,
+      parentType: ChannelType.GuildText,
+    },
+    {
+      name: "unavailable forum starter",
+      type: MessageType.Default,
+      replyToId: "789",
+      quoted: true,
+      lookupFails: true,
+      parentType: ChannelType.GuildForum,
+    },
+    {
+      name: "unavailable forum starter and parent",
+      type: MessageType.Default,
+      replyToId: "789",
+      quoted: true,
+      lookupFails: true,
+      parentLookupFails: true,
+    },
+    {
+      name: "existing message",
+      type: MessageType.ThreadStarterMessage,
+      replyToId: "456",
+      quoted: true,
+    },
+  ])("delivers an answer targeting a $name", async (scenario) => {
+    const { type, replyToId, quoted, lookupFails, parentType, parentLookupFails } = scenario;
+    const stored: Record<string, unknown>[] = [];
+    const text = "x".repeat(2100);
+    let starterReads = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (request.method === "GET") {
+        if (url.pathname.endsWith("/messages/789")) {
+          starterReads += 1;
+          return starterReads === 1 && !lookupFails
+            ? Response.json({ id: "789", channel_id: "789", type })
+            : Response.json({ message: "Message lookup unavailable" }, { status: 403 });
+        }
+        if (url.pathname.endsWith("/channels/parent")) {
+          return parentLookupFails
+            ? Response.json({ message: "Channel lookup unavailable" }, { status: 403 })
+            : Response.json({ id: "parent", type: parentType });
+        }
+        return Response.json({ id: "789", type: ChannelType.PublicThread, parent_id: "parent" });
+      }
+      const body = JSON.parse(await request.text());
+      if (
+        type === MessageType.ThreadStarterMessage &&
+        body.message_reference?.message_id === "789"
+      ) {
+        return Response.json(
+          { code: 50035, message: "Cannot reply to a system message" },
+          { status: 400 },
+        );
+      }
+      stored.push(body);
+      return Response.json({ id: "790", channel_id: "789" });
+    });
+
+    const result = await sendPayload({
+      cfg: { channels: { discord: { token: "discord-starter-fixture" } } },
+      to: "channel:parent",
+      threadId: "789",
+      replyToId,
+      replyToIdSource: "explicit",
+      text: "",
+      payload: { text },
+    });
+
+    expect(result.messageId).toBe("790");
+    expect(stored).toHaveLength(2);
+    expect(stored.map((message) => message.content).join("")).toBe(text);
+    expect(starterReads).toBe(replyToId === "789" ? 1 : 0);
+    for (const message of stored) {
+      expect(message.message_reference).toEqual(
+        quoted ? { message_id: replyToId, fail_if_not_exists: false } : undefined,
+      );
+    }
+  });
 });
 
 describe("Discord forum outbound payload ownership", () => {

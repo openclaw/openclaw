@@ -1,14 +1,21 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { captureOperatorModelPolicySnapshot } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
+import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
+import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { isBrowserOperatorUiClient } from "../utils/message-channel.js";
 import { captureGatewayAuthPolicy, resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import {
@@ -21,7 +28,60 @@ import {
 import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
-/** Durable evidence when serializable; same-process starts also pass their original live facts. */
+export function captureChatRunRecoveryStart(params: {
+  runId: string;
+  sessionKey: string;
+  entry: SessionEntry | undefined;
+  authority: AdmittedRunOperatorAuthority | undefined;
+  permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
+  originatingChannel: string | undefined;
+  memoryImport?: unknown;
+}) {
+  if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
+    return undefined;
+  }
+  const memoryImport = isMemoryScribeSelection(params.memoryImport)
+    ? params.memoryImport
+    : undefined;
+  const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
+  if (
+    !memoryImport &&
+    ((sessionKind !== "task" && !sessionKind?.startsWith("task-") && sessionKind !== "dashboard") ||
+      restartResumeSkipReason(params.sessionKey, params.entry, false))
+  ) {
+    return undefined;
+  }
+  const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
+  return admittedSource?.kind === "gateway"
+    ? {
+        resumeAfterRestart: createRestartResumeMarker({
+          sourceRunId: params.runId,
+          admittedSource: params.permissionCeiling
+            ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
+            : admittedSource,
+          ...(memoryImport && { memoryImport }),
+        }),
+      }
+    : undefined;
+}
+
+/** Saved v2 automation authority is usable only at scheduled admission; a saved copy loses its origin. */
+export function isScheduledOnlyOperatorAuthority(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): boolean {
+  const grant = authority?.openclawIdPrincipal?.authority;
+  return authority?.originStartGrant === "operator.cron" && grant !== undefined && "v" in grant;
+}
+
+/** Captures a source that will be saved and later restored outside scheduled admission. */
+export function captureOrdinaryOperatorRecoverySource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): QueuedOperatorRecoverySource | undefined {
+  return isScheduledOnlyOperatorAuthority(authority)
+    ? { kind: "unavailable", reason: "no-source" }
+    : captureQueuedOperatorRecoverySource(authority);
+}
+
 export function captureQueuedOperatorRecoverySource(
   authority: AdmittedRunOperatorAuthority | undefined,
 ): QueuedOperatorRecoverySource | undefined {
@@ -35,9 +95,21 @@ export function captureQueuedOperatorRecoverySource(
     return { kind: "unavailable", reason: "decode-failed" };
   }
   if (authority.channelOwner) {
-    // Only the sender is saved: each start admits it again from `commands.ownerAllowFrom`.
     const { channelId, accountId, senderId } = authority.channelOwner;
     captured = { kind: "channel-owner", sender: { channelId, accountId, senderId } };
+  } else if (authority.localOwner) {
+    const modelPolicy = captureOperatorModelPolicySnapshot(authority.modelPolicy);
+    if (authority.modelPolicy && !modelPolicy) {
+      return { kind: "unavailable", reason: "model-policy" };
+    }
+    captured = {
+      kind: "local-owner",
+      snapshot: {
+        profileId: GATEWAY_OWNER_PROFILE_ID,
+        scopes: [...authority.scopes],
+        ...(modelPolicy ? { modelPolicy } : {}),
+      },
+    };
   } else if (snapshot) {
     captured = {
       kind: "gateway",
@@ -67,12 +139,10 @@ export function captureQueuedOperatorRecoverySource(
   try {
     return decodeQueuedOperatorRecoverySource(captured);
   } catch {
-    // Recovery limits must not reject work under its current live authority.
     return { kind: "unavailable", reason: "decode-failed" };
   }
 }
 
-/** Capture only handshake-attested input; internal callers cannot manufacture a durable source. */
 export async function captureGatewayOperatorRecoverySnapshot(params: {
   client: GatewayClient;
   authority: Pick<
@@ -119,7 +189,6 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
   const tokenDevice = client.internal?.operatorDeviceTokenIdentity;
   let device: AdmittedRunOperatorAuthority["device"];
   if (sourceDevice && tokenDevice) {
-    // The next start checks the accepted token generation, so a rotated token is refused.
     device = tokenDevice;
   }
   const tokenlessIdentity =
@@ -133,7 +202,6 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
         device = { deviceId: sourceDevice.id, key: sha256Hex(paired.publicKey) };
       }
     } catch {
-      // Capture cannot invent a pairing dependency when its row is unavailable.
       return { authPolicy, sharedGeneration, unavailableReason: "device-no-token" };
     }
   }
@@ -199,7 +267,6 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
     modelPolicy,
     grant: authority.gatewayAccessGrant,
     aliasBindingIds: identity.emailBindingIds,
-    // Accepted work follows its grant, not unrelated handshake policy changes.
     sharedGeneration,
     device: tokenDevice ?? (tokenlessIdentity ? device : undefined),
     authPolicy: {

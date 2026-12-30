@@ -1,10 +1,4 @@
 import type { UsersPrefsGetResult } from "../../../../packages/gateway-protocol/src/schema/users.ts";
-// A member's first arrival over the tunnel: they land on a new session, and the page asks who
-// they are before it offers a composer. The Gateway names a member from their OpenClaw ID
-// email until they choose a name: its local part, or the whole address when an invite from
-// a mention named their profile. A chosen name ends it, and so does their answer, which is
-// kept with their Gateway profile so a name taken from the email is not asked about again
-// on another device. Name and photo stay in this Gateway's profile.
 import { openClawIdEmailDisplayName } from "../../../../src/shared/openclaw-id-email-display-name.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
@@ -13,18 +7,13 @@ import type { AuthenticatedUser } from "../../app/user-profile.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import type { OpenClawIdStatusResult } from "./types.ts";
 
-/** The profile preference that records the member's answer (named themselves or skipped). */
 const MEMBER_WELCOME_ANSWERED_PREFERENCE_KEY = "ui.openclawId.memberWelcomeAnswered";
-// This browser's copy of the answer, for a profile whose preferences cannot be read or written.
-// The tunnel origin belongs to one claw, so the account alone scopes it.
 const ANSWERED_KEY_PREFIX = "openclaw.openclawId.memberWelcome.v1:";
-// Set while this browser's last connection was due no welcome, so its composer shows at once.
 const SETTLED_KEY = "openclaw.openclawId.memberWelcome.settled.v1";
 
 type MemberWelcome = {
   accountId: string;
   email: string | null;
-  /** How the member appears until they choose a name. */
   currentName: string | null;
   inviter: string | null;
   hostname: string | null;
@@ -32,11 +21,9 @@ type MemberWelcome = {
 
 export type MemberWelcomeState =
   | { kind: "none" }
-  /** A tunnel connection whose status is not known yet: offer neither composer nor welcome. */
   | { kind: "pending" }
   | { kind: "due"; client: GatewayBrowserClient; self: AuthenticatedUser; welcome: MemberWelcome };
 
-/** The welcome this connection is due: a member who has not chosen a name. */
 function memberWelcomeFor(status: OpenClawIdStatusResult): MemberWelcome | null {
   const member = status.connection;
   if (member?.kind !== "member") {
@@ -61,7 +48,6 @@ function memberWelcomeFor(status: OpenClawIdStatusResult): MemberWelcome | null 
 
 const owners = new WeakMap<ApplicationGateway, ReturnType<typeof createMemberWelcomeOwner>>();
 
-/** The Gateway's one welcome owner; it reads the connection's status while it has a subscriber. */
 export function memberWelcomeOwner(gateway: ApplicationGateway) {
   let owner = owners.get(gateway);
   if (!owner) {
@@ -71,16 +57,13 @@ export function memberWelcomeOwner(gateway: ApplicationGateway) {
   return owner;
 }
 
-// Browser storage is a convenience here: a full or blocked store must not keep the welcome up.
 function remember(write: (storage: Storage) => void): void {
   try {
     const storage = getSafeLocalStorage();
     if (storage) {
       write(storage);
     }
-  } catch {
-    // The in-memory state already holds the answer.
-  }
+  } catch {}
 }
 
 async function answeredInProfile(client: GatewayBrowserClient): Promise<boolean> {
@@ -112,7 +95,6 @@ function createMemberWelcomeOwner(gateway: ApplicationGateway) {
     );
     listeners.forEach((listener) => listener());
   };
-  // The member's profile, read here when the store has not resolved it. A failed read throws.
   const resolveSelf = async (): Promise<AuthenticatedUser | null> => {
     if (!gateway.snapshot.selfUser) {
       await gateway.loadSelfProfile();
@@ -123,7 +105,6 @@ function createMemberWelcomeOwner(gateway: ApplicationGateway) {
     const snapshot = gateway.snapshot;
     const next = snapshot.phase === "connected" ? snapshot.client : null;
     if (!next) {
-      // The store reconnects on the same client: ask again then, unless a welcome is in progress.
       if (state.kind !== "due") {
         client = null;
       }
@@ -149,7 +130,6 @@ function createMemberWelcomeOwner(gateway: ApplicationGateway) {
         }
       })
       .catch(() => {
-        // A connection that cannot read its status or profile gets the ordinary composer.
         if (client === next) {
           state = { kind: "none" };
           listeners.forEach((listener) => listener());
@@ -174,7 +154,6 @@ function createMemberWelcomeOwner(gateway: ApplicationGateway) {
         }
       };
     },
-    /** The member named themselves or skipped: remembered with their profile and in this browser. */
     answer() {
       if (state.kind === "due") {
         const { client: answering, welcome } = state;
@@ -184,18 +163,12 @@ function createMemberWelcomeOwner(gateway: ApplicationGateway) {
           .request("users.prefs.set", {
             entries: { [MEMBER_WELCOME_ANSWERED_PREFERENCE_KEY]: true },
           })
-          .catch(() => {
-            /* This browser still remembers; another device asks once more. */
-          });
+          .catch(() => {});
       }
     },
   };
 }
 
-/**
- * Lands a member whose welcome is due on a new session, once, while they still sit on the
- * default landing: the main session is shared history, not a place to arrive.
- */
 export function landDueMemberOnNewSession(
   gateway: ApplicationGateway,
   options: { isDefaultLanding: () => Promise<boolean>; openNewSession: () => void },
@@ -214,9 +187,7 @@ export function landDueMemberOnNewSession(
           options.openNewSession();
         }
       })
-      .catch(() => {
-        /* An unresolved landing never redirects. */
-      });
+      .catch(() => {});
   };
   const stop = owner.subscribe(land);
   land();

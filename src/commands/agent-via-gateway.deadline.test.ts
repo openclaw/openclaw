@@ -49,7 +49,6 @@ it.each([
   config.current = { session: { mainKey: "main" }, ...cfg };
   await agentCliCommand({ message: "hi", ...opts }, runtime);
 
-  // The Gateway resolves the default as for every other turn; a CLI value would shadow it.
   expect(callGateway).toHaveBeenCalledOnce();
   expect(callGateway.mock.calls[0]?.[0]).toMatchObject({ method: "agent" });
   expect(callGateway.mock.calls[0]?.[0].params.timeout).toBeUndefined();

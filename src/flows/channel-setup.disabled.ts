@@ -36,7 +36,6 @@ export function createChannelSetupDisabledHints(params: {
       cfg,
       accountId: accountId ?? resolveChannelDefaultAccountId({ plugin, cfg }),
     });
-    // Setup steps replace config; retain the current view after account preparation yields.
     const enabled = plugin.config.isEnabled
       ? plugin.config.isEnabled(account, params.getConfig())
       : isAccountEnabled(account);

@@ -18,7 +18,6 @@ const OPENAI_LOGIN_MODES: Readonly<Record<string, "oauth" | "token">> = {
   "Logged in using personal access token": "token",
 };
 
-/** Ask the selected native binary about its own store; retain no credential material. */
 export async function probeCodexNativeAuth(params: {
   config?: OpenClawConfig;
   pluginConfig?: CodexPluginConfig;
@@ -31,7 +30,6 @@ export async function probeCodexNativeAuth(params: {
     const pluginConfig =
       params.pluginConfig ?? readCodexPluginConfig(params.config?.plugins?.entries?.codex?.config);
     const options = resolveCodexAppServerRuntimeOptions({ pluginConfig, env: params.env });
-    // Isolated homes and external servers cannot borrow the operator's local login.
     if (
       options.start.transport !== "stdio" ||
       options.start.homeScope !== "user" ||
@@ -39,8 +37,6 @@ export async function probeCodexNativeAuth(params: {
     ) {
       return undefined;
     }
-    // Login status reads the same auth.json on every Codex version; skip the
-    // installed-binary probe so this short auth check never waits on it.
     const start = await resolveManagedCodexAppServerStartOptions(options.start, {
       pluginRoot: params.pluginRoot,
       preferInstalled: false,
@@ -76,7 +72,6 @@ export async function probeCodexNativeAuth(params: {
       (line.startsWith("Logged in using an API key - ") || line.startsWith("API key configured - ")
         ? "api-key"
         : OPENAI_LOGIN_MODES[line]);
-    // Workload identity and Bedrock logins do not authorize an OpenAI route.
     return mode
       ? {
           apiKey: "codex-app-server",

@@ -47,7 +47,6 @@ export function registerGatewayCronStartupTests(
     await callerWork.drain();
     startup.resolve();
 
-    // The hook's observation comes last only after scheduler startup completes.
     await waitForFast(() => expect(observed).toEqual([undefined, "started", undefined]));
     expect(cron.cronReconciliation.arm).toHaveBeenCalledWith({
       reason: "startup",

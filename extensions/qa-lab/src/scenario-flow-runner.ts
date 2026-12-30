@@ -36,6 +36,8 @@ const qaFlowImportLoaders: Record<string, QaFlowImportLoader> = {
     import("./live-transports/matrix/scenarios/scenario-runtime-allowbots.js"),
   "./live-transports/matrix/scenarios/scenario-runtime-approval.js": () =>
     import("./live-transports/matrix/scenarios/scenario-runtime-approval.js"),
+  "./live-transports/matrix/scenarios/scenario-runtime-cli-room-lifecycle-proof.js": () =>
+    import("./live-transports/matrix/scenarios/scenario-runtime-cli-room-lifecycle-proof.js"),
   "./live-transports/matrix/scenarios/scenario-runtime-config.js": () =>
     import("./live-transports/matrix/scenarios/scenario-runtime-config.js"),
   "./live-transports/matrix/scenarios/scenario-runtime-dm.js": () =>
@@ -62,6 +64,8 @@ const qaFlowImportLoaders: Record<string, QaFlowImportLoader> = {
     import("./live-transports/matrix/scenarios/scenario-runtime-media.js"),
   "./live-transports/matrix/scenarios/scenario-runtime-message-actions.js": () =>
     import("./live-transports/matrix/scenarios/scenario-runtime-message-actions.js"),
+  "./live-transports/matrix/scenarios/scenario-runtime-read-pagination.js": () =>
+    import("./live-transports/matrix/scenarios/scenario-runtime-read-pagination.js"),
   "./voice-preflight.fixture.js": () => import("./voice-preflight.fixture.js"),
   "./live-transports/matrix/scenarios/scenario-runtime-policy.js": () =>
     import("./live-transports/matrix/scenarios/scenario-runtime-policy.js"),
@@ -312,7 +316,6 @@ async function runFlowAction(
           ? action.args
           : [];
     const args = await Promise.all(inputs.map((entry) => resolveValue(entry, api, vars)));
-    // Value resolution may cross the deadline, so fence every callable at invocation time.
     throwIfFlowAborted(api, options);
     const restart = options.restart;
     if (
@@ -327,7 +330,6 @@ async function runFlowAction(
       isPlainObject(result) &&
       result.hasPendingCodeModeWait === true
     ) {
-      // A successful observation proves model output, not that a later checkpoint is pending.
       restart.turn = "session-model-output";
     }
     if (typeof action.saveAs === "string" && action.saveAs.trim()) {
@@ -442,7 +444,6 @@ async function runFlowAction(
       }
     } finally {
       if (tryAction.finally) {
-        // Keep this view local to finally; normal actions retain their scenario signal.
         await runFlowActions(tryAction.finally, options.cleanupApi ?? api, vars, {
           ...options,
           allowAfterAbort: true,

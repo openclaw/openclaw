@@ -1,4 +1,3 @@
-/** Module-level session MCP runtime manager entry APIs. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { getBoundLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
@@ -63,10 +62,6 @@ export function acquireSessionMcpRuntime(
   return acquireManagedRuntime((manager) => manager.acquire(params));
 }
 
-/**
- * Requester-scoped MCP runtime only (no static partition).
- * Shared-thread harnesses use this so static MCP stays harness-native.
- */
 export function acquireRequesterScopedMcpRuntime(
   params: Parameters<SessionMcpRuntimeManager["acquireRequesterScoped"]>[0],
 ): Promise<RequesterScopedMcpRuntimeHandle | undefined> {
@@ -84,7 +79,6 @@ export function getAdvertisedScopedMcpCatalog(sessionId: string): McpToolCatalog
   return peekSessionMcpRuntimeManager()?.getAdvertisedScopedCatalog(sessionId) ?? null;
 }
 
-/** Looks up an existing session MCP runtime without creating it or connecting transports. */
 export function peekSessionMcpRuntime(params: {
   sessionId?: string | null;
   sessionKey?: string | null;
@@ -117,7 +111,6 @@ export async function retireSessionMcpRuntime(params: {
       params.preserveActiveLeases === true &&
       manager.deferRetirement(sessionId, { retainAcrossReuse: params.retainAcrossReuse })
     ) {
-      // The lifecycle owner checks every partition and preserves required retirement.
       await manager.completeDeferredRetirement(sessionId);
     } else {
       await manager.disposeSession(sessionId);

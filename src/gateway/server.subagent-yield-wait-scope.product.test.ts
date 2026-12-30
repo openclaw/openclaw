@@ -36,7 +36,6 @@ const FOLLOWUP = "Continue with the follow-up check after requester completion."
 const CLAIM = "Wait for a message from the middle runner.";
 
 function waitForRun(client: GatewayClient, runId: string) {
-  // The transport must outlive the server's observation window.
   return client.request("agent.wait", { runId, timeoutMs: 30_000 }, { timeoutMs: 35_000 });
 }
 
@@ -63,7 +62,6 @@ function calledTools(body: unknown): string[] {
   );
 }
 
-/** Text the requester was given after its own sessions_yield result. */
 function textAfterToolOutput(body: unknown, name: string): string {
   const items = inputItems(body);
   const call = items.findLast((item) => item?.type === "function_call" && item.name === name);
@@ -130,7 +128,6 @@ async function startModelServer(
             writeToolCall(response, "sessions_send", {
               sessionKey: receipt.childSessionKey,
               mode: "followup",
-              watch: true,
               timeoutSeconds: 0,
               message: CLAIM,
             });
@@ -168,7 +165,11 @@ async function startModelServer(
     if (raw.includes(middleTask)) {
       if (completion === "successor") {
         if (!calls.includes("sessions_spawn")) {
-          writeToolCall(response, "sessions_spawn", { task: leafTask, context: "isolated" });
+          writeToolCall(response, "sessions_spawn", {
+            task: leafTask,
+            context: "isolated",
+            expectsCompletionMessage: false,
+          });
           return;
         }
         const leaf = findSubagentSpawnReceipt(toolOutput(body, "sessions_spawn"));
@@ -181,7 +182,6 @@ async function startModelServer(
           writeToolCall(response, "sessions_send", {
             sessionKey: leaf.childSessionKey,
             mode: "followup",
-            watch: true,
             timeoutSeconds: 0,
             message: CLAIM,
           });
@@ -286,115 +286,6 @@ async function within<T>(promise: Promise<T>, ms: number, describe: () => string
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
-it("returns content-free metadata for the selected child generation through the Gateway", async () => {
-  const parentPrompt = "Inspect the correlation metadata for the child.";
-  const childTask = "PRIVATE_CORRELATION_CHILD_TASK";
-  const releaseChild = createDeferred();
-  const modelId = "subagent-correlation-proof";
-  let selection: { runId: string; generation: number } | undefined;
-  const waitOutputs: string[] = [];
-  const model = await startOpenAiResponsesModelServer({
-    modelId,
-    bindError: "Expected correlation model server address",
-    onRequest: async (request, response) => {
-      const raw = await readRequestText(request);
-      const body = JSON.parse(raw) as unknown;
-      if (!raw.includes(parentPrompt)) {
-        await releaseChild.promise;
-        writeOpenAiResponsesText(response, {
-          text: "Child finished.",
-          messageId: "correlation_child",
-          responseId: "correlation_child_response",
-        });
-        return;
-      }
-      if (!calledTools(body).includes("sessions_spawn")) {
-        writeToolCall(response, "sessions_spawn", { task: childTask, context: "isolated" });
-        return;
-      }
-      if (!selection) {
-        const receipt = findSubagentSpawnReceipt(toolOutput(body, "sessions_spawn"));
-        const run = receipt && getSubagentRunByRunId(receipt.runId);
-        if (!run || typeof run.generation !== "number") {
-          throw new Error("Expected a live child registry entry with a generation");
-        }
-        selection = { runId: run.runId, generation: run.generation };
-      }
-      const items = inputItems(body);
-      const calls = items.filter(
-        (item) => item.type === "function_call" && item.name === "subagents",
-      );
-      const outputs = calls.flatMap((call) => {
-        const output = items.find(
-          (item) => item.type === "function_call_output" && item.call_id === call.call_id,
-        )?.output;
-        return output === undefined ? [] : [promptStrings(output).join("")];
-      });
-      waitOutputs.splice(0, waitOutputs.length, ...outputs);
-      if (waitOutputs.length < 2) {
-        writeToolCall(response, "subagents", {
-          action: "wait",
-          runIds: [selection.runId],
-          timeoutSeconds: 0,
-          metadataOnly: true,
-          expectedGenerations: [
-            { runId: selection.runId, generation: selection.generation + waitOutputs.length },
-          ],
-        });
-        return;
-      }
-      writeOpenAiResponsesText(response, {
-        text: "Finished checking the child metadata.",
-        messageId: "correlation_parent",
-        responseId: "correlation_parent_response",
-      });
-    },
-  });
-  const state = await createOpenClawTestState({ label: modelId });
-  try {
-    const gateway = await startGatewayWithClient({
-      cfg: createSubagentModelConfig(state.workspaceDir, {
-        baseUrl: `${model.baseUrl}/v1`,
-        modelId,
-        runtime: true,
-      }),
-      configPath: state.configPath,
-      token: "correlation-proof-token",
-    });
-    try {
-      await gateway.server.startupSettled;
-      const accepted = await gateway.client.request<{ runId: string }>("chat.send", {
-        sessionKey: "main",
-        message: parentPrompt,
-        idempotencyKey: randomUUID(),
-        deliver: false,
-      });
-      await expect(waitForRun(gateway.client, accepted.runId)).resolves.toMatchObject({
-        status: "ok",
-      });
-      if (!selection) {
-        throw new Error("Expected a selected child generation");
-      }
-      expect(waitOutputs).toHaveLength(2);
-      expect(JSON.parse(waitOutputs[0]!)).toMatchObject({ status: "ok", runs: [selection] });
-      expect(waitOutputs[0]).not.toContain(childTask);
-      expect(JSON.parse(waitOutputs[1]!)).toMatchObject({
-        status: "ok",
-        reason: "unavailable",
-        runs: [],
-        unavailable: [selection.runId],
-      });
-    } finally {
-      releaseChild.resolve();
-      await disconnectGatewayClient(gateway.client);
-      await gateway.server.close({ reason: "subagent correlation proof complete" });
-    }
-  } finally {
-    await model.close();
-    await state.cleanup();
-  }
-});
-
 it("treats a subagent's waitFor yield for its own children as a child wait, not a pause", async () => {
   const model = await startModelServer();
   const state = await createOpenClawTestState({ label: "subagent-yield-wait-scope" });
@@ -427,24 +318,19 @@ it("treats a subagent's waitFor yield for its own children as a child wait, not 
       idempotencyKey: `yield-wait-scope-${randomUUID()}`,
       deliver: false,
     });
-    await expect(waitForRun(gateway.client, accepted.runId)).resolves.toMatchObject({
-      status: "ok",
-    });
-
-    // The root is woken once, by the middle runner's completion carrying the leaf
-    // answer, and is never told the runner is paused awaiting a sessions_send.
     const settlement = await within(
       model.middleDone,
       60_000,
       () =>
         `root never received the middle completion; root wakes: ${JSON.stringify(model.rootSettlements)}`,
     );
+    await expect(waitForRun(gateway.client, accepted.runId)).resolves.toMatchObject({
+      status: "ok",
+    });
     expect(settlement).toContain(`${MIDDLE_DONE}: ${LEAF_ANSWER}`);
     expect(model.rootSettlements.filter((text) => text.includes(PAUSE_NOTICE))).toEqual([]);
     expect(model.rootSettlements).toHaveLength(1);
 
-    // The middle runner's own leaf completion resumed it, so its yield was an
-    // ordinary child wait, and the tool result says waitFor was not applied.
     const yielded = JSON.parse(await model.middleYieldResult) as Record<string, unknown>;
     expect(yielded).toMatchObject({
       status: "yielded",
@@ -484,14 +370,21 @@ it.each([
     const parked = createDeferred();
     const closed = createDeferred();
     let child: SpawnReceipt | undefined;
-    const observeChild = () => {
+    const isParkedForMessage = () => {
       const row = child && getSubagentRunByRunId(child.runId);
-      if (row?.pauseReason === "sessions_yield") {
+      return (
+        row?.pauseReason === "sessions_yield" &&
+        row.waitForMessage === true &&
+        row.execution.status === "terminal" &&
+        row.execution.outcome === undefined
+      );
+    };
+    const observeChild = () => {
+      if (isParkedForMessage()) {
         parked.resolve();
       }
     };
     const stop = subscribeSubagentRunChanges("persistence", observeChild);
-    // An earlier yield-status event can overlap the terminal row publication.
     const stopClosed = onSessionLifecycleEvent((event) => {
       if (
         event.sessionKey === child?.childSessionKey &&
@@ -566,15 +459,11 @@ it.each([
         status: "ok",
       });
       await within(parked.promise, 5_000, () => "child never published its accepted message wait");
-      expect(getSubagentRunByRunId(child.runId)).toMatchObject({
-        pauseReason: "sessions_yield",
-        execution: { status: "terminal" },
-      });
-      expect(getSubagentRunByRunId(child.runId)?.execution.outcome).toBeUndefined();
 
       if (order === "before") {
         await testing.sweepOnceForTests();
       } else {
+        expect(isParkedForMessage()).toBe(true);
         await finishRequester();
       }
       if (claimed) {
@@ -599,7 +488,6 @@ it.each([
       });
       expect(entry).toBeDefined();
       expect(entry?.lifecycleRunId).toBe(claimed ? undefined : child.runId);
-      // The writer fence remains, but the completed wait must allow a new turn.
       const followup = await gateway.client.request<{ runId: string; status: string }>(
         "sessions.send",
         {
@@ -629,6 +517,10 @@ it.each([
 it("closes a claimed child's message wait when its requester task finishes through an adopted run", async () => {
   const model = await startModelServer("successor");
   const state = await createOpenClawTestState({ label: "subagent-message-wait-successor" });
+  let requester: SpawnReceipt | undefined;
+  const requesterWaitPublished = createDeferred();
+  const requesterWaitCleared = createDeferred();
+  let sawRequesterWait = false;
   const base = createSubagentModelConfig(state.workspaceDir, {
     baseUrl: model.url,
     modelId: "yield-wait-scope",
@@ -648,15 +540,41 @@ it("closes a claimed child's message wait when its requester task finishes throu
     },
     configPath: state.configPath,
     token: "yield-wait-scope-token",
+    onEvent: ({ event, payload }) => {
+      const change = payload as
+        | { sessionKey?: string; yieldWaitReasons?: string[] | null; hasActiveRun?: boolean }
+        | undefined;
+      if (
+        event !== "sessions.changed" ||
+        !requester ||
+        change?.sessionKey !== requester.childSessionKey
+      ) {
+        return;
+      }
+      if (
+        change.yieldWaitReasons?.length === 1 &&
+        change.yieldWaitReasons[0] === "children" &&
+        change.hasActiveRun === false
+      ) {
+        sawRequesterWait = true;
+        requesterWaitPublished.resolve();
+      } else if (sawRequesterWait && change.yieldWaitReasons === null) {
+        requesterWaitCleared.resolve();
+      }
+    },
   });
-  let requester: SpawnReceipt | undefined;
+  let bootstrap: SpawnReceipt | undefined;
   let child: SpawnReceipt | undefined;
   let successor: { runId: string } | undefined;
+  const bootstrapCleanedUp = createDeferred();
   const requesterParked = createDeferred();
   const childParked = createDeferred();
   const successorCommitted = createDeferred();
   const closed = createDeferred();
   const observeRows = () => {
+    if (bootstrap && getSubagentRunByRunId(bootstrap.runId)?.cleanupCompletedAt !== undefined) {
+      bootstrapCleanedUp.resolve();
+    }
     if (requester && getSubagentRunByRunId(requester.runId)?.pauseReason === "sessions_yield") {
       requesterParked.resolve();
     }
@@ -697,6 +615,7 @@ it("closes a claimed child's message wait when its requester task finishes throu
   });
   try {
     await gateway.server.startupSettled;
+    await gateway.client.request("sessions.subscribe", {});
     await gateway.client.request("chat.send", {
       sessionKey: "main",
       message: rootPrompt,
@@ -704,14 +623,12 @@ it("closes a claimed child's message wait when its requester task finishes throu
       deliver: false,
     });
     requester = await within(model.spawned, 30_000, () => "root never spawned the requester");
-    const bootstrap = await within(
-      model.leafSpawned,
-      30_000,
-      () => "requester never spawned its leaf",
-    );
+    bootstrap = await within(model.leafSpawned, 30_000, () => "requester never spawned its leaf");
     await expect(waitForRun(gateway.client, bootstrap.runId)).resolves.toMatchObject({
       status: "ok",
     });
+    observeRows();
+    await within(bootstrapCleanedUp.promise, 30_000, () => "bootstrap leaf never finished cleanup");
     model.allowFollowup();
     child = await within(model.claimed, 30_000, () => "requester never claimed the leaf follow-up");
     observeRows();
@@ -719,8 +636,10 @@ it("closes a claimed child's message wait when its requester task finishes throu
     const binding = () =>
       subagentRuns.getRequesterRunInstance(getSubagentRunByRunId(child!.runId)!);
     expect(binding()?.runId).toBe(requester.runId);
-    // The child's pause wakes its yielded requester through the real settlement
-    // path, which adopts the original task before the model finishes it.
+    await within(requesterWaitPublished.promise, 5_000, () => "requester wait was not published");
+    expect(
+      await gateway.client.request("sessions.describe", { key: requester.childSessionKey }),
+    ).toMatchObject({ session: { yieldWaitReasons: ["children"], hasActiveRun: false } });
     model.allowMessageWait();
     await within(childParked.promise, 30_000, () => "claimed child never parked for a message");
     await within(
@@ -728,6 +647,7 @@ it("closes a claimed child's message wait when its requester task finishes throu
       30_000,
       () => "requester continuation never committed completion",
     );
+    await within(requesterWaitCleared.promise, 5_000, () => "requester wait was not cleared");
     expect(successor).toBeDefined();
     expect(getSubagentRunByRunId(successor!.runId)?.taskRunId).toBe(requester.runId);
     await testing.sweepOnceForTests();

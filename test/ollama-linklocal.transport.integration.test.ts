@@ -1,5 +1,3 @@
-// The real guard admits DNS answers before this Mac topology fixture maps the
-// transport onto loopback. This proves HTTP behavior, not native Podman routing.
 import type { LookupAddress } from "node:dns";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -43,8 +41,6 @@ vi.mock("../src/infra/net/runtime-fetch.js", async (importOriginal) => {
     ) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       fixture.attempts.push(url.toString());
-      // DNS policy and final authority run before replacing the unavailable
-      // Podman route with a real HTTP connection on this Mac.
       const { dispatcher: _dispatcher, ...requestInit } = init ?? {};
       return await fetch(`${fixture.transportBase}${url.pathname}${url.search}`, requestInit);
     },

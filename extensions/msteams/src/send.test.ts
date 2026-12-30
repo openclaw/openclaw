@@ -21,7 +21,7 @@ const mockState = vi.hoisted(() => ({
   loadOutboundMediaFromUrl: vi.fn(),
   resolveMSTeamsSendContext: vi.fn(),
   requiresFileConsent: vi.fn(),
-  prepareFileConsentActivityFs: vi.fn(),
+  prepareFileConsentActivity: vi.fn(),
   setPendingUploadActivityIdFs: vi.fn(),
   extractFilename: vi.fn(async () => "fallback.bin"),
   sendMSTeamsMessages: vi.fn<typeof import("./messenger.js").sendMSTeamsMessages>(),
@@ -44,7 +44,7 @@ vi.mock("./send-context.js", () => ({
 vi.mock("./file-consent-helpers.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./file-consent-helpers.js")>()),
   requiresFileConsent: mockState.requiresFileConsent,
-  prepareFileConsentActivityFs: mockState.prepareFileConsentActivityFs,
+  prepareFileConsentActivity: mockState.prepareFileConsentActivity,
 }));
 
 vi.mock("./pending-uploads-fs.js", () => ({
@@ -151,7 +151,7 @@ describe("sendMessageMSTeams", () => {
       const failure = new Error(outcome);
       mockPdf();
       mockState.requiresFileConsent.mockReturnValue(true);
-      mockState.prepareFileConsentActivityFs.mockResolvedValue({
+      mockState.prepareFileConsentActivity.mockResolvedValue({
         activity: { type: "message", attachments: [] },
         uploadId: "pending-file",
       });

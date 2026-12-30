@@ -1,8 +1,3 @@
-/**
- * Sandbox media path resolution helpers.
- *
- * Bridges media references through sandbox filesystems while enforcing workspace-only boundaries when required.
- */
 import path from "node:path";
 import { safeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import { isPathInside } from "../infra/path-guards.js";
@@ -50,7 +45,6 @@ export async function resolveSandboxedBridgeMediaPath(params: {
     ? undefined
     : params.sandbox.stagedMediaPaths?.get(filePath);
   if (stagedMediaPath) {
-    // A real workspace entry remains authoritative over the producer's staged alias.
     const directStat = await params.sandbox.bridge.stat({
       filePath,
       cwd: params.sandbox.root,

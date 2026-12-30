@@ -1,4 +1,3 @@
-/** Builds non-sensitive, client-useful classification facts for Gateway session rows. */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -20,7 +19,6 @@ import {
 } from "../sessions/session-key-utils.js";
 import { isReservedGitHubPublicationSessionKey } from "../shared/session-list-visibility.js";
 
-/** Presentation only: new custody has a creation stamp; deployed rows have reserved keys. */
 export function isGitHubPublicationTaskSession(
   key: string,
   entry?: { createdVia?: string; createdSurface?: string; parentSessionKey?: string },
@@ -52,8 +50,6 @@ type GatewaySessionClassification = {
   peerKind?: SessionPeerKind;
   isMain: boolean;
   isDock: boolean;
-  // Classification only: this does not change session visibility, sharing,
-  // retention, or authorization semantics.
   isBackground: boolean;
 };
 
@@ -82,10 +78,6 @@ function classifyRest(rest: string): SessionClassification {
   );
 }
 
-/**
- * Derive portable facts without exposing peer ids, transcript text, absolute
- * paths, or other data that is not already a session-list field.
- */
 export function sessionClassificationForRow(
   cfg: OpenClawConfig,
   key: string,

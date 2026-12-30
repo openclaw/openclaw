@@ -143,8 +143,6 @@ export async function runAdversarialReloadHandoff(params: {
     });
     const afterHandoff = jsonTool("after_handoff", { continued: true });
     const after = vi.spyOn(afterHandoff, "execute").mockImplementation(async () => {
-      // Terminate an observed stale continuation so the regression fails on the
-      // forbidden invocation itself, never on a pending-work timeout.
       runAbort.abort(SESSIONS_YIELD_ABORT_REASON);
       return jsonResult({ continued: true });
     });
@@ -168,7 +166,6 @@ export async function runAdversarialReloadHandoff(params: {
         if (++modelRequests > 3) {
           throw new Error("old run kept requesting tools");
         }
-        // This provider never returns a final answer, including after tool errors.
         return reply(
           makeAssistantMessage(
             modelRequests > (outcome === "code mode" ? 1 : 2)
@@ -191,7 +188,6 @@ export async function runAdversarialReloadHandoff(params: {
     });
     const onAbort = () => agent.abort(runAbort.signal.reason);
     runAbort.signal.addEventListener("abort", onAbort, { once: true });
-    // The pre-fix runner only interrupts at this checkpoint, after guest execution.
     const unsubscribe = agent.subscribe((event) => {
       if (event.type === "turn_end" && order.includes("yield") && !runAbort.signal.aborted) {
         runAbort.abort(SESSIONS_YIELD_ABORT_REASON);

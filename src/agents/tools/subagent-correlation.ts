@@ -1,64 +1,65 @@
-import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
+import { resolvePhysicalSessionStorePath } from "../../config/sessions/session-store-path.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { getSystemEventStorePath } from "../../infra/system-event-ownership.js";
+import type { SubagentListReadContext } from "../subagents/registry/subagent-list.js";
 
-/** Recorded facts only; callers must apply the existing controller scope first. */
-export function projectSubagentCorrelation(run: SubagentRunRecord) {
+/** Parent turn facts belong to the requester, even if another controller can list the run. */
+export function projectSubagentCorrelation(params: {
+  view: SubagentListReadContext["view"];
+  sessionKey: string;
+  agentId: string;
+  config: OpenClawConfig;
+  runId: string;
+  expectedGeneration?: number;
+  expectedRearmGeneration?: number;
+}) {
+  const { view, sessionKey, agentId } = params;
+  const storePath =
+    getSystemEventStorePath(sessionKey, agentId) ??
+    resolvePhysicalSessionStorePath({ sessionKey, agentId }, params.config);
+  const visible = new Map(
+    [...view.active, ...view.recent]
+      .filter(
+        (run) =>
+          run.requesterSessionKey === sessionKey &&
+          run.requesterAgentId === agentId &&
+          run.requesterStorePath === storePath,
+      )
+      .map((run) => [run.runId, run]),
+  );
+  const run = visible.get(params.runId);
+  if (
+    !run ||
+    (params.expectedGeneration !== undefined && run.generation !== params.expectedGeneration) ||
+    (params.expectedRearmGeneration !== undefined &&
+      run.requesterSettleWake?.rearmGeneration !== params.expectedRearmGeneration)
+  ) {
+    return undefined;
+  }
+  // A partial batch would imply a different set of completions.
+  const visibleBatch = (ids?: string[]) =>
+    ids?.includes(run.runId) && ids.every((id) => visible.has(id)) ? ids.slice() : undefined;
   const wake = run.requesterSettleWake;
   const delivery = run.delivery;
-  const custody = delivery?.requesterDelivery;
-  const visibleFinal = delivery?.requesterVisibleFinal;
+  const final = delivery?.requesterVisibleFinal;
+  const finalBatch = visibleBatch(final?.batchRunIds);
   return {
     runId: run.runId,
-    taskRunId: run.taskRunId,
-    childSessionKey: run.childSessionKey,
-    requesterSessionKey: run.requesterSessionKey,
-    requesterTurnRunId: run.requesterTurnRunId,
-    controllerSessionKey: run.controllerSessionKey,
     generation: run.generation,
-    status: run.pauseReason === "sessions_yield" ? "waiting" : run.execution.status,
-    outcome: run.execution.outcome?.status,
-    expectsCompletionMessage: run.expectsCompletionMessage,
+    requesterTurnRunId: run.requesterTurnRunId,
     wake: wake && {
-      status: wake.status,
       requesterRunId: wake.requesterRunId,
-      batchRunIds: wake.batchRunIds?.slice(),
       rearmGeneration: wake.rearmGeneration,
-      // Admission policy, not evidence that an original final is still owed.
-      yieldedFinalDeliverable: wake.yieldedFinalDeliverable,
+      batchRunIds: visibleBatch(wake.batchRunIds),
     },
     delivery: delivery && {
       status: delivery.status,
-      disposition: delivery.disposition,
-      generation: delivery.generation,
-      requesterDelivery: custody && {
-        state: custody.state,
-        runId: custody.runId,
-        at: custody.at,
-        blockingRunId: custody.blockingRunId,
-      },
-      requesterVisibleFinal: visibleFinal && {
-        requesterTurnRunId: visibleFinal.requesterTurnRunId,
-        batchRunIds: visibleFinal.batchRunIds.slice(),
-      },
+      requesterDelivery: delivery.requesterDelivery && { state: delivery.requesterDelivery.state },
+      requesterVisibleFinal: final &&
+        finalBatch && {
+          requesterTurnRunId: final.requesterTurnRunId,
+          batchRunIds: finalBatch,
+        },
     },
   };
-}
-
-export type SubagentCorrelationSelection = {
-  runId: string;
-  generation: number;
-  rearmGeneration?: number;
-};
-
-/** Expected identities narrow a read; they never establish visibility or authority. */
-export function matchesSubagentCorrelationSelection(
-  run: SubagentRunRecord,
-  expected: SubagentCorrelationSelection | undefined,
-): boolean {
-  return (
-    !expected ||
-    (run.runId === expected.runId &&
-      run.generation === expected.generation &&
-      (expected.rearmGeneration === undefined ||
-        run.requesterSettleWake?.rearmGeneration === expected.rearmGeneration))
-  );
 }

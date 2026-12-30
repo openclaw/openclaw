@@ -1,5 +1,3 @@
-// Run inside an isolated Linux network namespace with a supported Node runtime:
-// node scripts/bench-plugin-registration.mts <baseline-entry> <candidate-entry> <plugin-id> <baseline-root> <candidate-root> [runs]
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";

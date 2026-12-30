@@ -16,7 +16,6 @@ function isSourceArtifactOwnership(value: unknown): value is SourceArtifactOwner
   return isRecord(value) && typeof value.withDistArtifactOwnership === "function";
 }
 
-/** Complete source-install artifacts before the target loads plugin configuration. */
 export async function completeSourceUpdateRuntime(params: {
   root: string;
   timeoutMs: number;
@@ -74,7 +73,6 @@ export async function completeSourceUpdateRuntime(params: {
               publicationFailures.push(error);
             }
             try {
-              // Publication has settled rollback and released its temporary authority.
               lease.renew?.();
             } catch (error) {
               if (!publicationFailures.includes(error)) {

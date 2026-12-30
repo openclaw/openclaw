@@ -67,8 +67,6 @@ export type BeamPublicationOperations = {
 
 type PublishReceipt = { fingerprint: string; result: BeamPublishHead };
 
-/** The receiver records acceptance and its receipt as one commit. A replay never
- * re-creates deleted content or refreshes the current publication's retention. */
 export const executeBeamPublication: PluginStateOperationHandler<BeamPublicationOperations> = (
   command,
   tx,
@@ -108,8 +106,6 @@ export const executeBeamPublication: PluginStateOperationHandler<BeamPublication
     }
     return {
       ...prior.result,
-      // The bytes and revision in the original receipt remain stable. A stale receipt
-      // cannot advertise permission to release a newer revision or an already released row.
       publisherProfileId:
         !existing?.handoffId && existing?.revision === prior.result.revision
           ? existing?.publisherProfileId
@@ -123,8 +119,6 @@ export const executeBeamPublication: PluginStateOperationHandler<BeamPublication
   if (row ? ifMatch !== snapshotRevision(row, currentDigest!) : ifMatch !== null) {
     return "revision_changed";
   }
-  // Replay consumes no extra slot. A restricted publisher cannot fill the shared receipt store
-  // by repeatedly publishing one unchanged snapshot with new request IDs.
   const guestKey =
     publisher.kind === "guest"
       ? "guest:" + createHash("sha256").update(publisher.profileId).digest("hex")
@@ -160,7 +154,6 @@ export const executeBeamPublication: PluginStateOperationHandler<BeamPublication
     if (typeof written !== "object" || written.kind !== "published") {
       return "released";
     }
-    // Publish the media and its owning snapshot together. An unsuccessful write leaves neither visible.
     if (input.image) {
       tx.set(2, upload.beamId, input.image);
     } else if (row?.presentationDigest) {
@@ -229,8 +222,6 @@ function releasePublication(
   if (input.digest !== digest || input.revision !== snapshotRevision(row, digest)) {
     return "revision_changed";
   }
-  // The current transaction API exposes expiry only with entries(). Read that metadata
-  // after keyed admission so a refused or replayed release never loads other transcripts.
   const snapshot = tx.entries<BeamStoredSession>(0).find((entry) => entry.key === input.beamId);
   if (!snapshot) {
     return "expired";
@@ -240,7 +231,6 @@ function releasePublication(
     handoffId: input.publicationGeneration,
     releaseReceipt: { requestId: input.requestId, revision: input.revision, digest },
   };
-  // Both API versions must see one release, but only the snapshot store retains transcript bytes.
   const { items: _items, packetText: _packet, presentationDigest: _image, ...ownership } = released;
   tx.set(1, input.beamId, ownership);
   tx.set(

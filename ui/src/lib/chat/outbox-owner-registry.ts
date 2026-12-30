@@ -5,7 +5,6 @@ import type { ChatQueueItem } from "./chat-types.ts";
 import type { StoredChatOutboxScope } from "./outbox-store-scope.ts";
 import type { ChatComposerScope } from "./outbox-store.ts";
 
-// Presentation can consult the existing owner without loading the chat send graph.
 export const chatOutboxAttentionOwners = new Map<
   string,
   {
@@ -37,7 +36,6 @@ export function subscribeChatOutboxAttentionChanges(listener: (ownerKey: string)
 }
 
 export function notifyChatOutboxAttentionChanges(ownerKey: string): void {
-  // Live overlays do not change storage; storage events would reenter the owner's publication.
   notifyListeners(attentionListeners, ownerKey, (error) =>
     console.error("[openclaw] chat outbox attention listener failed", error),
   );

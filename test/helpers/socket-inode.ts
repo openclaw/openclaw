@@ -2,10 +2,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync } from "node:fs";
 import path from "node:path";
 
-/** Create a real, non-listening socket inode in a caller-owned temporary directory. */
 export function createSocketInode(directory: string, name: string): string {
-  // Bind relative to the child's cwd: the absolute workspace/TMPDIR path can exceed
-  // sockaddr_un. Exit without server.close(), which would unlink the inode under test.
   const result = spawnSync(
     process.execPath,
     [

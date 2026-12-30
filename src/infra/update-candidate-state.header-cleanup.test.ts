@@ -29,13 +29,11 @@ it.each(["versions", "snapshot", "strict", "read-error"] as const)(
     const db = openNodeSqliteDatabase(source);
     db.exec("PRAGMA journal_mode=WAL; PRAGMA user_version=7;");
     db.close();
-    // Closed WAL mode without sidecars forces private preparation even without preservation.
     expect(fs.existsSync(`${source}-wal`)).toBe(false);
     expect(fs.existsSync(`${source}-shm`)).toBe(false);
     const before = fs.readFileSync(source);
     const input = createStateSnapshotInput(root, stateDir, stagingRoot);
     const inventory = await readUpdateCandidateStateInventoryInProcess(input);
-    // Inventory must preserve the source family before the later header inspection.
     expect(fs.existsSync(`${source}-wal`)).toBe(false);
     expect(fs.existsSync(`${source}-shm`)).toBe(false);
     const logger = logging.getChildLogger({ subsystem: "infra/sqlite-snapshot" });

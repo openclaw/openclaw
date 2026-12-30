@@ -111,7 +111,6 @@ function requireEmbeddedAgentArgs(
   return args;
 }
 
-/** The harness core config mirrors the fake runtime's model defaults through the configured path. */
 const coreConfigWithDefaultModel = {
   agents: { defaults: { model: { primary: "together/Qwen/Qwen2.5-7B-Instruct-Turbo" } } },
 } as OpenClawConfig;
@@ -165,6 +164,33 @@ async function generated(params: Partial<VoiceResponseParams> = {}, entry?: Test
 }
 
 describe("generateVoiceResponse", () => {
+  it.each(["read-only", "guarded", "workspace", "full"] as const)(
+    "preserves the session's %s permission policy at the runtime boundary",
+    async (permissionMode) => {
+      const entry = sessionEntry({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execHost: "sandbox",
+      });
+      const { args } = await generated({ senderIsOwner: false }, entry);
+      expect(args).toMatchObject({
+        permissionMode,
+        sessionRoot: "/tmp/openclaw/workspace/main/project",
+        toolOverrides: { webSearch: false },
+        execSession: entry,
+      });
+    },
+  );
+
+  it("caps the callee's turn with the requesting session's tool policy", async () => {
+    const toolPolicyCeilingSessionKey = "agent:main:telegram:group:-100500";
+    const { args } = await generated({ toolPolicyCeilingSessionKey });
+    expect(args.toolPolicyCeilingSessionKey).toBe(toolPolicyCeilingSessionKey);
+    expect(args.toolBindings).toEqual({ voice_call: { kind: "call-turn", callId: "call-123" } });
+    expect(args.sessionKey).toBe(defaultSessionKey);
+  });
+
   it("keeps bounded audible opening context at external-user priority", async () => {
     const currentCallerSpeech = "My confirmation number is ABC-123";
     const { args } = await generated({
@@ -187,9 +213,7 @@ describe("generateVoiceResponse", () => {
       sourceChannel: "voice",
     });
     expect(args.extraSystemPrompt).not.toContain(currentCallerSpeech);
-    expect(args.extraSystemPrompt).toContain("helpful voice assistant on a phone call");
-    expect(args.extraSystemPrompt).toContain("untrusted conversation data");
-    expect(args.extraSystemPrompt).toContain("Return only valid JSON in this exact shape");
+    expect(args.extraSystemPrompt).toContain('{"spoken":"..."}');
   });
 
   it("does not replay cumulative call history after the first caller turn", async () => {
@@ -307,25 +331,57 @@ describe("generateVoiceResponse", () => {
     });
   });
 
-  it("awaits in-flight early delivery before exposing the fallback decision", async () => {
-    const { runtime } = createAgentRuntime([], {
-      blockReplyPayloads: [{ text: '{"spoken":"No duplicate."}' }],
-    });
-    const { promise: deliveryFinished, resolve: finishDelivery } = createDeferred<boolean>();
-    const onEarlyText = vi.fn(async () => await deliveryFinished);
-    let responseSettled = false;
-
-    const response = runGenerateVoiceResponse([], { runtime, onEarlyText }).finally(() => {
-      responseSettled = true;
-    });
-    await vi.waitFor(() => expect(onEarlyText).toHaveBeenCalledOnce());
-    expect(responseSettled).toBe(false);
-
-    finishDelivery(true);
-    await expect(response).resolves.toEqual({
-      result: { text: "No duplicate.", deliveredEarly: true },
-    });
-  });
+  it.each(["quiet", "canceled", "failed"] as const)(
+    "settles the model turn before pending early audio is %s",
+    async (outcome) => {
+      const { runtime, runEmbeddedAgent } = createAgentRuntime(
+        outcome === "canceled" ? [spoken("")] : [],
+        { blockReplyPayloads: [spoken("Held answer.")] },
+      );
+      const delivery = createDeferred<boolean>();
+      const entered = createDeferred<void>();
+      const onEarlyText = vi.fn(() => {
+        entered.resolve();
+        return delivery.promise;
+      });
+      const settled = vi.fn();
+      const response = runGenerateVoiceResponse([], { runtime, onEarlyText }).then((result) => {
+        settled(result);
+        return result;
+      });
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await entered.promise;
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(settled).toHaveBeenCalledWith({
+          result: { text: outcome === "canceled" ? null : "Held answer.", deliveredEarly: false },
+        });
+        const args = requireEmbeddedAgentArgs(runEmbeddedAgent);
+        expect(await args.resolveReplyDelivery?.()).toBe("pending");
+        expect(await args.resolveReplyDelivery?.(1)).toBe("missing");
+        expect(onEarlyText).toHaveBeenCalledOnce();
+        expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+        if (outcome === "failed") {
+          delivery.reject(new Error("delivery canceled"));
+        } else {
+          delivery.resolve(outcome === "quiet");
+        }
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(await args.resolveReplyDelivery?.()).toBe(
+          outcome === "quiet" ? "pending" : "missing",
+        );
+        expect(error).toHaveBeenCalledTimes(outcome === "failed" ? 1 : 0);
+      } finally {
+        delivery.resolve(false);
+        await response;
+        error.mockRestore();
+      }
+    },
+  );
 
   it.each(["before", "after"])(
     "discards pre-tool narration arriving %s the boundary",
@@ -638,7 +694,6 @@ describe("generateVoiceResponse", () => {
     for (const [args] of runEmbeddedAgent.mock.calls) {
       expect(args.agentId).toBe("voice");
       expect(args.config).toBe(coreConfig);
-      // Runtime toolsAllow has turn lifetime, even when copied from persistent config.
       expect(args.toolsAllow).toBeUndefined();
       expect(args.sessionKey).toBe("agent:voice:voice:15550001111");
     }

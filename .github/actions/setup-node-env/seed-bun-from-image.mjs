@@ -5,10 +5,10 @@ import { chmod, mkdir, mkdtemp, open, readFile, rm, symlink, writeFile } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const version = "1.4.4";
+const version = "1.5.0";
 const archives = {
-  "linux-x64": "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c",
-  "linux-x64-baseline": "e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76",
+  "linux-x64": "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e",
+  "linux-x64-baseline": "95e57eecbe15d4570b0353bad0e9eee33656c8a4e533aee867781adbe2da701d",
 };
 
 async function optimizedSupported() {

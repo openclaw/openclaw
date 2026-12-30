@@ -1,4 +1,3 @@
-// Real official App and stdio MCP fixtures shared by conformance scenarios.
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -99,8 +98,6 @@ export function createMcpAppTeardownRecorder(proofDir: string, fixtureEventsPath
           diagnostics.push({ event, atMs: Date.now() });
         }
       };
-      // Sandbox startup can detach other frames. Only this initialized App's
-      // removal during the requested teardown establishes save-before-unmount.
       const onDetached = (frame: Frame) => {
         if (frame === app) {
           diagnostics.push({ event: "app-frame-detached", atMs: Date.now() });

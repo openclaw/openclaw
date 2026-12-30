@@ -9,7 +9,6 @@ import { makeCall } from "./realtime-call-control.test-helpers.js";
 import { startStaleCallReaper } from "./stale-call-reaper.js";
 
 async function waitForProofEvent<T>(promise: Promise<T>, label: string): Promise<T> {
-  // AbortSignal.timeout stays real while this suite fakes the global timer functions.
   const timeoutSignal = AbortSignal.timeout(1_000);
   return await new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(new Error(`timed out waiting for ${label}`));
@@ -142,7 +141,6 @@ describe("startStaleCallReaper", () => {
 
 it("keeps one Telnyx hangup in flight, then retries after the provider timeout", async () => {
   vi.useFakeTimers({
-    // Voice provider requests use buildTimeoutAbortSignal's setTimeout timer.
     toFake: ["performance", "Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"],
   });
   vi.setSystemTime(new Date("2026-07-15T12:00:00.000Z"));
@@ -202,8 +200,6 @@ it("keeps one Telnyx hangup in flight, then retries after the provider timeout",
       expect(firstOperation).toBeDefined();
       expect(endProviderCall(context, call.callId)).toBe(firstOperation);
 
-      // The next sweep coincides with the provider's 30s request timeout. It must
-      // not start another hangup before the first attempt has settled.
       await vi.advanceTimersByTimeAsync(30_000);
       expect(requestCount).toBe(1);
       expect(manager.endCall).toHaveBeenCalledTimes(1);

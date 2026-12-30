@@ -289,8 +289,6 @@ export async function migrateLegacyWebPush(params: {
       try {
         params.beforeVerify?.();
         await assertSourcesUnchanged(legacy.sources);
-        // Claim both sources before the database transaction. A legacy writer can no longer
-        // overwrite the retired paths after SQLite becomes canonical.
         await claimLegacyMigrationSourceClaims(legacy.sources, params.beforeClaim);
         claimed = legacy.sources.map(({ claim }) => claim);
       } catch (error) {

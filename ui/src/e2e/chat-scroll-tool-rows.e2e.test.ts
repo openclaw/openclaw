@@ -1,7 +1,10 @@
 import { webkit, type Browser, type BrowserContext } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { waitForTranscriptScrollIdle } from "./chat-flow.test-support.ts";
+import {
+  chatThreadDistanceFromBottom,
+  waitForTranscriptScrollIdle,
+} from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 let webkitBrowser: Browser;
@@ -16,7 +19,6 @@ const suite = createControlUiE2eSuite({
     },
   },
 });
-// Virtual-core defers its scroll corrections during iOS scrolling by user agent.
 const IPHONE_UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
 const topics = [
@@ -33,10 +35,6 @@ const prose = [
   "The output shows three independent stages: loading the configuration, preparing the workspace, and running the selected action.",
 ];
 
-/**
- * A long agent session: prose, tables and code between runs of settled tool calls, whose rows
- * are estimated far taller than they render.
- */
 function history() {
   const messages: Record<string, unknown>[] = [];
   const add = (role: string, content: unknown[], extra: Record<string, unknown> = {}) =>
@@ -103,6 +101,216 @@ function history() {
 type Sample = { top: number; blocks: Record<string, number> };
 
 suite.define(() => {
+  it("keeps the reading line covered through fast touch scrolling and reversals", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 390, height: 844 },
+        hasTouch: true,
+        isMobile: true,
+        userAgent: IPHONE_UA,
+      },
+      async ({ page }) => {
+        await installMockGateway(page, { historyMessages: history() });
+        await page.goto(suite.server.baseUrl + "chat");
+        const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+        await thread.getByText("Answer 280:", { exact: false }).waitFor();
+        await waitForTranscriptScrollIdle(thread);
+        const result = await thread.evaluate(async (element) => {
+          const touch = new Touch({ identifier: 2, target: element, clientX: 170, clientY: 350 });
+          const contact = (type: "touchstart" | "touchend") =>
+            element.dispatchEvent(
+              new TouchEvent(type, {
+                bubbles: true,
+                changedTouches: [touch],
+                touches: type === "touchstart" ? [touch] : [],
+              }),
+            );
+          const seen = new Set<string>();
+          let gaps = 0;
+          for (const delta of [-80, -180, -340, -560, 340, -420, 215, 400]) {
+            contact("touchstart");
+            for (let step = 0; step < 30; step++) {
+              if (step === 5) {
+                contact("touchend");
+              }
+              element.scrollTop += delta;
+              await new Promise<void>((resolve) => {
+                requestAnimationFrame(() => {
+                  const view = element.getBoundingClientRect();
+                  const row = document
+                    .elementsFromPoint(view.left + view.width / 2, view.top + view.height / 2)
+                    .find(
+                      (node) =>
+                        node.classList.contains("chat-virtual-row") &&
+                        getComputedStyle(node).opacity !== "0",
+                    );
+                  if (row) {
+                    seen.add(row.getAttribute("data-index") ?? "");
+                  } else {
+                    gaps++;
+                  }
+                  setTimeout(resolve, 0);
+                });
+              });
+            }
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, 300);
+            });
+          }
+          return { gaps, rows: seen.size };
+        });
+        expect(result.rows).toBeGreaterThan(30);
+        expect(result.gaps).toBe(0);
+      },
+    );
+  });
+
+  it.each([-1, 1])(
+    "keeps messages painted when native scrolling runs ahead of a busy page (%i)",
+    async (direction) => {
+      await suite.withPage(
+        { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+        async ({ page, context }) => {
+          await installMockGateway(page, { historyMessages: history() });
+          await page.goto(suite.server.baseUrl + "chat");
+          const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+          await thread.getByText("Answer 280:", { exact: false }).waitFor();
+          await thread.evaluate((element) => {
+            element.scrollTop = element.scrollHeight / 2;
+          });
+          await waitForTranscriptScrollIdle(thread);
+          const box = (await thread.boundingBox())!;
+          const column = (await thread.locator(".chat-virtual-sizer").boundingBox())!;
+          const footer = await page
+            .locator(".chat-pane-cache__pane--active .chat-footer")
+            .boundingBox();
+          const area = {
+            x: column.x,
+            y: box.y + 8,
+            width: column.width,
+            height: (footer?.y ?? box.y + box.height) - box.y - 16,
+          };
+          const before = await thread.evaluate((element) => element.scrollTop);
+
+          const scrolledTo = await thread.evaluate((element, distance) => {
+            window.addEventListener("scroll", (event) => event.stopImmediatePropagation(), true);
+            element.scrollTop += distance;
+            return element.scrollTop;
+          }, direction * 4000);
+          expect((scrolledTo - before) * direction).toBeGreaterThan(2000);
+          const painted = (await page.screenshot()).toString("base64");
+
+          const reader = await context.newPage();
+          const gap = await reader.evaluate(
+            async ({ data, clip }) => {
+              const image = new Image();
+              image.src = `data:image/png;base64,${data}`;
+              await image.decode();
+              const canvas = new OffscreenCanvas(clip.width, clip.height);
+              const canvasContext = canvas.getContext("2d")!;
+              canvasContext.drawImage(image, -clip.x, -clip.y);
+              const {
+                data: pixels,
+                width,
+                height,
+              } = canvasContext.getImageData(0, 0, canvas.width, canvas.height);
+              let empty = 0;
+              let longest = 0;
+              for (let y = 0; y < height; y++) {
+                const row = y * width * 4;
+                let ink = false;
+                for (let x = 4; x < width * 4 && !ink; x += 4) {
+                  ink = Math.abs(pixels[row + x]! - pixels[row + x - 4]!) > 12;
+                }
+                empty = ink ? 0 : empty + 1;
+                longest = Math.max(longest, empty);
+              }
+              return longest;
+            },
+            { data: painted, clip: area },
+          );
+          expect(gap, "Longest empty stretch in the message area").toBeLessThan(160);
+        },
+      );
+    },
+  );
+
+  it("stays responsive while scrolling slowly past rows it has not measured", async () => {
+    await suite.withPage({ viewport: { width: 1915, height: 950 } }, async ({ page }) => {
+      const run = { __openclaw: { runId: "long-run" } };
+      const steps = Array.from({ length: 600 }, (_, index) => [
+        {
+          ...run,
+          role: "assistant",
+          stopReason: "toolUse",
+          content: [
+            {
+              type: "text",
+              text: `Step ${index + 1}. ${index % 5 < 2 ? "The command completed." : `${prose[index % 3]} ${prose[3]!.slice(0, 40)}`}`,
+            },
+            { type: "toolCall", id: `call-${index}`, name: "exec", arguments: { command: "true" } },
+          ],
+        },
+        {
+          ...run,
+          role: "toolResult",
+          toolCallId: `call-${index}`,
+          toolName: "exec",
+          content: [{ type: "text", text: "exit 0" }],
+        },
+      ]).flat();
+      await installMockGateway(page, {
+        historyMessages: [
+          { role: "user", content: "Start the long run." },
+          ...steps,
+          { ...run, role: "assistant", stopReason: "stop", content: "The long run is complete." },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+      await thread.getByText("The long run is complete.").waitFor();
+      await thread.hover();
+      for (const position of [0.7, 0.65, 0.6, 0.55, 0.5, 0.45, 0.4]) {
+        await thread.evaluate((element, share) => {
+          element.scrollTop = element.scrollHeight * share;
+        }, position);
+        await page.waitForTimeout(500);
+        const reader = await thread.evaluateHandle((element) => {
+          const box = element.getBoundingClientRect();
+          return document
+            .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)!
+            .closest(".chat-virtual-row")!;
+        });
+        const readerTop = () => reader.evaluate((row) => row.getBoundingClientRect().top);
+        for (const delta of [-12, 12]) {
+          const before = await readerTop();
+          const wheels: Promise<void>[] = [];
+          for (let step = 0; step < 50; step++) {
+            wheels.push(page.mouse.wheel(0, delta));
+            await page.waitForTimeout(16);
+          }
+          const arrived = Promise.all([
+            ...wheels,
+            page.waitForFunction(
+              ({ row, from, direction }) =>
+                (from - row.getBoundingClientRect().top) * direction > 580,
+              { row: reader, from: before, direction: Math.sign(delta) },
+              { timeout: 5000 },
+            ),
+          ]).then(
+            () => true,
+            () => false,
+          );
+          const scrolled = await Promise.race([
+            arrived,
+            page.waitForTimeout(6000).then(() => false),
+          ]);
+          expect(scrolled, `Scrolling by ${delta} at ${position} of the transcript`).toBe(true);
+        }
+      }
+    });
+  });
+
   it.each([
     { edge: "before the reply", side: "top", inset: 2 },
     { edge: "inside the reply", side: "bottom", inset: 2 },
@@ -198,7 +406,6 @@ suite.define(() => {
   it.each(["chromium", "webkit"] as const)(
     "never moves visible text against an upward scroll (%s)",
     async (engine) => {
-      // WebKit runs at phone size with the momentum scrolling of a flick, one step per frame.
       const options = {
         viewport: engine === "webkit" ? { width: 390, height: 844 } : { width: 1280, height: 900 },
         hasTouch: engine === "webkit",
@@ -216,9 +423,11 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "chat");
         await page.getByText("Answer 280:", { exact: false }).waitFor();
         const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-        await page.waitForTimeout(1500);
-        // Record what each frame paints: every text block the reader can see, including the one
-        // the top edge cuts and rows painted at their slot outside the flow.
+        await thread.hover({ position: { x: engine === "webkit" ? 200 : 400, y: 250 } });
+        await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);
+        await waitForTranscriptScrollIdle(thread);
+        const start = await thread.evaluate((element) => element.scrollTop);
+        expect(start).toBeGreaterThan(5000);
         await thread.evaluate((element) => {
           const ids = new WeakMap<Element, string>();
           const state = { active: true, samples: [] as Sample[] };
@@ -226,6 +435,9 @@ suite.define(() => {
           const channel = new MessageChannel();
           channel.port1.addEventListener("message", () => {
             const view = element.getBoundingClientRect();
+            const footer = element.closest("openclaw-chat-pane")?.querySelector(".chat-footer");
+            const footerBox = footer?.getBoundingClientRect();
+            const footerTop = footerBox?.height ? footerBox.top : view.bottom;
             const blocks: Record<string, number> = {};
             for (const row of element.querySelectorAll<HTMLElement>(".chat-virtual-row")) {
               const style = getComputedStyle(row);
@@ -238,10 +450,50 @@ suite.define(() => {
               const selector = "p, li, pre, tr, h1, h2, h3, h4, .chat-tool-row";
               for (const block of row.querySelectorAll(selector)) {
                 const rect = block.getBoundingClientRect();
-                const visible =
+                let visible =
                   rect.height > 0 &&
                   rect.bottom > Math.max(view.top, box.top) &&
                   rect.top < Math.min(view.bottom, bottom);
+                if (visible && rect.bottom > footerTop) {
+                  visible = false;
+                  const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+                  const range = document.createRange();
+                  for (let text = texts.nextNode(); text && !visible; text = texts.nextNode()) {
+                    for (const word of (text.textContent ?? "").matchAll(/\S+/g)) {
+                      range.setStart(text, word.index);
+                      range.setEnd(text, word.index + word[0].length);
+                      visible = Array.from(range.getClientRects()).some((textRect) => {
+                        const left = Math.max(view.left, box.left, textRect.left);
+                        const right = Math.min(view.right, box.right, textRect.right);
+                        const top = Math.max(view.top, box.top, textRect.top);
+                        const end = Math.min(view.bottom, bottom, textRect.bottom);
+                        if (right <= left || end <= top) {
+                          return false;
+                        }
+                        const dx = Math.min(0.5, (right - left) / 2);
+                        const dy = Math.min(0.5, (end - top) / 2);
+                        return [left + dx, (left + right) / 2, right - dx].some((x) =>
+                          [top + dy, (top + end) / 2, end - dy].some((y) => {
+                            return !document.elementsFromPoint(x, y).some((candidate) => {
+                              if (!footer?.contains(candidate)) {
+                                return false;
+                              }
+                              const paint = getComputedStyle(candidate);
+                              return (
+                                paint.opacity !== "0" &&
+                                (paint.backgroundImage !== "none" ||
+                                  paint.backgroundColor !== "rgba(0, 0, 0, 0)")
+                              );
+                            });
+                          }),
+                        );
+                      });
+                      if (visible) {
+                        break;
+                      }
+                    }
+                  }
+                }
                 if (visible) {
                   let id = ids.get(block);
                   if (!id) {
@@ -260,11 +512,7 @@ suite.define(() => {
           channel.port1.start();
           requestAnimationFrame(() => channel.port2.postMessage(0));
         });
-        // Read slowly up from the end, then fast. Native scrolling clamps corrections at the
-        // transcript start, so the sweep stops well before it.
-        await thread.hover({ position: { x: engine === "webkit" ? 200 : 400, y: 250 } });
         if (engine === "webkit") {
-          // Repeated flicks: a dragged start, then decaying momentum, one step per frame.
           await thread.evaluate(async (element) => {
             const frame = () => new Promise(requestAnimationFrame);
             const end = Math.max(5000, element.scrollTop - 80_000);
@@ -280,12 +528,15 @@ suite.define(() => {
             }
           });
         } else {
-          for (const [delta, steps] of [
+          const wheelPhases = [
             [-180, 100],
             [-1100, 100],
-          ] as const) {
+          ] as const;
+          const travel = wheelPhases.reduce((total, [delta, steps]) => total - delta * steps, 0);
+          const end = Math.max(5000, start - travel);
+          for (const [delta, steps] of wheelPhases) {
             for (let step = 0; step < steps; step++) {
-              if ((await thread.evaluate((element) => element.scrollTop)) < 5000) {
+              if ((await thread.evaluate((element) => element.scrollTop)) <= end) {
                 break;
               }
               await page.mouse.wheel(0, delta);
@@ -304,7 +555,6 @@ suite.define(() => {
             const before = state.samples[index - 1]!.blocks;
             const after = state.samples[index]!.blocks;
             for (const key of Object.keys(before)) {
-              // Scrolling up moves content down; text moving up jumped against the scroll.
               if (key in after) {
                 against = Math.max(against, before[key]! - after[key]!);
               }
@@ -312,12 +562,18 @@ suite.define(() => {
           }
           return {
             against,
+            first: state.samples[0]?.top,
             frames: state.samples.length,
+            last: state.samples.at(-1)?.top,
             lowest: Math.min(...state.samples.map((sample) => sample.top)),
           };
         });
         expect(result.frames).toBeGreaterThan(60);
-        expect(result.lowest).toBeGreaterThan(0);
+        expect(
+          result.lowest,
+          `Scroll offsets before sampling, at the first frame, and at the last frame: ${start}, ${result.first}, ${result.last}`,
+        ).toBeGreaterThan(0);
+        expect(result.lowest).toBeLessThan(start - 5000);
         expect(result.against).toBeLessThan(2);
       } finally {
         await (engine === "chromium" ? suite.closeBrowserContext(context) : context.close());

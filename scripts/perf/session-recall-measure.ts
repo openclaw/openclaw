@@ -1,10 +1,3 @@
-// Real recall owner and transcript worker, synthetic resident roster; no transport/model claim.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-recall-measure.ts \
-//   --state-dir <new-directory> --agents 3 --sessions 10800 --keys 400 --allocation
-// Reuse the fixture serially with --reuse; alternate fresh baseline/candidate processes.
-// Acceptance: identical ordered results, lower consume/main-thread CPU and V8 allocation
-// beyond A/A spread, no sustained >20% worker CPU or p95 wall regression.
-// Run >=5 serial, rotated A1/A2/B processes per fixture size. First calls are reported separately.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -18,6 +11,10 @@ import { getHeapStatistics } from "node:v8";
 import { transformSync } from "esbuild";
 import type { SessionsSearchResult } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import {
+  gatewayConnect,
+  gatewayProfile,
+} from "../../src/gateway/server/client-fixtures.test-support.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 
 const { values } = parseArgs({
@@ -31,6 +28,7 @@ const { values } = parseArgs({
     "owner-ref": { type: "string" },
     reuse: { type: "boolean" },
     allocation: { type: "boolean" },
+    operator: { type: "boolean" },
   },
 });
 assert(values["state-dir"] && global.gc);
@@ -53,6 +51,11 @@ const sources = new Map(
     "src/gateway/session-row-prepared-read.ts",
     "src/gateway/session-row-scope.ts",
     "src/gateway/session-row-projection.ts",
+    "src/gateway/session-row-presentation.ts",
+    "src/gateway/session-list-target.ts",
+    "src/gateway/session-utils-core.ts",
+    "src/plugin-sdk/session-visibility-internal.ts",
+    "src/sessions/session-chat-type-shared.ts",
   ].map((filename) => {
     const url = new URL(`../../${filename}`, import.meta.url);
     return [
@@ -79,6 +82,14 @@ registerHooks({
 });
 const anchor = Date.UTC(2026, 10, 1);
 const configPath = path.join(root, "openclaw.json");
+const profileId = "team-shape-profile-1";
+const client = values.operator
+  ? {
+      connect: gatewayConnect(["operator.read"]),
+      authenticatedUserProfile: gatewayProfile(profileId),
+      preparedSessionProfile: { profileId, aliases: new Set([profileId]), role: null },
+    }
+  : undefined;
 const cfg: OpenClawConfig = {
   agents: {
     ownership: "explicit",
@@ -88,6 +99,16 @@ const cfg: OpenClawConfig = {
     defaults: { systemAgent: { agentId: "main" } },
   },
   tools: { sessions: { visibility: "all" } },
+  ...(client && {
+    gateway: {
+      roles: {
+        default: "reader",
+        definitions: {
+          reader: { sessions: { others: "view" }, agents: "*", scopes: ["operator.read"] },
+        },
+      },
+    },
+  }),
   plugins: { enabled: false },
   logging: { file: path.join(root, "gateway.log") },
   session: { maintenance: { maxEntries: sessions * 2 } },
@@ -197,6 +218,7 @@ try {
     let published: SessionsSearchResult | undefined;
     await searchRecallSessionTranscripts({
       projection: projection!,
+      client,
       query,
       limit: 25,
       recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:recall-1", visibility },
@@ -229,7 +251,6 @@ try {
       assert.equal(source.currentRevision(), source.revision, "worker set changed during sampling");
       const lifetime = new AbortController();
       try {
-        // Idle worker handles are unref'ed. Keep the harness alive until the sample settles.
         const usage = await Promise.race([
           Promise.all(source.workers.map((worker) => worker.cpuUsage())),
           delay(5_000, undefined, { signal: lifetime.signal }).then(() => {
@@ -295,6 +316,7 @@ try {
       ...fixture,
       iterations,
       allocation: Boolean(values.allocation),
+      operator: Boolean(values.operator),
       results,
     }),
   );

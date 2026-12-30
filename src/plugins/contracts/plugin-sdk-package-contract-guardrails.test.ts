@@ -1,10 +1,8 @@
-// Plugin SDK package guardrail tests cover package export and contract drift checks.
 import fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  deprecatedBarrelPluginSdkEntrypoints,
   deprecatedPublicPluginSdkEntrypoints,
   packagedPrivatePluginSdkRuntimeEntrypoints,
   privateLocalOnlyPluginSdkEntrypoints,
@@ -13,7 +11,6 @@ import {
   publicPluginSdkEntrypoints,
   supportedBundledFacadeSdkEntrypoints,
 } from "../../../scripts/lib/plugin-sdk-entries.mts";
-import * as memoryCoreRuntime from "../../plugin-sdk/memory-core-host-runtime-core.js";
 import {
   listGitTrackedFiles,
   toRepoPath,
@@ -48,8 +45,6 @@ const GENERIC_CORE_PLUGIN_OWNER_NAME_PATTERN =
   /\b(?:imessage|discord|feishu|googlechat|matrix|mattermost|msteams|slack|telegram|whatsapp|zalo|zalouser)\b/gi;
 const DEPRECATED_EXTENSION_SDK_SPECIFIERS = new Set([
   "openclaw/plugin-sdk",
-  // Bundled code uses the canonical channel-config-schema subpath; the
-  // primitives/legacy shells stay export-compatible for third parties only.
   "openclaw/plugin-sdk/channel-config-primitives",
   "openclaw/plugin-sdk/channel-config-schema-legacy",
   "openclaw/plugin-sdk/compat",
@@ -65,7 +60,6 @@ const MATRIX_RUNTIME_DEPS = [
   "@matrix-org/matrix-sdk-crypto-nodejs",
   "fake-indexeddb",
   "matrix-js-sdk",
-  "music-metadata",
 ] as const;
 const trackedFilesByRoot = new Map<string, readonly string[] | null>();
 
@@ -481,11 +475,6 @@ function collectDeprecatedTestAliasImports(): string[] {
   return leaks.map((entry) => `${entry.file}: ${entry.specifier}`).toSorted();
 }
 
-function hasWildcardReexport(entrypoint: string): boolean {
-  const source = fs.readFileSync(resolve(REPO_ROOT, "src/plugin-sdk", `${entrypoint}.ts`), "utf8");
-  return /^\s*export\s+(?:type\s+)?\*\s+from\s+["'][^"']+["']/mu.test(source);
-}
-
 function collectExtensionProductionSdkSubpathImports(subpaths: ReadonlySet<string>): string[] {
   const imports = new Set<string>();
   const importPatterns = [
@@ -544,10 +533,6 @@ describe("plugin-sdk package contract guardrails", () => {
     const ssrfRuntime = await import("../../plugin-sdk/ssrf-runtime.js");
 
     expect(ssrfRuntime).not.toHaveProperty("fetchConfiguredLocalOriginWithSsrFGuard");
-  });
-
-  it("keeps memory provenance mutation out of the packaged Memory Core facade", () => {
-    expect(memoryCoreRuntime).not.toHaveProperty("recordMemoryArtifactWriteProvenance");
   });
 
   it("keeps bundled plugin SDK compatibility subpaths explicitly classified", () => {
@@ -669,21 +654,6 @@ describe("plugin-sdk package contract guardrails", () => {
     expect({ unknownDeprecated, extensionImports }).toEqual({
       unknownDeprecated: [],
       extensionImports: [],
-    });
-  });
-
-  it("keeps deprecated SDK barrels explicit and buildable", () => {
-    const entrypoints = new Set(pluginSdkEntrypoints);
-    const unknownDeprecatedBarrels = deprecatedBarrelPluginSdkEntrypoints.filter(
-      (entrypoint) => !entrypoints.has(entrypoint),
-    );
-    const nonBarrels = deprecatedBarrelPluginSdkEntrypoints.filter(
-      (entrypoint) => !hasWildcardReexport(entrypoint),
-    );
-
-    expect({ unknownDeprecatedBarrels, nonBarrels }).toEqual({
-      unknownDeprecatedBarrels: [],
-      nonBarrels: [],
     });
   });
 

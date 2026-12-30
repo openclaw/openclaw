@@ -18,7 +18,6 @@ function matchesChannelContext(value: string | undefined, channel: string) {
   );
 }
 
-/** Print or serialize recent log lines matching one channel subsystem/module. */
 export async function channelsLogsCommand(opts: {
   channel?: string;
   lines?: string | number;
@@ -58,6 +57,7 @@ export async function channelsLogsCommand(opts: {
     maxBytes: MAX_BYTES,
     filter: (line) =>
       channel === "all" ||
+      line.module === `${channel}-auto-reply` ||
       [line.subsystem, line.module].some((value) => matchesChannelContext(value, channel)) ||
       (line.plugin !== undefined && pluginIds.has(line.plugin)),
   });

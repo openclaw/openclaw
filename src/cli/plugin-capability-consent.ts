@@ -68,7 +68,6 @@ export function formatPluginCapabilityConsentLines(
   return lines;
 }
 
-/** Resolve explicit or interactive plugin capability consent at the CLI boundary. */
 export function resolvePluginCapabilityConsentCliOptions(params: {
   acceptCapabilities?: boolean;
   action: "install" | "enable" | "update" | "reload";

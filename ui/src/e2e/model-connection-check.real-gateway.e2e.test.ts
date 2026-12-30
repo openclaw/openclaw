@@ -7,9 +7,6 @@ import {
   type ReasoningUpstream,
 } from "./reasoning-upstream.test-support.js";
 
-// Measured reasoning models (kimi-k3, minimax-m2.7) spend a small output cap on
-// thinking and return no visible text. 300 reasoning tokens exceeds the 8-token cap
-// Test access used to send, so a capped check reports a working provider as broken.
 const REASONING_TOKENS = 300;
 let upstream: ReasoningUpstream;
 const model = (id: string) => ({
@@ -43,7 +40,6 @@ const fixture = createModelGatewayFixture({
           apiKey: "sk-synthetic-messages",
           models: [model("fixture-thinker")],
         },
-        // Same endpoint and model, plus a header rewrite the provider rejects.
         "fixture-broken": {
           baseUrl: `${base}/v1`,
           api: "openai-completions",
@@ -81,18 +77,16 @@ suite.define(() => {
         await row.getByRole("button", { name: `Test access: ${id}`, exact: true }).click();
         await row
           .locator(".model-providers__probe")
-          .getByText(/Access verified|Invalid response|failed/)
+          .getByText(/Access verified|Model, request, or response issue|failed/)
           .first()
           .waitFor({ timeout: 30_000 });
         expect(await row.locator(".model-providers__probe").textContent()).toContain(
           "Access verified",
         );
-        // The check sent no output cap of its own, so the model could finish thinking.
         expect(upstream.requests.slice(sent).every((request) => request.maxTokens !== 8)).toBe(
           true,
         );
       }
-      // A broken request rewrite fails the check instead of passing a provider chat can't use.
       await expandProvider(page, "fixture-broken");
       const broken = page.locator('li.provider-row[data-provider-id="fixture-broken"]');
       await broken
@@ -100,9 +94,10 @@ suite.define(() => {
         .click();
       const result = broken.locator(".model-providers__probe");
       await result
-        .getByText(/Access verified|Invalid response|failed/)
+        .getByText(/Access verified|Model, request, or response issue|failed/)
         .first()
         .waitFor({ timeout: 30_000 });
+      expect(await result.textContent()).toContain("Model, request, or response issue");
       expect(await result.textContent()).not.toContain("Access verified");
     });
   });

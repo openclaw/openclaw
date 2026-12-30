@@ -12,7 +12,17 @@ import OpenClawKit
 struct GatewayConnectConfig: Sendable {
     let url: URL
     let stableID: String
-    var tls: GatewayTLSParams?
+    private var savedTLS: GatewayTLSParams?
+    var tls: GatewayTLSParams? {
+        get {
+            guard self.ingressAuthorization?.basicLogin != nil else { return self.savedTLS }
+            return (self.savedTLS ?? GatewayTLSParams(
+                required: true, expectedFingerprint: nil, allowTOFU: false, storeKey: self.effectiveStableID))
+                .requiringSystemTrust()
+        }
+        set { self.savedTLS = newValue }
+    }
+
     let token: String?
     let bootstrapToken: String?
     let password: String?
@@ -24,6 +34,30 @@ struct GatewayConnectConfig: Sendable {
     /// Saved per-Gateway choice. The operator session and the Dashboard omit the shared
     /// token and password, so the Gateway admits the verified Tailscale person instead.
     var personalTailscaleAuthentication = false
+
+    init(
+        url: URL,
+        stableID: String,
+        tls: GatewayTLSParams? = nil,
+        token: String? = nil,
+        bootstrapToken: String? = nil,
+        password: String? = nil,
+        nodeOptions: GatewayConnectOptions,
+        ingressAuthorization: GatewayIngressAuthorization? = nil,
+        controlUiBasePath: String? = nil,
+        personalTailscaleAuthentication: Bool = false)
+    {
+        self.url = url
+        self.stableID = stableID
+        self.savedTLS = tls
+        self.token = token
+        self.bootstrapToken = bootstrapToken
+        self.password = password
+        self.nodeOptions = nodeOptions
+        self.ingressAuthorization = ingressAuthorization
+        self.controlUiBasePath = controlUiBasePath
+        self.personalTailscaleAuthentication = personalTailscaleAuthentication
+    }
 
     /// Credentials for the operator session and the Dashboard. The node session keeps the shared ones.
     var operatorCredentials: GatewayNodeSessionCredentials {
@@ -48,6 +82,7 @@ struct GatewayConnectConfig: Sendable {
         let tlsExpectedFingerprint: String?
         let tlsAllowTOFU: Bool?
         let tlsStoreKey: String?
+        let tlsRequiresSystemTrust: Bool?
         let token: String?
         let password: String?
         let clientId: String
@@ -69,6 +104,7 @@ struct GatewayConnectConfig: Sendable {
             tlsExpectedFingerprint: self.tls?.expectedFingerprint,
             tlsAllowTOFU: self.tls?.allowTOFU,
             tlsStoreKey: self.tls?.storeKey,
+            tlsRequiresSystemTrust: self.tls?.requiresSystemTrust,
             token: self.operatorCredentials.token,
             password: self.operatorCredentials.password,
             clientId: self.nodeOptions.clientId,

@@ -1,4 +1,3 @@
-// Local media root tests cover allowed root normalization and matching.
 import { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -212,8 +211,6 @@ describe("local media roots", () => {
       getSessionSafeDefaultMediaLocalRoots(sessionWorkspaceDir),
     );
 
-    // The session workspace itself is merged back by the caller
-    // (resolveMediaAttachmentLocalRoots adds params.workspaceDir explicitly).
     expectNormalizedRootsExclude(roots, [
       path.join(stateDir, "workspace"),
       path.join(stateDir, "sandboxes"),

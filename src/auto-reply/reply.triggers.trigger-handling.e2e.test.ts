@@ -10,9 +10,9 @@ import {
   makeCfg,
   mockRunEmbeddedAgentOk,
   requireSessionStorePath,
+  seedTriggerAuthProfiles,
   withTempHome,
 } from "../../test/helpers/auto-reply/trigger-handling-test-harness.js";
-import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -307,14 +307,12 @@ describe("trigger handling", () => {
     async ({ command, text }) => {
       await withTempHome(async (home) => {
         const action = command.slice(1);
-        // Full runtime: the fast test bootstrap skips the real session rollover.
         const cfg = markCompleteReplyConfig(makeCfg(home), {
           runtimeMode: "full",
         });
         setRuntimeConfigSnapshot(cfg);
         onTestFinished(clearRuntimeConfigSnapshot);
         const storePath = requireSessionStorePath(cfg);
-        // Native topic commands run on the target itself: do not preempt their own turn.
         const targetSessionKey = "agent:main:telegram:group:-1001234567890:topic:42";
         await seedTargetSession(storePath, targetSessionKey, { lifecycleRevision: "before-reset" });
         const hookEvents: string[] = [];
@@ -378,19 +376,16 @@ describe("trigger handling", () => {
             refresh: `oauth-refresh-token${suffix}`,
             expires: Date.now() + 60_000,
           });
-          saveAuthProfileStore(
-            {
-              version: 1,
-              profiles: {
-                [TEST_PRIMARY_PROFILE_ID]: oauth("-josh"),
-                [TEST_SECONDARY_PROFILE_ID]: oauth(""),
-              },
-              order: {
-                openai: [TEST_PRIMARY_PROFILE_ID],
-              },
+          seedTriggerAuthProfiles(home, cfg, {
+            version: 1,
+            profiles: {
+              [TEST_PRIMARY_PROFILE_ID]: oauth("-josh"),
+              [TEST_SECONDARY_PROFILE_ID]: oauth(""),
             },
-            join(home, ".openclaw", "agents", "main", "agent"),
-          );
+            order: {
+              openai: [TEST_PRIMARY_PROFILE_ID],
+            },
+          });
           await seedTargetSession(storePath, targetSessionKey);
         } else {
           cfg.agents ??= {};
@@ -427,7 +422,7 @@ describe("trigger handling", () => {
         );
         expect(loadExactSessionEntry({ storePath, sessionKey: slashSessionKey })).toBeUndefined();
 
-        runEmbeddedAgentMock.mockReset();
+        expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
         mockRunEmbeddedAgentOk();
         await getReplyFromConfig(
           { Body: "hi", ...TELEGRAM_DIRECT_MESSAGE, SessionKey: targetSessionKey },

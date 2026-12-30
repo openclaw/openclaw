@@ -1,4 +1,3 @@
-// Covers atomic refuse-only suspension preparation, renewal, and release.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addSession,
@@ -37,7 +36,7 @@ const LEASE = "suspension";
 const pauseScheduling = vi.fn();
 const resumeScheduling = vi.fn();
 type SuspendOptions = Parameters<typeof prepareGatewaySuspend>[0];
-function prepare(options: Partial<SuspendOptions> = {}) {
+function prepare(options: Partial<SuspendOptions>) {
   return prepareGatewaySuspend({
     requestId: "request",
     pauseScheduling,
@@ -350,7 +349,6 @@ describe("gateway suspend coordinator", () => {
             .fn()
             .mockReturnValueOnce(1)
             .mockImplementation(() => {
-              // Synchronous inspection prevents an expired timer from being delivered.
               vi.setSystemTime(Date.now() + SUSPEND_TTL_MS);
               return remainingWork;
             }),

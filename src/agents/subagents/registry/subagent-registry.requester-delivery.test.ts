@@ -109,8 +109,6 @@ it("delivers a finished child to the live requester when the recorded store path
       expect(recordedStorePath).toBeDefined();
       expect(requester.storePath).not.toBe(recordedStorePath);
       expect(requester.entry?.sessionId).toBe("live-requester");
-      // Replace only the established announcement boundary; exercise the real
-      // in-process dispatcher so the requester route is not fabricated.
       vi.mocked(delivery.deliverSubagentAnnouncement).mockImplementation(async (params) => {
         const result = await dispatchGatewayMethodInProcessRaw(
           "agent",

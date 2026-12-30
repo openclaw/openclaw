@@ -26,7 +26,7 @@ fixture.describe("sidebar rail active controls without hover", () => {
             <nav class="sidebar-rail">
               <button type="button" class="sidebar-rail__button" data-state="rest">Rest</button>
               <button type="button" class="sidebar-rail__button" aria-pressed="true" data-state="pressed">Sessions</button>
-              <a href="#plugins" class="nav-item nav-item--active" aria-current="page" data-state="current">ClawHub</a>
+              <a href="#plugins" class="nav-item nav-item--active" aria-current="page" data-state="current">Customize</a>
             </nav>
           </div>
         </div>

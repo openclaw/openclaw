@@ -229,7 +229,6 @@ describe("opencode provider plugin", () => {
       throw new Error("expected registered OpenCode Zen static provider");
     }
     expectSeedModels(result.provider.models);
-    // Official public-feed snapshot, 2026-08-30; connected pricing refreshes independently.
     expect(result.provider.models.find((model) => model.id === "gpt-5.6-sol")?.cost).toEqual({
       input: 2,
       output: 10,
@@ -491,7 +490,9 @@ describe("opencode provider plugin", () => {
       MODELS_URL,
     ]);
     expect(
-      first.models.filter((model) => model.inference === undefined).map((model) => model.id),
+      first.models
+        .filter((model) => model.inference?.chat !== false && !model.inference?.chatEvidence)
+        .map((model) => model.id),
     ).toEqual([
       "x-preview-f-free",
       "fresh-claude-fixture",

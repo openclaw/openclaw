@@ -7,13 +7,12 @@ import {
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 
 type ModelAuthAgentScopeResult =
   | { ok: true; agentId: string; agentDir: string }
   | { ok: false; error: ReturnType<typeof errorShape> };
 
-/** Resolves model-auth RPC scope without letting explicit garbage reach the default store. */
 export function resolveModelAuthAgentScope(
   cfg: OpenClawConfig,
   requestedAgentId: unknown,
@@ -39,12 +38,10 @@ export function resolveModelAuthAgentScope(
       return unknownAgentScope(requestedAgentId === null ? "null" : typeof requestedAgentId);
     }
     const rawAgentId = requestedAgentId.trim();
-    // Only the literal empty string keeps the omitted-param default; a
-    // whitespace-only value is an explicit target and must not use default auth.
     if (!rawAgentId) {
       return unknownAgentScope(requestedAgentId);
     }
-    const normalized = normalizeAgentIdStrict(rawAgentId);
+    const normalized = normalizeAgentIdSelectorStrict(rawAgentId);
     if (!normalized.ok || !listAgentIds(cfg).includes(normalized.value)) {
       return unknownAgentScope(rawAgentId);
     }

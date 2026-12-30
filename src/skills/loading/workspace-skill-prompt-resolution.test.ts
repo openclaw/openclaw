@@ -144,7 +144,6 @@ describe("resolveSkillsPrompt", () => {
       if (reason === "legacy-skill-identity") {
         snapshot.skills = snapshot.skills.map(({ name }) => ({ name }));
       } else {
-        // A second catalog block; an inline mention of the tag is not one.
         snapshot.prompt += "\n<available_skills>\n</available_skills>";
       }
       const loadEntries = vi.fn(() => entries);

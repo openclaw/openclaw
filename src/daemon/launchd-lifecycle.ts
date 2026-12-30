@@ -15,6 +15,7 @@ import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { scheduleDetachedLaunchdRestartHandoff } from "./launchd-restart-handoff.js";
 import {
+  assertNotMacAppLoginItem,
   bootstrapLaunchAgentOrThrow,
   isLaunchctlAlreadyLoaded,
   isUnsupportedGuiDomain,
@@ -33,6 +34,7 @@ import {
   isSystemLaunchDaemonOwnershipError,
 } from "./launchd-system.js";
 import { formatLine } from "./output.js";
+import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import { inspectLaunchdProcessMembershipSync } from "./service-process-membership.js";
@@ -81,21 +83,20 @@ export async function repairLaunchAgentBootstrap(args: {
   const serviceTarget = `${domain}/${label}`;
   try {
     await assertNoSystemLaunchDaemonOwnership(label);
+    await assertNotMacAppLoginItem(env);
   } catch (error) {
-    if (!isSystemLaunchDaemonOwnershipError(error)) {
+    if (!(error instanceof ServiceOwnershipRefusalError)) {
       throw error;
     }
     return {
       ok: false as const,
       status:
-        error.ownership.status === "unverifiable"
+        isSystemLaunchDaemonOwnershipError(error) && error.ownership.status === "unverifiable"
           ? ("system-launchdaemon-unverifiable" as const)
           : ("system-launchdaemon-conflict" as const),
       detail: error.message,
     };
   }
-  // Rewrite first so legacy inline environment secrets move into the private
-  // env file before the plist becomes world-readable for launchd.
   const warn = args.warn ?? ((message: string) => console.warn(formatLine("Warning", message)));
   await rewriteLaunchAgentPlistForRestart({
     env,
@@ -155,7 +156,6 @@ export async function repairLaunchAgentBootstrap(args: {
     }
   }
 
-  // Bootstrap registers demand-only jobs without starting them.
   const runtime = await readLaunchAgentRuntime(env, { timeoutMs: args.deadline?.remainingMs() });
   if (runtime.status === "running") {
     return { ok: true as const, status };
@@ -213,7 +213,6 @@ async function ensureLaunchAgentLoadedAfterFailure(params: {
         stopped: !runtime.pid && (runtime.state === "not running" || runtime.state === "waiting"),
       };
     } catch {
-      // A successful print still confirms registration when its output is unfamiliar.
       return { loaded: true };
     }
   }
@@ -227,8 +226,6 @@ async function ensureLaunchAgentLoadedAfterFailure(params: {
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
-    // A failed restore is not recoverable by launchd: the label is gone, so
-    // KeepAlive has nothing to respawn. Report it instead of dropping it.
     return { loaded: false, detail: error instanceof Error ? error.message : String(error) };
   }
 }
@@ -270,7 +267,6 @@ async function needsLaunchAgentBootstrap(
   if (kickstart.code === 0 || isLaunchctlNotLoaded(kickstart)) {
     return kickstart.code !== 0;
   }
-  // Empty or generic kickstart output cannot establish whether the job exists.
   assertCurrent?.();
   const observed = await probeLaunchAgentState(serviceTarget, deadline?.remainingMs());
   assertCurrent?.();
@@ -290,6 +286,7 @@ async function prepareLaunchAgentActivation(
   const serviceTarget = `${domain}/${label}`;
   const reportMutation = createGatewayLifecycleMutationReporter(args.onMutation);
   await assertNoSystemLaunchDaemonOwnership(label);
+  await assertNotMacAppLoginItem(serviceEnv);
   const bootstrap = {
     domain,
     serviceTarget,
@@ -316,7 +313,6 @@ async function prepareLaunchAgentActivation(
       actionHint: `openclaw gateway ${action}`,
       ...options,
     });
-    // Loading only registers demand-only jobs. Without -k, an auto-started job stays running.
     assertCurrent?.();
     finishKickstart(await execLaunchctl(["kickstart", serviceTarget], deadline));
   };
@@ -362,9 +358,17 @@ async function prepareLaunchAgentActivation(
 }
 
 export async function startLaunchAgent(params: GatewayServiceControlArgs): Promise<void> {
+  const env = params.env ?? process.env;
+  if (
+    launchAgentNeedsReloadSync(env, params.deadline?.remainingMs()) &&
+    (await readLaunchAgentRuntime(env, { timeoutMs: params.deadline?.remainingMs() })).status ===
+      "stopped"
+  ) {
+    await restartLaunchAgent({ ...params, preserveDefinition: true });
+    return;
+  }
   const activation = await prepareLaunchAgentActivation(params, "start");
 
-  // Enable is an independent mutation; audit it even if the later launch fails.
   const enabled = await activation.enable();
 
   try {
@@ -374,6 +378,60 @@ export async function startLaunchAgent(params: GatewayServiceControlArgs): Promi
   }
 
   await finishLaunchAgentActivation(params, "Started LaunchAgent", activation.serviceTarget);
+}
+
+export async function prepareLaunchAgentGatewayPort(
+  serviceEnv: GatewayServiceEnv,
+  serviceTarget: string,
+  { assertCurrent, deadline }: Pick<GatewayServiceControlArgs, "assertCurrent" | "deadline"> = {},
+): Promise<void> {
+  const {
+    env: cleanupEnv,
+    port: cleanupPort,
+    probeHosts,
+  } = await resolveLaunchAgentGatewayContext(serviceEnv);
+  if (cleanupPort === null) {
+    return;
+  }
+  assertGatewayServiceUpdateCurrent();
+  await cleanStaleGatewayProcesses(cleanupPort, {
+    env: cleanupEnv,
+    assertCurrent: () => {
+      assertGatewayServiceUpdateCurrent();
+      assertCurrent?.();
+    },
+    resolveProtectedPid: () => {
+      const pid = readLaunchAgentPidForCleanupSync(serviceTarget);
+      assertGatewayServiceUpdateCurrent();
+      return pid;
+    },
+  });
+  const diagnostics = await inspectPortUsage(cleanupPort, {
+    probeHosts,
+  }).catch(() => null);
+  if (diagnostics?.status !== "busy") {
+    return;
+  }
+  const runtime = await readLaunchAgentRuntime(serviceEnv, {
+    timeoutMs: deadline?.remainingMs(),
+  });
+  const managedPid = runtime.pid;
+  const ownedByLaunchAgent =
+    managedPid !== undefined &&
+    diagnostics.listeners.length > 0 &&
+    [...new Set(diagnostics.listeners.map((listener) => listener.pid))].every(
+      (pid) =>
+        pid === managedPid ||
+        (pid !== undefined && inspectLaunchdProcessMembershipSync(pid, managedPid) === "inside"),
+    );
+  if (!ownedByLaunchAgent) {
+    throw new Error(
+      [
+        `gateway port ${cleanupPort} is busy but is not verifiably owned by LaunchAgent ${resolveLaunchAgentLabel(serviceEnv)}`,
+        ...formatPortDiagnostics(diagnostics),
+      ].join("\n"),
+    );
+  }
 }
 
 export async function restartLaunchAgent(
@@ -386,61 +444,9 @@ export async function restartLaunchAgent(
   const detached = await isCurrentProcessInsideLaunchdService(label);
   try {
     if (!detached) {
-      const {
-        env: cleanupEnv,
-        port: cleanupPort,
-        probeHosts,
-      } = await resolveLaunchAgentGatewayContext(serviceEnv);
-      if (cleanupPort !== null) {
-        assertGatewayServiceUpdateCurrent();
-        await cleanStaleGatewayProcesses(cleanupPort, {
-          env: cleanupEnv,
-          assertCurrent: () => {
-            assertGatewayServiceUpdateCurrent();
-            assertCurrent?.();
-          },
-          // Resolve after lsof captures its listener snapshot. A KeepAlive respawn
-          // during enumeration must be protected before candidate filtering/signals.
-          resolveProtectedPid: () => {
-            const pid = readLaunchAgentPidForCleanupSync(serviceTarget);
-            assertGatewayServiceUpdateCurrent();
-            return pid;
-          },
-        });
-        const diagnostics = await inspectPortUsage(cleanupPort, {
-          probeHosts,
-        }).catch(() => null);
-        if (diagnostics?.status === "busy") {
-          const runtime = await readLaunchAgentRuntime(serviceEnv, {
-            timeoutMs: params.deadline?.remainingMs(),
-          });
-          const managedPid = runtime.pid;
-          // The resident release launcher supervises a separate Gateway listener.
-          // Re-read the job after cleanup and require native membership for every
-          // listener rather than trusting argv or an inherited service marker.
-          const ownedByLaunchAgent =
-            managedPid !== undefined &&
-            diagnostics.listeners.length > 0 &&
-            [...new Set(diagnostics.listeners.map((listener) => listener.pid))].every(
-              (pid) =>
-                pid === managedPid ||
-                (pid !== undefined &&
-                  inspectLaunchdProcessMembershipSync(pid, managedPid) === "inside"),
-            );
-          if (!ownedByLaunchAgent) {
-            throw new Error(
-              [
-                `gateway port ${cleanupPort} is busy but is not verifiably owned by LaunchAgent ${label}`,
-                ...formatPortDiagnostics(diagnostics),
-              ].join("\n"),
-            );
-          }
-        }
-      }
+      await prepareLaunchAgentGatewayPort(serviceEnv, serviceTarget, params);
     }
   } catch (error) {
-    // Doctor owns this stop. Keep its job registered even when an unrelated
-    // listener prevents restart; never adopt or signal that listener as recovery.
     if (preserveDefinition) {
       await activation.rethrow(error);
     }
@@ -458,9 +464,6 @@ export async function restartLaunchAgent(
       }))) ||
     launchAgentNeedsReloadSync(serviceEnv, params.deadline?.remainingMs());
   assertCurrent?.();
-  // Restart requests issued from inside the managed gateway process tree need a
-  // detached handoff. A direct `kickstart -k` would terminate the caller before
-  // it can finish the restart command.
   if (detached) {
     if (isUpdateOwnedGatewayServiceCommand()) {
       throw new Error(
@@ -483,7 +486,6 @@ export async function restartLaunchAgent(
     return { outcome: "scheduled" };
   }
 
-  // Explicit restart restores activation, including a service parked by Doctor.
   try {
     await activation.enable();
 

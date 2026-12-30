@@ -1,4 +1,7 @@
-import type { SessionRunStatus } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+import type {
+  SessionRow,
+  SessionRunStatus,
+} from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 
 type SessionRunState = {
   hasActiveRun?: boolean;
@@ -15,7 +18,22 @@ export function isSessionRunStateActive(state: SessionRunState): boolean {
   return state.status === "queued" || state.status === "running";
 }
 
-/** A paused worker or a worker waiting on a descendant still owes its parent a result. */
+type SessionWaitState = { yieldWaitReasons?: SessionRow["yieldWaitReasons"] | null };
+
+export function isSessionAwaitingResult(state: SessionWaitState): boolean {
+  return state.yieldWaitReasons?.some((reason) => reason !== "message") === true;
+}
+
+export function isSessionTurnOpen(state: SessionRunState & SessionWaitState): boolean {
+  return isSessionRunStateActive(state) || isSessionAwaitingResult(state);
+}
+
+export function isSessionWorking(
+  state: SessionRunState & { waitingForBackgroundProcess?: boolean },
+): boolean {
+  return isSessionRunStateActive(state) || state.waitingForBackgroundProcess === true;
+}
+
 export function isUnfinishedSubagent(
   row: SessionRunState & { hasActiveSubagentRun?: boolean; subagentRunState?: string },
 ): boolean {

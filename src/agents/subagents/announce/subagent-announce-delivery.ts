@@ -1,15 +1,11 @@
 import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
 import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
-import type { SessionEntry } from "../../../config/sessions/types.js";
 import { scheduleSessionDelivery } from "../../../infra/session-delivery-queue-runtime.js";
 import {
   enqueueClaimedSessionDelivery,
   releaseSessionDeliveryClaim,
 } from "../../../infra/session-delivery-queue-storage.js";
-import {
-  SessionDeliveryDeadLetteredError,
-  type SessionDeliveryRequesterBinding,
-} from "../../../infra/session-delivery-queue.records.js";
+import { SessionDeliveryDeadLetteredError } from "../../../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { defaultRuntime } from "../../../runtime.js";
 import {
@@ -62,7 +58,10 @@ const log = createSubsystemLogger("agents/subagent-announce");
 export { loadRequesterSessionEntry, loadSessionEntryByKey, resolveSubagentAnnounceTimeoutMs };
 
 export function isInternalAnnounceRequesterSession(sessionKey: string | undefined): boolean {
-  return getSubagentDepthFromSessionStore(sessionKey) >= 1 || isCronSessionKey(sessionKey);
+  return (
+    getSubagentDepthFromSessionStore(sessionKey, { lineageOnly: true }) >= 1 ||
+    isCronSessionKey(sessionKey)
+  );
 }
 
 function collectExpectedMediaFromInternalEvents(events: AgentInternalEvent[] | undefined): {
@@ -82,7 +81,10 @@ function collectExpectedMediaFromInternalEvents(events: AgentInternalEvent[] | u
 export async function deliverSubagentAnnouncement(
   params: Omit<SubagentAnnounceDirectParams, "createUserTurnTranscriptRecorder"> & {
     sourceRunId?: string;
-    preparedRequester?: { binding: SessionDeliveryRequesterBinding; entry: SessionEntry };
+    runTurn?: (
+      run: () => Promise<SubagentAnnounceDeliveryResult>,
+      filesSent: boolean,
+    ) => Promise<SubagentAnnounceDeliveryResult>;
   },
 ): Promise<SubagentAnnounceDeliveryResult> {
   return withSubagentRequesterDelivery(
@@ -103,6 +105,7 @@ async function deliverSubagentAnnouncementBound(
   }
   const expectedMedia = collectExpectedMediaFromInternalEvents(params.internalEvents);
   let internalEvents = params.internalEvents;
+  let filesSent = false;
   const durableGeneratedMediaHandoff =
     expectedMedia.expectedMediaUrls.length > 0 &&
     params.expectsCompletionMessage &&
@@ -127,8 +130,6 @@ async function deliverSubagentAnnouncementBound(
         params.preparedRequester?.entry ??
         (await loadRequesterSessionEntry(params.targetRequesterSessionKey, params.requesterAgentId))
           .entry;
-      // No external route exists for an internal-only handoff. Let the normal
-      // agent final enter the owning transcript instead of requiring a message tool target.
       const sourceReplyDeliveryMode =
         queuedRoute.route.channel === INTERNAL_MESSAGE_CHANNEL
           ? "automatic"
@@ -188,17 +189,15 @@ async function deliverSubagentAnnouncementBound(
           "generated media session handoff was already dead-lettered",
         );
       }
-      // The queue owns produced files only. After its receipt, this live caller
-      // admits the ordinary completion input; startup delivery never starts inference.
       if (queued.status !== "completed") {
         durableQueue = { id: queued.id, claimed: queued.claimed, context: queueContext };
       } else {
+        filesSent = true;
         const deliveredMediaContext = formatGeneratedMediaDeliveredForPrompt(
           expectedMedia.expectedMediaUrls,
         );
         internalEvents = params.internalEvents?.map((event) => ({
           ...event,
-          // Delivered files must not seed the completion run's pending tool media.
           mediaUrls: undefined,
           attachments: undefined,
           replyInstruction: `${event.replyInstruction}\n\n${deliveredMediaContext}`,
@@ -256,7 +255,6 @@ async function deliverSubagentAnnouncementBound(
       sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
       sourceTool: sourceTool ?? "subagent_announce",
     };
-    // The recorder guards the exact requester session the completion steers into.
     createCompletionUserTurnTranscriptRecorder = (sessionId) => {
       const receivingOperation = hasNetworkChildResult(params.controllerInput)
         ? params.controllerInput?.mailbox.owner.active
@@ -300,15 +298,17 @@ async function deliverSubagentAnnouncementBound(
     return { delivered: false, path: "none", error: summarizeDeliveryError(params.signal.reason) };
   }
   let directError: unknown;
-  const delivery = await sendSubagentAnnounceDirectly({
-    ...params,
-    internalEvents,
-    createUserTurnTranscriptRecorder: createCompletionUserTurnTranscriptRecorder,
-    onDeliveryError: (error) => {
-      directError = error;
-      params.onDeliveryError?.(error);
-    },
-  });
+  const announce = () =>
+    sendSubagentAnnounceDirectly({
+      ...params,
+      internalEvents,
+      createUserTurnTranscriptRecorder: createCompletionUserTurnTranscriptRecorder,
+      onDeliveryError: (error) => {
+        directError = error;
+        params.onDeliveryError?.(error);
+      },
+    });
+  const delivery = await (params.runTurn ? params.runTurn(announce, filesSent) : announce());
   if (
     delivery.error &&
     !delivery.delivered &&
@@ -330,7 +330,6 @@ async function deliverSubagentAnnouncementBound(
   }
   return {
     ...delivery,
-    // Phase names describe the dispatch stage, even when direct delivery steers internally.
     phases: [
       {
         phase: "direct-primary",

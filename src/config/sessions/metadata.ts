@@ -55,11 +55,10 @@ function xOpeningTitle(ctx: MsgContext): string | undefined {
   const body = ctx.RawBody.trim();
   const prefix = /^(?:@[A-Za-z0-9_]{1,15}(?:[,:]\s*|\s+|$))+/u.exec(body)?.[0];
   if (prefix === body) {
-    return undefined; // A recipient list on its own is not a task.
+    return undefined;
   }
   const recipient = normalizeOptionalLowercaseString(ctx.ChannelContext?.chat?.botUsername);
   const handles = prefix?.toLowerCase().match(/@[a-z0-9_]+/gu);
-  // Keep a leading third-party reference when the bot is addressed later in the sentence.
   return deriveGoalSessionTitle(
     prefix && recipient && handles?.includes(`@${recipient}`) ? body.slice(prefix.length) : body,
   );
@@ -80,8 +79,6 @@ function prepareGroupSessionPatch(params: {
   const space = params.ctx.GroupSpace?.trim();
   const explicitChannel = params.ctx.GroupChannel?.trim();
   const subjectLooksChannel = Boolean(subject?.startsWith("#"));
-  // Channel-looking subjects become `groupChannel` only for channel-capable providers; ordinary
-  // group chats keep the subject as human-readable metadata.
   const normalizedChannel =
     subjectLooksChannel && resolution.chatType !== "channel" ? normalizeChannelId(channel) : null;
   const isChannelProvider = Boolean(
@@ -112,6 +109,7 @@ export function deriveSessionMetaPatch(params: {
   existing?: SessionEntry;
   groupResolution?: GroupKeyResolution | null;
   skipSystemEventOrigin?: boolean;
+  keepDeliveryRoute?: boolean;
 }): Partial<SessionEntry> | null {
   return projectSessionMetaPatch({
     ...params,
@@ -119,21 +117,18 @@ export function deriveSessionMetaPatch(params: {
   });
 }
 
-/** Resolve plugin-owned ingress facts once, before handing pure metadata to the writer. */
 export function prepareSessionMetaPatch(params: {
   ctx: MsgContext;
   groupResolution?: GroupKeyResolution | null;
   skipSystemEventOrigin?: boolean;
+  keepDeliveryRoute?: boolean;
 }): PreparedSessionMetaPatch {
   const sourceChannel = normalizeMessageChannel(
     params.ctx.Provider ?? params.ctx.Surface ?? params.ctx.OriginatingChannel,
   );
-  // WebChat is also the internal routing sentinel; provenance distinguishes wakes.
   const clientChannel = normalizeMessageChannel(
     params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
   );
-  // Only a client declaration records capabilities. A channel turn or outbound route bookkeeping
-  // has none, so it keeps the recorded catalog and the session's tool definitions stay cached.
   const caps = params.ctx.GatewayClientCaps;
   return {
     clientCapabilities:
@@ -160,9 +155,11 @@ export function prepareSessionMetaPatch(params: {
         ? normalizeOptionalString(params.ctx.ThreadLabel)
         : undefined,
     clearAvatar: params.ctx.ConversationAvatar === "",
-    origin: deriveSessionOrigin(params.ctx, {
-      skipSystemEventOrigin: params.skipSystemEventOrigin,
-    }),
+    origin: params.keepDeliveryRoute
+      ? undefined
+      : deriveSessionOrigin(params.ctx, {
+          skipSystemEventOrigin: params.skipSystemEventOrigin,
+        }),
     internalTurn:
       params.ctx.InternalTurnSource !== undefined ||
       sourceChannel === INTERNAL_MESSAGE_CHANNEL ||

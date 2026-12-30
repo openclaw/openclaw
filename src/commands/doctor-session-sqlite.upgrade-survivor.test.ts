@@ -64,7 +64,6 @@ it("proves the survivor archive before automatic retirement and rejects unproven
     .flatMap((target) => target.completedMoves)
     .find((item) => item.kind === "legacy-store")!;
   expect(fs.readFileSync(move.archivePath, "utf8")).toBe(original);
-  // The external service shim observes these real archives before restarting.
   succeeds(run(assertion, "capture-legacy-operator-pending-delivery", store.stateDir, artifacts));
   const updateJson = path.join(artifacts, "update.json");
   const updateErr = path.join(artifacts, "update.err");
@@ -97,7 +96,6 @@ it("proves the survivor archive before automatic retirement and rejects unproven
     .find((item) => item.archivePath === move.archivePath)!;
   expect(retired.artifact?.disposal.state).toBe("disposed");
   succeeds(verify());
-  // A missing original alone, another receipt, or an unobserved deletion cannot pass.
   const artifact = retired.artifact!;
   const { disposal, identity } = artifact;
   const editReceipt = (change: Partial<typeof artifact>) => {

@@ -74,9 +74,7 @@ export async function runQaGatewayCliCommand(params: {
           ...fields,
         })}\n`,
       );
-    } catch {
-      // Observability must never replace command or cleanup failures.
-    }
+    } catch {}
   };
   report("start");
   const hasStdin = params.stdin !== undefined;
@@ -86,8 +84,6 @@ export async function runQaGatewayCliCommand(params: {
     detached: process.platform !== "win32",
     stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"],
   });
-  // Admission, spawn, and registration share one synchronous turn, before any
-  // stdin or process events can race a stop request.
   const owned = params.lifetime.register(child, null, "cli");
   const repair =
     params.args[0] === "update" && params.args[1] === "repair" && !params.args.includes("--help");
@@ -111,12 +107,14 @@ export async function runQaGatewayCliCommand(params: {
     );
     child.once("exit", (code, signal) => {
       report("exit", { exitCode: code, signalled: signal !== null });
+      if (signal !== null) {
+        fail(`OpenClaw CLI terminated by signal ${signal}`);
+        return;
+      }
       finish(code ?? 1);
     });
     const onAbort = () => fail("qa gateway CLI cancelled: lifecycle is closed");
     lifetime.signal.addEventListener("abort", onAbort, { once: true });
-    // Repair has serial phases, each with its own runtime budget. Do not spend the
-    // cache/settlement allowance while Doctor is still making forward progress.
     const executionTimer = setTimeout(
       () =>
         fail(
@@ -146,8 +144,6 @@ export async function runQaGatewayCliCommand(params: {
       exitCode = await terminal;
       observingProgress = false;
       clearTimeout(executionTimer);
-      // Leader exit is not group settlement or pipe closure. Settle the owned tree
-      // even after success/errors; never wait for close after unconfirmed shutdown.
       stopped = await lifetime.stopProcess(owned);
       if (stopped.process !== "unconfirmed") {
         try {
@@ -168,7 +164,6 @@ export async function runQaGatewayCliCommand(params: {
     }
     const stdoutText = readQaChildOutput(stdout);
     if (failure || exitCode !== 0) {
-      // Preserve the first failure's reason, but include output drained during shutdown.
       const reason = failure?.message ?? `OpenClaw CLI exited ${exitCode}`;
       const stderrText = formatQaChildOutputTail(stderr, "stderr");
       failure = createQaGatewayCliError(

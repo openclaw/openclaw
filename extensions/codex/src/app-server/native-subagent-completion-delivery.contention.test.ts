@@ -59,7 +59,6 @@ describe("native completion durable receipts", () => {
       observer.bindTurn("observer-turn");
       await client.notify(nativeCompletionNotification({ turnId: "observer-turn", result }));
       release.resolve();
-      // Restoration drains the retirement write, so release the test gate before awaiting it.
       await observer.ready;
       await retirement;
       await observer.unregister();
@@ -164,7 +163,6 @@ describe("native completion settlement", () => {
         expect(releasePin).not.toHaveBeenCalled();
         completion = client.notify(completedChild());
         await entered.promise;
-        // Terminal work releases execution protection while its result still owns delivery.
         expect(releasePin).toHaveBeenCalledOnce();
         expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ result }),
@@ -185,7 +183,6 @@ describe("native completion settlement", () => {
               result,
             }),
           );
-          // A receipt cannot revoke admission while its accepted handoff is in flight.
           expect(canAdmit?.()).toBe(true);
           expect(releasePin).toHaveBeenCalledOnce();
         }

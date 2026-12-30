@@ -60,13 +60,11 @@ it("captures the selected item's box, center hit and opening styles before the c
   blocker.id = "private-frame";
   document.body.append(blocker);
   vi.spyOn(item, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 80, 30));
-  // jsdom has no hit testing; supply only that platform result, not diagnostic facts.
   const previous = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
   const hit = vi.fn(() => blocker);
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: hit });
   try {
     observation.captureBeforeClick(item);
-    // Later state must not overwrite the state sampled before the action.
     surface.setAttribute("style", "transform: none; scale: 1; pointer-events: auto");
     surface.removeAttribute("inert");
     label.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
@@ -107,7 +105,6 @@ function fixture() {
   const pane = document.createElement("openclaw-chat-pane");
   const host = document.createElement("div");
   host.className = "chat-dashboard-menu";
-  // These attributes/text must never reach the public failure facts.
   host.innerHTML = `<button data-part="trigger" aria-expanded="true" title="private-title"></button>
     <div class="oc-menu" id="private-id" data-phase="opening" data-state="open">
       <button data-value="dashboard-expand">private-label</button>
@@ -194,7 +191,6 @@ it("retains detached surface identity, bounds events, and stops observing", asyn
       }),
     }),
   );
-  // A release outside the retired owner must be visible in the chronology too.
   for (let index = 0; index < 205; index += 1) {
     document.body.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
   }

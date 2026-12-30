@@ -13,7 +13,6 @@ import type { UpdateStepResult } from "./update-step-result.js";
 export const DEV_UPDATE_CANDIDATE_LIMIT = 10;
 const LOCAL_REPLAY_TIMEOUT_MS = 10 * 60_000;
 export const LOCAL_REPLAY_CONFLICT_REASON = "preflight-local-replay-conflict";
-// Bounds the object-name arguments of one comparison; larger conflicts are replayed.
 const REPLAY_CONFLICT_COMPARE_MAX_PATHS = 64;
 
 type ReplayConflictGit = { worktreeDir: string; runCommand: CommandRunner; timeoutMs: number };
@@ -26,10 +25,6 @@ const isInterruptedProbe = (result: ReplayProbeResult) =>
   result.code === 130 ||
   result.code === 143;
 
-/**
- * Read the paused rebase before it is aborted, and name the conflict on its step.
- * Runner errors propagate to the preflight owner; null means a probe was interrupted.
- */
 async function readReplayConflictPaths(
   params: ReplayConflictGit,
   rebase: UpdateStepResult,
@@ -70,11 +65,6 @@ async function readReplayConflictPaths(
   return paths;
 }
 
-/**
- * An older candidate whose objects at every conflicted path equal the conflicted
- * candidate's meets the same conflict. A path that does not resolve in either
- * revision (rename, delete, add) proves nothing, so that candidate is replayed.
- */
 export async function hasSameReplayConflictObjects(
   params: ReplayConflictGit,
   conflict: { sha: string; paths: string[] },
@@ -107,7 +97,6 @@ export async function hasSameReplayConflictObjects(
   );
 }
 
-/** Replay local commits onto a checked-out candidate; null means the replay applied. */
 export async function replayLocalCommits(
   params: ReplayConflictGit & {
     sha: string;
@@ -120,7 +109,6 @@ export async function replayLocalCommits(
   },
 ): Promise<{
   status: "failed" | "insufficient-space" | "stopped" | "replay-timeout";
-  /** Paths Git left unmerged when replaying local commits onto this candidate. */
   replayConflictPaths?: string[];
 } | null> {
   const git = gitCommandArgv(params.worktreeDir, []);
@@ -154,8 +142,7 @@ export async function replayLocalCommits(
   const rebase =
     source ??
     (params.mergeLocalHistory
-      ? // Recreating merges can discard edits made during the merge itself. Use its recorded tree.
-        await replayStep("merge", [
+      ? await replayStep("merge", [
           ...commitGit,
           "merge",
           "--no-ff",
@@ -164,7 +151,6 @@ export async function replayLocalCommits(
         ])
       : await replayStep("rebase", [
           ...commitGit,
-          // Detached candidate worktrees can share operator branches. Never move those refs.
           "-c",
           "rebase.updateRefs=false",
           "rebase",
@@ -174,7 +160,6 @@ export async function replayLocalCommits(
   if (!rebase) {
     return null;
   }
-  // Only an ordinary rebase exit leaves a paused conflict worth describing.
   const replayConflictPaths =
     !source &&
     !params.referenceSource &&
@@ -193,8 +178,7 @@ export async function replayLocalCommits(
     isInterruptedGitStep(rebase) ||
     (!source &&
       (params.mergeLocalHistory
-        ? // The candidate was clean before merge. Reset covers conflicts and early timeouts alike.
-          await runClassifiedGitStep(
+        ? await runClassifiedGitStep(
             params.step(
               "preflight-merge-reset",
               [...git, "reset", "--hard", params.sha],
