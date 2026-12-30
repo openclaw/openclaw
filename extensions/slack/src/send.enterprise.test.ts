@@ -284,10 +284,11 @@ describe("sendMessageSlack Enterprise listener scope", () => {
         [Symbol.for("openclaw.messageAction.teamId")]: "T123",
         raw: {
           channelId: "D789",
-          target: { kind: "channel", id: "team:T123:channel:D789" },
+          meta: { qualifiedTarget: "team:T123:channel:D789" },
         },
       },
     ]);
+    expect(enterpriseSent.receipt.parts[0]?.raw?.target).toBeUndefined();
     const wrapped = createMessageReceiptFromOutboundResults({
       results: [
         {
@@ -302,10 +303,11 @@ describe("sendMessageSlack Enterprise listener scope", () => {
       {
         raw: {
           channelId: "D789",
-          target: { kind: "channel", id: "team:T123:channel:D789" },
+          meta: { qualifiedTarget: "team:T123:channel:D789" },
         },
       },
     ]);
+    expect(wrapped.parts[0]?.raw?.target).toBeUndefined();
 
     const workspaceClient = Object.assign(createEnterpriseClient(), {
       conversations: {
@@ -327,5 +329,6 @@ describe("sendMessageSlack Enterprise listener scope", () => {
     });
     expect(workspaceSent.channelId).toBe("D789");
     expect(workspaceSent.receipt.parts[0]?.raw?.target).toBeUndefined();
+    expect(workspaceSent.receipt.parts[0]?.raw?.meta).toBeUndefined();
   });
 });

@@ -733,6 +733,76 @@ it.each([
     expectedTruncated: true,
   },
   {
+    label:
+      "streamed over-256KiB quiet reference link stays silent when 64 other definitions precede its definition",
+    script:
+      'const defs = Array.from({ length: 64 }, (_, i) => `[d${i}]: https://example.test/${i}`).join("\\n"); process.stdout.write("[HEARTBEAT_OK][target]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n" + defs + "\\n[target]: https://example.test/target\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "t]: https://example.test/target",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label:
+      "streamed over-256KiB quiet backward reference link stays silent when 64 other definitions precede its definition",
+    script:
+      'const defs = Array.from({ length: 64 }, (_, i) => `[d${i}]: https://example.test/${i}`).join("\\n"); process.stdout.write(defs + "\\n[target]: https://example.test/target\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n[HEARTBEAT_OK][target]\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "BEAT_OK\n\n[HEARTBEAT_OK][target]",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label:
+      "streamed over-256KiB quiet reference link stays silent when link-reference byte cap overflows",
+    script:
+      'const defs = Array.from({ length: 12 }, (_, i) => `[d${i}]: https://example.test/${"a".repeat(1600)}-${i}`).join("\\n"); process.stdout.write("[HEARTBEAT_OK][target]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n" + defs + "\\n[target]: https://example.test/target\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "t]: https://example.test/target",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label:
+      "streamed over-256KiB quiet document stays silent when distinct reference blocks exceed pending buffer",
+    script:
+      'const refs = Array.from({ length: 70 }, (_, i) => `[HEARTBEAT_OK][r${i}]`).join("\\n\\n"); const defs = Array.from({ length: 70 }, (_, i) => `[r${i}]: https://example.test/${i}`).join("\\n"); process.stdout.write(refs + "\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n" + defs + "\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "[r69]: https://example.test/69",
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label:
+      "streamed over-256KiB quiet reference link stays silent when a link definition exceeds the streaming line cap",
+    script:
+      'process.stdout.write("[HEARTBEAT_OK][long]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n[long]: https://example.test/" + "a".repeat(9000) + "\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "a".repeat(31),
+    expectedHasFinalOutput: false,
+    expectedTruncated: true,
+  },
+  {
+    label:
+      "streamed over-256KiB bracketed real report remains eligible even when 65 link definitions overflow",
+    script:
+      'const defs = Array.from({ length: 65 }, (_, i) => `[d${i}]: https://example.test/${i}`).join("\\n"); process.stdout.write("[2026-12-30] Backup complete\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n" + defs + "\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "[d64]: https://example.test/64",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
+    label:
+      "streamed over-256KiB captured renderable image remains eligible even when later link definitions overflow",
+    script:
+      'const defs = Array.from({ length: 65 }, (_, i) => `[d${i}]: https://example.test/${i}`).join("\\n"); process.stdout.write("[chart]: https://example.test/chart.png\\n\\n![][chart]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n" + defs + "\\n");',
+    outputMaxBytes: 32,
+    expectedSummary: "[d64]: https://example.test/64",
+    expectedHasFinalOutput: true,
+    expectedTruncated: true,
+  },
+  {
     label: "directive-only reply_to_current stdout stays silent",
     script: 'process.stdout.write("[[reply_to_current]]\\n");',
     expectedSummary: "[[reply_to_current]]",

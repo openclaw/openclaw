@@ -270,9 +270,18 @@ export async function sendCronAnnouncePayloadStrict(params: {
                 results: [deliveryResult],
               });
               for (const part of receipt.parts) {
+                const qualifiedTarget =
+                  typeof part.raw?.meta?.qualifiedTarget === "string" &&
+                  part.raw.meta.qualifiedTarget.trim()
+                    ? part.raw.meta.qualifiedTarget.trim()
+                    : undefined;
                 params.onDeliveryReceipt({
                   channel: part.raw?.channel ?? deliveryResult.channel,
-                  to: part.raw?.target?.id ?? deliveryResult.target?.id ?? delivery.to,
+                  to:
+                    qualifiedTarget ??
+                    part.raw?.target?.id ??
+                    deliveryResult.target?.id ??
+                    delivery.to,
                   accountId: delivery.accountId,
                   threadId: part.threadId ?? delivery.threadId,
                   messageId: part.platformMessageId,

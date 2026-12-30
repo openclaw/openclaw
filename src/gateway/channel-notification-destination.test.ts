@@ -1338,7 +1338,7 @@ describe("channel notification destination", () => {
             channel: "slack",
             messageId: "1700.1",
             channelId: "D123",
-            target: { kind: "channel" as const, id: "team:T1:channel:D123" },
+            meta: { qualifiedTarget: "team:T1:channel:D123" },
           },
         };
         params.onDeliveryResult?.({

@@ -27,13 +27,44 @@ const MAX_LINK_REFERENCE_DEFS = 64;
 const MAX_LINK_REFERENCE_BYTES = 16 * 1024;
 const MAX_PENDING_REF_BLOCKS = 64;
 const MAX_PENDING_REF_BYTES = 128 * 1024;
+const MAX_CONSERVATIVE_REF_LABELS = 256;
 const BLOCKQUOTE_PREFIX_RE = /^(?: {0,3}> ?)*/u;
 const CONTAINER_PREFIX_RE = /^(?: {0,3}> ?| {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)*/u;
 const LIST_CONTAINER_MARKER_RE = /(?:^|[ \t>])(?:[-*+]|\d{1,9}[.)])[ \t]+/u;
 const OPENING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
 const GFM_TABLE_DELIMITER_RE = /^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)*\|?\s*$/u;
-const LINK_REF_DEF_START_RE = /^ {0,3}\[[^\]\n]{1,256}\]:/u;
+const LINK_REF_DEF_START_RE = /^ {0,3}\[[^\]\n]{1,999}\]:/u;
+const LINK_REF_DEF_CLOSING_RE = /^ {0,3}[^\n]*\]:(?:\s|$)/u;
 const LINK_REF_TITLE_LINE_RE = /^ {0,3}(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))\s*$/u;
+const COMMONMARK_LABEL_RE = /\[((?:\\[\s\S]|[^[\]\\]){1,999})\]/gu;
+
+function buildConservativeRefInput(
+  linkRefDefs: readonly string[],
+  text: string,
+): string | undefined {
+  const seen = new Set<string>();
+  const syntheticDefs: string[] = [];
+  for (const match of text.matchAll(COMMONMARK_LABEL_RE)) {
+    const normalized = (match[1] ?? "").trim().replace(/\s+/gu, " ");
+    if (!normalized) {
+      continue;
+    }
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    if (syntheticDefs.length >= MAX_CONSERVATIVE_REF_LABELS) {
+      return undefined;
+    }
+    syntheticDefs.push(`[${normalized}]: javascript:void(0)`);
+  }
+  if (syntheticDefs.length === 0) {
+    return linkRefDefs.length > 0 ? `${linkRefDefs.join("\n")}\n\n${text}` : text;
+  }
+  const defs = linkRefDefs.length > 0 ? [...linkRefDefs, ...syntheticDefs] : syntheticDefs;
+  return `${defs.join("\n")}\n\n${text}`;
+}
 
 function hasMeaningfulStreamOutput(stream: string): boolean {
   const preparedStream = prepareAgentRunTerminalReply({ rawText: stream });
@@ -143,7 +174,10 @@ type StreamClassifierState = {
   openFence: OpenFenceState | undefined;
   sawBlankLineInFence: boolean;
   linkRefDefs: string[];
+  linkRefDefSet: Set<string>;
   linkRefBytes: number;
+  linkRefContextLost: boolean;
+  discardingLongLinkRefLine: boolean;
   pendingRefBlocks: string[];
   pendingRefBlockSet: Set<string>;
   pendingRefBytes: number;
@@ -164,7 +198,10 @@ function createStreamClassifierState(): StreamClassifierState {
     openFence: undefined,
     sawBlankLineInFence: false,
     linkRefDefs: [],
+    linkRefDefSet: new Set(),
     linkRefBytes: 0,
+    linkRefContextLost: false,
+    discardingLongLinkRefLine: false,
     pendingRefBlocks: [],
     pendingRefBlockSet: new Set(),
     pendingRefBytes: 0,
@@ -178,44 +215,53 @@ function createCronCommandOutputClassifier() {
   };
 
   const appendLinkRefDef = (state: StreamClassifierState, def: string) => {
+    if (state.linkRefDefSet.has(def)) {
+      return;
+    }
     if (
       state.linkRefDefs.length >= MAX_LINK_REFERENCE_DEFS ||
       state.linkRefBytes + def.length > MAX_LINK_REFERENCE_BYTES
     ) {
+      state.linkRefContextLost = true;
       return;
     }
     state.linkRefDefs.push(def);
+    state.linkRefDefSet.add(def);
     state.linkRefBytes += def.length;
   };
 
   const rememberLinkRefDefs = (state: StreamClassifierState, lines: readonly string[]) => {
-    if (state.linkRefDefs.length >= MAX_LINK_REFERENCE_DEFS) {
+    if (state.linkRefContextLost && state.linkRefDefs.length >= MAX_LINK_REFERENCE_DEFS) {
       return;
     }
     for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i] ?? "";
+      const rawLine = lines[i] ?? "";
+      const line = stripBlockquotePrefix(rawLine).rest;
       const match = LINK_REF_DEF_START_RE.exec(line);
       if (!match) {
+        if (LINK_REF_DEF_CLOSING_RE.test(line)) {
+          state.linkRefContextLost = true;
+        }
         continue;
       }
       const defLines = [line];
       const afterColon = line.slice(match[0].length).trim();
       if (!afterColon && i + 1 < lines.length) {
-        const destLine = lines[i + 1] ?? "";
+        const destLine = stripBlockquotePrefix(lines[i + 1] ?? "").rest;
         if (destLine.trim() !== "" && !LINK_REF_DEF_START_RE.test(destLine)) {
           defLines.push(destLine);
           i += 1;
         }
       }
       if (i + 1 < lines.length) {
-        const titleLine = lines[i + 1] ?? "";
+        const titleLine = stripBlockquotePrefix(lines[i + 1] ?? "").rest;
         if (LINK_REF_TITLE_LINE_RE.test(titleLine)) {
           defLines.push(titleLine);
           i += 1;
         }
       }
       appendLinkRefDef(state, defLines.join("\n"));
-      if (state.linkRefDefs.length >= MAX_LINK_REFERENCE_DEFS) {
+      if (state.linkRefContextLost && state.linkRefDefs.length >= MAX_LINK_REFERENCE_DEFS) {
         return;
       }
     }
@@ -248,6 +294,11 @@ function createCronCommandOutputClassifier() {
       return;
     }
     rememberLinkRefDefs(state, lines);
+    const conservativeInput = buildConservativeRefInput(state.linkRefDefs, text);
+    if (conservativeInput !== undefined && hasMeaningfulStreamOutput(conservativeInput)) {
+      state.meaningful = true;
+      return;
+    }
     if (state.pendingRefBlockSet.has(text)) {
       return;
     }
@@ -260,7 +311,7 @@ function createCronCommandOutputClassifier() {
       state.pendingRefBytes += text.length;
       return;
     }
-    state.meaningful = true;
+    state.linkRefContextLost = true;
   };
 
   const flushBlock = (state: StreamClassifierState) => {
@@ -421,6 +472,14 @@ function createCronCommandOutputClassifier() {
     const combined = state.pendingLine + text;
     const lines = combined.split(/\r?\n/);
     const trailing = lines.pop() ?? "";
+    if (state.discardingLongLinkRefLine) {
+      if (lines.length === 0) {
+        state.pendingLine = "";
+        return;
+      }
+      lines.shift();
+      state.discardingLongLinkRefLine = false;
+    }
     for (const line of lines) {
       pushCompleteLine(state, line);
       if (state.meaningful) {
@@ -448,6 +507,12 @@ function createCronCommandOutputClassifier() {
     }
     let pending = trailing;
     while (pending.length > MAX_STREAMING_LINE_CHARS) {
+      if (LINK_REF_DEF_START_RE.test(stripBlockquotePrefix(pending).rest)) {
+        state.linkRefContextLost = true;
+        state.discardingLongLinkRefLine = true;
+        state.pendingLine = "";
+        return;
+      }
       const window = pending.slice(0, MAX_STREAMING_LINE_CHARS);
       const lastWhitespace = window.search(/\s\S*$/u);
       if (lastWhitespace < 0) {
@@ -511,11 +576,12 @@ function createCronCommandOutputClassifier() {
       return true;
     }
     for (const pendingBlock of state.pendingRefBlocks) {
-      const input =
-        state.linkRefDefs.length > 0
+      const input = state.linkRefContextLost
+        ? buildConservativeRefInput(state.linkRefDefs, pendingBlock)
+        : state.linkRefDefs.length > 0
           ? `${state.linkRefDefs.join("\n")}\n\n${pendingBlock}`
           : pendingBlock;
-      if (hasMeaningfulStreamOutput(input)) {
+      if (input !== undefined && hasMeaningfulStreamOutput(input)) {
         state.meaningful = true;
         return true;
       }

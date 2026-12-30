@@ -69,7 +69,10 @@ export function annotateSlackReceiptWorkspace(
     if (destination) {
       part.raw = {
         ...part.raw,
-        target: { kind: "channel", id: destination },
+        meta: {
+          ...part.raw?.meta,
+          qualifiedTarget: destination,
+        },
       };
     }
   }

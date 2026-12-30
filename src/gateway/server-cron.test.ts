@@ -3102,6 +3102,27 @@ describe("buildGatewayCronService", () => {
           delivery: { mode: "announce", channel: "telegram", accountId: "default", to: "42" },
         });
         await state.cron.run(clippedReportDirectivePreviewAnnounceCommand.id, "force");
+
+        const streamedRefOverflowQuietCommand = await state.cron.add({
+          name: "streamed-ref-overflow-quiet-command",
+          agentId: "main",
+          enabled: true,
+          deleteAfterRun: false,
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: {
+            kind: "command",
+            argv: [
+              process.execPath,
+              "-e",
+              'const defs = Array.from({ length: 64 }, (_, i) => `[d${i}]: https://example.test/${i}`).join("\\n"); process.stdout.write("[HEARTBEAT_OK][target]\\n\\n" + "HEARTBEAT_OK\\n".repeat(25000) + "\\n" + defs + "\\n[target]: https://example.test/target\\n");',
+            ],
+            outputMaxBytes: 32,
+          },
+          delivery: { mode: "none" },
+        });
+        await state.cron.run(streamedRefOverflowQuietCommand.id, "force");
         expect(mocks.announce.mock.calls.length).toBe(announceCallsBeforeSilentPreview);
       },
       {
@@ -3118,7 +3139,7 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(30);
+    expect(finished).toHaveLength(31);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
       cronNotification: {
@@ -3363,6 +3384,16 @@ describe("buildGatewayCronService", () => {
         finished[29]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
       ),
     ).toMatchObject({ category: "scheduled-task-finished" });
+    expect(finished[30]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
+    expect(
+      resolveEventNotificationIntent(
+        "cron",
+        finished[30]?.payload,
+        finished[30]?.opts as import("./server-broadcast-types.js").GatewayBroadcastOpts,
+      ),
+    ).toBeNull();
   });
 
   it("keeps restart-resume history bookkeeping out of cronNotification eligibility", async () => {

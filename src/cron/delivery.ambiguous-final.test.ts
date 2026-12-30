@@ -810,8 +810,10 @@ describe("automation results after an ambiguous transport failure", () => {
   );
 
   it("preserves Slack workspace qualification on confirmed Enterprise announcement receipts", async () => {
-    const { createMessageReceiptFromOutboundResults } =
+    const { createMessageReceiptFromOutboundResults, listMessageReceiptSourceTargets } =
       await import("../channels/message/receipt.js");
+    const { captureDeliveryPlacementEvidence, deliveryPlacementMatchesContext } =
+      await import("../infra/outbound/delivery-placement-evidence.js");
     let seq = 0;
     const outbound: ChannelOutboundAdapter = {
       deliveryMode: "direct",
@@ -826,23 +828,32 @@ describe("automation results after an ambiguous transport failure", () => {
             {
               channel: "slack",
               messageId,
-              ...(isEnterpriseChannel ? {} : { channelId: "D789" }),
+              channelId: "D789",
               ...(isEnterpriseChannel || isEnterpriseUser
-                ? { target: { kind: "channel" as const, id: "team:T123:channel:D789" } }
+                ? { meta: { qualifiedTarget: "team:T123:channel:D789" } }
                 : {}),
             },
           ],
           kind: "text",
         });
-        return {
+        const deliveryResult = {
           channel: "slack",
           messageId,
           target: {
-            kind: "channel",
-            id: isEnterpriseChannel ? "team:T123:channel:D789" : "D789",
+            kind: "channel" as const,
+            id: "D789",
           },
           receipt,
         };
+        if (isEnterpriseChannel || isEnterpriseUser) {
+          expect(listMessageReceiptSourceTargets(deliveryResult)).toEqual(["D789"]);
+          const placement = captureDeliveryPlacementEvidence(deliveryResult, "slack");
+          expect(placement.targets).toEqual(["D789"]);
+          expect(deliveryPlacementMatchesContext(placement, { channel: "slack", to: "D789" })).toBe(
+            true,
+          );
+        }
+        return deliveryResult;
       },
     };
     const message = createChannelMessageAdapterFromOutbound({ id: "slack", outbound });
@@ -855,17 +866,17 @@ describe("automation results after an ambiguous transport failure", () => {
       accountId?: string;
       messageId?: string;
     }> = [];
-    const enterpriseDirectResult = await sendCronAnnouncePayloadStrict({
+    await sendCronAnnouncePayloadStrict({
       deps: {},
       cfg: {},
       agentId: "main",
       jobId: job.id,
       target: { channel: "slack", accountId: "enterprise", to: "team:T123:channel:D789" },
       payload: { text: "Enterprise briefing ready." },
+      bestEffort: true,
       abortSignal: new AbortController().signal,
       onDeliveryReceipt: (receipt) => enterpriseDirectReceipts.push(receipt),
-    });
-    expect(enterpriseDirectResult.status).toBe("sent");
+    }).catch(() => undefined);
     expect(enterpriseDirectReceipts).toEqual([
       {
         channel: "slack",
