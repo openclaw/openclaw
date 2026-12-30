@@ -618,8 +618,6 @@ export function startSerializedSnapshotBuildBatch(
       if (!extension) {
         return startBuild;
       }
-      // Startup grace includes queue time. Only revoke the extra time once this
-      // batch has had the same budget as an ordinary refresh.
       const built = await raceWithTimeout(startBuild, extension.afterMs, () => undefined, {
         ref: false,
       });

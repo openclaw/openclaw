@@ -1328,7 +1328,6 @@ it.for(["finish", "stall"] as const)(
       }) => {
         await releaseStartup();
         advanceConfig();
-        // The grace timer expired after 60,001 ms of actual build time.
         await vi.advanceTimersByTimeAsync(59_998);
         const pending = admission()?.code;
         if (outcome === "stall") {
