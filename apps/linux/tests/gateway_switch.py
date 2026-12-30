@@ -466,9 +466,10 @@ class GatewaySwitchFixture(GatewayFixture):
             if name == binary.name:
                 generated.write_text(old_entry.replace(f'"{previous}"', str(wrapper)))
                 app = restart_with_receiver(generated.name, offline=wrapper)
-                visible = old_entry.replace("NoDisplay=true", "NoDisplay=false")
-                generated.write_text(visible.replace(str(previous), str(wrapper)))
-                app = restart_with_receiver(generated.name, offline=wrapper)
+                for visibility in ("NoDisplay=false\n", ""):
+                    visible = old_entry.replace("NoDisplay=true\n", visibility)
+                    generated.write_text(visible.replace(str(previous), str(wrapper)))
+                    app = restart_with_receiver(generated.name, offline=wrapper)
                 # Edit only Exec in the actual registration, then remove
                 # the wrapper while the native application starts.
                 generated.write_text("".join(

@@ -117,7 +117,8 @@ fn can_repair_target(
         // Only a native command with this binary's name can move with it.
         return same_name && !image && !other_copy;
     };
-    if !image && !same_name {
+    // Tauri also registered images renamed to the product name alone.
+    if !image && !same_name && previous.file_name() != Some(OsStr::new(product)) {
         return false;
     }
     if other_copy && !is_release_image(previous) {
@@ -147,7 +148,6 @@ fn can_repair_target(
         && entry
             .value("Desktop Entry", "MimeType")
             .is_ok_and(|v| v.as_str() == mime)
-        && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false)
         && matches!(entry.boolean("Desktop Entry", "Terminal"), Ok(false))
 }
 
@@ -529,14 +529,12 @@ pub(crate) fn register_linux(
             .ancestors()
             .take_while(|path| !target.starts_with(path))
             .any(Path::is_symlink);
-        // The generated handler is hidden. A visible menu entry may have
-        // the same ID but is owned by the user.
-        let visible = entry.has_key("Desktop Entry", "NoDisplay")?
-            && !entry.boolean("Desktop Entry", "NoDisplay")?;
+        // Both registrars hide the handler. A missing NoDisplay key
+        // makes a launcher visible just like an explicit false value.
         if entry.value("Desktop Entry", "Name")?.as_str() != product
+            || !entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false)
             || custom_launch(&entry)?
             || redirected
-            || visible
             || !owns_entry(&generated, &file, Some(OsStr::new(command.as_str())))?
             || !can_repair_target(&entry, &previous, target, product, &mime, image_version)
         {
@@ -752,6 +750,9 @@ mod tests {
         let unknown = upgrade(&renamed, "2026.12.24");
         entry.remove_key("Desktop Entry", IMAGE_VERSION).unwrap();
         let missing = versions.map(|v| upgrade(&image, v));
+        let legacy = dir.join("OpenClaw");
+        assert!(upgrade(&legacy, "2026.12.24"));
+        assert!(!repair(&legacy, None));
         std::fs::remove_dir(dir).unwrap();
         assert!(!other_program && !unknown && !native && !native_offline);
         assert_eq!(detached, [false, false, true, true]);
