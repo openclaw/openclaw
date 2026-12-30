@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
@@ -39,7 +40,7 @@ export async function* walkBackupTar(params: {
     let mode: number;
     let mtime: Date | undefined;
     let size = 0;
-    let names: string[] | undefined;
+    let names: Buffer[] | undefined;
     let linkpath: string | undefined;
     try {
       try {
@@ -52,7 +53,7 @@ export async function* walkBackupTar(params: {
         }
         if (identity.isDirectory()) {
           mode = Number(identity.mode);
-          names = await fs.readdir(sourcePath);
+          names = await fs.readdir(sourcePath, { encoding: "buffer" });
           await assertDirectory({ sourcePath, identity });
         } else if (identity.isSymbolicLink()) {
           // Keep Node's numeric Stats timestamp rounding for link and file headers.
@@ -154,7 +155,12 @@ export async function* walkBackupTar(params: {
       await handle?.close();
     }
     for (const name of names ?? []) {
-      yield* visit(path.join(sourcePath, name), { sourcePath, identity });
+      if (!isUtf8(name)) {
+        throw new Error(
+          `Backup cannot store a filename with invalid UTF-8 in ${sourcePath} (hex: ${name.toString("hex")}). Rename the entry and retry.`,
+        );
+      }
+      yield* visit(path.join(sourcePath, name.toString()), { sourcePath, identity });
     }
     if (names && !parent) {
       await assertDirectory({ sourcePath, identity });

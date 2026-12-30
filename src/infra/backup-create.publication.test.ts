@@ -7,6 +7,7 @@ import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   createVerifiedBackup,
+  expectAbsent,
   isolateBackupScratch,
   restoreBackup,
   withBackupFixture,
@@ -169,6 +170,28 @@ it.each(["EPERM", "EXDEV"])("fails closed without hard-link support (%s)", async
 });
 
 describe("backup traversal", () => {
+  it.runIf(process.platform === "linux")(
+    "refuses to publish a backup that would omit a non-UTF-8 directory",
+    async () => {
+      await withBackupFixture({ layout: "split" }, async (state) => {
+        await state.writeConfig({
+          agents: { entries: { main: { workspace: state.workspaceDir } } },
+        });
+        const directory = Buffer.concat([
+          Buffer.from(`${state.workspaceDir}/caf`),
+          Buffer.of(0xe9),
+        ]);
+        await fs.mkdir(directory);
+        await fs.writeFile(Buffer.concat([directory, Buffer.from("/keep.txt")]), "keep");
+
+        await expect(createVerifiedBackup(state, { includeWorkspace: true })).rejects.toThrow(
+          /invalid UTF-8.*636166e9/u,
+        );
+        await expectAbsent(state.path("backup.tar.gz"));
+      });
+    },
+  );
+
   it.each(["lstat", "open"] as const)(
     "records a file vanishing before %s and restores survivors",
     async (operation) => {
