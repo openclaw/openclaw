@@ -4,7 +4,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { encodeSlackApprovalAction } from "../../approval-actions.js";
-import { slackApprovalNativeRuntime } from "../../approval-handler.runtime.js";
 import { getSlackRuntime } from "../../runtime.js";
 import { createMonitorTestContext } from "../monitor-context.test-support.js";
 import {
@@ -1143,6 +1142,7 @@ describe("registerSlackInteractionEvents", () => {
   });
 
   it("requires a matching disclosed Slack message before resolving a login", async () => {
+    const { slackApprovalNativeRuntime } = await import("../../approval-handler.runtime.js");
     const nowMs = Date.now();
     const expiresAtMs = nowMs + 60_000;
     const warningText = "Review startup files the agent can edit.";
