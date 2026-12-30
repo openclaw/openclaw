@@ -79,6 +79,8 @@ class SidebarGatewayTouchTest {
       val x = search.visibleCenter.x
       val top = search.visibleBounds.bottom + 60
       val bottom = manage.visibleBounds.top - 40
+      val firstAddress = By.text(entries.first().address)
+      assertTrue("The first Gateway address starts in the picker", device.wait(Until.hasObject(firstAddress), 5000))
       capture("opened")
       assertTrue(device.swipe(x, top, x, bottom, 25))
       device.waitForIdle()
@@ -88,7 +90,8 @@ class SidebarGatewayTouchTest {
         assertTrue(device.swipe(x, bottom, x, top, 35))
         device.waitForIdle()
       }
-      assertTrue("Upward finger swipes must scroll the list", !device.hasObject(By.text("Research 01")))
+      assertTrue("Upward finger swipes must scroll the first address away", device.wait(Until.gone(firstAddress), 5000))
+      assertTrue(device.hasObject(By.text("Manage Gateways")))
       capture("middle")
       assertTrue(device.swipe(x, top, x, bottom, 35))
       device.waitForIdle()
@@ -153,10 +156,11 @@ class SidebarGatewayTouchTest {
       capture("owner-revoked")
     } finally {
       registry.entries.value.forEach { assertTrue(registry.remove(it.stableId)) }
-      previousEntries.forEach(registry::upsert)
+      previousEntries.forEach { entry ->
+        registry.upsert(entry)
+        entry.localName?.let { assertTrue(registry.rename(entry.stableId, it)) }
+      }
       registry.setActive(previousActive)
-      // setActive enables its entry; restore the original connection list independently.
-      previousActive?.let { registry.setConnectionEnabled(it, false) }
       previousConnections.forEach { registry.setConnectionEnabled(it, true) }
       app.prefs.setAppearanceThemeMode(previousTheme)
       assertEquals(previousEntries, registry.entries.value)

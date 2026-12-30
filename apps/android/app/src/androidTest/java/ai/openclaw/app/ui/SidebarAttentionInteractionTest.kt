@@ -9,12 +9,12 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,20 +48,26 @@ class SidebarAttentionInteractionTest {
     device.pressBack()
     device.findObject(By.text("Pages")).click()
     device.findObject(By.text("Recent")).click()
-    assertTrue(device.wait(Until.hasObject(By.text("Android QA")), 5000))
+    val session = device.wait(Until.findObject(By.text("Android QA")), 5000)
+    assertNotNull("Recent contains the Android QA session", session)
     assertTrue(device.hasObject(By.desc("3 approvals need review\npnpm android:test:integration\n+2 more")))
     assertTrue("Touch disclosure must keep the drawer open", device.hasObject(By.desc("Close navigation menu")))
-    var focusedLabel: String? = null
-    for (attempt in 0 until 25) {
-      device.pressKeyCode(KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON)
-      device.waitForIdle()
-      focusedLabel = device.findObject(By.desc(questionLabel).focused(true))?.contentDescription
-      if (focusedLabel == questionLabel) break
-    }
-    assertEquals("Keyboard traversal reaches the independent attention target", questionLabel, focusedLabel)
+    assertTrue("Expanded session exposes its own question button", device.hasObject(By.desc(questionLabel)))
+    val row =
+      generateSequence(session.accessibilityNodeInfo) { it.parent }
+        .first { it.isClickable && it.isFocusable }
+    assertTrue("Android QA accepts keyboard focus", row.isFocused || row.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+    assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_TAB))
+    assertTrue(
+      "Tab from Android QA reaches its independent question button",
+      device.wait(Until.hasObject(By.desc(questionLabel).focused(true)), 5000),
+    )
     assertTrue(device.wait(Until.hasObject(By.text("Which Android version should we test first?")), 5000))
-    device.pressKeyCode(KeyEvent.KEYCODE_ESCAPE)
+    assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_ESCAPE))
     assertTrue(device.wait(Until.gone(By.text("Which Android version should we test first?")), 5000))
+    assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON))
+    device.waitForIdle()
+    assertTrue("Shift+Tab returns to Android QA", row.refresh() && row.isFocused)
     val point = device.findObject(By.desc(questionLabel)).visibleCenter
     val now = SystemClock.uptimeMillis()
     val properties =
