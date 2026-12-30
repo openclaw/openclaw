@@ -242,11 +242,10 @@ export function detectToolCallShapedText(text: string): ToolCallShapedTextDetect
   );
 }
 
-export function findOnlyOpenTextToolCallName(
+export function findOpenTextToolCallNames(
   message: unknown,
-  resolveName: (name: string) => string | null,
   resolveProtectedRanges?: PlainTextToolCallProtectedRangeResolver,
-): string | undefined {
+): string[] {
   const text = extractStandaloneCandidate(message)?.text ?? "";
   const close =
     text.length <= MAX_ATTEMPT_CHARS && /([\r\n][ \t]*)?<\/parameter>\s*<\/function>/i.exec(text);
@@ -255,25 +254,32 @@ export function findOnlyOpenTextToolCallName(
     !close[1] ||
     !/^\s*(?:<\/?tool_calls?>\s*)*$/i.test(text.slice(close.index + close[0].length))
   ) {
-    return undefined;
+    return [];
   }
-  const ranges = resolveProtectedRanges?.(text) ?? [];
+  const ranges = (resolveProtectedRanges?.(text) ?? []).toSorted((a, b) => a.start - b.start);
   if (isOffsetInProtectedRanges(close.index + close[1].length, ranges)) {
-    return undefined;
+    return [];
   }
-  const tools = new Set<string>();
-  let checks = 0;
+  let nextRange = 0;
+  const isProtected = (offset: number) => {
+    while ((ranges[nextRange]?.end ?? Infinity) <= offset) {
+      nextRange += 1;
+    }
+    return (ranges[nextRange]?.start ?? Infinity) <= offset;
+  };
+  const names: string[] = [];
   for (const { 0: raw, 1: name = "", index } of text.matchAll(OPENER_RE)) {
-    checks += 1;
-    const tool =
-      checks > MAX_OPENERS || isOffsetInProtectedRanges(index + raw.indexOf("<"), ranges)
-        ? null
-        : resolveName(name);
-    if (checks > MAX_OPENERS || (tool && tools.add(tool).size > 1)) {
-      return undefined;
+    if (
+      isProtected(index + raw.indexOf("<")) ||
+      isProtected(index + raw.length - "<parameter=".length)
+    ) {
+      continue;
+    }
+    if (names.push(name) > MAX_OPENERS) {
+      return [];
     }
   }
-  return [...tools][0];
+  return names;
 }
 
 function unwrapToolCallTag(text: string): string | undefined {

@@ -1,9 +1,9 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { findMarkdownCodeRegions } from "../../markdown-core/src/reasoning-tags.js";
 import {
   classifyPlainTextToolCall,
   detectToolCallShapedText,
-  findOnlyOpenTextToolCallName,
+  findOpenTextToolCallNames,
   findPlainTextToolCallName,
 } from "./attempt.js";
 
@@ -189,33 +189,24 @@ it.each([
 const write = "<function=write>\n<parameter=x>";
 const close = "\n</parameter>\n</function>";
 const open = `<function=read>\n<parameter=x>\nx </parameter> y </function> z${close}`;
-const resolveName = (name: string) => (hasToolName(name.toLowerCase()) ? name.toLowerCase() : null);
 it.each([
-  ["spread quoted tags", `Let me check.\n${open}\n</tool_call>`, "read"],
-  ["one tool in two spellings", `<function=READ>\n<parameter=x>\n${open}`, "read"],
-  ["an unavailable opener", `<function=other>\n<parameter=x>\n${open}`, "read"],
-  ["an inline mention", `The token <function=write> is a header.\n${open}`, "read"],
-  ["a fenced opener of another tool", `\`\`\`xml\n${write}\n\`\`\`\n${open}`, "read"],
-  ["CRLF lines", open.replaceAll("\n", "\r\n"), "read"],
-  ["two available tools", `${write}\n${open}`, undefined],
-  ["an earlier closing pair", `${open}\nAgain:\n${open}`, undefined],
-  ["text after it", `${open}\nThat is all.`, undefined],
-  ["a closing pair in prose", `${write}\nIt ends with </parameter></function>`, undefined],
-  ["an open code fence", `\`\`\`xml\n${open}`, undefined],
-  ["only a fenced opener", `\`\`\`xml\n${write}\n\`\`\`\nIt ends with:${close}`, undefined],
-  ["a header without a parameter", `<function=read>\nIt ends with:${close}`, undefined],
-  ["a reply over the size limit", `${"x".repeat(256_000)}\n${open}`, undefined],
-])("finds the only open call: %s", (_name, content, expected) => {
-  expect(findOnlyOpenTextToolCallName({ content }, resolveName, findMarkdownCodeRegions)).toBe(
-    expected,
-  );
-});
-
-it("stops after a fixed number of call openers", () => {
-  const headers = Array.from({ length: 5_000 }, (_, i) => `<function=other${i}>\n<parameter=x>\n`);
-  const resolve = vi.fn(resolveName);
-  expect(
-    findOnlyOpenTextToolCallName({ content: headers.join("") + open }, resolve),
-  ).toBeUndefined();
-  expect(resolve).toHaveBeenCalledTimes(16);
+  ["spread quoted tags", `Let me check.\n${open}\n</tool_call>`, ["read"]],
+  ["every line-start opener", `<function=other>\n<parameter=x>\n${open}`, ["other", "read"]],
+  ["an inline mention", `The token <function=write> is a header.\n${open}`, ["read"]],
+  ["more than 16 fenced openers", `\`\`\`xml\n${`${write}\n`.repeat(17)}\`\`\`\n${open}`, ["read"]],
+  ["CRLF lines", open.replaceAll("\n", "\r\n"), ["read"]],
+  ["an earlier closing pair", `${open}\nAgain:\n${open}`, []],
+  ["text after it", `${open}\nThat is all.`, []],
+  ["a closing pair in prose", `${write}\nIt ends with </parameter></function>`, []],
+  ["an open code fence", `\`\`\`xml\n${open}`, []],
+  [
+    "a header whose parameter is in code",
+    `<function=read>\n\n    <parameter=x>\n\nIt ends with:${close}`,
+    [],
+  ],
+  ["a header without a parameter", `<function=read>\nIt ends with:${close}`, []],
+  ["a reply over the size limit", `${"x".repeat(256_000)}\n${open}`, []],
+  ["more than 16 openers", `${`${write}\n`.repeat(16)}${open}`, []],
+])("finds the calls still open at the end: %s", (_name, content, expected) => {
+  expect(findOpenTextToolCallNames({ content }, findMarkdownCodeRegions)).toEqual(expected);
 });

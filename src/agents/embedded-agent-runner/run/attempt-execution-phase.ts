@@ -83,7 +83,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     getPromptCacheObservation,
     isModelCallActive,
     lastReplyScrubbedEndingToolName,
-    lastReplyOpenToolName,
+    lastReplyOpenToolNames,
   } = installEmbeddedAttemptStreamGuards(input, {
     onRejectedProviderReplayRepaired: () => {
       repairedRejectedProviderReplay = true;
@@ -248,7 +248,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     isProbeSession,
     isToolBoundarySafe: () => toolBoundaryRef.current?.() ?? false,
     lastReplyScrubbedEndingToolName,
-    lastReplyOpenToolName,
+    lastReplyOpenToolNames,
     onBlockReplyFlush,
     promptActiveSession,
     stream: preparedStream,

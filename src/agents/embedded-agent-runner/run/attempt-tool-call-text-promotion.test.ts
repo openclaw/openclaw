@@ -1,9 +1,11 @@
 import { expect, it, vi } from "vitest";
+import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import {
   createAssistantVisibleStreamText,
   sanitizeAssistantVisibleStreamText,
 } from "../../embedded-agent-utils.js";
-import { createFakeStream } from "./attempt-stream.test-helpers.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
 import {
   assistantMessage,
@@ -192,15 +194,26 @@ it.each([
   }
 });
 
-it("reports an open call separately from a scrubbed one", async () => {
+it("reports open calls separately from a scrubbed one", async () => {
   const text = "<function=read>\n<parameter=path>\nx </parameter> y\n</parameter>\n</function>";
-  const message = assistantMessage([{ type: "text", text }]);
+  const stream = createAssistantMessageEventStream();
+  stream.push({
+    type: "done",
+    reason: "stop",
+    message: makeAgentAssistantMessage({ content: [{ type: "text", text }] }),
+  });
+  const model = makeProviderModelFixture({
+    id: "qwen",
+    provider: "vllm",
+    api: "openai-responses",
+    baseUrl: "https://example.com",
+  });
   const onResult = vi.fn();
   const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
-    () => createFakeStream({ events: [], resultMessage: message }) as never,
+    () => stream,
     new Set(["read"]),
     onResult,
   );
-  await (await wrapped({} as never, { messages: [] })).result();
-  expect(onResult).toHaveBeenCalledExactlyOnceWith(undefined, "read");
+  await (await wrapped(model, { messages: [] })).result();
+  expect(onResult).toHaveBeenCalledExactlyOnceWith(undefined, ["read"]);
 });

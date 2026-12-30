@@ -322,9 +322,12 @@ export function completeEmbeddedAttemptResult(
         /^<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:/.exec(tagged);
       const resolveAllowed = (candidate = "") =>
         resolveToolCallName(candidate, allowedToolNames, undefined, true);
+      const openTools = new Set(
+        input.preparedStreamRuntime.lastReplyOpenToolNames?.().map(resolveAllowed),
+      );
       const allowed =
         resolveAllowed(name ?? (taggedCall ? taggedCall[1] : undefined)) ??
-        resolveAllowed(input.preparedStreamRuntime.lastReplyOpenToolName?.());
+        (openTools.size === 1 ? [...openTools][0] : undefined);
       if (allowed) {
         textToolCall = { name: allowed };
       }

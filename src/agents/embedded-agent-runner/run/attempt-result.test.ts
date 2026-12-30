@@ -53,7 +53,7 @@ type ResultInput = {
   allowedToolNames?: string[];
   capabilityToolNames?: string[];
   lastReplyScrubbedEndingToolName?: string;
-  lastReplyOpenToolName?: string;
+  lastReplyOpenToolNames?: string[];
 };
 
 function createResultFixture(params: ResultInput = {}) {
@@ -131,7 +131,7 @@ function createResultFixture(params: ResultInput = {}) {
       },
       cache: {},
       lastReplyScrubbedEndingToolName: () => params.lastReplyScrubbedEndingToolName,
-      lastReplyOpenToolName: () => params.lastReplyOpenToolName,
+      lastReplyOpenToolNames: () => params.lastReplyOpenToolNames ?? [],
     },
   };
   return { input, state, settled, prompt, hookRunner };
@@ -256,13 +256,17 @@ describe("attempt result projection", () => {
   );
 
   it.each([
-    ["notes", "write"],
-    ["Let me check <function=read><parameter=path>a", "read"],
-  ])("uses an open call only when no other check finds one: %s", (text, expected) => {
+    ["one tool in two spellings", "notes", ["write", "WRITE"], "write"],
+    ["a deferred tool", "notes", ["skills_read"], "skills_read"],
+    ["two available tools", "notes", ["write", "read"], undefined],
+    ["an unavailable opener", "notes", ["other", "read"], undefined],
+    ["an answer from another check", "See <function=read><parameter=path>a", ["write"], "read"],
+  ])("asks again for one open call: %s", (_name, text, lastReplyOpenToolNames, expected) => {
     const result = completeResult({
       currentAttemptCompletedAssistant: textAssistant(text),
       allowedToolNames: ["read", "write"],
-      lastReplyOpenToolName: "write",
+      capabilityToolNames: ["skills_read"],
+      lastReplyOpenToolNames,
     });
     expect(result.textToolCallName).toBe(expected);
   });
