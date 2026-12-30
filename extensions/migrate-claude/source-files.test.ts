@@ -125,39 +125,56 @@ posixIt("imports skill folders through symlinks and skips links to anything else
   expect(await fs.readFile(linked, "utf8")).toBe(content);
 });
 
-posixIt("copies links inside a linked skill as files, also over an earlier import", async () => {
+posixIt(
+  "copies links inside a read-only linked skill as files and can overwrite them",
+  async () => {
+    const skills = at("project", ".claude/skills");
+    const shared = at("shared/review");
+    await writeFile(path.join(shared, "docs/review.md"), "# First\n");
+    await fs.symlink("docs/review.md", path.join(shared, "SKILL.md"));
+    await writeFile(path.join(shared, "lib/check.sh"), "check\n");
+    await fs.symlink("lib", path.join(shared, "scripts"));
+    await fs.mkdir(skills, { recursive: true });
+    await fs.symlink(shared, path.join(skills, "review"));
+    await fs.chmod(shared, 0o555);
+
+    const first = await provider.apply(ctx);
+    await fs.writeFile(path.join(shared, "docs/review.md"), "# Second\n");
+    const second = await provider.apply({ ...ctx, overwrite: true });
+    await fs.chmod(shared, 0o755);
+    await fs.rm(shared, { recursive: true });
+
+    expect([first.items[0]?.status, second.items[0]?.status]).toEqual(["migrated", "migrated"]);
+    const target = at("target", "skills/review");
+    expect((await fs.lstat(path.join(target, "SKILL.md"))).isFile()).toBe(true);
+    expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("# Second\n");
+    expect(await fs.readFile(path.join(target, "scripts/check.sh"), "utf8")).toBe("check\n");
+    const backupPath = String(second.items[0]?.details?.backupPath);
+    expect(await fs.readFile(path.join(backupPath, "SKILL.md"), "utf8")).toBe("# First\n");
+  },
+);
+
+posixIt("does not overwrite through a workspace skill that is itself a link", async () => {
   const skills = at("project", ".claude/skills");
-  const shared = at("shared/review");
-  await writeFile(path.join(shared, "docs/review.md"), "# Shared text\n");
-  await fs.symlink("docs/review.md", path.join(shared, "SKILL.md"));
-  await writeFile(path.join(shared, "lib/check.sh"), "check\n");
-  await fs.symlink("lib", path.join(shared, "scripts"));
+  await writeFile(at("shared/review/SKILL.md"), "# Incoming\n");
   await fs.mkdir(skills, { recursive: true });
-  await fs.symlink(shared, path.join(skills, "review"));
-  const target = at("target", "skills/review");
-  await writeFile(path.join(target, "SKILL.md"), "# Earlier import\n");
-  await fs.chmod(shared, 0o555);
+  await fs.symlink(at("shared/review"), path.join(skills, "review"));
+  const elsewhere = at("elsewhere/SKILL.md");
+  await writeFile(elsewhere, "# Keep\n");
+  await fs.mkdir(at("target", "skills"), { recursive: true });
+  await fs.symlink(path.dirname(elsewhere), at("target", "skills/review"));
 
   const result = await provider.apply({ ...ctx, overwrite: true });
-  await fs.chmod(shared, 0o755);
 
-  expect(result.items.map((item) => [item.id, item.status])).toEqual([
-    ["skill:review", "migrated"],
-  ]);
-  await fs.rm(shared, { recursive: true });
-  expect((await fs.lstat(path.join(target, "SKILL.md"))).isFile()).toBe(true);
-  expect(await fs.readFile(path.join(target, "SKILL.md"), "utf8")).toBe("# Shared text\n");
-  expect(await fs.readFile(path.join(target, "scripts/check.sh"), "utf8")).toBe("check\n");
-  const backupPath = String(result.items[0]?.details?.backupPath);
-  expect(await fs.readFile(path.join(backupPath, "SKILL.md"), "utf8")).toBe("# Earlier import\n");
-  await fs.chmod(target, 0o755);
+  expect(result.items[0]?.status).not.toBe("migrated");
+  expect(await fs.readFile(elsewhere, "utf8")).toBe("# Keep\n");
 });
 
 posixIt("writes nothing for a linked skill that cannot be copied whole", async () => {
   const skills = at("project", ".claude/skills");
   await fs.mkdir(skills, { recursive: true });
   const outside = await workspace.write("private.md", "private\n");
-  for (const name of ["outside", "loop", "changed"]) {
+  for (const name of ["outside", "loop", "changed", "replaced"]) {
     await writeFile(at("shared", name, "SKILL.md"), "# Skill\n");
     await fs.symlink(at("shared", name), path.join(skills, name));
   }
@@ -167,9 +184,11 @@ posixIt("writes nothing for a linked skill that cannot be copied whole", async (
   const plan = await provider.plan(ctx);
   await fs.rm(at("shared/changed/SKILL.md"));
   await fs.mkdir(at("shared/changed/SKILL.md"));
+  await fs.rm(path.join(skills, "replaced"));
+  await fs.mkdir(path.join(skills, "replaced/SKILL.md"), { recursive: true });
 
   const result = await provider.apply(ctx, plan);
 
-  expect(result.items.map((item) => item.status)).toEqual(["error", "error", "error"]);
+  expect(result.items.map((item) => item.status)).toEqual(["error", "error", "error", "error"]);
   await expect(fs.lstat(at("target", "skills"))).rejects.toThrow("ENOENT");
 });

@@ -17,6 +17,7 @@ import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runt
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
+import { resolvePreferredOpenClawTmpDir, tempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { exists, isDirectory, isFile, sanitizeName } from "./helpers.js";
 import type { ClaudeSource } from "./source.js";
@@ -133,19 +134,28 @@ export async function buildSkillItems(params: {
   return items;
 }
 
-async function assertSkillLinksStayInside(root: string, dir = root): Promise<void> {
+async function stageLinkedSkill(root: string, dir: string, stagedDir: string): Promise<void> {
+  await fs.mkdir(stagedDir, { recursive: true });
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
     const entryPath = path.join(dir, entry.name);
-    if (entry.isSymbolicLink()) {
-      const linked = await fs.realpath(entryPath);
-      if (!isPathInside(root, linked) || isPathInside(linked, entryPath)) {
-        throw new Error(
-          `${path.relative(root, entryPath)} links outside the skill folder or back to a parent folder. Replace the link with a copy, then rerun the migration.`,
-        );
-      }
+    const stagedPath = path.join(stagedDir, entry.name);
+    const source = await fs.realpath(entryPath);
+    if (
+      !isPathInside(root, source) ||
+      (entry.isSymbolicLink() && isPathInside(source, entryPath))
+    ) {
+      throw new Error(
+        `${path.relative(root, entryPath)} links outside the skill folder or back to a parent folder. Replace the link with a copy, then rerun the migration.`,
+      );
     }
-    if (await isDirectory(entryPath)) {
-      await assertSkillLinksStayInside(root, entryPath);
+    if (await isDirectory(source)) {
+      await stageLinkedSkill(root, entryPath, stagedPath);
+    } else if (await isFile(source)) {
+      await fs.copyFile(source, stagedPath);
+    } else {
+      throw new Error(
+        `${path.relative(root, entryPath)} is not a file or folder. Remove it, then rerun the migration.`,
+      );
     }
   }
 }
@@ -158,39 +168,29 @@ export async function copySkillItem(
   if (!item.source || !item.target) {
     return markMigrationItemError(item, MIGRATION_REASON_MISSING_SOURCE_OR_TARGET);
   }
-  let result = item;
+  let staging: Awaited<ReturnType<typeof tempWorkspace>> | undefined;
   try {
-    if (!(await fs.lstat(item.source)).isSymbolicLink()) {
-      return await copyMigrationFileItem(item, reportDir, opts);
-    }
-    const source = await fs.realpath(item.source);
-    if (!(await isFile(path.join(source, "SKILL.md")))) {
+    if (!(await isFile(path.join(item.source, "SKILL.md")))) {
       throw new Error(
         "SKILL.md is missing or is not a file. Restore it, then rerun the migration.",
       );
     }
-    await assertSkillLinksStayInside(source);
-    const targetExists = await exists(item.target);
-    if (targetExists && !opts.overwrite) {
-      return markMigrationItemConflict(item, MIGRATION_REASON_TARGET_EXISTS);
+    if (!(await fs.lstat(item.source)).isSymbolicLink()) {
+      return await copyMigrationFileItem(item, reportDir, opts);
     }
-    const backupPath = targetExists
-      ? await backupMigrationItemTarget(item.target, reportDir)
-      : undefined;
-    result = {
-      ...item,
-      details: { ...item.details, ...(backupPath ? { backupPath } : {}) },
-    };
-    await fs.mkdir(path.dirname(item.target), { recursive: true });
-    await fs.cp(source, item.target, {
-      recursive: true,
-      dereference: true,
-      force: Boolean(opts.overwrite),
-      errorOnExist: !opts.overwrite,
+    staging = await tempWorkspace({
+      rootDir: resolvePreferredOpenClawTmpDir(),
+      prefix: "openclaw-claude-skill-",
     });
-    return { ...result, status: "migrated" };
+    const root = await fs.realpath(item.source);
+    const staged = path.join(staging.dir, "skill");
+    await stageLinkedSkill(root, root, staged);
+    const copied = await copyMigrationFileItem({ ...item, source: staged }, reportDir, opts);
+    return { ...copied, source: item.source };
   } catch (err) {
-    return markMigrationItemError(result, err instanceof Error ? err.message : String(err));
+    return markMigrationItemError(item, err instanceof Error ? err.message : String(err));
+  } finally {
+    await staging?.cleanup();
   }
 }
 
