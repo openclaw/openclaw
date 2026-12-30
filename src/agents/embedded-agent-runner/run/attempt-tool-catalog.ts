@@ -46,6 +46,7 @@ import {
 import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { listMessageToolBriefly } from "../../tools/message-tool-listing.js";
+import { MOBILE_UI_TOOL_NAME } from "../../tools/mobile-ui-tool-name.js";
 import { log } from "../logger.js";
 import {
   indexSessionTools,
@@ -66,7 +67,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
   attempt: EmbeddedRunAttemptParams;
   setup: EmbeddedAttemptSetup;
   preparedToolBase: PreparedToolBase;
-  bundleTools: Pick<PreparedBundleTools, "clientTools" | "uncompactedEffectiveTools">;
+  bundleTools: Pick<
+    PreparedBundleTools,
+    "clientTools" | "uncompactedEffectiveTools" | "absentMobileUiRoute" | "absentPluginNodeOffers"
+  >;
   abortSignal: AbortSignal;
   executeCodeModeTool: ToolSearchCatalogToolExecutor;
 }) {
@@ -401,7 +405,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       const sources = toolsIntentionallyDisabled
         ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)
         : explicitToolAllowlistSources;
-      if (sources.length === 0 || hasCallableTools) {
+      const canExecute = attempt.toolExecutionAllow
+        ? createToolExecutionMatcher(attempt.toolExecutionAllow)
+        : () => true;
+      const onlyNodeRouteMissing =
+        !toolsIntentionallyDisabled &&
+        ((input.bundleTools.absentMobileUiRoute?.otherwiseCallable &&
+          canExecute(MOBILE_UI_TOOL_NAME)) ||
+          [...(input.bundleTools.absentPluginNodeOffers ?? [])].some(
+            ([name, otherwiseCallable]) => otherwiseCallable && canExecute(name),
+          ));
+      if (sources.length === 0 || hasCallableTools || onlyNodeRouteMissing) {
         return null;
       }
       const requested = sources

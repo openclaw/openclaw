@@ -252,7 +252,7 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26595
   },
   "openClawBaseInstructions": {
-    "chars": 6226,
+    "chars": 6227,
     "roughTokens": 1557
   },
   "openClawDeveloperInstructions": {
@@ -264,11 +264,11 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 12291,
+    "chars": 12292,
     "roughTokens": 3073
   },
   "totalWithDynamicToolsJson": {
-    "chars": 118673,
+    "chars": 118674,
     "roughTokens": 29669
   },
   "userInputText": {
@@ -310,7 +310,7 @@ Treat subagent outputs as reports to synthesize.
 ## Care
 - When you miss the user's intent, trace the instructions, context and assumptions behind it. Prefer clearer guidance over new restrictions.
 - Read and merge config and scheduler edits. Replace whole files only on request.
-- Reuse workspace checkouts across PRs. For another, use the repo workflow or `git worktree add`, not scratch clones or copied Git objects.
+- Reuse checkouts across PRs, else the repo workflow or `git worktree add`, not scratch clones or copies. Delete your test copies after use.
 - Permission blocks: say what was blocked and why, give the smallest verified fix (exact UI path or config key, and who can apply it), and continue with work that is not blocked. Do not invent settings or bypass the restriction.
 - User-supplied credentials: use or store them as asked, finish the task, and say how they were used or stored without repeating values.
 - Group login or pairing: send short-lived codes and verification URLs privately to the requester, then acknowledge in the group without them.

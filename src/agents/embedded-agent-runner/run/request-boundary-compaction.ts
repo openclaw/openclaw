@@ -36,6 +36,7 @@ import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
+  type ServedRoute,
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { StreamFn } from "../../runtime/index.js";
 import type { WarmCheckpointSummary } from "../../sessions/agent-session-compaction.js";
@@ -74,7 +75,7 @@ import { takePreparedSummary } from "../prepared-summary.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
 import type { SummaryHandOff } from "./internal-params.js";
-import { type MemoryCheckpointRoute, runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
+import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
 import { fitOverWindowContext } from "./over-window-context.js";
 import {
   estimateProjectedRequestTokenPressure,
@@ -172,7 +173,7 @@ export function createRequestBoundaryCompaction(params: {
   onHistoryOmitted?: () => Promise<void>;
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
-  beforeBoundaryCompaction?: (route?: MemoryCheckpointRoute) => Promise<string>;
+  beforeBoundaryCompaction?: (route?: ServedRoute, reuseChatPrompt?: boolean) => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -398,12 +399,16 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     };
     let memoryCheckpointed = false;
-    const runBoundaryMemoryCheckpoint = async (route?: MemoryCheckpointRoute) => {
+    const runBoundaryMemoryCheckpoint = async (route?: ServedRoute) => {
       const checkpoint = params.beforeBoundaryCompaction;
       if (checkpoint && !memoryCheckpointed) {
         memoryCheckpointed = true;
+        const fits =
+          route !== undefined ||
+          promptTokens + (requiredReplyTokens(window, transport) ?? 0) <=
+            Math.min(contextTokens, window);
         await runCompactionMemoryCheckpoint({
-          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(route)),
+          checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => checkpoint(route, fits)),
           assertActive,
         });
       }
@@ -624,6 +629,11 @@ export function createRequestBoundaryCompaction(params: {
       model.contextWindow ?? params.contextTokenBudget,
       contextWindow ?? Number.POSITIVE_INFINITY,
     );
+    // Provider usage covers the fixed input, including hosted tools. Only an
+    // estimate from local messages still needs their declaration added here.
+    const unmeasuredInput =
+      outgoing.pressureSource === "provider_context_usage" ? 0 : additionalInputTokens;
+    const promptTokens = outgoing.estimatedPromptTokens + unmeasuredInput;
     // A hook can replace the cap before transmission. Do not reject a possible
     // retry or assume a proxy will clamp the resulting, unverified request.
     const summaryOutputMutable = getGlobalHookRunner()?.hasHooks("before_model_request");
@@ -657,7 +667,7 @@ export function createRequestBoundaryCompaction(params: {
           await takePreparedSummary(
             {
               candidate: { agentId, sessionKey, storePath: summaryOwner.storePath },
-              route: switched.previous,
+              route: { provider: switched.previous.provider, model: switched.previous.model },
               signal: requestOptions.signal ?? new AbortController().signal,
               timeoutMs: params.timeoutMs,
               onProgress: () => {
@@ -668,7 +678,7 @@ export function createRequestBoundaryCompaction(params: {
             },
             {
               authProfileId: switched.previous.authProfileId,
-              previous: true,
+              previous: switched.previous,
               openForUsage: async () => manager,
             },
           );
@@ -690,11 +700,6 @@ export function createRequestBoundaryCompaction(params: {
       params.onCompacted();
       throw new RequestBoundaryCompactedSignal();
     }
-    // Provider usage covers the fixed input, including hosted tools. Only an
-    // estimate from local messages still needs their declaration added here.
-    const unmeasuredInput =
-      outgoing.pressureSource === "provider_context_usage" ? 0 : additionalInputTokens;
-    const promptTokens = outgoing.estimatedPromptTokens + unmeasuredInput;
     const overWindow = promptTokens > window;
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===

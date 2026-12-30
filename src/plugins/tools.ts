@@ -777,6 +777,7 @@ function* resolvePluginToolsFromRegistry(
         const metadata = manifestPlugin?.toolMetadata?.[name];
         setPluginToolMeta(tool, {
           pluginId: entry.pluginId,
+          ...(entry.nodeToolOffer ? { nodeToolOffer: entry.nodeToolOffer } : {}),
           ...(manifestPlugin?.kind ? { kind: manifestPlugin.kind } : {}),
           optional: entry.optional || metadata?.optional === true,
           workspaceAccess: entry.workspaceAccess ?? true,

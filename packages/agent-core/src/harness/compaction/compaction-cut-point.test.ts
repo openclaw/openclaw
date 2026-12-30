@@ -309,6 +309,7 @@ describe("findCutPoint", () => {
         findCutPoint(entries, 0, entries.length, 1, {
           storedHistory: {
             maxBytes,
+            targetBytes: maxBytes,
             maxEvents,
             entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
             emptyTailEntryId: "checkpoint",
@@ -337,6 +338,7 @@ describe("findCutPoint", () => {
         ? {
             storedHistory: {
               maxBytes: stored,
+              targetBytes: stored,
               maxEvents: 10,
               entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
               emptyTailEntryId: "checkpoint",
@@ -344,6 +346,24 @@ describe("findCutPoint", () => {
           }
         : {}),
       ...(maxTokens ? { budget: { maxTokens, reserveTokens: 0, estimateTokens } } : {}),
+    });
+    expect(cut.firstKeptEntryIndex).toBe(kept);
+  });
+
+  it.each([
+    { name: "stops at the target", newest: 100, kept: 3 },
+    { name: "keeps a newest message above the target", newest: 350, kept: 4 },
+    { name: "drops a newest message above the limit", newest: 450, kept: 5 },
+  ])("$name when stored size limits the kept history", ({ newest, kept }) => {
+    const entries = [1, 2, 3, 4, 5].map((n) => messageEntry(userText(`Request ${n}`, n), n - 1));
+    const cut = findCutPoint(entries, 0, entries.length, 1_000, {
+      storedHistory: {
+        maxBytes: 400,
+        targetBytes: 200,
+        maxEvents: 10,
+        entryBytes: new Map(entries.map((entry, i) => [entry.id, i === 4 ? newest : 100])),
+        emptyTailEntryId: "checkpoint",
+      },
     });
     expect(cut.firstKeptEntryIndex).toBe(kept);
   });

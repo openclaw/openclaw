@@ -467,6 +467,21 @@ describe("connect cli", () => {
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["saves command access only", undefined, false],
+    ["keeps hosting that was already enabled", true, true],
+  ])("%s when a service is installed without --session-host", async (_, enabled, saved) => {
+    await runConnect([setupCode(), "--service"]);
+
+    const mutation = mocks.mutateConfigFileWithRetry.mock.calls[0]?.[0] as {
+      mutate: (draft: OpenClawConfig) => void;
+    };
+    const draft: OpenClawConfig = { nodeHost: { workerRuns: { enabled, capacity: 2 } } };
+    mutation.mutate(draft);
+    expect(draft).toEqual({ nodeHost: { workerRuns: { enabled: saved, capacity: 2 } } });
+    expect(mocks.runNodeDaemonInstall).toHaveBeenCalledOnce();
+  });
+
   it("authenticates before persisting hosting consent and installing the service", async () => {
     await runConnect([setupCode(), "--service", "--session-host", "--display-name", "Runner Node"]);
 
