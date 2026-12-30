@@ -237,8 +237,11 @@ two-party event loops that do not go through the shared inbound reply runner.
 Use `performance.now()` for elapsed time and budgets within a process, and
 wall-clock time for stored times, user-facing dates, and cross-process deadlines.
 
-`openclaw/plugin-sdk/time-runtime` exports two helpers for bounding a wait.
-Neither cancels the underlying operation or waits for its cleanup.
+`openclaw/plugin-sdk/time-runtime` is a private subpath for bundled and official
+plugins. Third-party plugins should use public entrypoints.
+
+It exports two helpers for bounding a wait. Neither cancels the underlying
+operation or waits for its cleanup.
 
 - `raceWithTimeout(operation, timeoutMs, onTimeout, { ref?, signal?, onAbort? })`:
   pass a promise, or a function when the timer must start before the work. The
@@ -250,8 +253,9 @@ Neither cancels the underlying operation or waits for its cleanup.
   already-aborted signal wins and prevents a function operation from starting. It
   rejects with an `AbortError`, or with `createError(signal)`.
 
-To let users change how long a wait lasts, get its limit from
-`resolveTimeoutMs(name, fallbackMs, cfg?, env?)`, also in `time-runtime`. It returns
+To let users change how long a wait lasts, bundled and official plugins can get its
+limit from `resolveTimeoutMs(name, fallbackMs, cfg?, env?)` in the same private
+subpath. It returns
 milliseconds for a named [operation timeout](/gateway/configuration-reference#operation-timeouts),
 using the first valid value from:
 
