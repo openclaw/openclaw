@@ -9,6 +9,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS,
+  isDirectorySkillInstruction,
   readClawHubSkillsLockfileStatusSync,
 } from "../lifecycle/clawhub-store.js";
 import type { LocalSkillLoadDiagnostic } from "./local-loader.js";
@@ -566,7 +567,7 @@ export function discoverSkillCandidates(params: {
       collectedNames = scan.files ?? [];
     }
     for (const name of collectedNames
-      .filter((fileName) => fileName !== "SKILL.md")
+      .filter((fileName) => !isDirectorySkillInstruction(fileName))
       .toSorted()
       .slice(0, available)) {
       const candidate = readCandidate(

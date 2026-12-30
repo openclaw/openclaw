@@ -159,9 +159,7 @@ export function decodeSkillLibraryFile(file: SkillLibraryFile): Buffer {
   return bytes;
 }
 
-export function encodeSkillLibraryFile(
-  buffer: Buffer,
-): Pick<SkillLibraryFile, "content" | "encoding"> {
+function encodeSkillLibraryFile(buffer: Buffer): Pick<SkillLibraryFile, "content" | "encoding"> {
   if (isAscii(buffer)) {
     const content = buffer.toString("utf8");
     if (

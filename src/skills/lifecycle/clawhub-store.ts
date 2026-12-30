@@ -56,6 +56,11 @@ export const CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS = [
   "SKILL.MD",
 ] as const;
 
+export function isDirectorySkillInstruction(filePath: string): boolean {
+  const name = path.win32.basename(filePath).toLowerCase();
+  return CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some((marker) => marker.toLowerCase() === name);
+}
+
 const DOT_DIR = ".clawhub";
 const CLAWHUB_OWNER_HANDLE_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,38}[a-z0-9])?$/;
 const GITHUB_OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;

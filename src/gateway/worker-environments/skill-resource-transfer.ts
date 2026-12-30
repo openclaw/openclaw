@@ -4,12 +4,10 @@ import {
   prepareSkillBundle,
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
 } from "../../skills/library/bundle.js";
+import { isDirectorySkillInstruction } from "../../skills/lifecycle/clawhub-store.js";
 import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
 import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
-import {
-  isDirectorySkillInstruction,
-  prepareSkillResourceDelivery,
-} from "../../skills/runtime/resources.js";
+import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../../skills/types.js";

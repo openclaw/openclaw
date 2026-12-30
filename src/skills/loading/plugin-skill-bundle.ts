@@ -14,6 +14,7 @@ import {
   SKILL_LIBRARY_MAX_PATH_COMPONENTS,
   SKILL_LIBRARY_MAX_TREE_ENTRIES,
 } from "../library/bundle.js";
+import { isDirectorySkillInstruction } from "../lifecycle/clawhub-store.js";
 
 export function validatePluginSkillPath(value: string): void {
   const parts = value.split("/");
@@ -110,7 +111,24 @@ export async function readPluginSkillBundle(params: {
       file.status = "deferred";
     }
   }
-  await visit("", 0);
+  if (isDirectorySkillInstruction(entryPath)) {
+    await visit("", 0);
+  } else {
+    if (selectedPath !== entryPath) {
+      throw new Error("Plugin skill file not found.");
+    }
+    const entry = await owner.stat(`${params.rootPath}/${entryPath}`);
+    result.files.push({
+      path: entryPath,
+      sizeBytes: entry.size,
+      status:
+        !entry.isFile || entry.isSymbolicLink
+          ? "unavailable"
+          : entry.size > SKILL_LIBRARY_MAX_FILE_BYTES
+            ? "too-large"
+            : "deferred",
+    });
+  }
   if (params.path !== undefined && !result.files.some((file) => file.path === selectedPath)) {
     throw new Error("Plugin skill file not found.");
   }
