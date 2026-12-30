@@ -263,19 +263,23 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     expect(instruction).toBeNull();
   });
 
-  it("does not finalize a mixed batch from a repaired result for an interrupted write", () => {
-    const assistant = toolAssistant(["read-id", "read"], ["write-id", "write"]);
+  it.each([
+    ["read-id", "read"],
+    ["write-id", "write"],
+  ])("does not settle a missing write result from a real %s receipt", (id, name) => {
+    const assistant = toolAssistant([id, name], ["write-id", "write"]);
     const attempt = makeAttempt({
       lastAssistant: assistant,
       currentAttemptAssistant: assistant,
       itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-      toolMetas: [{ toolName: "read", toolCallId: "read-id", replaySafe: true }],
+      toolMetas: [{ toolName: name, toolCallId: id, replaySafe: name === "read" }],
       messagesSnapshot: [
         assistant,
-        makeTextToolResult("read-id", "read", "Receipt found", false, 1),
+        makeTextToolResult(id, name, "Receipt found", false, 1),
         makeMissingToolResult({ toolCallId: "write-id", toolName: "write", timestamp: 2 }),
       ],
     });
+    expect(resolveSettledToolBatchEvidence(attempt).allToolsProvenSettled).toBe(false);
     expect(continuation(attempt)).toBeNull();
   });
 

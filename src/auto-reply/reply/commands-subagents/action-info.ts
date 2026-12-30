@@ -128,7 +128,7 @@ export async function handleSubagentsInfoAction(
           ? `Completion handling: ${delivery.status === "delivered" ? "settled" : delivery.status}`
           : undefined,
         delivery?.requesterDelivery?.state === "consumed"
-          ? "Parent input: saved in the parent transcript"
+          ? "Parent input: marked consumed"
           : delivery?.requesterDelivery?.state === "waiting"
             ? "Parent input: waiting"
             : undefined,

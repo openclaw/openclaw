@@ -310,7 +310,8 @@ and `acknowledgment` text. Resume the child with one of:
 For earlier children, `status: "already_pending"` lists each child's state and whether
 a wake is registered. End the turn normally without re-spawning or polling. A wake
 does not confirm a parent turn; a result may be [saved to history](/tools/subagents/announce)
-instead. A paused child waits for a continuation from its owner.
+instead. A paused child waits for a continuation from its owner. A non-subagent
+requester with nothing to report may end the turn with exactly `NO_REPLY`.
 
 ## Tool: `subagents`
 

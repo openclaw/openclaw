@@ -430,6 +430,7 @@ export function resolveSettledToolBatchEvidence(
   );
   const allToolCallsRecorded =
     requestedToolCalls.length > 0 &&
+    new Set(requestedToolCalls.map(({ id }) => id)).size === requestedToolCalls.length &&
     requestedToolCalls.every(
       ({ id, name }) =>
         id !== null &&

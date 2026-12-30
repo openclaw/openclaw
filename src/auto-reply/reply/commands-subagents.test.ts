@@ -534,7 +534,7 @@ describe("subagents info", () => {
 
   it.each([
     ["legacy", undefined, undefined, false],
-    ["history", { state: "consumed", runId: "recipient" }, undefined, false],
+    ["consumed", { state: "consumed", runId: "recipient" }, undefined, false],
     ["matched", undefined, { requesterTurnRunId: "request", batchRunIds: ["matched"] }, true],
     ["other-run", undefined, { requesterTurnRunId: "request", batchRunIds: ["sibling"] }, false],
     [
@@ -563,7 +563,8 @@ describe("subagents info", () => {
           ? "User-facing reply: delivery confirmed"
           : "User-facing reply: delivery not confirmed by this record",
       );
-      expect(text.includes("Parent input: saved in the parent transcript")).toBe(id === "history");
+      expect(text.includes("Parent input: marked consumed")).toBe(id === "consumed");
+      expect(text).not.toContain("saved in the parent transcript");
       expect(text).not.toContain("Delivery: delivered");
     },
   );
