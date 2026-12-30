@@ -1822,6 +1822,8 @@ describe("checkpoint inputs", () => {
       says("Keep the backup?", [send]),
       says("Sent."),
       user("Go on"),
+      says("Use the usual port?", [{ ...send, arguments: { action: "read" } }]),
+      user("OK"),
     ] as AgentMessage[];
     const entries = messages.map((message, index) => ({ id: `e${index}`, message }));
 
@@ -1839,6 +1841,7 @@ describe("checkpoint inputs", () => {
       [11, "Use port 80?"],
       [13, undefined],
       [16, undefined],
+      [18, "Use the usual port?"],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));
@@ -1869,6 +1872,34 @@ describe("checkpoint inputs", () => {
       ],
     });
     expect(crowded.summary).toMatch(/\[m:2 User\] Yes$/m);
+  });
+
+  it("never drops a user message to make room for what another one answers", async () => {
+    const replies = Array.from({ length: 200 }, (_, index) => ({
+      ref: index + 1,
+      origin: "User",
+      text: index % 2 ? "Yes" : `Take ${index}. ${"y".repeat(150)}`,
+      answered: `Proposal ${index} ${"z".repeat(560)}`,
+    }));
+    const warm = async () => reply(checkpointText({ Decisions: "- Kept [m:1] [m:3] [m:5]" }));
+    const quoted = (summary: string) =>
+      replies.filter(({ text }) => text !== "Yes" && summary.includes(text)).length;
+
+    const first = await run({ warm, messages: replies });
+    expect(quoted(first.summary)).toBe(100);
+    expect(first.summary).toContain("(in reply to: Proposal 199 ");
+
+    const later = Array.from({ length: 7 }, (_, index) => ({
+      ref: 201 + index,
+      origin: "User",
+      text: `Later ${index} ${"word ".repeat(1_000)}`,
+    }));
+    const plain = replies.map(({ answered: _answered, ...message }) => message);
+    const before = await run({ warm, messages: plain });
+    const expected = await run({ warm, messages: later, previousSummary: before.summary });
+    const second = await run({ warm, messages: later, previousSummary: first.summary });
+    expect(quoted(second.summary)).toBe(quoted(expected.summary));
+    expect(quoted(second.summary)).toBeGreaterThan(0);
   });
 
   it("shortens every tool result before it stubs the oldest", () => {
