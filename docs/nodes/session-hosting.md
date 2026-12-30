@@ -32,7 +32,7 @@ In older versions, hosting was off until you turned it on. After an update, a no
 
 Do not start a second CLI node on a Mac that runs the app.
 
-- **New service node:** run the command printed by `openclaw devices join-code`, `openclaw connect <join-url> --service --session-host`. Omit `--session-host` for a command-only node; this saves `nodeHost.workerRuns.enabled: false`.
+- **New service node:** run the command printed by `openclaw devices join-code`, `openclaw connect <join-url> --service --session-host`. Omit `--session-host` for a command-only node; this saves `nodeHost.workerRuns.enabled: false`, unless the setting is already `true` on that machine. Nodes added with an [OpenClaw ID invitation](/cli/connect#openclaw-id-invitations) use the default.
 - **Paired headless node where hosting was turned off:**
 
   ```bash

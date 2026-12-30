@@ -29,7 +29,7 @@ If OpenClaw is already installed there, run `openclaw connect <join-url> --servi
 The join URL works once and expires after about 10 minutes. Treat it as a secret.
 
 <Warning>
-`--session-host` lets the machine run whole agent sessions. Use it only on a machine you trust as part of your Gateway. Leave it out for a node that only runs commands. See [Session hosting](/nodes/session-hosting).
+A machine that hosts sessions runs whole agent sessions. Allow this only on a machine you trust as part of your Gateway. For a service that only runs commands, leave out `--session-host`. Without `--service`, the machine hosts sessions by default. To turn hosting off, see [Session hosting](/nodes/session-hosting#host-openclaw-sessions).
 </Warning>
 
 ## Options
