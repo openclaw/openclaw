@@ -8489,11 +8489,14 @@ class ChatController internal constructor(
         .filter { (runId, optimistic) ->
           val userIndex = incoming.indexOfFirst { message -> incomingMessageConsumesOptimistic(message, optimistic) }
           if (userIndex < 0) return@filter false
-          terminalWithoutReplyRunIds.contains(runId) ||
-            incoming
-              .drop(userIndex + 1)
-              .takeWhile { it.role.trim().lowercase() != "user" }
-              .any { it.role.trim().lowercase() == "assistant" }
+          if (terminalWithoutReplyRunIds.contains(runId)) return@filter true
+          val following = incoming.subList(userIndex + 1, incoming.size)
+          following.any { it.isFinalFor(runId) } ||
+            following.asSequence().takeWhile { it.role != "user" }.any {
+              it.role == "assistant" &&
+                (it.runId == null || it.runId == runId) &&
+                it.idempotencyKey?.startsWith("cli-assistant:") != true
+            }
         }.keys
         .toList()
     resolvedRunIds.forEach(unresolvedRepliesByRunId::remove)

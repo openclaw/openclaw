@@ -571,9 +571,40 @@ class ChatControllerStreamReplayTest {
           read.execute()
           assertEquals("Done.", (read.state.value as ChatFullMessageState.Loaded).content.single().text)
           advanceTimeBy(120_001)
+          runCurrent()
+          assertNull(controller.errorText.value)
+          assertEquals(preview.id, checkPreview().id)
           controller.refresh()
           runCurrent()
           assertEquals(preview.id, checkPreview().id)
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun anEarlierCliAnswerDoesNotConfirmTheFollowup() =
+    runTest {
+      for ((field, value) in listOf("idempotencyKey" to "cli-assistant:a", "runId" to "a")) {
+        withPendingRunReplay("claude-cli") {
+          assertTrue(send("b"))
+          val rows = """
+            {"role":"user","content":"a","idempotencyKey":"a:user"},
+            {"role":"user","content":"b","idempotencyKey":"b:user"},
+            {"role":"assistant","content":"First answer","$field":"$value"}
+          """
+          gateway.respondWith("chat.history", """{"sessionId":"session-concurrent","messages":[$rows]}""")
+          controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "b", 1, assistantText = "Second answer"))
+          runCurrent()
+          assertEquals(listOf("a", "b", "First answer"), visibleRows().map { it.content.single().text })
+          gateway.respondWith(
+            "chat.history",
+            """{"sessionId":"session-concurrent","messages":[$rows,{"role":"assistant","content":"Second answer","runId":"b"}]}""",
+          )
+          advanceTimeBy(120_001)
+          runCurrent()
+          assertEquals(listOf("a", "b", "First answer", "Second answer"), visibleRows().map { it.content.single().text })
+          assertNull(controller.errorText.value)
         }
       }
     }
