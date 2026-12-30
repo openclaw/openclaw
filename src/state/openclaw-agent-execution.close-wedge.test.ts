@@ -21,6 +21,7 @@ import { loadSessionEntryForAdmission } from "../config/sessions/session-accesso
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import { createSessionActorFactory } from "../config/sessions/session-actor-durable.js";
 import * as entryReadFacts from "../config/sessions/session-entry-read-facts.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import * as backoff from "../infra/backoff.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
@@ -465,6 +466,30 @@ async function retainSessionReader(
   };
   return { session, execution, claim, admission, reader, reply };
 }
+
+it("rejects the initial session entry if its worker retires during candidate cleanup", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, reader, admission } = await retainSessionReader(cleanup);
+  const worker = fault.ownerByGeneration.get(claim.authority.native);
+  assert.isDefined(worker);
+  const pool = sessionStoreLane.pool;
+  const close = pool.closeResources.bind(pool);
+  vi.spyOn(pool, "closeResources").mockImplementationOnce(async (...args) => {
+    await worker.terminate();
+    await readEntries(execution, session.sessionKey);
+    return close(...args);
+  });
+  await expect(loadSessionEntryForAdmission(session)).rejects.toMatchObject({
+    code: "unavailable",
+  });
+  const successor = execution.captureGenerationClaim();
+  expect(successor.identity).toBe(claim.identity);
+  expect(successor.incarnation).not.toBe(claim.incarnation);
+  expect(admission.isCurrent()).toBe(false);
+  const fresh = await reader.readEntry(() => {}, "full");
+  expect(fresh.entry).toMatchObject({ sessionId: "retained", lifecycleRevision: "original" });
+  expect(admission.incarnation).toBe(successor.incarnation);
+});
 
 it("keeps retained reads valid while a host open is pending", async ({ signal }) => {
   await using cleanup = new AsyncDisposableStack();

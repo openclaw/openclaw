@@ -206,9 +206,7 @@ export async function loadSessionEntryForAdmission(
                   }
                   return generation;
                 };
-                const assertGenerationCurrent = () => {
-                  currentGeneration();
-                };
+                const assertGenerationCurrent = () => generation.assertCurrent();
                 const identity = borrowed.fileIdentity;
                 if (!identity) {
                   throw new Error("Session admission requires its captured physical identity");
