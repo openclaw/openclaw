@@ -174,7 +174,6 @@ function resolveSessionEventReadmissionKind(
     : undefined;
 }
 
-/** Whether the config branch would hand this attempt back for retry, using the same guards as settlement. */
 export function isSessionEventConfigReadmissionPending(
   readmission: SessionEventReadmission,
   facts: SessionEventReadmissionFacts,

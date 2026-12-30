@@ -49,7 +49,6 @@ export function createSessionWorkStartChangedError(
 
 const retryPendingRejections = new WeakSet<SessionWorkStartChangedError>();
 
-/** Marks a start rejection whose owner will hand the attempt back for retry, so no failure notice is surfaced. */
 export function markSessionWorkStartRetryPending(error: SessionWorkStartChangedError): void {
   retryPendingRejections.add(error);
 }

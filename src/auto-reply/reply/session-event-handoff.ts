@@ -66,6 +66,7 @@ import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-st
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
+import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   resolveStoppedResultEndCause,
   settleUserTurnPendingInput,
@@ -247,33 +248,38 @@ export function enqueueSessionEventForHost(
   let queuedInputSignal: AbortSignal | undefined;
   let ownedSignal: AbortSignal | undefined;
   let staysOwed = false;
+  const inspectStoredInputRetention = (recorder: UserTurnTranscriptRecorder | undefined) => {
+    const deleted = isDeletionBlocked?.();
+    const retainable =
+      options.execResultStored === true && !deleted && !recorder?.isPendingInputConsumed?.();
+    const interrupted: AbortSignal[] = retainable
+      ? [signal, operation?.abortSignal, queuedInputSignal, ownedSignal].filter(
+          (candidate): candidate is AbortSignal => candidate?.aborted === true,
+        )
+      : [];
+    const stopped = interrupted.find(
+      (candidate) => resolveStoppedResultEndCause(candidate.reason) !== undefined,
+    );
+    return { deleted, interrupted, stopped, retainable: retainable && !stopped };
+  };
   const settleInput = async (
     recorder: UserTurnTranscriptRecorder | undefined,
     currentSignal: AbortSignal,
     error: unknown,
     admitted = false,
   ) => {
-    const deleted = isDeletionBlocked?.();
-    let stopped: AbortSignal | undefined;
-    if (options.execResultStored && !deleted && !recorder?.isPendingInputConsumed?.()) {
-      const interrupted = [signal, operation?.abortSignal, queuedInputSignal, ownedSignal].filter(
-        (candidate): candidate is AbortSignal => candidate?.aborted === true,
-      );
-      stopped = interrupted.find(
-        (candidate) => resolveStoppedResultEndCause(candidate.reason) !== undefined,
-      );
-      if (
-        !stopped &&
-        ((admissionPolicy.changed && !signal.aborted) ||
-          (interrupted.every((candidate) => isQueueClearedWithoutStop(candidate.reason)) &&
-            (interrupted.length > 0 ||
-              (startedAtMs === undefined && isAgentRunResetAbortReason(error)))))
-      ) {
-        staysOwed = true;
-        recorder?.relinquishPendingInput?.();
-        await recorder?.waitForPendingInputSettlement?.();
-        return;
-      }
+    const { deleted, interrupted, stopped, retainable } = inspectStoredInputRetention(recorder);
+    if (
+      retainable &&
+      ((admissionPolicy.changed && !signal.aborted) ||
+        (interrupted.every((candidate) => isQueueClearedWithoutStop(candidate.reason)) &&
+          (interrupted.length > 0 ||
+            (startedAtMs === undefined && isAgentRunResetAbortReason(error)))))
+    ) {
+      staysOwed = true;
+      recorder?.relinquishPendingInput?.();
+      await recorder?.waitForPendingInputSettlement?.();
+      return;
     }
     await settleUserTurnPendingInput(
       recorder,
@@ -380,17 +386,16 @@ export function enqueueSessionEventForHost(
       delivery,
       abandoned,
     };
-    // Stored command results never config-readmit (canReadmit is false); the wake loop retries them
-    // while the input stays owed, so mirror settleInput's stays-owed guard for that case.
     const retryPending =
       options.execResultStored === true
-        ? admissionPolicy.changed &&
+        ? !isCronRunSessionKey(sessionKey) &&
+          inspectStoredInputRetention(inputRecorder).retainable &&
+          admissionPolicy.changed &&
           !signal.aborted &&
           startedAtMs === undefined &&
           !delivery.deliveryAttempted &&
           !previouslyCommitted &&
-          !abandoned &&
-          !inputRecorder?.isPendingInputConsumed?.()
+          !abandoned
         : isSessionEventConfigReadmissionPending(retry, facts, signal);
     if (retryPending) {
       markSessionWorkStartRetryPending(error);

@@ -24,7 +24,7 @@ vi.mock("../agents/embedded-agent-runner/run.js", async (importOriginal) => {
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
 
 it(
-  "leaves no failure notice when a skills edit lands while a command wake starts",
+  "leaves no failure notice when a tools edit lands while a command wake starts",
   { timeout: 90_000 },
   async () => {
     let workspace = "";
@@ -78,6 +78,14 @@ it(
       }
       return real(params);
     });
+    const primeFirstConfigPublication = async () => {
+      const prime = await fixture.client.request<{ hash: string }>("config.get", {});
+      await fixture.client.request("config.patch", {
+        baseHash: prime.hash,
+        raw: JSON.stringify({ logging: { level: "info" } }),
+        response: "summary",
+      });
+    };
     await runQaGatewayFixture(
       async () => {
         await fixture.start();
@@ -85,13 +93,7 @@ it(
           "sessions.create",
           { agentId: "main" },
         );
-        // Prime the fixture's first config publication so it cannot coincide with the job's wake.
-        const prime = await fixture.client.request<{ hash: string }>("config.get", {});
-        await fixture.client.request("config.patch", {
-          baseHash: prime.hash,
-          raw: JSON.stringify({ logging: { level: "info" } }),
-          response: "summary",
-        });
+        await primeFirstConfigPublication();
         await sendChatAndWait(
           fixture.client,
           sessionKey,
