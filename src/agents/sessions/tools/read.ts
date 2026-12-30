@@ -233,6 +233,7 @@ export interface ReadToolOptions {
   maxBytes?: number;
   modelBudget?: ToolResultBudget;
   modelHasVision?: boolean;
+  canViewImage?: () => boolean;
   onReadAudio?: ((clip: {
     data: Buffer;
     mimeType: "audio/wav" | "audio/mpeg";
@@ -669,6 +670,9 @@ function createReadToolDefinitionInternal(
                 : [`Read image file [${mimeType}]`, processed.message];
               if (nonVisionImageNote) {
                 notes.push(nonVisionImageNote);
+                if (processed.ok && options?.canViewImage?.()) {
+                  notes.push("To inspect the image, call view_image on the same path.");
+                }
               }
               content = [{ type: "text", text: notes.join("\n") }];
               if (processed.ok && !nonVisionImageNote) {

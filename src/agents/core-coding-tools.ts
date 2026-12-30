@@ -12,6 +12,7 @@ import {
   resolveSkillReadPath,
   resolveWorkspaceSkillSourcePath,
 } from "../skills/workspace-skill-read-path.js";
+import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import {
   bindAgentToolActionDescriptor,
   type AgentToolActionDescriptor,
@@ -71,6 +72,7 @@ function wrapWorkspaceSkillRead(
   localRead: AnyAgentTool<ReadToolDetails>,
   skills: SkillReadResources["skills"] | undefined,
   options: CoreCodingToolsOptions,
+  canViewImage: () => boolean,
 ): AnyAgentTool<ReadToolDetails> {
   const remoteSkills = skills?.filter((skill) => resolveSkillFileHost(skill) === "workspace") ?? [];
   const localSkills = skills?.filter((skill) => resolveSkillFileHost(skill) !== "workspace") ?? [];
@@ -132,6 +134,7 @@ function wrapWorkspaceSkillRead(
         maxBytes: resolveAdaptiveReadMaxBytes(options),
         modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
         modelHasVision: options.modelHasVision,
+        canViewImage,
         operations: {
           resolvePath: () => sourcePath,
           resolveQueueKey: (filePath) => `workspace-skill:${filePath}`,
@@ -328,6 +331,8 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         ),
       );
     }
+    let viewerAvailable = false;
+    const canViewImage = () => viewerAvailable;
     const read = sandboxRoot
       ? createSandboxedReadTool({
           root: sandboxRoot,
@@ -335,6 +340,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           modelContextWindowTokens: options.modelContextWindowTokens,
           imageSanitization: options.imageSanitization,
           modelHasVision: options.modelHasVision,
+          canViewImage,
           onReadAudio: options.onReadAudio,
         })
       : createSkillRootReadTool(
@@ -343,6 +349,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             maxBytes: resolveAdaptiveReadMaxBytes(options),
             modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
             modelHasVision: options.modelHasVision,
+            canViewImage,
             onReadAudio: options.onReadAudio,
           },
           resolveSelectedSkillRead,
@@ -383,25 +390,27 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           imageSanitization: options.imageSanitization,
           cwd: options.codingRoot,
         });
+    const readWithSkills = wrapReadToolWithSkillContent(
+      sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options, canViewImage),
+      skills?.map((skill) => ({
+        filePath: resolveSkillReadPath(skill),
+        readContent: skill.readContent,
+      })),
+      {
+        modelContextWindowTokens: options.modelContextWindowTokens,
+        imageSanitization: options.imageSanitization,
+        cwd: options.codingRoot,
+        containerWorkdir: sandbox?.containerWorkdir,
+        instructionPaths: options.skillInstructionPaths,
+        instructionDeliveryCache: options.skillInstructionDeliveryCache,
+      },
+    );
     base.push(
-      bindAgentToolReplaySafety(
-        wrapReadToolWithSkillContent(
-          sandboxRoot ? wrapped : wrapWorkspaceSkillRead(wrapped, skills, options),
-          skills?.map((skill) => ({
-            filePath: resolveSkillReadPath(skill),
-            readContent: skill.readContent,
-          })),
-          {
-            modelContextWindowTokens: options.modelContextWindowTokens,
-            imageSanitization: options.imageSanitization,
-            cwd: options.codingRoot,
-            containerWorkdir: sandbox?.containerWorkdir,
-            instructionPaths: options.skillInstructionPaths,
-            instructionDeliveryCache: options.skillInstructionDeliveryCache,
-          },
-        ),
-        "bounded-read",
-      ),
+      bindAgentToolAvailability(bindAgentToolReplaySafety(readWithSkills, "bounded-read"), {
+        prepare(_tool, callableTools) {
+          viewerAvailable = callableTools.has("view_image");
+        },
+      }),
     );
     if (!options.readOnly && !sandboxRoot) {
       for (const createTool of [createHostWorkspaceEditTool, createHostWorkspaceWriteTool]) {

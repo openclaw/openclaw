@@ -5,7 +5,6 @@ import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../../test/helpers/run-node-script.js";
@@ -118,7 +117,7 @@ describe("read tool", () => {
     const result = await runNodeScript(
       [
         "--import",
-        fileURLToPath(new URL("../../../../scripts/tsx.mjs", import.meta.url)),
+        new URL("../../../../scripts/tsx.mjs", import.meta.url).href,
         "--input-type=module",
         "--eval",
         `import assert from "node:assert/strict";
@@ -287,6 +286,7 @@ console.log("headless-read-ok");`,
     } as never);
     expect(result.content.filter((part) => part.type === "image")).toHaveLength(0);
     expect(textContent(result)).toContain("does not support images");
+    expect(textContent(result)).not.toContain("view_image");
   });
 
   it("converts BMP files to PNG attachments", async () => {
