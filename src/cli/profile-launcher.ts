@@ -25,7 +25,7 @@ export async function resolveProfileLauncher(root: string, marker: string | null
   if (!parsed.ok) {
     return null;
   }
-  const profile = normalizeProfileName(parsed.profile);
+  const profile = normalizeProfileName(parsed.profile ?? process.env.OPENCLAW_PROFILE);
   if (!profile) {
     return null;
   }
