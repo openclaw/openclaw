@@ -854,13 +854,15 @@ test.each(["reset", "restart", "early-reset"] as const)(
 );
 
 test.each([
-  "failed",
-  "failed-after-processing",
-  "reported-error",
-  "settlement-after-skip",
-] as const)("ends a channel turn once when dispatch %s", async (phase) => {
+  ["failed", "dispatch failed"],
+  ["failed-after-processing", "dispatch failed"],
+  ["reported-error", "dispatch failed"],
+  ["settlement-after-skip", "dispatch failed"],
+  ["adapter-abort", "adapter finalization failed"],
+  ["partial-delivery", "This operation was aborted"],
+] as const)("ends a channel turn once when dispatch %s", async (phase, message) => {
   await startOtelService({ traces: true });
-  await expect(sendOtelChannelReply("telegram", phase)).rejects.toThrow("dispatch failed");
+  await expect(sendOtelChannelReply("telegram", phase)).rejects.toThrow(message);
   await waitForDiagnosticEventsDrained();
   expect(sdk.exporter.getFinishedSpans()).toMatchObject([
     {

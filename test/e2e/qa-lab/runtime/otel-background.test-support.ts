@@ -12,6 +12,8 @@ import {
   runWithSessionInitConflictRetry,
 } from "../../../../src/auto-reply/reply/session-init-conflict-retry.js";
 import { runPreparedChannelTurn } from "../../../../src/channels/turn/execution.js";
+import { createChannelPartialDeliveryError } from "../../../../src/channels/turn/partial-delivery-error.js";
+import { createAbortError } from "../../../../src/infra/abort-signal.js";
 import {
   areDiagnosticsEnabledForProcess,
   emitInternalDiagnosticEvent,
@@ -154,6 +156,8 @@ export async function sendOtelChannelReply(
     | "early-reset"
     | "restart"
     | "settlement-after-skip"
+    | "adapter-abort"
+    | "partial-delivery"
     | "reported-error"
     | "recovered"
     | "refused",
@@ -212,13 +216,28 @@ export async function sendOtelChannelReply(
         );
       }
       lifecycle.markProcessing();
-      if (phase === "reset" || phase === "restart" || phase === "settlement-after-skip") {
+      if (
+        phase === "reset" ||
+        phase === "restart" ||
+        phase === "settlement-after-skip" ||
+        phase === "adapter-abort" ||
+        phase === "partial-delivery"
+      ) {
         const reason = "reply_operation_aborted";
         noteDispatchProcessedOutcome({ outcome: "skipped", reason });
         lifecycle.markProcessed("skipped", { reason });
         lifecycle.markIdle();
         if (phase === "settlement-after-skip") {
           throw new Error("dispatch failed");
+        }
+        if (phase === "adapter-abort") {
+          throw createAbortError("adapter finalization failed");
+        }
+        if (phase === "partial-delivery") {
+          throw createChannelPartialDeliveryError(new Error("This operation was aborted"), {
+            visibleReplySent: true,
+            messageIds: ["partial"],
+          });
         }
         throwIfDispatchInterrupted(
           phase === "reset"

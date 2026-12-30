@@ -1,3 +1,4 @@
+import { isDispatchInterrupted } from "../../auto-reply/reply/dispatch-from-config.abort.js";
 import {
   readDispatchProcessedOutcome,
   withDispatchProcessedOutcomeSink,
@@ -260,6 +261,7 @@ export async function runPreparedChannelTurnCore<
                 params.channel,
                 () => params.runDispatch(),
                 readDispatchProcessedOutcome,
+                isDispatchInterrupted,
               ),
           ));
         }

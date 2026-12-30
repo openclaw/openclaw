@@ -5,8 +5,12 @@ import {
 import { isAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { ReplyDispatcher } from "./reply-dispatcher.types.js";
 
+export function isDispatchInterrupted(reason: unknown): boolean {
+  return isAgentRunRestartAbortReason(reason) || isAgentRunResetAbortReason(reason);
+}
+
 export function throwIfDispatchInterrupted(reason: unknown): void {
-  if (isAgentRunRestartAbortReason(reason) || isAgentRunResetAbortReason(reason)) {
+  if (isDispatchInterrupted(reason)) {
     throw reason;
   }
 }

@@ -1,7 +1,6 @@
 import type { DispatchProcessedNote } from "../auto-reply/reply/dispatch-processed-outcome.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { isAbortError } from "./abort-signal.js";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
@@ -89,23 +88,24 @@ async function withDiagnosticSpan<T>(
   start: () => EndDiagnosticSpan | undefined,
   run: () => Promise<T>,
   readOutcome?: () => DispatchProcessedNote | undefined,
+  isInterrupted?: (error: unknown) => boolean,
 ): Promise<T> {
   let end: ReturnType<typeof start>;
   try {
     end = start();
   } catch {}
   let failed = true;
-  let aborted = false;
+  let failure: unknown;
   try {
     const result = await run();
     failed = false;
     return result;
   } catch (error) {
-    aborted = isAbortError(error);
+    failure = error;
     throw error;
   } finally {
     try {
-      end?.(failed, readOutcome?.(), aborted);
+      end?.(failed, readOutcome?.(), failed && isInterrupted?.(failure));
     } catch {}
   }
 }
@@ -114,10 +114,13 @@ export function runWithChannelTurnTrace<T>(
   channel: string,
   run: () => Promise<T>,
   readOutcome: () => DispatchProcessedNote | undefined,
+  isInterrupted: (error: unknown) => boolean,
 ): Promise<T> {
   const start = tracePropagationState.activeBridge?.startChannelTurn;
   const trace = getActiveDiagnosticTraceContext();
-  return start && trace ? withDiagnosticSpan(() => start(trace, channel), run, readOutcome) : run();
+  return start && trace
+    ? withDiagnosticSpan(() => start(trace, channel), run, readOutcome, isInterrupted)
+    : run();
 }
 
 export function runWithSessionObserverTrace<T>(
