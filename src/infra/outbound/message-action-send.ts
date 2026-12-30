@@ -4,7 +4,9 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import { projectPluginMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { resolveAgentIdentity, resolveResponsePrefix } from "../../agents/identity.js";
+import { relativePathInsideSandboxRoot } from "../../agents/path-policy.js";
 import { resolveManagedMediaRoot } from "../../agents/sandbox-paths.js";
+import { DEFAULT_SANDBOX_WORKDIR } from "../../agents/sandbox/constants.js";
 import { readStringArrayParam, readToolStringParam } from "../../agents/tools/common.js";
 import {
   copyReplyPayloadMetadata,
@@ -30,7 +32,9 @@ import type { AssistantDeliveryTtsFacts } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
+import { splitMediaOutput } from "../../media/parse-output.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
@@ -83,6 +87,7 @@ import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbo
 import { mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js";
 
 const log = createSubsystemLogger("outbound/message-action");
+const MESSAGE_ALIASES = ["SendMessage", "content", "text"] as const;
 
 const loadMessageActionTtsRuntime = createLazyRuntimeModule(
   () => import("../../tts/tts.runtime.js"),
@@ -94,6 +99,41 @@ function appendDistinctReplyText(message: string, addition: string): string {
     return message;
   }
   return message.trim() ? `${message}\n\n${addition}` : addition;
+}
+
+function stripRedundantMediaDirectives(
+  text: string,
+  sources: readonly string[],
+  mediaUrls: readonly string[],
+  { sandboxRoot, sandboxContainerWorkdir }: MessageActionInput,
+): string {
+  const parsed = splitMediaOutput(text, {
+    extractAudioDirectives: false,
+    preserveTrailingWhitespace: true,
+  });
+  if (!parsed.mediaUrls?.length || parsed.rejectedMediaCount) {
+    return text;
+  }
+  const explicit = new Set(sources.map(normalizeMediaReferenceForComparison));
+  const root = sandboxRoot?.trim();
+  for (const url of mediaUrls) {
+    explicit.add(normalizeMediaReferenceForComparison(url));
+    const relative = root && relativePathInsideSandboxRoot(root, url);
+    if (relative) {
+      const file = relative.split(path.sep).join("/");
+      explicit.add(path.posix.join(sandboxContainerWorkdir ?? DEFAULT_SANDBOX_WORKDIR, file));
+    }
+  }
+  const lines = Array.from(text.matchAll(/^[ \t]*MEDIA:[ \t]*(["'`]?)(.*)\1[ \t]*$/gim), (match) =>
+    match[2]?.trim(),
+  );
+  return lines.length === parsed.mediaUrls.length &&
+    parsed.mediaUrls.every(
+      (url, index) =>
+        url === lines[index] && explicit.has(normalizeMediaReferenceForComparison(url)),
+    )
+    ? parsed.text
+    : text;
 }
 
 export async function buildMessagePayload(params: {
@@ -111,7 +151,7 @@ export async function buildMessagePayload(params: {
     actionParams.delivery = { pin: { enabled: true } };
   }
   if (typeof actionParams.message !== "string" || !actionParams.message.trim()) {
-    for (const alias of ["SendMessage", "content", "text"] as const) {
+    for (const alias of MESSAGE_ALIASES) {
       const value = actionParams[alias];
       if (typeof value === "string" && value.trim()) {
         actionParams.message = stripFormattedReasoningMessage(value);
@@ -161,6 +201,7 @@ export async function buildMessagePayload(params: {
     message = caption.trim() ? caption : "";
   }
 
+  const originalMessage = message;
   const parsed = parseInlineDirectives(message, {
     stripAudioTag: true,
     stripReplyTags: true,
@@ -193,6 +234,10 @@ export async function buildMessagePayload(params: {
     return url ? [{ ...entry, url }] : [];
   });
 
+  const originalMediaUrls =
+    !hasBuffer && mediaEntries.length && /media:/i.test(parsed.text)
+      ? mediaEntries.map(({ url }) => url)
+      : undefined;
   const normalizedMedia = await Promise.all(
     mediaEntries.map(async (entry) => {
       entry.url = await normalizeSandboxMediaSource({
@@ -217,6 +262,26 @@ export async function buildMessagePayload(params: {
   message = stripPlainTextToolCallBlocks(stripUnsupportedCitationControlMarkers(parsed.text), {
     resolveProtectedRanges: findCodeRegions,
   });
+  if (originalMediaUrls) {
+    const cleaned = stripRedundantMediaDirectives(
+      message,
+      originalMediaUrls,
+      mergedMediaUrls,
+      input,
+    );
+    const fallbacks = [...MESSAGE_ALIASES, "caption"].filter((key) => actionParams[key]);
+    if (
+      cleaned !== message &&
+      (cleaned.trim() || fallbacks.every((key) => actionParams[key] === originalMessage))
+    ) {
+      for (const key of fallbacks) {
+        if (actionParams[key] === originalMessage) {
+          actionParams[key] = cleaned;
+        }
+      }
+      message = cleaned;
+    }
+  }
   if (params.appendedReplyText) {
     message = appendDistinctReplyText(message, params.appendedReplyText);
   }

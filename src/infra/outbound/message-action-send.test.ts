@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as sandboxPaths from "../../agents/sandbox-paths.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -20,6 +21,7 @@ import {
   createEnabledMessageActionConfig,
 } from "./message-action-runner.test-helpers.js";
 import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
+import { normalizeReplyPayloadsForDelivery } from "./payloads.js";
 
 const cli = { clientName: "cli", mode: "cli" } as const;
 
@@ -205,6 +207,7 @@ describe("runMessageAction plugin dispatch", () => {
       "preserves data URL bytes and MIME through %s",
       async (channel) => {
         const buffer = "data:application/octet-stream;base64,SGVsbG8=";
+        const message = "Caption\nMEDIA: https://example.test/a.png";
         const mediaUrl = "buffer://message-send/attachment";
         const filename = channel === "gatewaychat" ? "gateway.txt" : "delivery.txt";
         if (channel === "gatewaychat") {
@@ -259,12 +262,14 @@ describe("runMessageAction plugin dispatch", () => {
           }
         }
         await sendTo(channel, "user-123", {
+          message,
           buffer,
           filename,
           mimeType: "text/plain",
           channelData: { gatewaychat: { previewImageUrl: "https://example.com/preview.png" } },
         });
         const expected = {
+          message,
           mediaUrl,
           mediaUrls: [mediaUrl],
           buffer,
@@ -288,7 +293,7 @@ describe("runMessageAction plugin dispatch", () => {
       },
     );
 
-    it("stages workspace-reader media before gateway dispatch", async () => {
+    it("stages workspace media once even when a MEDIA directive repeats the sandbox path", async () => {
       const plugin = registerGatewayChat();
       plugin.actions.describeMessageTool = () => ({
         actions: ["send"],
@@ -318,6 +323,7 @@ describe("runMessageAction plugin dispatch", () => {
 
       await gatewaySend(
         {
+          message: "Caption\nMEDIA: file:///sandbox/chart.txt",
           forceDocument: true,
           path: "/sandbox/chart.txt",
           filePath: "/sandbox/chart.txt",
@@ -353,6 +359,12 @@ describe("runMessageAction plugin dispatch", () => {
       expect(stagedPath).not.toBe("/sandbox/chart.txt");
       expect(messageParams.mediaUrl).toBe(stagedPath);
       expect(messageParams.mediaUrls).toEqual([stagedPath]);
+      expect(
+        normalizeReplyPayloadsForDelivery([
+          { text: String(messageParams.message), mediaUrl: stagedPath },
+        ]),
+      ).toMatchObject([{ text: "Caption", mediaUrls: [stagedPath] }]);
+      expect(messageParams.message).toBe("Caption");
       expect(messageParams.attachments).toEqual([
         {
           type: "file",
@@ -374,6 +386,82 @@ describe("runMessageAction plugin dispatch", () => {
         "remote chart",
       );
       expect(workspaceReadFile).toHaveBeenCalledWith("/host-mirror/preview.txt");
+      expect(workspaceReadFile).toHaveBeenCalledWith("/host-mirror/chart.txt");
+      expect(workspaceReadFile).toHaveBeenCalledTimes(2);
+    });
+
+    const photo = "https://example.test/a.png";
+    it.each([
+      ["text only", "MEDIA: /workspace/other.png", undefined],
+      ["unmatched", "Caption\nMEDIA: /workspace/other.png", photo],
+      ["mixed", `MEDIA: ${photo}\nMEDIA: /workspace/other.png`, photo],
+      ["rejected", `MEDIA: ${photo}\nMEDIA: ../other.png`, photo],
+      ["malformed", `MEDIA: ${photo}\nMEDIA: file://`, photo],
+      ["unterminated quote", `MEDIA: "${photo}`, photo],
+      ["fenced", `Example:\n\`\`\`text\nMEDIA: ${photo}\n\`\`\``, photo],
+      ["prose", `See MEDIA: ${photo} for details`, photo],
+      ["trailing prose", `MEDIA: ${photo} for details`, photo],
+    ] as const)(
+      "keeps %s MEDIA text out of sandbox resolution and staging",
+      async (_label, message, media) => {
+        registerGatewayChat();
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-media" });
+        using resolve = vi.spyOn(sandboxPaths, "resolveSandboxedMediaSource");
+        const readFile = vi.fn(async () => Buffer.from("unexpected read"));
+        await gatewaySend(
+          { message, mediaUrls: media ? [media] : undefined },
+          {
+            sandboxRoot: "/host-mirror",
+            workspaceMediaAccess: { localRoots: ["/host-mirror"], readFile },
+          },
+        );
+        const params = gatewayMessageParams();
+        expect(params.message).toBe(message);
+        expect(params.media).toBe(media);
+        expect(params.mediaUrls).toEqual(media ? [media] : undefined);
+        expect(params.attachments).toBeUndefined();
+        expect(resolve.mock.calls.map(([arg]) => arg.media)).toEqual(media ? [media] : []);
+        expect(readFile).not.toHaveBeenCalled();
+        expect(mocks.loadWebMedia).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["caption", ""],
+      ["text", ""],
+      ["caption", "\n[[reply_to_current]]"],
+    ])(
+      "clears redundant %s with suffix %j while preserving the current reply",
+      async (key, suffix) => {
+        registerGatewayChat();
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-caption" });
+        await gatewaySend(
+          { [key]: `MEDIA: file:///workspace/a%20b.png${suffix}`, media: "/workspace/a b.png" },
+          {
+            toolContext: {
+              currentChannelProvider: "gatewaychat",
+              currentChannelId: "user-123",
+              currentMessageId: "current-42",
+              replyToMode: "all",
+            },
+          },
+        );
+        expect(gatewayMessageParams()).toMatchObject({
+          message: "",
+          [key]: "",
+          mediaUrls: ["/workspace/a b.png"],
+          replyTo: "current-42",
+        });
+      },
+    );
+
+    it("does not activate a different caption by removing the entire message", async () => {
+      registerGatewayChat();
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-caption" });
+      const message = `MEDIA: ${photo}`;
+      const caption = "MEDIA: /workspace/other.png";
+      await gatewaySend({ message, caption, media: photo });
+      expect(gatewayMessageParams()).toMatchObject({ message, caption, mediaUrls: [photo] });
     });
 
     it("reads host media under the turn's access before gateway dispatch", async () => {
