@@ -463,9 +463,9 @@ export function waitForExecYieldWake(
     }
   };
   const abortListener = addAbortListener(signal, () => finish(false));
-  const awaitCommands = (commands: ProcessSession[]) => {
-    pending += commands.length;
-    for (const session of commands) {
+  const awaitCommands = (added: ProcessSession[]) => {
+    pending += added.length;
+    for (const session of added) {
       waiting.push(session);
       const listeners = (session.yieldWakeListeners ??= new Set());
       listeners.add(settled);
