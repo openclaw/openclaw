@@ -2,6 +2,8 @@
 
 Make the primary action easy to identify. Check that controls stay reachable without overlap at narrow and wide widths. When several items can fail, give each Retry button an accessible name that identifies its target.
 
+Follow the [source-comment rule](../AGENTS.md#design) in UI code. Give request ownership clear names and test that a stale response cannot replace the selected view.
+
 ## Solid
 
 Before Solid work or review, read the [skill](../.agents/skills/solid/SKILL.md), installed `node_modules/solid-js/CHEATSHEET.md`, routed references and, for existing code, [refactor checklist](../.agents/skills/solid/references/refactor-checklist.md).

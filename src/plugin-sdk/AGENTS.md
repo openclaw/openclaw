@@ -18,6 +18,7 @@ See `docs/plugins/` for SDK entrypoints, runtime, migration and architecture. En
 
 ## Versioned Required Capabilities
 
+- Follow the [source-comment rule](../../AGENTS.md#design) for SDK exports. Preserve `@deprecated` tags on shipped declarations and document migrations in the [SDK migration guide](../../docs/plugins/sdk-migration.md).
 - New required host authority on a shipped parameter needs a versioned type. Keep the old type source-compatible through deprecation, never an authority bypass.
 - Bind generic host capabilities to every tool, preparer, callback, approval and native action. Calls may finish after closure, but retained copies must reject new calls. Plugins never reconstruct authority or put vendor authority in generic contracts.
 - Get SDK and security owner approval before shortening compatibility, breaking shipped types or widening trust, authority or persistence.

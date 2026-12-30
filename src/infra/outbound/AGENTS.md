@@ -10,6 +10,7 @@ Require the explicit or implicit destination and every reported recipient across
 
 ## Guardrails
 
+- Follow the [source-comment rule](../../../AGENTS.md#design). Express delivery guarantees as assertions about queue custody and transport receipts.
 - Test arguments, media, aliases and payload normalization with pure helpers. Mock only the boundary under test, not broad partial `importActual()` modules. Cover runtime in focused integration tests.
 - Discover plugin media/actions only for plugin parameters, never standard sends.
 
