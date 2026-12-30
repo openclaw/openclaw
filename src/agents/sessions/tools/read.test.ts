@@ -289,6 +289,28 @@ console.log("headless-read-ok");`,
     expect(textContent(result)).not.toContain("view_image");
   });
 
+  it.each(["MEDIA:pixel.png", "pixel.png ", " pixel.png", "file:pixel.png", "@pixel.png"])(
+    "omits the viewer hint for a literal filename the viewer reinterprets: %j",
+    async (name) => {
+      const readFile = vi.fn(async (_file: string) => PNG_BYTES);
+      const tool = createReadToolDefinition("/workspace", {
+        ...IMAGE_OPTIONS,
+        modelHasVision: false,
+        canViewImage: () => true,
+        operations: {
+          resolvePath: (input) => "/workspace/" + input,
+          access: async () => {},
+          readFile,
+          detectImageMimeType: async () => "image/png",
+        },
+      });
+      const result = await executeRead(tool, { path: name });
+      expect(readFile.mock.calls[0]?.[0]).toBe("/workspace/" + name);
+      expect(textContent(result)).toContain("does not support images");
+      expect(textContent(result)).not.toContain("view_image");
+    },
+  );
+
   it("converts BMP files to PNG attachments", async () => {
     const { tool, filePath } = await fileFixture("pixel.bmp", ONE_PIXEL_BMP, IMAGE_OPTIONS);
     const result = await executeRead(tool, { path: filePath });

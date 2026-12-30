@@ -65,11 +65,17 @@ it.each([false, true])(
     expect(await notice(file)).not.toContain("view_image");
     finalizeAgentToolAvailability(withViewer);
     expect(await notice(file)).toContain("view_image on the same path");
-    await fs.writeFile(
-      path.join(root, "@pixel.png"),
-      encodePngRgba(Buffer.from([0, 255, 0, 255]), 1, 1),
-    );
-    expect(await notice("@pixel.png")).not.toContain("view_image");
+    const aliases = ["@pixel.png", " pixel.png"];
+    if (process.platform !== "win32") {
+      aliases.push("MEDIA:pixel.png", "pixel.png ");
+    }
+    for (const alias of aliases) {
+      await fs.writeFile(
+        path.join(root, alias),
+        encodePngRgba(Buffer.from([0, 255, 0, 255]), 1, 1),
+      );
+      expect(await notice(alias)).not.toContain("view_image");
+    }
     finalizeAgentToolAvailability(withViewer, { toolExecutionAllow: ["read"] });
     expect(await notice(file)).not.toContain("view_image");
   },

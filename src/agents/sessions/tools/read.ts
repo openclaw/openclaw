@@ -318,6 +318,20 @@ function getCompactReadClassification(
   return undefined;
 }
 
+function isLiteralViewerPath(filePath: string): boolean {
+  if (filePath.startsWith("@") || normalizeMediaReferenceSource(filePath) !== filePath) {
+    return false;
+  }
+  const ref = classifyMediaReferenceSource(filePath);
+  return (
+    !ref.hasUnsupportedScheme &&
+    !ref.isDataUrl &&
+    !ref.isHttpUrl &&
+    !ref.isFileUrl &&
+    !ref.isMediaStoreUrl
+  );
+}
+
 async function resolveLocalReadPath(filePath: string, cwd: string): Promise<string> {
   const normalizedMediaSource = normalizeMediaReferenceSource(filePath);
   if (classifyMediaReferenceSource(normalizedMediaSource).isMediaStoreUrl) {
@@ -670,7 +684,13 @@ function createReadToolDefinitionInternal(
                 : [`Read image file [${mimeType}]`, processed.message];
               if (nonVisionImageNote) {
                 notes.push(nonVisionImageNote);
-                if (processed.ok && !note && options?.canViewImage?.(absolutePath)) {
+                if (
+                  processed.ok &&
+                  !note &&
+                  options?.canViewImage?.(absolutePath) &&
+                  isLiteralViewerPath(path) &&
+                  isLiteralViewerPath(relative(cwd, absolutePath))
+                ) {
                   notes.push("To inspect the image, call view_image on the same path.");
                 }
               }
