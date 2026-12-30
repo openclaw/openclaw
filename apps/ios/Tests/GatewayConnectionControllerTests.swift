@@ -390,6 +390,7 @@ private func pendingHandoffDiagnostic(
                 discovery: discovery,
                 deferDiscoveryUntilLocalNetworkRequest: true,
                 serviceEndpointResolver: { _ in
+                    await appModel.apply(.failed(nil), to: .operator, route: nil)
                     let status = await GatewayStatusBuilder.reconnectSource(
                         appModel: appModel, stableID: stableID, pendingID: stableID)
                     #expect(status.displayState == .connecting)
@@ -422,6 +423,9 @@ private func pendingHandoffDiagnostic(
                 let result = await controller.connectWithDiagnostics(gateway)
                 #expect(result == "Failed to resolve the discovered gateway endpoint.")
                 #expect(!appModel.isManualGatewayConnectPending)
+                let status = GatewayStatusBuilder.reconnectSource(appModel: appModel, stableID: stableID)
+                #expect(status.displayState == .error)
+                #expect(appModel.gatewayPreconnectProblemKind(for: stableID) == .reachabilityFailed)
             }
 
             #expect(discovery.debugLog.contains { $0.message == "start()" })

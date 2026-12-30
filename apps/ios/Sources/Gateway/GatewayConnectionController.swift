@@ -270,6 +270,13 @@ final class GatewayConnectionController {
         let target = await self.resolveServiceEndpoint(gateway.endpoint)
         guard self.connectAttemptGeneration == connectAttempt.suppressionLease.generation else { return .superseded }
         guard let target else {
+            if userInitiated, let problem = GatewayConnectionProblemMapper.map(error: URLError(.dnsLookupFailed)) {
+                self.appModel?.failGatewayPreconnectVerification(
+                    problem,
+                    stableID: gateway.stableID,
+                    host: nil,
+                    expectedGeneration: connectAttempt.gatewayGeneration)
+            }
             return .failed("Failed to resolve the discovered gateway endpoint.")
         }
 

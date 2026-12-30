@@ -744,7 +744,16 @@ final class NodeAppModel {
     @ObservationIgnored private var operatorTalkConnectionGeneration: UInt64 = 0
     @ObservationIgnored private var operatorTalkHydrationGeneration: UInt64?
     private(set) var gatewayConnectGeneration: UInt64 = 0
-    private(set) var isManualGatewayConnectPending = false
+    private enum ManualGatewayAttempt {
+        case reserved
+        case handedOff
+    }
+
+    private var manualGatewayAttempt: ManualGatewayAttempt?
+    var isManualGatewayConnectPending: Bool {
+        self.manualGatewayAttempt != nil
+    }
+
     /// Socket, foreground and wake reconnects keep their attempt's generation, so they must not
     /// override an "Auto-connect on launch" choice the user made after the attempt connected.
     @ObservationIgnored private var autoConnectEnabledGeneration: UInt64?
@@ -4121,9 +4130,11 @@ extension NodeAppModel {
            !forceReconnect
         {
             self.pendingForegroundRecovery?.connectGeneration = self.gatewayConnectGeneration
+            self.finishManualGatewayConnect()
             return
         }
 
+        if self.manualGatewayAttempt == .reserved { self.manualGatewayAttempt = .handedOff }
         self.gatewayRouteGeneration &+= 1
         self.stopNodePublishers()
         self.activeGatewayConnectConfig = nextConfig
@@ -4173,7 +4184,7 @@ extension NodeAppModel {
     }
 
     func beginGatewayConnectAttempt(userInitiated: Bool = false) -> UInt64 {
-        self.isManualGatewayConnectPending = userInitiated
+        self.manualGatewayAttempt = userInitiated ? .reserved : nil
         if self.reconnectDisposition == .explicitlyDisconnected {
             self.reconnectDisposition = .suspended
         }
@@ -4182,7 +4193,7 @@ extension NodeAppModel {
     }
 
     func finishManualGatewayConnect() {
-        self.isManualGatewayConnectPending = false
+        self.manualGatewayAttempt = nil
     }
 
     private func invalidateGatewayConnectAttempts() {
@@ -4444,7 +4455,7 @@ extension NodeAppModel {
         if role == .operator || self.connection.operator == .idle {
             switch event {
             case .connected, .stopped, .failed:
-                if self.gatewayConnectionProgress == nil { self.finishManualGatewayConnect() }
+                if self.manualGatewayAttempt == .handedOff { self.finishManualGatewayConnect() }
                 if case let .failed(problem) = event, !self.connection.isPaused {
                     self.connection.sessionRetryProblem = problem
                 } else if self.connection.sessionRetryProblem != nil {
