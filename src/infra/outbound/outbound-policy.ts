@@ -185,6 +185,7 @@ export function enforceCrossContextPolicy(params: {
     (params.action === "send" ||
       params.action === "upload-file" ||
       params.action === "poll" ||
+      params.action === "dice" ||
       params.action === "thread-reply" ||
       // Only channels with target-addressed threads rewrite sticker `to` via `threadId`;
       // side-band topic channels resolve sticker topics from provider-specific params.

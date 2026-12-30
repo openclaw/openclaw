@@ -115,7 +115,7 @@ describe("runMessageAction context isolation", () => {
     await expect(failure).rejects.toThrow('Channel id "U12345678" resolved to a user target.');
   });
 
-  it.each(["send", "upload-file", "poll", "sticker", "thread-reply"] as const)(
+  it.each(["send", "upload-file", "poll", "sticker", "dice", "thread-reply"] as const)(
     "confines %s to the conversation selected by an attached thread",
     async (action) => {
       const run = (actionParams: Record<string, unknown>, allowWithinProvider = false) =>
