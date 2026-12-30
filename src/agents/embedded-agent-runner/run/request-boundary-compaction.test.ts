@@ -3221,6 +3221,7 @@ describe("idle summary held by keep-warm", () => {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
         tokensBefore,
         ended: new Promise<void>(() => {}),
         end: () => {},
@@ -3271,6 +3272,7 @@ describe("idle summary held by keep-warm", () => {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        firstKeptEntryId: expectDefined(heldFor(f.manager), "held summary").result.firstKeptEntryId,
         tokensBefore: 7_000,
         ended: new Promise<void>(() => {}),
         end: () => {},

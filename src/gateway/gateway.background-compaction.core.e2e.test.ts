@@ -168,11 +168,30 @@ describe("shared default gateway (200k)", () => {
     expect(chat.errors).toEqual([]);
   }, 180_000);
 
+  it("does not wait for a running summary that would keep too much", async () => {
+    await start();
+    const key = "agent:main:large-history-outgrown";
+    limitStoredHistory();
+    await sendUntil(key, () => held.length > 0);
+    fx.answerText = Array.from({ length: 12_000 }, () => randomUUID()).join(" ");
+    await send(key, "Asked for a very long answer", BELOW_EARLY_MARK);
+    fx.answerText = "Short answer.";
+    fx.summaries = "write";
+    await send(key, "Asked after the long answer", 5_000);
+    expect(requests.filter((kind) => kind === "summary")).toHaveLength(2);
+    expect(answers.at(-1)).toContain("carried-by-checkpoint");
+    expect(compactions(key)).toBe(1);
+    expect(chat.errors).toEqual([]);
+  }, 180_000);
+
   it("summarizes at the size limit when the early summary failed", async () => {
     await start();
     const key = "agent:main:large-history-failed";
     limitStoredHistory();
     fx.summaries = "fail once";
+    await sendUntil(key, () => requests.includes("summary"));
+    expect(compactions(key)).toBe(0);
+    expect(compactionPhases).toEqual([]);
     await sendUntil(key, () => compactions(key) > 0);
     expect(requests.filter((kind) => kind === "summary")).toHaveLength(2);
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
@@ -647,6 +666,31 @@ describe("shared default gateway (200k)", () => {
     expect(await take("background:backup")).toBeUndefined();
     expect(requests).toEqual(["answer"]);
     expect(await take()).toBeDefined();
+    expect(requests).toEqual(["answer", "summary"]);
+  }, 180_000);
+
+  it("writes a cached summary on request while recent messages fill most of the limit", async () => {
+    await start();
+    const sessionKey = "agent:main:manual-large-history";
+    fx.summaries = "write";
+    await fill(sessionKey, 100_000);
+    await waitForSessionMaintenance(sessionKey);
+    vi.spyOn(SessionManager.prototype, "isNearHistoryGuard").mockReturnValue(true);
+    vi.spyOn(SessionManager.prototype, "fitsHistoryGuardFrom").mockReturnValue(false);
+    const { modelProvider: provider, model } = stored(sessionKey)!;
+    const summary = await takeCompactionSummary({
+      candidate: {
+        agentId: "main",
+        sessionKey,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      },
+      route: { provider: provider!, model: model! },
+      write: { onUsage: () => {} },
+      signal: AbortSignal.timeout(60_000),
+      timeoutMs: 60_000,
+      onProgress: () => {},
+    });
+    expect(summary).toBeDefined();
     expect(requests).toEqual(["answer", "summary"]);
   }, 180_000);
 

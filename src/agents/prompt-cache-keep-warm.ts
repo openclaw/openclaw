@@ -113,6 +113,7 @@ import {
   type PromptCacheIdleCompaction,
   type BackgroundSummary,
   type ServedRoute,
+  type SummaryCut,
 } from "./prompt-cache-keep-warm-candidates.js";
 import type { CompactionResult } from "./runtime/index.js";
 import type { SessionForkRequester } from "./session-fork-requester.js";
@@ -867,7 +868,7 @@ async function readSummarySource(
   compaction: NonNullable<Series["compaction"]>,
   series: Pick<Series, "nextView" | "windowCovers">,
   signal: AbortSignal,
-  early = false,
+  nearHistoryGuard = false,
 ) {
   const manager = await SessionManager.openModelContextAsync(source, {
     through: source,
@@ -877,7 +878,7 @@ async function readSummarySource(
   const limits = resolveEmbeddedSessionContextLimits({
     contextTokenBudget: compaction.contextWindow,
   });
-  if (!early && manager.getHistoryGuardPressure(limits).shouldCompact) {
+  if (!nearHistoryGuard && manager.getHistoryGuardPressure(limits).shouldCompact) {
     const error = "history guard requires compaction";
     return { manager, refusal: { ok: false as const, error, cancelled: true } };
   }
@@ -908,14 +909,16 @@ async function summarizeIdleSession(params: {
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
   owner?: string;
+  /** Written ahead because of the stored history's size, not for a token limit or on request. */
+  nearHistoryGuard?: boolean;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
-  onAttempt?: (tokensBefore?: number) => void;
+  onAttempt?: (cut?: SummaryCut) => void;
   onProgress?: () => void;
   onUsage?: (usage: HistoryUsage) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
-  const early = params.owner === EARLY_SUMMARY_OWNER;
-  const read = await readSummarySource(source, compaction, params.series, signal, early);
+  const { nearHistoryGuard } = params;
+  const read = await readSummarySource(source, compaction, params.series, signal, nearHistoryGuard);
   if (read.refusal) {
     return read.refusal;
   }
@@ -944,11 +947,7 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "nothing to summarize", cancelled: true };
   }
   const { preparation } = work;
-  if (
-    early &&
-    manager.isNearHistoryGuard(limits) &&
-    !manager.fitsHistoryGuardFrom(preparation.firstKeptEntryId, limits)
-  ) {
+  if (nearHistoryGuard && !manager.fitsHistoryGuardFrom(preparation.firstKeptEntryId, limits)) {
     return { ok: false, error: "recent history is too large to keep", cancelled: true };
   }
   // Inside its own idle view the summary request reads only the view, which may hold an earlier
@@ -1005,7 +1004,7 @@ async function summarizeIdleSession(params: {
       const guard = guardWarmRequest(model.provider, expiresAt, "idle summary", () => {
         sentAt = Date.now();
         noteProgress();
-        params.onAttempt?.(preparation.tokensBefore);
+        params.onAttempt?.(preparation);
       });
       const outcome = await runSessionFork(
         {
@@ -1388,7 +1387,7 @@ async function processCandidate(
         series,
         expiresAt,
         signal: writing?.signal ?? signal,
-        onAttempt: (tokensBefore) => writing?.onAttempt(source.entryId, tokensBefore),
+        onAttempt: (cut) => writing?.onAttempt(source.entryId, cut),
         onProgress: writing?.onProgress,
       })
     : await ping();
@@ -1588,11 +1587,15 @@ function trackSummary(
     route,
     idle: idle?.promise,
     signal: work,
-    onAttempt: (entryId, tokensBefore) => {
+    onAttempt: (entryId, cut) => {
       throughEntryId = entryId;
       trackSummaryRequest(
         summary,
-        tokensBefore === undefined ? undefined : { throughEntryId: entryId, tokensBefore },
+        cut && {
+          throughEntryId: entryId,
+          firstKeptEntryId: cut.firstKeptEntryId,
+          tokensBefore: cut.tokensBefore,
+        },
       );
     },
     onProgress: () => {
@@ -1715,7 +1718,8 @@ async function writeEarlySummary(
     expiresAt: touchAt + series.ttlMs,
     signal,
     owner: EARLY_SUMMARY_OWNER,
-    onAttempt: (tokensBefore) => tracked.onAttempt(source.entryId, tokensBefore),
+    nearHistoryGuard,
+    onAttempt: (cut) => tracked.onAttempt(source.entryId, cut),
     onProgress: tracked.onProgress,
     onUsage: compacting?.onUsage,
   });

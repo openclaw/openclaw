@@ -436,8 +436,9 @@ export function createRequestBoundaryCompaction(params: {
       ) {
         if (
           running.sent &&
-          (historyGuard.shouldCompact ||
-            coversCompactionTrigger(running.sent.tokensBefore, softTriggerTokens)) &&
+          (historyGuard.shouldCompact
+            ? manager.fitsHistoryGuardFrom(running.sent.firstKeptEntryId, historyLimits)
+            : coversCompactionTrigger(running.sent.tokensBefore, softTriggerTokens)) &&
           manager[sessionManagerReadTranscriptEntry](running.sent.throughEntryId) &&
           !isIdleSummaryDisabled(params.postCompaction?.config)
         ) {
