@@ -1172,9 +1172,9 @@ class ChatControllerTranscriptCacheTest {
           ?.path
 
       assertEquals("/src/atlas", project())
-      controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"lastActivityAt":30}""")
+      controller.handleGatewayEvent("sessions.changed", """{"key":"main","agentId":"main","lastActivityAt":30}""")
       assertEquals("/src/atlas", project())
-      controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"worktree":null}""")
+      controller.handleGatewayEvent("sessions.changed", """{"key":"main","agentId":"main","worktree":null}""")
       assertEquals("/src/other", project())
     }
 
@@ -1204,52 +1204,61 @@ class ChatControllerTranscriptCacheTest {
     }
 
   @Test
-  fun fullSessionRowsClearOmittedProjectFields() =
+  fun fullSessionRowsReplaceAndPartialRowsKeepOmittedProjectAndSubagentFields() =
     runTest {
       for (event in listOf("sessions.changed", "session.message")) {
-        val controller =
-          createScriptedChatController {
-            respond("sessions.list", """{"sessions":[{"key":"main","execNode":"node-1","execCwd":"/remote/atlas"}]}""")
+        for (nested in listOf(false, true)) {
+          for (full in listOf(false, true)) {
+            val case = "$event nested=$nested full=$full"
+            val controller =
+              createScriptedChatController {
+                respond(
+                  "sessions.list",
+                  """{"sessions":[{"key":"main","execNode":"node-1","execCwd":"/remote/atlas","hasActiveRun":true,"activeRunIds":["run-1"],"hasActiveSubagentRun":true,"subagentRunState":"active"}]}""",
+                )
+              }
+            controller.refreshSessions()
+            advanceUntilIdle()
+
+            val snapshotFields = if (full) ""","permissionMode":null,"permissionModePending":false""" else ""
+            val row = """"key":"main","agentId":"main","label":"Updated"$snapshotFields"""
+            controller.handleGatewayEvent(
+              event,
+              if (nested) """{"sessionKey":"main","agentId":"main","session":{$row}}""" else """{"sessionKey":"main",$row}""",
+            )
+            advanceUntilIdle()
+
+            val session = controller.sessions.value.single()
+            assertEquals(case, "Updated", session.label)
+            assertEquals(case, "/remote/atlas".takeUnless { full }, session.projectSource.identity?.path)
+            assertEquals(case, true.takeUnless { full }, session.hasActiveSubagentRun)
+            assertEquals(case, "active".takeUnless { full }, session.subagentRunState)
+            assertEquals(case, listOf("run-1").takeUnless { full }, session.activeRunIds)
           }
-        controller.refreshSessions()
-        advanceUntilIdle()
-
-        fun project() =
-          controller.sessions.value
-            .single()
-            .projectSource.identity
-            ?.path
-
-        assertEquals("/remote/atlas", project())
-        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"deviceFolder":null}}""")
-        assertEquals(event, null, project())
-        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"spawnedCwd":"/src/other"}}""")
-        assertEquals(event, "/src/other", project())
+        }
       }
     }
 
   @Test
-  fun fullSessionRowsClearOmittedSubagentActivity() =
+  fun partialNestedRowsUnderFullEnvelopesKeepProjectFields() =
     runTest {
       for (event in listOf("sessions.changed", "session.message")) {
         val controller =
           createScriptedChatController {
-            respond("sessions.list", """{"sessions":[{"key":"main","hasActiveSubagentRun":true,"subagentRunState":"active"}]}""")
+            respond("sessions.list", """{"sessions":[{"key":"main","execNode":"node-1","execCwd":"/remote/atlas","hasActiveSubagentRun":true}]}""")
           }
         controller.refreshSessions()
         advanceUntilIdle()
 
-        fun session() = controller.sessions.value.single()
-
-        controller.handleGatewayEvent(event, """{"sessionKey":"main","agentId":"main","session":{"key":"main","agentId":"main","label":"Working"}}""")
-        assertEquals(event, true, session().hasActiveSubagentRun)
-        assertEquals(event, "active", session().subagentRunState)
         controller.handleGatewayEvent(
           event,
-          """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"hasActiveRun":false,"activeRunIds":[],"session":{"key":"main","agentId":"main","permissionModePending":false,"hasActiveRun":false,"activeRunIds":[]}}""",
+          """{"sessionKey":"main","agentId":"main","permissionMode":null,"permissionModePending":false,"session":{"key":"main","agentId":"main","permissionModePending":false}}""",
         )
-        assertEquals(event, null, session().hasActiveSubagentRun)
-        assertEquals(event, null, session().subagentRunState)
+        advanceUntilIdle()
+
+        val session = controller.sessions.value.single()
+        assertEquals(event, "/remote/atlas", session.projectSource.identity?.path)
+        assertEquals(event, null, session.hasActiveSubagentRun)
       }
     }
 

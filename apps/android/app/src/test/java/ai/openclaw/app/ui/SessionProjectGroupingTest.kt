@@ -112,19 +112,76 @@ class SessionProjectGroupingTest {
   }
 
   @Test
-  fun parentShowsChildStatusWhetherCollapsedOrExpanded() {
-    val entries = listOf(session("parent", ATLAS), session("child", parent = "parent").copy(hasActiveRun = true))
-    for (collapsed in listOf(emptySet(), setOf("parent"))) {
-      val sections =
-        buildSessionTreeSections(entries, collapsedSessionKeys = collapsed, groupByProject = true, hasPendingRequest = { it.key == "child" })
-      val parent = sections.single().entries.first()
-      assertEquals("atlas", sections.single().title)
-      assertEquals(ATTENTION.merge(RUNNING), parent.projectViewStatus)
-      assertEquals(ATTENTION.merge(RUNNING), parent.projectViewSignals(null))
+  fun parentRowIconsAgreeWhetherCollapsedOrExpanded() {
+    val failed = session("child", parent = "parent").copy(status = "failed", lastRunError = "Boom", endedAt = 10L)
+    val idle = session("child", parent = "parent")
+    val cases =
+      listOf(
+        Triple("attention", idle, ATTENTION),
+        Triple("unread failure", failed, FAILURE),
+        Triple("read failure", failed.copy(lastReadAt = 20L), NONE),
+        Triple("read failure with attention", failed.copy(lastReadAt = 20L), ATTENTION),
+        Triple("running", idle.copy(hasActiveRun = true), RUNNING),
+        Triple("stored running status", idle.copy(status = "running"), NONE),
+      )
+    for ((name, child, expected) in cases) {
+      for (expanded in listOf(true, false)) {
+        for (compact in listOf(true, false)) {
+          val parent =
+            buildSessionTreeSections(
+              listOf(session("parent", ATLAS), child),
+              collapsedSessionKeys = if (expanded) emptySet() else setOf("parent"),
+              groupByProject = true,
+              hasPendingRequest = { it.key == "child" && name.endsWith("attention") },
+            ).single().entries.first()
+          assertEquals("$name expanded=$expanded compact=$compact", expected, parent.rowSignals(expanded, compact) ?: NONE)
+        }
+      }
     }
-    val off = buildSessionTreeSections(entries, hasPendingRequest = { it.key == "child" })
-    val offParent = off.single().entries.first()
-    assertEquals(null, offParent.projectViewSignals(null))
+  }
+
+  @Test
+  fun projectViewKeepsCurrentAndUnreadMarkersOnCollapsedParents() {
+    val entries = listOf(session("parent", ATLAS), session("child", parent = "parent").copy(unread = true))
+    for (compact in listOf(true, false)) {
+      val parent =
+        buildSessionTreeSections(
+          entries,
+          collapsedSessionKeys = setOf("parent"),
+          currentSessionKey = "child",
+          groupByProject = true,
+          hasPendingRequest = { it.key == "child" },
+        ).single().entries.first()
+      assertEquals(
+        ATTENTION.copy(containsCurrent = true, hasUnread = true),
+        parent.rowSignals(expanded = false, compact = compact),
+      )
+    }
+    val quiet =
+      buildSessionTreeSections(entries, collapsedSessionKeys = setOf("parent"), groupByProject = true)
+        .single()
+        .entries
+        .first()
+    assertEquals(SessionDescendantState(hasUnread = true), quiet.rowSignals(expanded = false, compact = true))
+    assertEquals(null, quiet.rowSignals(expanded = false, compact = false))
+  }
+
+  @Test
+  fun groupingOffKeepsCollapsedSummaryInCompactRowsOnly() {
+    val entries =
+      listOf(
+        session("parent", ATLAS),
+        session("child", parent = "parent").copy(status = "failed", lastRunError = "Boom", endedAt = 10L, lastReadAt = 20L),
+      )
+    for (expanded in listOf(true, false)) {
+      val parent =
+        buildSessionTreeSections(entries, collapsedSessionKeys = if (expanded) emptySet() else setOf("parent"))
+          .single()
+          .entries
+          .first()
+      assertEquals(FAILURE.takeUnless { expanded }, parent.rowSignals(expanded, compact = true))
+      assertEquals(null, parent.rowSignals(expanded, compact = false))
+    }
   }
 
   @Test
@@ -216,6 +273,8 @@ class SessionProjectGroupingTest {
     )
 
   private companion object {
+    val NONE = SessionDescendantState()
+    val FAILURE = SessionDescendantState(hasFailure = true)
     val ATTENTION = SessionDescendantState(hasAttention = true)
     val RUNNING = SessionDescendantState(hasRunning = true)
     const val ATLAS = """{"spawnedWorkspaceDir":"/src/atlas"}"""

@@ -673,8 +673,8 @@ private fun SessionRow(
   val session = entry.session
   val active = session.key == currentSessionKey
   val hasChildren = entry.hasChildren
-  val collapsedDescendantState = entry.descendantState.takeIf { !expanded && (hasChildren || it.hasActionableState) }
-  val projectViewSignals = entry.projectViewSignals(collapsedDescendantState)
+  val collapsedDescendantState = entry.collapsedSummary(expanded)
+  val rowSignals = entry.rowSignals(expanded, compact)
   val showWakeTime = filter == SessionFilter.Snoozed
   val subtitle =
     collapsedDescendantState?.presentationLabel()
@@ -818,7 +818,7 @@ private fun SessionRow(
                   }
                 }
               }
-              SessionDescendantSignals(projectViewSignals ?: collapsedDescendantState, visible = compact || projectViewSignals != null)
+              SessionDescendantSignals(rowSignals, visible = rowSignals != null)
             }
             if (showWakeTime) {
               Text(text = metadata, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted, maxLines = 2)
@@ -1309,7 +1309,21 @@ internal data class SessionTreeEntry(
   val descendantState: SessionDescendantState = SessionDescendantState(),
   val projectViewStatus: SessionDescendantState = SessionDescendantState(),
 ) {
-  fun projectViewSignals(collapsedDescendantState: SessionDescendantState?): SessionDescendantState? = projectViewStatus.takeIf { it.hasActionableState }?.merge(collapsedDescendantState ?: SessionDescendantState())
+  fun collapsedSummary(expanded: Boolean): SessionDescendantState? = descendantState.takeIf { !expanded && (hasChildren || it.hasActionableState) }
+
+  fun rowSignals(
+    expanded: Boolean,
+    compact: Boolean,
+  ): SessionDescendantState? {
+    val collapsed = collapsedSummary(expanded)
+    return projectViewStatus
+      .takeIf { it.hasActionableState }
+      ?.merge(collapsed?.collapsedMarkers() ?: SessionDescendantState())
+      ?: collapsed.takeIf { compact }
+  }
+
+  private fun SessionDescendantState.collapsedMarkers(): SessionDescendantState =
+    SessionDescendantState(containsCurrent = containsCurrent, hasUnread = hasUnread)
 }
 
 internal data class SessionDescendantState(
