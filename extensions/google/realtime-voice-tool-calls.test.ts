@@ -169,6 +169,17 @@ describe("Google Live repeated consult call", () => {
     ]);
   });
 
+  it("joins a repeat after the end marker of the transcript, which brings no new speech", async () => {
+    const results = await connectBridge();
+    callConsult("first", ASKED);
+    results.working("first");
+    receive({ serverContent: { inputTranscription: { finished: true } } });
+    callConsult("repeated", ASKED);
+
+    expect(results.started()).toEqual(["first"]);
+    expect(sent()).toEqual(INTERIMS);
+  });
+
   it("keeps the repeat silent when the host reports working again", async () => {
     const results = await connectRepeated();
     results.working("first");
@@ -182,6 +193,11 @@ describe("Google Live repeated consult call", () => {
   it.each([
     ["another question", (results: Results): void => results.working("first"), "What is planned?"],
     ["the same question before the host took up the first call", () => {}, ASKED],
+    [
+      "the same question when the host only sent progress",
+      (results: Results): void => results.progress("first", "Checking the tracker."),
+      ASKED,
+    ],
     [
       "the same question long after the working result",
       (results: Results): void => {

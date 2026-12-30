@@ -134,7 +134,9 @@ export class GoogleLivePendingCalls {
     }
     if (!final) {
       this.send(addressed(response, call.ids));
-      call.working ??= { response, atMs: Date.now() };
+      if (response.response?.status === "working") {
+        call.working ??= { response, atMs: Date.now() };
+      }
       return;
     }
     const { name, args, connection, ids } = call;
@@ -183,7 +185,7 @@ export class GoogleLivePendingCalls {
     if (message.voiceActivity) {
       this.observeVoiceActivity(voiceActivityType(message.voiceActivity));
     }
-    if (content?.inputTranscription) {
+    if (content?.inputTranscription?.text) {
       if (this.ownUtterance.transcript) {
         this.ownUtterance.transcript = false;
       } else {
