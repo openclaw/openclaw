@@ -472,8 +472,8 @@ two-compiler limit. Full stripes and rows carrying root partitions stay unchange
 Scoped PR plans inspect the four root-test partitions separately and select every
 partition that consumes a changed input, including type-only imports. A change
 used only by tooling tests checks that partition; shared setup can select all
-four. Full checks retain the aggregate root alias. Missing or duplicate compiler
-inventories retain full coverage. Selected partitions keep their original stripe
+four. Missing or duplicate compiler inventories retain full coverage. Selected
+partitions keep their original stripe
 identities when four admitted core rows are available; smaller plans run only the
 selected partitions serially in the central row.
 
@@ -489,7 +489,11 @@ runner startup, then reject expired requests before checkout and hydration. This
 queue allowance does not extend running-job or idle deadlines; see
 [Testbox spending limits](ci/runners.md#testbox-spending-limits).
 
-Full GitHub and hybrid type checks run the five core stripes independently, retaining two compiler children per job. Eligible current-target Blacksmith core type rows in ordinary runs request the 2-vCPU class; dispatches and frozen, compatibility, or unclassified targets keep the 4-vCPU class. Compiler concurrency, graph selection, and hosted routing are unchanged. The last four rows then each run one root-test partition serially, leaving extension tests and scripts in the central row. Narrow plans reuse four already-selected rows when available; smaller selections retain central root checking. This adds no jobs or compiler overlap. Current hybrid full runs use three hosted extension-lint jobs; targeted layouts retain six stripe identities. Trusted hybrid first attempts retain both packed core-lint rows on the Blacksmith 16-class. Ordinary upstream hybrid push and scheduled runs, plus same-repository PRs, place `preflight`, the selected `pr-failure-report`, and `openclaw/ci-gate` on hosted `ubuntu-24.04`; fork first attempts and all dispatch, qualification, release, and other backend routes retain their existing overrides. The mandatory controls count toward the existing hosted-row budget. See [critical-path assignment evidence](ci/routing-costs.md#hosted-assignment-on-the-critical-path). Frozen targets keep their earlier layout; see [static checks](ci/runners.md#runner-backend-modes).
+Full GitHub and hybrid type checks on current targets run the five core stripes independently, retaining two compiler children per job. Eligible current-target Blacksmith core type rows in ordinary runs request the 2-vCPU class. Dispatches and frozen, compatibility, or unclassified targets keep the 4-vCPU class. Compiler concurrency, graph selection, and hosted routing are unchanged. Rows 2–5 then run one root-test partition each, leaving type checks for plugin tests and scripts in the central job. Narrow plans reuse four already-selected rows when available. Smaller selections retain central root checking.
+
+A frozen checkout that supports both selectors and the hosted runner contract uses five core jobs, three more than the paired layout. The workflow checks the target's capabilities even when the dispatch supplies only a commit SHA. See [type-check jobs by target](ci/runners.md#type-check-jobs-by-target).
+
+Current hybrid full runs use three hosted extension-lint jobs; targeted layouts retain six stripe identities. Trusted hybrid first attempts retain both packed core-lint rows on the Blacksmith 16-class. Ordinary upstream hybrid push and scheduled runs, plus same-repository PRs, place `preflight`, the selected `pr-failure-report`, and `openclaw/ci-gate` on hosted `ubuntu-24.04`. Fork first attempts and all dispatch, qualification, release, and other backend routes retain their existing overrides. The mandatory controls count toward the existing hosted-row budget. See [critical-path assignment evidence](ci/routing-costs.md#hosted-assignment-on-the-critical-path).
 
 Additional checks and narrow-PR guards and dependency scans start directly after preflight. Ordinary PRs selecting Madge or Kysely divide guards into `check-guards` and `check-guards-architecture`, with the same runner routing and no compiler-plan wait. The manifest retains every check once, and both selected rows must pass. Other events retain their existing rows. Guards retain the exact comparison base and shared check commands; compiler and lint rows wait for their selected graphs. Known full compiler selections skip discovery while retaining the core graph boundary in an existing required owner; see [pipeline ordering](ci/pipeline.md#fail-fast-order).
 

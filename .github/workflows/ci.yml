@@ -210,6 +210,7 @@ jobs:
       check_plan_input_json: ${{ steps.manifest.outputs.check_plan_input_json }}
       check_matrix: ${{ steps.manifest.outputs.check_matrix }}
       core_type_matrix: ${{ steps.manifest.outputs.core_type_matrix }}
+      pair_core_type_stripes: ${{ steps.manifest.outputs.pair_core_type_stripes }}
       lint_core_matrix: ${{ steps.manifest.outputs.lint_core_matrix }}
       lint_extension_matrix: ${{ steps.manifest.outputs.lint_extension_matrix }}
       central_lint_selection_json: ${{ steps.manifest.outputs.central_lint_selection_json }}
@@ -4534,6 +4535,7 @@ jobs:
           RUN_CONTROL_UI_I18N: ${{ needs.preflight.outputs.run_control_ui_i18n }}
           RUN_UI_TESTS: ${{ needs.preflight.outputs.run_ui_tests }}
           HOSTED_RUNNER_STRIPES: ${{ (needs.preflight.outputs.runner_profile == 'github' || needs.preflight.outputs.runner_profile == 'hybrid') && (needs.preflight.outputs.frozen_target != 'true' || needs.preflight.outputs.hosted_runner_profile_contract == 'true') && 'true' || 'false' }}
+          PAIR_CORE_TYPE_STRIPES: &pair_core_type_stripes ${{ needs.preflight.outputs.pair_core_type_stripes }}
           RUNNER_PROFILE: ${{ needs.preflight.outputs.runner_profile }}
           OPENCLAW_LOCAL_CHECK: "0"
           CHANGED_CORE_TEST_PATHS_JSON: ${{ needs.preflight.outputs.changed_core_test_paths_json }}
@@ -4747,7 +4749,7 @@ jobs:
           CORE_STRIPE: ${{ matrix.stripe }}
           CI_TYPE_GRAPHS_JSON: ${{ matrix.type_graph_names_json }}
           ROOT_TYPE_STRIPE: ${{ matrix.root_type_stripe }}
-          FROZEN_TARGET: *frozen_target
+          PAIR_CORE_TYPE_STRIPES: *pair_core_type_stripes
           CHANGED_CORE_TEST_PATHS_JSON: ${{ needs.preflight.outputs.changed_core_test_paths_json }}
           OPENCLAW_CI_STATIC_EVIDENCE: *static_evidence
         shell: bash
@@ -4765,7 +4767,7 @@ jobs:
             echo "[skip] target does not support core test-type stripes"
             exit 0
           fi
-          if [ "$FROZEN_TARGET" = "true" ]; then
+          if [ "$PAIR_CORE_TYPE_STRIPES" = "true" ]; then
             first="$((2 * CORE_STRIPE - 1))"
             last="$((2 * CORE_STRIPE))"
             for stripe in "$first" "$last"; do
