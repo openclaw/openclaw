@@ -11,7 +11,14 @@ it("offers a scoped video_view reference instead of claiming native video delive
     timestamp: 1,
     __openclaw: {
       mediaSourceRecorded: true,
-      media: [{ kind: "video", url: "media://inbound/demo.mp4", contentType: "video/mp4" }],
+      media: [
+        {
+          kind: "video",
+          directUpload: true,
+          url: "media://inbound/demo.mp4",
+          contentType: "video/mp4",
+        },
+      ],
     },
   };
   const owner = new AbortController().signal;
@@ -51,7 +58,7 @@ it("offers only the sender's own video from a reloaded record", async () => {
   const written = buildPersistedUserTurnMessage({
     text: "inspect",
     media: [
-      { ...video, url: "media://inbound/own.mp4" },
+      { ...video, directUpload: true, url: "media://inbound/own.mp4" },
       { ...video, url: "media://inbound/quoted.mp4", source: "quote" },
     ],
   });
@@ -100,13 +107,15 @@ it("leaves native video alone when the route has no input override", async () =>
 it("keeps legacy clips unavailable when collected with a fresh clip", async () => {
   const { buildPersistedUserTurnMediaInputsFromFields } =
     await import("../../../sessions/user-turn-transcript.message.js");
-  const make = (id: string) =>
+  const make = (id: string, directUpload?: true) =>
     buildPersistedUserTurnMessage({
       text: id,
-      media: [{ kind: "video", contentType: "video/mp4", url: `media://inbound/${id}.mp4` }],
+      media: [
+        { kind: "video", contentType: "video/mp4", url: `media://inbound/${id}.mp4`, directUpload },
+      ],
     });
   const old = make("old");
-  const fresh = make("fresh");
+  const fresh = make("fresh", true);
   if (old["__openclaw"]) {
     delete old["__openclaw"].mediaSourceRecorded;
   }
@@ -127,6 +136,7 @@ it("keeps legacy clips unavailable when collected with a fresh clip", async () =
         })
       ).messages,
     ).match(/source_ref=\w+/g);
+  expect(await offer(make("unmarked"))).toBeNull();
   const expected = await offer(fresh);
   expect(expected).toHaveLength(1);
   expect(await offer(combined)).toEqual(expected);
