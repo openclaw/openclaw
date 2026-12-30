@@ -710,6 +710,57 @@ it.each(["roster", "hidden", "reopened", "reconnected"])(
   },
 );
 
+it.each(["forbidden", "rejected"])(
+  "keeps the original receipt check when reconnect inspection is %s",
+  async (denial) => {
+    const selected = { ...finishedChild("selected", "failed"), lastRunId: recoveryTarget.runId };
+    const calls: Record<string, unknown>[] = [];
+    const reason = "Ask a Gateway admin to restore write access.";
+    let access = "original";
+    const f = mountRows(() => [selected], false, {
+      recovery: (request) => {
+        calls.push(request);
+        if (access === "read-only") {
+          if (denial === "forbidden") {
+            throw gatewayRequestError("FORBIDDEN", reason);
+          }
+          return { status: "rejected", actions: [], reason };
+        }
+        if (access === "restored") {
+          return { status: "accepted", operation: "retry", target: recoveryTarget, actions: [] };
+        }
+        return request.action === "retry" || request.operation
+          ? { status: "unconfirmed", actions: [] }
+          : { status: "available", actions: ["retry"], target: recoveryTarget };
+      },
+    });
+    await f.waitForCount(openSelector(false), 1);
+    f.find(openSelector(false))!.click();
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Retry"));
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.find(recoveryButtons)?.textContent).toBe("Check again"));
+    access = "read-only";
+    f.connection.publish({ phase: "reconnecting" });
+    f.connection.publish({ phase: "connected" });
+    await waitForSolid(() => expect(f.panel.textContent).toContain(reason));
+    expect(f.panel.textContent).toContain("wasn’t repeated");
+    expect(f.find(recoveryButtons)?.textContent).toBe("Check again");
+    access = "restored";
+    f.find(recoveryButtons)!.click();
+    await waitForSolid(() => expect(f.panel.textContent).toContain("Recovery request accepted"));
+    expect(f.panel.textContent).not.toContain(reason);
+    expect(f.find(recoveryButtons)).toBeNull();
+    const check = { ...calls[0], target: recoveryTarget, operation: "retry" };
+    expect(calls).toEqual([
+      calls[0],
+      { ...calls[0], action: "retry", target: recoveryTarget },
+      check,
+      check,
+      check,
+    ]);
+  },
+);
+
 it("settles a matching receipt even when the user leaves before the check completes", async () => {
   const reply = createDeferred<unknown>();
   onTestFinished(() => reply.resolve({ status: "unconfirmed", actions: [] }));

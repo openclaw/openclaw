@@ -619,6 +619,9 @@ export class SubagentsPanelData {
           this.showRecoveryOutcome(recovery, result);
         } else if (this.unresolved.has(check)) {
           recovery.notice = "uncertain";
+          if (result.status === "rejected" && !result.operation && !result.target) {
+            recovery.readError ??= formatUiExternalText(result.reason);
+          }
         } else {
           this.refreshRecovery();
         }
@@ -639,7 +642,7 @@ export class SubagentsPanelData {
       if (
         this.recovery === recovery &&
         this.current(generation) &&
-        !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN")
+        (lookup || !(error instanceof GatewayRequestError && error.gatewayCode === "FORBIDDEN"))
       ) {
         if (!check || !recovery.readError) {
           recovery.readError = formatUiError(error);
