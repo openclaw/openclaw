@@ -1457,7 +1457,10 @@ class GatewaySwitchFixture(GatewayFixture):
         # command too. Repair should preserve the surviving routers' order.
         alternate_router.write_bytes(router.read_bytes())
         generated.write_text(old_entry)
-        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};{router.name};{alternate_router.name};\n")
+        cache.write_text(
+            f"[MIME Cache]\n{mime}=deleted.desktop;gone.desktop;{generated.name};"
+            f"removed.desktop;{router.name};{alternate_router.name};\n"
+        )
         expect_handler(router.name)
         if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
             raise RuntimeError("Expected a stale XDG entry ahead of the missing launcher")

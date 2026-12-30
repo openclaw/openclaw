@@ -470,7 +470,7 @@ fn cached_before(cache: &[String], handler: &str, other: &str) -> Option<usize> 
 #[derive(Clone, Copy)]
 enum CacheAdjustment<'a> {
     Preserve(&'a str),
-    DiscardMissing(&'a str),
+    DiscardMissing(&'a [String]),
 }
 
 #[cfg(target_os = "linux")]
@@ -487,11 +487,22 @@ fn update_cached_handler(
         prelude::{FileExt, FileExtManual},
     };
 
-    // The two profiles can both see a missing index with no ETag. Lock
-    // the directory because replacing the cache changes its inode.
-    let directory = std::fs::File::open(path.parent().ok_or("Missing applications directory")?)?;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // A new index has no ETag and replacement changes its inode. Keep
+    // one stable lock across both profiles. NFS needs a writable file.
+    let lock = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path.with_file_name(".openclaw-mimeinfo.lock"))?;
+    if !lock.metadata()?.is_file() {
+        return Err("Unexpected desktop cache lock".into());
+    }
     loop {
-        match directory.try_lock() {
+        match lock.try_lock() {
             Ok(()) => break,
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -522,13 +533,23 @@ fn update_cached_handler(
     let previous;
     if cache.has_group(GROUP) && cache.has_key(GROUP, mime)? {
         previous = cache.value(GROUP, mime)?;
-        let mut entries = previous.split_terminator(';');
-        if let Some(CacheAdjustment::DiscardMissing(id)) = adjustment {
-            if entries.clone().next() == Some(id) {
-                entries.next();
+        let entries = previous.split_terminator(';');
+        let skip = match adjustment {
+            Some(CacheAdjustment::DiscardMissing(prefix))
+                if entries
+                    .clone()
+                    .take(prefix.len())
+                    .eq(prefix.iter().map(String::as_str)) =>
+            {
+                prefix.len()
             }
-        }
-        ids.extend(entries.filter(|id| *id != handler && !id.is_empty()));
+            _ => 0,
+        };
+        ids.extend(
+            entries
+                .skip(skip)
+                .filter(|id| *id != handler && !id.is_empty()),
+        );
     }
     if let Some(index) = position {
         // A first user index masks both a directory scan and a system
@@ -540,8 +561,8 @@ fn update_cached_handler(
         }
         ids.insert(index.min(ids.len()), handler);
     }
-    // GLib normalizes spaces before '=' even on unrelated keys. That
-    // can activate a previously invisible row in generic xdg-mime.
+    // GLib normalizes spaces before '='. Even removing an ID from our
+    // own row must not make an invisible fallback win in generic XDG.
     let mut group = false;
     let mut offset = 0;
     let mut end = None;
@@ -575,7 +596,11 @@ fn update_cached_handler(
         if end.is_none() {
             replacement.push_str("[MIME Cache]\n");
         }
-        replacement.push_str(&format!("{mime}={};\n", ids.join(";")));
+        let key = row
+            .as_ref()
+            .and_then(|range| data[range.clone()].split_once('='))
+            .map_or(mime, |(key, _)| key);
+        replacement.push_str(&format!("{key}={};\n", ids.join(";")));
     }
     data.replace_range(row.unwrap_or(insert..insert), &replacement);
     file.replace_contents(
@@ -1838,17 +1863,23 @@ fn register_handler(
         Registration::BehindBackup => default.as_deref().ok().map(CacheAdjustment::Preserve),
         // Moving a deleted leader behind us breaks XDG again on opt-out.
         // An offline command still has a launcher and keeps its priority.
-        Registration::RecoverXdg => default
-            .as_deref()
-            .ok()
-            .filter(|id| {
-                prior_order.first().is_some_and(|first| first == *id)
-                    && id.ends_with(".desktop")
-                    && !id.contains(['/', ';', '\\', '\n', '\r'])
-                    && application_directories()
-                        .all(|dir| matches!(has_other_entry(&dir, id, None), Ok(false)))
-            })
-            .map(CacheAdjustment::DiscardMissing),
+        Registration::RecoverXdg
+            if prior_order
+                .first()
+                .is_some_and(|id| default.as_deref().ok() == Some(id.as_str())) =>
+        {
+            let missing = prior_order
+                .iter()
+                .take_while(|id| {
+                    *id == &generated
+                        || (id.ends_with(".desktop")
+                            && !id.contains(['/', ';', '\\', '\n', '\r'])
+                            && application_directories()
+                                .all(|dir| matches!(has_other_entry(&dir, id, None), Ok(false))))
+                })
+                .count();
+            Some(CacheAdjustment::DiscardMissing(&prior_order[..missing]))
+        }
         _ => None,
     };
     let set_position = |position| {
@@ -2780,7 +2811,7 @@ mod tests {
             [id, "one.desktop", "two.desktop"]
         );
         let sibling = format!("# keep\r\n{test} =missing.desktop;\r\n[Other]\n{mime}=keep;\n");
-        let contents = format!("[MIME Cache]\n{mime}=old.desktop;\n{sibling}");
+        let contents = format!("[MIME Cache]\n{mime} =old.desktop;\n{sibling}");
         std::fs::write(&file, &contents).unwrap();
         update(true).unwrap();
         assert_eq!(
@@ -2805,9 +2836,22 @@ mod tests {
         });
         assert_eq!(cached_handlers(&dir, mime).unwrap(), [id]);
         assert_eq!(cached_handlers(&dir, test).unwrap(), ["test.desktop"]);
+        let lock = dir.join(".openclaw-mimeinfo.lock");
+        let held = std::fs::File::options().write(true).open(&lock).unwrap();
+        held.try_lock().unwrap();
+        assert!(update(false).is_err());
+        assert_eq!(cached_handlers(&dir, mime).unwrap(), [id]);
+        drop(held);
         std::fs::write(&file, "invalid").unwrap();
         assert!(update(true).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "invalid");
+        std::fs::write(&file, &contents).unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        std::os::unix::fs::symlink(&file, &lock).unwrap();
+        assert!(update(true).is_err());
+        assert!(lock.is_symlink());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), contents);
+        std::fs::remove_file(lock).unwrap();
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
