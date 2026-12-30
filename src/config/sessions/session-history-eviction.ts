@@ -64,6 +64,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { withSqliteMutationWorkerLifetime } from "./session-accessor.sqlite-worker-request.js";
+import { finishDeletedSessionState } from "./session-deleted-state.js";
 import {
   pruneAllSessionTranscriptArchivesToHighWater,
   reclaimSqliteFreePages,
@@ -456,6 +457,20 @@ async function enforceSessionHistoryMaintenanceSerialized(
   if (saved || deferred) {
     usage = await measureSessionPhysicalDiskUsage(params.storePath);
   }
+  for (const target of targets) {
+    if (usage.totalBytes - deferred <= maxDiskBytes) {
+      break;
+    }
+    capturedIdentity(target.path);
+    const databaseOptions = { agentId: target.agentId, path: target.path, env: params.env };
+    await finishDeletedSessionState(databaseOptions);
+    if (target.path !== resolved.path) {
+      await reclaimSqliteFreePages(databaseOptions, undefined, {
+        checkpointRetry: { remainingMs: 1_000 },
+      });
+    }
+    usage = await measureSessionPhysicalDiskUsage(params.storePath);
+  }
   if (usage.totalBytes - deferred <= maxDiskBytes) {
     return createPhysicalBudgetResult({
       totalBytesBefore: initialUsage.totalBytes,
@@ -499,6 +514,7 @@ async function enforceSessionHistoryMaintenanceForDatabase(
     afterNs: readProcessClockNs(),
     completedAtNs: 0n,
   });
+  checkpointGate.pagesBlockedBy = undefined;
   const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(resolved);
   const pruneArchives = (trigger: SqliteSessionArchivePruningDiagnostics["trigger"]) => {
     assertDatabasePathIdentity(databasePath, expectedIdentity);
@@ -522,8 +538,10 @@ async function enforceSessionHistoryMaintenanceForDatabase(
   let { usage, removedFiles } = pruning;
   let removedEntries = 0;
   let deletedSessionEntries = 0;
-  const finish = () =>
-    createPhysicalBudgetResult({
+  const finish = () => {
+    const pagesBlockedBy =
+      usage.totalBytes > maxDiskBytes ? checkpointGate.pagesBlockedBy : undefined;
+    return createPhysicalBudgetResult({
       totalBytesBefore: initialUsage.totalBytes,
       totalBytesAfter: usage.totalBytes,
       removedEntries,
@@ -531,16 +549,19 @@ async function enforceSessionHistoryMaintenanceForDatabase(
       maxBytes: maxDiskBytes,
       highWaterBytes: configuredHighWaterBytes,
       walBytesAfter: usage.databaseWalBytes,
-      ...(pruning.checkpointIncomplete
+      ...(pruning.checkpointIncomplete || pagesBlockedBy
         ? {
             deferred: {
-              checkpoint: pruning.checkpoint,
+              checkpoint: pruning.checkpointIncomplete
+                ? pruning.checkpoint
+                : pagesBlockedBy?.health,
               walBytesBefore: initialUsage.databaseWalBytes,
               walBytesAfter: usage.databaseWalBytes,
             },
           }
         : {}),
     });
+  };
   if (pruning.checkpointIncomplete) {
     return finish();
   }
@@ -722,6 +743,10 @@ async function enforceSessionHistoryMaintenanceForDatabase(
         }
         removedEntries += 1;
         deletedSessionEntries += 1;
+        if (deletion.historyPending) {
+          usage = await measureSessionPhysicalDiskUsage(params.storePath);
+          return finish();
+        }
         const pageDiagnostics: SqliteSessionArchivePruningDiagnostics = {
           trigger: "after-eviction",
         };

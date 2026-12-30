@@ -400,7 +400,7 @@ function resolveFalQueueRemainingMs(
       defaultTimeoutMs: resolvePositiveTimerTimeoutMs(defaultTimeoutMs, 1),
     });
   } catch {
-    throw new Error(`fal video generation did not finish in time (last status: ${lastStatus})`);
+    throw new Error(`${deadline.label} did not finish in time (last status: ${lastStatus})`);
   }
 }
 
@@ -529,10 +529,22 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
       );
       const operationDeadline = createProviderOperationDeadline({
         timeoutMs: operationTimeoutMs,
-        label: "fal video generation",
+        label: submitted.request_id
+          ? `fal video generation request ${submitted.request_id}`
+          : "fal video generation",
       });
       let completedResult: ReturnType<typeof readFalCompletedQueueResult>;
       let lastStatus = "unknown";
+      const pollFalJson = (params: Parameters<typeof fetchFalJson>[0]) =>
+        fetchFalJson(params).catch((error: unknown) => {
+          if (error instanceof Error && error.name === "TimeoutError") {
+            throw new Error(
+              `${operationDeadline.label}: ${error.message} (last status: ${lastStatus})`,
+              { cause: error },
+            );
+          }
+          throw error;
+        });
       for (;;) {
         const requestTimeoutMs = resolveFalQueueRemainingMs(
           operationDeadline,
@@ -540,7 +552,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
           DEFAULT_HTTP_TIMEOUT_MS,
         );
         const statusPayload = readFalQueueResponse(
-          await fetchFalJson({
+          await pollFalJson({
             url: statusUrl,
             init: { method: "GET", headers },
             timeoutMs: requestTimeoutMs,
@@ -555,7 +567,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
         lastStatus = status;
         if (status === "COMPLETED") {
           completedResult = readFalCompletedQueueResult(
-            await fetchFalJson({
+            await pollFalJson({
               url: responseUrl,
               init: { method: "GET", headers },
               timeoutMs: resolveFalQueueRemainingMs(

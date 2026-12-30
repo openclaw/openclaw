@@ -10,6 +10,7 @@ import { t } from "../i18n/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
+import { resolveSessionChannelDetails } from "../lib/session-channel-details.ts";
 import {
   sessionProgressCardsForGateway,
   type SessionProgressCardStore,
@@ -20,11 +21,13 @@ import {
 } from "../lib/session-pull-requests.ts";
 import { parseAgentSessionKey, scopedSessionArtifactKey } from "../lib/sessions/session-key.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
+import { installCatalogHovercardProjector } from "./app-sidebar-session-lookup.ts";
 import type { AppSidebarElement, AppSidebarMethods } from "./app-sidebar.tsx";
 import { registryFor } from "./overlay-registry.ts";
 import { personActivityRouting } from "./person-activity-link.ts";
 import { controlsForHovercard, HovercardControlsContext } from "./portaled-hovercard-focus.ts";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "./portaled-hovercard.ts";
+import { findCatalogSessionHovercardRow } from "./session-hovercard-catalog.ts";
 import { SessionHovercard, type SessionHovercardInput } from "./session-hovercard-solid.tsx";
 import { SessionLinkTitler } from "./session-link-titling.ts";
 import {
@@ -125,6 +128,15 @@ function createSessionProgressHovercard(
     }
   });
 
+  let pressedSession: string | undefined;
+  const handlePointerDown = (event: PointerEvent) => {
+    const row = sessionProgressHoverTargetFromEvent(event);
+    if (row?.matches(".sidebar-recent-session")) {
+      pressedSession = row.dataset.sessionKey;
+      close();
+    }
+  };
+
   const handlePointerOver = (event: PointerEvent) => {
     if (event.pointerType === "touch" || !globalThis.matchMedia?.("(hover: hover)").matches) {
       return;
@@ -132,6 +144,12 @@ function createSessionProgressHovercard(
     const target = sessionProgressHoverTargetFromEvent(event);
     if (!target || sessionHovercardMenuOpen(host)) {
       return;
+    }
+    if (pressedSession && target.matches(".sidebar-recent-session")) {
+      if (target.dataset.sessionKey === pressedSession) {
+        return;
+      }
+      pressedSession = undefined;
     }
     const enter = () => {
       activate(target, target, delayed ? OPEN_DELAY_MS : SWEEP_OPEN_DELAY_MS, delayed);
@@ -164,6 +182,9 @@ function createSessionProgressHovercard(
       ? focused?.closest<HTMLElement>("a.sidebar-recent-session__link")
       : focused;
     if (!target || !trigger || sessionHovercardMenuOpen(host)) {
+      return;
+    }
+    if (pressedSession && target.dataset.sessionKey === pressedSession && target !== trigger) {
       return;
     }
     activate(target, trigger, 0, false);
@@ -218,14 +239,30 @@ function createSessionProgressHovercard(
       }
       return;
     }
-    close(delay > 0);
+    const sweep =
+      open &&
+      hovercard.card &&
+      !hovercard.cardFocusInside &&
+      !hovercard.focusInside &&
+      target === trigger &&
+      activeTarget?.matches(".sidebar-recent-session") &&
+      target.matches(".sidebar-recent-session") &&
+      target.closest("openclaw-app-sidebar") === activeTarget.closest("openclaw-app-sidebar");
+    if (!sweep) {
+      close(delay > 0);
+    }
     activeTarget = target;
     activeTrigger = trigger;
     activeSession = { sessionKey, agentId };
-    open = false;
     animateNextOpen = animateEntry;
     lastProgressCard = null;
     progressCards?.watch(watchOwner, [activeSession]);
+    if (sweep) {
+      hovercard.pointerInside = true;
+      hovercard.moveToTrigger(trigger);
+      loadAndShow(sessionKey);
+      return;
+    }
     hovercard.markTrigger(trigger);
     activeTargetObserver.observe(host, {
       attributes: true,
@@ -284,7 +321,13 @@ function createSessionProgressHovercard(
     if (!force && !hovercard.held) {
       return current;
     }
-    const sidebarRow = host.lookupSidebarRow?.(sessionKey);
+    const projected = host.lookupSidebarRow?.(sessionKey);
+    const sidebarRow = projected?.channelPresentation
+      ? {
+          ...projected,
+          channelPresentation: resolveSessionChannelDetails(projected.channelPresentation),
+        }
+      : projected;
     const title = activeTarget.classList.contains("markdown-session-link--stored")
       ? sessionLinkTitler.readTitle(sessionKey, activeTarget.dataset.sessionHref ?? "")
       : undefined;
@@ -295,6 +338,7 @@ function createSessionProgressHovercard(
     }
     const gateway = applicationGateway();
     const revision = JSON.stringify({
+      artifactKey,
       gateway: gatewaySnapshotRevision,
       title,
       progress: lastProgressCard?.revision ?? null,
@@ -522,6 +566,28 @@ function createSessionProgressHovercard(
   onSettled(() => {
     host.style.display = "contents";
     const stops = [
+      listen(host, "pointerdown", handlePointerDown, true),
+      listen(
+        document,
+        "pointermove",
+        (event) => {
+          if (
+            pressedSession &&
+            sessionProgressHoverTargetFromEvent(event)?.dataset.sessionKey !== pressedSession
+          ) {
+            pressedSession = undefined;
+          }
+        },
+        { passive: true },
+      ),
+      listen(
+        document,
+        "keydown",
+        () => {
+          pressedSession = undefined;
+        },
+        true,
+      ),
       listen(host, "pointerover", { handleEvent: handlePointerOver }),
       listen(host, "pointerout", { handleEvent: handlePointerOut }),
       listen(host, "focusin", { handleEvent: handleFocusIn }),
@@ -593,6 +659,8 @@ function createSessionProgressHovercard(
     </>
   );
 }
+
+installCatalogHovercardProjector(findCatalogSessionHovercardRow);
 
 export const SessionProgressHovercard = defineSolidBridge<
   SessionProgressHovercardProps,

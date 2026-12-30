@@ -524,7 +524,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
             when={store().abandonedTurnOutcomeUnknown && !store().chatAvailable && !store().error}
           >
             <div class="custodian__catch-up" role="status">
-              <span class="custodian__history-spinner" aria-hidden="true" />
+              <span class="spinner-art custodian__history-spinner" aria-hidden="true" />
               <span class="sr-only">{t("connection.reconnecting")}</span>
             </div>
           </Show>

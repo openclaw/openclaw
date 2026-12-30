@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatCliOperatorError } from "../cli/failure-output.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import {
@@ -79,18 +80,33 @@ export async function storageInitCommand(
   }
 }
 
+type ProbeStep<T = void> = () => Promise<T>;
+
+async function withProbeCleanup<T>(step: string, cleanup: ProbeStep, run: ProbeStep<T>) {
+  const result = await run().catch(async (primary: unknown) => {
+    await cleanup().catch((error: unknown) => {
+      const message = `${formatCliOperatorError(primary)}\n${step} failed: ${formatCliOperatorError(error)}`;
+      throw new AggregateError([primary, error], message, { cause: primary });
+    });
+    throw primary;
+  });
+  await cleanup();
+  return result;
+}
+
 export async function storageTestCommand(
   runtime: RuntimeEnv,
   name: string,
   opts: StorageCommandOptions,
 ) {
+  const payload = randomBytes(256);
   const location = await openStorageLocation({
     name,
     config: await captureRuntimeConfigAsyncReader()(),
   });
-  try {
+  const close = () => location.close();
+  const description = await withProbeCleanup("Closing the storage location", close, async () => {
     const key = `.openclaw-probe-${randomUUID()}`;
-    const payload = randomBytes(256);
     await location.putObject(
       key,
       (async function* () {
@@ -98,7 +114,8 @@ export async function storageTestCommand(
       })(),
       { sizeBytes: payload.length },
     );
-    try {
+    const deleteProbe = () => location.delete(key);
+    await withProbeCleanup("Deleting the probe", deleteProbe, async () => {
       const body = await location.getObject(key);
       if (!body) {
         throw new Error(`Storage test for "${name}" failed: the written object is missing.`);
@@ -116,17 +133,14 @@ export async function storageTestCommand(
       if (offset !== payload.length) {
         throw new Error(`Storage test for "${name}" failed: read-back bytes are truncated.`);
       }
-    } finally {
-      await location.delete(key);
-    }
-    if (opts.json) {
-      writeRuntimeJson(runtime, { ...location.describe(), state: "ok", sizeBytes: payload.length });
-    } else {
-      runtime.log(
-        terminalText`Storage location ${name}: wrote, read, verified, and deleted ${payload.length} bytes.`,
-      );
-    }
-  } finally {
-    await location.close();
+    });
+    return opts.json ? location.describe() : undefined;
+  });
+  if (description) {
+    writeRuntimeJson(runtime, { ...description, state: "ok", sizeBytes: payload.length });
+  } else {
+    runtime.log(
+      terminalText`Storage location ${name}: wrote, read, verified, and deleted ${payload.length} bytes.`,
+    );
   }
 }

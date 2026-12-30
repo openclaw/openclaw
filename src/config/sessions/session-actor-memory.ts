@@ -45,6 +45,7 @@ import {
 } from "./session-actor-phase.js";
 import { createSessionActorCommittedOutcome } from "./session-actor-receipt.js";
 import type { SessionActorStorageReads } from "./session-actor-storage-contract.js";
+import { isSameSessionOccurrence } from "./session-archive-undo.js";
 import {
   matchesSessionEntryKey,
   type SessionEntryKeySelection,
@@ -329,12 +330,17 @@ export function createMemorySessionActorOwner(
     assertCurrent: assertOpen,
     ...factory,
     readSession,
-    captureSessionReadGuard(sessionKey: string) {
+    captureSessionReadGuard(sessionKey, expected) {
       const record = sessions.get(sessionKey);
       return () => {
         assertOpen();
         if (record?.closed) {
           throw new Error("Memory session owner closed");
+        }
+        // A reset can reuse both the memory actor and the session ID.
+        const entry = record?.state.hot.entry;
+        if (expected && (!entry || !isSameSessionOccurrence(entry, expected))) {
+          throw new Error("Memory session occurrence changed");
         }
       };
     },

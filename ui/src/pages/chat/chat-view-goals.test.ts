@@ -1,17 +1,22 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import "./components/chat-composer-goal.tsx";
 import type { ChatGoalActionHandler } from "../../lib/chat/chat-types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { createComposerContainer } from "./chat-composer.test-support.ts";
+import {
+  createComposerQuestionPrompt,
+  createComposerContainer,
+} from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { renderChatInto as renderNativeChatInto } from "./chat-view.test-helpers.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { currentInlineSessionApproval } from "./session-approval-projection.ts";
 
 let container: HTMLElement;
 let onGoalAction = vi.fn<ChatGoalActionHandler>();
@@ -57,6 +62,111 @@ function renderGoal(goal: Goal = {}, props: Parameters<typeof renderChat>[0] = {
   };
   renderChat({ ...props, selectedSession });
 }
+
+describe("active goal hold labels", () => {
+  const question = {
+    ...createComposerQuestionPrompt("question", "Which checklist?"),
+    sessionKey: "main",
+  };
+  const approval = {
+    id: "approval",
+    kind: "exec" as const,
+    createdAtMs: 1,
+    expiresAtMs: Date.now() + 60_000,
+    request: { command: "echo check", sessionKey: "main" },
+  };
+  const review = { id: "review", runId: "review-run", canContinue: true };
+  const waiting = {
+    key: "main",
+    sessionId: "goal-session",
+    kind: "direct" as const,
+    goal: createSessionGoalFixture("goal-1", objective),
+    goalRunState: "waiting" as const,
+    goalWaitingChildren: 3,
+    yieldWaitReasons: ["background-command", "message"] as const,
+  };
+  type Props = NonNullable<Parameters<typeof renderChat>[0]>;
+  const cases: [Partial<GatewaySessionRow>, Props, string][] = [
+    [{}, {}, "Waiting for 3 subagents"],
+    [{ goalWaitingChildren: 1 }, {}, "Waiting for 1 subagent"],
+    [{ goalWaitingChildren: undefined }, {}, "Waiting for a background command"],
+    [
+      { goalWaitingChildren: undefined, yieldWaitReasons: ["message"] },
+      {},
+      "Waiting for a message",
+    ],
+    [{ goalWaitingChildren: undefined, yieldWaitReasons: [] }, {}, "Waiting"],
+    [{ goalRunState: "continuing" }, {}, "Continuing"],
+    [
+      { goalRunState: "idle", goalWaitingChildren: undefined, yieldWaitReasons: [] },
+      {},
+      "Paused until next reply",
+    ],
+    [{ goalRunState: "continuing" }, { waitingApproval: true }, "Waiting for approval"],
+    [{ goalRunState: "idle" }, { inlineApproval: approval }, "Waiting for approval"],
+    [
+      { goalRunState: "continuing" },
+      { gatewayQuestionPrompts: [question], inlineApproval: approval },
+      "Waiting for your answer",
+    ],
+    [
+      { goalRunState: "idle", providerReview: review },
+      { gatewayQuestionPrompts: [question], inlineApproval: approval },
+      "Session paused as a precaution",
+    ],
+    [{ providerReview: { ...review, canContinue: false } }, {}, "Session stopped as a precaution"],
+    [
+      { goalRunState: "continuing" },
+      {
+        gatewayQuestionPrompts: [{ ...question, sessionKey: "child" }],
+        gatewayQuestionSources: new Map([[question.id, "Helper"]]),
+      },
+      "Continuing",
+    ],
+    [
+      { goalRunState: "continuing" },
+      { inlineApproval: { ...approval, sourceSessionKey: "agent:main:subagent:child" } },
+      "Continuing",
+    ],
+    [
+      { key: "global", kind: "global", agentId: "main", goalRunState: "idle" },
+      {
+        sessionKey: "global",
+        currentAgentId: "main",
+        inlineApproval: { ...approval, sourceSessionKey: "agent:main:global" },
+      },
+      "Waiting for approval",
+    ],
+    [
+      { goal: { ...waiting.goal, status: "paused" }, providerReview: review },
+      { waitingApproval: true },
+      "Goal paused",
+    ],
+  ];
+  it.each(cases)("shows reason row %#", async (row, props, label) => {
+    const { inlineApproval, ...rest } = props;
+    const selectedSession = { ...waiting, yieldWaitReasons: [...waiting.yieldWaitReasons], ...row };
+    renderChat({
+      ...rest,
+      selectedSession,
+      ...currentInlineSessionApproval(
+        {
+          sessionKey: selectedSession.key,
+          client: null,
+          connectionEpoch: 1,
+          chatSessionApprovalQueue: inlineApproval ? [inlineApproval] : [],
+        },
+        "main",
+        undefined,
+        () => false,
+      ),
+    });
+    await waitForSolid(() => expect(text("label")).toBe(label));
+    expect(
+      container.querySelector('.agent-chat__goal[role="group"]')?.getAttribute("aria-label"),
+    ).toContain(label);
+  });
+});
 
 it.each([true, false])(
   "renders goal details and gates actions when connected=%s",

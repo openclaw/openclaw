@@ -95,7 +95,10 @@
   > .chat-working-indicator:not(:first-child) {
     margin-block-start: calc(var(--chat-run-block-gap) - var(--chat-message-gap));
   }
-  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-working-indicator {
+  > .chat-bubble:not(.chat-bubble--tool-shell) + .chat-working-indicator,
+  > .chat-bubble:not(.chat-bubble--tool-shell)
+    + .chat-activity-group[hidden]
+    + .chat-working-indicator {
     margin-block-start: calc(
       var(--chat-run-block-gap) - var(--chat-message-gap) - var(--chat-prose-inset)
     );
@@ -529,7 +532,7 @@
   ):hover,
 .chat-group:has(
   > .chat-group-messages > .chat-bubble:last-child:hover,
-  > .chat-group-messages > .chat-message--reply:last-child > .chat-bubble:hover,
+  > .chat-group-messages > .chat-message--reply:last-child:hover,
   > .chat-group-messages > .chat-agent-run-body:hover
 ),
 .chat-group:not(.chat-group--peer).chat-group--meta-revealed,
@@ -539,9 +542,8 @@
 .chat-group:has(
   > .chat-group-messages
     > .chat-bubble:last-child:is(:focus-within, .chat-bubble--actions-revealed),
-  > .chat-group-messages
-    > .chat-message--reply:last-child
-    > .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed),
+  > .chat-group-messages > .chat-message--reply:last-child:focus-within,
+  > .chat-group-messages > .chat-message--reply:last-child > .chat-bubble--actions-revealed,
   > .chat-group-messages > .chat-agent-run-body:focus-within
 ) {
   --chat-final-disclosure-opacity: 1;
@@ -622,16 +624,6 @@
 
 .chat-send-status__action:hover {
   text-decoration: underline;
-}
-
-.chat-group.user:not(.chat-group--peer) .chat-group-footer .chat-steer-now {
-  order: 1;
-}
-
-.chat-message-actions-row--steer {
-  align-items: start;
-  min-height: 24px;
-  margin-block: 0 4px;
 }
 
 .chat-divider {
@@ -1397,11 +1389,6 @@ button.chat-reply-attribution__target:disabled {
     border-color var(--duration-fast) ease-out,
     opacity 160ms ease-out;
 
-  &[aria-busy="true"] {
-    opacity: var(--chat-pending-opacity, 0.69);
-    transition-duration: 0s;
-  }
-
   @media (prefers-reduced-motion: reduce) {
     transition-duration: 0s;
   }
@@ -1418,7 +1405,6 @@ button.chat-reply-attribution__target:disabled {
 }
 
 :where(:root[data-theme-mode="light"]) .chat-group.user .chat-bubble {
-  --chat-pending-opacity: 0.76;
   color: var(--text-strong);
   box-shadow: none;
 }
@@ -1558,7 +1544,7 @@ button.chat-reply-attribution__target:disabled {
     inset-inline-start: 0;
     width: 2px;
     background: currentColor;
-    animation: chat-typing-pulse 0.8s step-end infinite;
+    animation: chat-typing-pulse 1s step-end infinite;
   }
 }
 
@@ -1583,11 +1569,11 @@ button.chat-reply-attribution__target:disabled {
   }
 
   & > span:nth-child(2) {
-    animation-delay: 0.4s;
+    animation-delay: 0.15s;
   }
 
   & > span:nth-child(3) {
-    animation-delay: 0.8s;
+    animation-delay: 0.3s;
   }
 }
 
@@ -1885,14 +1871,13 @@ button.chat-reply-attribution__target:disabled {
       pointer-events: var(--chat-footer-disclosure-pointer-events);
     }
 
-    .chat-group-messages > .chat-bubble:hover + .chat-message-footer,
-    .chat-group-messages > .chat-message--reply:has(> .chat-bubble:hover) + .chat-message-footer,
+    .chat-group-messages > :is(.chat-bubble, .chat-message--reply):hover + .chat-message-footer,
     .chat-message-footer:hover,
     .chat-group-messages
-      > .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed)
+      > :is(.chat-bubble, .chat-message--reply):is(:focus-within, .chat-bubble--actions-revealed)
       + .chat-message-footer,
     .chat-group-messages
-      > .chat-message--reply:has(> .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed))
+      > .chat-message--reply:has(> .chat-bubble--actions-revealed)
       + .chat-message-footer,
     .chat-message-footer:is(:focus-within, :has([data-copy-state="error"])) {
       --chat-footer-disclosure-opacity: 1;
@@ -2129,10 +2114,10 @@ button.chat-reply-attribution__target:disabled {
   .chat-bubble-dots--working > span {
     animation: chat-bubble-dot-pulse 1.2s ease-in-out infinite;
     &:nth-child(2) {
-      animation-delay: 0.4s;
+      animation-delay: 0.15s;
     }
     &:nth-child(3) {
-      animation-delay: 0.8s;
+      animation-delay: 0.3s;
     }
   }
 }

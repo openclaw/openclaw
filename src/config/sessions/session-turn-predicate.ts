@@ -10,6 +10,7 @@ import {
 } from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchorInTransaction } from "./session-accessor.sqlite-transcript-anchor.js";
+import { readIdempotencyKeyOwner } from "./session-accessor.sqlite-transcript-identity.js";
 import type { SessionTranscriptTurnMessageAppend } from "./session-accessor.types.js";
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 import { resolveSessionWorkStartError } from "./session-work-start.js";
@@ -34,6 +35,9 @@ export function sessionTurnPredicateMatches(
       throw new Error(predicate.errorMessage);
     }
     return true;
+  }
+  if (predicate.kind === "message-unsaved") {
+    return !readIdempotencyKeyOwner(database, resolved.sessionId, predicate.idempotencyKey);
   }
   const latest = findAssistantTranscriptEventInDatabase(database, resolved.sessionId);
   const message = latest ? readTranscriptEventMessage(latest.event) : undefined;

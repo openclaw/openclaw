@@ -2,6 +2,7 @@ import { Option, type Command } from "commander";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import type { ChannelSetupFieldMetadata } from "../channels/plugins/setup-contract.js";
 import { parseAccountSelector } from "../commands/channels/account-selector.js";
+import { parseChannelSelector } from "../commands/channels/channel-selector.js";
 import { danger } from "../globals.js";
 import { FLAG_TERMINATOR, getCommandArgsWithRootOptions } from "../infra/cli-root-options.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -239,7 +240,11 @@ export async function registerChannelsCli(
     .command("capabilities")
     .description("Show provider capabilities (intents/scopes + supported features)")
     .option("--agent <id>", "Agent owner for channel discovery")
-    .option("--channel <name>", `Channel (${formatCliChannelOptions(["all"])})`)
+    .option(
+      "--channel <name>",
+      `Channel (${formatCliChannelOptions(["all"])})`,
+      parseChannelSelector,
+    )
     .option("--account <id>", "Account id (only with --channel)", parseAccountSelector)
     .option("--target <dest>", "Channel target for permission audit (Discord channel:<id>)")
     .option("--timeout <ms>", "Timeout in ms", "10000")
@@ -259,7 +264,7 @@ export async function registerChannelsCli(
     .command("resolve")
     .description("Resolve channel/user names to IDs")
     .argument("<entries...>", "Entries to resolve (names or ids)")
-    .option("--channel <name>", `Channel (${channelNames})`)
+    .option("--channel <name>", `Channel (${channelNames})`, parseChannelSelector)
     .option("--account <id>", "Account id (accountId)", parseAccountSelector)
     .option("--agent <id>", "Agent owner for channel resolution")
     .addOption(
@@ -288,7 +293,11 @@ export async function registerChannelsCli(
   channels
     .command("logs")
     .description("Show recent channel logs from the gateway log file")
-    .option("--channel <name>", `Channel (${formatCliChannelOptions(["all"])}; default: all)`)
+    .option(
+      "--channel <name>",
+      `Channel (${formatCliChannelOptions(["all"])}; default: all)`,
+      parseChannelSelector,
+    )
     .option("--lines <n>", "Number of lines (default: 200)", "200")
     .option("--json", "Output JSON", false)
     .action(async (opts) => {

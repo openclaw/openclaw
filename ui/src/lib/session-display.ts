@@ -164,6 +164,12 @@ export function resolveSessionTitleText(key: string, row?: SessionDisplayRow): s
   );
 }
 
+export function resolveKnownSessionChannelLabel(row: Pick<GatewaySessionRow, "key" | "channel">) {
+  const { channel } = resolveChannelSessionInfo(row.key, row.channel);
+  // Unknown route segments are not safe display labels.
+  return CHANNEL_LABELS.get(normalizeLowercaseStringOrEmpty(channel));
+}
+
 export function formatSessionChannelLabel(channel: string): string {
   return CHANNEL_LABELS.get(channel) ?? channel.charAt(0).toUpperCase() + channel.slice(1);
 }
@@ -258,6 +264,10 @@ export function resolveSessionDisplayName(key: string, row?: SessionDisplayRow):
   }
   const suffix = ` · ${accountId}`;
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
+}
+
+export function resolveSessionRowTitle(row: SessionDisplayRow & { key: string }): string {
+  return resolveSessionTitleText(row.key, row) ?? resolveSessionDisplayName(row.key, row);
 }
 
 export function resolveSessionDisplayKind(

@@ -574,6 +574,9 @@ export async function processCompletionsStream(
         flushGemmaToolCallRecoverer(false);
         sawNativeToolCallDelta = true;
         flushReasoningTagTextPartitioner(false);
+        for (const part of deepSeekTextFilter?.settle() ?? []) {
+          appendVisibleTextDelta(part);
+        }
         for (const toolCall of toolCallDeltas) {
           const streamIndex = typeof toolCall.index === "number" ? toolCall.index : undefined;
           let block =

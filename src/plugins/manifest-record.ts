@@ -432,6 +432,7 @@ export function buildPluginManifestRecord(params: {
     commandAliases: params.manifest.commandAliases,
     cliCommands: params.manifest.cliCommands,
     providerUsageAuthEnvVars: params.manifest.providerUsageAuthEnvVars,
+    providerUsageProfileTypes: params.manifest.providerUsageProfileTypes,
     providerAuthAliases: params.manifest.providerAuthAliases,
     providerAuthChoices: params.manifest.providerAuthChoices,
     activation: params.manifest.activation,

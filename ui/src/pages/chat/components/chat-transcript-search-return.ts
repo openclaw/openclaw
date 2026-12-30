@@ -147,10 +147,6 @@ export class TranscriptSearchReturn {
       ) {
         continue;
       }
-      const row = bubble.closest<HTMLElement>(".chat-virtual-row");
-      if (row?.dataset.preparedRow === "true") {
-        continue;
-      }
       const rect = bubble.getBoundingClientRect();
       if (rect.bottom > viewport.top && rect.top < viewport.bottom) {
         first = bubble;

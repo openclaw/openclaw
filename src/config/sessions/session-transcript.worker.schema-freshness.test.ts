@@ -37,7 +37,13 @@ type WorkerReply =
   | UsageCostWorkerReply;
 
 const worker = vi.hoisted(() => ({
-  read: vi.fn<(input: SessionTranscriptWorkerRequest) => Promise<WorkerReply>>(),
+  read: vi.fn<
+    (
+      input: SessionTranscriptWorkerRequest,
+      channel?: undefined,
+      control?: { signal: AbortSignal; throwIfCancelled: () => void },
+    ) => Promise<WorkerReply>
+  >(),
   close: vi.fn<(key?: string) => void>(),
   transfers: vi.fn<(reply: WorkerReply) => Transferable[]>(),
   heap: undefined as { used_heap_size: number; heap_size_limit: number } | undefined,
@@ -119,6 +125,92 @@ it("sheds isolate-local caches at eighty percent of the actual worker heap limit
     }
   });
 });
+
+it.each([
+  { kind: "session-exact-entries", fault: "node", code: "ERR_SQLITE_ERROR", errcode: 15 },
+  { kind: "session-entry-list", fault: "bun", code: "SQLITE_PROTOCOL" },
+  { kind: "session-entry-list", fault: "repeated", code: "SQLITE_PROTOCOL" },
+  { kind: "session-exact-entries", fault: "cancelled", code: "ERR_SQLITE_ERROR", errcode: 15 },
+  { kind: "session-entry-list", fault: "busy", code: "ERR_SQLITE_ERROR", errcode: 5 },
+  { kind: "session-exact-entries", fault: "unrelated", code: "OTHER", errcode: 15 },
+  { kind: "session-entry-list", fault: "message only" },
+] as const)(
+  "bounds WAL protocol recovery for $kind ($fault)",
+  async ({ kind, fault, ...details }) => {
+    await withWorker("protocol-read", async ({ state, database: opened }) => {
+      const sessionId = "protocol-child";
+      const sessionKey = "agent:main:subagent:protocol-child";
+      const database = { agentId: opened.agentId, path: opened.path };
+      const scope = { agentId: database.agentId, env: state.env, storePath: database.path };
+      replaceSessionEntrySync({ ...scope, sessionKey }, { sessionId, updatedAt: 2 });
+      await closeOpenClawAgentDatabaseByPathAsync(database.path);
+      const request: SessionTranscriptWorkerRequest =
+        kind === "session-entry-list"
+          ? {
+              kind,
+              database,
+              scope: {
+                ...scope,
+                projection: "list",
+                includeParticipants: false,
+                activeSubagentCandidates: 10,
+              },
+            }
+          : {
+              kind,
+              database,
+              env: state.env,
+              sessionKeys: [sessionKey],
+              projection: "full",
+              snapshotFields: [],
+              includeMembers: true,
+              includeAuthorization: true,
+              pointRead: true,
+            };
+      const controller = new AbortController();
+      const { signal } = controller;
+      let failures = 0;
+      const reads = observeSqliteReadSql(
+        nodeSqlite.requireNodeSqlite().StatementSync.prototype,
+        (sql) => {
+          if (
+            (failures === 0 || (fault === "repeated" && failures < 3)) &&
+            sql.includes("session_nodes") &&
+            captureSqliteReaderOwner()?.operation === `sessions.${kind}`
+          ) {
+            failures++;
+            if (fault === "cancelled") {
+              controller.abort(new Error("read cancelled"));
+            }
+            throw Object.assign(new Error("locking protocol"), details);
+          }
+        },
+      );
+      try {
+        const pending = worker.read(request, undefined, {
+          signal,
+          throwIfCancelled: () => signal.throwIfAborted(),
+        });
+        if (fault === "cancelled") {
+          await expect(pending).rejects.toThrow("read cancelled");
+        } else if (fault === "node" || fault === "bun") {
+          await expect(pending).resolves.toMatchObject({
+            ok: true,
+            value: { kind, entries: [{ sessionKey, entry: { sessionId } }] },
+          });
+        } else {
+          await expect(pending).resolves.toMatchObject({
+            ok: false,
+            error: { kind: "read-error", message: "locking protocol" },
+          });
+        }
+        expect(failures).toBe(fault === "repeated" ? 2 : 1);
+      } finally {
+        reads.restore();
+      }
+    });
+  },
+);
 
 it("borrows canonical writer proof without a native reader and still fences foreign changes", async () => {
   await withWorker("writer-proof", async ({ database: opened, scope }) => {

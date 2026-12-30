@@ -65,16 +65,17 @@ function resolveChosenSkillName(params: {
   if (!params.originalName || installed?.slug !== params.slug || installed.name) {
     return params.slug;
   }
-  const clashes = loadSkillRootRecords({
+  const targetRealPath = tryRealpath(targetDir);
+  const keepsSlug = loadSkillRootRecords({
     dir: path.dirname(targetDir),
     source: "openclaw-workspace",
     config: params.config,
     onDiagnostic: () => {},
-  }).some(
-    ({ skill }) =>
-      skill.name === params.originalName && tryRealpath(skill.baseDir) !== tryRealpath(targetDir),
-  );
-  return clashes ? params.slug : undefined;
+  }).some(({ skill }) => {
+    const isTarget = tryRealpath(skill.baseDir) === targetRealPath;
+    return isTarget ? skill.name === params.slug : skill.name === params.originalName;
+  });
+  return keepsSlug ? params.slug : undefined;
 }
 
 async function installLocalSkillDir(

@@ -337,11 +337,14 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
 }
 
 export function settledCompletions(rows: readonly SubagentRunRecord[]) {
-  return rows.flatMap((entry) => {
-    const completion = subagentCompletionForOutcome(
-      { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label },
-      subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome),
+  return rows.map((entry) => {
+    const child = { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label };
+    const status = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
+    return (
+      subagentCompletionForOutcome(child, status) ?? {
+        ...child,
+        outcome: status === "interrupted" ? ("interrupted" as const) : ("update" as const),
+      }
     );
-    return completion ? [completion] : [];
   });
 }

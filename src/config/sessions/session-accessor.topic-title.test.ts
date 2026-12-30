@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveGatewaySessionDisplayName } from "../../gateway/session-utils-display.js";
+import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
@@ -64,6 +65,47 @@ it("shows an X root until the first addressed task, without replacing existing n
       );
     }
   }
+});
+
+it("rejects a delayed Telegram title when reset follows the final read", async () => {
+  const storePath = path.join(tempDirs.make("openclaw-topic-reset-"), "sessions.json");
+  const sessionKey = "agent:main:telegram:direct:42001:thread:77";
+  const scope = { sessionKey, storePath };
+  const initial = { sessionId: "same-id", updatedAt: 123 };
+  await replaceSessionEntry(scope, initial);
+  const read = loadSessionEntry(scope);
+  if (!read) {
+    throw new Error("Missing original topic session");
+  }
+  const expectedOccurrence = {
+    sessionId: read.sessionId,
+    lifecycleRevision: read.lifecycleRevision,
+  };
+  await replaceSessionEntry(scope, { ...initial, lifecycleRevision: "reset", topicName: "Hiking" });
+  const reset = loadSessionEntry(scope);
+  expect(reset).toMatchObject({ ...initial, lifecycleRevision: "reset", topicName: "Hiking" });
+  const onRow = vi.fn();
+  const onMetadata = vi.fn();
+  onTestFinished(sessionChanges.subscribe(onRow));
+  onTestFinished(onSessionLifecycleEvent(onMetadata));
+  await recordInboundSessionMeta({
+    ...scope,
+    ctx: {
+      Provider: "telegram",
+      Surface: "telegram",
+      ChatType: "direct",
+      From: "telegram:direct:42001",
+      To: "telegram:42001",
+      MessageThreadId: "77",
+      SessionKey: sessionKey,
+      ThreadLabel: "Invoice review",
+    },
+    createIfMissing: false,
+    expectedOccurrence,
+  });
+  expect(loadSessionEntry(scope)).toEqual(reset);
+  expect(onRow).not.toHaveBeenCalled();
+  expect(onMetadata).not.toHaveBeenCalled();
 });
 
 it("publishes private Telegram topic renames when conversation label is the sender", async () => {

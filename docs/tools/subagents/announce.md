@@ -27,11 +27,14 @@ Children should return a meaningful result or say exactly what blocks them.
 
 After `sessions_yield`, each finished child wakes the parent. The wake names the
 siblings still working, so the parent can act on ready results or yield again.
-If the parent already read several results while it was busy, they share one wake
-after its current turn, also after a Gateway restart. In that turn it can finish
-anything it still owes you. A result gets its own wake if the parent has not read
-it yet, if its answer belongs in a different conversation, if another session is
-waiting for that answer, or if the newer results still wait for another child.
+If the parent already read several results while it was busy, they share one
+wake after its current turn, also after a Gateway restart. If such a wake is
+already queued, results read after that share the next one. That turn answers
+only the requests its results were for. If a covered child's record was already
+deleted, the parent is asked to continue any unfinished work instead. A result
+gets its own wake if the parent has not read it yet, if its answer belongs in a
+different conversation, if another session is waiting for that answer, or if the
+newer results still wait for another child.
 Results only share a wake if the same person started them with the same access.
 If OpenClaw cannot tell, each one gets its own wake.
 
@@ -53,7 +56,8 @@ what to do.
 | `killed`                                                   | The child was stopped.                                                                                                                         |
 | `waiting for instructions`                                 | The child is paused. Answer it with `sessions_send`.                                                                                           |
 
-The Control UI may also show a **System** row: "Task update saved." or "A task
+The Control UI shows the child's name and end state, such as "Fix the parser
+failed." Repeated updates share one row with a count. A paused child shows "A task
 needs your input." If a completion turn fails before it starts, you get a failure
 notice in the requester's channel. In a direct message you may get the child's
 result as text instead.

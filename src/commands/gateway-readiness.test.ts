@@ -88,7 +88,10 @@ function createStatus(overrides: StatusOverrides = {}, port = 18789): DaemonStat
 
 const runtime = createTestRuntime();
 const tty = createCliTtyMock();
-afterEach(() => tty.restore());
+afterEach(() => {
+  tty.restore();
+  vi.unstubAllEnvs();
+});
 const output = () => runtime.log.mock.calls.flat().join("\n");
 const check = (options: { yes?: boolean } = {}) =>
   dashboardCommand(runtime, { noOpen: true, ...options });
@@ -132,21 +135,35 @@ describe("dashboard Gateway readiness", () => {
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 
-  it("prints diagnosis and skips recovery when an interactive user declines", async () => {
-    tty.set(true);
-    gatherStatus.mockResolvedValue(createStatus());
-    confirm.mockResolvedValue(false);
+  it.each([
+    [
+      "",
+      "No background Gateway service was detected. Install and start one to open the dashboard?",
+    ],
+    [
+      "default",
+      "No background Gateway service was detected. Install and start one to open the dashboard?",
+    ],
+    [
+      "work",
+      'No background Gateway service was detected for profile "work". Install and start one to open the dashboard?',
+    ],
+  ])(
+    "prints diagnosis and skips recovery when an interactive user declines (profile=%j)",
+    async (profile, expectedPrompt) => {
+      tty.set(true);
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      gatherStatus.mockResolvedValue(createStatus());
+      confirm.mockResolvedValue(false);
 
-    await check();
+      await check();
 
-    expect(output()).not.toContain("Dashboard URL:");
-    expect(confirm).toHaveBeenCalledWith(
-      "No background Gateway service was detected for this profile. Install and start one to open the dashboard?",
-      true,
-    );
-    expect(output()).toContain("Gateway is not running.");
-    expect(runtime.exit).not.toHaveBeenCalled();
-  });
+      expect(output()).not.toContain("Dashboard URL:");
+      expect(confirm).toHaveBeenCalledWith(expectedPrompt, true);
+      expect(output()).toContain("Gateway is not running.");
+      expect(runtime.exit).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([false, true])("recovers a stopped gateway (installed=%s)", async (installed) => {
     const stopped = installed

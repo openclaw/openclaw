@@ -12,6 +12,7 @@ import {
   isSameClientCredentialFile,
   isSameIndependentClientCredentialIdentity,
   parseClientCredentialReceipt,
+  parseStoredClientCredentialReceipt,
   readClientCredentialFileIdentity,
   serializeClientCredentialReceipt,
   type ClientCredentialReceipt,
@@ -95,6 +96,15 @@ export function readClientCredentialReceipt(
   database: DatabaseSync,
   rootPath?: string,
 ): ClientCredentialReceiptState | null {
+  const stored = readStoredClientCredentialReceipt(database, rootPath, false);
+  return stored ? { phase: stored.phase, receipt: stored.receipt } : null;
+}
+
+export function readStoredClientCredentialReceipt(
+  database: DatabaseSync,
+  rootPath: string | undefined,
+  repairRestoredIdentity: boolean,
+): (ClientCredentialReceiptState & { repaired: boolean }) | null {
   const db = getNodeSqliteKysely<ClientCredentialDatabase>(database);
   const row = executeSqliteQueryTakeFirstSync(
     database,
@@ -104,9 +114,10 @@ export function readClientCredentialReceipt(
   return row
     ? {
         phase: row.phase,
-        receipt: parseClientCredentialReceipt(
+        ...parseStoredClientCredentialReceipt(
           row.source_store,
           rootPath ?? (localPath ? path.dirname(path.dirname(localPath)) : undefined),
+          repairRestoredIdentity,
         ),
       }
     : null;
