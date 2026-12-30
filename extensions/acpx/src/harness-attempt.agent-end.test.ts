@@ -16,6 +16,10 @@ import {
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
 import {
+  clearMemoryPluginState,
+  registerMemoryCapability,
+} from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import {
   createMockPluginRegistry,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -152,6 +156,7 @@ async function setUpAttempt() {
 async function tearDownAttempt() {
   vi.useRealTimers();
   resetGlobalHookRunner();
+  clearMemoryPluginState();
   vi.restoreAllMocks();
   await testState.cleanup();
 }
@@ -362,6 +367,7 @@ it("refreshes ACP profile and hook instructions across review mode, compaction a
       expect(peer.history.slice(0, -1)).toEqual(seen);
       const text = peer.history.at(-1);
       assert(text);
+      expect(text.includes("## Execution Bias")).toBe(n === 1);
       const guidance =
         profile === "openclaw/gpt-5"
           ? ["Warm, collaborative, quietly supportive teammate.", "<persona_latch>"]
@@ -954,6 +960,74 @@ it.each([true, false])(
     expect(promptText.includes("WORKSPACE-RULE-7")).toBe(!advertised);
   },
 );
+
+const SKILLS_PROMPT =
+  "<available_skills>\n  <skill>\n    <name>harbor</name>\n    <location>/skills/harbor/SKILL.md</location>\n  </skill>\n</available_skills>";
+const withSkills = (overrides: Record<string, unknown> = {}) =>
+  withTools(makeInput({ skillsSnapshot: { prompt: SKILLS_PROMPT, skills: [] }, ...overrides }));
+
+it("opens a fresh Antigravity session with the skills list and workspace files only", async () => {
+  await fs.writeFile(path.join(testState.workspaceDir, "AGENTS.md"), "WORKSPACE-RULE-7");
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const runtime = Object.assign(toolsRuntime(), {
+    advertisesSystemPromptAppend: vi.fn(async () => true),
+  });
+  const result = await runAttempt(withSkills(), runtime, ["agy", "acp"], "antigravity");
+  expect(result.terminal.kind).toBe("ok");
+  expect(runtime.ensureSession).toHaveBeenCalledOnce();
+  const systemPrompt = runtime.ensureSession.mock.calls[0]?.[0].sessionOptions?.systemPrompt;
+  const append = (systemPrompt as { append: string }).append;
+  expect(append.startsWith(`## OpenClaw Skills\n${SKILLS_PROMPT}\n\n`)).toBe(true);
+  expect(append).toContain("AGENTS.md\nWORKSPACE-RULE-7");
+  const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+  expect(append + promptText).not.toContain("## Execution Bias");
+  expect(promptText).not.toContain("## OpenClaw Skills");
+});
+
+it("gives other ACP agents the shared rules, skills and workspace files in the first message", async () => {
+  await fs.writeFile(path.join(testState.workspaceDir, "AGENTS.md"), "WORKSPACE-RULE-7");
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  registerMemoryCapability("memory-core", {
+    promptBuilder: ({ availableTools }) => [`RECALL ${availableTools.has("memory_search")}`],
+    workspacePromptBuilder: () => ["MEMORY-FILE-RULES"],
+  });
+  toolsMock.open.mockResolvedValueOnce({
+    ...loopback(),
+    toolNames: ["openclaw", "show_widget", "memory_search", "sessions_create", "suggest_task"],
+  });
+  expect((await runAttempt(withSkills(), toolsRuntime())).terminal.kind).toBe("ok");
+  const first = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+  const positions = [
+    "## Execution Bias",
+    "go through `openclaw`",
+    "/skills/harbor/SKILL.md",
+    "session or task: `sessions_create`",
+    "proactively use `suggest_task`",
+    "RECALL true\nMEMORY-FILE-RULES",
+    "## UI Presentation",
+    "WORKSPACE-RULE-7",
+  ].map((text) => first.indexOf(text));
+  expect(positions).not.toContain(-1);
+  expect(positions).toEqual(positions.toSorted((a, b) => a - b));
+});
+
+it.each([
+  [
+    "scheduled run",
+    { bootstrapContextMode: "lightweight", bootstrapContextRunKind: "cron" },
+    { bias: true, skills: false },
+  ],
+  ["helper", { sessionKey: "agent:agent-1:subagent:helper" }, { bias: false, skills: true }],
+])("sends a %s only the instructions it needs", async (_run, overrides, expected) => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  expect((await runAttempt(withSkills(overrides), makeRuntime())).terminal.kind).toBe("ok");
+  const first = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
+  expect(first).toContain("## Promised Work");
+  expect({
+    bias: first.includes("## Execution Bias"),
+    skills: first.includes("## OpenClaw Skills"),
+  }).toEqual(expected);
+});
 
 it("relaunches a fresh Antigravity session without appended instructions when a prompt hook replaces them", async () => {
   await fs.writeFile(path.join(testState.workspaceDir, "AGENTS.md"), "WORKSPACE-RULE-7");
@@ -1681,7 +1755,11 @@ it("bounds restored attachments together without a host-bounded seed", async () 
       })),
     buildSessionContext: () => ({ messages: history }),
   });
-  const input = makeInput({ contextTokenBudget: 4_000, prompt: "Question ".repeat(100) });
+  const input = makeInput({
+    contextTokenBudget: 4_000,
+    prompt: "Question ".repeat(100),
+    promptMode: "none",
+  });
   input.hostCapabilities = {
     ...input.hostCapabilities,
     prepareContextMedia: async ({ message, maxChars }) => ({
@@ -2916,6 +2994,25 @@ describe("runAcpHarnessAttempt contained turns", () => {
     const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
     expect(promptText).toContain("hello");
     expect(promptText).not.toContain("Antigravity built-in tools are disabled in this turn");
+  });
+
+  it.each([
+    ["read", SKILLS_PROMPT],
+    [
+      "skills_read",
+      `Use OpenClaw's skills_read with a known exact name for full instructions.\n<available_skills>\n- "harbor"\n</available_skills>`,
+    ],
+    ["message", undefined],
+  ])("lists skills only as a contained turn with %s can read them", async (tool, listed) => {
+    toolsMock.open.mockResolvedValueOnce({ ...loopback(), toolNames: [tool] });
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const runtime = Object.assign(containedRuntime(["default"]), {
+      advertisesSystemPromptAppend: vi.fn(async () => true),
+    });
+    await runContained(withSkills({ pluginHarnessToolPolicyRestricted: true }), runtime);
+    const { systemPrompt } = runtime.ensureSession.mock.calls[0]?.[0].sessionOptions ?? {};
+    const append = (systemPrompt as { append: string } | undefined)?.append ?? "";
+    expect(append.split("## OpenClaw Skills\n")[1]?.slice(0, listed?.length)).toBe(listed);
   });
 
   it("tells contained turns that native tools are denied and to use the openclaw MCP server", async () => {

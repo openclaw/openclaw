@@ -109,6 +109,16 @@ limit.
 - A personal `USER.md` works only with the bundled Codex app-server. External and Desktop connections leave it out and log a warning.
 - `MEMORY.md` is read with the memory tools. It is added to the prompt only when those tools are not available.
 
+### In ACP agent chats
+
+[ACP agents](/tools/acp-agents-setup) keep their own prompt. OpenClaw adds its standard rules, the
+skills list, guidance for the available tools, and the workspace files once, with the first message.
+Later messages stay small, and the agent can reuse its cached prompt.
+
+- Google Antigravity gets only the skills list and the workspace files, in its system prompt. Google's service refuses requests that carry OpenClaw's standard rules.
+- A changed skill, rule, or workspace file reaches the chat when a new session starts.
+- A restricted Antigravity chat gets the skills list only when it can read skill files.
+
 To replace or change these files from code, use the `agent:bootstrap` hook event.
 
 <a id="prompt-modes" />

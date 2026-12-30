@@ -23,22 +23,28 @@ import {
   isAgentHarnessThinkLevelClampAllowed,
   normalizeThinkLevel,
   selectSupportedThinkingLevel,
+  shouldIncludeAgentHarnessRuntimeContext,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
+  buildAgentHarnessBasePrompt,
   buildAgentHookContextChannelFields,
+  buildDelegationGuidanceSection,
   buildEmbeddedForegroundPromptContext,
   buildHarnessVisibleReplyGuidance,
+  buildUiPresentationPrompt,
   clearActiveEmbeddedRun,
+  compactCatalogForSkillRead,
   emitAgentEvent,
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
-  resolveBootstrapContextForRun,
+  prepareAgentWorkspaceContext,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
   resolveCompactionTimeoutMs,
+  resolveMainSessionDelegationMode,
   runAgentEndSideEffectsAsync,
   setActiveEmbeddedRun,
   toolPolicy,
@@ -96,6 +102,7 @@ import {
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 import { resolveVibeMistralModelId } from "./vibe-model.js";
 
+type WorkspaceContext = Awaited<ReturnType<typeof prepareAgentWorkspaceContext>>;
 type ToolLoopback = NonNullable<
   Awaited<
     ReturnType<NonNullable<AgentHarnessAttemptParamsV2["hostCapabilities"]["openToolLoopback"]>>
@@ -107,6 +114,8 @@ type ActiveRunInjection = NonNullable<
   Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]
 >;
 
+const ACP_FILE_DELIVERY =
+  "Viewing an image doesn't share it. Attach requested files with `media` on a `message` send or with `MEDIA:<path>` on its own line in an automatically delivered reply.";
 const ACP_TOOL_NARRATION =
   'Before each tool batch, tell the user in one short sentence what you are doing next (e.g. "Checking the config first.").';
 
@@ -992,9 +1001,59 @@ export async function runAcpHarnessAttempt(params: {
       detailCode: AcpRuntimeError.sessionChangedBeforeSend,
     });
   }
+  function buildSessionInstructions(workspace: WorkspaceContext, contained: unknown): string {
+    const callable = new Set(loopback?.targetToolNames ?? loopback?.toolNames ?? []);
+    const promptMode =
+      input.promptMode ?? (isSubagentSessionKey(sessionKey) ? "minimal" : undefined);
+    const full = promptMode !== "minimal" && promptMode !== "none";
+    const skillsPrompt =
+      promptMode !== "none" &&
+      shouldIncludeAgentHarnessRuntimeContext(input) &&
+      (!contained || callable.has("read") || callable.has("skills_read")) &&
+      input.skillsSnapshot?.prompt.trim();
+    const skillsText =
+      skillsPrompt && contained && !callable.has("read")
+        ? `Use OpenClaw's skills_read with a known exact name for full instructions.\n${compactCatalogForSkillRead(skillsPrompt)}`
+        : skillsPrompt;
+    const skills = skillsText && `## OpenClaw Skills\n${skillsText}`;
+    const workspaceFiles = workspace.contextFiles.map((file) => `${file.path}\n${file.content}`);
+    if (params.agent === "antigravity") {
+      return [skills, ...workspaceFiles].filter(Boolean).join("\n\n");
+    }
+    const canSpawn = callable.has("sessions_spawn");
+    const toolIfAvailable = (name: string) => (callable.has(name) ? name : undefined);
+    return [
+      buildAgentHarnessBasePrompt({ config: input.config, toolNames: callable, promptMode }),
+      promptMode !== "none" && ACP_FILE_DELIVERY,
+      skills,
+      input.delegationCapability !== "report_only" &&
+        buildDelegationGuidanceSection({
+          mode: resolveMainSessionDelegationMode({ config: input.config, agentId, sessionKey }),
+          isMinimal: !full,
+          hiddenDelegationTool: canSpawn ? "`sessions_spawn`" : "",
+          hasVisibleSessionSpawn: canSpawn,
+          hasSessionsYield: false,
+          hasSubagentsList: callable.has("subagents"),
+          hasSessionsSend: callable.has("sessions_send"),
+          sessionsCreateToolName: toolIfAvailable("sessions_create"),
+          suggestTaskToolName: toolIfAvailable("suggest_task"),
+        }).join("\n"),
+      full && workspace.memoryRecallInstructions,
+      full &&
+        buildUiPresentationPrompt({
+          screenToolName: toolIfAvailable("screen"),
+          showWidgetToolName: toolIfAvailable("show_widget"),
+          dashboardToolName: toolIfAvailable("dashboard"),
+          portalToolName: toolIfAvailable("portal"),
+        }),
+      ...workspaceFiles,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
   async function prepareSession(
     contained: Awaited<ReturnType<typeof prepareAgyContainedLaunch>> | undefined,
-    systemPromptAppend: string | undefined,
+    systemPromptContext: WorkspaceContext | undefined,
     expected?: { mcpServers: McpServers | undefined; lastRequestId: string | undefined },
   ) {
     let mcpServers = expected?.mcpServers;
@@ -1016,11 +1075,14 @@ export async function runAcpHarnessAttempt(params: {
           ]
         : [];
     }
-    const toolsAtCreation = params.agent === "vibe" && !expected;
+    const nativeAgy = params.agent === "antigravity" && isNativeAgyLaunch(params.command);
+    const toolsAtCreation = !expected && (nativeAgy || params.agent === "vibe");
     if (toolsAtCreation) {
       await attachTools();
     }
-    const target = () => ({
+    const target = (
+      append = systemPromptContext && buildSessionInstructions(systemPromptContext, contained),
+    ) => ({
       onPreflightRelease(release: () => Promise<void>) {
         releasePreflight = release;
       },
@@ -1037,18 +1099,14 @@ export async function runAcpHarnessAttempt(params: {
         ...(mcpServers && { mcpServers }),
       },
       cwd: contained?.cwd ?? input.cwd ?? input.workspaceDir,
-      ...(systemPromptAppend && {
-        sessionOptions: { systemPrompt: { append: systemPromptAppend } },
-      }),
+      ...(append && { sessionOptions: { systemPrompt: { append } } }),
     });
     let handle = await runtime.ensureSession(target());
     if (refresh && !publicationStarted) {
       refreshHandle = handle;
     }
     assertActive();
-    const supportsToolAttachment =
-      (params.agent === "antigravity" && isNativeAgyLaunch(params.command)) ||
-      (await runtime.advertisesHttpMcp({ handle }));
+    const supportsToolAttachment = nativeAgy || (await runtime.advertisesHttpMcp({ handle }));
     if (expected && supportsToolAttachment !== (mcpServers !== undefined)) {
       throw sessionChanged();
     }
@@ -1247,7 +1305,8 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     assertActive();
     const resolveBootstrap = () =>
-      resolveBootstrapContextForRun({
+      prepareAgentWorkspaceContext({
+        scope: "full",
         workspaceDir: input.workspaceDir,
         config: input.config,
         sessionKey,
@@ -1256,17 +1315,24 @@ export async function runAcpHarnessAttempt(params: {
         chatType: input.chatType,
         contextMode: input.bootstrapContextMode,
         runKind: input.bootstrapContextRunKind,
+        onMemoryPreparationError: (error) =>
+          log.warn(`failed to prepare memory instructions: ${formatErrorMessage(error)}`),
+        memoryTools:
+          params.agent !== "antigravity" && shouldIncludeAgentHarnessRuntimeContext(input)
+            ? {
+                toolNames: loopback?.targetToolNames ?? loopback?.toolNames ?? [],
+                citationsMode: input.config?.memory?.citations,
+              }
+            : undefined,
       });
     const sessionBootstrap =
       params.agent === "antigravity" && !(await findRequest())
         ? await resolveBootstrap()
         : undefined;
     assertActive();
-    let systemPromptAppend =
-      sessionBootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`).join("\n\n") ||
-      undefined;
+    let systemPromptContext = sessionBootstrap;
     let prepared = await retryStaleHandle(
-      (launch: typeof contained) => prepareSession(launch, systemPromptAppend),
+      (launch: typeof contained) => prepareSession(launch, systemPromptContext),
       contained,
       closeLoopback,
     );
@@ -1303,7 +1369,7 @@ export async function runAcpHarnessAttempt(params: {
     const previousIndex = entries.findIndex((entry) => entry.id === previousEntry?.id);
     const requestAnchor = admission?.entryId ?? findLastInput() ?? input.runId;
     const bootstrapAppended =
-      systemPromptAppend !== undefined &&
+      systemPromptContext !== undefined &&
       !lastRequestId &&
       !resumed &&
       (await runtime.advertisesSystemPromptAppend({ handle: prepared.handle }));
@@ -1316,7 +1382,7 @@ export async function runAcpHarnessAttempt(params: {
     const targetToolNames = loopback?.targetToolNames ?? toolNames;
     const promptBudget = input.contextTokenBudget ?? input.model.contextWindow;
     const developerInstructions = [
-      ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
+      bootstrap ? buildSessionInstructions(bootstrap, contained) : undefined,
       toolNames.length
         ? buildHarnessVisibleReplyGuidance({
             sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
@@ -1338,8 +1404,6 @@ export async function runAcpHarnessAttempt(params: {
       targetToolNames.some((name) => !toolNames.includes(name))
         ? "On the `openclaw` MCP server, call tools listed by the server directly. Discovering or describing a catalog-only tool does not make it directly callable. For a catalog-only tool, call `dispatch_action` with its exact `id` and `args` matching its input schema."
         : undefined,
-      // Other runtimes get this from the core tool-call style section; ACP agents bring
-      // native tools unless contained, so ask for the same pre-tool commentary.
       contained && !toolNames.length ? undefined : ACP_TOOL_NARRATION,
       input.extraSystemPrompt,
     ]
@@ -1373,7 +1437,7 @@ export async function runAcpHarnessAttempt(params: {
       });
       await abandonPreflight();
       assertActive();
-      systemPromptAppend = undefined;
+      systemPromptContext = undefined;
       prepared = await prepareSession(contained, undefined, prepared);
       antigravity = prepared.advertisesAntigravity;
       assertActive();
@@ -1391,7 +1455,9 @@ export async function runAcpHarnessAttempt(params: {
     const inputImages = input.images ?? [];
     const windowTokens =
       (input.contextTokenBudget ?? input.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS) -
-      (bootstrapAppended && systemPromptAppend ? estimateTextTokens(systemPromptAppend) : 0);
+      (bootstrapAppended && systemPromptContext
+        ? estimateTextTokens(buildSessionInstructions(systemPromptContext, contained))
+        : 0);
     const separatorBytes = Buffer.byteLength(PART_SEPARATOR);
     const measured =
       previousEntry?.type === "message" && previousEntry.message.role === "assistant"
@@ -2192,7 +2258,7 @@ export async function runAcpHarnessAttempt(params: {
       assertRefreshCurrent();
     }
     let outcome = await retryStaleHandle(consumeAcpTurnStream, stream, async () => {
-      const refreshed = await prepareSession(contained, systemPromptAppend, prepared);
+      const refreshed = await prepareSession(contained, systemPromptContext, prepared);
       turn.handle = refreshed.handle;
       antigravity = refreshed.advertisesAntigravity;
     });
