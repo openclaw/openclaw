@@ -8,6 +8,7 @@ import { resolveVisitorSignInUrl } from "./src/invite-result.js";
 import { profileUsesVisitorRole, resolveVisitorRole } from "./src/roles.js";
 import { visitorRuntimeStore, type VisitorRuntime } from "./src/runtime.js";
 import { createVisitorTools } from "./src/tools.js";
+import { assertGithubSignIn } from "./src/visitor-check.js";
 import { VisitorAccessService } from "./src/visitors.js";
 import { VisitorWelcome, WELCOME_ENSURE_METHOD } from "./src/welcome.js";
 
@@ -68,6 +69,7 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
         return undefined;
       }
     },
+    assertGithubSignIn: () => assertGithubSignIn(api.runtime.config.current().gateway?.auth),
     readVisitorRole: () => resolveVisitorRole(api.runtime.config.current()),
     readSignInUrl: () => resolveVisitorSignInUrl(api.runtime.config.current()),
     errorText: (error) => visitorErrorText(error, config.apiToken),

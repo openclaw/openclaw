@@ -1,4 +1,5 @@
-import type { PluginStateKeyedStore } from "../api.js";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { PluginRuntime, PluginStateKeyedStore } from "../api.js";
 import type { VisitorPolicyClient } from "./cloudflare.js";
 import type { VisitorAccessConfig } from "./config.js";
 import { VisitorAccessError } from "./errors.js";
@@ -9,8 +10,31 @@ import type { VisitorCheckDetails } from "./tool-results.js";
 
 export type VisitorSetupReader = Pick<
   VisitorRuntime,
-  "readVisitorRole" | "readSignInUrl" | "errorText"
+  "readVisitorRole" | "readSignInUrl" | "assertGithubSignIn" | "errorText"
 >;
+
+type GatewayConfig = NonNullable<ReturnType<PluginRuntime["config"]["current"]>["gateway"]>;
+
+export function assertGithubSignIn(auth: GatewayConfig["auth"]) {
+  if (auth?.mode !== "trusted-proxy") {
+    throw new VisitorAccessError('GitHub invitations require gateway.auth.mode: "trusted-proxy".');
+  }
+  const proxy = auth.trustedProxy;
+  if (normalizeLowercaseStringOrEmpty(proxy?.userHeader) !== "cf-access-authenticated-user-email") {
+    throw new VisitorAccessError(
+      'GitHub invitations require gateway.auth.trustedProxy.userHeader: "cf-access-authenticated-user-email".',
+    );
+  }
+  if (
+    !proxy?.requiredHeaders?.some(
+      (header) => normalizeLowercaseStringOrEmpty(header) === "cf-access-jwt-assertion",
+    )
+  ) {
+    throw new VisitorAccessError(
+      'GitHub invitations require "cf-access-jwt-assertion" in gateway.auth.trustedProxy.requiredHeaders.',
+    );
+  }
+}
 
 export async function checkVisitorSetup({
   runtime,
@@ -49,6 +73,7 @@ export async function checkVisitorSetup({
   let githubMappingError: string | undefined;
   try {
     policy.assertGithubConfigured();
+    runtime.assertGithubSignIn();
   } catch (error) {
     githubMappingError = runtime.errorText(error);
   }

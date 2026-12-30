@@ -5,6 +5,7 @@ import { resolveVisitorSignInUrl } from "./invite-result.js";
 import { resolveVisitorRole } from "./roles.js";
 import { visitorRuntimeStore } from "./runtime.js";
 import { createVisitorTools } from "./tools.js";
+import { assertGithubSignIn } from "./visitor-check.js";
 import {
   githubProvider,
   guestRole,
@@ -18,18 +19,24 @@ describe("visitor_check", () => {
   useVisitorFixtures();
   afterEach(() => visitorRuntimeStore.clearRuntime());
 
+  const gateway = {
+    roles: { default: "guest", definitions: { guest: guestRole } },
+    publicOrigin: "https://gateway.example.test",
+    controlUi: { basePath: "/team" },
+  };
+  const trustedProxy = {
+    userHeader: "cf-access-authenticated-user-email",
+    requiredHeaders: ["x-forwarded-proto", "CF-Access-JWT-Assertion"],
+    cloudflareAccessOidc: githubProvider,
+  };
+
   function setup(options: Parameters<typeof visitorFixture>[0] = {}, senderIsOwner = true) {
-    const config = options.gatewayConfig ?? {
-      gateway: {
-        roles: { default: "guest", definitions: { guest: guestRole } },
-        publicOrigin: "https://gateway.example.test",
-        controlUi: { basePath: "/team" },
-      },
-    };
+    const config: NonNullable<typeof options.gatewayConfig> = options.gatewayConfig ?? { gateway };
     const fixture = visitorFixture({ ...options, gatewayConfig: config });
     visitorRuntimeStore.setRuntime({
       service: fixture.service,
       readInviter: async () => undefined,
+      assertGithubSignIn: () => assertGithubSignIn(config.gateway?.auth),
       readVisitorRole: () => resolveVisitorRole(config),
       readSignInUrl: () => resolveVisitorSignInUrl(config),
       errorText: (error) => visitorErrorText(error, visitorConfig.apiToken),
@@ -66,6 +73,33 @@ describe("visitor_check", () => {
     expect(fixture.resolveGitHubAccount).not.toHaveBeenCalled();
   });
 
+  it.each<[string, "trusted-proxy" | "token", typeof trustedProxy]>([
+    [
+      "cf-access-jwt-assertion",
+      "trusted-proxy",
+      { ...trustedProxy, requiredHeaders: ["x-forwarded-proto"] },
+    ],
+    [
+      "cf-access-authenticated-user-email",
+      "trusted-proxy",
+      { ...trustedProxy, userHeader: "x-user" },
+    ],
+    ["trusted-proxy", "token", trustedProxy],
+  ])("blocks only GitHub when sign-in requires %s", async (prerequisite, mode, proxy) => {
+    const fixture = setup({
+      gatewayConfig: { gateway: { ...gateway, auth: { mode, trustedProxy: proxy } } },
+    });
+    const result = await fixture.check();
+    expect(result.details).toMatchObject({
+      email: "configured",
+      github: "blocked",
+      githubMappingError: expect.stringContaining(prerequisite),
+    });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining(prerequisite) });
+    expect(fixture.mutations()).toEqual([]);
+    expect(fixture.grants.size).toBe(0);
+  });
+
   it("counts distinct recorded and policy targets without exposing or changing them", async () => {
     const grant = visitorGrant("existing@example.test");
     const fixture = setup({
@@ -75,13 +109,8 @@ describe("visitor_check", () => {
       githubAccountIds: [42],
       gatewayConfig: {
         gateway: {
-          roles: { default: "guest", definitions: { guest: guestRole } },
-          auth: {
-            trustedProxy: {
-              userHeader: "cf-access-authenticated-user-email",
-              cloudflareAccessOidc: githubProvider,
-            },
-          },
+          ...gateway,
+          auth: { mode: "trusted-proxy", trustedProxy },
         },
       },
     });

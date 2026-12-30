@@ -6,6 +6,7 @@ export type VisitorRuntime = {
   service: VisitorAccessService;
   readInviter: () => Promise<VisitorInviter | undefined>;
   readVisitorRole: () => string;
+  assertGithubSignIn: () => void;
   readSignInUrl: () => string | undefined;
   errorText: (error: unknown) => string;
 };
