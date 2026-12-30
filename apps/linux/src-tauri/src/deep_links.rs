@@ -579,7 +579,7 @@ fn saved_registration(
     let repair = if stale_index {
         others.retain(|id| *id != xdg);
         Registration::Reindex {
-            restore_order: cached_fallback,
+            restore_order: gio == generated || cached_fallback,
         }
     } else {
         Registration::Repair
@@ -713,7 +713,8 @@ fn saved_registration(
         gio.is_empty() && xdg == package && matches!(launcher, PackageLauncher::ForwardsUrl);
     if !selected && (offline_choice || (!others.is_empty() && !stale_target && !unindexed_package))
     {
-        query?;
+        // An unavailable backend cannot authorize a default change.
+        // Keep inspecting the local cache for a removed association.
         return Ok(Registration::Keep);
     }
     // On a clean profile GIO can discover an indexed launcher even if XDG
@@ -931,14 +932,13 @@ pub(crate) fn register_linux(
         refresh_association(&applications, &mime, &generated, true)?;
     }
     let promote_to = if let Registration::Reindex { restore_order } = action {
-        // A rebuild can move the former fallback or another offline
-        // router ahead of the launcher we just repaired.
+        // Rebuilding sorts the whole list. Even a different fallback
+        // can move ahead of the earlier working or repaired launcher.
         let winner = lookup()?;
         (winner != generated
             && !winner.is_empty()
             && cache_position(&applications, &mime, &winner).is_some()
-            && ((restore_order && current_id.as_deref() == Some(winner.as_str()))
-                || !installed_handler(&winner)))
+            && (restore_order || !installed_handler(&winner)))
         .then_some(0)
     } else {
         None

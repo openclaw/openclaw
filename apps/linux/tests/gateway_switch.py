@@ -564,8 +564,23 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_current_handler()
             if preferences.exists() or attempted.exists():
                 raise RuntimeError("Repairing the missing first command attempted a default write")
-        secondary.unlink()
         record("restart restores cached link delivery without a query backend")
+
+        # The router masks the stale association until it goes offline.
+        generated.write_bytes(opted_out)
+        cache.write_text(f"[MIME Cache]\n{mime}={secondary.name};{generated.name};\n")
+        expect_handler(secondary.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_handler(secondary.name)
+        if generated.read_bytes() != opted_out or preferences.exists() or attempted.exists():
+            raise RuntimeError("A failed query overwrote a removed association or a preference")
+        if generated.name in cache.read_text():
+            raise RuntimeError("An unavailable query left the opted-out fallback in the cache")
+        secondary.unlink()
+        cache.write_text(f"[MIME Cache]\n{mime}={generated.name};{launcher.name};\n")
+        record("restart drops a removed fallback even without a query backend")
 
         preferences.write_bytes(single_default)
         os.environ["XDG_CURRENT_DESKTOP"] = "LXQt"
@@ -615,13 +630,15 @@ class GatewaySwitchFixture(GatewayFixture):
         record("restart restores the desktop choice with a working or unavailable XDG query")
 
         # XDG can report a deleted ID while GIO skips the next missing
-        # command too. A refresh can then sort the fallback router first.
+        # command too. A refresh can then sort a different router first.
         preferences.unlink()
         os.environ["XDG_DATA_DIRS"] = system_data
-        router = applications / "chosen-router.desktop"
+        router = applications / "z-router.desktop"
+        alternate_router = applications / "a-router.desktop"
         router.write_text(f"[Desktop Entry]\nType=Application\nName=Router\nExec=/usr/bin/echo %u\nMimeType={mime};\n")
+        alternate_router.write_bytes(router.read_bytes())
         generated.write_text(old_entry)
-        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};{router.name};\n")
+        cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;{generated.name};{router.name};{alternate_router.name};\n")
         expect_handler(router.name)
         if self.chrome.command("xdg-mime", "query", "default", mime) != "deleted.desktop":
             raise RuntimeError("Expected a stale XDG entry ahead of the missing launcher")
@@ -632,6 +649,7 @@ class GatewaySwitchFixture(GatewayFixture):
         if preferences.exists() or self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
             raise RuntimeError("Repair lost the original cache order or wrote a default")
         router.unlink()
+        alternate_router.unlink()
         cache.write_text(f"[MIME Cache]\n{mime}={generated.name};\n")
         os.environ["XDG_DATA_DIRS"] = f"{installed}:{system_data}"
         preferences.write_bytes(single_default)
