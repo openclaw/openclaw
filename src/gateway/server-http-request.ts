@@ -100,8 +100,10 @@ import {
 import { handleGatewayProbeRequest } from "./server-http-probes.js";
 import {
   type GatewayHttpRoute,
+  isGatewayHttpTraced,
   runWithGatewayHttpTrace,
   setGatewayHttpRoute,
+  setGatewayPluginRoute,
 } from "./server-http-trace.js";
 import type { GatewayHttpRequestHandler, GatewayHttpServerOptions } from "./server-http.types.js";
 import { runWithGatewayHttpWorkAdmission } from "./server/http-work-admission.js";
@@ -676,16 +678,25 @@ export function createGatewayHttpRequestHandler(
         > = null;
         requestStages.push(
           async () => {
+            let pluginMatch: "exact" | "prefix" | undefined;
             if (
               !remoteIngress &&
               (!(shouldEnforcePluginGatewayAuth ?? shouldEnforceDefaultPluginGatewayAuth)(
                 pluginPathContext,
+                isGatewayHttpTraced(res)
+                  ? (match) => {
+                      pluginMatch = match;
+                    }
+                  : undefined,
               ) ||
                 (await getCachedPluginGatewayAuthBypassPaths(configSnapshot)).has(
                   scopedRequestPath,
                 ))
             ) {
               return false;
+            }
+            if (pluginMatch) {
+              setGatewayPluginRoute(res, pluginMatch);
             }
             const { authorizePluginGatewayHttpRequestOrReply } = await getHttpAuthUtilsModule();
             const { resolvePluginRouteRuntimeOperatorScopes } =
@@ -697,6 +708,9 @@ export function createGatewayHttpRequestHandler(
               requestPath: scopedRequestPath,
               resolveOperatorScopes: resolvePluginRouteRuntimeOperatorScopes,
             });
+            if (pluginAuthorization && pluginMatch) {
+              setGatewayHttpRoute(res, undefined);
+            }
             return !pluginAuthorization;
           },
           () =>

@@ -203,6 +203,7 @@ export function resolveHookMappings(hooks?: HooksConfig): HookMappingResolved[] 
 export async function applyHookMappings(
   mappings: HookMappingResolved[],
   ctx: HookMappingContext,
+  onMatch?: () => void,
 ): Promise<HookMappingResult | null> {
   if (mappings.length === 0) {
     return null;
@@ -211,6 +212,7 @@ export async function applyHookMappings(
     if (!mappingMatches(mapping, ctx)) {
       continue;
     }
+    onMatch?.();
     if (mapping.forEach) {
       return await applyFanOutMapping(mapping, mapping.forEach, ctx);
     }

@@ -34,7 +34,10 @@ export type GatewayHttpServerOptions = {
   handleMcpOAuthCallbackRequest?: GatewayHttpEndpointHandler;
   handleWatchNodeRequest?: GatewayHttpEndpointHandler;
   handlePluginRequest?: PluginHttpRequestHandler;
-  shouldEnforcePluginGatewayAuth?: (pathContext: PluginRoutePathContext) => boolean;
+  shouldEnforcePluginGatewayAuth?: (
+    pathContext: PluginRoutePathContext,
+    onMatch?: (match: "exact" | "prefix") => void,
+  ) => boolean;
   isPluginAuthenticatedRoute?: (pathContext: PluginRoutePathContext) => boolean;
   resolvePluginNodeCapabilityRoute?: ResolvePluginNodeCapabilityRoute;
   resolvedAuth: ResolvedGatewayAuth;

@@ -36,9 +36,25 @@ function findRoutesOutsideProtectedPaths(
 export function shouldEnforceGatewayAuthForPluginPath(
   registry: PluginRegistry,
   pathnameOrContext: string | PluginRoutePathContext,
+  onMatch?: (match: "exact" | "prefix") => void,
 ): boolean {
   const routes = findRoutesOutsideProtectedPaths(registry, pathnameOrContext);
-  return routes === undefined || matchedPluginRoutesRequireGatewayAuth(routes);
+  const required = routes === undefined || matchedPluginRoutesRequireGatewayAuth(routes);
+  if (required && onMatch) {
+    const matches =
+      routes ??
+      findMatchingPluginHttpRoutes(
+        registry,
+        typeof pathnameOrContext === "string"
+          ? resolvePluginRoutePathContext(pathnameOrContext)
+          : pathnameOrContext,
+      );
+    const match = matches.find((route) => route.auth === "gateway") ?? matches[0];
+    if (match) {
+      onMatch(match.match);
+    }
+  }
+  return required;
 }
 
 export function isPluginAuthenticatedRoutePath(

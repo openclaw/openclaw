@@ -1,9 +1,12 @@
+import { writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { join } from "node:path";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -26,6 +29,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildControlUiSessionEntryUrl } from "./control-ui-session-entry-path.js";
 import { createHooksConfig } from "./hooks-test-helpers.js";
 import { createGatewayHttpServer } from "./server-http.js";
+import { AUTH_TOKEN } from "./server-http.test-harness.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
 import { createGatewayTestRegistry } from "./server/__tests__/test-utils.js";
@@ -33,7 +37,9 @@ import { createHooksRequestHandler } from "./server/hooks-request-handler.js";
 import { createGatewayPluginRequestHandler } from "./server/plugins-http.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
+import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const unhandledError = "[gateway-http] unhandled error in request handler:";
 function spyError() {
   const spy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -59,12 +65,7 @@ async function listen(options: Parameters<typeof createServer>[0]): Promise<stri
   return await listenLoopback(server);
 }
 
-it("reports only the matched HTTP route template at response finish", async () => {
-  const previous = getRuntimeConfigSnapshot();
-  onTestFinished(() =>
-    previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
-  );
-  setRuntimeConfigSnapshot({});
+function observeHttpSpanEnds() {
   const end = vi.fn();
   onTestFinished(
     registerDiagnosticTracePropagationBridge({
@@ -72,6 +73,88 @@ it("reports only the matched HTTP route template at response finish", async () =
       startGatewayHttpSpan: () => end,
     }),
   );
+  return end;
+}
+
+it("retains matched HTTP routes on plugin auth, hook transform and restart failures", async () => {
+  const end = observeHttpSpanEnds();
+  const hooks = createHooksConfig();
+  hooks.basePath = "/private-hooks";
+  const modulePath = join(tempDirs.make("hook-route-"), "transform.mjs");
+  await writeFile(modulePath, 'export default () => { throw new Error("transform failed"); };');
+  hooks.mappings.push({
+    id: "trigger",
+    matchPath: "private-trigger",
+    action: "wake",
+    transform: { modulePath },
+  });
+  const registry = createGatewayTestRegistry({
+    httpRoutes: [
+      {
+        pluginId: "test",
+        source: "fixture",
+        path: "/private-exact",
+        auth: "gateway",
+        match: "exact",
+        handler: () => false,
+      },
+      {
+        pluginId: "test",
+        source: "fixture",
+        path: "/api/channels/private-prefix",
+        auth: "gateway",
+        match: "prefix",
+        handler: () => false,
+      },
+    ],
+  });
+  const logHooks = createSubsystemLogger("test/hook-route");
+  using warn = vi.spyOn(logHooks, "warn").mockImplementation(() => {});
+  const runtime = await createGatewayRuntimeStateForTest(registry, {
+    logHooks,
+    resolvedAuth: AUTH_TOKEN,
+    getResolvedAuth: () => AUTH_TOKEN,
+    hooksConfig: () => hooks,
+  });
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve) => {
+        runtime.wss.close(() => resolve());
+      }),
+  );
+  const origin = await listenLoopback(runtime.httpServer);
+  const check = async (pathname: string, status: number, route?: string) => {
+    end.mockClear();
+    const response = await fetch(origin + pathname + "?secret=private-query", {
+      method: "POST",
+      headers: { "x-openclaw-token": hooks.token },
+      body: "{}",
+    });
+    await response.text();
+    expect.soft(response.status, pathname).toBe(status);
+    expect
+      .soft(end.mock.calls, pathname)
+      .toEqual([route ? [status, false, route] : [status, false]]);
+  };
+  await check("/private-exact", 401, "/{pluginRoute}");
+  await check("/api/channels/private-prefix/private-id", 401, "/{pluginRoute}/{path}");
+  await check("/api/channels/unknown", 401);
+  await check("/private-hooks/private-trigger", 500, "/{hookBase}/{name}");
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("transform failed"));
+  onTestFinished(() => resetGatewayWorkAdmission());
+  markGatewayRestartDraining();
+  await check("/private-hooks/wake", 503, "/{hookBase}/wake");
+  await check("/private-hooks/agent", 503, "/{hookBase}/agent");
+  await check("/private-hooks/unknown", 503);
+});
+
+it("reports only the matched HTTP route template at response finish", async () => {
+  const previous = getRuntimeConfigSnapshot();
+  onTestFinished(() =>
+    previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
+  );
+  setRuntimeConfigSnapshot({});
+  const end = observeHttpSpanEnds();
   const log = createSubsystemLogger("test/http-route");
   const hooks = createHooksConfig();
   hooks.mappings.push({

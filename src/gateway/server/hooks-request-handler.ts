@@ -12,6 +12,7 @@ import {
   createGatewayAuthRateLimiter,
   normalizeRateLimitClientIp,
 } from "../auth-rate-limit.js";
+import { matchGatewayHookPath } from "../gateway-http-route-contracts.js";
 import { applyHookMappings, HOOK_MAPPING_FAN_OUT_MAX_ITEMS } from "../hooks-mapping.js";
 import {
   extractHookToken,
@@ -41,7 +42,7 @@ import { sendJson } from "../http-common.js";
 import { readPreparedGatewayIngressAttribution } from "../ingress-attribution.js";
 import { resolveRequestClientIpFromHeaders } from "../net.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../server-constants.js";
-import { setGatewayHttpRoute } from "../server-http-trace.js";
+import { setGatewayHookRoute } from "../server-http-trace.js";
 import {
   HookWakeUnavailableError,
   sendAgentResult,
@@ -207,14 +208,13 @@ export function createHooksRequestHandler(
     }
     const url = new URL(req.url ?? "/", "http://localhost");
     const basePath = hooksConfig.basePath;
-    if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) {
+    const match = matchGatewayHookPath(url.pathname, basePath);
+    if (!match) {
       return false;
     }
-
-    const subPath = url.pathname.slice(basePath.length).replace(/^\/+/, "");
-    const hookBase = basePath === "/hooks" ? "hooks" : "{hookBase}";
-    if (subPath === "wake" || subPath === "agent") {
-      setGatewayHttpRoute(res, `/${hookBase}/${subPath}`);
+    const { subPath, builtIn } = match;
+    if (builtIn) {
+      setGatewayHookRoute(res, basePath, builtIn);
     }
     if (url.searchParams.has("token")) {
       res.statusCode = 400;
@@ -505,17 +505,20 @@ export function createHooksRequestHandler(
 
     if (hooksConfig.mappings.length > 0) {
       try {
-        const mapped = await applyHookMappings(hooksConfig.mappings, {
-          payload,
-          headers,
-          url,
-          path: subPath,
-        });
+        const mapped = await applyHookMappings(
+          hooksConfig.mappings,
+          {
+            payload,
+            headers,
+            url,
+            path: subPath,
+          },
+          () => setGatewayHookRoute(res, basePath, "{name}"),
+        );
         if (rejectChangedHooksConfig()) {
           return true;
         }
         if (mapped) {
-          setGatewayHttpRoute(res, `/${hookBase}/{name}`);
           if (!mapped.ok) {
             sendJson(res, 400, { ok: false, error: mapped.error });
             return true;

@@ -20,6 +20,7 @@ import type { AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import type { NodeDesktopStreamBroker } from "./desktop/node-stream-broker.js";
 import type { DesktopSessionRegistry } from "./desktop/session-registry.js";
+import { matchGatewayHookPath } from "./gateway-http-route-contracts.js";
 import type { PreparedReadinessChecker } from "./health/types.js";
 import type { HooksConfigResolved } from "./hooks.js";
 import type { GatewayHttpRequestLifetime } from "./http-request-authority.js";
@@ -38,6 +39,7 @@ import { createGatewayPortalService, type GatewayPortalService } from "./portals
 import { bindGatewayControlUiIngressHost } from "./remote-control-ui-ingress-host.js";
 import { MAX_PREAUTH_PAYLOAD_BYTES } from "./server-constants.js";
 import type { ControlUiRootState } from "./server-control-ui-root.js";
+import { setGatewayHookRoute } from "./server-http-trace.js";
 import { attachGatewayUpgradeHandler } from "./server-http-upgrades.js";
 import { createGatewayHttpServer, getGatewayHttpRequestHandler } from "./server-http.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -194,8 +196,12 @@ export async function createGatewayHttpTransport(params: {
     }
     const url = new URL(req.url ?? "/", "http://localhost");
     const basePath = hooksConfig.basePath;
-    if (url.pathname !== basePath && !url.pathname.startsWith(`${basePath}/`)) {
+    const match = matchGatewayHookPath(url.pathname, basePath);
+    if (!match) {
       return false;
+    }
+    if (match.builtIn) {
+      setGatewayHookRoute(res, basePath, match.builtIn);
     }
     return await runWithGatewayHttpWorkAdmission(res, async () => {
       if (!loadedHooksRequestHandler) {
@@ -273,8 +279,15 @@ export async function createGatewayHttpTransport(params: {
     });
     return await loadedPluginUpgradeHandler(req, socket, head, pathContext, dispatchContext);
   };
-  const shouldEnforcePluginGatewayAuth = (pathContext: PluginRoutePathContext): boolean => {
-    return shouldEnforceGatewayAuthForPluginPath(resolvePluginRouteRegistry(), pathContext);
+  const shouldEnforcePluginGatewayAuth = (
+    pathContext: PluginRoutePathContext,
+    onMatch?: (match: "exact" | "prefix") => void,
+  ): boolean => {
+    return shouldEnforceGatewayAuthForPluginPath(
+      resolvePluginRouteRegistry(),
+      pathContext,
+      onMatch,
+    );
   };
   const isPluginAuthenticatedRoute = (pathContext: PluginRoutePathContext): boolean => {
     return isPluginAuthenticatedRoutePath(resolvePluginRouteRegistry(), pathContext);

@@ -14,6 +14,17 @@ const NODE_WORKER_BUNDLE_TRANSFER_NAMESPACE = "/__openclaw__/worker-bundle";
 const NODE_WORKSPACE_TRANSFER_NAMESPACE = "/__openclaw__/worker-transfer";
 export const WORKER_BOOTSTRAP_ARTIFACT_TRANSFER_PATH = "/__openclaw__/worker-bootstrap";
 
+export function matchGatewayHookPath(pathname: string, basePath: string) {
+  if (pathname !== basePath && !pathname.startsWith(`${basePath}/`)) {
+    return undefined;
+  }
+  const subPath = pathname.slice(basePath.length).replace(/^\/+/, "");
+  return {
+    subPath,
+    builtIn: subPath === "wake" || subPath === "agent" ? subPath : undefined,
+  } as const;
+}
+
 export function classifyGatewayProbePath(
   pathname: string,
 ): "live" | "ready" | "startup" | "namespace" | "outside" {
