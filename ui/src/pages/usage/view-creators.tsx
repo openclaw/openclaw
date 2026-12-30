@@ -297,12 +297,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
         description={t("usage.creators.description")}
         actions={<CreatorModelPicker {...props} />}
       >
-        <div
-          class={[
-            "usage-panel usage-creators",
-            { "usage-creators--scoped": Boolean(props.modelScope) },
-          ]}
-        >
+        <div class="usage-panel usage-creators">
           <Show when={props.modelScope?.partial}>
             <p class="muted" role="status">
               {t("usage.partialShort")}

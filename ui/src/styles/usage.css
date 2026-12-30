@@ -1818,8 +1818,8 @@
     gap: 14px;
   }
 
-  .usage-creators:not(.usage-creators--scoped) {
-    container: usage-creator-totals / inline-size;
+  .usage-creators {
+    container-type: inline-size;
   }
 
   .usage-creators-table {
@@ -2085,7 +2085,7 @@
   gap: var(--space-2);
 }
 
-@container usage-creator-totals (max-width: 320px) {
+@container (max-width: 320px) {
   .usage-creators-table,
   .usage-creators-table thead,
   .usage-creators-table tbody {
