@@ -397,14 +397,17 @@ it.each([
   ],
   ["the session filter excludes it", { enabled: true, sessionFilter: ["another-session"] }],
   ["the agent filter excludes it", { enabled: true, agentFilter: ["another-agent"] }],
-] satisfies [string, NonNullable<OpenClawConfig["approvals"]>["exec"]][])("does not settle a pending prompt after %s", async (_name, exec) => {
-  await withApprovalPrompt(async ({ bound, react, setRuntimeConfig }) => {
-    expect(bound).toBe(true);
-    setRuntimeConfig({ approvals: { exec } });
-    expect(await react(reactionBody())).toBe(200);
-    expect(resolveApproval).not.toHaveBeenCalled();
-  });
-});
+] satisfies [string, NonNullable<OpenClawConfig["approvals"]>["exec"]][])(
+  "does not settle a pending prompt after %s",
+  async (_name, exec) => {
+    await withApprovalPrompt(async ({ bound, react, setRuntimeConfig }) => {
+      expect(bound).toBe(true);
+      setRuntimeConfig({ approvals: { exec } });
+      expect(await react(reactionBody())).toBe(200);
+      expect(resolveApproval).not.toHaveBeenCalled();
+    });
+  },
+);
 
 it("applies the current room policy to a pending prompt", async () => {
   await withApprovalPrompt(async ({ config, react, setRuntimeConfig }) => {
