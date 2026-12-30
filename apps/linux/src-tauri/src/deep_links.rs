@@ -395,6 +395,7 @@ enum Registration {
     Keep,
     Offer {
         user_defaults: bool,
+        protect_backup: bool,
     },
     Removed {
         desktop_only: bool,
@@ -814,15 +815,17 @@ fn saved_registration(
                     // Older xdg-utils try only the first saved ID. A new
                     // user slot can hide a backup, but repairing a command
                     // in an existing slot preserves the previous order.
-                    let offer = agreed
+                    let eligible = agreed
                         && (name == "mimeapps.list" || user_defaults)
                         && literal_default(&file, mime, gio)
-                        && (existing_slot
-                            || (!rest.iter().any(|id| backup(id.as_str()))
-                                && (rest.iter().any(|id| id.as_str() == generated)
-                                    || !has_backup())));
-                    selected = Some(if offer {
-                        Registration::Offer { user_defaults }
+                        && (existing_slot || !rest.iter().any(|id| backup(id.as_str())));
+                    let protect_backup = eligible && !existing_slot && has_backup();
+                    let named = rest.iter().any(|id| id.as_str() == generated);
+                    selected = Some(if eligible && (named || !protect_backup) {
+                        Registration::Offer {
+                            user_defaults,
+                            protect_backup,
+                        }
                     } else {
                         Registration::Keep
                     });
@@ -1125,7 +1128,7 @@ pub(crate) fn register_linux(
     // Generic XDG takes the user's defaults.list before the cache without
     // probing Exec. In mimeapps.list it can skip even a valid quoted path.
     let shared_router = match action {
-        Registration::Offer { user_defaults } => {
+        Registration::Offer { user_defaults, .. } => {
             user_defaults
                 || current
                     .as_ref()
@@ -1170,18 +1173,24 @@ pub(crate) fn register_linux(
     let image_version = appimage.as_ref().map(|_| version.as_str());
     let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
     let exec = desktop_exec(target);
-    // A quoted choice can work only in GIO. Keep a working XDG fallback
-    // reachable through the index and the cacheless desktop-file scan.
-    let selection_only = desktop_only
-        || (matches!(action, Registration::Selected { promote_quoted, .. }
-                if !promote_quoted || prior_order.is_empty())
-            && exec.as_deref().is_some_and(|line| line.starts_with('"'))
-            && default.as_deref().is_ok_and(|id| {
-                !id.is_empty()
-                    && id != generated
-                    && (id != launcher || !drops_url)
-                    && installed_handler(id)
-            }));
+    // A quoted choice can work only in GIO. Keep generic XDG delivery
+    // through the current fallback or the one used in a router outage.
+    let quoted_fallback = exec.as_deref().is_some_and(|line| line.starts_with('"'))
+        && match action {
+            Registration::Offer { protect_backup, .. } => protect_backup,
+            Registration::Selected { promote_quoted, .. }
+                if !promote_quoted || prior_order.is_empty() =>
+            {
+                default.as_deref().is_ok_and(|id| {
+                    !id.is_empty()
+                        && id != generated
+                        && (id != launcher || !drops_url)
+                        && installed_handler(id)
+                })
+            }
+            _ => false,
+        };
+    let selection_only = desktop_only || quoted_fallback;
     // GIO can reach a saved backup while XDG sees an empty or
     // stale result. A failed query is not evidence of either.
     let missing_backup = matches!(
@@ -1191,12 +1200,12 @@ pub(crate) fn register_linux(
             ..
         }
     ) && default.is_ok();
-    // A desktop-specific repair must not erase the only shared route or
-    // promote it over another desktop's working handler.
+    // A desktop-specific repair must not erase the only shared route.
+    // XDG can still use that entry while GIO falls back to a quoted app.
     let shared = !removed
-        && current.is_none()
         && prior_order.first() == Some(&generated)
-        && (!installed || advertises);
+        && (!installed || advertises)
+        && (current.is_none() || (installed && default.as_deref().is_ok_and(|id| id == generated)));
     let mut defer = selection_only && !installed && !shared;
     let mut record_only = false;
     let (exec, write_launcher) = if installed {

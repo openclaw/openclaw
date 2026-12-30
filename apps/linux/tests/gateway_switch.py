@@ -1217,6 +1217,20 @@ class GatewaySwitchFixture(GatewayFixture):
             expect_current_handler(outer)
             if cache.read_bytes() != listed or desktop.read_bytes() != single_default:
                 raise RuntimeError("Recreating the only shared launcher changed its existing route")
+            # A working quoted router can serve GIO during a move while
+            # generic XDG still needs the existing shared command.
+            preferences.write_bytes(saved_router)
+            router.write_text(direct.replace("/usr/bin/echo", '"/usr/bin/echo"'))
+            os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+            outer = outer.rename(outer.with_name("Restored.AppImage"))
+            os.environ["APPIMAGE"] = str(outer)
+            app = restart_for_registration(inner)
+            expect_current_handler(outer)
+            del os.environ["XDG_CURRENT_DESKTOP"]
+            expect_handler(router.name)
+            if cache.read_bytes() != listed or self.chrome.command("xdg-open", "openclaw://dashboard") != "openclaw://dashboard":
+                raise RuntimeError("The shared GIO fallback masked the working XDG choice")
+            router.write_text(direct)
             desktop.unlink()
             # Generic xdg-utils skip Tauri's quoted command and use the
             # lower saved router. GIO still honors the user's first choice.
