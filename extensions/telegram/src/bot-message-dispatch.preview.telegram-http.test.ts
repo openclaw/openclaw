@@ -226,12 +226,12 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
 
           await options?.onAssistantMessageStart?.();
           await options?.onPartialReply?.({ text: commentary });
-          await http.waitForText(commentary, "editMessageText");
-          expectSingleLivePreview(commentary);
+          await http.waitForText(commentary);
+          await vi.waitFor(() => expectSingleLivePreview(commentary));
 
           await tool(options, "exec", "second-tool", "start", { command: "printf next-check" });
-          await http.waitForContaining("next-check", "editMessageText");
-          expectSingleLivePreview("next-check");
+          await http.waitForContaining("next-check");
+          await vi.waitFor(() => expectSingleLivePreview("next-check"));
           expect(sends()).toHaveLength(1);
 
           if (outcome === "stop") {
@@ -241,8 +241,8 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           }
           await options?.onAssistantMessageStart?.();
           await options?.onPartialReply?.({ text: final });
-          await http.waitForText(final, "editMessageText");
-          expectSingleLivePreview(final);
+          await http.waitForText(final);
+          await vi.waitFor(() => expectSingleLivePreview(final));
         },
         {
           toolProgress: true,

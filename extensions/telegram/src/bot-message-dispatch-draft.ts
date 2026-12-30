@@ -244,6 +244,7 @@ export function canSharePartialAnswerPreview(turn: Turn): boolean {
     turn.progressCompositor.previewToolProgressEnabled &&
     !turn.answerLane.finalized &&
     !turn.activeAnswerBlockDelivery &&
+    !turn.rotateAnswerLaneWhenQueuedBlocksSettle &&
     turn.queuedAnswerBlockRotations.length === 0
   );
 }
@@ -252,7 +253,8 @@ async function prepareAnswerLaneAfterToolProgress(turn: Turn): Promise<boolean> 
   if (!turn.activeAnswerDraftIsToolProgressOnly) {
     return false;
   }
-  if (canSharePartialAnswerPreview(turn)) {
+  const reusePreview = canSharePartialAnswerPreview(turn);
+  if (reusePreview) {
     turn.activeAnswerDraftIsToolProgressOnly = false;
     turn.lastAnswerPartialText = "";
   } else {
@@ -260,7 +262,7 @@ async function prepareAnswerLaneAfterToolProgress(turn: Turn): Promise<boolean> 
   }
   turn.progressCompositor.resetActivity({ suppressed: true });
   turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-  return true;
+  return !reusePreview;
 }
 
 export async function rotateAnswerLaneAfterQueuedBlocksSettle(turn: Turn): Promise<boolean> {
