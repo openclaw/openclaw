@@ -21,26 +21,6 @@ import { useAutoCleanupTempDirTracker } from "./test-support.js";
 const SANDBOX_MOUNT = "/workspace";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function rewritePortableStatScript(script: string): string {
-  if (process.platform !== "darwin") {
-    return script;
-  }
-  return script
-    .replace(
-      'LC_ALL=C stat -c "%F|%s|%y" -- "$1"',
-      String.raw`kind=$(LC_ALL=C stat -f "%HT" -- "$1" | tr "[:upper:]" "[:lower:]")
-size=$(LC_ALL=C stat -f "%z" -- "$1")
-mtime=$(LC_ALL=C stat -f "%m" -- "$1")
-printf "%s|%s|%s\n" "$kind" "$size" "$mtime"`,
-    )
-    .replace(
-      'stats=$(LC_ALL=C stat -c "%F|%h" -- "$1")',
-      String.raw`kind=$(LC_ALL=C stat -f "%HT" -- "$1" | tr "[:upper:]" "[:lower:]")
-links=$(LC_ALL=C stat -f "%l" -- "$1")
-stats="$kind|$links"`,
-    );
-}
-
 function rewriteMountArgs(args: string[] | undefined, mountDir: string): string[] {
   return (args ?? []).map((arg) =>
     arg === SANDBOX_MOUNT || arg.startsWith(`${SANDBOX_MOUNT}/`)
@@ -55,12 +35,7 @@ async function runLocalShellScript(
 ): Promise<SandboxBackendCommandResult> {
   const child = spawn(
     "sh",
-    [
-      "-c",
-      rewritePortableStatScript(command.script),
-      "composition-shell",
-      ...rewriteMountArgs(command.args, mountDir),
-    ],
+    ["-c", command.script, "composition-shell", ...rewriteMountArgs(command.args, mountDir)],
     { stdio: "pipe" },
   );
   const stdout: Buffer[] = [];

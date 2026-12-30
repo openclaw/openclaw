@@ -37,10 +37,10 @@ function createStatRuntime(
       if (command.script.includes('readlink -n -f -- "$cursor"')) {
         return shellResult(`${workspaceDir}/note.txt\0${workspaceDir}\0`);
       }
-      if (command.script.includes('stat -c "%F|%h"')) {
+      if (command.script.includes('"%F|%h"')) {
         return shellResult(`${outputs.hardlinks(command.script)}\n`);
       }
-      if (command.script.includes('stat -c "%F|%s|%y"')) {
+      if (command.script.includes('"%F|%s|%y"')) {
         return shellResult(`${outputs.stat(command.script)}\n`);
       }
       throw new Error(`unexpected remote script: ${command.script}`);
@@ -292,6 +292,51 @@ describe("remote sandbox fs bridge", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "runs read, write and edit with the guest's own stat",
+    async () => {
+      const { workspaceDir, remoteDir, runtime, put, at, contents } = await createFixture(true);
+      await put("a.txt", "hello\n");
+      const sandbox = createSandbox({
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        containerWorkdir: remoteDir,
+      });
+      const bridge = createRemoteShellSandboxFsBridge({ sandbox, runtime });
+      sandbox.fsBridge = bridge;
+      const tools = createCoreCodingTools({
+        codingRoot: workspaceDir,
+        containmentRoot: workspaceDir,
+        includeBaseCodingTools: true,
+        shellTools: "disabled",
+        workspaceOnly: true,
+        readOnly: false,
+        sandbox,
+        applyPatchEnabled: false,
+        applyPatchWorkspaceOnly: true,
+        execDefaults: {},
+        processDefaults: {},
+      });
+      const run = (name: string, args: Record<string, unknown>) =>
+        tools.find((tool) => tool.name === name)!.execute(name, args);
+
+      expect(JSON.stringify((await run("read", { path: "a.txt" })).content)).toContain("hello");
+      await run("write", { path: "b.txt", content: "two" });
+      await run("edit", { path: "a.txt", edits: [{ oldText: "hello", newText: "bye" }] });
+      await contents("b.txt", "two");
+      await contents("a.txt", "bye\n");
+      await fs.utimes(at("a.txt"), 1_700_000_000, 1_700_000_000.125);
+      await expect(bridge.stat({ filePath: "a.txt" })).resolves.toEqual({
+        type: "file",
+        size: 4,
+        mtimeMs: 1_700_000_000_125,
+      });
+
+      await fs.link(at("b.txt"), at("b-link.txt"));
+      await expect(bridge.stat({ filePath: "b.txt" })).rejects.toThrow(/Hardlinked path/);
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     { workspaceAccess: "rw", mutation: "write" },
     { workspaceAccess: "ro", mutation: "write" },
@@ -359,6 +404,7 @@ describe("remote sandbox fs bridge", () => {
       "8640000000001",
       { type: "file", size: Number.MAX_SAFE_INTEGER, mtimeMs: 0 },
     ],
+    ["1", "12", "-1.875000000", { type: "file", size: 12, mtimeMs: -125 }],
     ["0x2", "12", "2026-05-29 12:00:00.000000000 +0000", { type: "file", size: 12 }],
     ["2", "12", "2026-05-29 12:00:00.000000000 +0000", null],
   ] as const)(
@@ -366,7 +412,7 @@ describe("remote sandbox fs bridge", () => {
     async (links, size, mtime, expected) => {
       const workspaceDir = tempDirs.make("remote-stat-");
       const kind = (script: string) =>
-        script.includes("LC_ALL=C stat") ? "regular file" : "reguläre Datei";
+        script.includes('LC_ALL=C stat "${1}c" "$2" -- "$4"') ? "regular file" : "reguläre Datei";
       const bridge = createWorkspaceBridge(
         workspaceDir,
         createStatRuntime(workspaceDir, {
