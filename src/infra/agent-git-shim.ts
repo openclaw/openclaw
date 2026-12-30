@@ -1303,7 +1303,7 @@ worktree_template() {
       "$git" -C "$template" grep --cached -q 'filter=' -- ':(glob)**/.gitattributes' 2>/dev/null
       [ "$?" = 1 ] || return 1 ;;
   esac
-  ! "$git" -C "$template" ls-files --eol -- ':(glob)*' 2>/dev/null | command -p grep -Eq '^i/lf +w/(crlf|mixed)'
+  ! "$git" -C "$template" ls-files --eol -- ':(attr:!eol)' 2>/dev/null | command -p grep -Eq '^i/lf +w/(crlf|mixed)'
 }
 worktree_git() {
   "$git" -C "$worktree_path" --git-dir="$worktree_path/.git" --work-tree="$worktree_path" "$@"

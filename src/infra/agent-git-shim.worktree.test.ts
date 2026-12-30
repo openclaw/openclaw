@@ -133,12 +133,19 @@ it("adds worktrees from a managed Btrfs template", (context) =>
     expect(agentGit("worktree", "add", "--detach", "../shared/copy", second).status).toBe(0);
     expect((await fs.stat(path.join(shared, "copy"))).mode & 0o2000).toBe(0o2000);
 
-    await fs.writeFile(path.join(template, "kept"), "kept\r\n");
-    git(template, "-c", "core.autocrlf=true", "add", "kept");
-    expect(agentGit("worktree", "add", "--detach", "../stale", second).status).toBe(0);
-    expect(await fs.readFile(path.join(root, "stale", "kept"), "utf8")).toBe("kept\n");
-    await fs.writeFile(path.join(template, "kept"), "kept\n");
-    git(template, "add", "kept");
+    await fs.mkdir(path.join(repo, "src"));
+    await fs.writeFile(path.join(repo, "src", "nested"), "nested\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "nested");
+    git(template, "checkout", "-q", "--detach", "main");
+    const nested = path.join(template, "src", "nested");
+    await fs.writeFile(nested, "nested\r\n");
+    git(template, "-c", "core.autocrlf=true", "add", "src/nested");
+    expect(agentGit("worktree", "add", "--detach", "../stale", "HEAD").status).toBe(0);
+    expect(await fs.readFile(path.join(root, "stale", "src", "nested"), "utf8")).toBe("nested\n");
+    await fs.writeFile(nested, "nested\n");
+    git(template, "add", "src/nested");
+    git(template, "checkout", "-q", "--detach", second);
 
     await fs.writeFile(path.join(repo, ".gitattributes"), "kept text eol=crlf\n");
     git(repo, "add", ".gitattributes");
@@ -201,6 +208,7 @@ exit 1
     git(repo, "config", "--remove-section", "hook.setup");
     expect(agentGit("worktree", "add", "--detach", "../reused", "HEAD").status).toBe(0);
     expect((await fs.stat(path.join(root, "reused"))).ino).toBe(256);
+    git(template, "checkout", "-q", "--detach", second);
     git(repo, "config", "filter.stop.smudge", stop);
     await expectStopped("during-files");
     git(repo, "config", "--remove-section", "filter.stop");
