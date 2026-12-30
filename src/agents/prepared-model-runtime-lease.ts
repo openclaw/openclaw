@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { createRuntimeConfigReader, hashRuntimeConfigValue } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
@@ -8,6 +9,9 @@ import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { resolveDefaultAgentId } from "./agent-scope-config.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { findModelInCatalog } from "./model-catalog-lookup.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
+import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
 import {
   getPreparedModelFullCatalogAuth,
@@ -78,11 +82,201 @@ function modelCatalogConfigFingerprint(config: PreparedModelRuntimeInput["config
   });
 }
 
+type RequestedCatalogTarget = Readonly<{
+  provider: string;
+  modelId?: string;
+}>;
+
+type InheritedCatalogCandidateScore = Readonly<{
+  usable: boolean;
+  readyTargetCount: number;
+  matchedModelTargetCount: number;
+  acceptedOriginTargetCount: number;
+  usableEntryTargetCount: number;
+  usableRouteCount: number;
+  catalogAuthoritative: boolean;
+  isDefaultAgent: boolean;
+}>;
+
+function isUsableCatalogEntry(entry: ModelCatalogEntry): boolean {
+  return entry.contextCapacitySource !== "unaccepted-starter" && entry.status !== "disabled";
+}
+
+function catalogRouteKey(entry: ModelCatalogEntry): string {
+  return JSON.stringify([
+    normalizeProviderId(entry.provider),
+    entry.id,
+    entry.api ?? "",
+    entry.baseUrl ?? "",
+    entry.nativeRuntime ?? "",
+  ]);
+}
+
+function resolveRequestedCatalogTargets(
+  owner: PreparedModelRuntimeOwner,
+  snapshot: PreparedModelRuntimeSnapshot,
+): readonly RequestedCatalogTarget[] {
+  const fromSelections = (owner.input.runtimePluginSelections ?? [])
+    .map((selection) => ({
+      provider: normalizeProviderId(selection.provider),
+      modelId: selection.modelId.trim() || undefined,
+    }))
+    .filter((target) => target.provider.length > 0);
+  if (fromSelections.length > 0) {
+    return fromSelections;
+  }
+  const configured = resolveDefaultModelForAgent({
+    cfg: owner.input.config,
+    agentId: owner.input.agentId,
+    manifestPlugins: snapshot.metadataSnapshot,
+    allowPluginNormalization: false,
+  });
+  if (configured?.provider) {
+    const provider = normalizeProviderId(configured.provider);
+    if (provider) {
+      return [{ provider, modelId: configured.model.trim() || undefined }];
+    }
+  }
+  return [];
+}
+
+function scorePublishedCatalogForTargets(
+  catalog: ModelCatalogSnapshot,
+  targets: readonly RequestedCatalogTarget[],
+  isDefaultAgent: boolean,
+): InheritedCatalogCandidateScore {
+  const catalogAuthoritative = catalog.authoritative !== false;
+  if (targets.length === 0) {
+    const hasFailedOutcome =
+      catalog.providerOutcomes?.some((outcome) => outcome.status !== "ready") ?? false;
+    const hasRefreshFailure =
+      catalog.refreshFailed === true || (catalog.refreshFailures?.length ?? 0) > 0;
+    const usableEntries = catalog.entries.filter(isUsableCatalogEntry);
+    const usableVariants = catalog.routeVariants.filter(isUsableCatalogEntry);
+    const hasUsableRows = usableEntries.length > 0 || usableVariants.length > 0;
+    const ready = !hasFailedOutcome && !hasRefreshFailure && catalogAuthoritative && hasUsableRows;
+    const hasAcceptedOrigin = (catalog.acceptedDiscoveryOrigins?.length ?? 0) > 0;
+    const usableRouteCount = new Set([...usableEntries, ...usableVariants].map(catalogRouteKey))
+      .size;
+    return {
+      usable: ready || hasAcceptedOrigin || hasUsableRows,
+      readyTargetCount: ready ? 1 : 0,
+      matchedModelTargetCount: hasUsableRows ? 1 : 0,
+      acceptedOriginTargetCount: hasAcceptedOrigin ? 1 : 0,
+      usableEntryTargetCount: hasUsableRows ? 1 : 0,
+      usableRouteCount,
+      catalogAuthoritative,
+      isDefaultAgent,
+    };
+  }
+
+  let readyTargetCount = 0;
+  let matchedModelTargetCount = 0;
+  let acceptedOriginTargetCount = 0;
+  let usableEntryTargetCount = 0;
+  let usableRouteCount = 0;
+  let usable = false;
+
+  for (const target of targets) {
+    const { provider, modelId } = target;
+    const outcomes = (catalog.providerOutcomes ?? []).filter(
+      (outcome) => normalizeProviderId(outcome.provider) === provider,
+    );
+    const hasReadyOutcome = outcomes.some((outcome) => outcome.status === "ready");
+    const hasFailedOutcome = outcomes.some((outcome) => outcome.status !== "ready");
+    const hasAcceptedOrigin = (catalog.acceptedDiscoveryOrigins ?? []).some(
+      (origin) => normalizeProviderId(origin.provider) === provider,
+    );
+    const hasRefreshFailure =
+      catalog.refreshFailures?.some(
+        (failure) =>
+          failure.provider !== undefined && normalizeProviderId(failure.provider) === provider,
+      ) ?? false;
+    const isPending =
+      catalog.pendingProviders?.some((pending) => normalizeProviderId(pending) === provider) ??
+      false;
+    const usableEntries = catalog.entries.filter(
+      (entry) => normalizeProviderId(entry.provider) === provider && isUsableCatalogEntry(entry),
+    );
+    const usableVariants = catalog.routeVariants.filter(
+      (entry) => normalizeProviderId(entry.provider) === provider && isUsableCatalogEntry(entry),
+    );
+    const hasUsableRows = usableEntries.length > 0 || usableVariants.length > 0;
+    const providerReady =
+      !hasFailedOutcome &&
+      !hasRefreshFailure &&
+      !isPending &&
+      (hasReadyOutcome ||
+        hasAcceptedOrigin ||
+        (outcomes.length === 0 && catalogAuthoritative && hasUsableRows));
+    const matchesRequestedModel = modelId
+      ? findModelInCatalog(usableEntries, provider, modelId) !== undefined ||
+        findModelInCatalog(usableVariants, provider, modelId) !== undefined
+      : hasUsableRows;
+    const routePool =
+      modelId && matchesRequestedModel
+        ? [
+            ...usableEntries.filter(
+              (entry) => findModelInCatalog([entry], provider, modelId) !== undefined,
+            ),
+            ...usableVariants.filter(
+              (entry) => findModelInCatalog([entry], provider, modelId) !== undefined,
+            ),
+          ]
+        : [...usableEntries, ...usableVariants];
+
+    if (providerReady) {
+      readyTargetCount += 1;
+    }
+    if (matchesRequestedModel) {
+      matchedModelTargetCount += 1;
+    }
+    if (hasAcceptedOrigin) {
+      acceptedOriginTargetCount += 1;
+    }
+    if (hasUsableRows) {
+      usableEntryTargetCount += 1;
+    }
+    usableRouteCount += new Set(routePool.map(catalogRouteKey)).size;
+    if (providerReady || hasAcceptedOrigin || hasUsableRows) {
+      usable = true;
+    }
+  }
+
+  return {
+    usable,
+    readyTargetCount,
+    matchedModelTargetCount,
+    acceptedOriginTargetCount,
+    usableEntryTargetCount,
+    usableRouteCount,
+    catalogAuthoritative,
+    isDefaultAgent,
+  };
+}
+
+function compareInheritedCatalogCandidates(
+  left: { candidate: PreparedModelRuntimeOwner; score: InheritedCatalogCandidateScore },
+  right: { candidate: PreparedModelRuntimeOwner; score: InheritedCatalogCandidateScore },
+): number {
+  return (
+    right.score.readyTargetCount - left.score.readyTargetCount ||
+    right.score.matchedModelTargetCount - left.score.matchedModelTargetCount ||
+    right.score.acceptedOriginTargetCount - left.score.acceptedOriginTargetCount ||
+    right.score.usableEntryTargetCount - left.score.usableEntryTargetCount ||
+    right.score.usableRouteCount - left.score.usableRouteCount ||
+    Number(right.score.catalogAuthoritative) - Number(left.score.catalogAuthoritative) ||
+    Number(right.score.isDefaultAgent) - Number(left.score.isDefaultAgent) ||
+    (left.candidate.input.agentId ?? "").localeCompare(right.candidate.input.agentId ?? "")
+  );
+}
+
 /**
  * When a prospective/unconfigured agent (e.g. `agents.create` onboarding
  * preflight) has no configured owner yet, reuse the passive published model
- * catalog from the unique configured owner matching its `inheritedAuthDir`
- * when environment, credential mode, and provider/model config match.
+ * catalog from a matching configured owner when environment, credential mode,
+ * effective auth identity, and provider/model config match, ranking multiple
+ * publications by usable catalog facts for the requested provider.
  */
 function effectiveAuthIdentityMatches(
   candidate: PreparedModelRuntimeSnapshot,
@@ -129,31 +323,33 @@ function resolveInheritedCatalogOwner(
       modelCatalogConfigFingerprint(candidate.input.config) === expectedConfig &&
       effectiveAuthIdentityMatches(candidate.snapshot, snapshot),
   );
-  if (candidates.length === 1) {
-    return candidates[0];
+  if (candidates.length === 0) {
+    return undefined;
   }
+  let defaultAgentId: string | undefined;
   if (!inheritedAuthDir && candidates.length > 1) {
     try {
-      const defaultAgentId = resolveDefaultAgentId(owner.input.config);
-      const defaultCandidates = candidates.filter(
-        (candidate) => candidate.input.agentId === defaultAgentId,
-      );
-      if (defaultCandidates.length === 1) {
-        return defaultCandidates[0];
-      }
+      defaultAgentId = resolveDefaultAgentId(owner.input.config);
     } catch {
-      // Multiple configured agents without an explicit default still share the
-      // same verified credentials and provider config; prefer one with a
-      // published catalog deterministically.
+      defaultAgentId = undefined;
     }
-    const publishedCandidates = candidates
-      .filter((candidate) => candidate.snapshot?.readFullModelCatalog?.() !== undefined)
-      .toSorted((left, right) =>
-        (left.input.agentId ?? "").localeCompare(right.input.agentId ?? ""),
-      );
-    return publishedCandidates[0];
   }
-  return undefined;
+  const targets = resolveRequestedCatalogTargets(owner, snapshot);
+  const ranked = candidates
+    .flatMap((candidate) => {
+      const catalog = candidate.snapshot?.readFullModelCatalog?.();
+      if (!catalog) {
+        return [];
+      }
+      const score = scorePublishedCatalogForTargets(
+        catalog,
+        targets,
+        defaultAgentId !== undefined && candidate.input.agentId === defaultAgentId,
+      );
+      return score.usable ? [{ candidate, score }] : [];
+    })
+    .toSorted(compareInheritedCatalogCandidates);
+  return ranked[0]?.candidate;
 }
 
 function createPreparedModelRuntimeAdmissionClaim(context: PreparedModelRuntimeLeaseContext) {
