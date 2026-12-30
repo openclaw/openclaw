@@ -139,6 +139,7 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   return (
+    !item.waitingForInjection &&
     hasInlineSubmission(item) &&
     (item.sendState === "waiting-model" ||
       item.sendState === "submitting" ||

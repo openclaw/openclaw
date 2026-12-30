@@ -626,10 +626,6 @@
   text-decoration: underline;
 }
 
-.chat-message-actions-row--steer {
-  min-height: 24px;
-}
-
 .chat-divider {
   display: grid;
   gap: 7px;
@@ -1393,11 +1389,6 @@ button.chat-reply-attribution__target:disabled {
     border-color var(--duration-fast) ease-out,
     opacity 160ms ease-out;
 
-  &[aria-busy="true"] {
-    opacity: var(--chat-pending-opacity, 0.69);
-    transition-duration: 0s;
-  }
-
   @media (prefers-reduced-motion: reduce) {
     transition-duration: 0s;
   }
@@ -1414,7 +1405,6 @@ button.chat-reply-attribution__target:disabled {
 }
 
 :where(:root[data-theme-mode="light"]) .chat-group.user .chat-bubble {
-  --chat-pending-opacity: 0.76;
   color: var(--text-strong);
   box-shadow: none;
 }
