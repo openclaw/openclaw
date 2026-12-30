@@ -201,6 +201,7 @@ describe("skills cli commands", () => {
       await fs.symlink(skillDir, installed, "junction");
       await fs.writeFile(path.join(path.dirname(installed), "installed.md"), "");
       await fs.writeFile(path.join(skillDir, "guide#v2.md"), "");
+      await fs.writeFile(path.join(skillDir, "guide.md"), "# Guide\n\n## Setup\n");
       await fs.mkdir(path.join(skillDir, "directory.md"));
       await fs.mkdir(path.join(peer, "scripts"), { recursive: true });
       await fs.mkdir(path.join(workspace, "src"));
@@ -226,6 +227,9 @@ describe("skills cli commands", () => {
           "![icon][assets]",
           "",
           "[assets]: directory.md/",
+          "",
+          "See [setup](./guide.md#setup), `./guide.md#setup`, and `{baseDir}/guide.md#setup`.",
+          "Also see `./missing.md#setup`.",
         ].join("\r\n"),
       );
       await expectFailure(["lint", "--agent", "reader", "--json"]);
@@ -242,6 +246,7 @@ describe("skills cli commands", () => {
           { skill: "sample", file, line: 13, target: "gone/" },
           { skill: "sample", file, line: 13, target: "SKILL.md/" },
           { skill: "sample", file, line: 16, target: "directory.md/" },
+          { skill: "sample", file, line: 19, target: "./missing.md#setup" },
         ],
       });
     });
