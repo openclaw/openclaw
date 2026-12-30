@@ -112,8 +112,7 @@ describe("CronService - session reaper runs in finally block (#31946)", () => {
       lifetime: "temporary" as const,
       state: { retiredAtMs: baseNow - 60_000 },
     };
-    const jobs = [
-      retired,
+    const survivors = [
       { ...retired, id: "paused", state: {} },
       { ...retired, id: "legacy", lifetime: undefined },
       { ...retired, id: "lasting", lifetime: "lasting" as const },
@@ -126,19 +125,13 @@ describe("CronService - session reaper runs in finally block (#31946)", () => {
       { ...retired, id: "recent", state: { retiredAtMs: baseNow - 59_999 } },
       { ...retired, id: "active", state: { ...retired.state, runningAtMs: baseNow } },
     ];
-    await using context = await fixture(jobs, {
+    await using context = await fixture([retired, ...survivors], {
       cronConfig: { retiredJobRetention: "1m", sessionRetention: false },
     });
     await seedExpired(context.sessionStorePath, "main");
     await context.tick(0, 1);
-    expect((await loadCronStore(context.storePath)).jobs.map((entry) => entry.id)).toEqual([
-      "paused",
-      "legacy",
-      "lasting",
-      "enabled",
-      "recent",
-      "active",
-    ]);
+    const saved = await loadCronStore(context.storePath);
+    expect(saved.jobs.map((entry) => entry.id)).toEqual(survivors.map((entry) => entry.id));
   });
 
   it("admits timer maintenance before checking availability, including re-enable", async () => {

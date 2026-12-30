@@ -192,27 +192,29 @@ function storedScheduler(label: string, jobs: CronJob[]) {
 const singleJobScheduler = (id: string, dueAtMs: number, overrides: Partial<CronJob> = {}) =>
   storedScheduler(id, [job(id, dueAtMs, overrides)]);
 
-it("wakes for retired jobs without enabled schedules and rechecks recovery before removal", () => {
-  const retired = {
-    ...job("retired", now),
-    enabled: false,
-    lifetime: "temporary" as const,
-    state: { retiredAtMs: now },
-  };
-  const scheduler = storedScheduler("retirement", [retired]);
-  expect(scheduler.start().nextWakeAtMs).toBe(now + 30 * 24 * 60 * minute);
-  const config = { ...snapshot.config, cronConfig: { retiredJobRetention: "1m" } };
-  expect(scheduler.refresh({ snapshot: { config } }).nextWakeAtMs).toBe(now + minute);
-  scheduler.save([{ ...retired, state: {} }]);
-  const result = withinWorker(() =>
+function expire(scheduler: ReturnType<typeof storedScheduler>, id: string) {
+  return withinWorker(() =>
     mutateCronJobsInWorker(database, {
       storeKey: scheduler.storeKey,
-      jobMutation: { kind: "remove", ids: [retired.id], retiredThroughMs: now },
+      jobMutation: { kind: "remove", ids: [id], retiredThroughMs: now },
       snapshot: { nowMs: now + minute },
     }),
   );
-  expect(result).toMatchObject({ outcome: { changed: false } });
-  expect(scheduler.read().map((entry) => entry.id)).toEqual([retired.id]);
+}
+
+it("wakes for retired jobs without enabled schedules and rechecks recovery before removal", () => {
+  const id = "retired";
+  const scheduler = singleJobScheduler(id, now, {
+    enabled: false,
+    lifetime: "temporary",
+    state: { retiredAtMs: now },
+  });
+  expect(scheduler.start().nextWakeAtMs).toBe(now + 30 * 24 * 60 * minute);
+  const config = { ...snapshot.config, cronConfig: { retiredJobRetention: "1m" } };
+  expect(scheduler.refresh({ snapshot: { config } }).nextWakeAtMs).toBe(now + minute);
+  scheduler.save([{ ...scheduler.job(id), state: {} }]);
+  expire(scheduler, id);
+  expect(scheduler.job(id)).toBeDefined();
 });
 
 it("keeps live receipts safe and preserves completed history when a retired job expires", () => {
@@ -225,21 +227,14 @@ it("keeps live receipts safe and preserves completed history when a retired job 
     lifetime: "temporary" as const,
     state: { retiredAtMs: now },
   };
-  const expire = () =>
-    withinWorker(() =>
-      mutateCronJobsInWorker(database, {
-        storeKey: scheduler.storeKey,
-        jobMutation: { kind: "remove", ids: [id], retiredThroughMs: now },
-        snapshot: { nowMs: now + minute },
-      }),
-    );
   scheduler.save([retired]);
-  expect(expire()).toMatchObject({ outcome: { changed: false } });
+  expire(scheduler, id);
+  expect(scheduler.job(id)).toBeDefined();
   finishRun(scheduler.storeKey, launch, now + 1);
   scheduler.save([retired]);
   const history = readCronRunRecordsInDatabase(database.db, id);
   expect(history).toHaveLength(1);
-  expect(expire()).toMatchObject({ outcome: { changed: true } });
+  expire(scheduler, id);
   expect(scheduler.read()).toEqual([]);
   expect(readCronRunRecordsInDatabase(database.db, id)).toEqual(history);
 });

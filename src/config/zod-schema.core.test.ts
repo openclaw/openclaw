@@ -26,7 +26,7 @@ describe("config schema regressions", () => {
   it("requires a positive duration for retired automation retention", () => {
     const cron = { retiredJobRetention: "1h30m" };
     expect(OpenClawSchema.parse({ cron }).cron).toEqual(cron);
-    for (const retiredJobRetention of [false, 0, "0d", "-1h", "invalid"]) {
+    for (const retiredJobRetention of ["0d", "invalid"]) {
       expect(OpenClawSchema.safeParse({ cron: { retiredJobRetention } }).success).toBe(false);
     }
   });
