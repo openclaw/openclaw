@@ -1,5 +1,9 @@
+import { writeFile } from "node:fs/promises";
 import { expect, type Locator, type Page } from "playwright/test";
 import { it } from "vitest";
+import { buildConversationRef } from "../../../src/routing/conversation-ref.ts";
+import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
@@ -646,6 +650,141 @@ suite.define(() => {
       ]);
     });
   });
+
+  it.each([undefined, 42])(
+    "shows a native DM photo only on the message and its replies (thread %s)",
+    async (threadId) => {
+      await suite.withPage(desktop, async ({ page }) => {
+        const now = Date.now();
+        const sender = {
+          type: "observation",
+          pluginId: "telegram",
+          accountId: "sample-bot",
+          id: "1000000001",
+          senderKind: "human",
+        };
+        const prompt = "Can we meet on Friday?";
+        const message = {
+          role: "user",
+          content: prompt,
+          timestamp: now - 4000,
+          __openclaw: {
+            id: "prompt-1",
+            seq: 1,
+            senderName: "Alex Lee",
+            senderId: sender.id,
+            senderIdentity: sender,
+            transport: {
+              channel: sender.pluginId,
+              threadId: threadId?.toString(),
+              conversationRef: buildConversationRef({
+                channel: sender.pluginId,
+                accountId: sender.accountId,
+                kind: "direct",
+                peerId: sender.id,
+                threadId: threadId?.toString(),
+              }),
+            },
+          },
+        };
+        const channelAvatarUrl = `/__openclaw__/channel-avatar/${encodeURIComponent(mainSession)}?v=portrait-1`;
+        const requests = new Set<string>();
+        await page.route("**/__openclaw__/channel-avatar/**", (route) => {
+          const query = new URL(route.request().url()).searchParams;
+          if (query.has("sender")) {
+            requests.add(query.toString());
+          }
+          return route.fulfill({
+            contentType: "image/svg+xml",
+            body: `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#f6bf52"/><circle cx="24" cy="18" r="10" fill="#35427c"/><circle cx="24" cy="48" r="18" fill="#35427c"/></svg>`,
+          });
+        });
+        await installMockGateway(page, {
+          sessions: [
+            {
+              ...createControlUiSessionRow(mainSession, "Private chat", now),
+              channelAvatarUrl,
+              origin: {
+                provider: sender.pluginId,
+                accountId: sender.accountId,
+                chatType: "direct",
+                from: `telegram:${sender.id}`,
+                threadId,
+              },
+            },
+          ],
+          historyMessages: [
+            message,
+            {
+              ...assistant("Let me check the calendar.", now - 3000),
+              __openclaw: { id: "intervening", seq: 2 },
+            },
+            {
+              ...message,
+              content: "What time works?",
+              timestamp: now - 2000,
+              __openclaw: {
+                senderName: "Alex Lee",
+                transport: {
+                  channel: sender.pluginId,
+                  threadId: threadId?.toString(),
+                  conversationRef: buildConversationRef({
+                    channel: sender.pluginId,
+                    accountId: sender.accountId,
+                    kind: "direct",
+                    peerId: "1000000002",
+                    threadId: threadId?.toString(),
+                  }),
+                },
+                seq: 3,
+                id: "prompt-2",
+                senderId: "1000000002",
+                senderIdentity: { ...sender, id: "1000000002" },
+              },
+            },
+            {
+              ...assistant("Friday at ten works for me.", now - 1000),
+              __openclaw: { id: "answer-1", seq: 4, replyToId: "prompt-1" },
+            },
+          ],
+        });
+        await openChat(page);
+        const group = page.locator(".chat-group.user", { hasText: prompt });
+        const quote = page.locator(".chat-reply-attribution__person", { hasText: "Alex" }).first();
+        const peer = page.locator(".chat-group.user", { hasText: "What time" });
+        const preview = page.locator(".chat-reply-preview");
+        const photo = (parent: Locator) =>
+          parent.locator('[aria-label="Alex Lee"] img.channel-avatar').first();
+        await expect(photo(group)).toBeVisible();
+        await expect(peer.getByRole("img", { name: "Alex Lee" })).toHaveText("AL");
+        await group.hover();
+        await group.getByRole("button", { name: "Reply to message" }).click();
+        await expect(preview).toContainText(prompt);
+        await page.mouse.move(10, 10);
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const proof = createControlUiE2eArtifactDir(
+            threadId ? "native-topic-photo" : "native-dm-photo",
+          );
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            page.locator("body"),
+            [group, quote, preview],
+            { animations: "disabled", elements: [group, quote, preview] },
+          );
+          await writeFile(`${proof}/chat.png`, frame.png);
+        }
+        for (const target of [group, quote, preview]) {
+          await expect(photo(target)).toBeVisible();
+          await expect
+            .poll(() => photo(target).evaluate((img: HTMLImageElement) => img.naturalWidth))
+            .toBeGreaterThan(0);
+        }
+        expect([...requests]).toEqual([
+          "v=portrait-1&provider=telegram&account=sample-bot&sender=1000000001",
+        ]);
+      });
+    },
+  );
 
   it("keeps refreshed self attribution through profile qualification and send reconciliation", async () => {
     await suite.withPage({ viewport: { height: 900, width: 860 } }, async ({ page }) => {

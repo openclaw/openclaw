@@ -100,6 +100,7 @@ function expectBearerFetch(
 
 function nativeSender(accountId = "sample-bot") {
   return {
+    nativeDirectThreadId: null,
     name: "Riley Adams",
     identity: {
       type: "observation" as const,
