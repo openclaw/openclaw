@@ -121,6 +121,20 @@ describe("video generation invocation QA", () => {
     ]);
   });
 
+  it("saves inline video bytes without starting a fallback render", async () => {
+    const root = tempDirs.make("openclaw-qa-video-inline-");
+    const primary = provider("qa-inline", "inline-v1", {
+      generateVideo: async () => ({
+        videos: [video("clip.mp4", { url: `data:video/mp4;base64,${mp4.toString("base64")}` })],
+      }),
+    });
+    const details = await generate(root, createConfig("qa-inline/inline-v1", []), [primary], {
+      prompt: "Generate a short QA clip.",
+    });
+    expect(details.provider).toBe("qa-inline");
+    await expect(fs.readFile(savedVideoPath(details, 0, 1))).resolves.toEqual(mp4);
+  });
+
   it("saves only the fallback video when the primary returns an unfinished reference", async () => {
     const root = tempDirs.make("openclaw-qa-video-fallback-");
     const primary = provider("qa-primary", "primary-v1", {

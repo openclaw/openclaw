@@ -236,6 +236,30 @@ it("falls back when a provider returns an unresolvable relative video reference"
   expectSkipped(result, "relative", /invalid hosted URL at index 0/);
 });
 
+it("falls back for malformed inline video data", async () => {
+  providers = [
+    assetProvider("inline", [{ url: "data:video/mp4;base64,!", mimeType: "video/mp4" }]),
+    assetProvider("valid", videoResult().videos),
+  ];
+  const result = await runGenerateVideo({
+    cfg: videoConfig({ primary: "inline/vid-v1", fallbacks: ["valid/vid-v2"] }),
+  });
+  expect(result.provider).toBe("valid");
+  expect(result.videos).toEqual(videoResult().videos);
+});
+
+it("rejects inline video over the configured byte limit before storage", async () => {
+  providers = [
+    assetProvider("inline", [{ url: "data:video/mp4;base64,AQID", mimeType: "video/mp4" }]),
+  ];
+  const cfg = {
+    agents: {
+      defaults: { mediaMaxMb: 2 / (1024 * 1024), mediaModels: { video: "inline/vid-v1" } },
+    },
+  };
+  await expect(runGenerateVideo({ cfg })).rejects.toThrow(/invalid hosted URL/);
+});
+
 it("normalizes surrounding whitespace without rewriting a signed hosted URL", async () => {
   const url = "https://example.com/video.mp4?signature=a%2Bb&key=A%20B";
   providers = [assetProvider("signed", [{ url: `  ${url}  `, mimeType: "video/mp4" }])];
