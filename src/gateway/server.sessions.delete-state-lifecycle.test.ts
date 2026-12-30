@@ -231,21 +231,23 @@ async function createLongStoredSession(stored?: Awaited<ReturnType<typeof create
   await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: databasePath });
   const database = new DatabaseSync(databasePath, { readOnly: true });
   cleanups.push(() => database.close());
-  const tables = database
+  const counts = database
     .prepare(
       `SELECT m.name AS name FROM sqlite_schema m JOIN pragma_table_info(m.name) c
        WHERE m.type = 'table' AND c.name = 'session_id' AND m.sql NOT LIKE 'CREATE VIRTUAL%'`,
     )
     .all()
-    .map(({ name }) => String(name));
+    .map((row) => {
+      const name = String(row.name);
+      const statement = database.prepare(
+        `SELECT count(*) AS count FROM "${name}" WHERE session_id = ?`,
+      );
+      return { name, statement };
+    });
   const remaining = () =>
     Object.fromEntries(
-      tables.flatMap((name) => {
-        const count = Number(
-          database
-            .prepare(`SELECT count(*) AS count FROM "${name}" WHERE session_id = ?`)
-            .get(sessionId)?.count,
-        );
+      counts.flatMap(({ name, statement }) => {
+        const count = Number(statement.get(sessionId)?.count);
         return count > 0 ? [[name, count]] : [];
       }),
     );
@@ -440,6 +442,19 @@ test("repeating an interrupted purge finishes in the store that held the long ch
   expect(hiddenNodes()).toEqual([]);
 });
 
+function restartWithDatabase(databasePath: string, log = { info: vi.fn(), warn: vi.fn() }) {
+  return runGatewaySessionStartupMaintenance({
+    databases: [
+      {
+        database: { agentId: "main", path: databasePath },
+        assertCurrent: () => {},
+        backfillSource: { assertCurrent: () => {}, readCustody: [] },
+      },
+    ],
+    log,
+  });
+}
+
 test.each([
   "agent:main:discord:group:family",
   "agent:main:discord:group:internal-session-effects:deleted-state:family",
@@ -451,19 +466,8 @@ test.each([
   await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, label: "Family" });
   const history = await loadTranscriptEvents({ sessionKey, sessionId, storePath });
   expect(history).toHaveLength(1_501);
-  const restart = () =>
-    runGatewaySessionStartupMaintenance({
-      databases: [
-        {
-          database: { agentId: "main", path: databasePath },
-          assertCurrent: () => {},
-          backfillSource: { assertCurrent: () => {}, readCustody: [] },
-        },
-      ],
-      log: { info: vi.fn(), warn: vi.fn() },
-    });
 
-  await restart();
+  await restartWithDatabase(databasePath);
   expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject({ sessionId, label: "Family" });
   expect(await loadTranscriptEvents({ sessionKey, sessionId, storePath })).toEqual(history);
 
@@ -474,7 +478,7 @@ test.each([
   expect(
     await directSessionReq("sessions.delete", { key: sessionKey, deleteTranscript: false }),
   ).toMatchObject({ ok: true, payload: { deleted: true } });
-  await restart();
+  await restartWithDatabase(databasePath);
   expect(remaining()).toEqual(rows);
   await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, updatedAt: 2 });
   expect(await loadTranscriptEvents({ sessionKey, sessionId, storePath })).toEqual(history);
@@ -512,16 +516,7 @@ test("Gateway startup finishes an interrupted purge of a long chat", async () =>
   expect(await search()).toMatchObject({ ok: true, payload: { results: [] } });
 
   const log = { info: vi.fn(), warn: vi.fn() };
-  await runGatewaySessionStartupMaintenance({
-    databases: [
-      {
-        database: { agentId: "main", path: databasePath },
-        assertCurrent: () => {},
-        backfillSource: { assertCurrent: () => {}, readCustody: [] },
-      },
-    ],
-    log,
-  });
+  await restartWithDatabase(databasePath, log);
   expect(log.info).not.toHaveBeenCalled();
   expect(remaining()).toEqual({});
   expect(hiddenNodes()).toEqual([]);
