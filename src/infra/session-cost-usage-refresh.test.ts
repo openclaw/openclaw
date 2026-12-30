@@ -1067,6 +1067,8 @@ it.each([
   "coalesced",
   "explicit",
   "late explicit",
+  "late append",
+  "late error",
   "cross scope",
   "both missing",
   "last missing",
@@ -1079,10 +1081,15 @@ it.each([
       const first = event();
       const replacement = event();
       const initialWrite = event();
+      const late = phase === "late append" || phase === "late error";
       const mixed = phase === "mixed batch";
       const archive = path.join(path.dirname(storePath), "archived.jsonl");
       const split =
-        mixed || phase === "cross scope" || phase === "both missing" || phase === "last missing";
+        late ||
+        mixed ||
+        phase === "cross scope" ||
+        phase === "both missing" ||
+        phase === "last missing";
       const lastMissing = phase === "both missing" || phase === "last missing";
       const original = split ? physical : logical;
       const next = split ? logical : physical;
@@ -1091,6 +1098,9 @@ it.each([
           await first.promise;
           if (phase === "last missing") {
             return rebuild(params).finally(() => initialWrite.resolve());
+          }
+          if (phase === "late error") {
+            throw new MissingUsageTranscriptsError([original]);
           }
           params.onMissingTranscripts?.([original]);
           return "refreshed";
@@ -1117,21 +1127,25 @@ it.each([
           { storePath, sessionFiles: selected, coalesce: split || phase === "coalesced" },
           split ? newScope() : undefined,
         );
-      if (phase !== "late explicit") {
+      const deferred = late || phase === "late explicit";
+      if (!deferred) {
         replace();
       }
       const reading = read(physical);
       const bounded =
-        phase === "cross scope" || phase === "both missing" || phase === "coalesced"
+        late || phase === "cross scope" || phase === "both missing" || phase === "coalesced"
           ? read(physical, { maxPublicationWaitMs: 100, requestRefresh: true })
           : undefined;
       const other = mixed ? read(archive) : undefined;
       const settled = vi.fn();
       void reading.then(settled, settled);
-      if (phase === "late explicit") {
+      if (late) {
+        await tick(80, 1);
+      }
+      if (deferred) {
         replace();
       }
-      if (split) {
+      if (split && !late) {
         await tick(1, 2);
       }
       first.resolve();
@@ -1148,7 +1162,7 @@ it.each([
         phase === "late explicit" ? [original] : selected,
       ]);
       if (bounded) {
-        await vi.advanceTimersByTimeAsync(100);
+        await vi.advanceTimersByTimeAsync(late ? 19 : 100);
         expect((await bounded).cacheStatus.status).toBe("refreshing");
         await vi.advanceTimersByTimeAsync(0);
         expect(refresh.mock.calls.filter(([p]) => p.sessionFiles)).toHaveLength(2);

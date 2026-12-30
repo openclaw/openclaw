@@ -134,7 +134,7 @@ type UsageCostRefreshState = {
   fullRefreshRequested: boolean;
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
-  lossReaders: Set<(files: string[]) => void>;
+  lossReaders: Set<(files: string[], source: UsageCostRefreshState) => void>;
   pendingSessionFiles: Map<string, UsageCostRefreshWindow | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   pendingForkRecount?: string[];
@@ -252,72 +252,80 @@ async function flushPendingUsageCostRefresh(
     return;
   }
   const key = prepared.location.databasePath;
-  const watching: UsageCostRefreshState[] = [];
   const aliases = usagePublicationFiles(prepared.stores);
   const selectors = sessionFiles && new Set(sessionFiles);
   const pending = new Map<UsageCostPublication, AbortSignal | undefined>();
   const lost = new Set<string>();
-  const recordLoss = (files: string[]) => {
-    for (const file of files.flatMap(aliases)) {
-      if (!selectors || selectors.has(file)) {
-        lost.add(file);
-      }
-    }
-  };
   const clearLoss = (file: string) => {
     for (const name of aliases(file)) {
       lost.delete(name);
     }
   };
-  for (const [owner, refreshes] of usageCostRefreshes) {
-    const state = refreshes.get(key);
-    if (!state) {
-      continue;
-    }
-    const before = pending.size;
-    for (const requested of selectors ?? state.dirtySessionFiles) {
-      const equivalents = aliases(requested);
-      const files = selectors
-        ? equivalents.filter((file) => hasUsagePublication(state, file))
-        : hasUsagePublication(state, requested)
-          ? [requested]
-          : [];
-      if (!files.length && (state.fullRefreshRequested || state.runningSessionFiles === "all")) {
-        files.push(requested);
+  const published = createDeferredCore();
+  let remaining = 0;
+  const reader: UsageCostPublicationReader = {
+    resolve(file) {
+      if (file !== undefined && lost.size) {
+        clearLoss(file);
       }
-      for (const file of files) {
-        let completion = state.readingSessionFiles.get(file);
-        if (!completion) {
-          completion = new UsageCostPublication(state, file);
-          state.readingSessionFiles.set(file, completion);
-        }
-        completion.watchAliases(equivalents);
-        pending.set(completion, owner);
+      if (--remaining === 0) {
+        published.resolve();
+      }
+    },
+    reject: published.reject,
+  };
+  function recordLoss(files: string[], source: UsageCostRefreshState) {
+    for (const file of files.flatMap(aliases)) {
+      if (!selectors || selectors.has(file)) {
+        lost.add(file);
       }
     }
-    if (pending.size > before) {
-      state.lossReaders.add(recordLoss);
-      watching.push(state);
+    // An append may have started in another scope after this reader joined.
+    // Follow only matching writers, before the miss releases the reader's original wait.
+    if (lost.size) {
+      join(lost, source);
     }
-    state.resume?.();
   }
-  if (pending.size > 0) {
-    const published = createDeferredCore();
-    let remaining = pending.size;
-    const reader: UsageCostPublicationReader = {
-      resolve(file) {
-        if (file !== undefined && lost.size) {
-          clearLoss(file);
+  function join(requests: Set<string> | undefined, source?: UsageCostRefreshState) {
+    for (const [owner, refreshes] of usageCostRefreshes) {
+      const state = refreshes.get(key);
+      if (!state || state === source || owner?.aborted) {
+        continue;
+      }
+      for (const requested of requests ?? state.dirtySessionFiles) {
+        const equivalents = aliases(requested);
+        const files = requests
+          ? equivalents.filter((file) => hasUsagePublication(state, file))
+          : hasUsagePublication(state, requested)
+            ? [requested]
+            : [];
+        if (
+          !source &&
+          !files.length &&
+          (state.fullRefreshRequested || state.runningSessionFiles === "all")
+        ) {
+          files.push(requested);
         }
-        if (--remaining === 0) {
-          published.resolve();
+        for (const file of files) {
+          let completion = state.readingSessionFiles.get(file);
+          if (!completion) {
+            completion = new UsageCostPublication(state, file);
+            state.readingSessionFiles.set(file, completion);
+          }
+          completion.watchAliases(equivalents);
+          if (!pending.has(completion)) {
+            pending.set(completion, owner);
+            completion.readers.add(reader);
+            state.lossReaders.add(recordLoss);
+            remaining++;
+          }
         }
-      },
-      reject: published.reject,
-    };
-    for (const completion of pending.keys()) {
-      completion.readers.add(reader);
+      }
+      state.resume?.();
     }
+  }
+  join(selectors);
+  if (pending.size > 0) {
     try {
       await waitForUsageCostPublication(published.promise, maxPublicationWaitMs, signal);
     } finally {
@@ -332,8 +340,6 @@ async function flushPendingUsageCostRefresh(
           clearLoss(file);
         }
         completion.detach(reader);
-      }
-      for (const state of watching) {
         state.lossReaders.delete(recordLoss);
       }
       record([...lost]);
@@ -1165,8 +1171,6 @@ async function runQueuedUsageCostRefresh(
                 continue;
               }
               missing.push(file);
-              state.readingSessionFiles.get(file)?.resolve();
-              state.readingSessionFiles.delete(file);
               state.dirtySessionFiles.delete(file);
               state.pendingRebuildRows.delete(file);
             }
@@ -1176,7 +1180,13 @@ async function runQueuedUsageCostRefresh(
           }
           if (missing.length > 0) {
             for (const record of state.lossReaders) {
-              record(missing);
+              record(missing, state);
+            }
+            for (const file of missing) {
+              if (!state.pendingSessionFiles.has(file)) {
+                state.readingSessionFiles.get(file)?.resolve();
+                state.readingSessionFiles.delete(file);
+              }
             }
           }
           if (result === "busy") {
@@ -1207,9 +1217,7 @@ async function runQueuedUsageCostRefresh(
           for (const file of sessionFiles) {
             if (!state.pendingSessionFiles.has(file)) {
               state.dirtySessionFiles.delete(file);
-              state.readingSessionFiles
-                .get(file)
-                ?.resolve(missing.includes(file) ? undefined : file);
+              state.readingSessionFiles.get(file)?.resolve(file);
               state.readingSessionFiles.delete(file);
             }
           }
