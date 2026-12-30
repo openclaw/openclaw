@@ -229,20 +229,18 @@ Three rules apply to every write:
 
 ### Call actions from a Gateway client
 
-- `sessions.github.publish` needs `operator.sessions.write`, `sessionKey` and `idempotencyKey`.
-  You can supply `title`, `body`, `draft` and a publisher `selection`. To update a named PR from
-  the session checkout, use shared publication and pass `pullRequestUrl`. Omit `workspacePath`.
-- `sessions.github.readiness` checks the latest shared publication for `sessionKey`. Pass
-  `requestId` to check a specific request. Use `operator.read` or, where authorized,
-  `operator.sessions.read`.
-- `sessions.github.action` runs the other actions. It takes `sessionKey`, `action`, and the
-  parameters above. `merge` needs `operator.write`. The rest need `operator.sessions.write`.
+Send `sessionKey` and optionally the session's `agentId`.
 
-All three accept an optional `agentId` matching the session. To change a title or description,
-follow [Edit a pull request](#edit-a-pull-request).
+- `sessions.github.publish` requires `operator.sessions.write` and `idempotencyKey`. Optional fields
+  include `title`, `body`, `draft` and publisher `selection`. For shared publication from the session
+  checkout, target an existing PR with `pullRequestUrl`. Omit `workspacePath`.
+- `sessions.github.readiness` checks the latest shared publication unless you specify `requestId`.
+  Use `operator.read` or, where authorized, `operator.sessions.read`.
+- `sessions.github.action` takes `action` and its parameters above. Use `operator.write` for `merge`,
+  `operator.sessions.write` otherwise. See [Edit a pull request](#edit-a-pull-request).
 
-Clients cannot use `create_comment`, `rebase`, `prepare_pr`, `refresh_base`, or `upload_evidence`.
-Only the conversation's agent can, with `github_publish`.
+Clients cannot use `create_comment`, `rebase`, `prepare_pr`, `refresh_base` or `upload_evidence`.
+These require the conversation's agent and `github_publish`.
 
 ### Who can do what
 
@@ -287,8 +285,8 @@ ready for review unless you set `draft: true`.
 
 - Without a `title` or `body`, a new PR uses the branch's first commit. To change them
   later, use `edit`.
-- To update a specific PR, pass `pullRequestUrl`. Only an agent can also pass `workspacePath`
-  to publish local commits. The work must include the PR's current head.
+- To update a PR, pass `pullRequestUrl` and include its current head. Only agents can pass
+  `workspacePath` for local commits.
 - Cloud sessions target the default branch, or the parent repository's default branch
   for a fork.
 - A status of `requested` or `publishing` means the request was accepted. Keep its
@@ -340,9 +338,8 @@ Do not downgrade the Gateway while you work on an imported PR.
 1. Call `edit` with only `pullRequestUrl`, or with no target for the conversation's PR.
 2. Call it again with the returned `headCommit` as `expectedHeadCommit`, the new
    `title` or `body`, and the values you read as `expectedTitle` or `expectedBody`.
-   For a shared publication, pass the returned `publication.requestId` as `requestId`.
-   Omit `requestId` when targeting a PR by URL or worktree association. If you used
-   `pullRequestUrl`, send it again.
+   For shared publications, send `publication.requestId` as `requestId`. Omit `requestId` for
+   worktree associations or explicit URLs. Repeat any `pullRequestUrl`.
 
 Keep the attribution, marker, and footer in the body. Closed PRs are read-only. If
 someone edits the PR on GitHub at the same time, one edit can overwrite the other.
@@ -388,9 +385,9 @@ a PR this conversation did not publish, send `pullRequestUrl` on each call, with
 Do not submit a replacement for a failed or unconfirmed request: the push or PR may have
 succeeded.
 
-1. Call `github_publish` with `action: "readiness"` and the original `requestId`. Without the ID,
-   you may see a newer request. From a Gateway client, pass `sessionKey` and the original `requestId`
-   to `sessions.github.readiness` for a shared publication or `sessions.github.status` for a personal one.
+1. Pass the original `requestId` to `github_publish` with `action: "readiness"` to avoid checking
+   a newer publication. Gateway clients send the original `requestId` and `sessionKey` to
+   `sessions.github.readiness` (shared) or `sessions.github.status` (personal).
 2. Inspect the branch and PR on GitHub.
 3. Fix the reported access, network, or repository problem. The Gateway log has the
    recovery warning, and accounts are in **Settings → Profile → GitHub accounts**.
