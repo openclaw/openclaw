@@ -809,8 +809,12 @@ final class ChatTypingFocusTests: XCTestCase {
         if changesAccount { appModel.enterScreenshotFixtureMode() }
         appModel.gatewayDefaultAgentId = nil
         appModel.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-first-account")
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
         if !changesAccount {
-            let restore = try XCTUnwrap(appModel.beginChatLaunchRestore())
+            let databases = try OpenClawClientDatabases(directoryURL: directory)
+            let restore = ChatLaunchRestore()
+            restore.finish(.init(databases: databases, snapshot: nil, portraits: [:]))
             appModel.finishChatLaunchRestore(restore, within: .seconds(5))
             appModel.apply(.attemptStarted, to: .operator, route: nil)
             XCTAssertFalse(appModel.hasVerifiedChatOfflineRoutingIdentity)

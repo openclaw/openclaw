@@ -331,8 +331,8 @@ struct OpenClawChatComposer: View {
             .onChange(of: self.canEditDraft) { _, canEdit in
                 if !canEdit { self.isFocused = false }
             }
-            .onChange(of: self.isComposerEnabled) { _, isEnabled in
-                if !isEnabled { self.setSlashPanelPresented(false) }
+            .onChange(of: self.isComposerEnabled) { _, _ in
+                self.updateSlashPopoverPresentation()
             }
             .onChange(of: self.isAttachmentInputEnabled) { _, isEnabled in
                 if !isEnabled {
