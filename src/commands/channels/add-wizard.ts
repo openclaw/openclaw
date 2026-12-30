@@ -168,7 +168,7 @@ function resolveSetupGatewayTarget(cfg: OpenClawConfig): SetupGatewayTarget {
     return {
       local: false,
       override,
-      problem: `This CLI could not use the Gateway address in ${override ? "OPENCLAW_GATEWAY_URL" : "gateway.remote.url"}.`,
+      problem: `This CLI could not use the Gateway address in ${override ? "OPENCLAW_GATEWAY_URL" : "gateway.remote.url"}. Correct it first; see https://docs.openclaw.ai/gateway/remote.`,
     };
   }
 }
@@ -180,9 +180,9 @@ function formatSetupGatewayCheck(target: SetupGatewayTarget): string {
   }
   return [
     target.problem,
-    "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there:",
+    "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there, using the same --profile or --container as that Gateway:",
     "openclaw channels status --probe",
-    target.override
+    target.override && !target.problem
       ? "OPENCLAW_GATEWAY_URL is set, so this CLI uses that address. The check may need OPENCLAW_GATEWAY_TOKEN or OPENCLAW_GATEWAY_PASSWORD for that Gateway."
       : undefined,
   ]

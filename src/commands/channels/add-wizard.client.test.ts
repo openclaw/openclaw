@@ -119,7 +119,7 @@ it("does not release WhatsApp linking before the Gateway applies its saved accou
 });
 
 const separateGateway = [
-  "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there:",
+  "This CLI may reach a different Gateway, which reads its own settings. Set up the channel where that Gateway runs, then check it there, using the same --profile or --container as that Gateway:",
   "openclaw channels status --probe",
 ];
 const overrideHint =
@@ -234,7 +234,7 @@ it.each([
     env: { OPENCLAW_GATEWAY_URL: "ws://gateway.example.test:18789" },
   },
 ] as const)(
-  "names $source without a diagnosis when its address is refused",
+  "names $source and the recovery guide, without a credential hint, when its address is refused",
   async ({ source, config, env }) => {
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     vi.stubEnv("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "");
@@ -246,9 +246,8 @@ it.each([
 
       expect(prompter.plain).toHaveBeenCalledWith(
         [
-          `This CLI could not use the Gateway address in ${source}.`,
+          `This CLI could not use the Gateway address in ${source}. Correct it first; see https://docs.openclaw.ai/gateway/remote.`,
           ...separateGateway,
-          ...(source === "OPENCLAW_GATEWAY_URL" ? [overrideHint] : []),
         ].join("\n"),
       );
       expect(prompter.outro).toHaveBeenCalledWith("Channel settings saved on this computer.");
