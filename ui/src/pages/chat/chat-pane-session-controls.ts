@@ -10,7 +10,6 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
 import {
   readSessionMethodAccess,
-  readSessionMethodScopeAccess,
   type SessionMethodAccess,
 } from "../../lib/session-method-access.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -29,7 +28,7 @@ import { projectChatFields } from "./chat-field-projection.ts";
 import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
 import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
-import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
+import { readChatComposeScope, readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { switchChatModel, switchChatSetting } from "./chat-session.ts";
 import { patchChatSessionSettings } from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
@@ -73,12 +72,12 @@ const permissionSelections = new WeakMap<ChatPageHost, Map<string, PermissionSel
 
 export function createChatPaneQueuedEditProps(
   state: ChatPageHost,
-  sessionParticipationBlocked: boolean,
+  queueEditBlocked: boolean,
   canEditFailed: boolean,
 ): Pick<ChatProps, "queuedEdit" | "failedMessageEdit"> {
   const edit = activeQueuedMessageEdit(state);
   const blocked =
-    sessionParticipationBlocked ||
+    queueEditBlocked ||
     (!canEditFailed &&
       edit?.source.sendState === "failed" &&
       shouldRenderQueuedSendInThread(edit.source));
@@ -108,13 +107,7 @@ export function readChatPaneMutationAccess(
       session,
     });
   return {
-    composeScope: readSessionMethodScopeAccess(snapshot.hello?.auth, {
-      method: "chat.send",
-      requiredScope: "operator.write",
-      sessionScope: true,
-      session,
-      sessionAbsent,
-    }),
+    composeScope: readChatComposeScope(snapshot.hello, session, sessionAbsent),
     model: scopedPatchAccess({ model: null }),
     effort: scopedPatchAccess(
       { thinkingLevel: null },

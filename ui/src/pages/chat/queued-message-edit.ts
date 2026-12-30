@@ -208,6 +208,25 @@ export function updateQueuedMessageEdit(
   return true;
 }
 
+export function holdQueuedMessageEdit(
+  host: QueuedMessageEditHost,
+  previous: ChatQueueItem,
+  held: ChatQueueItem,
+): void {
+  anyChatOutboxPaneMatches(host, (pane) => {
+    const edit = activeQueuedMessageEdit(pane);
+    if (!edit || !sameQueuedDeliveryVersion(edit.source, previous)) {
+      return false;
+    }
+    pane.chatQueuedEdit = {
+      ...edit,
+      source: { ...edit.source, sendState: held.sendState, sendError: held.sendError },
+    };
+    publishQueuedMessageEdit(pane);
+    return true;
+  });
+}
+
 export function cancelQueuedMessageEdit(host: QueuedMessageEditHost): boolean {
   if (!activeQueuedMessageEdit(host)) {
     return false;
