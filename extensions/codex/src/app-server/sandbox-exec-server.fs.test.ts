@@ -322,6 +322,42 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     });
     socket.close();
   });
+  it.each(["grant", "primary", "alternate"] as const)(
+    "matches literal directory spellings: %s",
+    async (scenario) => {
+      const readEntries = vi.fn(async () => [{ name: "note", isFile: true, isDirectory: false }]);
+      const socket = await connect({
+        prepareDirectoryListing: async () => ({
+          policyPaths:
+            scenario === "alternate"
+              ? ["/workspace/reports", "/workspace/private"]
+              : scenario === "primary"
+                ? ["/workspace/private"]
+                : ["/workspace/reports"],
+          readEntries,
+        }),
+      });
+      const sandbox = codexFsSandboxContext({
+        entries: [
+          { path: { type: "path", path: uri("reports/") }, access: "read" },
+          { path: { type: "path", path: uri("private/") }, access: "deny" },
+          { path: globPath("/workspace/reports/*"), access: "deny" },
+          ...(scenario === "grant" ? [] : [{ path: specialPath("root"), access: "read" as const }]),
+        ],
+      });
+      const result = fileRpc(socket, "readDirectory", "reports/", { sandbox });
+      if (scenario === "grant") {
+        await expect(result).resolves.toEqual({
+          entries: [{ fileName: "note", isFile: true, isDirectory: false }],
+        });
+      } else {
+        await expect(result).rejects.toThrow("denied read access");
+        expect(readEntries).not.toHaveBeenCalled();
+      }
+      socket.close();
+    },
+  );
+
   it("does not use third-party copy admission to list a directory", async () => {
     const resolvePolicyPaths = vi.fn(async (): Promise<[string]> => ["/workspace/private"]);
     const socket = await connect({

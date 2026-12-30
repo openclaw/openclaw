@@ -155,15 +155,36 @@ export function assertNoExplicitFsSandboxReadDeny(
   }
 }
 
+// A directory URI may end in a slash that the physical lookup removes.
+// Do not extend this equivalence to files or rewrite glob patterns.
+function directoryPath(value: string): string {
+  return value.length > 1 && value.endsWith("/") ? value.slice(0, -1) : value;
+}
+
+export function assertDirectoryReadAccess(
+  policy: ResolvedFsSandboxPolicy,
+  rawPath: string,
+  mode: "required" | "alternate",
+) {
+  const entry = resolveFsAccessEntry(policy, rawPath, true);
+  if (entry?.access === "none" || (!entry && mode === "required")) {
+    throw new Error(`Codex fs sandbox denied read access to ${rawPath}`);
+  }
+}
+
 function resolveFsAccessEntry(
   policy: ResolvedFsSandboxPolicy,
   rawPath: string,
+  directory = false,
 ): { access: FsAccessMode } | undefined {
-  const target = normalizeSandboxAbsolutePath(rawPath, "fs path");
+  const normalized = normalizeSandboxAbsolutePath(rawPath, "fs path");
+  const target = directory ? directoryPath(normalized) : normalized;
   let selected: { specificity: number; rank: number; access: FsAccessMode } | undefined;
   for (const entry of policy.entries) {
     const matches =
-      entry.kind === "path" ? pathContains(entry.path, target) : entry.matcher(target);
+      entry.kind === "path"
+        ? pathContains(directory ? directoryPath(entry.path) : entry.path, target)
+        : entry.matcher(target);
     if (!matches) {
       continue;
     }

@@ -349,3 +349,40 @@ it.runIf(process.platform !== "win32")(
     }
   },
 );
+
+it.each([
+  [
+    "private.example: Host key verification failed.",
+    "SSH host key verification failed. Verify the host fingerprint with the operator before updating known_hosts.",
+  ],
+  [
+    'Load key "/private/key": invalid format\nPermission denied (publickey)',
+    "SSH could not load the private key. Check the configured identity file and key format.",
+  ],
+  [
+    "private.example: Permission denied (publickey)",
+    "SSH authentication failed. Check the sandbox SSH identity and authorized keys.",
+  ],
+])("classifies SSH listing failures at the bridge: %s", async (message, help) => {
+  const sandbox = createSandboxContext({});
+  const fsBridge = createRemoteShellSandboxFsBridge({
+    sandbox,
+    runtime: {
+      remoteWorkspaceDir: SANDBOX_MOUNT,
+      remoteAgentWorkspaceDir: SANDBOX_MOUNT,
+      runRemoteShellScript: async () => {
+        throw new Error(message);
+      },
+    },
+  });
+  const socket = await openSandboxSocket({ ...sandbox, fsBridge });
+  await expect(
+    rpc(socket, "fs/readDirectory", {
+      path: "file:///workspace/reports",
+      sandbox: codexFsSandboxContext({ entries: [{ path: specialPath("root"), access: "read" }] }),
+    }),
+  ).rejects.toMatchObject({
+    message: "Cannot list sandbox directory: /workspace/reports. " + help,
+  });
+  socket.close();
+});

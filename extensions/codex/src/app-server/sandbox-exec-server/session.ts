@@ -6,6 +6,7 @@ import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
 import {
+  assertDirectoryReadAccess,
   assertNoReadOnlyDescendant,
   assertNoExplicitFsSandboxReadDeny,
   assertResolvedFsSandboxAccess,
@@ -545,7 +546,7 @@ export class CodexSandboxExecSession {
     if (!fsSandboxPolicy || fsSandboxPolicy.unrestricted || !bridge.prepareDirectoryListing) {
       return { entries: await this.listDirectoryEntries(filePath, fsSandboxPolicy, signal) };
     }
-    assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
+    assertDirectoryReadAccess(fsSandboxPolicy, filePath, "required");
     try {
       const {
         policyPaths: [primary, ...aliases],
@@ -554,9 +555,9 @@ export class CodexSandboxExecSession {
       if (!primary) {
         throw new Error("Missing directory identity");
       }
-      assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: primary, access: "read" }]);
+      assertDirectoryReadAccess(fsSandboxPolicy, primary, "required");
       for (const alias of aliases) {
-        assertNoExplicitFsSandboxReadDeny(fsSandboxPolicy, alias);
+        assertDirectoryReadAccess(fsSandboxPolicy, alias, "alternate");
       }
       signal.throwIfAborted();
       const entries = await readEntries();
@@ -576,7 +577,13 @@ export class CodexSandboxExecSession {
       }
       const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
       let help = "Check the sandbox connection and directory, then retry.";
-      if (code === "SANDBOX_SSH_AUTH") {
+      if (code === "SANDBOX_SSH_HOST_KEY") {
+        help =
+          "SSH host key verification failed. Verify the host fingerprint with the operator before updating known_hosts.";
+      } else if (code === "SANDBOX_SSH_IDENTITY") {
+        help =
+          "SSH could not load the private key. Check the configured identity file and key format.";
+      } else if (code === "SANDBOX_SSH_AUTH") {
         help = "SSH authentication failed. Check the sandbox SSH identity and authorized keys.";
       } else if (code === "SANDBOX_RUNTIME_UNAVAILABLE") {
         help = "Sandbox runtime unavailable. Start the sandbox and retry.";

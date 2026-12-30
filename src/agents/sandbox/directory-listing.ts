@@ -10,10 +10,24 @@ import type { AdmittedDirectoryEntry } from "./fs-bridge.types.js";
 export function rethrowListingFailure(cause: unknown): never {
   const message = cause instanceof Error ? cause.message : "";
   if (
-    /Permission denied \([^)]*publickey|SSH sandbox failed to load the configured identity|Load key "/i.test(
+    /host key verification failed|remote host identification has changed|no .*host key is known/i.test(
       message,
     )
   ) {
+    throw Object.assign(new Error("SSH host key verification failed", { cause }), {
+      code: "SANDBOX_SSH_HOST_KEY",
+    });
+  }
+  if (
+    /Load key "|SSH sandbox failed to load the configured identity|bad permissions.*private key/i.test(
+      message,
+    )
+  ) {
+    throw Object.assign(new Error("SSH identity could not be loaded", { cause }), {
+      code: "SANDBOX_SSH_IDENTITY",
+    });
+  }
+  if (/Permission denied \([^)]*publickey/i.test(message)) {
     throw Object.assign(new Error("Sandbox SSH authentication failed", { cause }), {
       code: "SANDBOX_SSH_AUTH",
     });
