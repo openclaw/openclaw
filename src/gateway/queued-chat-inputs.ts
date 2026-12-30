@@ -102,7 +102,7 @@ export async function noticeUndeliveredSend(
     (entry.sessionStartedAt !== undefined && entry.sessionStartedAt > send.acceptedAt)
   ) {
     context.logGateway.warn(
-      `Queued message ${send.runId} from ${sourceSessionKey} to ${target.sessionKey} was dropped at restart, and its sending chat no longer exists or was reset.`,
+      `Could not notify the sender of message ${send.runId} because its chat ${sourceSessionKey} no longer exists or was reset.`,
     );
     return;
   }
@@ -124,7 +124,7 @@ export async function noticeUndeliveredSend(
             : {
                 customType: "openclaw.system-note",
                 content: send.unconfirmed
-                  ? `The message this chat sent to ${recipientKey} (runId ${send.runId}) may not have been delivered before the Gateway restarted. Check the other chat before sending it again.`
+                  ? `A message from this chat (runId ${send.runId}) may not have been delivered because the Gateway restarted. Check with the recipient before sending it again.`
                   : `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
                 display: false,
                 details: {

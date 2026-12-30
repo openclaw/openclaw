@@ -171,14 +171,11 @@ async function steerWithTranscriptLifecycle(
       abortSignal?.removeEventListener("abort", onAbort);
       withdrawalSignal?.removeEventListener("abort", onAbort);
       closedSignal?.removeEventListener("abort", onClosed);
-      notifyQueueObserver(() =>
-        onQueueSettled?.(
-          err instanceof EmbeddedSteeringAcceptedUnconfirmedError
-            ? new MessageInjectionAcceptedUnconfirmedError({ cause: err })
-            : err,
-          closedSignal?.reason,
-        ),
-      );
+      const outcome =
+        err instanceof EmbeddedSteeringAcceptedUnconfirmedError
+          ? new MessageInjectionAcceptedUnconfirmedError({ cause: err })
+          : err;
+      notifyQueueObserver(() => onQueueSettled?.(outcome, closedSignal?.reason));
       if (err !== undefined) {
         reject(toErrorObject(err, "Non-Error rejection"));
         return;

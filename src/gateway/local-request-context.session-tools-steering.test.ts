@@ -244,7 +244,9 @@ describe("sessions_send steering", () => {
                 display: false,
                 content: expect.stringContaining("may not have been delivered"),
               });
-              expect(JSON.stringify(notes)).toContain(PARTICIPANT_SHARED);
+              expect(JSON.stringify(notes)).not.toContain(PARTICIPANT_SHARED);
+              expect(JSON.stringify(notes)).toContain("Check with the recipient");
+              expect(JSON.stringify(notes)).toContain("runId participant-delayed-steer");
               expect(JSON.stringify(notes)).not.toContain("Alice's accepted steering");
             });
             return;
