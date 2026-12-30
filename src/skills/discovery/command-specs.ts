@@ -54,6 +54,7 @@ import { isSkillPromptVisible, isSkillUserInvocable } from "./skill-index.js";
 const skillsLogger = createSubsystemLogger("skills");
 const skillCommandDebugOnce = createDedupeCache({ ttlMs: 0, maxSize: 1024 });
 const BUNDLE_COMMAND_MAX_BYTES = 1 * 1024 * 1024;
+const SKILL_COMMAND_DEDUPLICATION_LIMIT = 1000;
 const bundleCommandsLogger = createSubsystemLogger("plugins/bundle-commands");
 
 function listMarkdownFilesRecursive(rootDir: string): string[] {
@@ -92,18 +93,36 @@ function logSkillCommandOnce(
   skillsLogger[level](message, meta);
 }
 
+function formatSkillCommandCandidate(base: string, index: number): string {
+  const suffix = index < SKILL_COMMAND_DEDUPLICATION_LIMIT ? `_${index}` : "_x";
+  return `${base.slice(0, SKILL_COMMAND_MAX_LENGTH - suffix.length)}${suffix}`;
+}
+
 function resolveUniqueSkillCommandName(base: string, used: Set<string>): string {
   if (!used.has(base)) {
     return base;
   }
-  for (let index = 2; index < 1000; index += 1) {
-    const suffix = `_${index}`;
-    const candidate = `${base.slice(0, SKILL_COMMAND_MAX_LENGTH - suffix.length)}${suffix}`;
+  for (let index = 2; index < SKILL_COMMAND_DEDUPLICATION_LIMIT; index += 1) {
+    const candidate = formatSkillCommandCandidate(base, index);
     if (!used.has(candidate)) {
       return candidate;
     }
   }
-  return `${base.slice(0, SKILL_COMMAND_MAX_LENGTH - 2)}_x`;
+  return formatSkillCommandCandidate(base, SKILL_COMMAND_DEDUPLICATION_LIMIT);
+}
+
+function canRecoverNamedBundleCommand(rawName: string, name: string): boolean {
+  if (name === rawName) {
+    return true;
+  }
+  const suffix = name.slice(name.lastIndexOf("_") + 1);
+  const index = suffix === "x" ? SKILL_COMMAND_DEDUPLICATION_LIMIT : Number(suffix);
+  return (
+    Number.isInteger(index) &&
+    index >= 2 &&
+    index <= SKILL_COMMAND_DEDUPLICATION_LIMIT &&
+    formatSkillCommandCandidate(sanitizeSkillCommandName(rawName), index) === name
+  );
 }
 
 type WorkspaceSkillCommandOptions = {
@@ -254,6 +273,11 @@ type BundleCommandInput = {
   sourceFilePath: string;
 };
 
+type PreparedBundleCommands = {
+  inputs: readonly BundleCommandInput[];
+  canonicalPaths: ReadonlyMap<string, string>;
+};
+
 function readBundleCommandSource(filePath: string) {
   let raw: string;
   try {
@@ -287,13 +311,16 @@ function prepareWorkspaceBundleCommands(
   workspaceDir: string,
   skillFilter: readonly string[] | undefined,
   opts?: WorkspaceSkillCommandOptions,
-): BundleCommandInput[] {
+): PreparedBundleCommands {
+  const inputs: BundleCommandInput[] = [];
+  const canonicalPaths = new Map<string, string>();
+  const prepared = { inputs, canonicalPaths };
   if (
     opts?.libraryOnly ||
     skillFilter?.length === 0 ||
     !hasExplicitPluginConfig(opts?.config?.plugins)
   ) {
-    return [];
+    return prepared;
   }
   const registry = loadPluginManifestRegistryForPluginRegistry({
     workspaceDir,
@@ -301,7 +328,6 @@ function prepareWorkspaceBundleCommands(
     includeDisabled: true,
   });
   const normalizedPlugins = normalizePluginsConfig(opts?.config?.plugins);
-  const inputs: BundleCommandInput[] = [];
   const namedCommands: Array<{
     command: ReturnType<typeof readBundleNamedCommands>[number];
     rootDir: string;
@@ -358,7 +384,9 @@ function prepareWorkspaceBundleCommands(
   }
   const parsedSources = new Map<string, { promptTemplate: string; description: string }>();
   for (const input of namedCommands.length > 0 ? inputs : []) {
-    parsedSources.set(canonicalizePath(input.sourceFilePath), {
+    const sourcePath = canonicalizePath(input.sourceFilePath);
+    canonicalPaths.set(input.sourceFilePath, sourcePath);
+    parsedSources.set(sourcePath, {
       promptTemplate: input.promptTemplate,
       description: input.description,
     });
@@ -371,7 +399,8 @@ function prepareWorkspaceBundleCommands(
     ) {
       continue;
     }
-    const sourcePath = canonicalizePath(filePath);
+    const sourcePath = canonicalPaths.get(filePath) ?? canonicalizePath(filePath);
+    canonicalPaths.set(filePath, sourcePath);
     let parsed = parsedSources.get(sourcePath);
     if (!parsed) {
       parsed = readBundleCommandSource(filePath);
@@ -390,14 +419,14 @@ function prepareWorkspaceBundleCommands(
       sourceFilePath: filePath,
     });
   }
-  return inputs;
+  return prepared;
 }
 
 function assembleWorkspaceSkillCommandSpecs(
   workspaceDir: string,
   eligible: SkillEntry[],
   skillFilter: readonly string[] | undefined,
-  bundleInputs: readonly BundleCommandInput[],
+  bundleInputs: PreparedBundleCommands,
   opts?: WorkspaceSkillCommandOptions,
 ): WorkspaceSkillCommandAssembly {
   const used = new Set<string>();
@@ -493,15 +522,16 @@ function assembleWorkspaceSkillCommandSpecs(
     specs.push(spec);
   }
 
-  for (const command of bundleInputs) {
+  for (const command of bundleInputs.inputs) {
     if (command.kind === "named") {
       hasNamedMapCommands = true;
-      const sourcePath = canonicalizePath(command.sourceFilePath);
+      const sourcePath = bundleInputs.canonicalPaths.get(command.sourceFilePath);
       const sameName = specs.find(
         (spec) =>
           spec.skillName === command.name &&
           spec.sourceFilePath &&
-          canonicalizePath(spec.sourceFilePath) === sourcePath,
+          sourcePath &&
+          bundleInputs.canonicalPaths.get(spec.sourceFilePath) === sourcePath,
       );
       if (sameName) {
         sameName.description = command.descriptionOverride ?? sameName.description;
@@ -540,7 +570,10 @@ function assembleWorkspaceSkillCommandSpecs(
       resolveSkillCommandInvocation({
         commandBodyNormalized: `/skill ${name}`,
         skillCommands: specs,
-      })
+      }) ||
+      !bundleInputs.inputs.some(
+        (command) => command.kind === "named" && canRecoverNamedBundleCommand(command.name, name),
+      )
     ) {
       missing.delete(name);
     }

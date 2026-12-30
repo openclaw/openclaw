@@ -249,6 +249,51 @@ describe("Bundle command discovery", () => {
             promptTemplate: "Distinct map: $ARGUMENTS",
           }),
         ]);
+        writeArtifacts(pluginRoot, {
+          ".claude-plugin/plugin.json": {
+            name: "fixture",
+            commands: {
+              triage: { source: "./commands/triage.md" },
+              "triage-2": { source: "./actions/raw-alias.md" },
+            },
+          },
+          "commands/triage.md": "Coalesced triage: $ARGUMENTS",
+          "actions/raw-alias.md": "Raw map alias: $ARGUMENTS",
+        });
+        const rawAlias = await loadNamedCommands(["triage-2"], coalescingWorkspace);
+        expect(rawAlias.map(({ name, skillName }) => [name, skillName])).toEqual([
+          ["triage_2", "triage-2"],
+        ]);
+        expect(
+          expandExplicitSkillReferences({
+            text: "/skill triage-2 login fails",
+            skillCommands: rawAlias,
+          }).body,
+        ).toBe("Raw map alias: login fails");
+        const longName = `${"a".repeat(29)}_bc`;
+        const numberedLongName = `${"a".repeat(29)}__2`;
+        writeArtifacts(coalescingWorkspace, {
+          [`skills/${longName}/SKILL.md`]: markdown(
+            "Long-name workspace skill.",
+            `name: ${longName}`,
+            "description: Long-name workspace skill",
+          ),
+        });
+        writeArtifacts(pluginRoot, {
+          ".claude-plugin/plugin.json": {
+            name: "fixture",
+            commands: { [longName]: { source: "./actions/long-name.md" } },
+          },
+          "actions/long-name.md": "Long-name map: $ARGUMENTS",
+        });
+        const longCommands = await loadNamedCommands([numberedLongName], coalescingWorkspace);
+        expect(longCommands.map(({ name }) => name)).toEqual([numberedLongName]);
+        expect(
+          expandExplicitSkillReferences({
+            text: `/skill ${numberedLongName} login fails`,
+            skillCommands: longCommands,
+          }).body,
+        ).toBe("Long-name map: login fails");
       },
     );
   });

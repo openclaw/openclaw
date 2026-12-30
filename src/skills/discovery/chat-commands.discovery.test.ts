@@ -10,6 +10,7 @@ import { createSkillCommandLoaders } from "../../auto-reply/reply/skill-command-
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import * as workspaceSkillLoader from "../loading/workspace-skill-loader.js";
 import { readWorkspaceSkillSources } from "../loading/workspace-skill-source-reader.js";
 import { resolveWorkspaceSkillSourcePlan } from "../loading/workspace-skill-sources.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
@@ -192,7 +193,7 @@ describe("skill command discovery through workspace loading", () => {
     ).toEqual([other]);
   });
 
-  it("prepares unresolved named commands without repeating node skill reads", async () => {
+  it("skips impossible named-command recovery without repeating node skill reads", async () => {
     const root = tempDirs.make("node-named-command-read-");
     const gateway = path.join(root, "missing-gateway-workspace");
     const remote = path.join(root, "remote");
@@ -203,7 +204,10 @@ describe("skill command discovery through workspace loading", () => {
         ".claude-plugin/plugin.json",
         JSON.stringify({
           name: "named-map-fixture",
-          commands: { triage: { source: "./actions/triage.md" } },
+          commands: {
+            triage: { source: "./actions/triage.md" },
+            node_only: { source: "./actions/triage.md" },
+          },
         }),
       ],
       ["actions/triage.md", "Bundle triage: $ARGUMENTS"],
@@ -235,23 +239,65 @@ describe("skill command discovery through workspace loading", () => {
       expect(accepted[0]?.promptTemplate).toBe("Bundle triage: $ARGUMENTS");
       expect(node.executionRoots).toHaveLength(1);
       node.executionRoots.length = 0;
+      const prepareSelection = workspaceSkillLoader.prepareWorkspaceSkillSelection;
+      const unfilteredSelections = vi.fn();
+      const selections = vi
+        .spyOn(workspaceSkillLoader, "prepareWorkspaceSkillSelection")
+        .mockImplementation(async (...args) => {
+          const selection = await prepareSelection(...args);
+          return {
+            ...selection,
+            prepareUnfiltered: async () => {
+              unfilteredSelections();
+              return selection.prepareUnfiltered();
+            },
+          };
+        });
       const sourceOpens = vi.spyOn(fsSync, "openSync");
       const directoryWalks = vi.spyOn(fsSync, "readdirSync");
       syncBuiltinESMExports();
       try {
-        expect(await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] })).toEqual([]);
-        expect(node.executionRoots).toHaveLength(1);
-        expect({
-          sourceOpens: ["actions/triage.md", "commands/helper.md"].map(
-            (file) =>
-              sourceOpens.mock.calls.filter(([opened]) => opened === path.join(bundle, file))
-                .length,
-          ),
-          directoryWalks: directoryWalks.mock.calls.filter(
-            ([directory]) => directory === path.join(bundle, "commands"),
-          ).length,
-        }).toEqual({ sourceOpens: [1, 1], directoryWalks: 1 });
+        for (const [skill, expected, unfilteredCount] of [
+          ["retired_skill", [], 0],
+          ["node_only_2", ["node_only_2"], 1],
+        ] as const) {
+          selections.mockClear();
+          unfilteredSelections.mockClear();
+          sourceOpens.mockClear();
+          directoryWalks.mockClear();
+          node.executionRoots.length = 0;
+          const commands = await prepareSkillCommandsForAgents({
+            cfg: {
+              ...cfg,
+              agents: { entries: { main: { workspace: gateway, skills: [skill] } } },
+            },
+            agentIds: ["main"],
+          });
+          expect(commands.map(({ name }) => name)).toEqual(expected);
+          if (unfilteredCount === 1) {
+            expect(
+              expandExplicitSkillReferences({
+                text: "/skill node_only_2 login fails",
+                skillCommands: commands,
+              }).body,
+            ).toBe("Bundle triage: login fails");
+          }
+          expect(selections).toHaveBeenCalledOnce();
+          expect(unfilteredSelections).toHaveBeenCalledTimes(unfilteredCount);
+          expect(node.executionRoots).toHaveLength(1);
+          expect({
+            sourceOpens: ["actions/triage.md", "commands/helper.md"].map(
+              (file) =>
+                sourceOpens.mock.calls.filter(([opened]) => opened === path.join(bundle, file))
+                  .length,
+            ),
+            directoryWalks: directoryWalks.mock.calls.filter(
+              ([directory]) => directory === path.join(bundle, "commands"),
+            ).length,
+          }).toEqual({ sourceOpens: [1, 1], directoryWalks: 1 });
+        }
       } finally {
+        selections.mockRestore();
         sourceOpens.mockRestore();
         directoryWalks.mockRestore();
         syncBuiltinESMExports();
