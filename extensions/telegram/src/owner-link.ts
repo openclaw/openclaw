@@ -53,6 +53,7 @@ export async function linkTelegramOwner(params: {
   prompter: WizardPrompter;
 }): Promise<string | undefined> {
   const { token, botUsername, connection, prompter } = params;
+  connection.abortSignal?.throwIfAborted();
   const wanted = await prompter.confirm({
     message: t("wizard.telegram.linkOffer", { bot: botUsername }),
     initialValue: true,
@@ -98,12 +99,14 @@ export async function linkTelegramOwner(params: {
     return { sender };
   };
 
+  connection.abortSignal?.throwIfAborted();
   await showTelegramLink(prompter, url);
   if (!prompter.openUrl) {
     await prompter.note(t("wizard.telegram.linkOpen", { url }), t("wizard.telegram.linkTitle"));
   }
   let sender: ReturnType<typeof readLinkedSender>;
   while (!sender) {
+    connection.abortSignal?.throwIfAborted();
     const answer = await prompter.select<"tapped" | "skip">({
       message: t("wizard.telegram.linkPrompt", { bot: botUsername }),
       options: [
@@ -116,6 +119,7 @@ export async function linkTelegramOwner(params: {
       return undefined;
     }
     const check = await findSender().catch(() => ({ problem: t("wizard.telegram.linkNoReply") }));
+    connection.abortSignal?.throwIfAborted();
     if ("problem" in check) {
       await prompter.note(
         t("wizard.telegram.linkCheckFailed", { reason: check.problem }),
@@ -140,5 +144,6 @@ export async function linkTelegramOwner(params: {
     }),
     initialValue: true,
   });
+  connection.abortSignal?.throwIfAborted();
   return allowed ? sender.id : undefined;
 }

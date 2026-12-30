@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/setup";
 import { withFetchPreconnect } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { telegramSetupPlugin } from "./channel.setup.js";
+import { linkTelegramOwner } from "./owner-link.js";
 import * as probeRuntime from "./probe.js";
 
 vi.mock(import("./probe.js"), async (importOriginal) => ({
@@ -163,6 +164,48 @@ describe("connecting your own Telegram account during setup", () => {
     expect(offsets).toEqual([undefined]);
     expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Telegram DM access warning");
   });
+
+  it.each(["before setup", "during the poll"] as const)(
+    "stops linking without offering a retry when cancelled %s",
+    async (phase) => {
+      const caller = new AbortController();
+      const reason = new Error("Setup cancelled");
+      const wizard = createQueuedWizardPrompter({
+        selectValues: ["tapped", "skip"],
+        confirmValues: [true],
+      });
+      const request = vi.fn(async () => {
+        caller.abort(reason);
+        throw reason;
+      });
+      const fetcher = withFetchPreconnect(request);
+      const transport = vi.spyOn(probeRuntime, "resolveProbeTransport").mockReturnValue({
+        fetch: fetcher,
+        sourceFetch: fetcher,
+        close: async () => {},
+      });
+      try {
+        const started = phase === "during the poll";
+        if (!started) {
+          caller.abort(reason);
+        }
+        await expect(
+          linkTelegramOwner({
+            token: "test-bot",
+            botUsername: "my_bot",
+            connection: { abortSignal: caller.signal },
+            prompter: { ...wizard.prompter, openUrl: vi.fn() },
+          }),
+        ).rejects.toBe(reason);
+        expect(request).toHaveBeenCalledTimes(started ? 1 : 0);
+        expect(wizard.select).toHaveBeenCalledTimes(started ? 1 : 0);
+        expect(wizard.confirm).toHaveBeenCalledTimes(started ? 1 : 0);
+        expect(wizard.note).not.toHaveBeenCalled();
+      } finally {
+        transport.mockRestore();
+      }
+    },
+  );
 
   it("changes no access when the person says it was not them", async () => {
     const { telegram } = await runSetup({
