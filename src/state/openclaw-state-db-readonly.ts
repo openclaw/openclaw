@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync } from "node:fs";
-import { isMainThread } from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import {
   getDatabaseProcessRole,
+  isOneShotCliWorker,
   withEngineStoreAdmission,
 } from "../infra/database-engine/admission-scope.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -373,7 +373,7 @@ function withFreshOpenClawStateDatabaseReadOnly<T>(
   const admit = () =>
     openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
   const role = getDatabaseProcessRole();
-  if (role === "cli-oneshot" || (role === undefined && !isMainThread)) {
+  if (role === "cli-oneshot" || (role === undefined && isOneShotCliWorker())) {
     withStateDatabaseColdAdmission(
       { databasePath: pathname, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
       admit,

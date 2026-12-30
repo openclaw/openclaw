@@ -16,10 +16,19 @@ import { readConfigMachineState } from "./config-machine-state.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
+const thread = vi.hoisted(() => ({ isMainThread: true }));
+vi.mock("node:worker_threads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:worker_threads")>()),
+  get isMainThread() {
+    return thread.isMainThread;
+  },
+}));
+
 const ownerPaths: string[] = [];
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
     vi.restoreAllMocks();
+    thread.isMainThread = true;
     for (const ownerPath of ownerPaths.splice(0)) {
       fs.rmSync(ownerPath, { force: true });
     }
@@ -87,19 +96,29 @@ it("waits for a schema lease while preparing a CLI worker read", async () => {
   });
 });
 
-it("does not block gateway reads on a schema lease", async () => {
-  const { options, databasePath } = await seedClosedState("gateway");
-  publishForeignOwner(databasePath, "schema");
-  const wait = vi.spyOn(Atomics, "wait");
+it.each(["main", "worker"] as const)(
+  "does not block gateway %s reads on a schema lease",
+  async (threadKind) => {
+    const { options, databasePath } = await seedClosedState("gateway");
+    if (threadKind === "worker") {
+      thread.isMainThread = false;
+      vi.mocked(databaseProcess.getDatabaseProcessRole).mockReturnValue(undefined);
+    }
+    const ownerPath = publishForeignOwner(databasePath, "schema");
+    const wait = vi.spyOn(Atomics, "wait").mockImplementation(() => {
+      fs.rmSync(ownerPath);
+      return "ok";
+    });
 
-  expect(() => readConfigMachineState("fixture.mode", options)).toThrow(
-    StateDatabaseAdmissionPendingError,
-  );
-  expect(wait).not.toHaveBeenCalled();
-  await expect(readConfigMachineStateAsync("fixture.mode", options)).rejects.toThrow(
-    StateDatabaseAdmissionPendingError,
-  );
-});
+    expect(() => readConfigMachineState("fixture.mode", options)).toThrow(
+      StateDatabaseAdmissionPendingError,
+    );
+    expect(wait).not.toHaveBeenCalled();
+    await expect(readConfigMachineStateAsync("fixture.mode", options)).rejects.toThrow(
+      StateDatabaseAdmissionPendingError,
+    );
+  },
+);
 
 it("still refuses a read-only state read during offline maintenance without waiting", async () => {
   const { options, databasePath } = await seedClosedState();
