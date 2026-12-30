@@ -54,7 +54,8 @@ function filterDeliveryText(source: string, stages = delivery): string {
 }
 
 function prepareDeliveryText(source: string): string {
-  const text = source.includes("<") ? filterDeliveryText(source, closed) : source;
+  const text =
+    source.includes("<") || source.includes("[") ? filterDeliveryText(source, closed) : source;
   return stripAssistantInternalTraceLines(text, true);
 }
 

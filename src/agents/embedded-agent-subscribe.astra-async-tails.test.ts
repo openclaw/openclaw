@@ -1354,6 +1354,18 @@ it.each<{
   { text: "<final></final>", recover: true, delivered: [answer] },
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
+  {
+    text: "[TOOL_RESULT]\noutput: lookup log\nTool result: OK [/TOOL_RESULT]\nCounter B.",
+    enforce: false,
+    recover: false,
+    delivered: ["Counter B."],
+  },
+  {
+    text: ["~~~~~~md\n~~~", "~~\nAfter\n~~~~~~"],
+    enforce: false,
+    recover: false,
+    delivered: ["~~~~~~md\n~~~\n~~\nAfter\n~~~~~~"],
+  },
   ...[
     '<tool_call>{"query":"internal output"}</tool_call>',
     '[TOOL_RESULT] {"output":"internal output"} [/TOOL_RESULT]',

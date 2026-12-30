@@ -105,11 +105,11 @@ export function replyBlockSeparator(
     return "\n";
   }
   const line = next.split("\n", 1)[0] ?? "";
-  if (scanFenceSpans(state.pendingFenceFragment, state.fence).state.open) {
-    return /^(?:`+|~+)\s*$/.test(line) ? "" : "\n";
-  }
   if (scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open) {
-    return "\n";
+    return next === line && /^(?:`+|~+)$/.test(line) ? "" : "\n";
+  }
+  if (scanFenceSpans(state.pendingFenceFragment, state.fence).state.open) {
+    return "";
   }
   return isMarkdownFenceOpener(line) && startsCompleteFence(remaining?.() ?? next) ? "\n" : "";
 }
