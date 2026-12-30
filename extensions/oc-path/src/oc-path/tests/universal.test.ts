@@ -297,12 +297,39 @@ describe("setOcPath", () => {
     },
   );
 
-  it("keeps a comment above its entry when the separator comma follows the comment", () => {
-    const raw = '{\n  "items": [\n    1\n    /* describes 2 */,\n    2\n  ]\n}\n';
-    const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
-    expect(parseJsoncValue(result.raw).items).toEqual([1, 3, 2]);
-    expect(result.raw).toContain("/* describes 2 */,\n    2\n");
-  });
+  it.each([
+    ["no comment follows the previous entry", "    1", ["    /* describes 2 */,"]],
+    [
+      "a line comment follows the previous entry",
+      "    1 // describes 1",
+      ["    /* describes 2 */,"],
+    ],
+    [
+      "several comments sit above the comma",
+      "    1 /* about 1 */ // describes 1",
+      ["    // describes 2", "    /* more about 2 */ ,"],
+    ],
+  ] as const)(
+    "keeps comments above a separator comma with the next entry when %s",
+    (_name, previous, group) => {
+      const raw = ["{", '  "items": [', previous, ...group, "    2", "  ]", "}", ""].join("\n");
+      const result = edit(parseJsonc(raw), "oc://c.jsonc/items/+1", "3");
+      expect(result.raw).toBe(
+        [
+          "{",
+          '  "items": [',
+          `${previous.replace(/^( {4}1)/, "$1,")}`,
+          "    3",
+          ...group,
+          "    2",
+          "  ]",
+          "}",
+          "",
+        ].join("\n"),
+      );
+      expect(parseJsoncValue(result.raw).items).toEqual([1, 3, 2]);
+    },
+  );
 
   it("inserts after a separator comma on its own line, between the neighbouring comments", () => {
     const raw = '{\n  "items": [\n    1 // describes 1\n    ,\n    // describes 2\n    2\n  ]\n}\n';

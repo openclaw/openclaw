@@ -148,15 +148,19 @@ function leadingCommentStart(raw: string, from: number, lineStart: number): numb
   return insertAt;
 }
 
-function findSeparator(raw: string, from: number): { index: number; lineBreak: boolean } | null {
+function findSeparator(
+  raw: string,
+  from: number,
+): { index: number; lineBreak: boolean; nextGroup?: number } | null {
   const comments = new Map(commentRanges(raw, from));
   let index = from;
   let lineBreak = false;
   let gapBreak = false;
+  let nextGroup: number | undefined;
   for (;;) {
     const char = raw[index];
     if (char === ",") {
-      return { index, lineBreak: lineBreak || gapBreak };
+      return { index, lineBreak: lineBreak || gapBreak, nextGroup };
     }
     if (char === " " || char === "\t" || char === "\r" || char === "\n") {
       gapBreak ||= isLineBreak(char);
@@ -164,10 +168,14 @@ function findSeparator(raw: string, from: number): { index: number; lineBreak: b
       continue;
     }
     const end = comments.get(index);
-    if (end === undefined || gapBreak) {
+    if (end === undefined) {
       return null;
     }
-    lineBreak ||= /[\r\n]/.test(raw.slice(index, end));
+    if (gapBreak) {
+      nextGroup ??= index;
+    } else {
+      lineBreak ||= /[\r\n]/.test(raw.slice(index, end));
+    }
     index = end;
   }
 }
@@ -219,6 +227,13 @@ function insertEntryOnOwnLine(
     const separator = previous ? findSeparator(raw, from) : null;
     if (previous && !separator) {
       return undefined;
+    }
+    if (previous && separator?.nextGroup !== undefined) {
+      const groupLine = lineStartBefore(raw, separator.nextGroup);
+      if (!/^[ \t]*$/.test(raw.slice(groupLine, separator.nextGroup))) {
+        return undefined;
+      }
+      return `${raw.slice(0, from)},${raw.slice(from, groupLine)}${indent}${entry}${eol}${raw.slice(groupLine)}`;
     }
     if (separator?.lineBreak && !/^[ \t]*(?:[\r\n]|$)/.test(raw.slice(separator.index + 1))) {
       let nextComment = separator.index + 1;
