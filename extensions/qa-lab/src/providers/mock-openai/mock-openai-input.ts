@@ -524,8 +524,10 @@ export function readToolTurn(input: ResponsesInputItem[], findPlan?: FindMockToo
   }
   const end = input.lastIndexOf(output);
   const start = taskTurnStart(input, end);
-  const call = start > 0 && findToolCallByCallId(input, readToolOutputCallId(output));
-  if (!call || input.lastIndexOf(call) >= start) {
+  const lastId = readToolOutputCallId(output);
+  const call = start > 0 && findToolCallByCallId(input, lastId);
+  // Only displace a late result when its call predates this prompt or its task retired.
+  if ((!call || input.lastIndexOf(call) >= start) && !findPlan?.(lastId)?.retired) {
     return { output };
   }
 
@@ -544,8 +546,11 @@ export function readToolTurn(input: ResponsesInputItem[], findPlan?: FindMockToo
       }
     } else if (isResponsesToolCallOutput(item)) {
       const id = readToolOutputCallId(item);
+      // An incremental request can omit either call. Match the whole wire ID,
+      // including any item suffix, against the session before trusting an echo.
+      const plan = findPlan?.(id);
       const owner = calls.get(baseCallId(id));
-      if (owner && matchesMockCall(id, owner.call_id, owner.id)) {
+      if (plan ? !plan.retired : owner && matchesMockCall(id, owner.call_id, owner.id)) {
         current = item;
       }
     }
@@ -584,8 +589,7 @@ export function countCurrentToolOutputs(input: ResponsesInputItem[]) {
 }
 
 export function extractToolOutput(input: ResponsesInputItem[]) {
-  const item = findCurrentToolOutput(input);
-  return item ? stringifyFunctionCallOutput(item.output) : "";
+  return stringifyFunctionCallOutput(extractToolOutputValue(input));
 }
 
 export const extractToolOutputValue = (input: ResponsesInputItem[]) =>
@@ -608,7 +612,10 @@ export function hasReceiptError(item: unknown) {
 }
 
 export function extractToolOutputStructuredError(input: ResponsesInputItem[]) {
-  const item = findCurrentToolOutput(input);
+  return readToolOutputStructuredError(findCurrentToolOutput(input));
+}
+
+export function readToolOutputStructuredError(item: ResponsesInputItem | undefined) {
   if (item && hasReceiptError(item)) {
     return true;
   }

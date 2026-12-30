@@ -438,7 +438,7 @@ async function buildResponsesPayload(
     const progress = readRestartCheckpointProgress(input);
     const resumeInputs = [...allInputText.matchAll(new RegExp(QA_RESTART_RESUME_PROMPT_RE, "gu"))]
       .length;
-    const currentControlCallId = extractToolOutputCallId(input);
+    const currentControlCallId = options.completion.toolOutputCallId;
     const latestControlCall = input.findLast(
       (item) => item.name === "exec" || item.name === "wait",
     );
@@ -1630,7 +1630,7 @@ async function buildResponsesPayload(
     options.requestsImage &&
     (!hasCompletedToolOutput ||
       (completedToolName === "image_generate" &&
-        (extractToolOutputStructuredError(input) ?? imageGenerationFailed(toolOutput)) &&
+        (options.completion.toolOutputStructuredError ?? imageGenerationFailed(toolOutput)) &&
         /^retry[.!?]?$/iu.test(
           splitMockConversationContext(extractUserTextAfterLatestToolOutput(input)).current.trim(),
         ))) &&
@@ -1887,9 +1887,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       : undefined;
     const prior = scenarioState.task;
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
-    const toolOutputStructuredError = extractToolOutputStructuredError(input);
-    const toolOutputCallId = extractToolOutputCallId(input);
-    const { echoedPlan, codeModeControlJson } = completion;
+    const { echoedPlan, codeModeControlJson, toolOutputStructuredError, toolOutputCallId } =
+      completion;
     const canonicalWrite =
       completion.writeState === "completed" &&
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);

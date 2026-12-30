@@ -1438,6 +1438,20 @@ describe("qa mock openai server", () => {
           }
         : toolResult(call_id, JSON.stringify(compactionWriteResult.value));
       const marker = "Protocol note: replay unsafe after write.";
+      const late = options("late-read");
+      const root = outputItem(await respondOpenAi(server, compactionPrompt, late));
+      const read = functionCall("read", { path: "before.txt" }, "previous-read");
+      const stale = { ...toolResult("previous-read", "previous task"), is_error: true };
+      const issued = { ...pending, call_id: callIdOf(root, "exec") };
+      const mixed = userInputs(read, compactionPrompt, issued, stale);
+      const poll = findToolCall(await respondOpenAi(server, mixed, late), "wait");
+      expect(findToolCall(await respondOpenAi(server, [issued], late), "wait")).toEqual(poll);
+      const settled = toolResult(`${callIdOf(poll, "wait")}|${String(poll.id)}`, result.output);
+      expect(
+        await openAiReply(server, userInputs(read, compactionPrompt, settled, stale), late),
+      ).toBe(marker);
+      expect((await readDebug(server)).toolOutputCallId).toBe(settled.call_id);
+
       const full = userInputs(compactionPrompt, exec, result);
       expect(await openAiReply(server, full, options("direct"))).toBe(marker);
       expect(await openAiReply(server, [result], options("direct"))).toBe(marker);
@@ -1848,22 +1862,34 @@ describe("qa mock openai server", () => {
     expect(await openAiReply(server, [receipt])).toBe("Protocol note: replay unsafe after write.");
   });
 
-  it.each(["completed", "failed", "pending"])(
-    "keeps a %s write when an earlier read reports last",
-    async (state) => {
+  it.each([
+    ["pending", true, true],
+    ["completed", true, true],
+    ["failed", true, true],
+    ["completed", false, true],
+    ["failed", false, true],
+    ["completed", true, false],
+    ["completed", false, false],
+    ["failed", false, false],
+  ] as const)(
+    "keeps a %s write when an older read reports last (echo write %s, read %s)",
+    async (state, echoWrite, echoRead) => {
       const server = await startMockServer();
       const read = findToolCall(await respondOpenAi(server, reasoningRecoveryPrompt), "read");
       const write = findToolCall(await respondOpenAi(server, compactionPrompt), "write");
-      const late = toolResult(callIdOf(read, "read"), "previous task");
+      const late = {
+        ...toolResult(callIdOf(read, "read"), "previous task"),
+        is_error: state !== "failed",
+      };
       const success = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
       const current =
         state === "failed"
-          ? toolResult(callIdOf(write, "write"), JSON.stringify({ status: "failed" }))
+          ? { ...toolResult(success.call_id, JSON.stringify({ status: "failed" })), is_error: true }
           : success;
       const input = userInputs(
-        read,
+        ...(echoRead ? [read] : []),
         compactionPrompt,
-        write,
+        ...(echoWrite ? [write] : []),
         ...(state === "pending" ? [] : [current]),
         late,
       );
@@ -1871,9 +1897,19 @@ describe("qa mock openai server", () => {
       const result = await respondOpenAi(server, input);
       expectNoTool(result);
       expect(outputText(result)).toBe(state === "completed" ? marker : "");
+      if (state !== "pending") {
+        const debug = await readDebug(server);
+        expectFields(debug, { toolOutputCallId: current.call_id, toolOutput: current.output });
+        expect(debug.toolOutputStructuredError).toBe(state === "failed" ? true : undefined);
+        expect(debug).not.toHaveProperty("plannedToolName");
+      }
       expect(await openAiReply(server, [success])).toBe(state === "failed" ? "" : marker);
-      if (state === "completed") {
+      if (state === "completed" && echoRead) {
         const restored = { client_metadata: { session_id: "restored-write" } };
+        if (!echoWrite) {
+          expect(await openAiReply(server, input, restored)).not.toBe(marker);
+          return;
+        }
         expect(await openAiReply(server, input, restored)).toBe(marker);
         expect(await openAiReply(server, [success], restored)).toBe(marker);
       }

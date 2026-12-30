@@ -31,9 +31,8 @@ import {
   hasToolOutput,
   extractToolOutput,
   stringifyFunctionCallOutput,
-  extractToolOutputValue,
   extractLatestToolOutput,
-  extractToolOutputCallId,
+  readToolOutputStructuredError,
   extractToolOutputStructuredError,
   readToolOutputState,
   findCurrentToolOutput,
@@ -328,13 +327,11 @@ function readScenarioCompletedTool(call: ResponsesInputItem | undefined) {
 
 export function unwrapScenarioCatalogOutput(
   input: ResponsesInputItem[],
-  output = extractToolOutput(input),
-  projection: "details" | "content" = "details",
+  item = findCurrentToolOutput(input),
+  output = stringifyFunctionCallOutput(item?.output),
 ) {
-  const call = findToolCallByCallId(input, extractToolOutputCallId(input));
-  return call?.name === "dispatch_action" &&
-    projection === "details" &&
-    extractToolOutputStructuredError(input) === true
+  const call = findToolCallByCallId(input, readToolOutputCallId(item));
+  return call?.name === "dispatch_action" && readToolOutputStructuredError(item) === true
     ? stringifyScenarioToolOutput({ status: "error" })
     : output;
 }
@@ -364,7 +361,7 @@ export function buildFailedReadScenarioEvents(
           ? JSON.stringify(completion.codeModeControlJson)
           : completion.rawToolOutput,
         true,
-        extractToolOutputStructuredError(input),
+        completion.toolOutputStructuredError,
       );
     }
   }
@@ -540,6 +537,7 @@ function conflictsWithToolPlan(
 
 function readEchoedWaits(
   input: ResponsesInputItem[],
+  output: ResponsesInputItem,
   chain: {
     root: ResponsesInputItem;
     args: NonNullable<ReturnType<typeof readWaitArguments>>;
@@ -549,8 +547,7 @@ function readEchoedWaits(
   const first = input.findIndex(
     (item) => item.name === "exec" && item.call_id === chain.root.call_id,
   );
-  const output = findCurrentToolOutput(input);
-  const end = output ? input.lastIndexOf(output) : -1;
+  const end = input.lastIndexOf(output);
   const waits: MockToolPlan[] = [];
   const seen = new Set([chain.root.call_id]);
   let parent = chain.root;
@@ -645,7 +642,7 @@ export function readScenarioToolCompletion(
     (recordedPlan?.plannedWireToolName === "exec" || isGeneratedCodeModeExecCall(rootCall));
   const codeModeControlJson = hasCodeModeControlOutput
     ? codeModeSurface === "native"
-      ? parseNativeCodeModeOutput(extractToolOutputValue(input))
+      ? parseNativeCodeModeOutput(output?.output)
       : parseCodeModeOutput(rawToolOutput)
     : null;
   const toolOutput =
@@ -653,7 +650,7 @@ export function readScenarioToolCompletion(
       ? stringifyScenarioToolOutput(codeModeControlJson.value)
       : codeModeSurface === "native" && hasCodeModeControlOutput
         ? ""
-        : unwrapScenarioCatalogOutput(input, rawToolOutput);
+        : unwrapScenarioCatalogOutput(input, output, rawToolOutput);
   const linkedTarget = recordedPlan
     ? { name: recordedPlan.plannedToolName, args: recordedPlan.plannedToolArgs }
     : completedTool;
@@ -698,7 +695,8 @@ export function readScenarioToolCompletion(
         }
       : undefined;
   const replay = chain ?? (rootCall && wait?.pending && { root: rootCall, args: wait.pending });
-  const recovered = !plan && echoedPlan && replay ? readEchoedWaits(input, replay) : undefined;
+  const recovered =
+    !plan && echoedPlan && replay && output ? readEchoedWaits(input, output, replay) : undefined;
   const validationPlan = plan ?? (echoedPlan && { ...echoedPlan, ...recovered });
   const completedYields = new Set<string>();
   const conflictingEcho = Boolean(
@@ -711,6 +709,8 @@ export function readScenarioToolCompletion(
   const currentTaskReceipt = plan !== undefined && !plan.retired && !conflictingEcho;
   return {
     rawToolOutput,
+    toolOutputCallId,
+    toolOutputStructuredError: readToolOutputStructuredError(output),
     currentTaskReceipt,
     // A poll may arrive after a different user task starts. Date its result by
     // the original exec or the pending receipt if compaction removed that call.
@@ -728,7 +728,8 @@ export function readScenarioToolCompletion(
                 plan.plannedToolItemId,
               ),
           ))
-        : completedToolCall),
+        : completedToolCall) ??
+      output,
     completedYields,
     hasCodeModeControlOutput,
     codeModeControlJson,
@@ -755,7 +756,7 @@ export function readScenarioToolCompletion(
 }
 
 function readProgressCommandOutput(input: ResponsesInputItem[], command: string, isPoll: boolean) {
-  const text = unwrapScenarioCatalogOutput(input, extractToolOutput(input), "content");
+  const text = extractToolOutput(input);
   const sessionId = !isPoll
     ? /(?:^|\n\n)Command still running \(session ([^,\s]+), pid (?:\d+|n\/a)\)[^\n]* Use process \([^)\n]+\) to control it\.[^\n]*$/u.exec(
         text,
