@@ -514,6 +514,9 @@ describe.each([
   });
 
   if (command.type === "backup.runs") {
+    const pending = () => {
+      throw new StateDatabaseAdmissionPendingError(request.databasePath, "Schema lease pending");
+    };
     it.each(["shared", "host"] as const)(
       "honors an expired CLI admission budget with a %s clock even after a clock rollback",
       async (clock) => {
@@ -523,12 +526,7 @@ describe.each([
         }
         const cliAdmissionDeadlineNs = clock === "host" ? "host" : process.hrtime.bigint() - 1n;
         vi.mocked(Date.now).mockReturnValue(Date.now() - 10_000);
-        freshAdmission.mockImplementationOnce(() => {
-          throw new StateDatabaseAdmissionPendingError(
-            request.databasePath,
-            "Schema lease pending",
-          );
-        });
+        freshAdmission.mockImplementation(pending);
         const reply = await mock.handler(
           {
             ...request,
@@ -540,7 +538,7 @@ describe.each([
         );
 
         expect(reply).toMatchObject({ ok: false, message: "Schema lease pending" });
-        expect(freshAdmission).toHaveBeenCalledOnce();
+        expect(freshAdmission).toHaveBeenCalledTimes(clock === "host" ? 2 : 1);
         expect(mock.open).not.toHaveBeenCalled();
         expect(consumed).toHaveBeenCalledTimes(clock === "host" ? 1 : 0);
       },
@@ -556,9 +554,6 @@ describe.each([
           return { input: 100_000_000n, consumed };
         })
         .mockResolvedValueOnce({ input: 90_000_000n, consumed });
-      const pending = () => {
-        throw new StateDatabaseAdmissionPendingError(request.databasePath, "Schema lease pending");
-      };
       freshAdmission.mockImplementationOnce(pending).mockImplementationOnce(pending);
 
       const reply = await mock.handler(
@@ -569,6 +564,21 @@ describe.each([
       expect(reply).toMatchObject({ ok: true, type: command.type });
       expect(freshAdmission).toHaveBeenCalledTimes(3);
       expect(consumed).toHaveBeenCalledTimes(2);
+    });
+
+    it("admits a lease released before the caller reports an expired deadline", async () => {
+      const consumed = vi.fn();
+      vi.mocked(channel.request).mockResolvedValueOnce({ input: 0n, consumed });
+      freshAdmission.mockImplementationOnce(pending);
+
+      const reply = await mock.handler(
+        { ...request, command, checkFreshAdmission: true, cliAdmissionDeadlineNs: "host" },
+        channel,
+      );
+
+      expect(reply).toMatchObject({ ok: true, type: command.type });
+      expect(freshAdmission).toHaveBeenCalledTimes(2);
+      expect(consumed).toHaveBeenCalledOnce();
     });
 
     it("checks the filesystem policy once while loading a registered handler", async () => {

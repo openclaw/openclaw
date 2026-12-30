@@ -166,17 +166,16 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             },
             true,
           );
+        const admit = (busyTimeoutMs: number) =>
+          withStateDatabaseColdAdmission(
+            { databasePath: input.databasePath, busyTimeoutMs },
+            checkFresh,
+          );
         const deadline = input.cliAdmissionDeadlineNs;
         let retryUntil = deadline === "host" ? 0n : deadline;
         for (;;) {
           try {
-            withStateDatabaseColdAdmission(
-              {
-                databasePath: input.databasePath,
-                busyTimeoutMs: remainingStateReadAdmissionMs(retryUntil),
-              },
-              checkFresh,
-            );
+            admit(remainingStateReadAdmissionMs(retryUntil));
             break;
           } catch (error) {
             if (
@@ -190,8 +189,12 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             const requestedAt = process.hrtime.bigint();
             const response = await channel.request(CLI_ADMISSION_BUDGET_REQUEST);
             response.consumed();
-            if (typeof response.input !== "bigint" || response.input <= 0n) {
+            if (typeof response.input !== "bigint") {
               throw error;
+            }
+            if (response.input <= 0n) {
+              admit(0);
+              break;
             }
             retryUntil = requestedAt + response.input;
           }
