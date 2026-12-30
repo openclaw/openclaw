@@ -208,9 +208,6 @@ export function createSqliteReadOnlyWorkerPool(
         slot = leastQueued(reserved);
       }
       slot ??= usable.find((candidate) => candidate.queued === 0);
-      if (!slot && pressure) {
-        slot = leastQueued(usable);
-      }
       if (!slot) {
         const batch = pressureBatchFor(launch);
         if (batch !== undefined) {

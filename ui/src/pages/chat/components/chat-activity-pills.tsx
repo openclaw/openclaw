@@ -8,6 +8,7 @@ import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { observeScrollState } from "../../../components/scroll-state-observer.ts";
 import { progressCardPresentation } from "../../../components/session-progress-card.ts";
 import { BrandIcon, Icon, type IconName } from "../../../components/solid/icon.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerGitHubEnglish } from "../../../i18n/locales/en-github.ts";
@@ -21,8 +22,8 @@ import type { GitHubPublicationView } from "../../../lib/sessions/github-publica
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
-import { chatPullRequestId, publicationPullRequestTarget } from "./chat-pull-requests.ts";
 import "./chat-activity-pills.css";
+import { chatPullRequestId, publicationPullRequestTarget } from "./chat-pull-requests.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
@@ -61,7 +62,9 @@ function ActivityGlyph(props: { name: Glyph }) {
   return (
     <Show
       when={props.name !== "running" && props.name !== "spinner"}
-      fallback={<span class={`activity-pill__spinner activity-pill__spinner--${props.name}`} />}
+      fallback={
+        <span class={`spinner-art activity-pill__spinner activity-pill__spinner--${props.name}`} />
+      }
     >
       <Show when={props.name !== "github"} fallback={<BrandIcon name="github" />}>
         <Show
@@ -445,6 +448,7 @@ function ActivityPill(props: {
       </Show>
       <span ref={labelRef} class={["activity-pill__label", { "text-shimmer": props.view.shine }]}>
         {props.view.label}
+        <ShimmerLight active={Boolean(props.view.shine)} text={props.view.label} />
       </span>
       <Show when={props.view.count}>
         {(count) => <span class="activity-pill__count">{count()}</span>}

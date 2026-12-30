@@ -279,6 +279,11 @@ export async function prepareEmbeddedRunTransport(input: {
       provider,
       modelId,
       profileIds: profileCandidates.filter((id): id is string => Boolean(id)),
+      authAliasLookupParams: {
+        config: params.config,
+        workspaceDir: input.workspaceDir,
+        metadataSnapshot: pluginMetadataSnapshot,
+      },
     });
   const forwardedPluginHarnessProfileId = pluginHarnessOwnsTransport
     ? activePreparedAuthPlan.forwardedAuthProfileId

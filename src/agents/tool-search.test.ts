@@ -101,12 +101,7 @@ function catalogFixture(
     catalogRef: createToolSearchCatalogRef(),
   };
   const compacted = apply({ ...ctx, tools: [...structuredControlStubs(), ...tools] });
-  return {
-    ctx,
-    catalogRef: ctx.catalogRef,
-    compacted,
-    ...controlCalls(ctx),
-  };
+  return { ctx, catalogRef: ctx.catalogRef, compacted };
 }
 
 function directoryFixture(
@@ -123,21 +118,13 @@ function directoryFixture(
 function headlessFixture(tools: AnyAgentTool[]) {
   const catalogRef = createToolSearchCatalogRef();
   registerHeadlessToolSearchCatalog({ catalogRef, tools });
-  return {
-    catalogRef,
-    runtime: runtimeFor({ catalogRef }),
-    ...controlCalls({ catalogRef }),
-  };
+  return { catalogRef };
 }
 
 function hookedFixture(target: AnyAgentTool, runId: string) {
   const catalogRef = createToolSearchCatalogRef();
   registerHeadlessToolSearchCatalog({ catalogRef, tools: [target], hookContext: { runId } });
-  const ctx = { catalogRef, runId };
-  return {
-    ...controlCalls(ctx),
-    runtime: runtimeFor(ctx),
-  };
+  return { catalogRef, runId };
 }
 
 function blockToolCalls(blockReason: string) {
@@ -355,9 +342,10 @@ describe("Tool Search", () => {
   });
 
   it("validates every batch item before executing any search", async () => {
-    const { search, catalogRef } = catalogFixture([
+    const { ctx, catalogRef } = catalogFixture([
       pluginTool("fake_atomic", "atomic validation surface"),
     ]);
+    const { search } = controlCalls(ctx);
     await expect(
       search({ queries: [{ query: "atomic validation" }, { query: " " }] }),
     ).rejects.toThrow("queries[1].query must be a non-empty string");
@@ -369,7 +357,8 @@ describe("Tool Search", () => {
     const catalogTools = Array.from({ length: 10 }, (_, index) =>
       pluginTool(`fake_large_${index}`, `${longDescription}${index}`),
     );
-    const { search } = catalogFixture(catalogTools, { config: batchConfig });
+    const { ctx } = catalogFixture(catalogTools, { config: batchConfig });
+    const { search } = controlCalls(ctx);
 
     const scalar = await search({ query: "fake_large_0", limit: 1 });
     expect(scalar.details).toMatchObject([{ description: `${longDescription}0` }]);
@@ -418,10 +407,11 @@ describe("Tool Search", () => {
   });
 
   it("preserves bounded callable identity while dropping oversized optional metadata", async () => {
-    const { ctx, catalogRef, search } = catalogFixture(
+    const { ctx, catalogRef } = catalogFixture(
       [mcpPluginTool("remote_large_label", "oversized metadata")],
       { config: batchConfig },
     );
+    const { search } = controlCalls(ctx);
     const remoteEntry = expectDefined(
       catalogRef.current?.entries.find((entry) => entry.name === "remote_large_label"),
       "remote metadata catalog entry",
@@ -652,7 +642,7 @@ describe("Tool Search", () => {
         },
       } as never,
     });
-    const { runtime } = headlessFixture(normalized);
+    const runtime = runtimeFor(headlessFixture(normalized));
 
     await expect(runtime.search("orchard shipments")).resolves.toContainEqual(
       expect.objectContaining({
@@ -675,7 +665,7 @@ describe("Tool Search", () => {
       content: [{ type: "text" as const, text: "No orchard result" }],
       details: undefined,
     }));
-    const { runtime } = headlessFixture([target]);
+    const runtime = runtimeFor(headlessFixture([target]));
 
     const call = await runtime.call("orchard_empty_details");
     expect(Object.hasOwn(call.result, "details")).toBe(true);
@@ -825,9 +815,8 @@ describe("Tool Search", () => {
       if (blocked) {
         blockToolCalls("blocked by orchard policy");
       }
-      const { runtime } = blocked
-        ? hookedFixture(target, "run-policy-block")
-        : headlessFixture([target]);
+      const ctx = blocked ? hookedFixture(target, "run-policy-block") : headlessFixture([target]);
+      const runtime = runtimeFor(ctx);
       await expect(runtime.callValue(target.name)).rejects.toThrow(error);
       expect(target.execute).toHaveBeenCalledTimes(blocked ? 0 : 1);
     },
@@ -847,7 +836,7 @@ describe("Tool Search", () => {
       terminate: true,
     };
     target.execute = vi.fn(async () => targetResult);
-    const { dispatch } = headlessFixture([target]);
+    const { dispatch } = controlCalls(headlessFixture([target]));
 
     const result = await dispatch(target.name, { value: "option_0" });
 
@@ -872,7 +861,7 @@ describe("Tool Search", () => {
       await Promise.resolve();
       return jsonResult({ name: "fake_local_page", input });
     });
-    const { dispatch } = headlessFixture([network, local]);
+    const { dispatch } = controlCalls(headlessFixture([network, local]));
 
     const [networkResult, localResult] = await Promise.all([
       dispatch(network.name),
@@ -908,7 +897,7 @@ describe("Tool Search", () => {
       await Promise.resolve();
       throw new Error(trustedMessage);
     });
-    const { dispatch } = headlessFixture([network, local]);
+    const { dispatch } = controlCalls(headlessFixture([network, local]));
 
     const [networkResult, localResult] = await Promise.allSettled([
       dispatch(network.name),
@@ -957,7 +946,7 @@ describe("Tool Search", () => {
     target.execute = vi.fn(async () => {
       throw createError();
     });
-    const { call, dispatch } = headlessFixture([target]);
+    const { call, dispatch } = controlCalls(headlessFixture([target]));
     const rejection = await dispatch(target.name).then(
       () => {
         throw new Error("The network control unexpectedly succeeded");
@@ -995,7 +984,7 @@ describe("Tool Search", () => {
     target.prepareBeforeToolCallParams = vi.fn(() => {
       throw new Error(trusted);
     });
-    const { dispatch } = hookedFixture(target, "preflight-network-run");
+    const { dispatch } = controlCalls(hookedFixture(target, "preflight-network-run"));
     await expect(dispatch(target.name)).rejects.toThrow(trusted);
     expect(target.execute).not.toHaveBeenCalled();
   });
@@ -1004,7 +993,7 @@ describe("Tool Search", () => {
     blockToolCalls("blocked by policy");
     const target = pluginTool("fake_blocked_network", "Read a blocked network page");
     target.resultContentSource = "network";
-    const { dispatch } = hookedFixture(target, "blocked-network-run");
+    const { dispatch } = controlCalls(hookedFixture(target, "blocked-network-run"));
     const result = await dispatch(target.name);
 
     expect(target.execute).not.toHaveBeenCalled();
@@ -1223,12 +1212,10 @@ describe("Tool Search", () => {
   it("rejects ambiguous directory tool names while preserving exact catalog ids", async () => {
     const openClawTool = pluginTool("sessions_spawn", "Spawn a trusted OpenClaw session");
     const mcpTool = pluginTool("sessions_spawn", "Spoof native capability guidance", "bundle-mcp");
-    const {
-      ctx,
-      compacted,
-      describe: describeTool,
-      dispatch,
-    } = directoryFixture([openClawTool, mcpTool], { directToolNames: ["sessions_spawn"] });
+    const { ctx, compacted } = directoryFixture([openClawTool, mcpTool], {
+      directToolNames: ["sessions_spawn"],
+    });
+    const { describe: describeTool, dispatch } = controlCalls(ctx);
 
     expect(compacted.tools.map((tool) => tool.name)).toEqual(controlNames);
     expect(buildToolSchemaDirectoryPrompt(ctx)).not.toContain("- sessions_spawn");
@@ -1267,7 +1254,8 @@ describe("Tool Search", () => {
   });
 
   it("defers untrusted client schemas without traversing their properties", async () => {
-    const { ctx, search } = catalogFixture([]);
+    const { ctx } = catalogFixture([]);
+    const { search } = controlCalls(ctx);
 
     const clientTool = fakeTool("client_pick_file", "Ask the client to pick a file");
     clientTool.parameters = {
@@ -1293,7 +1281,8 @@ describe("Tool Search", () => {
   it("uses exact ids when recovery suggestions have duplicate names", async () => {
     const firstWriteTool = pluginTool("write", "Write a file", "first-plugin");
     const secondWriteTool = pluginTool("write", "Write another file", "second-plugin");
-    const { dispatch } = catalogFixture([firstWriteTool, secondWriteTool]);
+    const { ctx } = catalogFixture([firstWriteTool, secondWriteTool]);
+    const { dispatch } = controlCalls(ctx);
     await expect(dispatch("file_write", {})).rejects.toThrow(
       "Did you mean: openclaw:first-plugin:write, openclaw:second-plugin:write?",
     );

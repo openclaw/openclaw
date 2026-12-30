@@ -395,6 +395,26 @@ struct ChatTranscriptTypographyTests {
         }
     }
 
+    @Test func `link color is searched once per mode until the accent changes`() {
+        var links = OpenClawChatTheme.MessageLinks()
+        var searches = 0
+        func link(_ scheme: ColorScheme, _ accent: Color?, finds result: Color) -> Color {
+            links.link(in: scheme, accent: accent) {
+                searches += 1
+                return result
+            }
+        }
+
+        #expect(link(.light, .blue, finds: .red) == .red)
+        #expect(link(.dark, .blue, finds: .green) == .green)
+        #expect(link(.light, .blue, finds: .black) == .red)
+        #expect(link(.dark, .blue, finds: .black) == .green)
+        #expect(searches == 2)
+        #expect(link(.light, nil, finds: .orange) == .orange)
+        #expect(link(.dark, .blue, finds: .black) == .green)
+        #expect(searches == 3)
+    }
+
     @Test func `link color stays readable for every accent`() {
         for hex in [
             0xFF5C5C,

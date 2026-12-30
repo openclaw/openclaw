@@ -55,13 +55,18 @@ use `streaming.block.enabled` for that. Two channels differ:
 
 All five support `off`, `partial`, `block`, and `progress`.
 
-Preview size keys, under `channels.<channel>.streaming.preview.chunk`:
+Discord preview size keys, under `channels.discord.streaming.preview.chunk`:
 
 | Key               | Default                                        |
 | ----------------- | ---------------------------------------------- |
 | `minChars`        | `200`                                          |
 | `maxChars`        | `800`, limited by the channel `textChunkLimit` |
 | `breakPreference` | `"paragraph"`                                  |
+
+Telegram block previews rotate at the selected chunk object’s `maxChars`;
+`minChars` and `breakPreference` do not control rotation. An account’s chunk object
+replaces the channel object, so include `maxChars` there to keep a custom maximum.
+Mattermost, Slack, and MS Teams do not use `streaming.preview.chunk` sizes.
 
 <a id="runtime-behavior" />
 
@@ -145,8 +150,10 @@ This example shows tool progress in Telegram without command text:
 }
 ```
 
-The same keys work for `channels.discord`, `channels.matrix`, `channels.mattermost`,
-`channels.msteams`, and Slack.
+The same progress keys work for `channels.discord`, `channels.matrix`,
+`channels.mattermost`, `channels.msteams`, and Slack. On Matrix, use
+`streaming.progress.commandText` for command text in partial and progress previews;
+`streaming.preview.commandText` is not supported in the channel configuration.
 
 ## Progress draft rendering
 

@@ -29,10 +29,48 @@ extension EnvironmentValues {
     @Entry var openClawChatDrawerTrailingInset: CGFloat?
 }
 
+private struct ChatUncoveredAction: ViewModifier {
+    @OpenClawChatObscured private var isObscured
+    let isReady: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: self.isReady && !self.isObscured, initial: true) { _, canAct in
+            if canAct { self.action() }
+        }
+    }
+}
+
+@MainActor
+struct ChatDesktopPresentations {
+    private var shown = Set<OpenClawQuestionDesktopHandoff>()
+
+    func automatic(in model: OpenClawChatViewModel) -> OpenClawQuestionDesktopHandoff? {
+        // A submitting card is still active. A later card can become pending
+        // again on failure, but it must not jump the queue after Back.
+        guard let first = model.activeDesktopHandoffs.first,
+              first == model.pendingDesktopHandoffs.first, !self.shown.contains(first)
+        else { return nil }
+        return first
+    }
+
+    mutating func record(_ handoff: OpenClawQuestionDesktopHandoff, cards: [OpenClawQuestionCardModel]) {
+        // A reconnect can suspend a handoff without resolving its card. Remember
+        // both manual and automatic opens until the corresponding request ends.
+        let unresolved = Set(cards.filter { [.pending, .submitting].contains($0.status()) }.map(\.id))
+        self.shown = self.shown.filter { unresolved.contains($0.requestID) && $0.id != handoff.id }
+        self.shown.insert(handoff)
+    }
+
+    mutating func interrupt(_ handoff: OpenClawQuestionDesktopHandoff) {
+        self.shown.remove(handoff)
+    }
+}
+
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openClawChatIsObscured) private var isChatObscured
+    @OpenClawChatObscured private var isChatObscured
     @Environment(\.openClawChatDrawerTrailingInset) private var drawerTrailingInset
     @Environment(\.openClawChatArtifactStage) private var artifactStage
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -68,7 +106,7 @@ struct ChatProTab: View {
     @State private var desktopHandoff: OpenClawQuestionDesktopHandoff?
     @State private var desktopOwnerID: UUID?
     @State private var desktopCommand: NodeAppModel.DesktopCommandPresentation?
-    @State private var lastAutomaticallyPresentedDesktop: OpenClawQuestionDesktopHandoff?
+    @State private var desktopPresentations = ChatDesktopPresentations()
     @State private var showsQuestionDesktop = false
     @State private var isChatVisible = false
     @State private var compactToolbarInset: CGFloat = 0
@@ -167,7 +205,7 @@ struct ChatProTab: View {
             ZStack(alignment: .top) {
                 self.content
                     .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
-                    .environment(\.openClawChatIsObscured, self.isChatObscured || self.isQuestionDesktopVisible)
+                    .transformEnvironment(\.openClawChatIsObscured) { $0 = $0 || self.isQuestionDesktopVisible }
                     .accessibilityHidden(self.isQuestionDesktopVisible)
                 self.questionDesktop
             }
@@ -202,14 +240,11 @@ struct ChatProTab: View {
                 self.hasOpenedVideoCall = false
             }
         }
-        .onAppear {
-            self.isChatVisible = true
-            self.presentPendingDesktopIfNeeded()
-        }
+        .onAppear { self.isChatVisible = true }
         .onDisappear { self.isChatVisible = false }
         .onChange(of: self.viewModel?.activeDesktopHandoffs ?? [], initial: true) { _, handoffs in
             if let desktopHandoff, !handoffs.contains(desktopHandoff) {
-                if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = nil }
+                if self.showsQuestionDesktop { self.desktopPresentations.interrupt(desktopHandoff) }
                 self.desktopHandoff = nil
                 self.hideQuestionDesktop()
             }
@@ -242,9 +277,9 @@ struct ChatProTab: View {
         .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
             self.onDesktopVisibilityChange?(isVisible)
         }
-        .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
-            if canPresent { self.presentPendingDesktopIfNeeded() }
-        }
+        .modifier(ChatUncoveredAction(isReady: self.automaticDesktopHandoff != nil) {
+            self.presentPendingDesktopIfNeeded()
+        })
         .task {
             if self.speech == nil {
                 let gateway = self.appModel.operatorSession
@@ -274,12 +309,24 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.showsQuestionDesktop && self.hasCurrentQuestionDesktop
     }
 
-    private var pendingDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
-        self.viewModel?.pendingDesktopHandoffs ?? []
+    private var eligibleDesktopModel: OpenClawChatViewModel? {
+        guard self.isReadyForQuestionDesktop, let model = self.viewModel,
+              self.appModel.chatPresentation.isCurrent(appModel: self.appModel)
+        else { return nil }
+        return model
+    }
+
+    private var automaticDesktopHandoff: OpenClawQuestionDesktopHandoff? {
+        guard let model = self.eligibleDesktopModel else { return nil }
+        return self.desktopPresentations.automatic(in: model)
     }
 
     private var canPresentQuestionDesktop: Bool {
-        self.isCurrentRoute && self.isChatVisible && !self.isChatObscured &&
+        !self.isChatObscured && self.isReadyForQuestionDesktop
+    }
+
+    private var isReadyForQuestionDesktop: Bool {
+        self.isCurrentRoute && self.isChatVisible &&
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
             !self.showsPeople && !self.showsShare && !self.showsVideoCall &&
@@ -290,24 +337,27 @@ struct ChatProTab: View {
         self.desktopCommand = nil
         self.desktopHandoff = nil
         self.hideQuestionDesktop()
-        self.lastAutomaticallyPresentedDesktop = nil
+        self.desktopPresentations = ChatDesktopPresentations()
         self.presentPendingDesktopIfNeeded()
     }
 
     private func presentPendingDesktopIfNeeded() {
-        guard self.canPresentQuestionDesktop, !self.isQuestionDesktopVisible,
-              let handoff = self.pendingDesktopHandoffs.first,
-              handoff != self.lastAutomaticallyPresentedDesktop
+        guard !self.isChatObscured, !self.isQuestionDesktopVisible,
+              let handoff = self.automaticDesktopHandoff
         else { return }
-        self.openQuestionDesktop(handoff)
-        if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = handoff }
+        self.showQuestionDesktop(handoff)
     }
 
     private func openQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
-        guard self.canPresentQuestionDesktop,
-              self.appModel.chatPresentation.isCurrent(appModel: self.appModel),
-              self.pendingDesktopHandoffs.contains(handoff)
+        guard !self.isChatObscured,
+              self.eligibleDesktopModel?.pendingDesktopHandoffs.contains(handoff) == true
         else { return }
+        self.showQuestionDesktop(handoff)
+    }
+
+    private func showQuestionDesktop(_ handoff: OpenClawQuestionDesktopHandoff) {
+        // An expired command may leave the visibility flag set. Record only accepted opens.
+        self.desktopPresentations.record(handoff, cards: self.viewModel?.visibleQuestionCards ?? [])
         self.desktopCommand = nil
         self.desktopHandoff = handoff
         self.desktopOwnerID = self.appModel.chatPresentation.presentationID
@@ -806,6 +856,7 @@ struct ChatProTab: View {
                     ? self.appModel.chatPresentation.presentationAgentID : self.currentAgentID),
                 assistantAvatarText: self.agentBadge,
                 assistantAvatarTint: OpenClawBrand.accent,
+                assistantAvatarImage: self.agentAvatarImage,
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
@@ -1232,7 +1283,8 @@ struct ChatProTab: View {
             },
             // Sharing needs someone to share with: a Gateway several people sign in to.
             share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil,
-            sideChat: self.openSideChat)
+            sideChat: self.openSideChat,
+            sideRail: self.headerSidebarAction?.sideRail)
     }
 
     /// Chat follows the operator session; buildChat reports connected only when it can serve chat.

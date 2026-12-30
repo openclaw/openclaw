@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import fs, { type BigIntStats } from "node:fs";
-import { hasErrnoCode } from "./errno.js";
+import { ignoreMissingPath } from "./errno.js";
 
 const suffixes = ["", "-wal", "-journal"] as const;
 
@@ -12,10 +12,7 @@ function stat(pathname: string): BigIntStats | undefined {
     }
     return value;
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
+    return ignoreMissingPath(error);
   }
 }
 
@@ -43,10 +40,7 @@ export function readSqliteSourceContentVersionInProcess(pathname: string): strin
     try {
       descriptor = fs.openSync(canonical + suffix, "r");
     } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) {
-        return undefined;
-      }
-      throw error;
+      return ignoreMissingPath(error);
     }
     try {
       if (identity(fs.fstatSync(descriptor, { bigint: true })) !== identity(expected)) {

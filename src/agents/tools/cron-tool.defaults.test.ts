@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   callGatewayMock,
@@ -112,5 +112,89 @@ it("does not grant a configured default outside the creator's executable surface
       { ...creator, creatorToolAllowlist: ["execute_code"] },
     ),
   ).rejects.toThrow('Requested automation tool "read" cannot be carried');
+  expect(callGatewayMock).not.toHaveBeenCalled();
+});
+
+it.each(["add", "update"] as const)(
+  "names an unavailable native tool on %s without complete MCP capture",
+  async (action) => {
+    await expect(
+      executeCron(
+        { action, id: "routine", job: job(["read", "exec", "process"]) },
+        {
+          creatorToolAllowlist: [
+            { name: "read" },
+            {
+              name: "exec",
+              aliasName: "gateway_exec",
+              execTarget: { host: "gateway", ask: "always" },
+            },
+          ],
+          creatorToolAllowlistCaptureRef: {},
+        },
+      ),
+    ).rejects.toThrow('Requested automation tool "process" cannot be carried');
+    expect(callGatewayMock).not.toHaveBeenCalled();
+  },
+);
+
+describe.each(["add", "update"] as const)("stream %s authority", (action) => {
+  it.each([
+    {
+      toolsAllow: ["read", "exec", "process"],
+      reason: 'Requested automation tool "process" cannot be carried',
+    },
+    { toolsAllow: ["read", "exec"], reason: "Configured MCP authority is unavailable" },
+    { toolsAllow: ["process", "notes__read"], reason: "Configured MCP authority is unavailable" },
+  ])("checks the selection before saving $toolsAllow", async ({ toolsAllow, reason }) => {
+    if (action === "update") {
+      callGatewayMock.mockResolvedValueOnce(job(["read"]));
+    }
+    const schedule = { kind: "stream", command: ["node", "events.mjs"] };
+    await expect(
+      executeCron(
+        { action, id: "routine", job: { ...job(toolsAllow), schedule } },
+        { creatorToolAllowlist: ["read", "exec"], creatorToolAllowlistCaptureRef: {} },
+      ),
+    ).rejects.toThrow(reason);
+    expect(callGatewayMock).toHaveBeenCalledTimes(action === "update" ? 1 : 0);
+    if (action === "update") {
+      expect(readGatewayCall().method).toBe("cron.get");
+    }
+  });
+});
+
+describe.each([
+  { name: "process", tools: [{ name: "notes_lookup", pluginId: "process" }] },
+  { name: "write", tools: ["apply_patch"] },
+  { name: "read", tools: ["skills_read"] },
+])("indirect creator match for $name", ({ name, tools }) => {
+  it.each(["add", "update"] as const)("requires creator authority on %s", async (action) => {
+    if (action === "update") {
+      callGatewayMock.mockResolvedValueOnce(job(["read"]));
+    }
+    await expect(
+      executeCron(
+        { action, id: "routine", job: job([name]) },
+        { creatorToolAllowlist: tools, creatorToolAllowlistCaptureRef: {} },
+      ),
+    ).rejects.toThrow("Configured MCP authority is unavailable");
+    expect(callGatewayMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: `cron.${action}` }),
+      expect.anything(),
+    );
+  });
+});
+
+it.each([
+  { tools: undefined, requested: ["process"] },
+  { tools: ["read"], requested: ["read", "notes__read"] },
+])("still requires creator authority for $requested", async ({ tools, requested }) => {
+  await expect(
+    executeCron(
+      { action: "add", job: job(requested) },
+      { creatorToolAllowlist: tools, creatorToolAllowlistCaptureRef: {} },
+    ),
+  ).rejects.toThrow("Configured MCP authority is unavailable");
   expect(callGatewayMock).not.toHaveBeenCalled();
 });

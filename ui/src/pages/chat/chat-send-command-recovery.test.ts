@@ -27,6 +27,86 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 useChatSendBrowserFixture();
 
 it.each([
+  "/help x",
+  " /HELP x ",
+  "/help: x",
+  "/help\u00a0x",
+  "/help x\n",
+  "\n/help x",
+  "/help x\ny",
+])("sends the task after inline help to the Gateway: %s", async (input) => {
+  const host = makeChatHost({
+    chatMessage: input,
+    requestHandlers: { "chat.send": () => ({ runId: "help-task", status: "started" }) },
+  });
+  await handleSendChat(host);
+  expect(findChatSendPayload(host)).toMatchObject({ message: input.trim() });
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+});
+
+it("sends attached files with an inline-help task and clears them from the composer", async () => {
+  const attachment = createStagedAttachment("help-screenshot");
+  const host = makeChatHost({
+    chatMessage: "/help x",
+    chatAttachments: [attachment],
+    requestHandlers: { "chat.send": () => ({ runId: "help-task", status: "started" }) },
+  });
+  await handleSendChat(host);
+  expect(findChatSendPayload(host)).toMatchObject({
+    message: "/help x",
+    attachments: [{ fileName: "brief.pdf" }],
+  });
+  expect(host).toMatchObject({ chatMessage: "", chatAttachments: [] });
+});
+
+it("resends a recalled inline-help question with its pasted text to the Gateway", async () => {
+  const forwarded = "/help What do these notes mean?\n\nBudget notes";
+  const host = makeChatHost({
+    chatMessage: "/help What do these notes mean?",
+    chatAttachments: [
+      { id: "notes", origin: "paste", mimeType: "text/plain", dataUrl: "data:,Budget notes" },
+    ],
+    requestHandlers: {
+      "chat.send": (params: unknown) => ({
+        runId: (params as { idempotencyKey: string }).idempotencyKey,
+        status: "ok",
+      }),
+    },
+  });
+  await handleSendChat(host);
+  expect(findChatSendPayload(host).message).toBe(forwarded);
+  await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+  expect(host.chatMessage).toBe(forwarded);
+  host.request.mockClear();
+  await handleSendChat(host);
+  expect(findChatSendPayload(host).message).toBe(forwarded);
+});
+
+it.each(["/help", " /HELP ", "/help: ", "/help\nx"])(
+  "keeps existing local help behavior for %s",
+  async (input) => {
+    const host = makeChatHost({ chatMessage: input, requestHandlers: {} });
+    await handleSendChat(host);
+    expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
+    expect(host.chatMessages).toHaveLength(1);
+  },
+);
+
+it("keeps an inline-help task recoverable when session sending is disabled", async () => {
+  const host = makeChatHost({
+    chatMessage: "/help x",
+    requestHandlers: {},
+    sessionsResult: sessionsResult(
+      [row("agent:main", { sendDisabledReason: "Session sending is disabled." })],
+      0,
+    ),
+  });
+  await handleSendChat(host);
+  expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
+  expect(host.chatMessage).toBe("/help x");
+});
+
+it.each([
   "local",
   "history first",
   "unknown target",
@@ -613,13 +693,23 @@ describe("sending a recalled prompt over a reply draft", () => {
     return host;
   };
 
-  it("keeps the reply and paste on the restored draft after /help", async () => {
-    const host = await recallAndSend("/help", {});
-    expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
-    expect(host).toMatchObject(draft);
-    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
-    expect(host.chatMessage).toBe("/help");
-  });
+  it.each(["/help", "/model"])(
+    "keeps the reply and paste on the restored draft after %s",
+    async (command) => {
+      const host = await recallAndSend(command, {
+        "sessions.describe": () => ({ session: row("main", { model: "example-model" }) }),
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
+      expect(host).toMatchObject(draft);
+      if (command === "/model") {
+        expect(host.chatMessages).toContainEqual(
+          expect.objectContaining({ content: "**Current model:** `example-model`" }),
+        );
+      }
+      await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+      expect(host.chatMessage).toBe(command);
+    },
+  );
 
   it("applies a recalled /usage mode and keeps the paste on the restored draft", async () => {
     const host = await recallAndSend("/usage tokens", {

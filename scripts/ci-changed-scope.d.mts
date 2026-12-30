@@ -22,6 +22,7 @@ export function resolveReleaseFastLaneScope(
   changedPaths: readonly string[] | null,
   options?: { cwd?: string },
 ): { eligible: true } | { eligible: false; reason: string };
+export function isSwiftBuildCacheMetadataPath(path: string): boolean;
 export function isMacosToolingPath(path: string): boolean;
 export function detectChangedScope(
   changedPaths: string[],

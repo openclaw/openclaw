@@ -18,6 +18,9 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
   probe?: unknown;
   modelBefore?: string;
   fallbackBefore?: string;
+  /** Model state carried into, and left by, the projected messages. */
+  seed?: { model: string; fallback?: string };
+  end?: { model: string; fallback?: string };
 };
 
 export function isHiddenChatCommentary(

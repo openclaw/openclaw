@@ -106,6 +106,28 @@ function paintFrames() {
   };
 }
 
+function reconnectRosterRun(host: ReturnType<typeof makeChatHost>) {
+  admitAndSubscribe(host);
+  const client = host.client!;
+  const row = {
+    key: host.sessionKey,
+    kind: "direct" as const,
+    hasActiveRun: true,
+    activeRunIds: ["server-run"],
+  };
+  const coordinator = prioritizeChatReconnect(host, client, {
+    replyRunId: () => reconnectChatRunId(host, row),
+    replyScope: () => ({
+      ownerKey: outboxOwnerKey(host),
+      sessionId: host.currentSessionId ?? null,
+    }),
+  });
+  host.connected = true;
+  host.connectionEpoch += 1;
+  coordinator.synchronize({ client, connected: true });
+  return { client, row, coordinator };
+}
+
 function harness(origin: "reconnect" | "connected" = "reconnect") {
   const connected = origin === "connected";
   const sessionKey = "agent:main:main";
@@ -224,24 +246,7 @@ it.each(["waiting-idle", "waiting-reconnect", "no successor"] as const)(
       },
       chatQueue: sendState === "no successor" ? [] : [nextQuestion("next", "next-run", sendState)],
     });
-    admitAndSubscribe(host);
-    const client = host.client!;
-    const row = {
-      key: host.sessionKey,
-      kind: "direct" as const,
-      hasActiveRun: true,
-      activeRunIds: ["server-run"],
-    };
-    const coordinator = prioritizeChatReconnect(host, client, {
-      replyRunId: () => reconnectChatRunId(host, row),
-      replyScope: () => ({
-        ownerKey: outboxOwnerKey(host),
-        sessionId: host.currentSessionId ?? null,
-      }),
-    });
-    host.connected = true;
-    host.connectionEpoch += 1;
-    coordinator.synchronize({ client, connected: true });
+    const { client, row, coordinator } = reconnectRosterRun(host);
     host.transcriptLoadingChanged = replyReconciler(host, coordinator);
     const { read, background } = queueBackgroundRead(coordinator, "models.list");
     expect(read).not.toHaveBeenCalled();
@@ -273,24 +278,7 @@ it.each(["account", "physical session", "navigation"] as const)(
       requestHandlers: {},
       chatQueue: [nextQuestion("next", "next-run", "waiting-reconnect")],
     });
-    admitAndSubscribe(host);
-    const client = host.client!;
-    const row = {
-      key: host.sessionKey,
-      kind: "direct" as const,
-      hasActiveRun: true,
-      activeRunIds: ["server-run"],
-    };
-    const coordinator = prioritizeChatReconnect(host, client, {
-      replyRunId: () => reconnectChatRunId(host, row),
-      replyScope: () => ({
-        ownerKey: outboxOwnerKey(host),
-        sessionId: host.currentSessionId ?? null,
-      }),
-    });
-    host.connected = true;
-    host.connectionEpoch += 1;
-    coordinator.synchronize({ client, connected: true });
+    const { client, row, coordinator } = reconnectRosterRun(host);
     const { read, background } = queueBackgroundRead(coordinator, "models.list");
     expect(readRetainedReconnectReply(host)?.runId).toBe("server-run");
     expect(read).not.toHaveBeenCalled();
@@ -1423,18 +1411,11 @@ it.each([
       requestHandlers: { "chat.history": { messages: [], sessionId: "physical-session" } },
     });
     admitAndSubscribe(host);
-    const coordinator = createConnectionBootstrapCoordinator();
-    onTestFinished(() => coordinator.reset());
     const client = host.client!;
-    coordinator.setForegroundRoute(sessionKey);
-    coordinator.setForegroundPane(host, {
+    const coordinator = prioritizeChatReconnect(host, client, {
       sessionKey,
-      client,
-      ready: true,
-      replyHost: host,
       replyRunId: () => reconnectChatRunId(host),
     });
-    coordinator.prioritizeReconnect(client);
     coordinator.synchronize({ client, connected: true });
     const { read, background } = queueBackgroundRead(coordinator, "reset-inventory");
     if (retained) {
@@ -1474,18 +1455,11 @@ it.each(["final", "aborted", "error"] as const)(
     });
     installCommitMicrotask(host);
     admitAndSubscribe(host);
-    const coordinator = createConnectionBootstrapCoordinator();
-    onTestFinished(() => coordinator.reset());
     const client = host.client!;
-    coordinator.setForegroundRoute(sessionKey);
-    coordinator.setForegroundPane(host, {
+    const coordinator = prioritizeChatReconnect(host, client, {
       sessionKey,
-      client,
-      ready: true,
-      replyHost: host,
       replyRunId: () => reconnectChatRunId(host),
     });
-    coordinator.prioritizeReconnect(client);
     coordinator.synchronize({ client, connected: true });
     const reconcile = replyReconciler(host, coordinator);
     host.transcriptLoadingChanged = reconcile;
@@ -1529,6 +1503,17 @@ it.each(["final", "aborted", "error"] as const)(
   },
 );
 
+function silentRoster(sessionId: string | undefined) {
+  return {
+    key: "agent:main:accepted-inputs",
+    kind: "direct" as const,
+    sessionId,
+    updatedAt: 1,
+    hasActiveRun: true,
+    activeRunIds: ["silent-run"],
+  };
+}
+
 function silentHarness(roster?: GatewaySessionRow) {
   const sessionKey = "agent:main:accepted-inputs";
   const runId = "silent-run";
@@ -1541,15 +1526,9 @@ function silentHarness(roster?: GatewaySessionRow) {
   });
   installCommitMicrotask(host);
   admitAndSubscribe(host);
-  const coordinator = createConnectionBootstrapCoordinator();
-  onTestFinished(() => coordinator.reset());
   const client = host.client!;
-  coordinator.setForegroundRoute(sessionKey);
-  coordinator.setForegroundPane(host, {
+  const coordinator = prioritizeChatReconnect(host, client, {
     sessionKey,
-    client,
-    ready: true,
-    replyHost: host,
     replyRunId: () => reconnectChatRunId(host, roster),
     replyScope: () =>
       host.connected && !client.recoveryScopeReady
@@ -1559,7 +1538,6 @@ function silentHarness(roster?: GatewaySessionRow) {
             sessionId: host.currentSessionId ?? roster?.sessionId ?? null,
           },
   });
-  coordinator.prioritizeReconnect(client);
   coordinator.synchronize({ client, connected: true });
   host.transcriptLoadingChanged = replyReconciler(host, coordinator);
   const { read, background } = queueBackgroundRead(coordinator, "silent-inventory");
@@ -1600,14 +1578,7 @@ it.each(["physical-session", "other-session", undefined])(
   "handles a silent lifecycle before history hydration using the known roster identity %s",
   async (sessionId) => {
     const paint = paintFrames();
-    const row = {
-      key: "agent:main:accepted-inputs",
-      kind: "direct" as const,
-      sessionId,
-      updatedAt: 1,
-      hasActiveRun: true,
-      activeRunIds: ["silent-run"],
-    };
+    const row = silentRoster(sessionId);
     const h = silentHarness(row);
     expect(h.host.currentSessionId).toBeUndefined();
     expect(readRetainedReconnectReply(h.host)?.runId).toBe(h.runId);
@@ -1642,14 +1613,7 @@ it.each([
 ] as const)(
   "does not re-adopt a foreground run stopped by %s (stale roster: %s)",
   async (state, stale) => {
-    const row = {
-      key: "agent:main:accepted-inputs",
-      kind: "direct" as const,
-      sessionId: "physical-session",
-      updatedAt: 1,
-      hasActiveRun: true,
-      activeRunIds: ["silent-run"],
-    };
+    const row = silentRoster("physical-session");
     const h = silentHarness(row);
     expect(readRetainedReconnectReply(h.host)?.runId).toBe(h.runId);
     expect(h.read).not.toHaveBeenCalled();
@@ -1743,14 +1707,7 @@ it.each(["ready before final", "ready after final", "account", "session", "epoch
 it.each(["absent", "partial", "creating"] as const)(
   "does not let an active cached roster override a committed absent session: %s",
   async (outcome) => {
-    const row = {
-      key: "agent:main:accepted-inputs",
-      kind: "direct" as const,
-      sessionId: "old-session",
-      updatedAt: 1,
-      hasActiveRun: true,
-      activeRunIds: ["silent-run"],
-    };
+    const row = silentRoster("old-session");
     const h = silentHarness(row);
     h.host.currentSessionId = row.sessionId;
     h.host.hasPendingInitialTurn = () => outcome === "creating";
@@ -1833,14 +1790,7 @@ it.each(["stopped", "different run", "still active", "stale epoch"] as const)(
   "settles only the matching roster-held Stop confirmed by committed history: %s",
   async (outcome) => {
     const paint = paintFrames();
-    const row = {
-      key: "agent:main:accepted-inputs",
-      kind: "direct" as const,
-      sessionId: "physical-session",
-      updatedAt: 1,
-      hasActiveRun: true,
-      activeRunIds: ["silent-run"],
-    };
+    const row = silentRoster("physical-session");
     const h = silentHarness(row);
     h.host.currentSessionId = row.sessionId;
     expect(h.host.chatRunId).toBeNull();

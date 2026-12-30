@@ -16,9 +16,9 @@ vi.mock("./backup-tar-walk.js", async (importOriginal) => {
       let verifiedImage: string | undefined;
       yield* actual.walkBackupTar({
         ...params,
-        filter: (source, stat, identity) =>
+        filter: (source, stat) =>
           !(walkState.filterImage && params.contentChecks?.has(path.resolve(source))) &&
-          params.filter(source, stat, identity),
+          params.filter(source, stat),
         onContentVerified: (source) => {
           verifiedImage = source;
           params.onContentVerified?.(source);

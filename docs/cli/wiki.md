@@ -45,8 +45,14 @@ openclaw wiki status --agent support
 openclaw wiki ingest ./campaign-notes.md --agent marketing
 ```
 
-The option has no effect when the scope is `global`. Gateway clients must pass
-`agentId` on `wiki.*` requests when several agents have their own vaults.
+With a `global` scope, the option only matters for `search` and `get` when
+`bridge.ownership` is `owner` or the search reads shared memory; other commands
+ignore it. Gateway clients must pass `agentId` on `wiki.*` requests when several
+agents have their own vaults.
+
+Use an agent ID from `openclaw agents list`. ASCII case and surrounding spaces may
+differ, but an ID that only matches after other characters are changed, such as
+`Ops中文`, is refused instead of selecting another agent.
 
 ## Commands
 
