@@ -59,6 +59,7 @@ export type StoreSchema = {
     schema: PostgresSchemaDefinition;
     backup?: PortDescriptor;
   }[];
+  postgresWithdrawal?: { version: number; sql: string };
   postgresFragments?: readonly PostgresSchemaFragment[];
   postgresWithoutOptionalColumn?: PostgresSchemaDefinition["postgresWithoutOptionalColumn"];
   postgresVectorDecoderVersion?: 1 | 2;

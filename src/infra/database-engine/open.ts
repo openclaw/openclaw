@@ -233,7 +233,10 @@ export function openEngineStore(ref: {
                 `PostgreSQL database identity mismatch: expected ${identity.storeId}, found ${String(meta.store_id)}. Restore the matching anchor and PostgreSQL backup.`,
               );
             }
-            if (Number(meta.version) < schema.version) {
+            if (
+              Number(meta.version) < schema.version ||
+              (!ref.existingVersion && Number(meta.version) === schema.postgresWithdrawal?.version)
+            ) {
               if (ref.existingVersion) {
                 const source = schema.postgresMigrations?.find(
                   (step) => step.version === Number(meta.version) + 1,
