@@ -426,3 +426,21 @@ it.each([
     });
   },
 );
+
+it.each([
+  ["SQLite snapshot capacity unavailable: full", "sync", 137, undefined],
+  ["SQLite snapshot directory creation refused: denied", "sync", 1, undefined],
+  ["SQLite snapshot directory creation refused: denied", "staging-create", 1, "transport failed"],
+] as const)(
+  "keeps inapplicable legacy diagnostics: %s (%s)",
+  async (message, mode, status, failure) => {
+    expect(
+      await readFailure(JSON.stringify({ ok: false, message }), mode, failure, status),
+    ).toEqual({
+      contention: false,
+      refused: false,
+      capacity: false,
+      message: "SQLite read-only worker " + message,
+    });
+  },
+);

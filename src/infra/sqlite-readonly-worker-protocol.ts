@@ -352,26 +352,6 @@ function parseSqliteReadOnlyWorkerResult(
   if (!isSqliteReadOnlyWorkerResult(message)) {
     throw createSqliteReadOnlyWorkerError("returned an invalid result", stderr);
   }
-  // Released workers without structured failure fields used ordered prefixes.
-  if (
-    !message.ok &&
-    !message.diagnostic &&
-    !message.cleanup &&
-    !message.capacity &&
-    !message.contention &&
-    !message.allocationRefused
-  ) {
-    for (const [field, prefix] of [
-      ["capacity", capacityPrefix],
-      ["contention", contentionPrefix],
-      ["allocationRefused", refusalPrefix],
-    ] as const) {
-      if (message.message.startsWith(prefix)) {
-        message[field] = true;
-        message.message = message.message.slice(prefix.length);
-      }
-    }
-  }
   return message;
 }
 
@@ -426,17 +406,37 @@ export function readSqliteReadOnlyWorkerValue(
     throw error;
   }
   if (params.status !== 0 || params.failure || !result.ok) {
-    const capacity =
-      !result.ok && (params.status === 0 || params.status === 1) && result.capacity === true;
-    const message = !result.ok
+    let message = !result.ok
       ? result.message
       : (params.failure ?? `exited with code ${params.status}`);
-    const contention = !result.ok && result.contention === true && (!result.capacity || capacity);
-    const allocationRefused =
-      params.failure === undefined &&
+    // Released workers used ordered prefixes. Consume only applicable classifications.
+    const legacy =
       !result.ok &&
+      !result.diagnostic &&
+      !result.cleanup &&
+      !result.capacity &&
+      !result.contention &&
+      !result.allocationRefused;
+    const consume = (prefix: string) => {
+      if (!legacy || !message.startsWith(prefix)) {
+        return false;
+      }
+      message = message.slice(prefix.length);
+      return true;
+    };
+    const capacity =
+      !result.ok &&
+      (params.status === 0 || params.status === 1) &&
+      (result.capacity || consume(capacityPrefix));
+    const contention =
+      !result.ok &&
+      (!result.capacity || capacity) &&
+      (result.contention || consume(contentionPrefix));
+    const allocationRefused =
+      !result.ok &&
+      params.failure === undefined &&
       (mode === "staging-create" || mode === "staging-create-legacy") &&
-      result.allocationRefused === true;
+      (result.allocationRefused || consume(refusalPrefix));
     const error = createSqliteReadOnlyWorkerError(message, params.stderr, { cause: params.cause });
     if (
       !result.ok &&
