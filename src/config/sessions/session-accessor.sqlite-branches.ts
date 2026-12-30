@@ -9,6 +9,7 @@ import {
 import { sessionChanges, type SessionRowChange } from "../../sessions/session-row-changes.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
 import type {
+  SessionBranchPosition,
   SessionBranchScan,
   SessionBranchSummarySnapshot,
 } from "./session-history-read.types.js";
@@ -39,7 +40,7 @@ export type SessionBranchSummaryReadRequest = {
   database: { agentId: string; path: string };
   sessionKey: string;
   previous?: SessionBranchSummarySnapshot;
-  scan?: SessionBranchScan;
+  scan?: SessionBranchPosition & { parts?: SessionBranchScan["parts"] };
   maxRows?: number;
   stop?: Int32Array<SharedArrayBuffer>;
 };
@@ -91,11 +92,7 @@ function trackBranchPrefix(change: SessionRowChange): void {
   if (!("sessionKey" in change) || change.scope !== "transcript" || !change.storePath) {
     return;
   }
-  trackEntryPrefix(change, sessionBranchCacheKey(change.storePath, change.sessionKey));
-  trackEntryPrefix(change, sessionBranchScanKey(change.storePath, change.sessionKey));
-}
-
-function trackEntryPrefix(change: SessionRowChange, key: string): void {
+  const key = sessionBranchCacheKey(change.storePath, change.sessionKey);
   const retained = sessionBranchCache.peek(key);
   if (!retained) {
     return;
@@ -136,10 +133,6 @@ function sessionBranchCacheKey(databasePath: string, sessionKey: string): string
   return `${databasePath}\0${sessionKey}`;
 }
 
-function sessionBranchScanKey(databasePath: string, sessionKey: string): string {
-  return `${sessionBranchCacheKey(databasePath, sessionKey)}\0scan`;
-}
-
 function branchWriteToken(databasePath: string, sessionKey: string, sessionId: string) {
   return readSqliteDatabaseScopedWriteTokenForPath(databasePath, [
     ...collectSessionEntryLookupKeys(sessionKey),
@@ -166,7 +159,7 @@ export function readCachedSessionBranchSummaries(
 ): SessionBranchCacheEntry | undefined {
   const cacheKey = sessionBranchCacheKey(databasePath, sessionKey);
   const retained = sessionBranchCache.get(cacheKey);
-  if (!retained) {
+  if (!retained || retained.snapshot.parts) {
     return undefined;
   }
   let cached = retained.snapshot;
@@ -188,6 +181,7 @@ export function cacheSessionBranchSummaries(
   sessionKey: string,
   writeToken: string | undefined,
   snapshot: SessionBranchSummarySnapshot,
+  sent?: SessionBranchPosition,
 ): void {
   if (writeToken === undefined) {
     return;
@@ -196,10 +190,16 @@ export function cacheSessionBranchSummaries(
     ? branchWriteToken(databasePath, sessionKey, snapshot.source.sessionId)
     : undefined;
   const cacheKey = sessionBranchCacheKey(databasePath, sessionKey);
+  const current = sessionBranchCache.peek(cacheKey)?.snapshot;
+  if (current?.parts && !supersedesScan(current, snapshot, sent)) {
+    return;
+  }
   const branchSize = estimateRetainedDataSize([snapshot.branches]);
   if (branchSize.truncated || branchSize.approximateBytes > SESSION_BRANCH_CACHE_MAX_BYTES) {
-    sessionBranchCache.delete(cacheKey);
-    trackRetainedPrefixes();
+    if (!current?.parts) {
+      sessionBranchCache.delete(cacheKey);
+      trackRetainedPrefixes();
+    }
     return;
   }
   const entry = chargedEntry(
@@ -216,23 +216,15 @@ export function cacheSessionBranchSummaries(
   );
   if (entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES) {
     entry.snapshot = cloneBranchSnapshot(entry.snapshot);
-    const scanKey = sessionBranchScanKey(databasePath, sessionKey);
-    const scan = sessionBranchCache.peek(scanKey)?.snapshot;
-    if (
-      scan &&
-      isSameTranscript(scan, snapshot) &&
-      (scan.maxSeq ?? -1) <= (snapshot.maxSeq ?? -1)
-    ) {
-      sessionBranchCache.delete(scanKey);
-    }
+  } else if (current?.parts) {
+    return;
   }
   retainBranches(cacheKey, entry);
 }
 
-function isSameTranscript(
-  left: Pick<SessionBranchSummarySnapshot, "generation" | "source">,
-  right: Pick<SessionBranchSummarySnapshot, "generation" | "source">,
-): boolean {
+type BranchPosition = Pick<SessionBranchSummarySnapshot, "generation" | "maxSeq" | "source">;
+
+function isSameTranscript(left: BranchPosition, right: BranchPosition): boolean {
   return (
     left.generation === right.generation &&
     left.source?.sessionId === right.source?.sessionId &&
@@ -240,40 +232,50 @@ function isSameTranscript(
   );
 }
 
-function readScanEntry(key: string): SessionBranchScan | undefined {
-  const snapshot = sessionBranchCache.get(key)?.snapshot;
-  return snapshot?.source && snapshot.parts
-    ? {
-        source: snapshot.source,
-        generation: snapshot.generation,
-        maxSeq: snapshot.maxSeq,
-        parts: snapshot.parts,
-      }
-    : undefined;
+function wasSent(current: BranchPosition, sent: BranchPosition | undefined): boolean {
+  return sent !== undefined && isSameTranscript(current, sent) && current.maxSeq === sent.maxSeq;
+}
+
+function supersedesScan(
+  current: BranchPosition,
+  next: BranchPosition,
+  sent: BranchPosition | undefined,
+): boolean {
+  return (
+    wasSent(current, sent) ||
+    (isSameTranscript(current, next) && (current.maxSeq ?? -1) <= (next.maxSeq ?? -1))
+  );
 }
 
 export function readSessionBranchScan(
   databasePath: string,
   sessionKey: string,
 ): SessionBranchScan | undefined {
-  return readScanEntry(sessionBranchScanKey(databasePath, sessionKey));
+  const cached = sessionBranchCache.get(sessionBranchCacheKey(databasePath, sessionKey))?.snapshot;
+  return cached?.source && cached.parts
+    ? {
+        source: cached.source,
+        generation: cached.generation,
+        maxSeq: cached.maxSeq,
+        parts: cached.parts,
+      }
+    : undefined;
 }
 
 export function advanceSessionBranchScan(
   databasePath: string,
   sessionKey: string,
-  previous: SessionBranchScan | undefined,
+  sent: SessionBranchSummarySnapshot | SessionBranchScan | undefined,
   scan: SessionBranchScan,
 ): SessionBranchScan {
-  const key = sessionBranchScanKey(databasePath, sessionKey);
-  const current = readScanEntry(key);
-  if (
-    current &&
-    (isSameTranscript(current, scan)
-      ? (current.maxSeq ?? -1) >= (scan.maxSeq ?? -1)
-      : !previous || !isSameTranscript(current, previous))
-  ) {
-    return current;
+  const key = sessionBranchCacheKey(databasePath, sessionKey);
+  const kept = readSessionBranchScan(databasePath, sessionKey);
+  if (kept && !supersedesScan(kept, scan, sent)) {
+    return kept;
+  }
+  const list = kept ? undefined : sessionBranchCache.peek(key)?.snapshot;
+  if (list && !wasSent(list, sent)) {
+    return scan;
   }
   const entry = chargedEntry(
     key,
@@ -282,7 +284,7 @@ export function advanceSessionBranchScan(
   );
   if (
     entry.approximateBytes <= SESSION_BRANCH_CACHE_MAX_BYTES ||
-    (current && !isSameTranscript(current, scan))
+    (kept && !isSameTranscript(kept, scan))
   ) {
     retainBranches(key, entry);
   }

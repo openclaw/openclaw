@@ -140,7 +140,7 @@ describe("SQLite session branches", () => {
       const databasePath = openOpenClawAgentDatabase(scope).path;
       const { pool } = sessionStoreLane;
       const runDatabaseRead = pool.runDatabaseRead.bind(pool);
-      const kept: Array<number | null | undefined> = [];
+      const sent: Array<[position?: number | null, parts?: number]> = [];
       const retired: boolean[] = [];
       const abortAt: Array<AbortController | undefined> = [];
       const dispatches = vi.spyOn(pool, "runDatabaseRead");
@@ -149,7 +149,8 @@ describe("SQLite session branches", () => {
           () => {
             const input = prepare();
             if (input.kind === "branch-summaries") {
-              kept.push(input.request.scan?.maxSeq);
+              const { scan } = input.request;
+              sent.push(scan ? [scan.maxSeq, scan.parts?.length ?? 0] : []);
               const controller = abortAt.shift();
               setImmediate(() => controller?.abort());
             }
@@ -164,9 +165,9 @@ describe("SQLite session branches", () => {
           },
         ),
       );
-      for (const part of [2, 1]) {
+      for (let request = 0; request < 2; request++) {
         const controller = new AbortController();
-        abortAt.push(...Array.from({ length: part - 1 }, () => undefined), controller);
+        abortAt.push(undefined, controller);
         await expect(listSessionBranches({ ...scope, signal: controller.signal })).resolves.toEqual(
           { status: "failed" },
         );
@@ -178,8 +179,13 @@ describe("SQLite session branches", () => {
         ok: false,
         error: { message: "branch list request ended" },
       });
-      expect(kept).toEqual([undefined, 4_999, 9_999]);
-      expect(retired).toEqual([false, false, false]);
+      const lastStep = [
+        [9_999, 0],
+        [9_999, 2],
+      ];
+      const fullScan = [[], [4_999, 0], ...lastStep];
+      expect(sent).toEqual(fullScan);
+      expect(retired).toEqual([false, false, false, false]);
 
       if (chat === "extended") {
         await appendTranscriptMessage(scope, {
@@ -206,8 +212,8 @@ describe("SQLite session branches", () => {
           summary("event-5499", `${chat === "rewritten" ? "other" : "text"} 5499`, 5_500),
         ),
       );
-      expect(kept.slice(3)).toEqual(
-        chat === "unchanged" || chat === "extended" ? [9_999] : [9_999, 4_999, 9_999],
+      expect(sent.slice(4)).toEqual(
+        chat === "unchanged" || chat === "extended" ? lastStep : [[9_999, 0], ...fullScan.slice(1)],
       );
       expect(readSessionBranchScan(databasePath, scope.sessionKey)).toBeUndefined();
 
@@ -216,12 +222,12 @@ describe("SQLite session branches", () => {
         parentId: "event-9",
         message: { role: "user", content: "side text" },
       });
-      kept.length = 0;
+      sent.length = 0;
       expect(requireBranches(await listSessionBranches({ ...scope, signal }))).toMatchObject([
         summary("event-side", "side text", 11, true),
         ...listed.map((branch) => Object.assign({}, branch, { active: false })),
       ]);
-      expect(kept).toEqual([undefined, 4_999, 9_999]);
+      expect(sent).toEqual(fullScan);
     },
     30_000,
   );

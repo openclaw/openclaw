@@ -73,6 +73,7 @@ export async function listSessionBranches(
         await import("./session-transcript-worker-runtime.js");
       let scan = readSessionBranchScan(database.path, sourceKey);
       let previous: typeof cached = cached;
+      let sendParts = !params.signal;
       const read = async () => {
         for (;;) {
           params.signal?.throwIfAborted();
@@ -81,16 +82,23 @@ export async function listSessionBranches(
               database,
               sessionKey: sourceKey,
               previous,
-              scan,
+              scan: scan && { ...scan, parts: sendParts ? scan.parts : undefined },
               ...(params.signal ? { maxRows: BRANCH_SCAN_PART_ROWS } : {}),
             },
             params.signal,
           );
           if (result.status !== "partial") {
-            return result;
+            return { result, scan };
           }
-          scan = advanceSessionBranchScan(database.path, sourceKey, scan, result.scan);
-          previous = undefined;
+          sendParts = result.part === undefined;
+          if (result.part !== undefined) {
+            const parts = [...((result.resumed && scan?.parts) || []), result.part];
+            scan = advanceSessionBranchScan(database.path, sourceKey, scan ?? previous, {
+              ...result.position,
+              parts,
+            });
+            previous = undefined;
+          }
         }
       };
       try {
@@ -110,13 +118,13 @@ export async function listSessionBranches(
         return read();
       }
     };
-    const snapshot = await (params.signal
+    const { result: snapshot, scan } = await (params.signal
       ? racePromiseWithAbortSignal(load(), params.signal)
       : getOrCreatePromise(pendingBranchReads, key, load, { evictOnSettled: true }));
     if (snapshot.status !== "ok") {
       return snapshot;
     }
-    cacheSessionBranchSummaries(database.path, sourceKey, writeToken, snapshot);
+    cacheSessionBranchSummaries(database.path, sourceKey, writeToken, snapshot, scan);
     return { status: "ok", branches: cloneSessionBranchSummaries(snapshot.branches) };
   } catch {
     return { status: "failed" };

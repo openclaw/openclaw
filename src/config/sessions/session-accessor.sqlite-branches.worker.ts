@@ -43,15 +43,17 @@ export function readSessionBranchSnapshot(
         cached?.maxSeq === watermark.maxSeq
           ? cached
           : readSessionBranchSummaries(database, entry.sessionId, cached, {
-              previous: currentPrefix(request.scan),
+              position: currentPrefix(request.scan),
               maxRows: request.maxRows,
               stop: request.stop,
               lastSeq: watermark.maxSeq,
             });
-      if ("parts" in summaries) {
+      if ("resumed" in summaries) {
+        const { maxSeq, ...progress } = summaries;
         return {
           status: "partial",
-          scan: { source, generation: watermark.generation, ...summaries },
+          position: { source, generation: watermark.generation, maxSeq },
+          ...progress,
         };
       }
       return {

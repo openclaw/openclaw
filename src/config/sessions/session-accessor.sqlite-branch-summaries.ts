@@ -4,7 +4,7 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
-import type { SessionBranchScan } from "./session-history-read.types.js";
+import type { SessionBranchPosition, SessionBranchScan } from "./session-history-read.types.js";
 import {
   extractSessionBranchHeadline,
   projectSessionBranchEntry,
@@ -22,7 +22,9 @@ type BranchTree = SessionTranscriptTree<BranchEntry>;
 type HeadlineCandidate = { seq: number; previous: HeadlineCandidate | undefined };
 type BranchPathSummary = { messageCount: number; candidate: HeadlineCandidate | undefined };
 type SessionBranchSummaries = { branches: SessionBranchSummary[]; appendSafe: boolean };
-type ScanProgress = Pick<SessionBranchScan, "maxSeq" | "parts">;
+type ScanProgress = Pick<SessionBranchPosition, "maxSeq"> &
+  Partial<Pick<SessionBranchScan, "parts">>;
+type ScanPart = Pick<SessionBranchPosition, "maxSeq"> & { part?: string; resumed: boolean };
 type ScanStop = Int32Array<SharedArrayBuffer>;
 type BranchEntry = SessionBranchTranscriptEntry | undefined;
 
@@ -107,12 +109,12 @@ export function readSessionBranchSummaries(
   sessionId: string,
   previous?: { branches: SessionBranchSummary[]; appendSafe?: boolean; maxSeq: number | null },
   scan?: {
-    previous?: SessionBranchScan;
+    position?: ScanProgress;
     maxRows?: number;
     lastSeq: number | null;
     stop?: ScanStop;
   },
-): SessionBranchSummaries | ScanProgress {
+): SessionBranchSummaries | ScanPart {
   const db = getSessionKysely(database.db);
   const navigationQuery = db
     .selectFrom("transcript_events")
@@ -192,7 +194,8 @@ export function readSessionBranchSummaries(
       };
     }
   }
-  const scannedSeq = scan?.previous?.maxSeq ?? -1;
+  const position = scan?.position;
+  const scannedSeq = position?.maxSeq ?? -1;
   const partEnd = scannedSeq + (scan?.maxRows ?? Infinity);
   if (partEnd < (scan?.lastSeq ?? -1)) {
     const entries = Array.from(
@@ -202,13 +205,16 @@ export function readSessionBranchSummaries(
       ),
       (row) => projectSessionBranchEntry(JSON.parse(row.event_json), row.seq),
     );
-    return { maxSeq: partEnd, parts: [...(scan?.previous?.parts ?? []), packScanPart(entries)] };
+    return { maxSeq: partEnd, part: packScanPart(entries), resumed: position !== undefined };
+  }
+  if (position && !position.parts) {
+    return { maxSeq: scannedSeq, resumed: true };
   }
   const { tree, appendSafe } = scanSessionTranscriptNavigationTree(
     database,
     sessionId,
     [],
-    scan?.previous,
+    position,
     scan?.stop,
   );
   const paths = new Map<string, BranchPathSummary>();

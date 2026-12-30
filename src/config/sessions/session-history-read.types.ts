@@ -33,10 +33,11 @@ export type SessionBranchSummarySnapshot = SessionTranscriptWatermark & {
   source?: { sessionId: string; databaseIdentity: string };
 };
 
-export type SessionBranchScan = SessionTranscriptWatermark & {
+export type SessionBranchPosition = SessionTranscriptWatermark & {
   source: { sessionId: string; databaseIdentity: string };
-  parts: readonly string[];
 };
+
+export type SessionBranchScan = SessionBranchPosition & { parts: readonly string[] };
 
 export type SessionBranchSummaryReadResult =
   | ({ status: "ok" } & SessionBranchSummarySnapshot)
@@ -44,7 +45,7 @@ export type SessionBranchSummaryReadResult =
 
 export type SessionBranchSummaryWorkerResult =
   | SessionBranchSummaryReadResult
-  | { status: "partial"; scan: SessionBranchScan };
+  | { status: "partial"; position: SessionBranchPosition; part?: string; resumed: boolean };
 
 export type SessionModelContextLimits = {
   maxBytes: number;
