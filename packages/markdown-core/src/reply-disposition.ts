@@ -15,7 +15,7 @@ import { visibleFinalText } from "./final-tags.js";
 import { stripDeliveryDirectives } from "./inline-reply-tags.js";
 import { stripModelSpecialTokens } from "./model-special-token-transform.js";
 import { stripReasoningTagsFromMarkdown } from "./reasoning-tags-batch.js";
-import { assembleReplyBlocks } from "./reply-blocks.js";
+import { assembleReplyBlocks, assembleReplyFences } from "./reply-blocks.js";
 import { isInternalFormattingArtifact, isSilentReplyText } from "./reply-tokens.js";
 import { stripToolCallXmlTags } from "./tool-call-xml-transform.js";
 import { trimTextPreservingCode } from "./trim-code-text.js";
@@ -61,7 +61,7 @@ function prepareDeliveryText(source: string): string {
 
 export function prepareDeliveryBlocks(blocks: readonly string[]): readonly string[] {
   if (!blocks.some((block) => block.includes("<") || block.includes("["))) {
-    return blocks;
+    return assembleReplyFences(blocks);
   }
   const assembled = assembleReplyBlocks(blocks);
   const source = assembled.filter(Boolean).join("\n");

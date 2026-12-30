@@ -348,6 +348,12 @@ export function stripRelevantMemoriesTags(
     }
 
     const isClose = match[1] === "/";
+    if (
+      !isClose &&
+      INTERNAL_TRACE_LINE_RE.test(text.slice(text.lastIndexOf("\n", idx) + 1, idx).trim())
+    ) {
+      continue;
+    }
     if (memoryStart === undefined) {
       result += text.slice(lastIndex, idx);
       if (!isClose) {

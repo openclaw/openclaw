@@ -106,7 +106,11 @@ export function replyBlockSeparator(
   }
   const line = next.split("\n", 1)[0] ?? "";
   if (scanFenceSpans(state.pendingFenceFragment + line, state.fence).state.open) {
-    return next === line && /^(?:`+|~+)$/.test(line) ? "" : "\n";
+    if (!remaining || next !== line || !/^(?:`+|~+)$/.test(line)) {
+      return "\n";
+    }
+    const rest = remaining().split("\n", 1)[0] ?? "";
+    return scanFenceSpans(state.pendingFenceFragment + rest, state.fence).state.open ? "\n" : "";
   }
   if (scanFenceSpans(state.pendingFenceFragment, state.fence).state.open) {
     return "";
@@ -292,7 +296,7 @@ export function assembleReplyBlocks(
 }
 
 export function assembleReplyFences(parts: readonly string[]): readonly string[] {
-  if (!parts.some((part) => /[`~]$/.test(part))) {
+  if (parts.length < 2 || !parts.some((part) => /[`~]$/.test(part))) {
     return parts;
   }
   const separators = replyBlockSeparators(parts).map((separator, index) =>

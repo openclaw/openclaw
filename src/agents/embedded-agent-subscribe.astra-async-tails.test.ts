@@ -1355,6 +1355,18 @@ it.each<{
   { text: "<final>NO_REPLY</final>", recover: false, delivered: [] },
   { text: "NO_REPLY", recover: false, delivered: [] },
   {
+    text: ["~~~~~~md\n~~~", "~~", "After\n~~~~~~"],
+    enforce: false,
+    recover: false,
+    delivered: ["~~~~~~md\n~~~\n~~\nAfter\n~~~~~~"],
+  },
+  {
+    text: ["~~~~~~md\n~~~", "~~", "~\nAfter"],
+    enforce: false,
+    recover: false,
+    delivered: ["~~~~~~md\n~~~~~~\nAfter"],
+  },
+  {
     text: "[TOOL_RESULT]\noutput: lookup log\nTool result: OK [/TOOL_RESULT]\nCounter B.",
     enforce: false,
     recover: false,
@@ -1607,6 +1619,7 @@ it.each<{
       "<final>Counter B.</final>",
     ],
     "Tool result: <think>\n<final>Counter B.</final>",
+    "Tool result: <relevant-memories>\n<final>Counter B.</final>\n<relevant-memories>context</relevant-memories>",
     ["[Tool Result for ID lookup]\n<fi", "<final>Counter B.</final> [[reply_to_", "current]]"],
     ...[
       '<tool_call>{"query":"<relevant-memories>"}</tool_call>',
