@@ -127,13 +127,19 @@ type RoutedCallOptions = ChromeMcpCallOptions & { preserveSessionOnTimeout?: tru
 
 export class ChromeMcpInspectionTimeout extends Error {}
 
+async function resetFailedSession(lease: ChromeMcpSessionLease) {
+  if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
+    await lease.owner.close(lease.session);
+  }
+}
+
 async function callTool(
   profileName: string,
   profileOptions: NormalizedChromeMcpProfileOptions,
   name: string,
   args: Record<string, unknown>,
   options: RoutedCallOptions,
-  lease: ChromeMcpSessionLease,
+  lease: { session: ChromeMcpSession; requestReset: () => Promise<void> },
 ): Promise<ChromeMcpToolResult> {
   const timeoutMs = options.timeoutMs ?? resolveTimeoutMs("plugin.browser.mcp.request", 0);
   const signal = options.signal;
@@ -168,9 +174,7 @@ async function callTool(
         },
       );
     }
-    if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
-      await lease.owner.close(lease.session);
-    }
+    await lease.requestReset();
     if (signal?.aborted) {
       throw toErrorObject(signal.reason ?? err, "Non-Error abort reason");
     }
@@ -185,9 +189,7 @@ async function callTool(
   const message = extractChromeMcpToolError(result, name, args);
   if (message) {
     if (name === "list_pages" && message.includes(STALE_SELECTED_PAGE_ERROR)) {
-      if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
-        await lease.owner.close(lease.session);
-      }
+      await lease.requestReset();
       throw new ChromeMcpReconnectRequiredError(message);
     }
     throw new Error(
@@ -235,7 +237,7 @@ export type ChromeMcpPinnedTarget = ChromeMcpOperation & {
 export async function withChromeMcpLease<T>(
   profileName: string,
   profileOptions: ChromeMcpOptionsInput | undefined,
-  options: ChromeMcpCallOptions,
+  options: ChromeMcpCallOptions & { allowPageCleanup?: true },
   operation: (operation: ChromeMcpOperation) => Promise<T>,
 ): Promise<T> {
   const normalizedProfileOptions = normalizeChromeMcpOptions(profileOptions);
@@ -264,6 +266,7 @@ export async function withChromeMcpLease<T>(
         `Chrome MCP operation timed out after ${timeoutMs}ms while waiting for another operation.`,
       );
     }
+    let resetAfterCleanup = false;
     try {
       if (signal?.aborted) {
         throw signal.reason ?? new Error("aborted");
@@ -276,8 +279,16 @@ export async function withChromeMcpLease<T>(
           `Chrome MCP session for profile "${redactChromeMcpProfileLabelForDiagnostic(profileName)}" changed before the operation could start. Run the browser command again to reconnect.`,
         );
       }
+      const requestReset = async () => {
+        if (options.allowPageCleanup) {
+          resetAfterCleanup = true;
+        } else {
+          await resetFailedSession(lease);
+        }
+      };
+      const routedLease = { session: lease.session, requestReset };
       const call: ChromeMcpOperation["callTool"] = (name, args, callOptions = options) =>
-        callTool(profileName, normalizedProfileOptions, name, args, callOptions, lease);
+        callTool(profileName, normalizedProfileOptions, name, args, callOptions, routedLease);
       return await operation({
         session: lease.session,
         profileOptions: normalizedProfileOptions,
@@ -289,7 +300,13 @@ export async function withChromeMcpLease<T>(
           ),
       });
     } finally {
-      release();
+      try {
+        if (resetAfterCleanup) {
+          await resetFailedSession(lease);
+        }
+      } finally {
+        release();
+      }
     }
   } finally {
     await lease.release();

@@ -186,7 +186,8 @@ async function openChromeMcpTabWithLease(
     options.deadline === undefined
       ? phaseMs
       : Math.min(phaseMs, remainingOpenTabMs(options.deadline));
-  return await withChromeMcpLease(profileName, profileOptions, options, async (operation) => {
+  const leaseOptions = { ...options, allowPageCleanup: true as const };
+  return await withChromeMcpLease(profileName, profileOptions, leaseOptions, async (operation) => {
     const { session, profileOptions: normalizedProfileOptions } = operation;
     const newPageTimeoutMs = withinTabBudget(
       resolveTimeoutMs(
@@ -298,10 +299,11 @@ async function openChromeMcpTabWithLease(
       const createdPages = registerChromeMcpTargets(session, extractStructuredPages(result), {
         authoritative: false,
       });
-      created = createdPages.find(({ page }) => page.selected) ?? createdPages.at(-1);
-      if (!created) {
+      const candidate = createdPages.find(({ page }) => page.selected) ?? createdPages.at(-1);
+      if (!candidate || existingPages.some(({ page }) => page.id === candidate.page.id)) {
         throw new Error("Chrome MCP did not return the created page.");
       }
+      created = candidate;
       options.signal?.throwIfAborted();
       const captured = await captureChromeMcpTabOwnership({
         profileName,
