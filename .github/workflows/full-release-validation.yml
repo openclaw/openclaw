@@ -313,6 +313,7 @@ jobs:
             /.github/
             /scripts/
             /src/
+            !/src/**/*.test.ts
             /packages/
             /patches/
             /test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts
