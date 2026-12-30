@@ -642,13 +642,17 @@ fn declared_backup(
     let mut count = 0;
     let mut bytes = Vec::new();
     let mut visited = HashSet::new();
-    for root in roots.filter(|dir| dir.is_dir()) {
+    for root in roots {
         let mut directories = vec![root.clone()];
         while let Some(dir) = directories.pop() {
             // A nested link can reach another root first. Revisit the
             // root for its index and unprefixed IDs, but break cycles.
-            let metadata = dir.metadata()?;
             let at_root = dir == root;
+            let metadata = match dir.metadata() {
+                Err(error) if at_root && error.kind() == std::io::ErrorKind::NotFound => continue,
+                Ok(metadata) if at_root && !metadata.is_dir() => continue,
+                result => result?,
+            };
             if !visited.insert((metadata.dev(), metadata.ino())) && !at_root {
                 continue;
             }
@@ -706,6 +710,14 @@ fn declared_backup(
                     entry.load_from_bytes(&glib::Bytes::from(bytes.as_slice()), KeyFileFlags::NONE)
                 {
                     if !index && error.matches(glib::KeyFileError::Parse) {
+                        // Generic XDG greps for the type and extracts Exec
+                        // even if a different line is invalid for GIO.
+                        if String::from_utf8_lossy(&bytes).lines().any(|line| {
+                            line.strip_prefix("Exec=")
+                                .is_some_and(|v| !v.trim().is_empty())
+                        }) {
+                            return Ok(true);
+                        }
                         continue;
                     }
                     return Err(std::io::Error::other(error));
@@ -1235,8 +1247,7 @@ fn legacy_test_target(path: &Path, binary: &OsStr, product: &str, mime: &str) ->
     // Removing ordinary links from a shared launcher leaves just the
     // test declaration and our withdrawal marker. Keep that opt-out.
     let withdrawn = field(WITHDRAWN).as_deref() == Some(ordinary)
-        && types.as_deref() == Some(&format!("{mime};"))
-        && name.as_deref() == Some("OpenClaw");
+        && types.as_deref() == Some(&format!("{mime};"));
     if entry.keys(GROUP).ok()?.len() != 6 + usize::from(withdrawn) {
         return None;
     }
@@ -1327,6 +1338,7 @@ fn register_handler(
         return Ok(());
     };
     let product = &app.package_info().name;
+    let appimage = app.env().appimage;
     let profile = crate::test_profile::profile();
     let generated = handler_id(name, profile);
     let launcher = format!("{product}.desktop");
@@ -1384,7 +1396,13 @@ fn register_handler(
                 PackageLauncher::Missing
             }
         } else if command.as_deref() == Some(&format!("{} %u", name.to_string_lossy())) {
-            PackageLauncher::ForwardsUrl
+            // A portable launch is not a repair of a working package.
+            // Generic XDG may reach the DEB before its first reindex.
+            if appimage.is_some() && glib::find_program_in_path(name).is_some() {
+                PackageLauncher::Other
+            } else {
+                PackageLauncher::ForwardsUrl
+            }
         } else {
             PackageLauncher::Other
         }
@@ -1414,7 +1432,6 @@ fn register_handler(
     let advertises = types.split(';').any(|value| value == mime);
     let drops_url = matches!(package, PackageLauncher::DropsUrl);
     let prior_order = cached_handlers(&applications, &mime).unwrap_or_default();
-    let appimage = app.env().appimage;
     let legacy_profile = profile.and_then(|_| {
         let id = handler_id(name, None);
         let path = applications.join(&id);
@@ -1525,6 +1542,13 @@ fn register_handler(
             Registration::Selected { .. } => default.as_deref().map_or(true, |id| {
                 // The query saw the old executable. A move into a
                 // directory with spaces can expose the cached router.
+                if id == generated && prior_order.is_empty() {
+                    return backup_conflict(
+                        application_directories(),
+                        &mime,
+                        &[&generated, if drops_url { &launcher } else { "" }],
+                    );
+                }
                 let id = if id == generated {
                     prior_order.first().map_or(id, String::as_str)
                 } else {
@@ -1571,9 +1595,6 @@ fn register_handler(
         let named = entry
             .value("Desktop Entry", "Name")
             .is_ok_and(|value| value.as_str() == product);
-        let association = (named || registered.is_some())
-            && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
-            && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false);
         let stock = named && entry.boolean("Desktop Entry", "NoDisplay").unwrap_or(false);
         // Generic xdg-mime scans desktop files for the literal "type;" when
         // no cache answers. Withdraw our declaration too. Only a withdrawal
@@ -1586,6 +1607,21 @@ fn register_handler(
             && entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
+        // AOT could create the common launcher first. Its name permits
+        // ordinary association cleanup only, never command replacement.
+        let shared_test = profile.is_none()
+            && (withdraw || withdrawn)
+            && !named
+            && legacy_test_target(
+                &file,
+                name,
+                "OpenClaw-Tauri AOT",
+                "x-scheme-handler/openclaw-aot",
+            )
+            .is_some();
+        let association = (named || registered.is_some() || shared_test)
+            && entry.string("Desktop Entry", "Type")?.as_str() == "Application"
+            && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false);
         defer = selection_only && (withdraw || (withdrawn && !advertises));
         // GIO alone may have selected this ID only for the current
         // desktop. A conflicting XDG choice still needs its own route.
@@ -1628,7 +1664,7 @@ fn register_handler(
                 .iter()
                 .any(|value| value.as_str() == mime)
         {
-            if cached && (registered.is_some() || named) {
+            if cached && (registered.is_some() || named || shared_test) {
                 // A full rebuild can reorder unrelated routers. Remove
                 // only our stale association, even with an indexer present.
                 set_position(None)?;
@@ -1661,7 +1697,11 @@ fn register_handler(
                     let eligible = match registered.as_deref() {
                         None => previous == target,
                         Some(saved) if matches_record(command, &previous, saved) => {
-                            previous == target || !previous.exists()
+                            // An indexed backup can advance before the
+                            // old image is removed. Validate both versions below.
+                            previous == target
+                                || !previous.exists()
+                                || (cached && advertises && appimage.is_some())
                         }
                         Some(saved) => {
                             // Tauri appends the package command on rollback.
@@ -2007,6 +2047,9 @@ mod tests {
             &format!("{mime};\n{WITHDRAWN}={normal}"),
         );
         assert!(inspect(&withdrawn));
+        assert!(inspect(
+            &withdrawn.replace("Name=OpenClaw\n", &format!("Name={product}\n"))
+        ));
         assert!(!inspect(
             &withdrawn.replace(&format!("{WITHDRAWN}={normal}"), "Custom=true")
         ));
@@ -2076,6 +2119,14 @@ mod tests {
         std::fs::create_dir(&applications).unwrap();
         std::os::unix::fs::symlink(&vendor, applications.join("vendor")).unwrap();
         let mime = "x-scheme-handler/openclaw";
+        let inaccessible = root.join("unavailable");
+        assert!(!backup_conflict(
+            std::iter::once(inaccessible.clone()),
+            mime,
+            &[]
+        ));
+        std::os::unix::fs::symlink(&inaccessible, &inaccessible).unwrap();
+        assert!(backup_conflict(std::iter::once(inaccessible), mime, &[]));
         let inspect = || {
             declared_backup(std::iter::once(applications.clone()), mime, |id| {
                 id != "vendor-primary.desktop"
@@ -2095,6 +2146,8 @@ mod tests {
         std::fs::write(&backup, declaration.replace(&format!("{mime};"), mime)).unwrap();
         assert!(!inspect());
         let no_command = declaration.replace("Exec=/missing %u\n", "");
+        std::fs::write(&backup, format!("{declaration}invalid line\n")).unwrap();
+        assert!(inspect());
         std::fs::write(&backup, format!("invalid line\n{no_command}")).unwrap();
         assert!(!inspect());
         std::fs::write(&backup, &no_command).unwrap();
