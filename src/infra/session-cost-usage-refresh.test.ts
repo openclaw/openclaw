@@ -581,8 +581,11 @@ test.for(["timeout", "cancel", "overlap"] as const)(
     }
     first.resolve();
     await withinTest(firstPublished.promise, signal);
-    // The first admission warmed this agent's deletion check. Let the next batch's timer fire.
+    // The next batch must regain admission before it can even read deletion state.
+    const journal = await import("../state/agent-deletion-journal.read.js");
+    using lookup = vi.spyOn(journal, "readAgentDeletionJournalStatusInWorker");
     await vi.advanceTimersByTimeAsync(1);
+    expect(lookup.mock.calls.filter(([id]) => id === agentId)).toHaveLength(sibling ? 1 : 0);
     expect(batches.length).toBe(sibling ? 2 : 1);
     blocker.resolve();
     if (sibling) {
@@ -1187,6 +1190,26 @@ test.for(["initial timer", "busy retry"] as const)(
     expectNoTimers();
   },
 );
+
+test("does not start a refresh when its publisher closes during a cached deletion check", async ({
+  usage: { refresh, request, scope },
+}) => {
+  const journal = await import("../state/agent-deletion-journal.read.js");
+  const read = journal.readAgentDeletionJournalStatusInWorker;
+  using lookup = vi
+    .spyOn(journal, "readAgentDeletionJournalStatusInWorker")
+    .mockImplementationOnce((...args) => {
+      const status = read(...args);
+      scope.beginClose();
+      return status;
+    });
+  request();
+  await vi.advanceTimersByTimeAsync(0);
+  await scope.drain();
+  expect(lookup).toHaveBeenCalledOnce();
+  expect(refresh).not.toHaveBeenCalled();
+  expectNoTimers();
+});
 
 test("keeps same-agent refreshes owned by independent scopes", async ({
   usage: { files, refresh, event, read, newScope },
