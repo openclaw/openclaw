@@ -154,3 +154,11 @@ it("rejects a denied provider/model instead of switching to a near-match", () =>
   expect(result.selection).toBeUndefined();
   expect(result.error).toContain('Model "xai/grok-4.7" is not allowed.');
 });
+
+it("keeps a fully matching namespaced model available through its allowed provider", () => {
+  const { result } = resolveDirective({
+    cfg: config({ modelPolicy: { allow: ["openai/safe", "router/vendor/model"] } }),
+    raw: "vendor/model",
+  });
+  expect(result.selection).toMatchObject({ provider: "router", model: "vendor/model" });
+});

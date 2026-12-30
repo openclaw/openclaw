@@ -247,8 +247,6 @@ export function resolveModelDirectiveSelection(params: {
     return { selection: explicitSelection };
   }
 
-  // A denied provider/model may only map to an exact allowed model (a namespaced id),
-  // never a near-match: xai/grok-4.7 must not become xai/grok-4.3.
   const deniedExplicit = rawTrimmed.includes("/") && !permitted;
 
   if (rawTrimmed.includes("/")) {
@@ -267,8 +265,11 @@ export function resolveModelDirectiveSelection(params: {
     }
   }
 
-  const selection = deniedExplicit ? undefined : resolveFuzzy({ fragment: rawTrimmed });
-  if (selection) {
+  const selection = resolveFuzzy({ fragment: rawTrimmed });
+  if (
+    selection &&
+    (!deniedExplicit || selection.model.toLowerCase() === rawTrimmed.toLowerCase())
+  ) {
     return { selection };
   }
   if (params.requireKnownModel && !isExactSelection) {
