@@ -200,35 +200,40 @@ it("uses allowFrom to disambiguate bare numeric DM delivery targets", () => {
   });
 });
 
-it("uses webhook persona delivery for bound thread text without a native reply", async () => {
-  mockDiscordBoundThreadManager(hoisted);
-  const cfg = { channels: { discord: { token: "resolved-token" } } };
+it.each([undefined, true])(
+  "uses webhook persona delivery for bound thread text without a native reply (silent: %s)",
+  async (silent) => {
+    mockDiscordBoundThreadManager(hoisted);
+    const cfg = { channels: { discord: { token: "resolved-token" } } };
 
-  const result = await outbound.sendText?.({
-    ...sendContext("channel:parent-1"),
-    cfg,
-    text: "hello from persona",
-    threadId: "thread-1",
-    identity: {
-      name: "Codex",
+    const result = await outbound.sendText?.({
+      ...sendContext("channel:parent-1"),
+      cfg,
+      text: "hello from persona",
+      threadId: "thread-1",
+      silent,
+      identity: {
+        name: "Codex",
+        avatarUrl: "https://example.com/avatar.png",
+      },
+    });
+
+    expect(mockCall(sendWebhook)[0]).toBe("hello from persona");
+    const options = mockObjectArg(sendWebhook, 0, 1);
+    expect(options).toMatchObject({
+      webhookId: "wh-1",
+      webhookToken: "tok-1",
+      accountId: "default",
+      threadId: "thread-1",
+      username: "Codex",
       avatarUrl: "https://example.com/avatar.png",
-    },
-  });
-
-  expect(mockCall(sendWebhook)[0]).toBe("hello from persona");
-  const options = mockObjectArg(sendWebhook, 0, 1);
-  expect(options).toMatchObject({
-    webhookId: "wh-1",
-    webhookToken: "tok-1",
-    accountId: "default",
-    threadId: "thread-1",
-    username: "Codex",
-    avatarUrl: "https://example.com/avatar.png",
-  });
-  expect(options.cfg).toBe(cfg);
-  expect(sendMessage).not.toHaveBeenCalled();
-  expect(result).toEqual(sendResult("msg-webhook-1", "thread-1"));
-});
+    });
+    expect(options.silent).toBe(silent);
+    expect(options.cfg).toBe(cfg);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(result).toEqual(sendResult("msg-webhook-1", "thread-1"));
+  },
+);
 
 it("falls back to bot send when Discord rejects the webhook send", async () => {
   mockDiscordBoundThreadManager(hoisted);

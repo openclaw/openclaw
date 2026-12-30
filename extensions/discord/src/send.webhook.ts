@@ -40,6 +40,7 @@ type DiscordWebhookSendOpts = {
   threadId?: string | number;
   username?: string;
   avatarUrl?: string;
+  silent?: boolean;
   tableMode?: MarkdownTableMode;
   wait?: boolean;
   signal?: AbortSignal;
@@ -102,6 +103,7 @@ export async function sendWebhookMessageDiscord(
     textLimit: opts.chunking?.maxChars,
   });
   const flags = resolveDiscordMessageFlags({
+    silent: opts.silent,
     suppressEmbeds: resolveDiscordSuppressEmbeds({ configured: account.config.suppressEmbeds }),
   });
   const threadConversationId = opts.threadId == null ? "" : String(opts.threadId).trim();
