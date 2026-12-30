@@ -50,12 +50,14 @@ async function yieldFor(
   commands: ProcessSession[],
   release?: () => void,
   sendPolicy: "allow" | "deny" = "allow",
+  abortSignal?: AbortSignal,
 ) {
   for (const command of commands) {
     await markProcessAwaitedByYield(command, runId);
   }
   const followupRun = createMockFollowupRun({
     originatingChannel: "a2a",
+    abortSignal,
     queuedFollowupReplyDisposition: { kind: "deliver", sendPolicy, deliver },
   });
   if (release) {
@@ -194,6 +196,41 @@ it("gives a later request only the answer of its own command", async () => {
   expect(second.mock.calls).toMatchObject([[{ payloads: [{ text: "newer answer" }] }]]);
 });
 
+it("waits for an earlier turn's command when its own command gives no answer", async () => {
+  const source = request();
+  const earlier = startCommand("earlier", "closed-run");
+  const own = startCommand("own", "open-run");
+  await yieldFor("open-run", source, [earlier, own]);
+  await finish(own);
+  expect(source).not.toHaveBeenCalled();
+  await finish(earlier, { text: "answer" });
+  expect(source.mock.calls).toMatchObject([[{ payloads: [{ text: "answer" }] }]]);
+});
+
+it("ends the request when its own command is stopped while an earlier one runs", async () => {
+  const source = request();
+  const earlier = startCommand("still-running", "closed-run");
+  const own = startCommand("stopped-own", "stopped-run");
+  await yieldFor("stopped-run", source, [earlier, own]);
+  own.requestCancelled = true;
+  await finish(own, undefined, false);
+  expect(source.mock.calls).toMatchObject([[{ completion: { kind: "aborted" } }]]);
+});
+
+it("does not count an answer that the request held back after a second yield", async () => {
+  const source = request();
+  const first = startCommand("denied-first", "denied-two");
+  await yieldFor("denied-two", source, [first], undefined, "deny");
+  const [passedOn] = first.yieldedSourceReplies!;
+  const next = startCommand("denied-next", "denied-wake");
+  await yieldFor("denied-wake", passedOn!.deliver, [next]);
+  await finish(first);
+  const { delivery, onDelivered } = await finish(next, { text: "answer" });
+  expect(source.mock.calls).toMatchObject([[{ payloads: [], completion: { kind: "completed" } }]]);
+  expect(delivery.delivered).toBe(false);
+  expect(onDelivered).not.toHaveBeenCalled();
+});
+
 it("answers every request that waits for a command when one of them rejects", async () => {
   const [refused, stored] = [request(), request()];
   refused.mockRejectedValue(new Error("store is full"));
@@ -215,6 +252,19 @@ it("does not count an answer that the request's own send policy holds back", asy
   expect(source.mock.calls).toMatchObject([[{ payloads: [], completion: { kind: "completed" } }]]);
   expect(delivery.delivered).toBe(false);
   expect(onDelivered).not.toHaveBeenCalled();
+});
+
+it("does not count an answer for a request whose channel stopped", async () => {
+  const source = request();
+  const channel = new AbortController();
+  const command = startCommand("closed", "closed-channel");
+  await yieldFor("closed-channel", source, [command], undefined, "allow", channel.signal);
+  const { delivery } = wakeDelivery(command);
+  await delivery.deliver({ text: "answer" }, "final");
+  channel.abort();
+  await delivery.confirmSources();
+  expect(source).not.toHaveBeenCalled();
+  expect(delivery.delivered).toBe(false);
 });
 
 it("does not count an answer as delivered when the request rejects it", async () => {

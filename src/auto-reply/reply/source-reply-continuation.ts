@@ -103,19 +103,26 @@ export function prepareSourceReplyContinuation(
     let answered = false;
     const select = (payloads: ReplyPayload[]) =>
       suppressReply ? [] : selectSourceDeliverablePayloads(payloads, followupRun.run);
+    const includesAnswer = (payloads: ReplyPayload[]) =>
+      payloads.some(
+        (payload) =>
+          Boolean(payload.text?.trim()) &&
+          !isHostNoticePayload(payload) &&
+          isReplyPayloadTerminalContent(payload),
+      );
     const deliver = async (batch: QueuedFollowupReplyBatch) => {
       if (batch.completion.kind === "progress" || answered) {
-        return;
+        return false;
       }
       answered = true;
       using resources = new DisposableStack();
       resources.defer(() => releaseCallbacks?.());
-      if (!signal.aborted) {
-        await source.deliver({
-          ...batch,
-          payloads: select(batch.payloads),
-        });
+      if (signal.aborted) {
+        return false;
       }
+      const payloads = select(batch.payloads);
+      await source.deliver({ ...batch, payloads });
+      return includesAnswer(payloads);
     };
     const deliverAnswer = (answer: QueuedFollowupReplyBatch["completion"]) =>
       deliver({
@@ -127,24 +134,25 @@ export function prepareSourceReplyContinuation(
       });
     const reply: YieldedSourceReply = {
       finals: [],
-      hasAnswer: () =>
-        select(reply.finals).some(
-          (payload) =>
-            Boolean(payload.text?.trim()) &&
-            !isHostNoticePayload(payload) &&
-            isReplyPayloadTerminalContent(payload),
-        ),
+      hasAnswer: () => includesAnswer(select(reply.finals)),
       send: async () => {
         if (handover.signal.aborted || (!reply.hasAnswer() && reply.awaitsOtherCommands?.())) {
           return false;
         }
-        await deliverAnswer({ kind: "completed" });
-        return reply.hasAnswer();
+        return deliverAnswer({ kind: "completed" });
       },
-      deliver: Object.assign(deliver, {
-        ownsCompletion: source.deliver.ownsCompletion,
-        onYielded: () => handover.abort(),
-      }),
+      deliver: Object.assign(
+        async (batch: QueuedFollowupReplyBatch) => {
+          const taken = await deliver(batch);
+          if (!taken && batch.completion.kind === "completed" && includesAnswer(batch.payloads)) {
+            throw new Error("The waiting request did not take this answer.");
+          }
+        },
+        {
+          ownsCompletion: source.deliver.ownsCompletion,
+          onYielded: () => handover.abort(),
+        },
+      ),
     };
     const wake = waitForExecYieldWake(
       runId,

@@ -422,13 +422,17 @@ export function waitForExecYieldWake(
         matchesExecRequestTurn({ runId: session.startedByRunId }, { runId }),
       )
     : [];
-  const waiting = own.length ? own : Array.from(sessions.keys());
-  let pending = waiting.length;
+  const waiting: ProcessSession[] = [];
+  const owners: ExecRequestOwner[] = [];
+  let pending = 0;
+  const earlierCommands = () =>
+    sourceReply
+      ? Array.from(yieldWaiters.get(runId)?.keys() ?? []).filter(
+          (session) => !waiting.includes(session) && !session.yieldedSourceReplies?.size,
+        )
+      : [];
   if (sourceReply) {
-    sourceReply.awaitsOtherCommands = () => pending > 1;
-    const owners = waiting.flatMap(
-      (session) => session.wakeOwners ?? readExecRequestOwners(session) ?? [],
-    );
+    sourceReply.awaitsOtherCommands = () => pending > 1 || earlierCommands().length > 0;
     sourceReply.wasStopped = () =>
       waiting.some((session) => session.requestCancelled) ||
       owners.some((owner) => owner.signal.aborted);
@@ -445,19 +449,29 @@ export function waitForExecYieldWake(
   };
   const settled = (adopted: boolean) => {
     const answered = adopted && (sourceReply?.hasAnswer() ?? true);
-    if (--pending === 0 || answered) {
+    pending -= 1;
+    if (!answered && pending === 0 && !sourceReply?.wasStopped?.()) {
+      awaitCommands(earlierCommands());
+    }
+    if (answered || pending === 0) {
       finish(adopted);
     }
   };
   const abortListener = addAbortListener(signal, () => finish(false));
-  for (const session of waiting) {
-    const listeners = (session.yieldWakeListeners ??= new Set());
-    listeners.add(settled);
-    listenerSets.push(listeners);
-    if (sourceReply) {
-      (session.yieldedSourceReplies ??= new Set()).add(sourceReply);
+  const awaitCommands = (commands: ProcessSession[]) => {
+    pending += commands.length;
+    for (const session of commands) {
+      waiting.push(session);
+      const listeners = (session.yieldWakeListeners ??= new Set());
+      listeners.add(settled);
+      listenerSets.push(listeners);
+      if (sourceReply) {
+        owners.push(...(session.wakeOwners ?? readExecRequestOwners(session) ?? []));
+        (session.yieldedSourceReplies ??= new Set()).add(sourceReply);
+      }
     }
-  }
+  };
+  awaitCommands(own.length ? own : Array.from(sessions.keys()));
   return wake.promise;
 }
 
