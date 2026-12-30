@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -13,13 +13,16 @@ import { SubagentRegistryWriteError } from "../agents/subagents/registry/subagen
 import * as wake from "../agents/subagents/registry/subagent-registry-requester-wake-mutation.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import * as recoveryControl from "../agents/subagents/registry/subagent-run-recovery-control.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { GatewayOperatorAccessDeniedError } from "../infra/operator-authority-error.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as modelAdmission from "./agent-turn/agent-run-admission-model.js";
 import * as execution from "./agent-turn/agent-run-execution-phase.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
+import * as authorization from "./server-methods/request-authorization.js";
 import * as dispatch from "./server-plugin-in-process-dispatch.js";
 import {
   createSubagentModelConfig,
@@ -45,9 +48,13 @@ it.each([
   "revoked-caller",
   "revoked-resume",
   "revoked-retry",
+  "global-same",
+  "global-cross",
 ] as const)(
   "recovers only the inspected native checkpoint: %s",
   async (scenario) => {
+    const globalParent = scenario.startsWith("global-");
+    const childAgent = scenario === "global-cross" ? "worker" : globalParent ? "research" : "main";
     const limited = scenario.startsWith("limited-");
     const retry = scenario.endsWith("retry");
     const action = retry ? "retry" : scenario === "takeover" ? "takeover" : "resume";
@@ -68,6 +75,7 @@ it.each([
           if (++parent === 1) {
             writeToolCall(response, "sessions_spawn", {
               task,
+              ...(globalParent ? { agentId: childAgent } : {}),
               context: "isolated",
               cleanup: "keep",
               expectsCompletionMessage: !retry,
@@ -121,6 +129,17 @@ it.each([
       modelId: "checklist",
       runtime: true,
     });
+    if (globalParent) {
+      cfg.session = { scope: "global" };
+      cfg.agents = {
+        ...cfg.agents,
+        ownership: "explicit",
+        entries: {
+          research: { subagents: { allowAgents: ["research", "worker"] } },
+          worker: {},
+        },
+      };
+    }
     if (limited) {
       const providers = expectDefined(cfg.models?.providers, "fixture providers");
       const provider = expectDefined(providers.synthetic, "fixture primary");
@@ -177,7 +196,7 @@ it.each([
         });
       }
       await gateway.client.request("chat.send", {
-        sessionKey: "main",
+        ...(globalParent ? { sessionKey: "global", agentId: "research" } : { sessionKey: "main" }),
         message: prompt,
         deliver: false,
         idempotencyKey: randomUUID(),
@@ -248,14 +267,14 @@ it.each([
       }
       const run = subagentRuns.get(runId)!;
       const session = await readSessionEntryReadOnlyInWorker({
-        agentId: "main",
+        agentId: childAgent,
         sessionKey: childSessionKey,
       });
       const scope = {
-        agentId: "main",
+        agentId: childAgent,
         sessionId: session!.sessionId,
         sessionKey: childSessionKey,
-        storePath: run.requesterStorePath!,
+        storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: childAgent }),
       };
       const original = await readSessionSubmittedInput(scope, runId + ":user", {
         includeSource: true,
@@ -291,9 +310,18 @@ it.each([
         expect(run.controllerStorePath).toBeTruthy();
         expect(recoveryControl.isRecoverablePause(run)).toBe(true);
       }
+      if (globalParent) {
+        expect(run).toMatchObject({
+          requesterSessionKey: "global",
+          controllerSessionKey: "global",
+          requesterAgentId: "research",
+          childAgentId: childAgent,
+        });
+        expect(run.controllerStorePath).toBe(run.requesterStorePath);
+      }
       const input = {
         key: childSessionKey,
-        agentId: "main",
+        agentId: childAgent,
         parentKey: run.requesterSessionKey,
         sessionId: session!.sessionId,
       };
@@ -454,6 +482,27 @@ it.each([
             reason: refusal,
           });
         } else {
+          const atFacade = scenario === "revoked-resume";
+          const entered = createDeferred();
+          const release = createDeferred();
+          let ended = false;
+          const authorize = authorization.authorizeGatewayRequestPreDispatch;
+          const gate = vi
+            .spyOn(authorization, "authorizeGatewayRequestPreDispatch")
+            .mockImplementation(async (params) => {
+              const result = await authorize(params);
+              if (
+                atFacade &&
+                params.method === "agent" &&
+                asOptionalRecord(params.requestParams)?.sessionKey === childSessionKey &&
+                !result.error
+              ) {
+                entered.resolve();
+                await release.promise;
+                ended = true;
+              }
+              return result;
+            });
           const prepare = admission.prepareSessionSystemTurnAuthority;
           const revoked = vi
             .spyOn(admission, "prepareSessionSystemTurnAuthority")
@@ -466,16 +515,51 @@ it.each([
                 ...grant,
                 assertCurrent() {
                   grant.assertCurrent?.();
-                  if (subagentRuns.get(runId)?.recoveryAttempt) {
+                  if (ended) {
+                    throw new GatewayOperatorAccessDeniedError("grant-revoked");
+                  }
+                  if (!atFacade && subagentRuns.get(runId)?.recoveryAttempt) {
                     throw new OperatorRefusalError("requester-access-ended");
                   }
                 },
               };
             });
+          const method = "sessions.subagentRecovery";
+          const pending = gateway.client.request(method, recovery);
           try {
-            await expect(
-              gateway.client.request("sessions.subagentRecovery", recovery),
-            ).resolves.toMatchObject({
+            if (atFacade) {
+              await awaitGateBeforeSettlement(
+                entered.promise,
+                pending,
+                "Resume never reached admission",
+              );
+              const other = await connectGatewayClient({
+                url: "ws://127.0.0.1:" + gateway.port,
+                token: "subagent-recovery-fixture",
+              });
+              try {
+                await expect(
+                  other.request(method, { ...recovery, action: "takeover" }),
+                ).resolves.toMatchObject({ status: "stale", actions: [] });
+                const waiting = {
+                  status: "unconfirmed",
+                  target: recovery.target,
+                  operation: "resume",
+                  actions: [],
+                };
+                await expect(other.request(method, recovery)).resolves.toEqual(waiting);
+                await expect(
+                  other.request(method, { ...recovery, action: "inspect", operation: "resume" }),
+                ).resolves.toEqual(waiting);
+                await expect(
+                  other.request(method, { ...input, action: "inspect" }),
+                ).resolves.toMatchObject({ status: "inspect-only", actions: [] });
+              } finally {
+                await disconnectGatewayClient(other);
+              }
+            }
+            release.resolve();
+            await expect(pending).resolves.toMatchObject({
               status: "rejected",
               actions: [],
               operation: action,
@@ -483,6 +567,8 @@ it.each([
               reason: expect.stringMatching(/access.*Gateway admin/i),
             });
           } finally {
+            release.resolve();
+            gate.mockRestore();
             revoked.mockRestore();
           }
         }

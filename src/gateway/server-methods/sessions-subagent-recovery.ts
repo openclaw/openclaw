@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Value } from "typebox/value";
 import { isGatewayProtocolResponseError } from "../../../packages/gateway-client/src/protocol-request.js";
+import { isGatewayOperatorAccessRetryable } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import {
   ErrorCodes,
   SubagentRecoveryParamsSchema,
@@ -39,6 +40,7 @@ import {
 } from "../../config/sessions/session-entry-view.js";
 import { readUnreadSubagentTask } from "../../config/sessions/session-pending-input-source.js";
 import { matchesSessionTranscriptRef } from "../../config/sessions/transcript-store-identity.js";
+import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   hasSessionControllerQueuedWork,
@@ -95,9 +97,7 @@ async function recover(
   const { key, agentId, parentKey, sessionId, action } = input;
   const refused = action === "inspect" ? inspectOnly : stale;
   const request = readGatewayRequestMutationAuthority(options);
-  const parentAgentId = parseAgentSessionKey(parentKey)?.agentId;
   if (
-    !parentAgentId ||
     parseAgentSessionKey(key)?.agentId !== agentId ||
     isIncognitoSessionKey(key) ||
     isIncognitoSessionKey(parentKey) ||
@@ -118,8 +118,14 @@ async function recover(
       agentId,
     );
   const run = selectRun();
+  const globalParent =
+    parentKey === "global" && context.getRuntimeConfig().session?.scope === "global";
+  const parentAgentId = globalParent
+    ? run?.requesterAgentId
+    : parseAgentSessionKey(parentKey)?.agentId;
   if (
     !run ||
+    !parentAgentId ||
     run.requesterSessionKey !== parentKey ||
     run.requesterAgentId !== parentAgentId ||
     run.controllerSessionKey !== parentKey ||
@@ -130,6 +136,25 @@ async function recover(
     !run.model
   ) {
     return refused;
+  }
+  if (globalParent) {
+    if (!options.sessionMutationAuthorization) {
+      return refused;
+    }
+    try {
+      options.sessionMutationAuthorization.assertTargetCurrent({
+        sessionKey: parentKey,
+        agentId: parentAgentId,
+      });
+    } catch (error) {
+      if (
+        error instanceof SessionMutationAuthorizationChangedError &&
+        error.error.code === ErrorCodes.INVALID_REQUEST
+      ) {
+        return refused;
+      }
+      throw error;
+    }
   }
   const failure = undispatchedFailureState(run);
   const settling = action === "inspect" && failure === "settling";
@@ -256,6 +281,11 @@ async function recover(
     return refused;
   }
   if (run.recovery === "resuming" || run.recovery === "retrying") {
+    if (action !== "inspect") {
+      return run.recoveryAttempt?.action === action
+        ? reconcileRecovery(run, target, action)
+        : stale;
+    }
     return {
       status: "inspect-only",
       actions: [],
@@ -360,11 +390,21 @@ async function recover(
       return refused;
     }
     const assertCurrent = () => {
-      assertBound();
-      requester.assertCurrent?.();
-      requester.authority.signal?.throwIfAborted();
-      original?.assertCurrent?.();
-      original?.authority.signal?.throwIfAborted();
+      try {
+        assertBound();
+        requester.assertCurrent?.();
+        requester.authority.signal?.throwIfAborted();
+        original?.assertCurrent?.();
+        original?.authority.signal?.throwIfAborted();
+      } catch (cause) {
+        if (cause instanceof GatewayOperatorAccessDeniedError) {
+          throw new OperatorRefusalError(
+            isGatewayOperatorAccessRetryable(cause) ? "access-check-unavailable" : "access-ended",
+            { cause },
+          );
+        }
+        throw cause;
+      }
     };
     assertCurrent();
     const caller = {
