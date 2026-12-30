@@ -389,6 +389,41 @@ describe("plugin approval forwarding", () => {
       expect(deliver).toHaveBeenCalled();
       expect(firstDeliveredPayload(deliver)?.text).toBe("custom resolved payload");
     });
+
+    it("uses buildPluginResolvedPayload from channel adapter for expired messages", async () => {
+      const mockPayload = { text: "custom expired plugin payload" };
+      const buildResolvedPayload = vi.fn().mockReturnValue(mockPayload);
+      registerSlackAdapterPlugin(
+        createSlackAdapterPlugin({
+          approvalCapability: {
+            render: {
+              plugin: {
+                buildResolvedPayload,
+              },
+            },
+          },
+        }),
+      );
+
+      const { deliver, forwarder } = createForwarder({ cfg: PLUGIN_TARGETS_CFG });
+
+      await registerPendingApproval(forwarder, deliver);
+
+      await forwarder.handlePluginApprovalResolved!({
+        ...makePluginResolved(),
+        decision: "deny",
+        terminalStatus: "expired",
+      });
+      await flushPendingDelivery();
+      expect(buildResolvedPayload).toHaveBeenCalledTimes(1);
+      expect(buildResolvedPayload).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resolved: expect.objectContaining({ id: "plugin-req-1", terminalStatus: "expired" }),
+        }),
+      );
+      expect(deliver).toHaveBeenCalled();
+      expect(firstDeliveredPayload(deliver)?.text).toBe("custom expired plugin payload");
+    });
   });
 
   describe("handlePluginApprovalResolved", () => {

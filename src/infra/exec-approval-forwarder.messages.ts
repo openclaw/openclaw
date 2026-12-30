@@ -137,20 +137,16 @@ export function buildForwardedExecResolvedPayload(params: {
   resolved: ExecApprovalResolved;
   target: ExecApprovalForwardTarget;
 }): ReplyPayload {
-  if (params.resolved.terminalStatus === "expired") {
-    return buildApprovalResolvedReplyPayload({
-      approvalId: params.resolved.id,
-      approvalSlug: params.resolved.id.slice(0, 8),
-      text: buildForwardedExecApprovalExpired({ id: params.resolved.id }),
-    });
-  }
   const render = resolveApprovalRenderer(params.target)?.exec?.buildResolvedPayload;
   return (
     render?.(params) ??
     buildApprovalResolvedReplyPayload({
       approvalId: params.resolved.id,
       approvalSlug: params.resolved.id.slice(0, 8),
-      text: buildForwardedExecApprovalResolved(params.resolved),
+      text:
+        params.resolved.terminalStatus === "expired"
+          ? buildForwardedExecApprovalExpired({ id: params.resolved.id })
+          : buildForwardedExecApprovalResolved(params.resolved),
     })
   );
 }
@@ -180,14 +176,16 @@ export function buildForwardedPluginResolvedPayload(params: {
   resolved: PluginApprovalResolved;
   target: ExecApprovalForwardTarget;
 }): ReplyPayload {
-  if (params.resolved.terminalStatus === "expired") {
-    return buildPluginApprovalResolvedReplyPayload({
-      resolved: params.resolved,
-      text: buildPluginApprovalExpiredMessage({ id: params.resolved.id }),
-    });
-  }
   const render = resolveApprovalRenderer(params.target)?.plugin?.buildResolvedPayload;
-  return render?.(params) ?? buildPluginApprovalResolvedReplyPayload({ resolved: params.resolved });
+  return (
+    render?.(params) ??
+    buildPluginApprovalResolvedReplyPayload({
+      resolved: params.resolved,
+      ...(params.resolved.terminalStatus === "expired"
+        ? { text: buildPluginApprovalExpiredMessage({ id: params.resolved.id }) }
+        : {}),
+    })
+  );
 }
 
 export function buildForwardedSystemAgentPendingPayload(params: {

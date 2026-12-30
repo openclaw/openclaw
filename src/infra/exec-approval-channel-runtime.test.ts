@@ -301,6 +301,31 @@ describe("createExecApprovalChannelRuntime", () => {
     });
   });
 
+  it("finalizes approvals that expire while delivery is still in flight", async () => {
+    const pendingDelivery = createDeferred<Array<{ id: string }>>();
+    const finalizeExpired = vi.fn(async () => undefined);
+    const runtime = createRuntime({
+      nowMs: () => 1000,
+      deliverRequested: async () => pendingDelivery.promise,
+      finalizeExpired,
+    });
+
+    const requestPromise = runtime.handleRequested(
+      createExecRequest("abc", "echo abc", 1000, 2000),
+    );
+    await runtime.handleResolved({
+      id: "abc",
+      decision: "deny",
+      ts: 2000,
+      terminalStatus: "expired",
+    });
+
+    pendingDelivery.resolve([{ id: "abc" }]);
+    await requestPromise;
+
+    expectFinalizedExpired(finalizeExpired, { id: "abc", entries: [{ id: "abc" }] });
+  });
+
   it("routes a system-agent expiry event through expiry finalization", async () => {
     const finalizedExpired = vi.fn(async () => undefined);
     const finalizedResolved = vi.fn(async () => undefined);
