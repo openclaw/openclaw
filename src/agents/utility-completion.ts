@@ -2,8 +2,8 @@ import type { Static } from "typebox";
 import type { GatewayCompletionRouteSchema } from "../../packages/gateway-protocol/src/schema/model-runtime-options.js";
 import { isDiagnosticsEnabled } from "../infra/diagnostic-events.js";
 import {
-  isSessionObserverPurpose,
-  runWithSessionObserverTrace,
+  isBackgroundCompletionPurpose,
+  runWithBackgroundCompletionTrace,
 } from "../infra/diagnostic-trace-propagation.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { formatAgentRuntimeName } from "../status/agent-runtime-label.js";
@@ -89,8 +89,8 @@ export async function runUtilityCompletion(
 ) {
   const { purpose } = params;
   const execute = () => runUtilityCompletionInScope(params, run);
-  return isSessionObserverPurpose(purpose) && isDiagnosticsEnabled(params.config)
-    ? runWithSessionObserverTrace(purpose, execute)
+  return isBackgroundCompletionPurpose(purpose) && isDiagnosticsEnabled(params.config)
+    ? runWithBackgroundCompletionTrace(purpose, execute)
     : execute();
 }
 

@@ -679,13 +679,19 @@ export function createDiagnosticsOtelService(
       if (tracesActive) {
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
-            startSessionObserver(context, purpose) {
+            startBackgroundCompletion(context, purpose) {
               const { spanId } = context;
               if (!spanId) {
                 return undefined;
               }
+              const name = {
+                "session-observer": "openclaw.session_observer.run",
+                "session-activity-summary": "openclaw.session_observer.run",
+                "conversation-label": "openclaw.conversation_label.run",
+                "skill-diet": "openclaw.skill_diet.run",
+              }[purpose];
               const span = diagnosticsTrace.spanWithDuration(
-                "openclaw.session_observer.run",
+                name,
                 { "openclaw.purpose": purpose },
                 undefined,
                 { parentContext: ROOT_CONTEXT },

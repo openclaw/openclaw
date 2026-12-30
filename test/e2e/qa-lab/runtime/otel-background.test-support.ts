@@ -26,8 +26,8 @@ import {
   createTestRegistry,
 } from "../../../../src/test-utils/channel-plugins.js";
 
-export function runOtelObserverCompletion(
-  purpose: "session-observer" | "session-activity-summary",
+export function runOtelBackgroundCompletion(
+  purpose: "session-observer" | "session-activity-summary" | "conversation-label" | "skill-diet",
 ) {
   const config = {
     agents: {
@@ -48,7 +48,7 @@ export function runOtelObserverCompletion(
       classifyResult: ({ model }) =>
         model === "primary" ? { message: "invalid JSON", code: "invalid_response" } : undefined,
     },
-    async ({ provider, model }) => {
+    async ({ provider, model, purpose: attemptPurpose }) => {
       const result = {
         provider,
         model,
@@ -61,7 +61,7 @@ export function runOtelObserverCompletion(
           config,
           agentId: "main",
           agentDir: ".",
-          purpose,
+          purpose: attemptPurpose,
           completionId: purpose,
           runtimeKind: "harness",
           provider,

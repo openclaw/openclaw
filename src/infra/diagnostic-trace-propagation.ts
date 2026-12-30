@@ -24,10 +24,21 @@ type PropagatedTraceContext = DiagnosticTraceContext & {
   readonly exportEligible?: boolean;
   readonly traceState?: string;
 };
-type ObserverPurpose = "session-observer" | "session-activity-summary";
+type BackgroundCompletionPurpose =
+  | "session-observer"
+  | "session-activity-summary"
+  | "conversation-label"
+  | "skill-diet";
 
-export function isSessionObserverPurpose(purpose: string | undefined): purpose is ObserverPurpose {
-  return purpose === "session-observer" || purpose === "session-activity-summary";
+export function isBackgroundCompletionPurpose(
+  purpose: string | undefined,
+): purpose is BackgroundCompletionPurpose {
+  return (
+    purpose === "session-observer" ||
+    purpose === "session-activity-summary" ||
+    purpose === "conversation-label" ||
+    purpose === "skill-diet"
+  );
 }
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
@@ -36,9 +47,9 @@ export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
     request: McpRequest,
     owner: DiagnosticTraceContext,
   ) => EndMcpRequest | undefined;
-  startSessionObserver?: (
+  startBackgroundCompletion?: (
     trace: DiagnosticTraceContext,
-    purpose: ObserverPurpose,
+    purpose: BackgroundCompletionPurpose,
   ) => ((failed: boolean) => void) | undefined;
   startGatewayHttpSpan?: (
     trace: DiagnosticTraceContext,
@@ -78,15 +89,35 @@ const tracePropagationState = resolveGlobalSingleton<DiagnosticTracePropagationS
   }),
 );
 
-export function runWithSessionObserverTrace<T>(
-  purpose: ObserverPurpose,
+export function runWithBackgroundCompletionTrace<T>(
+  purpose: BackgroundCompletionPurpose,
   run: () => Promise<T>,
 ): Promise<T> {
+  if (purpose === "conversation-label") {
+    const active = getActiveDiagnosticTraceContext();
+    const bridge = tracePropagationState.activeBridge;
+    if (active && bridge) {
+      if (resolveExportedTraceContext(bridge, active)?.spanId) {
+        return run();
+      }
+      if (active.parentSpanId && !active.httpRequest) {
+        const parent: DiagnosticTraceContext = {
+          traceId: active.traceId,
+          spanId: active.parentSpanId,
+          traceFlags: active.traceFlags,
+          ...(active.parentKind === "http" ? { httpRequest: true } : {}),
+        };
+        if (resolveExportedTraceContext(bridge, parent)?.spanId) {
+          return runWithDiagnosticTraceContext(parent, run);
+        }
+      }
+    }
+  }
   const trace = freezeDiagnosticTraceContext(createDiagnosticTraceContext());
   return runWithDiagnosticTraceContext(trace, async () => {
     let end: ((failed: boolean) => void) | undefined;
     try {
-      end = tracePropagationState.activeBridge?.startSessionObserver?.(trace, purpose);
+      end = tracePropagationState.activeBridge?.startBackgroundCompletion?.(trace, purpose);
     } catch {}
     let failed = true;
     try {

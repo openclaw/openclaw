@@ -84,7 +84,12 @@ it("keeps rejected primary and fallback usage in one fresh trace per background 
   const ambient = createDiagnosticTraceContext();
   const traceIds = new Set([ambient.traceId]);
   await runWithDiagnosticTraceContext(ambient, async () => {
-    for (const purpose of ["session-observer", "session-activity-summary"] as const) {
+    for (const purpose of [
+      "session-observer",
+      "session-activity-summary",
+      "conversation-label",
+      "skill-diet",
+    ] as const) {
       events.length = 0;
       await runUtilityCompletion({
         ...fixtures.isolatedRequest({ purpose }),

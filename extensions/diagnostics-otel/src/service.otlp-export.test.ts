@@ -36,7 +36,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-env";
 import { expect, onTestFinished, test, vi } from "vitest";
 import {
-  runOtelObserverCompletion,
+  runOtelBackgroundCompletion,
   sendOtelCronAnnouncement,
 } from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
 import {
@@ -718,7 +718,7 @@ test.each(["completed", "error"] as const)(
   30_000,
 );
 
-test("exports independent observer roots and a cron announcement under its ended harness", async () => {
+test("exports background attempts under their run and cron delivery under its ended harness", async () => {
   const receiver = startLocalOtlpReceiver();
   const port = await receiver.listen();
   onTestFinished(() => receiver.close());
@@ -727,9 +727,13 @@ test("exports independent observer roots and a cron announcement under its ended
     endpoint: `http://127.0.0.1:${port}`,
     traces: true,
   });
-  for (const purpose of ["session-observer", "session-activity-summary"] as const) {
-    await runOtelObserverCompletion(purpose);
+  for (const purpose of ["session-observer", "session-activity-summary", "skill-diet"] as const) {
+    await runOtelBackgroundCompletion(purpose);
   }
+  const missing = createChildDiagnosticTraceContext(createDiagnosticTraceContext());
+  await runWithDiagnosticTraceContext(missing, () =>
+    runOtelBackgroundCompletion("conversation-label"),
+  );
   expect(await sendOtelCronAnnouncement()).toMatchObject([{ messageId: "msg-test" }]);
   await service.stop?.(ctx);
 
@@ -738,12 +742,15 @@ test("exports independent observer roots and a cron announcement under its ended
   expect
     .soft(roots.map((span) => span.name).toSorted())
     .toEqual([
+      "openclaw.conversation_label.run",
       "openclaw.message.processed",
       "openclaw.session_observer.run",
       "openclaw.session_observer.run",
+      "openclaw.skill_diet.run",
     ]);
-  expect(new Set(roots.map((span) => span.traceId)).size).toBe(3);
-  for (const root of roots.filter((span) => span.name === "openclaw.session_observer.run")) {
+  expect.soft(spans.filter((span) => span.attributes["openclaw.parent_missing"])).toEqual([]);
+  expect(new Set(roots.map((span) => span.traceId)).size).toBe(5);
+  for (const root of roots.filter((span) => span.name !== "openclaw.message.processed")) {
     const calls = spans.filter((span) => span.parentSpanId === root.spanId);
     expect(calls).toHaveLength(2);
     expect(new Set(calls.map((span) => span.attributes["openclaw.model"]))).toEqual(
@@ -775,6 +782,42 @@ test("exports independent observer roots and a cron announcement under its ended
       expect.objectContaining({ traceId: processed?.traceId, parentSpanId: processed?.spanId }),
     ]),
   );
+});
+
+test("keeps label attempts on the requesting turn even after it ends", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+  });
+  const turn = { ...runBase, trace: createDiagnosticTraceContext() };
+  emit({ type: "run.started", ...turn });
+  const label = (owner = turn.trace) =>
+    runWithDiagnosticTraceContext(owner, () => runOtelBackgroundCompletion("conversation-label"));
+  await waitForDiagnosticEventsDrained();
+  await label();
+  await label(createChildDiagnosticTraceContext(turn.trace));
+  emit({ type: "run.completed", ...turn, ...completed });
+  await waitForDiagnosticEventsDrained();
+  await label();
+  await waitForDiagnosticEventsDrained();
+  await service.stop?.(ctx);
+  const spans = receiver.capturedSpans;
+  const roots = spans.filter((span) => !span.parentSpanId);
+  expect(roots.map((span) => span.name)).toEqual(["openclaw.run"]);
+  const calls = spans.filter((span) => span.name === "openclaw.model.usage");
+  expect(calls).toHaveLength(6);
+  for (const call of calls) {
+    expect(call).toMatchObject({
+      traceId: roots[0]!.traceId,
+      parentSpanId: roots[0]!.spanId,
+      attributes: { "openclaw.purpose": "conversation-label" },
+    });
+    expect(call.attributes["openclaw.parent_missing"]).toBeUndefined();
+  }
 });
 
 test("exports cache-write TTL facts without duplicate generic usage", async () => {

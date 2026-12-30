@@ -60,6 +60,10 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
 
 - `openclaw.session_observer.run`
   - A separate trace for each background completion. `openclaw.purpose` distinguishes `session-observer` from `session-activity-summary`. Its `openclaw.model.usage` spans report usage per attempt.
+- `openclaw.conversation_label.run`
+  - Conversation label attempts appear under the requesting turn when its span is available. Otherwise this span groups the attempts in a separate trace.
+- `openclaw.skill_diet.run`
+  - A separate trace for each skill diet completion, with one `openclaw.model.usage` span per attempt.
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`
