@@ -396,7 +396,9 @@ enum Registration {
     Offer {
         user_defaults: bool,
     },
-    Removed,
+    Removed {
+        desktop_only: bool,
+    },
     Selected {
         desktop_only: bool,
         shared_fallback: bool,
@@ -637,8 +639,18 @@ fn saved_registration(
         .map(|id| format!("{}-mimeapps.list", id.to_ascii_lowercase()))
         .collect();
     names.push("mimeapps.list".to_owned());
+    // Generic xdg-utils also consult menu-prefixed legacy defaults.
+    // They can veto a new user-cache offer, not authorize a repair.
+    let menu_default = std::env::var("XDG_MENU_PREFIX")
+        .ok()
+        .filter(|prefix| !prefix.is_empty() && !prefix.contains('/'))
+        .map(|prefix| format!("{prefix}defaults.list"));
     for (dir, legacy) in mime_directories() {
-        for name in names.iter().map(String::as_str).chain(legacy) {
+        let menu = legacy.and(menu_default.as_deref());
+        for name in names.iter().map(String::as_str).chain(legacy).chain(menu) {
+            if Some(name) == menu && !matches!(selected, Some(Registration::Offer { .. })) {
+                continue;
+            }
             let file = dir.join(name);
             if !file.try_exists()? {
                 continue;
@@ -661,7 +673,17 @@ fn saved_registration(
                         .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == generated))
                 };
                 if lists("Removed Associations") {
-                    return Ok(Registration::Removed);
+                    // An explicit desktop choice can still open its own
+                    // command without restoring the shared association.
+                    return Ok(Registration::Removed {
+                        desktop_only: matches!(
+                            selected,
+                            Some(Registration::Selected {
+                                desktop_only: true,
+                                ..
+                            })
+                        ),
+                    });
                 }
                 check_association = !lists("Added Associations");
             }
@@ -740,6 +762,7 @@ fn saved_registration(
             selected = Some(Registration::Selected {
                 desktop_only: name != "mimeapps.list" && name != "defaults.list",
                 shared_fallback: fallback
+                    && no_xdg
                     && !higher_default
                     && name == "mimeapps.list"
                     && gio == generated,
@@ -959,7 +982,7 @@ pub(crate) fn register_linux(
         _ => false,
     };
     let offer = appimage.is_some() && shared_router;
-    let removed = matches!(action, Registration::Removed);
+    let removed = matches!(action, Registration::Removed { .. });
     let recover_xdg = matches!(action, Registration::RecoverXdg);
     if !installed && ((keep && !offer) || removed) {
         // An orphan in the user index still blocks the next router. A
@@ -982,7 +1005,7 @@ pub(crate) fn register_linux(
         Registration::Selected {
             desktop_only: true,
             ..
-        }
+        } | Registration::Removed { desktop_only: true }
     );
     let mut defer = desktop_only && !installed;
     let (exec, write_launcher) = if installed {
@@ -1024,7 +1047,7 @@ pub(crate) fn register_linux(
             && entry
                 .value("Desktop Entry", WITHDRAWN)
                 .is_ok_and(|value| value.as_str() == mime);
-        defer = desktop_only && withdrawn && !advertises;
+        defer = desktop_only && (withdraw || (withdrawn && !advertises));
         // GIO alone may have selected this ID only for the current
         // desktop. A conflicting XDG choice still needs its own route.
         let restore = withdrawn && !removed && !defer && (!keep || shared_router);
@@ -1104,8 +1127,8 @@ pub(crate) fn register_linux(
         // cleared a removal. Recheck on each launch: a system router
         // that kept us out of the user cache may have gone away.
         if association && (exec.is_none() || matches!(action, Registration::Selected { .. })) {
-            // A restored wrapper can be GIO's saved backup while generic
-            // XDG sees nothing. A failed query is not evidence of that.
+            // GIO can reach a saved backup while XDG sees an empty or
+            // stale result. A failed query is not evidence of either.
             let missing_backup = matches!(
                 action,
                 Registration::Selected {
@@ -1113,7 +1136,7 @@ pub(crate) fn register_linux(
                     ..
                 }
             ) && prior_order.is_empty()
-                && default.as_deref() == Ok("");
+                && default.is_ok();
             let append = !cached
                 && ((restore && shared_router)
                     || matches!(action, Registration::Repair)
@@ -1174,6 +1197,9 @@ pub(crate) fn register_linux(
             entry.set_string("Desktop Entry", IMAGE_VERSION, version);
         }
         entry.save_to_file(&file)?;
+    }
+    if removed {
+        return Ok(());
     }
     if offer {
         // A full rebuild can sort us ahead of the user's existing router.

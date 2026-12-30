@@ -848,17 +848,23 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The re-enabled wrapper did not receive its arguments and URL")
         record("restart rediscovers a custom handler after a system router disappears")
 
-        generated.write_bytes(withdrawn)
         cache.unlink()
-        fallback = f"[Default Applications]\n{mime}=missing.desktop;{generated.name};\n".encode()
-        preferences.write_bytes(fallback)
-        app = restart_for_registration()
-        if preferences.read_bytes() != fallback or generated.read_text() != custom:
-            raise RuntimeError("Restoring a named backup changed the saved order or its command")
-        for opener in (("xdg-open",), ("gio", "open")):
-            if self.chrome.command(*opener, "openclaw://dashboard") != "--profile mine openclaw://dashboard":
-                raise RuntimeError("The re-enabled backup did not receive its arguments and URL")
-        preferences.unlink()
+        for stale in (False, True):
+            if stale:
+                system_cache.write_text(f"[MIME Cache]\n{mime}=deleted.desktop;\n")
+            generated.write_bytes(withdrawn)
+            fallback = f"[Default Applications]\n{mime}=missing.desktop;{generated.name};\n".encode()
+            preferences.write_bytes(fallback)
+            app = restart_for_registration()
+            if preferences.read_bytes() != fallback or generated.read_text() != custom:
+                raise RuntimeError("Restoring a named backup changed the saved order or its command")
+            for opener in (("xdg-open",), ("gio", "open")):
+                if self.chrome.command(*opener, "openclaw://dashboard") != "--profile mine openclaw://dashboard":
+                    raise RuntimeError("The re-enabled backup did not receive its arguments and URL")
+            preferences.unlink()
+            if not stale:
+                cache.unlink(missing_ok=True)
+        system_cache.unlink()
 
         router = applications / "z-router.desktop"
         alternate_router = applications / "a-router.desktop"
@@ -912,16 +918,26 @@ class GatewaySwitchFixture(GatewayFixture):
             backup.write_text(
                 f"[Desktop Entry]\nType=Application\nName=Backup\nExec=/usr/bin/echo backup %u\nMimeType={mime};\n"
             )
-            legacy.write_text(f"[Default Applications]\n{mime}={backup.name};\n")
             preferences.write_text(f"[Default Applications]\n{mime}={system_router.name};\n")
-            app = restart_for_registration(inner)
-            offline = system_router.rename(system_router.with_suffix(".offline"))
-            for opener in (("xdg-open",), ("gio", "open")):
-                if self.chrome.command(*opener, "openclaw://dashboard") != "backup openclaw://dashboard":
-                    raise RuntimeError("A fresh image displaced the system backup during a router outage")
-            offline.rename(system_router)
+            system_cache.write_text(f"[MIME Cache]\n{mime}={backup.name};{system_router.name};\n")
+            saved_prefix = os.environ.get("XDG_MENU_PREFIX")
+            for prefix in ("", "xfce-"):
+                os.environ["XDG_MENU_PREFIX"] = prefix
+                defaults = alternate / f"{prefix}defaults.list"
+                defaults.write_text(f"[Default Applications]\n{mime}={backup.name};\n")
+                app = restart_for_registration(inner)
+                offline = system_router.rename(system_router.with_suffix(".offline"))
+                for opener in (("xdg-open",), ("gio", "open")):
+                    if self.chrome.command(*opener, "openclaw://dashboard") != "backup openclaw://dashboard":
+                        raise RuntimeError("A fresh image displaced the system backup during a router outage")
+                offline.rename(system_router)
+                defaults.unlink()
+            if saved_prefix is None:
+                del os.environ["XDG_MENU_PREFIX"]
+            else:
+                os.environ["XDG_MENU_PREFIX"] = saved_prefix
+            system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
             backup.unlink()
-            legacy.unlink()
             preferences.unlink()
             # XFCE sees a saved router. Other desktops reach the same
             # system router only by skipping a missing user command.
@@ -1093,9 +1109,11 @@ class GatewaySwitchFixture(GatewayFixture):
         original = system_cache.read_bytes()
         system_cache.write_text(f"[MIME Cache]\n{mime}={system_router.name};\n")
         cache.unlink()
-        for state in ("live", "moved", "withdrawn"):
-            if state == "moved":
+        for state in ("live", "moved", "withdrawn", "removed"):
+            if state in ("moved", "removed"):
                 generated.write_text(old_entry)
+            if state == "removed":
+                preferences.write_bytes(removed)
             if state == "withdrawn":
                 # Withdrawal can be interrupted after the entry was
                 # saved but before the old cache slot was cleared.
@@ -1113,6 +1131,10 @@ class GatewaySwitchFixture(GatewayFixture):
                 if cache.read_text().splitlines() != ["[MIME Cache]"]:
                     raise RuntimeError("Reopening a withdrawn desktop entry left a stale cache slot")
                 cache.unlink()
+            if state == "removed":
+                if preferences.read_bytes() != removed:
+                    raise RuntimeError("Repairing a desktop command cleared a shared removal")
+                preferences.unlink()
             if cache.exists() or preferences.exists() or desktop.read_bytes() != single_default:
                 raise RuntimeError("Resolving an XFCE default changed shared discovery")
         for stale in (False, True):
