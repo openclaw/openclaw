@@ -411,16 +411,25 @@ describe("subagents info", () => {
 
   it("reports rejected collector results consistently and keeps successful collectors done", async () => {
     const now = Date.now();
-    for (const status of ["failed", "done"] as const) {
-      const run = timedRun(`collector-${status}`, `collector ${status}`, now - 2_000, {
+    for (const [name, status, completionStatus] of [
+      ["rejected", "failed", "failed"],
+      ["successful", "done", "done"],
+      ["follow-up", "done", "failed"],
+    ] as const) {
+      const run = timedRun(`collector-${name}`, `collector ${name}`, now - 2_000, {
+        taskRunId: `collector-${name}`,
+        swarmRunId: name === "follow-up" ? "earlier-collector" : `collector-${name}`,
         endedAt: now - 1_000,
         outcome: { status: "ok" },
         collect: true,
         expectsCompletionMessage: false,
         collectorCompletion:
-          status === "failed"
-            ? { status, schemaError: "result/verdict must be equal to one of the allowed values" }
-            : { status, structured: { verdict: "approved" } },
+          completionStatus === "failed"
+            ? {
+                status: completionStatus,
+                schemaError: "result/verdict must be equal to one of the allowed values",
+              }
+            : { status: completionStatus, structured: { verdict: "approved" } },
       });
       seedSubagentRunForReadTest(run);
       const context = buildInfoContext([run], [run.runId]);

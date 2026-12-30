@@ -9,7 +9,10 @@ type SubagentSessionStartRecord = Pick<SubagentRunRecord, "sessionStartedAt"> & 
 type SubagentSessionRuntimeRecord = Pick<SubagentRunRecord, "accumulatedRuntimeMs"> & {
   execution: Pick<SubagentRunRecord["execution"], "startedAt" | "endedAt">;
 };
-type SubagentSessionStatusRecord = Pick<SubagentRunRecord, "endedReason" | "pauseReason"> & {
+type SubagentSessionStatusRecord = Pick<
+  SubagentRunRecord,
+  "endedReason" | "pauseReason" | "taskRunId" | "swarmRunId"
+> & {
   collectorCompletion?: Pick<NonNullable<SubagentRunRecord["collectorCompletion"]>, "status">;
   delivery?: Pick<NonNullable<SubagentRunRecord["delivery"]>, "status" | "disposition">;
   execution: Pick<SubagentRunRecord["execution"], "status" | "endedAt" | "outcome">;
@@ -70,12 +73,20 @@ export function isSubagentRunPausedForContinuation(entry: SubagentSessionStatusR
   );
 }
 
+export function resolveSubagentCollectorCompletion(
+  entry: Pick<SubagentRunRecord, "taskRunId" | "swarmRunId" | "collectorCompletion">,
+) {
+  return entry.taskRunId && entry.swarmRunId && entry.taskRunId !== entry.swarmRunId
+    ? undefined
+    : entry.collectorCompletion;
+}
+
 export function resolveSubagentDisplayStatus(
   entry: SubagentSessionStatusRecord,
   pendingDescendants = 0,
 ): string {
   const status =
-    (entry.execution.endedAt ? entry.collectorCompletion?.status : undefined) ??
+    (entry.execution.endedAt ? resolveSubagentCollectorCompletion(entry)?.status : undefined) ??
     resolveSubagentSessionStatus(entry) ??
     "done";
   const pending = Math.max(0, pendingDescendants);

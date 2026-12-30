@@ -334,6 +334,7 @@ describe("session list subagent metadata", () => {
         const childSessionKey = `agent:main:subagent:collector-${status}`;
         const target = { storePath, sessionKey: childSessionKey };
         const run = runFixture(`collector-${status}`, childSessionKey, now - 3_000, now - 2_000, {
+          taskRunId: `public-collector-${status}`,
           swarmRunId: `public-collector-${status}`,
           endedAt: now - 1_000,
           outcome: { status: "ok" },
@@ -377,6 +378,18 @@ describe("session list subagent metadata", () => {
             endedAt: now + 2,
           }),
         );
+        expect((await rowReader.row(childSessionKey, { now: now + 2 }))?.status).toBe("done");
+        const original = expectDefined(runs.get(run.runId), "original collector");
+        const followup = {
+          ...original,
+          runId: "later-follow-up",
+          taskRunId: "later-follow-up",
+          generation: (original.generation ?? 0) + 1,
+          createdAt: now + 1,
+          execution: { ...original.execution, startedAt: now + 1, endedAt: now + 2 },
+        };
+        runs.set(followup.runId, followup);
+        persistRegistryFixture(runs, [followup.runId]);
         expect((await rowReader.row(childSessionKey, { now: now + 2 }))?.status).toBe("done");
       }
     }, true));

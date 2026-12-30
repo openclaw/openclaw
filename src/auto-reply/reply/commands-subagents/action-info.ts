@@ -8,7 +8,10 @@ import {
   isSameSubagentRunOwner,
 } from "../../../agents/subagents/registry/subagent-run-generation.js";
 import { hasSubagentRunEnded } from "../../../agents/subagents/registry/subagent-run-liveness.js";
-import { resolveSubagentDisplayStatus } from "../../../agents/subagents/registry/subagent-session-metrics.js";
+import {
+  resolveSubagentCollectorCompletion,
+  resolveSubagentDisplayStatus,
+} from "../../../agents/subagents/registry/subagent-session-metrics.js";
 import { withSubagentSessionEntry } from "../../../agents/subagents/registry/subagent-session-reconciliation.js";
 import { formatDurationCompact } from "../../../infra/format-time/format-duration.js";
 import { formatTimeAgo } from "../../../infra/format-time/format-relative.ts";
@@ -72,7 +75,7 @@ export async function handleSubagentsInfoAction(
               (run.execution.endedAt ?? Date.now()) - run.execution.startedAt,
             ) ?? "n/a")
           : "n/a";
-      const completion = run.collectorCompletion;
+      const completion = resolveSubagentCollectorCompletion(run);
       const ended = completion
         ? completion.status === "done"
           ? "ok"
