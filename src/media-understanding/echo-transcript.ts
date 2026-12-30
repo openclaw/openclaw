@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { tryResolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import { resolveConversationBindingContextFromMessage } from "../auto-reply/reply/conversation-binding-input.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -29,7 +30,6 @@ const capturedHistorySessions = new WeakMap<
   Promise<HistoryDestinationSessionContext | undefined>
 >();
 
-/** Reads the binding that routed this turn before slow transcription can outlive it. */
 export async function captureEchoHistorySession(cfg: OpenClawConfig, ctx: MsgContext) {
   const captured = resolveEchoHistorySession(cfg, ctx);
   capturedHistorySessions.set(ctx, captured);
@@ -44,6 +44,7 @@ async function resolveEchoHistorySession(
   const channel = normalizeLowercaseStringOrEmpty(ctx.Provider ?? ctx.Surface);
   if (
     channel !== "telegram" ||
+    tryResolveDefaultAgentId(cfg) !== undefined ||
     !historySessionKey ||
     !parseAgentSessionKey(historySessionKey) ||
     isAcpSessionKey(historySessionKey)

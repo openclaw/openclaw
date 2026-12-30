@@ -18,7 +18,16 @@ import {
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { transcribeFirstAudio } from "./audio-preflight.js";
 import { captureEchoHistorySession, sendTranscriptEcho } from "./echo-transcript.js";
+
+const runCapabilityMock = vi.hoisted(() => vi.fn());
+
+vi.mock("./runner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./runner.js")>()),
+  buildProviderRegistry: () => new Map(),
+  runCapability: (...args: unknown[]) => runCapabilityMock(...args),
+}));
 
 describe("Telegram transcript echo durable ownership", () => {
   const fixtures = installDeliveryQueueTmpDirHooks();
@@ -233,16 +242,32 @@ describe("Telegram transcript echo durable ownership", () => {
         MessageSid: "42",
         SessionKey: sessionKey,
       };
-      await captureEchoHistorySession(cfg, ctx);
       if (before === "expires") {
-        target = undefined;
+        runCapabilityMock.mockImplementationOnce(async () => {
+          target = undefined;
+          const text = "identical synthetic transcript";
+          return { outputs: [{ kind: "audio.transcription", attachmentIndex: 0, text }] };
+        });
+        await transcribeFirstAudio({
+          ctx: { ...ctx, media: [{ path: "/tmp/voice.ogg", contentType: "audio/ogg" }] },
+          cfg: { ...cfg, tools: { media: { audio: { echoTranscript: true } } } },
+        });
+      } else {
+        await captureEchoHistorySession(cfg, ctx);
+        await sendTranscriptEcho({ ctx, cfg, transcript: "identical synthetic transcript" });
       }
-      await sendTranscriptEcho({ ctx, cfg, transcript: "identical synthetic transcript" });
 
       expect(sendText).toHaveBeenCalledOnce();
       expect(await recordedEchoes(cfg)).toEqual(recorded ? [sessionKey] : []);
     },
   );
+
+  it("leaves the echo history of a single agent to the chat's own session", async () => {
+    const cfg = { ...multiAgentConfig(), agents: { entries: { alpha: {} } } };
+    await echo({ OriginatingTo: "telegram:-100123", SessionKey: "agent:alpha:fork" }, cfg);
+
+    expect(await recordedEchoes(cfg)).toEqual(["agent:alpha:telegram:group:-100123"]);
+  });
 
   it("does not record an echo whose topic changes agents while it is being sent", async () => {
     const cfg = multiAgentConfig();
