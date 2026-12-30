@@ -291,6 +291,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   }
 
   async drain(params: {
+    holdUntilCommit?: ReadonlySet<string>;
     deferredAgentIds?: () => ReadonlySet<string> | undefined;
     owners: Map<string, PreparedModelRuntimeOwner>;
     publish: (
@@ -314,6 +315,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   private async drainNow(
     params: Parameters<PreparedModelRuntimeAuthPublicationOwner["drain"]>[0],
   ): Promise<void> {
+    const held = new Set<PreparedModelRuntimeOwner>();
     while (this.#events.length > 0) {
       const components = this.takeComponents(params.deferredAgentIds?.());
       if (!components.length) {
@@ -387,9 +389,21 @@ export class PreparedModelRuntimeAuthPublicationOwner {
               : publish());
           }
           const transaction = this.#transaction;
-          if (transaction) {
-            this.settleComponent(transaction, componentOwners, params.owners, params.publishOwners);
+          if (!transaction) {
+            continue;
           }
+          // Grace can expire mid-drain. Keep connected owners behind their gates
+          // across replay batches while unrelated profiles settle independently.
+          const heldForAdmission = (owner: PreparedModelRuntimeOwner) =>
+            held.has(owner) ||
+            (owner.input.agentId && params.holdUntilCommit?.has(owner.input.agentId));
+          if (componentOwners.some(heldForAdmission)) {
+            for (const owner of componentOwners) {
+              held.add(owner);
+            }
+            continue;
+          }
+          this.settleComponent(transaction, componentOwners, params.owners, params.publishOwners);
         } catch (error) {
           const adopted = this.#transaction?.adoptedBy;
           if (

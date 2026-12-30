@@ -517,6 +517,7 @@ export function refreshPreparedModelRuntimeSnapshots(
     requestEpoch === refreshRequestEpoch && options.isPublicationCurrent?.() !== false;
   const background = options.startup === "background";
   const deferredAgentIds = background ? options.agentIds : undefined;
+  const stagedAdmissions: Array<() => void> = [];
   if (replacement) {
     replacement.deferredAgentIds = deferredAgentIds;
   }
@@ -546,8 +547,11 @@ export function refreshPreparedModelRuntimeSnapshots(
         })
       : undefined;
   const rejectReplacement = (error: Error) => {
+    if (replacement && pendingModelRuntimeReplacement !== replacement) {
+      return;
+    }
     if (requestEpoch === refreshRequestEpoch) {
-      if (replacement && pendingModelRuntimeReplacement === replacement) {
+      if (replacement) {
         if (deferredAgentIds?.size) {
           for (const [key, owner] of owners) {
             if (
@@ -563,7 +567,9 @@ export function refreshPreparedModelRuntimeSnapshots(
           }
           replyDispatchPublication.remove(deferredAgentIds);
         }
-        if (replacement.degraded && isPublicationCurrent()) {
+        // Config-only reloads can invalidate this build without scheduling a new one.
+        // The epoch and replacement still own cleanup, but must retain published siblings.
+        if (replacement.degraded) {
           startup?.update(true);
           authPublication.rejectReplacement(replacement, error);
           pendingModelRuntimeReplacement = undefined;
@@ -590,6 +596,9 @@ export function refreshPreparedModelRuntimeSnapshots(
       return;
     }
     const adoptedAuthTransaction = authPublication.prepareAdoptedCommit(replacement);
+    for (const publish of stagedAdmissions) {
+      publish();
+    }
     if (deferredAgentIds?.size) {
       for (const owner of configuredOwners) {
         const id = owner.input.agentId;
@@ -644,7 +653,7 @@ export function refreshPreparedModelRuntimeSnapshots(
               : undefined,
           progress: startup && {
             ...startup.progress,
-            deferredAgentIds,
+            admission: deferredAgentIds && { agentIds: deferredAgentIds, staged: stagedAdmissions },
           },
           acquisitionSignal,
           onPluginGenerationRetired: modelRuntimeRecovery.recoverPlugin,
@@ -671,7 +680,24 @@ export function refreshPreparedModelRuntimeSnapshots(
       }
       const drain = () =>
         drainPendingAuthMutations(
-          () => commitReplacement(configuredOwners),
+          () => {
+            // Join only after independent profile gates have settled. Adopting
+            // sooner can lose unrelated updates during a failed admission replay.
+            if (
+              deferredAgentIds?.size &&
+              replacement?.degraded &&
+              pendingModelRuntimeReplacement === replacement
+            ) {
+              authPublication.adopt(replacement.gateId);
+            }
+            try {
+              commitReplacement(configuredOwners);
+            } catch (error) {
+              // Withdraw partial publications before control returns to readers.
+              rejectReplacement(toStringifiedError(error));
+              throw error;
+            }
+          },
           refreshOptions.pluginMetadataSnapshot,
           replacement,
         );
@@ -698,6 +724,7 @@ async function drainPendingAuthMutations(
   completing?: PreparedModelRuntimeReplacement,
 ): Promise<void> {
   await authPublication.drain({
+    holdUntilCommit: completing?.deferredAgentIds,
     deferredAgentIds: () =>
       pendingModelRuntimeReplacement === completing
         ? undefined

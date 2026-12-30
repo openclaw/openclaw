@@ -497,7 +497,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     progress?: {
       onStage: (stage: string) => void;
       onPublished: () => void;
-      deferredAgentIds?: ReadonlySet<string>;
+      admission?: { agentIds: ReadonlySet<string>; staged: Array<() => void> };
     };
     acquisitionSignal?: AbortSignal;
   },
@@ -549,10 +549,23 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       );
     }
     publishPreparedPluginGeneration(candidate.owner, result.pluginGeneration);
-    const snapshot = publishPreparedModelRuntimeOwnerSnapshot(candidate.owner, result.snapshot);
-    results.set(candidate.owner, { ...result, snapshot });
     candidate.owner.pluginGeneration = result.pluginGeneration;
-    candidate.owner.needsRefresh = false;
+    const publish = () => {
+      if (!candidate.isCurrent()) {
+        return;
+      }
+      const snapshot = publishPreparedModelRuntimeOwnerSnapshot(candidate.owner, result.snapshot);
+      results.set(candidate.owner, { ...result, snapshot });
+      candidate.owner.needsRefresh = false;
+    };
+    const id = candidate.input.agentId;
+    // Keep the plugin alive across batch disposal, but expose the deferred snapshot
+    // only at commit, after any independent publication ahead of us in the queue.
+    if (id && progress?.admission?.agentIds.has(id)) {
+      progress.admission.staged.push(publish);
+    } else {
+      publish();
+    }
   };
   await using _ = {
     [Symbol.asyncDispose]: async () => {
@@ -594,7 +607,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
               onPrepared: (input, result) => {
                 const candidate = currentGroup.find((entry) => entry.input === input)!;
                 results.set(candidate.owner, result);
-                if (input.agentId && progress.deferredAgentIds?.has(input.agentId)) {
+                if (input.agentId && progress.admission?.agentIds.has(input.agentId)) {
                   return;
                 }
                 publishCandidate(candidate);
