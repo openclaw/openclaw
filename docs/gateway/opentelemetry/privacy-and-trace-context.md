@@ -41,7 +41,9 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 
 `traceparent` does not affect authentication or permissions.
 
-When tracing is enabled, the Gateway sends the caller's `traceparent` with each WebSocket invocation to a paired node. Direct Apple Watch HTTP notifications use a separate transport and do not carry this field. The OpenClaw Node.js host returns it on progress and result requests for that invocation only. If the extra field would exceed the frame size limit, OpenClaw omits it. Older node hosts can still reply without it.
+When tracing is enabled, the Gateway sends the caller's `traceparent` with WebSocket invocations to paired nodes. The OpenClaw Node.js host returns it on progress and result requests for that invocation only. Older hosts can still reply without it.
+
+To accommodate devices with smaller receive limits, the Gateway omits the field if the traced invocation would exceed 16 MiB. This does not reduce the command size limit. Replies omit the field if it would exceed the negotiated frame limit. Direct Apple Watch HTTP notifications do not carry it.
 
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
 

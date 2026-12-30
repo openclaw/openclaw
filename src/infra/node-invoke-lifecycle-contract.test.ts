@@ -47,16 +47,24 @@ function tracedInvocation(payload: unknown) {
 }
 
 describe("node invocation lifecycle contract", () => {
-  it("delivers a full-size invocation even when its trace parent cannot fit", () => {
-    const event = "node.invoke.request";
-    const payload = { ...fixture.request.canonical, paramsJSON: JSON.stringify("é") };
-    const padding =
-      MAX_PAYLOAD_BYTES - Buffer.byteLength(JSON.stringify({ type: "event", event, payload }));
-    payload.paramsJSON = JSON.stringify("é" + "x".repeat(padding));
-    const serialized = tracedInvocation(payload);
-    expect(Buffer.byteLength(serialized)).toBe(MAX_PAYLOAD_BYTES);
-    expect(JSON.parse(serialized).payload).toEqual(payload);
-  });
+  it.each([
+    { bytes: 16 * 1024 * 1024 - 72, traced: true },
+    { bytes: 16 * 1024 * 1024 - 32, traced: false },
+    { bytes: MAX_PAYLOAD_BYTES, traced: false },
+  ])(
+    "preserves the node receive budget for a $bytes byte invocation (traced=$traced)",
+    ({ bytes, traced }) => {
+      const event = "node.invoke.request";
+      const payload = { ...fixture.request.canonical, paramsJSON: JSON.stringify("é") };
+      const padding = bytes - Buffer.byteLength(JSON.stringify({ type: "event", event, payload }));
+      payload.paramsJSON = JSON.stringify("é" + "x".repeat(padding));
+      const serialized = tracedInvocation(payload);
+      expect(Buffer.byteLength(serialized)).toBe(traced ? 16 * 1024 * 1024 : bytes);
+      expect(JSON.parse(serialized).payload).toEqual(
+        traced ? { ...payload, traceparent } : payload,
+      );
+    },
+  );
 
   it("returns the exported caller on progress and result frames, not in command parameters", async () => {
     const request = buildNodeInvokeRequest(fixture.request.canonical);
