@@ -34,6 +34,7 @@ import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import {
   captureChatRunRecoveryStart,
   captureOrdinaryOperatorRecoverySource,
+  isRecoverableChatInput,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
@@ -468,10 +469,7 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
-              ...((!systemInputProvenance ||
-                systemInputProvenance.kind === "external_user" ||
-                (systemInputProvenance.kind === "inter_session" &&
-                  recoveryEntry?.createdIndependently)) &&
+              ...(isRecoverableChatInput(systemInputProvenance, recoveryEntry) &&
                 captureChatRunRecoveryStart({
                   runId: clientRunId,
                   sessionKey,

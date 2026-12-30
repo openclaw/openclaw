@@ -29,6 +29,17 @@ import {
 import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
+export function isRecoverableChatInput(
+  provenance: InputProvenance | undefined,
+  entry: SessionEntry | undefined,
+): boolean {
+  return (
+    !provenance ||
+    provenance.kind === "external_user" ||
+    (provenance.kind === "inter_session" && entry?.createdIndependently === true)
+  );
+}
+
 export function captureChatRunRecoveryStart(params: {
   runId: string;
   sessionKey: string;
