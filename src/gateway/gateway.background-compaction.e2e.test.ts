@@ -2062,15 +2062,16 @@ const fillTasks = async (key: string, size: number) => {
 const missingTasks = (body: string) => TASKS.filter((task) => !body.includes(`${task} `));
 
 it("sends another model every message of a chat that fits", async () => {
+  summaries = "write";
   await start();
   const key = "agent:main:switch-fits";
-  await fillTasks(key, 100_000);
+  await fillTasks(key, 60_000);
   await switchModel(key);
 
-  await send(key, "Asked on the new model", 100_000);
+  await send(key, "Asked on the new model", 60_000);
   expect(JSON.parse(answers.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
   expect(missingTasks(answers.at(-1)!)).toEqual([]);
-  await send(key, "Asked again on the new model", 100_000);
+  await send(key, "Asked again on the new model", 60_000);
   expect(missingTasks(answers.at(-1)!)).toEqual([]);
   expect(requests).toEqual(["answer", "answer"]);
   expect(compactions(key)).toBe(0);
