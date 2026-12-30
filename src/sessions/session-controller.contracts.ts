@@ -560,6 +560,7 @@ export type SessionControllerInput = {
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
+    allowPendingUserInputAnswer?: false;
     waitsForAutomation?: () => boolean;
     retry: (
       target: ReplyMessageInjectionTarget,
@@ -776,6 +777,8 @@ export type ReplyOperationRunState = {
   replyCompletion?: ReplyCompletion;
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
+  settleCollaborativeSteeringRefusal?: () => Promise<string>;
+  collaborativeSteeringRefusalNotice?: string;
   followupQueueDisposition?: FollowupQueueDisposition;
   /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
   queuedBehindStuckRun?: true;

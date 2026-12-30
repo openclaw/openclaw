@@ -189,6 +189,30 @@ const readOnlyLoaders = [
 ];
 
 describe("exec approvals SQLite store", () => {
+  it("checks durable approval eligibility again at commit", async () => {
+    const grant = {
+      id: "stored",
+      pattern: "/usr/bin/echo",
+      source: "allow-always" as const,
+      argPattern:
+        "sha256:cwd-argv:v1:a2bd9cb51129dbd16e8bd653ae0eaafd990108a84abf4da7af2e76dbfdfc7fff",
+    };
+    saveExecApprovals(
+      policy({ security: "allowlist", ask: "on-miss" }, { main: { allowlist: [grant] } }),
+    );
+    const input = currentPolicyExec("echo native");
+    const commit = commitExecAuthorizations({
+      ...input,
+      matches: [grant],
+      authorization: { ...input.authorization, requireDurableAllowlistApproval: true },
+    });
+    if (process.platform === "win32") {
+      await expect(commit).resolves.toBeTypeOf("function");
+    } else {
+      await expect(commit).rejects.toThrow(/changed before execution/u);
+    }
+  });
+
   it("keeps canonical policy authoritative across reads and writes with conflicting legacy state", async () => {
     const input = authorizeEcho();
     const canonical = readExecApprovalsSnapshot();

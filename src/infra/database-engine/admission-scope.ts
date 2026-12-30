@@ -21,6 +21,15 @@ export function getDatabaseProcessRole(): DatabaseProcessRole | undefined {
   return processRole.role;
 }
 
+/** Whether synchronous database work here would hold up the Gateway's other chats. */
+export function isGatewayMainThread(): boolean {
+  return (
+    threadId === 0 &&
+    processRole.role === "gateway" &&
+    !getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance
+  );
+}
+
 let admissionDepth = 0;
 
 export function withEngineStoreAdmission<T>(operation: () => T): T {

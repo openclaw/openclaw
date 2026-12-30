@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
+import { resolveSessionChannelDetails } from "../lib/session-channel-details.ts";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
@@ -138,5 +139,28 @@ it.each([
     { ...whatsappDirect, address: "+15555550123", conversation: undefined, account: undefined },
   ],
 ] satisfies [Partial<GatewaySessionRow>, Expected][])("projects %j", (row, expected) => {
-  expect(projectSidebarSession(row).channelPresentation).toMatchObject(expected);
+  const source = projectSidebarSession(row).channelPresentation;
+  expect(source).toBeDefined();
+  expect(resolveSessionChannelDetails(source!)).toMatchObject(expected);
+});
+
+it("keeps private details out of the sidebar and bound to each same-key projection", () => {
+  const project = (subject: string) =>
+    projectSidebarSession(
+      linked("custom", "group", "team", undefined, { subject, accountId: "work" }),
+    ).channelPresentation!;
+  const first = project("Planning");
+  const updated = project("Review");
+  const identity = { channel: "custom", channelLabel: "Custom" };
+  expect(first).toEqual(identity);
+  expect(updated).toEqual(identity);
+  expect(resolveSessionChannelDetails(updated)).toMatchObject({
+    conversation: "Review",
+    account: "work",
+  });
+  expect(resolveSessionChannelDetails(first)).toMatchObject({
+    conversation: "Planning",
+    account: "work",
+  });
+  expect(first).toEqual(identity);
 });

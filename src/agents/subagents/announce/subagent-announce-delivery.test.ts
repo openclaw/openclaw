@@ -1481,7 +1481,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     });
     expect(result).toMatchObject(expected);
     expect(result.requesterVisibleFinalDelivered).toBe(
-      testCase.recordsVisibleFinal && !route.requesterIsSubagent ? true : undefined,
+      route.requesterIsSubagent ? undefined : testCase.recordsVisibleFinal,
     );
     expect(result.finalAssistantVisibleText).toBe(
       route.requesterIsSubagent ? undefined : testCase.expectedFinalText,
