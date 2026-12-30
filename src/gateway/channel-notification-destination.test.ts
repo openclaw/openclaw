@@ -1355,12 +1355,21 @@ describe("channel notification destination", () => {
       return null;
     });
     const sharedSummary = vi.fn(async () => "Finished the report.");
-    const secondDelivery = deliver(
-      finishedIntent({
-        readSummary: sharedSummary,
-        replyOrigin: { channel: "slack", accountId: "work", to: "D999" },
-      }),
-    );
+    const secondDelivery = deliver({
+      category: "scheduled-task-finished",
+      title: "Automation finished",
+      body: "Check Automations in OpenClaw.",
+      identifiedBody: "Daily Briefing finished. Check Automations in OpenClaw.",
+      tag: "openclaw-cron-finished-nonblocking-2",
+      path: "automations?job=daily&run=run-2",
+      agentId: "research",
+      sessionKeys: ["agent:research:main"],
+      requiredScopes: ["operator.read"],
+      urgency: "normal",
+      canReceive: () => true,
+      readSummary: sharedSummary,
+      replyOrigins: [{ channel: "slack", accountId: "work", to: "D999" }],
+    });
 
     await secondLookupStarted.promise;
     await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
@@ -1371,6 +1380,21 @@ describe("channel notification destination", () => {
     await secondDelivery;
     expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram", "slack"]);
     expect(sharedSummary).toHaveBeenCalledTimes(1);
+
+    mocks.send.mockClear();
+    mocks.resolveOutboundSessionRoute.mockClear();
+    mocks.resolveOutboundSessionRoute.mockResolvedValue(directRoute("U1"));
+    await deliver(
+      finishedIntent({
+        replyOrigin: { channel: "slack", accountId: "work", to: "D123" },
+      }),
+    );
+    expect(mocks.resolveOutboundSessionRoute).not.toHaveBeenCalled();
+    expect(
+      mocks.send.mock.calls
+        .map(([call]) => call.channel)
+        .toSorted((left, right) => left.localeCompare(right)),
+    ).toEqual(["slack", "telegram"]);
   });
 
   it("routes retired deleted isolated one-shots to automations activity and keeps surviving shared chats linked", async () => {

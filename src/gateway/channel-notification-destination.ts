@@ -552,6 +552,8 @@ export function createChannelNotificationDestination(params: {
     const agentId = intent.agentId ?? DEFAULT_AGENT_ID;
     const agentName = readNotificationAgentName(intent, cfg);
     type PreparedMessage = (typeof prepared.messages)[number];
+    const confirmedAliasOrigins =
+      intent.category === "scheduled-task-finished" ? (intent.replyOrigins ?? []) : [];
     const immediateMessages: PreparedMessage[] = [];
     const deferredMessages: Array<{
       message: PreparedMessage;
@@ -559,12 +561,12 @@ export function createChannelNotificationDestination(params: {
       matchingOrigins: ResolvedReplyOriginTarget[];
     }> = [];
     for (const message of prepared.messages) {
-      if (repliedOrigins.length === 0) {
+      if (confirmedAliasOrigins.length === 0) {
         immediateMessages.push(message);
         continue;
       }
       const candidateThreadId = normalizeThreadId(message.target.threadId);
-      const matchingOrigins = repliedOrigins.filter(
+      const matchingOrigins = confirmedAliasOrigins.filter(
         (replied): replied is ResolvedReplyOriginTarget =>
           Boolean(replied.to) &&
           routeMatches(replied, message.identity) &&

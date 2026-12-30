@@ -378,25 +378,24 @@ export async function finalizeCronRun(params: {
         : output.summary;
     const hasFinalMessageToolReport = (result?.finalMessageToolSentTo?.length ?? 0) > 0;
     const settledPayloads = result?.deliveryPayloads ?? deliveryPayloads;
+    const hasSettledNonTextOutput = settledPayloads.some((payload) =>
+      hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true }),
+    );
     const hasVisibleSettledOutput =
       normalizeCronCompletionText(resolvedSummary) !== undefined ||
       normalizeCronCompletionText(output.outputText) !== undefined ||
-      (deliveryDisposition.kind === "visible" &&
-        settledPayloads.some((payload) =>
-          hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true }),
-        ));
+      ((deliveryDisposition.kind === "visible" || result?.deliveryState?.status === "delivered") &&
+        hasSettledNonTextOutput);
     const deliveredFinalResult =
       !announcesNoticeOnly &&
       result?.deliveryState?.status === "delivered" &&
-      (!sourceDeliveryOutcome.verifiedMessageToolDelivery ||
-        sourceDeliveryOutcome.satisfiesSourceDelivery ||
-        (result?.delivery?.receipts?.length ?? 0) > 0 ||
-        hasVisibleSettledOutput);
+      hasVisibleSettledOutput;
     const hasFinalOutput =
       finalStatus === "ok" &&
       resolvedResult?.outcome !== "no_change" &&
       (hasFinalMessageToolReport ||
-        (disposition?.kind !== "suppressed" &&
+        (!announcesNoticeOnly &&
+          disposition?.kind !== "suppressed" &&
           result?.deliverySuppressionReason === undefined &&
           (deliveredFinalResult ||
             ((spawnOnlyHandoff || replyDisposition !== "silent") && hasVisibleSettledOutput))));

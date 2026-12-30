@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isProgressSend } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
+import {
+  currentMessagingToolText,
+  isProgressSend,
+} from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import { wrapPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
@@ -9,6 +12,7 @@ import type {
 } from "../../infra/outbound/source-delivery-plan.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
+import { normalizeCronCompletionText } from "../completion-status.js";
 import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, type CronDeliveryPlan } from "../delivery-plan.js";
 import {
@@ -141,12 +145,26 @@ function buildResolvedCronTraceTarget(
   };
 }
 
+function isMeaningfulCronMessageToolSend(target: SourceDeliveryVisibleDelivery["target"]): boolean {
+  if (isProgressSend(target)) {
+    return false;
+  }
+  if (
+    target.hasRichContent === true ||
+    (target.mediaUrls?.some((url) => url.trim().length > 0) ?? false)
+  ) {
+    return true;
+  }
+  const settledText = currentMessagingToolText(target);
+  return settledText === undefined || normalizeCronCompletionText(settledText) !== undefined;
+}
+
 export function collectFinalCronMessageToolTargets(params: {
   sourceDeliveryOutcome: SourceDeliveryOutcome;
   resolvedDelivery: ResolvedCronDeliveryTarget;
 }): CronDeliveryTraceMessageTarget[] {
   return params.sourceDeliveryOutcome.visibleDeliveries
-    .filter((delivery) => !isProgressSend(delivery.target))
+    .filter((delivery) => isMeaningfulCronMessageToolSend(delivery.target))
     .map((delivery) => normalizeMessagingToolTarget(delivery, params.resolvedDelivery))
     .filter((target): target is CronDeliveryTraceMessageTarget => Boolean(target));
 }

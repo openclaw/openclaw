@@ -791,6 +791,85 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
       expect(finalOutsideAnnounce.finalMessageToolSentTo).toEqual([
         { channel: "telegram", to: "42" },
       ]);
+
+      const { deliveredMessageTextKey } =
+        await import("../../agents/embedded-agent-helpers/messaging-dedupe.js");
+      const mockSilentWithToolTarget = (toolTarget: Record<string, unknown>) => {
+        h.resolveCronDeliveryPlanMock.mockReturnValue({
+          requested: true,
+          mode: "announce",
+          channel: "messagechat",
+          to: "123",
+        });
+        h.runEmbeddedAgentMock.mockResolvedValueOnce({
+          payloads: [{ text: "NO_REPLY" }],
+          didSendViaMessagingTool: true,
+          messagingToolSentTargets: [toolTarget],
+          meta: {
+            agentMeta: { usage },
+            terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+          },
+        });
+        h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+          summary: undefined,
+          outputText: undefined,
+          synthesizedText: undefined,
+          deliveryPayload: undefined,
+          deliveryPayloads: [{ text: "NO_REPLY" }],
+          deliveryDisposition: { kind: "silent" },
+          deliveryPayloadHasStructuredContent: false,
+          hasFatalErrorPayload: false,
+          hasFatalStructuredErrorPayload: false,
+        });
+        h.dispatchCronDeliveryMock.mockImplementationOnce((deliveryParams) =>
+          realDispatchCronDelivery(deliveryParams),
+        );
+      };
+
+      mockSilentWithToolTarget({ ...sentTarget, text: "HEARTBEAT_OK" });
+      const heartbeatToolAck = await runJob(announce);
+      expect(heartbeatToolAck.status).toBe("ok");
+      expect(heartbeatToolAck.delivered).toBe(true);
+      expect(heartbeatToolAck.hasFinalOutput).toBe(false);
+      expect(heartbeatToolAck.finalMessageToolSentTo).toEqual([]);
+
+      mockSilentWithToolTarget({ ...sentTarget, [deliveredMessageTextKey]: "  HEARTBEAT_OK  " });
+      const deliveredHeartbeatToolAck = await runJob(announce);
+      expect(deliveredHeartbeatToolAck.status).toBe("ok");
+      expect(deliveredHeartbeatToolAck.delivered).toBe(true);
+      expect(deliveredHeartbeatToolAck.hasFinalOutput).toBe(false);
+      expect(deliveredHeartbeatToolAck.finalMessageToolSentTo).toEqual([]);
+
+      mockSilentWithToolTarget({
+        ...sentTarget,
+        text: "HEARTBEAT_OK",
+        mediaUrls: ["https://example.test/chart.png"],
+      });
+      const mediaWithHeartbeatTool = await runJob(announce);
+      expect(mediaWithHeartbeatTool.status).toBe("ok");
+      expect(mediaWithHeartbeatTool.delivered).toBe(true);
+      expect(mediaWithHeartbeatTool.hasFinalOutput).toBe(true);
+      expect(mediaWithHeartbeatTool.finalMessageToolSentTo).toEqual([
+        { channel: "messagechat", to: "123" },
+      ]);
+
+      mockSilentWithToolTarget({ ...sentTarget, hasRichContent: true });
+      const richContentTool = await runJob(announce);
+      expect(richContentTool.status).toBe("ok");
+      expect(richContentTool.delivered).toBe(true);
+      expect(richContentTool.hasFinalOutput).toBe(true);
+      expect(richContentTool.finalMessageToolSentTo).toEqual([
+        { channel: "messagechat", to: "123" },
+      ]);
+
+      mockSilentWithToolTarget({ ...sentTarget, text: "Final briefing delivered cleanly." });
+      const genuineTextTool = await runJob(announce);
+      expect(genuineTextTool.status).toBe("ok");
+      expect(genuineTextTool.delivered).toBe(true);
+      expect(genuineTextTool.hasFinalOutput).toBe(true);
+      expect(genuineTextTool.finalMessageToolSentTo).toEqual([
+        { channel: "messagechat", to: "123" },
+      ]);
     });
   });
 });
