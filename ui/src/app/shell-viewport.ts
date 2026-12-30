@@ -1,6 +1,7 @@
 import { listen } from "../lib/reactive/listener.ts";
 
 const KEYBOARD_MIN_SHRINK = 80;
+const KEYBOARD_DISMISS_MS = 500;
 const PRESS_AND_HOLD_MS = 300;
 
 type ShellViewportSnapshot = Readonly<{
@@ -14,12 +15,16 @@ type ShellViewportSnapshot = Readonly<{
 }>;
 
 let snapshot: ShellViewportSnapshot | undefined;
-let portraitInputWidth: number | undefined;
+let portraitInput: { width: number; height: number } | undefined;
 const listeners = new Set<() => void>();
 
 export const shellViewport = {
-  get portraitInputWidth(): number | undefined {
-    return portraitInputWidth;
+  get portraitKeyboard(): boolean {
+    return (
+      portraitInput !== undefined &&
+      portraitInput.width === window.innerWidth &&
+      portraitInput.height - window.innerHeight >= KEYBOARD_MIN_SHRINK
+    );
   },
   get snapshot(): ShellViewportSnapshot | undefined {
     return snapshot;
@@ -170,6 +175,7 @@ export function connectShellViewport(): () => void {
   let checkFit = true;
   let restoreFit: (() => void) | undefined;
   let focusHeight: number | null = null;
+  let dismissal: number | undefined;
   let width = root.clientWidth || window.innerWidth;
   let unlockPan: (() => void) | null = null;
   const update = () => {
@@ -183,10 +189,20 @@ export function connectShellViewport(): () => void {
     if (width !== nextWidth || !focused) {
       focusHeight = null;
     }
-    if (layoutHeight >= nextWidth) {
-      portraitInputWidth = focused ? nextWidth : undefined;
-    } else if (!focused && portraitInputWidth !== nextWidth) {
-      portraitInputWidth = undefined;
+    if (focused || layoutHeight >= nextWidth || !shellViewport.portraitKeyboard) {
+      window.clearTimeout(dismissal);
+      dismissal = undefined;
+      if (!focused) {
+        portraitInput = undefined;
+      } else if (layoutHeight >= nextWidth && portraitInput?.width !== nextWidth) {
+        portraitInput = { width: nextWidth, height: layoutHeight };
+      }
+    } else if (dismissal === undefined) {
+      dismissal = window.setTimeout(() => {
+        dismissal = undefined;
+        portraitInput = undefined;
+        schedule();
+      }, KEYBOARD_DISMISS_MS);
     }
     width = nextWidth;
     if (focused) {
@@ -249,7 +265,7 @@ export function connectShellViewport(): () => void {
       if (hasKeyboardFocus()) {
         focusHeight ??= viewport.height;
         if (window.innerHeight >= window.innerWidth) {
-          portraitInputWidth = window.innerWidth;
+          portraitInput = { width: window.innerWidth, height: window.innerHeight };
         }
       }
       schedule();
@@ -269,7 +285,8 @@ export function connectShellViewport(): () => void {
     root.style.removeProperty("--shell-visible-height");
     root.style.removeProperty("--shell-safe-area-bottom");
     root.removeAttribute("data-shell-keyboard");
-    portraitInputWidth = undefined;
+    window.clearTimeout(dismissal);
+    portraitInput = undefined;
     publish(undefined);
   };
 }

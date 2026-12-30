@@ -42,17 +42,25 @@ const TOUCH_DRAWER = `(max-width: ${MOBILE_NAV_MAX_WIDTH}px) and (pointer: coars
 export function isMobileNavLayout(): boolean {
   return (
     globalThis.matchMedia(mobileNavLayoutMediaQuery()).matches ||
-    (shellViewport.portraitInputWidth === window.innerWidth &&
+    (shellViewport.portraitKeyboard &&
       !isNativeWebChromeHost() &&
       globalThis.matchMedia(TOUCH_DRAWER).matches)
   );
 }
 
 export function listenNavigationLayout(update: () => void) {
+  let keyboard = shellViewport.portraitKeyboard;
+  const stopKeyboard = shellViewport.subscribe(() => {
+    if (keyboard !== shellViewport.portraitKeyboard) {
+      keyboard = shellViewport.portraitKeyboard;
+      update();
+    }
+  });
   const stopResize = listen(window, "resize", update);
   const stopTouch = listen(matchMedia(TOUCH_DRAWER), "change", update);
   const stopDrawer = listen(matchMedia(mobileNavLayoutMediaQuery()), "change", update);
   return () => {
+    stopKeyboard();
     stopResize();
     stopTouch();
     stopDrawer();

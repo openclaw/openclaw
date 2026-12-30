@@ -117,6 +117,23 @@ suite.define(() => {
         await page.touchscreen.tap(740, 280);
         await page.locator(".shell--nav-drawer-open").waitFor({ state: "detached" });
         await protocol.detach();
+        for (const [before, after] of [
+          [965, 600],
+          [858, 820],
+        ]) {
+          await page.setViewportSize({ width: portrait.width, height: before });
+          await editor.tap();
+          await page.setViewportSize({ width: portrait.width, height: after });
+          await waitForLayoutSettled(page, ".shell, .agent-chat__composer-shell");
+          if (after === 600) {
+            expect((await composer.boundingBox())!.width).toBeGreaterThan(portrait.width - 100);
+          } else {
+            await checkPane();
+          }
+          await editor.blur();
+          await page.locator(".chat-pane__crumbs:visible").first().waitFor();
+          await checkPane();
+        }
         await page.setViewportSize({ width: portrait.width, height: 965 });
         await page.evaluate(() => {
           Object.defineProperty(screen, "orientation", { configurable: true, value: undefined });
