@@ -22,7 +22,8 @@ describe("processHoldsLoopbackPort", () => {
       vi.spyOn(fs, "readFile").mockResolvedValue(
         `   0: ${address}:4965 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1`,
       );
-      vi.spyOn(fs, "readdir").mockResolvedValue(["7"] as never);
+      const descriptors: { readdir: (path: string) => Promise<string[]> } = fs;
+      vi.spyOn(descriptors, "readdir").mockResolvedValue(["7"]);
       vi.spyOn(fs, "readlink").mockResolvedValue("socket:[4242]");
 
       await expect(processHoldsLoopbackPort(123, 18789)).resolves.toBe(true);
