@@ -416,7 +416,10 @@ export function readGitObjectStorageDependencies(
   commonDir: string,
   assertBudget: () => void,
   encoding: GitPathEncoding = "utf8",
-  onObjectDirectory?: (directory: string) => void,
+  options?: {
+    onObjectDirectory?: (directory: string) => void;
+    allowMissingAlternates?: boolean;
+  },
 ): GitObjectStorageDependencies {
   const paths = new Set<string>();
   const visited = new Set<string>();
@@ -425,6 +428,18 @@ export function readGitObjectStorageDependencies(
     assertBudget();
     const directory = resolveGitStoragePath(target, paths, assertBudget, encoding);
     if (!directory) {
+      // A successful clone cannot have read objects from an absent alternate.
+      // Retain all paths already visited, and never ignore a dangling link,
+      // inaccessible store or missing primary directory (depth -1).
+      if (depth >= 0 && options?.allowMissingAlternates) {
+        try {
+          if (!fs.lstatSync(nativeGitPath(target, encoding), { throwIfNoEntry: false })) {
+            return;
+          }
+        } catch {
+          // An access failure is not evidence of absence.
+        }
+      }
       complete = false;
       return;
     }
@@ -440,7 +455,7 @@ export function readGitObjectStorageDependencies(
         return;
       }
       visited.add(key);
-      onObjectDirectory?.(directory);
+      options?.onObjectDirectory?.(directory);
       if (!fs.lstatSync(nativeGitPath(marker, encoding), { throwIfNoEntry: false })) {
         return;
       }

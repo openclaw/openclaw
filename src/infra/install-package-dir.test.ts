@@ -417,6 +417,34 @@ describe("installPackageDir", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each(["absent", "dangling", "target"])(
+    "distinguishes a retired alternate from unresolved Git storage (%s)",
+    async (location) => {
+      const { fixtureRoot, sourceDir, targetDir, installBaseDir } =
+        await createFixture("alternate");
+      const objects = path.join(sourceDir, ".git", "objects");
+      await fs.mkdir(path.join(objects, "info"), { recursive: true });
+      const alternate = path.join(location === "target" ? targetDir : fixtureRoot, "retired");
+      if (location === "dangling") {
+        await fs.symlink(path.join(fixtureRoot, "missing"), alternate);
+      }
+      await fs.writeFile(path.join(objects, "info", "alternates"), `${alternate}\n`);
+      const overlap = describeInstallSourceOverlap({
+        sourceOrigins: [{ originPath: sourceDir }],
+        targetDir,
+        stageParentDir: installBaseDir,
+      });
+      if (location === "absent") {
+        expect(overlap).toBeUndefined();
+      } else {
+        expect(overlap).toContain(
+          location === "target" ? "overlaps the install directory" : "Cannot verify Git storage",
+        );
+      }
+      await expectText(targetDir, "old");
+    },
+  );
+
   it.each(["target", "nested"])("protects a Git origin at the %s directory", async (location) => {
     const { installBaseDir, sourceDir, targetDir } = await createFixture("case");
     const sourceOriginPath = location === "target" ? targetDir : path.join(targetDir, "repo");
