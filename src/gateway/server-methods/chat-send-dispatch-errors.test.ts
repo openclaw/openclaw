@@ -915,7 +915,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         session: mainDispatchSession(registration, runId),
         injectionDisposition: {
           isRefused: () => true,
-          settleRefusal: () => Promise.reject(settlementError),
+          settleRefusal: vi.fn().mockRejectedValue(settlementError),
         } as never,
         userTurnRecorder: createUserTurnTranscriptRecorder({
           target: createTestUserTurnTranscriptTarget(),
