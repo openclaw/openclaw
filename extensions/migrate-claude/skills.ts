@@ -18,7 +18,7 @@ import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { exists, isFile, sanitizeName } from "./helpers.js";
+import { exists, isDirectory, isFile, sanitizeName } from "./helpers.js";
 import type { ClaudeSource } from "./source.js";
 
 type PlannedSkill = {
@@ -133,6 +133,23 @@ export async function buildSkillItems(params: {
   return items;
 }
 
+async function assertSkillLinksStayInside(root: string, dir = root): Promise<void> {
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const entryPath = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      const linked = await fs.realpath(entryPath);
+      if (!isPathInside(root, linked) || isPathInside(linked, entryPath)) {
+        throw new Error(
+          `${path.relative(root, entryPath)} links outside the skill folder or back to a parent folder. Replace the link with a copy, then rerun the migration.`,
+        );
+      }
+    }
+    if (await isDirectory(entryPath)) {
+      await assertSkillLinksStayInside(root, entryPath);
+    }
+  }
+}
+
 export async function copySkillItem(
   item: MigrationItem,
   reportDir: string,
@@ -143,19 +160,35 @@ export async function copySkillItem(
   }
   let result = item;
   try {
+    if (!(await fs.lstat(item.source)).isSymbolicLink()) {
+      return await copyMigrationFileItem(item, reportDir, opts);
+    }
     const source = await fs.realpath(item.source);
-    const skillFile = await fs.realpath(path.join(source, "SKILL.md"));
-    if (!isPathInside(source, skillFile)) {
-      return markMigrationItemError(item, "SKILL.md links to a file outside the skill folder");
+    if (!(await isFile(path.join(source, "SKILL.md")))) {
+      throw new Error(
+        "SKILL.md is missing or is not a file. Restore it, then rerun the migration.",
+      );
     }
-    const copied = await copyMigrationFileItem({ ...item, source }, reportDir, opts);
-    result = { ...copied, source: item.source };
-    const targetFile = path.join(item.target, "SKILL.md");
-    if (result.status === "migrated" && (await fs.lstat(targetFile)).isSymbolicLink()) {
-      await fs.rm(targetFile);
-      await fs.copyFile(skillFile, targetFile);
+    await assertSkillLinksStayInside(source);
+    const targetExists = await exists(item.target);
+    if (targetExists && !opts.overwrite) {
+      return markMigrationItemConflict(item, MIGRATION_REASON_TARGET_EXISTS);
     }
-    return result;
+    const backupPath = targetExists
+      ? await backupMigrationItemTarget(item.target, reportDir)
+      : undefined;
+    result = {
+      ...item,
+      details: { ...item.details, ...(backupPath ? { backupPath } : {}) },
+    };
+    await fs.mkdir(path.dirname(item.target), { recursive: true });
+    await fs.cp(source, item.target, {
+      recursive: true,
+      dereference: true,
+      force: Boolean(opts.overwrite),
+      errorOnExist: !opts.overwrite,
+    });
+    return { ...result, status: "migrated" };
   } catch (err) {
     return markMigrationItemError(result, err instanceof Error ? err.message : String(err));
   }
