@@ -5170,8 +5170,11 @@ class ChatController internal constructor(
                 if (!isCurrent()) return@withLock HistoryRefreshResult.Superseded
                 if (history.isDelta && latestAppliedHistoryRequest != publicationBeforeRead) return@withLock null
                 val list = activeHistoryReads[activeRequestSequence]?.list
-                val info = history.sessionInfo
-                if (list != null && info != null && list.replacesSession(list.row, info) && !list.acceptsHistory(info, requestSequence)) {
+                val listedId = list?.row?.sessionId
+                if (
+                  listedId != null && history.sessionId != null && listedId != history.sessionId &&
+                  history.sessionInfo?.let { list.acceptsHistory(it, requestSequence) } != true
+                ) {
                   clearHistoryWindow()
                   return@withLock null
                 }
@@ -5646,7 +5649,13 @@ class ChatController internal constructor(
               if (activeIndex >= 0) {
                 val sample = SessionListSample(result[activeIndex], historyAtRequest)
                 activeHistoryReads.values.forEach { if (it.isCurrent()) it.list = sample }
-                result[activeIndex] = refresh.reconcileSelected(sample).withGatewayClock(parsed.clockOffsetMs)
+                val accepted = refresh.reconcileSelected(sample).withGatewayClock(parsed.clockOffsetMs)
+                result[activeIndex] = accepted
+                val window = historyWindow?.takeIf { it.owner.agentId == requestAgentId && it.owner == currentHistoryOwner() }
+                val previousId = window?.history?.sessionId
+                if (!archived && previousId != null && accepted.sessionId != null && previousId != accepted.sessionId) {
+                  refreshHistoryForRecovery(reopenWindow = true)
+                }
                 val title = refresh.observedTitle?.takeIf { (sequence, info) -> sample.acceptsHistory(info, sequence) }
                 rememberSelectedManualTitle(title?.second ?: sample.row, activeSessionKey, requestAgentId)
               }
