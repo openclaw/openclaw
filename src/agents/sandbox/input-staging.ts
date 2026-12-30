@@ -57,9 +57,11 @@ export function createSandboxInputStager(owner: {
       assertCurrent();
       return target.containerPath;
     } catch (error) {
-      await root.remove(directory, { recursive: true, force: true }).catch((cleanupError) => {
-        logVerbose(`Sandbox input cleanup failed: ${formatErrorMessage(cleanupError)}`);
-      });
+      await root
+        .remove(directory, { recursive: true, force: true })
+        .catch((cleanupError: unknown) => {
+          logVerbose(`Sandbox input cleanup failed: ${formatErrorMessage(cleanupError)}`);
+        });
       throw error;
     }
   };

@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import * as globals from "../../globals.js";
 import * as safeFs from "../../infra/fs-safe.js";
@@ -15,6 +16,19 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
+
+function observeStage(root: string) {
+  const bridge = createHostSandboxFsBridge(root);
+  const resolvePath = bridge.resolvePath.bind(bridge);
+  let directory: string | undefined;
+  bridge.resolvePath = (params) => {
+    const target = resolvePath(params);
+    directory = path.dirname(expectDefined(target.hostPath, "staged host path"));
+    return target;
+  };
+  const stage = createSandboxInputStager({ root, bridge, assertCurrent() {} });
+  return { bridge, stage, getDirectory: () => directory };
+}
 
 it("preserves cancellation when private input cleanup fails", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-input-staging-"));
@@ -31,21 +45,16 @@ it("preserves cancellation when private input cleanup fails", async () => {
     return handle;
   });
   const logged = vi.spyOn(globals, "logVerbose").mockImplementation(() => {});
-  const stage = createSandboxInputStager({
-    root,
-    bridge: createHostSandboxFsBridge(root),
-    assertCurrent() {},
-  });
+  const { stage, getDirectory } = observeStage(root);
   await expect(
     stage({
       prefix: "fixture",
       content,
       signal: controller.signal,
       assertCurrent() {
-        const file = fsSync
-          .readdirSync(root, { recursive: true })
-          .find((name) => name.endsWith("fixture.log"));
-        if (file && fsSync.readFileSync(path.join(root, file), "utf8") === content) {
+        const directory = getDirectory();
+        const file = directory && path.join(directory, "fixture.log");
+        if (file && fsSync.existsSync(file) && fsSync.readFileSync(file, "utf8") === content) {
           controller.abort(cancellation);
         }
         controller.signal.throwIfAborted();
@@ -59,17 +68,10 @@ it("preserves cancellation when private input cleanup fails", async () => {
 it.each(["marker", "content"])("cleans private input cancelled after writing %s", async (point) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-input-staging-"));
   roots.push(root);
-  const bridge = createHostSandboxFsBridge(root);
-  const resolvePath = bridge.resolvePath;
-  let directory: string | undefined;
-  bridge.resolvePath = (params) => {
-    const target = resolvePath(params);
-    directory = path.dirname(target.hostPath);
-    return target;
-  };
-  const stage = createSandboxInputStager({ root, bridge, assertCurrent() {} });
+  const { bridge, stage, getDirectory } = observeStage(root);
   const controller = new AbortController();
   const assertCurrent = () => {
+    const directory = getDirectory();
     if (directory) {
       const file = path.join(directory, point === "marker" ? ".gitignore" : "fixture.log");
       if (
@@ -84,8 +86,9 @@ it.each(["marker", "content"])("cleans private input cancelled after writing %s"
   await expect(
     stage({ prefix: "fixture", content, signal: controller.signal, assertCurrent }),
   ).rejects.toMatchObject({ name: "AbortError" });
-  expect(directory).toBeDefined();
-  await expect(fs.stat(directory!)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(fs.stat(expectDefined(getDirectory(), "staging directory"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
   const next = await stage({ prefix: "fixture", content, assertCurrent() {} });
   expect(await bridge.readFile({ filePath: next })).toEqual(Buffer.from(content));
 });
