@@ -638,6 +638,10 @@ function prepareAuthCandidates(
     authAliasLookupParams: params,
     resolveProfile: resolveCandidate,
   });
+  const savedSubscription =
+    !ownership && !lockedProfileId && !params.rateLimitRotation
+      ? params.savedSubscription
+      : undefined;
   const authPlanParams = {
     provider: params.provider,
     modelId: params.modelId,
@@ -729,6 +733,7 @@ function prepareAuthCandidates(
     const sourceDecision = selectProviderModelAuthSources({
       provider: authProfileSelectionProvider,
       plan: sourcePlan,
+      savedSubscription,
     });
     if (sourceDecision.kind === "rejected") {
       throw rejectionError(sourceDecision);
@@ -762,6 +767,7 @@ function prepareAuthCandidates(
     provider: params.provider,
     resolution,
     sourcePlan,
+    savedSubscription,
     configuredAuthMode: automaticRouteAuthMode,
     ...(runtimeAuthOwner ? { runtimeAuthOwner } : {}),
     ...(runtimeAuthOwner && configuredProvider === undefined
