@@ -116,6 +116,13 @@ const IMAGE_VERSION: &str = "X-AppImage-Version";
 const REGISTERED_EXEC: &str = "X-OpenClaw-Exec";
 
 #[cfg(target_os = "linux")]
+fn exec_is_last(entry: &KeyFile) -> bool {
+    entry
+        .keys("Desktop Entry")
+        .is_ok_and(|keys| keys.last().is_some_and(|key| key.as_str() == "Exec"))
+}
+
+#[cfg(target_os = "linux")]
 fn can_repair_target(
     entry: &KeyFile,
     previous: &Path,
@@ -167,9 +174,7 @@ fn can_repair_target(
                 return false;
             };
             if command.as_str() != format!("\"{}\" %u", previous.display())
-                || !entry
-                    .keys("Desktop Entry")
-                    .is_ok_and(|keys| keys.last().is_some_and(|k| k.as_str() == "Exec"))
+                || !exec_is_last(entry)
                 || (!product_image(previous, product)
                     && release_filename(previous, product)
                         .and_then(calendar_release_key)
@@ -631,15 +636,16 @@ pub(crate) fn register_linux(
         {
             return Ok(());
         }
-        if registered.as_ref().is_some_and(|old| old != &command) {
-            // Tauri moved Exec to the end. Reappend both stale records
-            // after it, leaving field order untouched on ordinary moves.
+        // Switching away and back with Tauri can leave the original command
+        // last. Restore our order so a later in-place edit stays user-owned.
+        let restore_order = registered.is_some() && exec_is_last(&entry);
+        if restore_order {
             entry.remove_key("Desktop Entry", REGISTERED_EXEC)?;
             if image_version.is_some() {
                 entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
             }
         }
-        command.as_str() != exec
+        restore_order || command.as_str() != exec
     } else {
         if !owns_entry(&generated, &file, None)? {
             return Ok(());
@@ -886,8 +892,12 @@ mod tests {
         entry.set_string("Desktop Entry", "Exec", &quoted(&prior));
         entry.set_string("Desktop Entry", REGISTERED_EXEC, &original);
         entry.set_string("Desktop Entry", IMAGE_VERSION, current);
+        assert!(!exec_is_last(&entry));
         assert!(!repair(&prior, current)); // An in-place edit, not Tauri.
         entry.remove_key("Desktop Entry", "Exec").unwrap();
+        entry.set_string("Desktop Entry", "Exec", &original);
+        assert!(exec_is_last(&entry));
+        assert!(repair(&target, current));
         entry.set_string("Desktop Entry", "Exec", &quoted(&wrapper));
         assert!(!repair(&wrapper, current));
         for name in ["OpenClaw.AppImage", "OpenClaw", "MyOpenClaw.AppImage"] {
