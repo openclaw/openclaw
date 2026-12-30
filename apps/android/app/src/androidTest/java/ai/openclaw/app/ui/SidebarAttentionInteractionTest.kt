@@ -9,7 +9,6 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -56,8 +55,15 @@ class SidebarAttentionInteractionTest {
     assertTrue("Expanded session exposes its own question button", device.hasObject(By.desc(questionLabel)))
     val row =
       generateSequence(session.accessibilityNodeInfo) { it.parent }
-        .first { it.isClickable && it.isFocusable }
-    assertTrue("Android QA accepts keyboard focus", row.isFocused || row.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+        .first { it.isClickable }
+    // Leave touch mode through the keyboard itself. The drawer also contains controls
+    // outside Recent, so anchor the single-step checks on the session, not a tab count.
+    for (attempt in 0 until 25) {
+      assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_TAB))
+      device.waitForIdle(500)
+      if (row.refresh() && row.isFocused) break
+    }
+    assertTrue("Keyboard traversal enters Recent and reaches Android QA", row.refresh() && row.isFocused)
     assertTrue(device.pressKeyCode(KeyEvent.KEYCODE_TAB))
     assertTrue(
       "Tab from Android QA reaches its independent question button",
