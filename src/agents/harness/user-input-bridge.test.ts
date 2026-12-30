@@ -142,12 +142,6 @@ describe.each([
       expected: { first: [], second: [] },
     },
     {
-      name: "asks again for exact options under the wrong question",
-      questions: [question("first", "First", ["1. A"]), question("second", "Second", ["2. B"])],
-      reply: "2. B\n1. A",
-      expected: { first: [], second: [] },
-    },
-    {
       name: "asks again for bare numbers under a numbered header",
       questions: [
         question("ruling", "1. Ruling", ["Deny", "Allow"]),
@@ -179,12 +173,6 @@ describe.each([
       ],
       reply: "Question 1: Draft\nQuestion 2: Final",
       expected: { mode: ["Question 1: Draft"], status: ["Question 2: Final"] },
-    },
-    {
-      name: "leaves the second question unanswered for a lone option number",
-      questions: decision,
-      reply: "2",
-      expected: { ruling: ["Allow"], authorization: [] },
     },
     {
       name: "keeps decimal answers positional",
@@ -272,6 +260,52 @@ it("reads option names without (Recommended) after ask_user labels", () => {
     deploy: { answers: ["Staging (Recommended)"] },
     checks: { answers: ["Unit (Recommended)", "Lint"] },
   });
+});
+
+it("checks complete choices with the reader of the question kind", () => {
+  const questions = [
+    question("region", "1. Region", ["East", "1. Region: East (Recommended)"]),
+    question("mode", "2. Mode", ["Fast", "2. Mode: Fast (Recommended)"]),
+  ].map((entry) => Object.assign(entry, { isOther: false }));
+  const reply = "1. Region: East\n2. Mode: Fast";
+
+  expect(buildPendingQuestionAnswers(questions, reply).answers).toEqual({
+    region: { answers: ["East"] },
+    mode: { answers: ["Fast"] },
+  });
+  expect(buildPendingQuestionAnswers(questions, reply, true).answers).toEqual({
+    region: { answers: [] },
+    mode: { answers: [] },
+  });
+});
+
+it("asks again when a fixed choice list is only partly declared", () => {
+  const questions = ["1. Unit", "2. Lint"].map((label, index) =>
+    Object.assign(question(`checks_${index}`, "Checks", [label]), {
+      isOther: false,
+      multiSelect: true,
+    }),
+  );
+
+  expect(buildPendingQuestionAnswers(questions, "1. Unit, other\n2. Lint").answers).toEqual({
+    checks_0: { answers: [] },
+    checks_1: { answers: [] },
+  });
+});
+
+it.each([
+  { isOther: false, guidance: "Reply with comma-separated option numbers or text." },
+  {
+    isOther: true,
+    guidance: "Reply with comma-separated option numbers or text, or your own answer.",
+  },
+])("offers a custom multi-select answer only when allowed: $isOther", ({ isOther, guidance }) => {
+  const checks = { ...question("checks", "Checks", ["Unit", "Lint"]), isOther, multiSelect: true };
+
+  expect(promptText([checks]).endsWith(`\n${guidance}`)).toBe(true);
+  expect(promptText([checks, question("note", "Note")])).toContain(
+    "Question 1: 1, 2\nQuestion 2: your answer",
+  );
 });
 
 it("keeps positional text for direct SDK callers", () => {

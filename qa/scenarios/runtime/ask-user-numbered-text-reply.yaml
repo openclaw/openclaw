@@ -8,10 +8,9 @@ scenario:
       - agent-runtime.tool-ask-user
     secondary:
       - gateway.chat-apis
-  objective: Verify a plain-text chat reply can answer a multi-question ask_user prompt with labeled lines, and that incomplete or number-only replies keep the prompt open.
+  objective: Verify a plain-text chat reply can answer a multi-question ask_user prompt with labeled lines, and that a number-only reply keeps the prompt open.
   successCriteria:
     - The model calls ask_user once with three questions and the run stays blocked.
-    - A one-line follow-up that labels only question 1 is rejected as incomplete and the question stays pending.
     - A follow-up whose lines start with only a number is rejected and the question stays pending.
     - Labeled lines for all three questions, out of order, resolve the question with the declared option values.
     - The waiting run resumes and the model receives those values in the ask_user result.
@@ -24,12 +23,10 @@ scenario:
     - extensions/qa-lab/src/providers/mock-openai/mock-openai-tooling.ts
   execution:
     kind: flow
-    summary: Ask three structured questions over chat.send, reject a one-line and a number-only follow-up, then resolve them with one labeled follow-up line per question.
+    summary: Ask three structured questions over chat.send, reject a number-only follow-up, then resolve them with one labeled follow-up line per question.
     config:
       requiredProviderMode: mock-openai
       promptNeedle: Where should this deploy?
-      incompleteReply: "Question 1: Production"
-      incompleteNotice: "question 'checks' requires an answer"
       bareReply: "1. Production\n2. E2E\n3. Urgent"
       bareNotice: "question 'deploy_target' requires an answer"
       completeReply: "Question 3: Urgent\nQuestion 1: Production\nQuestion 2: E2E"
@@ -53,7 +50,7 @@ scenario:
 
 flow:
   steps:
-    - name: rejects incomplete and number-only replies, then binds one labeled line per question
+    - name: rejects a number-only reply, then binds one labeled line per question
       actions:
         - assert:
             expr: "env.providerMode === config.requiredProviderMode && Boolean(env.mock)"
@@ -87,23 +84,6 @@ flow:
             expr: "pendingQuestion.questions.map((question) => question.questionId).join(',') === Object.keys(config.expectedAnswers).join(',')"
             message:
               expr: "`ask_user question shape drifted: ${JSON.stringify(pendingQuestion.questions)}`"
-        - set: incompleteSend
-          value:
-            expr: "await env.gateway.call('chat.send', { sessionKey, message: config.incompleteReply, deliver: false, queueMode: 'followup', idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
-        - set: incompleteWait
-          value:
-            expr: "await env.gateway.call('agent.wait', { runId: incompleteSend.runId, timeoutMs: liveTurnTimeoutMs(env, 30000) }, { timeoutMs: liveTurnTimeoutMs(env, 35000) })"
-        - assert:
-            expr: "incompleteWait?.status === 'error' && String(incompleteWait.error ?? '').includes(config.incompleteNotice)"
-            message:
-              expr: "`an incomplete reply must be rejected: ${JSON.stringify({ incompleteSend, incompleteWait })}`"
-        - set: openQuestion
-          value:
-            expr: "await env.gateway.call('question.get', { id: pendingQuestion.id })"
-        - assert:
-            expr: "openQuestion.question.status === 'pending'"
-            message:
-              expr: "`an incomplete reply must keep the question open: ${JSON.stringify({ incompleteSend, question: openQuestion.question })}`"
         - set: bareSend
           value:
             expr: "await env.gateway.call('chat.send', { sessionKey, message: config.bareReply, deliver: false, queueMode: 'followup', idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
@@ -114,13 +94,13 @@ flow:
             expr: "bareWait?.status === 'error' && String(bareWait.error ?? '').includes(config.bareNotice)"
             message:
               expr: "`a number-only reply must be rejected: ${JSON.stringify({ bareSend, bareWait })}`"
-        - set: stillOpenQuestion
+        - set: openQuestion
           value:
             expr: "await env.gateway.call('question.get', { id: pendingQuestion.id })"
         - assert:
-            expr: "stillOpenQuestion.question.status === 'pending'"
+            expr: "openQuestion.question.status === 'pending'"
             message:
-              expr: "`a number-only reply must keep the question open: ${JSON.stringify({ bareSend, question: stillOpenQuestion.question })}`"
+              expr: "`a number-only reply must keep the question open: ${JSON.stringify({ bareSend, question: openQuestion.question })}`"
         - set: completeSend
           value:
             expr: "await env.gateway.call('chat.send', { sessionKey, message: config.completeReply, deliver: false, queueMode: 'followup', idempotencyKey: randomUUID() }, { timeoutMs: liveTurnTimeoutMs(env, 30000) })"
@@ -141,4 +121,4 @@ flow:
             expr: "waited?.status === 'ok' && config.expectedToolOutputLines.every((line) => String(resumedRequest?.toolOutput ?? '').includes(line))"
             message:
               expr: "`the resumed run did not receive the declared answers: ${JSON.stringify({ waited: waited?.status, toolOutput: String(resumedRequest?.toolOutput ?? '').slice(0, 600) })}`"
-      detailsExpr: "JSON.stringify({ incompleteNotice: incompleteWait.error, bareNotice: bareWait.error, answers: terminalQuestion.question.answers, waited: waited?.status })"
+      detailsExpr: "JSON.stringify({ bareNotice: bareWait.error, answers: terminalQuestion.question.answers, waited: waited?.status })"

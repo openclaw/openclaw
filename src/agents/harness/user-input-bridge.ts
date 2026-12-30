@@ -9,6 +9,7 @@ import type {
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import type {
   AgentHarnessUserInputAnswers,
+  AgentHarnessUserInputOption,
   AgentHarnessUserInputQuestion,
 } from "./user-input-types.js";
 
@@ -65,6 +66,7 @@ function formatUserInputPrompt(
   labelWord?: string,
 ): string {
   const formatText = options.formatText ?? ((text: string) => text);
+  const formatOptionText = labelWord ? inlineText(formatText) : formatText;
   const lines = [options.intro ?? "Agent needs input:"];
   questions.forEach((question, index) => {
     const label = labelWord ? `${labelWord} ${index + 1}:` : `${index + 1}.`;
@@ -83,11 +85,7 @@ function formatUserInputPrompt(
       lines.push("", "Options:");
     }
     question.options?.forEach((option, optionIndex) => {
-      lines.push(
-        `${optionIndex + 1}. ${formatText(option.label)}${
-          option.description ? ` - ${formatText(option.description)}` : ""
-        }`,
-      );
+      lines.push(formatOption(option, optionIndex, formatOptionText));
     });
     if (question.isOther) {
       lines.push(options.otherLabel ?? "Other: reply with your own answer.");
@@ -96,8 +94,20 @@ function formatUserInputPrompt(
   return lines.join("\n");
 }
 
+function inlineText(formatText: (text: string) => string): (text: string) => string {
+  return (text) => formatText(text.trim().replace(/\s*[\r\n]+\s*/g, " "));
+}
+
+function formatOption(
+  { label, description }: AgentHarnessUserInputOption,
+  index: number,
+  formatText: (text: string) => string,
+): string {
+  return `${index + 1}. ${formatText(label)}${description ? ` - ${formatText(description)}` : ""}`;
+}
+
 function hasNumberedList(question: AgentHarnessUserInputQuestion): boolean {
-  return /^[ \t]*\d+\.[ \t]/m.test(`${question.header}\n${question.question}`);
+  return /^[ \t]*\d+\.(?:[ \t]|$)/m.test(`${question.header}\n${question.question}`);
 }
 
 function formatQuestionText(
@@ -141,18 +151,9 @@ function buildAgentHarnessQuestionPresentation(params: {
   if (!question || question.multiSelect || question.isSecret || options.length === 0) {
     return undefined;
   }
-  const bulleted = options.some(({ label, description }) =>
-    [label, description ?? ""].some((text) => /[\r\n]|^\s*\d+[.)]\s/.test(text)),
-  );
-  const separator = bulleted ? ": " : " - ";
   const optionGuidance = [
-    ...(!bulleted && hasNumberedList(question) ? ["Options:"] : []),
-    ...options.map(
-      (option, optionIndex) =>
-        `${bulleted ? "-" : `${optionIndex + 1}.`} ${formatText(option.label)}${
-          option.description ? `${separator}${formatText(option.description)}` : ""
-        }`,
-    ),
+    ...(hasNumberedList(question) ? ["Options:"] : []),
+    ...options.map((option, index) => formatOption(option, index, inlineText(formatText))),
     "",
     questionReplyGuidance(params.questions),
   ].join("\n");
@@ -244,8 +245,8 @@ export function questionReplyGuidance(questions: readonly AgentHarnessUserInputQ
       ? [
           "Use a declared option where choices are fixed. Reply with one line per question, such as:",
           ...questions.map(
-            ({ options }, index) =>
-              `${labelWord} ${index + 1}: ${options?.length ? "1" : "your answer"}`,
+            ({ options, multiSelect }, index) =>
+              `${labelWord} ${index + 1}: ${options?.length ? (multiSelect && options.length > 1 ? "1, 2" : "1") : "your answer"}`,
           ),
         ].join("\n")
       : "Reply by number or question id. Use a declared option where choices are fixed.";
@@ -255,7 +256,7 @@ export function questionReplyGuidance(questions: readonly AgentHarnessUserInputQ
     return "Reply with your answer.";
   }
   if (question.multiSelect) {
-    return "Reply with comma-separated option numbers or text, or your own answer.";
+    return `Reply with comma-separated option numbers or text${question.isOther ? ", or your own answer" : ""}.`;
   }
   return question.isOther
     ? "Reply with the number, the option text, or your own answer."
@@ -381,14 +382,7 @@ function readLabeledReply(
     }
     const { answers } = readUserInputAnswers(questions, inputText, readAnswer);
     const read = questions.map(({ id }) => answers[id]?.answers ?? []);
-    const complete = [
-      readCompleteHeadings(questions, lines, readAnswer),
-      readCompleteChoices(questions, lines),
-    ].filter((values) => values !== undefined);
-    const isClear =
-      complete.length > 0 &&
-      complete.every((values) => JSON.stringify(values) === JSON.stringify(read));
-    return isClear ? read : questions.map(() => []);
+    return isCompleteReply(questions, lines, read, readAnswer) ? read : questions.map(() => []);
   }
   const isClear = labels.every((match) => match && questions[Number(match[1]) - 1]);
   return questions.map((question, index) => {
@@ -397,43 +391,38 @@ function readLabeledReply(
   });
 }
 
-function readCompleteHeadings(
+function isCompleteReply(
   questions: readonly AgentHarnessUserInputQuestion[],
   lines: readonly string[],
+  read: readonly string[][],
   readAnswer: UserInputAnswerReader,
-): string[][] | undefined {
-  const entries = lines.flatMap((line) => [...parseKeyedAnswers(line)]);
+): boolean {
+  if (lines.length !== questions.length) {
+    return false;
+  }
+  const isChoice = (text: string, question: AgentHarnessUserInputQuestion) => {
+    const [answer] = readAnswer(text, { ...question, multiSelect: false });
+    return question.options?.some(({ label, value }) => (value ?? label) === answer);
+  };
+  const areChoices = questions.every((question, index) => {
+    const line = lines[index] ?? "";
+    const parts = question.multiSelect ? line.split(/[,;]/u).filter((part) => part.trim()) : [];
+    return (
+      isChoice(line, question) ||
+      (parts.length > 0 && parts.every((part) => isChoice(part, question)))
+    );
+  });
+  if (areChoices) {
+    const choices = questions.map((question, index) => readAnswer(lines[index] ?? "", question));
+    return JSON.stringify(choices) === JSON.stringify(read);
+  }
+  const keys = lines.flatMap((line) => [...parseKeyedAnswers(line).keys()]);
   const matches = questions.map(({ id, header, question }) =>
-    entries.filter(([key]) =>
-      [id, header, question].some((heading) => heading.toLowerCase() === key),
-    ),
+    keys.filter((key) => [id, header, question].some((heading) => heading.toLowerCase() === key)),
   );
-  const isComplete =
-    lines.length === questions.length &&
-    matches.every((found) => found.length === 1) &&
-    new Set(matches.flat()).size === lines.length;
-  return isComplete
-    ? questions.map((question, index) => readAnswer(matches[index]?.[0]?.[1] ?? "", question))
-    : undefined;
-}
-
-function readCompleteChoices(
-  questions: readonly AgentHarnessUserInputQuestion[],
-  lines: readonly string[],
-): string[][] | undefined {
-  const choices = questions.map((question, index) =>
-    readAskUserAnswer(lines[index] ?? "", question),
+  return (
+    matches.every((found) => found.length === 1) && new Set(matches.flat()).size === lines.length
   );
-  const isComplete =
-    lines.length === questions.length &&
-    questions.every(({ options }, index) => {
-      const values = choices[index] ?? [];
-      return (
-        values.length > 0 &&
-        values.every((choice) => options?.some(({ label, value }) => (value ?? label) === choice))
-      );
-    });
-  return isComplete ? choices : undefined;
 }
 
 function normalizeAgentHarnessUserInputAnswers(
