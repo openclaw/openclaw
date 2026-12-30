@@ -2045,6 +2045,58 @@ test.for(["same", "separate"] as const)(
   },
 );
 
+test.for(["selected", "overview", "notified"] as const)(
+  "repairs a post-commit append observed before publication settles (%s)",
+  async (mode, { signal, usage }) => {
+    const { agentId, files, dirty, refresh, event, read, newScope, scope } = usage;
+    const [file] = files;
+    const actual = await useRealRefresh();
+    await fs.writeFile(file, usageLine("first"));
+    const committed = event();
+    const settle = event();
+    refresh.mockImplementationOnce(async (batch) => {
+      const result = await actual(batch);
+      committed.resolve();
+      await settle.promise;
+      return result;
+    });
+    dirty(file);
+    await tick(30_000, 1);
+    await withinTest(committed.promise, signal);
+    await fs.appendFile(file, usageLine("later"));
+    const report = await newScope().track(async () =>
+      mode === "overview"
+        ? loadOverview({
+            config,
+            agentId,
+            families: [[{ sessionFile: file }]],
+            startMs: Date.UTC(2026, 8, 18),
+            endMs: Date.UTC(2026, 8, 19) - 1,
+          })
+        : readSession(agentId, file, { maxPublicationWaitMs: 0 }),
+    );
+    expect(report.cacheStatus).toMatchObject({ status: "refreshing", staleFiles: 1 });
+    await tick(0, 1);
+    if (mode === "notified") {
+      dirty(file);
+    }
+    settle.resolve();
+    if (mode === "notified") {
+      await tick(29_999, 1);
+    }
+    await tick(1, 2);
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([file]);
+    await withinTest(
+      scope.runWhenIdle(() => {}),
+      signal,
+    );
+    expect(await read(file, { maxPublicationWaitMs: 0 })).toMatchObject({
+      cacheStatus: { status: "fresh" },
+      summaries: [{ totalTokens: 20 }],
+    });
+  },
+);
+
 test("an aborted publisher cannot cover a report while its worker settles", async ({
   usage: { agentId, files, refresh, newScope, dirty, hold },
 }) => {
