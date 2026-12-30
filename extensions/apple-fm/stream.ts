@@ -152,6 +152,7 @@ export function createAppleFmStream(
             type: "text_delta",
             contentIndex: 0,
             delta: result.text,
+            buffered: true,
             partial: message,
           });
           stream.push({
@@ -171,6 +172,7 @@ export function createAppleFmStream(
             type: "toolcall_delta",
             contentIndex,
             delta: streamingCall.partialJson,
+            buffered: true,
             partial: { ...message, content: [...message.content.slice(0, -1), streamingCall] },
           });
           stream.push({ type: "toolcall_end", contentIndex, toolCall, partial: message });

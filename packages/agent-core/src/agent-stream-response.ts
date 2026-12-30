@@ -5,6 +5,7 @@ import {
   hasUnphasedAnswerBesideCommentary,
   isUnphasedText,
   prepareSystemPrompt,
+  providerRequestObservation,
 } from "@openclaw/ai/internal/shared";
 import { createEmptyTransportUsage } from "@openclaw/ai/transports";
 import {
@@ -278,6 +279,8 @@ export async function streamAgentResponse(
     return projected.slice(llmMessages.length);
   });
   const executedIds = new Set<string>();
+  let admittedCalls: Map<number, AgentToolCall> | undefined;
+  const pending = (id: string) => !executedIds.has(id);
   const batches: ExecutedToolCallBatch[] = [];
   let executions = Promise.resolve();
   let admissions = Promise.resolve();
@@ -334,16 +337,24 @@ export async function streamAgentResponse(
     (responseHasDenial ||
       mayBlockPendingToolCalls(config, context.tools, content, classifiedContentCount, unfinished));
   let repeatDecision: Promise<void> | undefined;
-  const enqueueTools = (message: AssistantMessage) => {
+  const enqueueTools = (message: AssistantMessage, offset?: number) => {
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       return;
     }
-    const calls = message.content.filter(
-      (item): item is AgentToolCall =>
-        item.type === "toolCall" &&
-        !executedIds.has(item.id) &&
-        (message.stopReason === "toolUse" || item.async === true),
-    );
+    const calls: AgentToolCall[] = [];
+    for (const [index, item] of message.content.entries()) {
+      if (
+        item.type !== "toolCall" ||
+        !pending(item.id) ||
+        (message.stopReason !== "toolUse" && item.async !== true)
+      ) {
+        continue;
+      }
+      calls.push(item);
+      if (offset !== undefined) {
+        (admittedCalls ??= new Map()).set(offset + index, item);
+      }
+    }
     if (calls.length === 0) {
       return;
     }
@@ -397,13 +408,20 @@ export async function streamAgentResponse(
   };
   let responseFailure: ExecutedToolCallBatch["fatal"];
   try {
-    const stream = streamFunction(config.model, llmContext, {
+    const streamOptions = {
       ...config,
       apiKey: resolvedApiKey,
       signal: requestSignal,
       onActiveResponse: steering.onActiveResponse,
       asyncToolExecution: llmContext.tools?.some((tool) => tool.name === "sessions_yield") === true,
-    });
+    };
+    providerRequestObservation.trackToolAdmissions(
+      streamOptions,
+      (index, pendingId) =>
+        admittedCalls?.has(index) === true || (pendingId !== undefined && pending(pendingId)),
+      (index) => admittedCalls?.get(index),
+    );
+    const stream = streamFunction(config.model, llmContext, streamOptions);
 
     return await runAgentCoreStream(
       stream,
@@ -756,7 +774,7 @@ export async function streamAgentResponse(
                 if (
                   completedToolCall &&
                   event.toolCall.async &&
-                  !executedIds.has(event.toolCall.id) &&
+                  pending(event.toolCall.id) &&
                   message.content
                     .slice(committedContentCount, event.contentIndex)
                     .every((item) => item.type !== "toolCall" || item.async === true)
@@ -773,8 +791,8 @@ export async function streamAgentResponse(
                   prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
                   streamedTurnId ??= prefix.turnId;
                   await commitFragment(prefix, recoveryEnabled ? "prefix" : undefined);
+                  enqueueTools(prefix, committedContentCount);
                   committedContentCount = event.contentIndex + 1;
-                  enqueueTools(prefix);
                 }
               }
               break;
