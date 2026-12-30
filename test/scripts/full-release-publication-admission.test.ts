@@ -1103,7 +1103,7 @@ process.stdout.write(${JSON.stringify(
     if (step.name === "Provision trusted admission parser") {
       check(step["working-directory"]).toBe("workflow");
       check(step.run.trim()).toBe(
-        "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
+        "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts",
       );
       if (options.fault === "yaml") {
         mkdirSync(join(tooling, "node_modules"));

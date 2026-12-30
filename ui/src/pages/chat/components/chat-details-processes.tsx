@@ -9,9 +9,6 @@ import {
   latest,
   onSettled,
 } from "solid-js";
-import type { SessionProcessSummary } from "../../../../../packages/gateway-protocol/src/schema/session-processes.js";
-import { Icon } from "../../../components/solid/icon.tsx";
-import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -19,8 +16,7 @@ import { createKeyedListMotion } from "../../../lib/reactive/keyed-list-motion.t
 import type { ProcessesPanelData } from "../processes-panel-data.ts";
 import { ReportDesktopDetailsContent } from "./chat-details-content-presence.ts";
 import { ChatDetailsDesktopSection } from "./chat-details-desktop-section.tsx";
-import { RestoreProcessDetailsFocus } from "./chat-details-process-return.tsx";
-import "./chat-details-processes.css";
+import { ChatDetailsProcessRow } from "./chat-details-process-row.tsx";
 import { createDetailsProcessesPresentation } from "./chat-details-processes-presentation.ts";
 import type { ChatDetailsProps } from "./chat-details-types.ts";
 import { createProcessesPresentation } from "./chat-processes-presentation.ts";
@@ -36,80 +32,6 @@ type Props = {
   onOpen?: (instanceId?: string) => void;
   details: ChatDetailsProps;
 };
-
-function ProcessRow(props: {
-  row: Pick<SessionProcessSummary, "processId" | "instanceId" | "name" | "canStop">;
-  presentation: ReturnType<typeof createProcessesPresentation>;
-  presented: boolean;
-  onOpen: () => void;
-  elementRef: (instanceId: string) => (element: HTMLDivElement) => void;
-}) {
-  let button: HTMLButtonElement | undefined;
-  const stop = createMemo(() => props.presentation.createStop(() => props.row));
-  const nameOverflow = useScrollState(true, false, { revision: () => props.row.name });
-  const status = () =>
-    t(stop().stopping() ? "chat.processesPanel.stopping" : "chat.processesPanel.status.running");
-  const description = () => `${props.row.name}. ${status()}`;
-  return (
-    <div
-      ref={[props.elementRef(props.row.instanceId)]}
-      class="chat-details-processes__row"
-      role="listitem"
-      data-process-id={props.row.processId}
-      data-status="running"
-      data-stopping={stop().stopping() ? "" : undefined}
-      data-actionable={props.row.canStop ? "" : undefined}
-    >
-      <RestoreProcessDetailsFocus
-        presented={props.presented}
-        instanceId={props.row.instanceId}
-        button={() => button}
-      />
-      <button
-        class="chat-details-processes__open"
-        type="button"
-        ref={(element) => {
-          button = element;
-        }}
-        aria-label={description()}
-        disabled={!props.presented}
-        onClick={() => props.onOpen()}
-      >
-        <span class="chat-details-processes__icon" aria-hidden="true">
-          <Icon name="squareTerminal" />
-          <span class="chat-details-processes__badge" data-status="running">
-            <span class="spinner-art chat-details-processes__spinner" />
-          </span>
-        </span>
-        <span class="chat-details-processes__name" ref={nameOverflow}>
-          {props.row.name}
-        </span>
-      </button>
-      <Show when={props.row.canStop}>
-        <button
-          class="chat-details-processes__action chat-details-processes__stop"
-          type="button"
-          aria-label={t("chat.processesPanel.stop", { name: props.row.name })}
-          disabled={!props.presented || stop().stopping()}
-          onClick={() => {
-            if (props.presented) {
-              void stop().stop();
-            }
-          }}
-        >
-          <Show when={stop().stopping()} fallback={<Icon name="stop" />}>
-            <span class="spinner-art chat-details-processes__spinner" />
-          </Show>
-        </button>
-      </Show>
-      <Show when={stop().stopping()}>
-        <span class="sr-only" role="status">
-          {status()}
-        </span>
-      </Show>
-    </div>
-  );
-}
 
 export function ChatDetailsProcesses(props: Props) {
   const presentation = createProcessesPresentation(() => props.processes(), true);
@@ -190,12 +112,13 @@ export function ChatDetailsProcesses(props: Props) {
           >
             <For each={visibleRows()} keyed={(row) => row.instanceId}>
               {(row) => (
-                <ProcessRow
+                <ChatDetailsProcessRow
+                  desktop
                   row={row()}
                   elementRef={motion.row}
                   presentation={presentation}
-                  presented={props.presented}
-                  onOpen={() => open(row().instanceId)}
+                  disabled={!props.presented}
+                  onOpen={open}
                 />
               )}
             </For>
