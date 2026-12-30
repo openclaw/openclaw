@@ -36,6 +36,44 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it("uses the registered owner for schema upgrades only when the former database agrees", async () => {
+  const root = dirs.make("state-former-owner-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const folder = path.join(root, "agents", "former", "agent");
+  const file = path.join(folder, "openclaw-agent.sqlite");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.mkdirSync(path.join(root, "state"));
+  {
+    using db = new DatabaseSync(file);
+    seedLegacyAgentFixture(db, "scribe");
+  }
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  {
+    using db = new DatabaseSync(shared);
+    db.exec(OPENCLAW_STATE_SCHEMA_SQL);
+    db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+    db.prepare("INSERT INTO agent_databases VALUES (?, ?, ?, 1, 0)").run("scribe", file, 1);
+  }
+  const owner = async (explicit: boolean) => {
+    const entries = { scribe: {}, ...(explicit ? { former: {} } : {}) };
+    const inventory = await discoverDatabases(
+      root,
+      { agents: { ownership: "explicit", entries } },
+      env,
+    );
+    return inventory.targets
+      .filter((target) => target.path === file)
+      .map((target) => target.agentId);
+  };
+  expect(await owner(false)).toEqual(["scribe"]);
+  expect(await owner(true)).toEqual(["former"]);
+  {
+    using db = new DatabaseSync(shared);
+    db.prepare("UPDATE agent_databases SET agent_id = ? WHERE path = ?").run("other", file);
+  }
+  expect(await owner(false)).toEqual(["former"]);
+});
+
 it.each(["external", "logs", "tmp", "npm", "node_modules", "git-install", "deep", "symlink"])(
   "refuses an uncovered %s store only when its reader floor rises",
   async (layout) => {

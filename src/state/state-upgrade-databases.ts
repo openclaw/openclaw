@@ -14,6 +14,7 @@ import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-di
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import {
+  createFormerSessionDatabaseLookup,
   resolveConfiguredAgentDatabaseTargets,
   selectConfiguredAgentDatabaseOwner,
   resolveConfiguredSessionStoreTargets,
@@ -148,6 +149,7 @@ export async function discoverDatabases(
   let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
+  let former: ReturnType<typeof createFormerSessionDatabaseLookup> | undefined;
   const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
     const pathname = path.resolve(inputPath);
     if (
@@ -173,25 +175,29 @@ export async function discoverDatabases(
     }
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
-      return runSqliteReadSnapshotSync(db, () => ({
-        anchor: readEngineAnchorIdentity(db, pathname),
-        ...readVersion(db, kind),
-        minReader:
-          kind === "state"
-            ? readStateSchemaMinReader(db)
-            : (readExistingAgentSchemaMeta(db)?.minReader ?? readSqliteUserVersion(db)),
-        state:
-          kind === "state"
-            ? {
-                metadataRows: readPluginMetadataStateRowsInDatabase(db, [
-                  "plugins.installedIndex",
-                  "plugins.bundledDiscovery",
-                ]),
-                retainedIds: new Set(readRetainedAgentDeletionIds(db)),
-                registered: readAgentDatabasePreflightTargets(db, pathname),
-              }
-            : undefined,
-      }));
+      return runSqliteReadSnapshotSync(db, () => {
+        const agent = kind === "agent" ? readExistingAgentSchemaMeta(db) : undefined;
+        return {
+          storedOwner: agent?.agentId,
+          anchor: readEngineAnchorIdentity(db, pathname),
+          ...readVersion(db, kind),
+          minReader:
+            kind === "state"
+              ? readStateSchemaMinReader(db)
+              : (agent?.minReader ?? readSqliteUserVersion(db)),
+          state:
+            kind === "state"
+              ? {
+                  metadataRows: readPluginMetadataStateRowsInDatabase(db, [
+                    "plugins.installedIndex",
+                    "plugins.bundledDiscovery",
+                  ]),
+                  retainedIds: new Set(readRetainedAgentDeletionIds(db)),
+                  registered: readAgentDatabasePreflightTargets(db, pathname),
+                }
+              : undefined,
+        };
+      });
     };
     let image;
     try {
@@ -266,7 +272,27 @@ export async function discoverDatabases(
       }));
     }
     const { version, minReader } = physical ?? image;
-    targets.push({ kind, agentId, path: pathname, version, minReader, engine: anchor.engine });
+    let owner = agentId;
+    if (
+      agentId &&
+      anchor.engine === "sqlite" &&
+      image.storedOwner &&
+      image.storedOwner !== agentId
+    ) {
+      former ??= createFormerSessionDatabaseLookup(config, env, registeredAgents);
+      const historical = former({ agentId, storePath: pathname });
+      if (historical?.agentId === image.storedOwner && !retainedAgentIds.has(historical.agentId)) {
+        owner = historical.agentId;
+      }
+    }
+    targets.push({
+      kind,
+      agentId: owner,
+      path: pathname,
+      version,
+      minReader,
+      engine: anchor.engine,
+    });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
   let agents: string[] = [];
