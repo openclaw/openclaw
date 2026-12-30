@@ -81,9 +81,6 @@ struct RootSidebarSessionButton: View, Equatable {
             mainSessionKey: self.mainSessionKey,
             categories: self.categories,
             isEnabled: self.isConnected,
-            canArchive: ChatSessionSidebarModel.canArchiveSession(
-                session,
-                mainSessionKey: self.mainSessionKey),
             canDelete: ChatSessionSidebarModel.canDeleteSession(
                 key: session.key,
                 mainSessionKey: self.mainSessionKey),
