@@ -958,7 +958,7 @@ it.each([
         return lstat(file, ...rest);
       };
       process.on("exit", () => console.log("ROOT " + process.argv[1]));
-      childProcess.spawnSync = (_shell, _args, options) => { console.log("CHECKED " + options.env.OPENCLAW_RELEASE_PATHS); return { status: ${status} }; };
+      childProcess.spawnSync = (_shell, args) => { console.log("CHECKED " + Buffer.from(args.at(-1).split("'")[1], "base64")); return { status: ${status} }; };
       syncBuiltinESMExports();`,
   );
   const run = start(launcher, ["--version"], refuse);
