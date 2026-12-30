@@ -899,6 +899,14 @@ describe("session event target custody", () => {
       ...(await capturePrivateParent(env)),
       deliveryContext: implicit,
     };
+    const unmarked = captureExecExitDelivery(target, implicit, false, false);
+    expect(
+      resolveExecExitDelivery(
+        { ...eventScope, source: "exec", execResultStored: true, execDelivery: unmarked },
+        target,
+        implicit,
+      ).privateExecWake,
+    ).toBe("unmarked");
     const execDelivery = captureExecExitDelivery(target, implicit, true, false);
     const options = {
       ...eventScope,
@@ -907,8 +915,10 @@ describe("session event target custody", () => {
       execDelivery,
     };
     expect(resolveExecExitDelivery(options, target, implicit).report).toBe(true);
+    expect(resolveExecExitDelivery(options, target, implicit).privateExecWake).toBeUndefined();
     account = "second";
     expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
+    expect(resolveExecExitDelivery(options, target, implicit).privateExecWake).toBe("withheld");
     loaded.mockReturnValue(undefined);
     expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
   });

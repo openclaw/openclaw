@@ -484,8 +484,15 @@ describe("direct CLI command continuity", () => {
   it.each([
     { name: "ordinary turn", expected: "automatic" },
     {
+      name: "withheld exec report",
+      privateExecWake: "withheld" as const,
+      messageChannel: "telegram",
+      currentChannelId: "telegram:123",
+      expected: "withheld",
+    },
+    {
       name: "private exec wake",
-      privateExecWake: true as const,
+      privateExecWake: "unmarked" as const,
       messageChannel: "telegram",
       currentChannelId: "telegram:123",
       expected: "message-tool",
@@ -531,6 +538,10 @@ describe("direct CLI command continuity", () => {
       try {
         const prompt = context.params.prompt;
         expect(prompt).toContain("child follow-up finished");
+        if (expected === "withheld") {
+          expect(prompt).toContain("Do not send this result");
+          expect(prompt).not.toContain("message(action=send)");
+        }
         expect(prompt.includes("OpenClaw delivers your final response automatically")).toBe(
           expected === "automatic",
         );

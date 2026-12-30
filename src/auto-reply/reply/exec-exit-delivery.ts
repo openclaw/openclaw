@@ -101,7 +101,10 @@ export function resolveExecExitDelivery(
     destination !== undefined &&
     reportRouteKey(destination) === saved?.reportRoute &&
     reportRouteKey(bindReportAccount(target.deliveryContext)) === saved.reportRoute;
+  const privateExecWake: "withheld" | "unmarked" | undefined =
+    marked && !report ? "withheld" : parent && !marked ? "unmarked" : undefined;
   return {
+    privateExecWake,
     parent,
     restricted: target.deliver === false || saved !== undefined,
     marked,

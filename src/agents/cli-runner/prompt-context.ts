@@ -108,15 +108,20 @@ export function buildCliVisibleReplyGuidance(
     | "messageProvider"
     | "currentChannelId"
     | "sourceReplyDeliveryMode"
+    | "privateExecWake"
   >,
   options: Pick<
     Parameters<typeof buildHarnessVisibleReplyGuidance>[0],
     "messageToolAvailable" | "requireExplicitMessageTarget"
   >,
 ): string {
+  if (params.privateExecWake === "withheld") {
+    return "The original report route could not be verified. Do not send this result. Final text stays private.";
+  }
   return buildHarnessVisibleReplyGuidance({
     ...options,
-    sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    sourceReplyDeliveryMode:
+      params.privateExecWake === "unmarked" ? "message_tool_only" : params.sourceReplyDeliveryMode,
     currentConversation: {
       agentSessionKey: params.sessionKey,
       currentChannelProvider: params.messageChannel ?? params.messageProvider,

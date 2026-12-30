@@ -240,6 +240,7 @@ export type ScheduledSessionAutomation = {
 export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
+  privateExecWake?: "withheld" | "unmarked";
   privateParentCompletion?: true;
   replyOnExit?: true;
   execSourceRunId?: string;

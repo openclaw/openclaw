@@ -201,13 +201,14 @@ describe("ordinary session event execution", () => {
         ...createEventExecution(),
         deliver: false,
         privateParentCompletion: true,
+        privateExecWake: "unmarked",
       },
     });
     useCliFallback(followupRun);
     state.runCliAgentMock.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
     await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
     expect(state.runCliAgentMock.mock.calls[0]?.[0]).toMatchObject({
-      privateExecWake: true,
+      privateExecWake: "unmarked",
       sourceReplyDeliveryMode: "automatic",
     });
   });
@@ -238,7 +239,7 @@ describe("ordinary session event execution", () => {
         expect.objectContaining({ sessionEventDelivery: false, privateParentCompletion: true }),
       );
       const turn = runner.mock.calls[0]?.[0];
-      expect(turn).not.toHaveProperty("privateExecWake", true);
+      expect(Reflect.get(turn!, "privateExecWake")).toBeUndefined();
       expect(turn?.prompt).toContain("The user is waiting for this command");
       expect(turn?.prompt).not.toContain("message(action=send");
       expect(turn?.prompt).not.toContain("reply NO_REPLY only");

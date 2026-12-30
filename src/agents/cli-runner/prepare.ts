@@ -1662,13 +1662,10 @@ async function prepareCliRunContextWithinReadFence(
     // Private completions carry their own instructions; automatic-delivery guidance contradicts them.
     const effectiveReplyGuidance =
       includeTurnContext && (!params.privateCompletion || messageToolOwnsVisibleReply(params))
-        ? buildCliVisibleReplyGuidance(
-            // A private wake changes this prompt, not the session's delivery policy.
-            params.privateExecWake
-              ? { ...params, sourceReplyDeliveryMode: "message_tool_only" }
-              : params,
-            { messageToolAvailable, requireExplicitMessageTarget },
-          )
+        ? buildCliVisibleReplyGuidance(params, {
+            messageToolAvailable,
+            requireExplicitMessageTarget,
+          })
         : undefined;
     const finalizedTranscriptPrompt =
       (params.finalizePromptForResolvedTools ||

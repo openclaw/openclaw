@@ -474,7 +474,7 @@ export async function runCliFallbackCandidate(
               : undefined,
             beforePrompt: scheduledNoticePrompt(params.runId),
             execCompletion: event?.execCompletion,
-            privateExecWake: event?.privateParentCompletion && !event.replyOnExit,
+            privateExecWake: event?.privateExecWake,
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:
