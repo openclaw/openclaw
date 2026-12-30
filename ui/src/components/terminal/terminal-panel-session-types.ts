@@ -63,6 +63,7 @@ export type TerminalRestoreBatch = {
   operation: TerminalOperation;
   pending: Map<string, TerminalPanelSessionTab | undefined>;
   userClosedTab: boolean;
+  restartError?: string;
   input: TerminalRestoreInput;
   cancelIntent?: () => void;
 };

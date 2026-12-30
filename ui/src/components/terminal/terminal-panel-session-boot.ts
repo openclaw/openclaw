@@ -205,6 +205,10 @@ export async function bootTerminalPanelSession(params: {
       if (replacement) {
         tab.pendingInput.drain();
         delete tab.stagedInput;
+        tab.gatewaySessionId = replacement.sessionId;
+        tab.cwd = replacement.cwd;
+        tab.shell = replacement.shell;
+        tab.shellName = shellBasename(replacement.shell);
       }
       tab.defaultColorQueries.primeFromReplay(data.slice(0, newlyObservedFrom));
       tab.defaultColorQueries.observe(data.slice(newlyObservedFrom));
@@ -216,15 +220,9 @@ export async function bootTerminalPanelSession(params: {
         }
         return undefined;
       }
-      if (mode === "recovery") {
+      if (mode === "recovery" && !replacement) {
         return replaceTerminalController(tab, createController, data, signal).then((replaced) => {
           if (replaced && !tab.cancelled && !signal.aborted) {
-            if (replacement) {
-              tab.gatewaySessionId = replacement.sessionId;
-              tab.cwd = replacement.cwd;
-              tab.shell = replacement.shell;
-              tab.shellName = shellBasename(replacement.shell);
-            }
             updateTerminalFont(tab.controller, panel.terminalFontFamily);
             if (data) {
               params.onReady(tab);
@@ -422,7 +420,7 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
         } else {
           removeTab(createdTab);
           if (restore && createdConnection?.restartFor(sessionId)) {
-            throw error;
+            restore.restartError ??= formatUiError(error);
           }
         }
       }

@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
@@ -108,6 +108,54 @@ type ClassificationOptions = {
   inspectPackage?: boolean;
 };
 
+function macWorkingDirectoryArgs(requested: Set<number>) {
+  return ["-nP", "-a", "-p", [...requested].join(","), "-d", "cwd", "-F0pn"];
+}
+
+function parseMacWorkingDirectories(requested: Set<number>, stdout: string) {
+  const directories = new Map<number, string>();
+  const fields = stdout.split("\0");
+  fields.pop();
+  const ambiguous = new Set<number>();
+  let pid: number | undefined;
+  for (const raw of fields) {
+    const field = raw.replace(/^\n/, "");
+    if (field.startsWith("p")) {
+      const candidate = /^p(\d+)$/.exec(field);
+      pid = candidate && requested.has(Number(candidate[1])) ? Number(candidate[1]) : undefined;
+    } else if (pid !== undefined && field.startsWith("n") && path.isAbsolute(field.slice(1))) {
+      if (directories.delete(pid)) {
+        ambiguous.add(pid);
+      } else if (!ambiguous.has(pid)) {
+        directories.set(pid, field.slice(1));
+      }
+    }
+  }
+  return directories;
+}
+
+export async function readMacWorkingDirectories(
+  pids: readonly number[],
+  signal: AbortSignal,
+  timeout: number,
+): Promise<Map<number, string>> {
+  const requested = new Set(pids.filter((pid) => Number.isSafeInteger(pid) && pid > 0));
+  if (requested.size === 0 || signal.aborted) {
+    return new Map();
+  }
+  return new Promise((resolve) => {
+    execFile(
+      "/usr/sbin/lsof",
+      macWorkingDirectoryArgs(requested),
+      { signal, timeout, encoding: "utf8", env: resolveDiagnosticProcessEnv() },
+      (error, stdout) =>
+        resolve(
+          error && error.code !== 1 ? new Map() : parseMacWorkingDirectories(requested, stdout),
+        ),
+    );
+  });
+}
+
 export function readProcessWorkingDirectories(pids: readonly number[]): Map<number, string> {
   const requested = new Set(pids.filter((pid) => Number.isSafeInteger(pid) && pid > 0));
   const directories = new Map<number, string>();
@@ -124,36 +172,16 @@ export function readProcessWorkingDirectories(pids: readonly number[]): Map<numb
   }
   try {
     if (process.platform === "darwin") {
-      const result = spawnSync(
-        "/usr/sbin/lsof",
-        ["-a", "-p", [...requested].join(","), "-d", "cwd", "-F0pn"],
-        {
-          encoding: "utf8",
-          timeout: 5_000,
-          maxBuffer: 4 * 1024 * 1024,
-          env: resolveDiagnosticProcessEnv(),
-        },
-      );
+      const result = spawnSync("/usr/sbin/lsof", macWorkingDirectoryArgs(requested), {
+        encoding: "utf8",
+        timeout: 5_000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: resolveDiagnosticProcessEnv(),
+      });
       if (result.error || (result.status !== 0 && result.status !== 1)) {
         return directories;
       }
-      const fields = result.stdout.split("\0");
-      fields.pop();
-      const ambiguous = new Set<number>();
-      let pid: number | undefined;
-      for (const raw of fields) {
-        const field = raw.replace(/^\n/, "");
-        if (field.startsWith("p")) {
-          const candidate = /^p(\d+)$/.exec(field);
-          pid = candidate && requested.has(Number(candidate[1])) ? Number(candidate[1]) : undefined;
-        } else if (pid !== undefined && field.startsWith("n") && path.isAbsolute(field.slice(1))) {
-          if (directories.delete(pid)) {
-            ambiguous.add(pid);
-          } else if (!ambiguous.has(pid)) {
-            directories.set(pid, field.slice(1));
-          }
-        }
-      }
+      return parseMacWorkingDirectories(requested, result.stdout);
     }
   } catch {}
   return directories;

@@ -422,7 +422,6 @@ export async function prepareGatewayLifecycle(params: {
     talkClose.beginClose();
     void runtimeState.maintenance?.stopPeriodicTasks();
     healthWork.beginClose();
-    terminalSessions.notifyShutdown();
     broadcast("shutdown", notice);
     connectionDependentSidecarStopOwner.beginClose();
     void runtimeState.stopDeliveryRecovery();
@@ -538,14 +537,15 @@ export async function prepareGatewayLifecycle(params: {
         preparePluginRegistryClose: () => pluginRuntime.prepareClose(),
         persistRunningSessionsForRestart: async (signal, collectNotice) => {
           const cfg = runtimeState.configReloader.getCommittedRuntimeConfig?.();
-          if (!cfg) {
-            return;
-          }
-          await shutdownRuntime.sessionRestartResume.persistRunningSessionsForRestart({
-            cfg,
-            signal,
-            ...(optsValue?.restartExpectedMs != null ? { collectNotice } : {}),
-          });
+          await Promise.all([
+            terminalSessions.notifyShutdown(signal),
+            cfg &&
+              shutdownRuntime.sessionRestartResume.persistRunningSessionsForRestart({
+                cfg,
+                signal,
+                ...(optsValue?.restartExpectedMs != null ? { collectNotice } : {}),
+              }),
+          ]);
         },
         terminateRunningSubagentsForShutdown: async () => {
           void Promise.resolve(markClosePreludeStarted(optsValue)).catch(() => {});

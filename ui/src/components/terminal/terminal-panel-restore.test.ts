@@ -174,21 +174,6 @@ describe("restore", () => {
     verifyDisposal = true;
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(["session-a", "session-b"]));
   });
-  it("keeps both saved tabs when the page mounts before the Gateway connects", async ({
-    signal,
-  }) => {
-    const gateway = createGateway();
-    const panel = mountPanel(gateway.client, { gatewayConnected: false });
-    await panel.updateComplete;
-    await updatePanel(panel, { gatewayConnected: true });
-    for (const [index, id] of ["session-a", "session-b"].entries()) {
-      const pending = await waitForAttach(gateway, index, signal);
-      expect(pending.sessionId).toBe(id);
-      pending.resolve(attachResult(id));
-    }
-    await waitForPanelReady(panel);
-    expect(gateway.calls("terminal.open")).toHaveLength(0);
-  });
   it("restores a live sibling and closes a cancelled replacement even if attachment fails", async () => {
     const gatewayUrl = "wss://example.com";
     const recoveryScope = "account";
@@ -213,7 +198,12 @@ describe("restore", () => {
       }
       return { ok: true };
     });
-    const panel = mountPanel({ ...gateway.client, gatewayUrl, recoveryScope });
+    const panel = mountPanel(
+      { ...gateway.client, gatewayUrl, recoveryScope },
+      { gatewayConnected: false },
+    );
+    await panel.updateComplete;
+    await updatePanel(panel, { gatewayConnected: true });
     await waitForFast(() => expect(panelButton(panel, ".tp-error button")).not.toBeNull());
     expect(panel.hostedTabs.map((tab) => tab.className)).toEqual(["is-live"]);
     busy = false;
@@ -796,7 +786,7 @@ describe("same-client resume", () => {
         return terminalOpenResult(`shell-${opens}`);
       }
       if (method === "terminal.attach" && isRecord(params)) {
-        return attachResult(String(params.sessionId));
+        return attachResult(String(params.sessionId), "new shell");
       }
       return method === "terminal.list"
         ? { sessions: [terminalOpenResult("shell-3")] }
@@ -810,6 +800,8 @@ describe("same-client resume", () => {
     await waitForFast(() => expect(savedIds()).toEqual(["shell-1"]));
     panelButton(panel)!.click();
     await waitForFast(() => expect(savedIds()).toEqual(["shell-1", "shell-2"]));
+    const original = terminals[0]!;
+    gateway.emit("terminal.data", { sessionId: "shell-1", seq: 5, data: "error" });
     for (const sessionId of savedIds()) {
       gateway.emit("terminal.exit", {
         sessionId,
@@ -823,6 +815,9 @@ describe("same-client resume", () => {
       expect(panel.querySelector(".tp-error")?.textContent).toContain("No free slot"),
     );
     expect(savedIds()).toEqual(["shell-3", "shell-2"]);
+    expect(original.dispose).not.toHaveBeenCalled();
+    expect(original.write).toHaveBeenNthCalledWith(1, new TextEncoder().encode("error"));
+    expect(original.write).toHaveBeenNthCalledWith(2, new TextEncoder().encode("new shell"));
     panelButton(panel, ".tp-error button")!.click();
     await waitForFast(() => expect(savedIds()).toEqual(["shell-3", "shell-5"]));
     expect(panel.hostedTabs).toHaveLength(2);

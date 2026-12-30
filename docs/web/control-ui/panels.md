@@ -156,9 +156,11 @@ A Gateway running on Bun may need Node on its `PATH` for terminals. See
   it, the session is archived, an Incognito session is reset, or the Gateway stops.
 - A Gateway restart ends the shell and interrupts running commands. If the open
   tab receives the shutdown notice, it starts a new shell when you reconnect.
-  On Linux, the Gateway uses the shell's current folder when it can read it.
-  Otherwise, it uses the starting folder. It never replays commands. Catalog
-  terminals and tabs that missed the notice stay closed.
+  The open tab keeps the text on screen, but a page reload clears it. Commands
+  never replay. Linux and macOS use the shell's current folder when available,
+  otherwise the starting folder. On macOS, the `"gateway.terminal-folder"` key in
+  `timeouts` allows 150 ms by default for all tabs together. Windows uses the
+  starting folder. Catalog terminals and tabs that missed the notice stay closed.
 
 ### Agent access to terminals
 

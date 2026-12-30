@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { readProcessWorkingDirectories } from "../../infra/gateway-process-argv.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
+import {
+  readMacWorkingDirectories,
+  readProcessWorkingDirectories,
+} from "../../infra/gateway-process-argv.js";
 import { LruCache } from "../../infra/lru-cache.js";
 import {
   ensureTerminalUploadCleanup,
@@ -620,19 +624,27 @@ export class TerminalSessionManager {
     }
   }
 
-  notifyShutdown(): void {
+  async notifyShutdown(signal: AbortSignal): Promise<void> {
     const sessions = [...this.sessions.values()].filter(
       (session) => session.restartable && terminalSessionRecipientIds(session).length > 0,
     );
+    const pids = sessions.flatMap(({ backend }) => backend.pid ?? []);
     const directories =
-      process.platform === "linux"
-        ? readProcessWorkingDirectories(sessions.flatMap(({ backend }) => backend.pid ?? []))
-        : undefined;
+      process.platform === "darwin"
+        ? await readMacWorkingDirectories(
+            pids,
+            signal,
+            resolveTimeoutMs("gateway.terminal-folder", 150),
+          )
+        : readProcessWorkingDirectories(pids);
     for (const session of sessions) {
+      if (session.closed) {
+        continue;
+      }
       const owner = session.owner;
       const restart = {
         agentId: session.agentId,
-        cwd: (session.backend.pid && directories?.get(session.backend.pid)) || session.cwd,
+        cwd: (session.backend.pid && directories.get(session.backend.pid)) || session.cwd,
         ...(owner?.kind === "agent"
           ? { owner: { sessionKey: owner.agentSessionKey, sessionId: owner.agentSessionId } }
           : {}),
@@ -777,8 +789,8 @@ export function createGatewayTerminalSessions(
       detachGraceMs = graceMs;
       manager?.updateDetachGraceMs(graceMs);
     },
-    notifyShutdown() {
-      manager?.notifyShutdown();
+    notifyShutdown(signal: AbortSignal) {
+      return manager?.notifyShutdown(signal);
     },
     disposeAll() {
       manager?.disposeAll();
