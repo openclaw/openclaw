@@ -343,7 +343,6 @@ export type ChannelMessageDurableFinalAdapter = {
     | ChannelMessageUnknownSendReconciliationResult
     | null;
   afterUnknownSendTerminal?: (ctx: ChannelMessageUnknownSendContext) => Promise<void> | void;
-  afterRejectedDelivery?: (ctx: ChannelMessageUnknownSendContext) => Promise<void> | void;
 };
 
 export type ChannelMessageLiveCapability = (typeof channelMessageLiveCapabilities)[number];

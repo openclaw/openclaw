@@ -13,7 +13,6 @@ import {
   resolveMatrixDurableDeliveryIdentity,
   type MatrixPreparedEvent,
 } from "./delivery-plan.js";
-import { rethrowMatrixRoomPreparationError } from "./errors.js";
 import { buildPollStartContent, ORG_POLL_START } from "./poll-types.js";
 import { buildMatrixReactionContent } from "./reaction-common.js";
 import { buildMatrixMessageRelation, resolveMatrixReplyToEventId } from "./relations.js";
@@ -119,9 +118,7 @@ export async function sendMessageMatrix(
     },
     async (client) => {
       const roomId = await resolveMatrixRoomId(client, to);
-      const wireEventType = await client
-        .prepareRoomForMessageSend(roomId)
-        .catch(rethrowMatrixRoomPreparationError);
+      const wireEventType = await client.prepareRoomForMessageSend(roomId);
       const cfg = requireRuntimeConfig(opts.cfg, "Matrix send") as CoreConfig;
       const threadId = normalizeThreadId(opts.threadId);
       const transactionScopeId = durableIdentity ? await client.getTransactionScopeId() : undefined;
@@ -244,9 +241,7 @@ export async function sendMessageMatrix(
       }
 
       if (opts.mediaUrl) {
-        await client
-          .prepareRoomForMessageSend(roomId, plannedEvents[0]?.content)
-          .catch(rethrowMatrixRoomPreparationError);
+        await client.prepareRoomForMessageSend(roomId, plannedEvents[0]?.content);
       }
       const acceptedEvents: MatrixReceiptEvent[] = [];
       const acceptedContents: string[] = [];

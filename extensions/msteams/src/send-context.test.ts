@@ -361,11 +361,7 @@ describe("resolveMSTeamsSendContext", () => {
 
     await expect(
       sendMessageMSTeams({ cfg: createConfig({ cloud: "China" }), to: "user:user-aad", text: "x" }),
-    ).rejects.toMatchObject({
-      message: expect.stringContaining("No conversation reference found for user:user-aad"),
-      retryable: false,
-      code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
-    });
+    ).rejects.toThrow("No conversation reference found for user:user-aad");
 
     expect(fromServiceUrl).not.toHaveBeenCalled();
     expect(createConversation).not.toHaveBeenCalled();

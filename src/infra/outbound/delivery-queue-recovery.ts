@@ -64,7 +64,6 @@ import {
 } from "./delivery-queue-media-staging.js";
 import {
   buildReconciledSentResult,
-  cleanupRejectedQueuedDelivery,
   buildUnknownSendContext,
   needsUnknownSendReconciliation,
   reconcileUnknownQueuedDelivery,
@@ -74,6 +73,7 @@ import { buildRecoveryDeliverParams } from "./delivery-queue-recovery-params.js"
 import {
   describeRetryExhaustion,
   isAmbiguousFinalTextCandidate,
+  isPermanentDeliveryError,
   recoveryPlatformAttemptId,
   resolveMaxRetries,
   resolveRecoveryMaxRetries,
@@ -329,14 +329,6 @@ async function settleQueuedFailure(
         return "already-gone";
       }
       terminalized = true;
-      if (settlement.outcome === "failed" && settlement.rejectionError !== undefined) {
-        await cleanupRejectedQueuedDelivery({
-          entry,
-          cfg: params.cfg,
-          warn: (message) => params.log.warn(message),
-          assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
-        });
-      }
       emitRecoveredTerminalEvents(entry, { error: settlement.error, collected: params.events });
       emitQueuedAuditTerminals(
         entry,
@@ -1026,7 +1018,7 @@ async function drainQueuedEntry(
       ...payloadOutcomes.flatMap((outcome) => (outcome.status === "failed" ? [outcome.error] : [])),
     ];
     const permanentPlatformRejection = findTerminalBatchRejection(failureErrors);
-    if (permanentPlatformRejection) {
+    if (permanentPlatformRejection || failureErrors.every(isPermanentDeliveryError)) {
       if (replay === "blind") {
         return await settleUnconfirmedFinal(errMsg);
       }
@@ -1035,7 +1027,9 @@ async function drainQueuedEntry(
           ...opts,
           error: errMsg,
           claimedAttemptId: producerClaimId,
-          rejectionError: permanentPlatformRejection.message,
+          ...(permanentPlatformRejection
+            ? { rejectionError: permanentPlatformRejection.message }
+            : {}),
           events: messageSentEvents,
           terminals: failedOutboundAuditTerminals({
             payloadCount: entry.preparedBatch.sourcePayloadCount,

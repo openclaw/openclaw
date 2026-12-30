@@ -4,19 +4,11 @@ import type {
   ChannelMessageUnknownSendReconciliationResult,
 } from "../../channels/message/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import {
-  isRetryableDeliveryNotSentError,
-  resolveDeliveryNotSentRetryability,
-} from "../delivery-recovery.shared.js";
-import { collectErrorGraphCandidates, formatErrorMessage } from "../errors.js";
+import { formatErrorMessage } from "../errors.js";
 import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
+import { isPermanentDeliveryError } from "./delivery-queue-recovery-policy.js";
 import type { QueuedDelivery } from "./delivery-queue-types.js";
-import { preparedOutboundPayloads } from "./prepared-batch.js";
-
-export type QueuedUnknownSendReconciliationResult =
-  | ChannelMessageUnknownSendReconciliationResult
-  | { status: "refused"; error: string };
 
 export function buildReconciledSentResult(
   entry: QueuedDelivery,
@@ -91,7 +83,7 @@ export async function reconcileUnknownQueuedDelivery(params: {
   cfg: OpenClawConfig;
   warn: (message: string) => void;
   assertCurrent?: () => void;
-}): Promise<QueuedUnknownSendReconciliationResult | null> {
+}): Promise<ChannelMessageUnknownSendReconciliationResult | null> {
   const adapter = await resolveOutboundChannelMessageAdapter({
     channel: params.entry.channel,
     cfg: params.cfg,
@@ -113,47 +105,6 @@ export async function reconcileUnknownQueuedDelivery(params: {
   } catch (error) {
     const message = formatErrorMessage(error);
     params.warn(`Delivery entry ${entry.id} unknown-send reconciliation failed: ${message}`);
-    const typedRetryability = resolveDeliveryNotSentRetryability(error);
-    if (typedRetryability === false) {
-      return { status: "refused", error: message };
-    }
-    const retryable =
-      typedRetryability ??
-      (isRetryableDeliveryNotSentError(error) ||
-        !collectErrorGraphCandidates(error, (current) =>
-          current instanceof Error ? [current.cause] : [],
-        ).some((candidate) => {
-          const reason = candidate instanceof Error ? candidate.message : candidate;
-          return reason === "chat not found" || reason === "user not found";
-        }));
-    return { status: "unresolved", error: message, retryable };
-  }
-}
-
-export async function cleanupRejectedQueuedDelivery(params: {
-  entry: QueuedDelivery;
-  cfg: OpenClawConfig;
-  warn: (message: string) => void;
-  assertCurrent?: () => void;
-}): Promise<void> {
-  try {
-    const adapter = await resolveOutboundChannelMessageAdapter({
-      channel: params.entry.channel,
-      cfg: params.cfg,
-      agentId: params.entry.session?.agentId,
-      allowBootstrap: true,
-      assertCurrent: params.assertCurrent,
-    });
-    await adapter?.durableFinal?.afterRejectedDelivery?.(
-      buildUnknownSendContext({
-        entry: params.entry,
-        payloads: preparedOutboundPayloads(params.entry.preparedBatch),
-        cfg: params.cfg,
-      }),
-    );
-  } catch (error) {
-    params.warn(
-      `Delivery entry ${params.entry.id} rejection cleanup failed: ${formatErrorMessage(error)}`,
-    );
+    return { status: "unresolved", error: message, retryable: !isPermanentDeliveryError(error) };
   }
 }
