@@ -19,6 +19,20 @@ describe("mistral model definitions", () => {
   });
 
   it.each([
+    ["mistral-5-flash", 262_144],
+    ["mistral-5-0-flash", 262_144],
+    ["mistral-5-nano", 262_144],
+    ["mistral-5-0-nano", 262_144],
+    ["zai-glm-5-4", 131_072],
+    ["zai-glm-5-3", 131_072],
+    ["zai-glm-5-3-flash", 131_072],
+  ] as const)("uses the published output limit for %s", (id, maxTokens) => {
+    expect(buildMistralProvider().models.find((model) => model.id === id)?.maxTokens).toBe(
+      maxTokens,
+    );
+  });
+
+  it.each([
     ["zai-glm-5-4", ["text", "image"], 1.4, 4.4, 0.14],
     ["zai-glm-5-3", ["text"], 1.4, 4.4, 0.14],
     ["zai-glm-5-3-flash", ["text", "image"], 0.15, 0.5, 0.03],
