@@ -38,7 +38,10 @@ import {
   sessionChanges,
 } from "../sessions/session-row-changes.js";
 import { resolveSessionWorkerPlacementContext } from "./session-worker-placement-context.js";
-import { localWorkspaceProjectionRoot } from "./worker-environments/local-workspace-paths.js";
+import {
+  localWorkspaceProjectionPathIn,
+  localWorkspaceProjectionRoot,
+} from "./worker-environments/local-workspace-paths.js";
 
 function currentLocalRunSessions(cfg: OpenClawConfig) {
   let unboundSince = Infinity;
@@ -135,6 +138,9 @@ export async function prepareScratchMaintenanceTargets(
     placements.release();
   };
   try {
+    const [projectionRoot, projections] = await localWorkspaceProjectionRoot()
+      .then(async (root) => [root, await fs.readdir(root)] as const)
+      .catch(() => ["", []] as const);
     const [state, projects, sandboxes] = await Promise.all([
       readWorktreeCleanupState(process.env),
       listProjectRegistry(cfg),
@@ -165,11 +171,20 @@ export async function prepareScratchMaintenanceTargets(
     const removedIds = new Set(
       state.records.flatMap((record) => (record.removedAt === undefined ? [] : [record.id])),
     );
-    const projectionRoot = await localWorkspaceProjectionRoot().catch(() => undefined);
-    const projections = projectionRoot ? await fs.readdir(projectionRoot).catch(() => []) : [];
+    const guards = new Map<string, () => void>();
+    const guard = (root: string, ids: readonly string[]) =>
+      guards.set(
+        root,
+        captureWorktreeRegistryAuthority(
+          context,
+          ids.map((id) => ({ id, fields: ["identity", "removal", "leases"] })),
+        ),
+      );
     for (const id of projections) {
       if (removedIds.has(id)) {
-        roots.set(path.join(projectionRoot!, id, "workspace"), [id]);
+        const root = localWorkspaceProjectionPathIn(projectionRoot, id);
+        roots.set(root, [id]);
+        guard(root, [id]);
       }
     }
     const otherRoots = [
@@ -222,18 +237,11 @@ export async function prepareScratchMaintenanceTargets(
         createdAtByRoot.set(root, stat && stat.birthtimeMs > 0 ? stat.birthtimeMs : Infinity);
       }
     }
-    const guards = new Map(
-      Array.from(roots, ([root, ids]) => [
-        root,
-        captureWorktreeRegistryAuthority(
-          context,
-          ids.map((id) => ({
-            id,
-            fields: ["identity", "removal", "leases"],
-          })),
-        ),
-      ]),
-    );
+    for (const [root, ids] of roots) {
+      if (!guards.has(root)) {
+        guard(root, ids);
+      }
+    }
     const runSessions = () => {
       placements.assertCurrent();
       const current = currentLocalRunSessions(cfg);

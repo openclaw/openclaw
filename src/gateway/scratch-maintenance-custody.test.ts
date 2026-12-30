@@ -691,9 +691,12 @@ it("expires scratch in the sandbox copy of a removed worktree until it is restor
   const state = await fs.realpath(await tempDirs.make("scratch-removed-projection-"));
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
   const now = Date.now();
+  const removed = "00000000-0000-4000-8000-000000000001";
+  const active = "00000000-0000-4000-8000-000000000002";
+  const orphan = "00000000-0000-4000-8000-000000000003";
   fixtures.records = [
-    { id: "removed", path: "/fixture/removed", removedAt: now },
-    { id: "live", path: "/fixture/live" },
+    { id: removed, path: "/fixture/removed", removedAt: now },
+    { id: active, path: "/fixture/live" },
   ];
   const expired = new Date(now - SCRATCH_TTL_MS - 1);
   const workspace = (id: string) => path.join(state, "worktree-projections", id, "workspace");
@@ -704,10 +707,10 @@ it("expires scratch in the sandbox copy of a removed worktree until it is restor
     await fs.utimes(file, expired, expired);
     return file;
   };
-  const scratch = await write("removed", ".openclaw/tmp/proof.txt");
-  const edit = await write("removed", "src/edit.ts");
-  const live = await write("live", ".openclaw/tmp/proof.txt");
-  const unknown = await write("unknown", ".openclaw/tmp/proof.txt");
+  const scratch = await write(removed, ".openclaw/tmp/proof.txt");
+  const edit = await write(removed, "src/edit.ts");
+  const live = await write(active, ".openclaw/tmp/proof.txt");
+  const unknown = await write(orphan, ".openclaw/tmp/proof.txt");
   const sweep = async (beforeClean = () => {}) => {
     const { targets, release } = await prepareScratchMaintenanceTargets(config);
     const cursor: ScratchCleanupCursor = {};
@@ -726,7 +729,15 @@ it("expires scratch in the sandbox copy of a removed worktree until it is restor
     }
   };
   try {
-    await sweep(() => fixtures.revisions.set("removed", 1)).catch(() => {});
+    const stat = vi.spyOn(fs, "stat").mockImplementationOnce(async () => {
+      fixtures.revisions.set(removed, 1);
+      throw new Error("missing fixture");
+    });
+    await sweep().catch(() => {});
+    expect(fixtures.revisions.get(removed)).toBe(1);
+    stat.mockRestore();
+    expect(await fs.readFile(scratch, "utf8")).toBe("synthetic");
+    await sweep(() => fixtures.revisions.set(removed, 2)).catch(() => {});
     expect(await fs.readFile(scratch, "utf8")).toBe("synthetic");
     expect((await sweep()).entriesRemoved).toBe(1);
     await expect(fs.stat(scratch)).rejects.toMatchObject({ code: "ENOENT" });
