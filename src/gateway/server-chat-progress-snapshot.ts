@@ -14,6 +14,7 @@ import type { AgentEventPayload } from "../infra/agent-events.js";
 import { boundedJsonUtf8Bytes, jsonStringByteLengthUpToLimit } from "../infra/json-utf8-bytes.js";
 import { freezeTrustedJsonSnapshot, isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { isCompletedModelFallback } from "../shared/model-fallback-notice.js";
+import { isWakeStartEvent } from "./chat-wake-start.js";
 
 const STARTUP_PHASES = new Set<string>(ChatRunStartupPhaseSchema.anyOf.map((phase) => phase.const));
 const CHAT_RUN_PROGRESS_MAX_EVENTS = 50;
@@ -268,8 +269,7 @@ export function updateChatRunProgressSnapshot(
     endsFallbackCall ||
     (event.stream === "lifecycle" && phase === "fallback_step");
   const isFinishing = event.stream === "lifecycle" && phase === "finishing";
-  const isWakeStart =
-    event.stream === "lifecycle" && phase === "start" && data.continuation !== undefined;
+  const isWakeStart = isWakeStartEvent(event);
   const isCompaction = event.stream === "compaction" && (phase === "start" || phase === "end");
   const isAssistant =
     event.stream === "assistant" &&
@@ -411,6 +411,8 @@ export function updateChatRunProgressSnapshot(
   }
   if (isUsage) {
     removeWhere((candidate) => candidate.stream === "usage");
+  } else if (isWakeStart) {
+    removeWhere(isWakeStartEvent);
   } else if (
     isStartupStatus ||
     isToolPreparation ||
@@ -580,7 +582,9 @@ export function updateChatRunProgressSnapshot(
     next.entries.length > CHAT_RUN_PROGRESS_MAX_EVENTS ||
     next.byteLength > CHAT_RUN_PROGRESS_MAX_BYTES
   ) {
-    const oldest = next.entries.find(({ facts: candidate }) => candidate.stream !== "usage")?.facts;
+    const oldest = next.entries.find(
+      ({ facts: candidate }) => candidate.stream !== "usage" && !isWakeStartEvent(candidate),
+    )?.facts;
     if (!oldest) {
       break;
     }

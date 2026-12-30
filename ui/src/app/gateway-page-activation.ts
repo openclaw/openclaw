@@ -13,6 +13,7 @@ export function startGatewayPageActivation(
       readonly client: Pick<
         GatewayBrowserClient,
         | "needsWakeReconnect"
+        | "gatewayRetryPending"
         | "needsReachabilityReconnect"
         | "awaitingControlUiUpgrade"
         | "checkInboundSilence"
@@ -50,6 +51,10 @@ export function startGatewayPageActivation(
     }
     if (phase !== "connecting" && phase !== "reconnecting") {
       return !poll && phase === "connected";
+    }
+    // A restored page can force a new client without passing the wake checks.
+    if (gateway.snapshot.client?.gatewayRetryPending) {
+      return false;
     }
     return (
       !poll ||

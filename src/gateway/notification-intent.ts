@@ -201,7 +201,7 @@ export function resolveEventNotificationIntent(
   ) {
     const sessionKey = normalizeOptionalString(value.sessionKey);
     const run = opts?.notificationRun;
-    if (!run || run.automation) {
+    if (!run || run.automation || run.hiddenHelper) {
       return null;
     }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";

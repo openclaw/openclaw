@@ -48,8 +48,7 @@ import {
 } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
 import {
   collectToolPairingMessageFact,
-  isStoppedRunToolResultText,
-  isSyntheticMissingToolResult,
+  isPlaceholderToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
@@ -68,12 +67,7 @@ import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
-import {
-  hasNonzeroUsage,
-  hasRecordedUsageCost,
-  normalizeUsage,
-  type UsageLike,
-} from "../../usage.js";
+import { isBilledUsage, type UsageLike } from "../../usage.js";
 import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
@@ -714,18 +708,6 @@ type NativeToolReplay = (
   assistant: Extract<AgentMessage, { role: "assistant" }>,
 ) => boolean;
 
-function isPlaceholderResult(message: AgentMessage): boolean {
-  if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
-    return false;
-  }
-  const [block] = message.content;
-  return !(
-    message.content.length === 1 &&
-    block?.type === "text" &&
-    isStoppedRunToolResultText(block.text)
-  );
-}
-
 function nativeResultFrames(messages: readonly AgentMessage[], isNative: NativeToolReplay) {
   const facts = messages.map((message) => collectToolPairingMessageFact(message));
   return classifyToolPairingFacts(facts).map((frame) => {
@@ -764,7 +746,7 @@ function dropSupersededPlaceholders(
   );
   const settled = new Set(frames.flatMap(({ results }) => results.map(({ id }) => id)));
   const kept = history.filter(({ message }, index) => {
-    if (selected.has(index) || !isPlaceholderResult(message)) {
+    if (selected.has(index) || !isPlaceholderToolResult(message)) {
       return true;
     }
     const fact = collectToolPairingMessageFact(message);
@@ -1220,7 +1202,7 @@ export async function runCheckpointCompaction(params: {
     const request: CheckpointRequest = async (...args) => {
       const reply = await summarize(...args);
       const { usage } = reply;
-      if (usage && (hasNonzeroUsage(normalizeUsage(usage)) || hasRecordedUsageCost(usage.cost))) {
+      if (usage && isBilledUsage(usage)) {
         params.recordUsage?.(usage);
       }
       return reply;

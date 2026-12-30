@@ -87,6 +87,7 @@ export async function readOpenAIImageGenerationResponse(
     }),
     {
       defaultMimeType: params.defaultMimeType,
+      sniffMimeType: true,
       malformedResponseError: `${params.operation} response malformed`,
     },
   );

@@ -82,6 +82,14 @@ export function makeZeroUsageSnapshot(): AssistantUsageSnapshot {
   return createZeroUsage();
 }
 
+export function resolveUsageTotalTokens(usage: UsageTokenFields): number {
+  const bucketTotal =
+    (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+  return typeof usage.total === "number" && Number.isFinite(usage.total)
+    ? Math.max(bucketTotal, usage.total)
+    : bucketTotal;
+}
+
 export function hasNonzeroUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
   if (!usage || usage.usageReport?.state === "unavailable") {
     return false;
@@ -120,6 +128,11 @@ export function hasRecordedUsageCost(value: unknown): boolean {
       cost?.totalOrigin === "provider-billed" ||
       USAGE_COST_COMPONENTS.some((key) => (asFiniteNumber(cost?.[key]) ?? 0) !== 0))
   );
+}
+
+/** Whether a reply used tokens or carries a charge, which a provider can report without tokens. */
+export function isBilledUsage(raw?: UsageLike | null): boolean {
+  return hasNonzeroUsage(normalizeUsage(raw)) || hasRecordedUsageCost(raw?.cost);
 }
 
 export function hasObservedModelUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {

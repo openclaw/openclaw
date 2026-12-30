@@ -188,6 +188,7 @@ export function retainHarnessSource(
   return Object.freeze({
     signal,
     assertCurrent,
+    modelPolicyConfigured: source.modelPolicy !== undefined,
     get modelPolicyRequired() {
       assertCurrent();
       const required = requiresOperatorModelExecutionPolicy(source);
