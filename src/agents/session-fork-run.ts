@@ -95,6 +95,7 @@ import {
 } from "./model-selection-config.js";
 import { findNormalizedProviderValue } from "./model-selection-normalize.js";
 import { MODEL_WITHOUT_TOOLS_SURFACE } from "./model-tool-support.js";
+import type { ServedAccount } from "./prompt-cache-keep-warm-candidates.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import type { SessionForkRequester, SessionForkTurn } from "./session-fork-requester.js";
 import {
@@ -157,7 +158,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
-  onlyModelAccount?: boolean;
+  onlyAccount?: ServedAccount;
   toolRefusalNote?: string;
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
@@ -1096,9 +1097,7 @@ async function runSessionForkInner(
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
         ...(cacheRead && params.sourceTarget ? { sourceTarget: params.sourceTarget } : {}),
         ...(params.cachedReply ? { cachedReply: true as const } : {}),
-        ...(params.onlyModelAccount
-          ? { onlyAccount: { authProfileId: params.model.authProfileId } }
-          : {}),
+        ...(params.onlyAccount ? { onlyAccount: params.onlyAccount } : {}),
         ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
         ...(params.optionalTools?.length ? { optionalTools: params.optionalTools } : {}),
       },
