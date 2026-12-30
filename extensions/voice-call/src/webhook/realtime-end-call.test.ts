@@ -81,6 +81,37 @@ describe("realtime end-call playback drain", () => {
     expect(completed).toHaveBeenCalledWith("unconfirmed");
   });
 
+  it("ignores a late carrier acknowledgment after caller speech", async () => {
+    const pendingMarkAcks = new Map<string, () => void>();
+    const drain = createRealtimeEndCallDrain({
+      getEstimatedCarrierBufferedMs: () => 0,
+      pendingMarkAcks,
+      sendMark: (_name, onSent) => onSent(true),
+    });
+    const completion = drain.drainPlaybackBeforeEndCall();
+    const [ack] = pendingMarkAcks.values();
+    drain.noteCallerSpeech();
+    ack();
+    await expect(completion).resolves.toBe("interrupted");
+    expect(pendingMarkAcks.size).toBe(0);
+    expect(drain.isOutputFenced()).toBe(false);
+  });
+
+  it("keeps the call connected if mark delivery fails after caller speech", async () => {
+    let finishSend!: (sent: boolean) => void;
+    const drain = createRealtimeEndCallDrain({
+      getEstimatedCarrierBufferedMs: () => 0,
+      pendingMarkAcks: new Map(),
+      sendMark: (_name, onSent) => {
+        finishSend = onSent;
+      },
+    });
+    const completion = drain.drainPlaybackBeforeEndCall();
+    drain.noteCallerSpeech();
+    finishSend(false);
+    await expect(completion).resolves.toBe("interrupted");
+  });
+
   it("reports an unconfirmed farewell when its mark cannot be sent", async () => {
     const drain = createRealtimeEndCallDrain({
       getEstimatedCarrierBufferedMs: () => 0,

@@ -11,10 +11,10 @@ const END_CALL_PLAYBACK_TIMEOUT_MS = 2_000;
 
 export type RealtimeEndCallDrainResult = "played" | "interrupted" | "unconfirmed";
 type RealtimeEndCallDrain = {
-  callerSpoke: boolean;
   completion: Promise<RealtimeEndCallDrainResult>;
   markName: string;
   resolve: (result: RealtimeEndCallDrainResult) => void;
+  settled?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -26,9 +26,10 @@ export function createRealtimeEndCallDrain(params: {
   let outputFenced = false;
   let current: RealtimeEndCallDrain | undefined;
   const settle = (drain: RealtimeEndCallDrain, result: RealtimeEndCallDrainResult): void => {
-    if (current !== drain) {
+    if (current !== drain || drain.settled) {
       return;
     }
+    drain.settled = true;
     if (drain.timer) {
       clearTimeout(drain.timer);
       drain.timer = undefined;
@@ -40,7 +41,7 @@ export function createRealtimeEndCallDrain(params: {
     isOutputFenced: () => outputFenced,
     noteCallerSpeech: () => {
       if (current) {
-        current.callerSpoke = true;
+        settle(current, "interrupted");
         outputFenced = false;
       }
     },
@@ -59,10 +60,10 @@ export function createRealtimeEndCallDrain(params: {
       const completion = new Promise<RealtimeEndCallDrainResult>((settleResult) => {
         resolve = settleResult;
       });
-      const drain: RealtimeEndCallDrain = { callerSpoke: false, completion, markName, resolve };
+      const drain: RealtimeEndCallDrain = { completion, markName, resolve };
       current = drain;
       params.sendMark(markName, (sent) => {
-        if (current !== drain) {
+        if (current !== drain || drain.settled) {
           return;
         }
         if (!sent) {
@@ -71,10 +72,7 @@ export function createRealtimeEndCallDrain(params: {
         }
         params.pendingMarkAcks.set(markName, () => settle(drain, "played"));
         const timeoutMs = params.getEstimatedCarrierBufferedMs() + END_CALL_PLAYBACK_TIMEOUT_MS;
-        drain.timer = setTimeout(
-          () => settle(drain, drain.callerSpoke ? "interrupted" : "unconfirmed"),
-          timeoutMs,
-        );
+        drain.timer = setTimeout(() => settle(drain, "unconfirmed"), timeoutMs);
         drain.timer.unref?.();
       });
       return completion;
