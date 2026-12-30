@@ -638,24 +638,36 @@ describe("exec approval forwarder", () => {
     },
   );
 
-  it("forwards the login warning with the reviewed reply and only permitted choices", async () => {
-    vi.useFakeTimers();
-    const { deliver, forwarder } = createForwarder({ cfg: TARGETS_CFG });
-    await forwarder.handleRequested({
-      ...baseRequest,
-      request: {
-        ...baseRequest.request,
-        ask: "always",
-        loginOperation: "a".repeat(64),
-        warningText: LOGIN_APPROVAL_WARNING,
-      },
-    });
-    await flushPendingDelivery();
-    const text = getFirstDeliveryText(deliver);
-    expect(text).toContain(LOGIN_APPROVAL_WARNING);
-    expect(text).toContain("/approve --reviewed-login req-1 allow-once|deny");
-    expect(text).not.toContain("ask=off");
-  });
+  it.each([LOGIN_APPROVAL_WARNING, "partial"])(
+    "separates login review instructions from generic buttons with warning %s",
+    async (warningText) => {
+      vi.useFakeTimers();
+      const { deliver, forwarder } = createForwarder({ cfg: TARGETS_CFG });
+      await forwarder.handleRequested({
+        ...baseRequest,
+        request: {
+          ...baseRequest.request,
+          ask: "always",
+          loginOperation: "a".repeat(64),
+          warningText,
+        },
+      });
+      await flushPendingDelivery();
+      const text = getFirstDeliveryText(deliver);
+      expect(requireFirstPayload(deliver).channelData?.execApproval).toMatchObject({
+        allowedDecisions: ["deny"],
+      });
+      expect(text).toContain(warningText);
+      if (warningText === LOGIN_APPROVAL_WARNING) {
+        expect(text).toContain("/approve --reviewed-login req-1 allow-once|deny");
+      } else {
+        expect(text).not.toContain("allow-once");
+        expect(text).toContain("Review the full request");
+        expect(text).toContain("/approve req-1 deny");
+      }
+      expect(text).not.toContain("ask=off");
+    },
+  );
 
   it.each([
     {

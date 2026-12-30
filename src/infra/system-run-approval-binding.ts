@@ -17,6 +17,7 @@ import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   isPosixScriptShell,
   isGeneratedHashedArgPattern,
+  matchAllowlist,
   realpathForExec,
   resolveExecutableRealPath,
   resolveExternalLauncher,
@@ -140,16 +141,23 @@ async function prepareLoginRule(params: {
   if (!canonical) {
     return;
   }
+  const rules = params.allowlist.filter(
+    (rule) =>
+      rule.id &&
+      rule.pattern === canonical &&
+      !rule.source &&
+      !isGeneratedHashedArgPattern(rule.argPattern),
+  );
+  if (!rules.length) {
+    return;
+  }
   const evaluated = await evaluateShellAllowlistWithAuthorization({
     command,
     cwd,
     env,
     platform: process.platform,
     safeBins: new Set(),
-    allowlist: params.allowlist.filter(
-      (rule) =>
-        rule.pattern === canonical && !rule.source && !isGeneratedHashedArgPattern(rule.argPattern),
-    ),
+    allowlist: rules,
   });
   const plan = evaluated.authorizationPlan;
   if (
@@ -167,11 +175,9 @@ async function prepareLoginRule(params: {
   const { argv: words, resolution } = candidate.sourceSegment;
   const execution = resolution?.execution;
   const executable = words[0];
-  const entry = evaluated.segmentAllowlistEntries[0];
   if (
     !execution?.resolvedRealPath ||
-    !entry?.id ||
-    entry.pattern !== execution.resolvedRealPath ||
+    canonical !== execution.resolvedRealPath ||
     execution.rawExecutable !== executable ||
     resolution?.wrapperChain?.length ||
     (resolution?.effectiveArgv &&
@@ -184,23 +190,42 @@ async function prepareLoginRule(params: {
   ) {
     return;
   }
-  const binding = sha256Hex(
-    JSON.stringify([
-      "login-rule-v1",
-      params.context,
-      argv.slice(0, 2),
-      executable,
-      entry.id,
-      entry.pattern,
-      entry.argPattern ?? null,
-    ]),
+  const bindingFor = (entry: ExecAllowlistEntry) =>
+    sha256Hex(
+      JSON.stringify([
+        "login-rule-v1",
+        params.context,
+        argv.slice(0, 2),
+        executable,
+        entry.id,
+        entry.pattern,
+        entry.argPattern ?? null,
+      ]),
+    );
+  const active = matchAllowlist(
+    rules.filter(
+      (entry) =>
+        entry.loginStartup &&
+        (entry.loginStartup.expiresAt === undefined || entry.loginStartup.expiresAt > Date.now()) &&
+        entry.loginStartup.binding === bindingFor(entry),
+    ),
+    execution,
+    words,
+    process.platform,
+    cwd,
   );
-  const active =
-    entry.loginStartup?.binding === binding &&
-    (entry.loginStartup.expiresAt === undefined || entry.loginStartup.expiresAt > Date.now());
+  const entry = active ?? evaluated.segmentAllowlistEntries[0];
+  if (!entry?.id) {
+    return;
+  }
   return {
     entry,
-    preview: { id: entry.id, binding, active, expiresAt: entry.loginStartup?.expiresAt },
+    preview: {
+      id: entry.id,
+      binding: bindingFor(entry),
+      active: Boolean(active),
+      expiresAt: entry.loginStartup?.expiresAt,
+    },
   };
 }
 

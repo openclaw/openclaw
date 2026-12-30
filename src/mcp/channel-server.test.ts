@@ -2,6 +2,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { OpenClawChannelBridge } from "./channel-bridge.js";
 import { serveOpenClawChannelMcp } from "./channel-server.js";
@@ -432,6 +433,81 @@ describe("openclaw channel mcp server", () => {
       expect(serialized).not.toContain(secret);
     },
   );
+
+  test("binds explicit MCP login decisions to the current masked list entry", async () => {
+    const mcp = await connectMcpWithoutGateway();
+    const id = "login-1";
+    const details = {
+      id,
+      loginOperation: "a".repeat(64),
+      sessionKey: "agent:main:main",
+      runId: "run",
+      host: "node",
+      agentId: "main",
+      nodeId: "node-1",
+      commandText: "/bin/bash -lc 'echo   ok'",
+      warningText: LOGIN_APPROVAL_WARNING,
+      cwd: "/work",
+      scope: "This job",
+      allowedDecisions: ["allow-once", "deny"],
+      expiresAtMs: Date.now() + 60000,
+    };
+    const gatewayRequest = vi.fn(async (method: string) =>
+      method === "exec.approval.get" ? { ...details } : { ok: true },
+    );
+    attachReadyGateway(mcp.bridge, gatewayRequest);
+    const event = {
+      event: "exec.approval.requested",
+      payload: {
+        id,
+        expiresAtMs: details.expiresAtMs,
+        request: { ...details, systemRunPlan: { argv: ["private-value"] } },
+      },
+    };
+    const receive = () => mcp.bridge["handleGatewayEvent"]({ type: "event", ...event });
+    await receive();
+    const choice = { id, kind: "exec", decision: "allow-once", reviewedOperation: "dynamic-login" };
+    const respond = () => mcp.call("permissions_respond", choice);
+    expect((await respond()).isError).toBe(true);
+    const listed = await mcp.call("permissions_list_open");
+    expect(listed.structuredContent).toMatchObject({
+      approvals: [{ id, kind: "exec", request: details }],
+    });
+    expect(JSON.stringify(listed)).not.toContain("private-value");
+    for (const args of [
+      { ...choice, kind: "plugin" },
+      { ...choice, decision: "allow-always" },
+      { ...choice, reviewedOperation: undefined },
+    ]) {
+      expect((await mcp.call("permissions_respond", args)).isError).toBe(true);
+    }
+    details.runId = "replacement";
+    expect((await respond()).isError).toBe(true);
+    details.runId = "run";
+    await mcp.call("permissions_list_open");
+    await receive();
+    expect((await respond()).isError).toBe(true);
+    const expires = details.expiresAtMs;
+    details.expiresAtMs = event.payload.expiresAtMs = Date.now() - 1;
+    await receive();
+    expect((await mcp.call("permissions_list_open")).structuredContent).toEqual({ approvals: [] });
+    expect((await respond()).isError).toBe(true);
+    details.expiresAtMs = event.payload.expiresAtMs = expires;
+    await receive();
+    details.warningText = "partial";
+    const partial = await mcp.call("permissions_list_open");
+    expect(partial.structuredContent).toMatchObject({
+      approvals: [{ request: { allowedDecisions: ["deny"] } }],
+    });
+    expect((await respond()).isError).toBe(true);
+    details.warningText = LOGIN_APPROVAL_WARNING;
+    await mcp.call("permissions_list_open");
+    expect((await respond()).structuredContent).toEqual({ result: { ok: true } });
+    expect(gatewayRequest.mock.calls.filter(([method]) => method.endsWith(".resolve"))).toEqual([
+      ["exec.approval.resolve", { id, decision: "allow-once", reviewedOperation: "dynamic-login" }],
+    ]);
+    expect((await respond()).isError).toBe(true);
+  });
 
   test("leaves unrelated approval refusals on the existing MCP error path", async () => {
     const mcp = await connectMcpWithoutGateway();

@@ -220,18 +220,9 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
   },
   presentation: {
     buildPendingPayload: ({ request, nowMs, view }) => {
-      const reviewed = view.actions.filter(
-        ({ action }) => action?.type === "approval" && action.reviewedOperation,
-      );
-      const { reactionPayload } = buildApprovalReactionPendingContent({
-        request,
-        view: reviewed.length
-          ? { ...view, actions: view.actions.filter((a) => a.decision === "deny") }
-          : view,
-        nowMs,
-      });
+      const { reactionPayload } = buildApprovalReactionPendingContent({ request, view, nowMs });
       return {
-        text: [reactionPayload.text ?? "", ...reviewed.map((a) => a.command)].join("\n"),
+        text: reactionPayload.text ?? "",
         pollText: buildApprovalNativeControlsPromptText({ view, nowMs }),
         allowedDecisions: reactionPayload.allowedDecisions,
       };

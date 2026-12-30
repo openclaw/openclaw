@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { McpServer } from "@modelcontextprotocol/server";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -8,6 +10,7 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayClient } from "../gateway/client.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
+import { canReviewLogin, type ExecApprovalLookup } from "../infra/exec-approvals-core.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
@@ -35,6 +38,7 @@ type PendingWaiter = {
 
 type PendingApprovalEntry = {
   approval: PendingApproval;
+  review?: ExecApprovalLookup;
   trackedAtMs: number;
 };
 
@@ -149,6 +153,11 @@ export class OpenClawChannelBridge {
         this.readiness.reject(error);
       },
       onClose: (code, reason) => {
+        for (const [id, entry] of this.pendingApprovals) {
+          if (entry.approval.request?.loginOperation) {
+            this.pendingApprovals.set(id, { ...entry, review: undefined });
+          }
+        }
         if (!this.ready && !this.closed && !this.retryingInitialConnect) {
           this.readiness.reject(new Error(`gateway closed before ready (${code}): ${reason}`));
         }
@@ -291,24 +300,95 @@ export class OpenClawChannelBridge {
     });
   }
 
-  listPendingApprovals(): PendingApproval[] {
+  async listPendingApprovals(): Promise<PendingApproval[]> {
     this.sweepPendingExpired();
-    return [...this.pendingApprovals.values()]
-      .map((entry) => entry.approval)
-      .toSorted((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
+    const entries = [...this.pendingApprovals.values()].toSorted(
+      (a, b) => (a.approval.createdAtMs ?? 0) - (b.approval.createdAtMs ?? 0),
+    );
+    return Promise.all(entries.map((entry) => this.describeApproval(entry)));
+  }
+
+  private async describeApproval(entry: PendingApprovalEntry): Promise<PendingApproval> {
+    const { approval } = entry;
+    const { id, request } = approval;
+    if (approval.kind !== "exec" || !request?.loginOperation) {
+      return approval;
+    }
+    entry.review = undefined;
+    const details = await this.requestGateway<ExecApprovalLookup>("exec.approval.get", {
+      id,
+    }).catch(() => null);
+    if (
+      !details ||
+      this.pendingApprovals.get(id) !== entry ||
+      !canReviewLogin(details, id) ||
+      request.loginOperation !== details.loginOperation ||
+      approval.expiresAtMs !== details.expiresAtMs ||
+      (request.sessionKey ?? null) !== (details.sessionKey ?? null) ||
+      (request.runId ?? null) !== (details.runId ?? null)
+    ) {
+      return {
+        ...approval,
+        request: {
+          allowedDecisions: ["deny"],
+          warningText: "Review the full request in OpenClaw to approve.",
+        },
+      };
+    }
+    entry.review = { ...details };
+    return {
+      ...approval,
+      request: { ...details, command: details.commandText, reviewedOperation: "dynamic-login" },
+    };
   }
 
   async respondToApproval(params: {
     kind: ChannelApprovalKind;
     id: string;
     decision: ApprovalDecision;
+    reviewedOperation?: "dynamic-login";
   }): Promise<Record<string, unknown>> {
     await this.waitUntilReady();
+    const { id, kind, decision, reviewedOperation } = params;
+    const entry = this.pendingApprovals.get(id);
+    if (
+      reviewedOperation ||
+      (entry?.approval.kind === "exec" &&
+        entry.approval.request?.loginOperation &&
+        decision !== "deny")
+    ) {
+      const review = entry?.review;
+      if (
+        kind !== "exec" ||
+        entry?.approval.kind !== kind ||
+        decision === "deny" ||
+        reviewedOperation !== "dynamic-login" ||
+        !review ||
+        !Array.isArray(review.allowedDecisions) ||
+        !review.allowedDecisions.includes(decision)
+      ) {
+        throw new Error(
+          "Review the full request with permissions_list_open before approving login startup.",
+        );
+      }
+      entry.review = undefined;
+      const current = await this.requestGateway<ExecApprovalLookup>("exec.approval.get", { id });
+      if (
+        this.pendingApprovals.get(id) !== entry ||
+        !isDeepStrictEqual(current, review) ||
+        !canReviewLogin(current, id)
+      ) {
+        throw new Error(
+          "Login approval changed or expired. Review the current request in OpenClaw.",
+        );
+      }
+    }
     return await this.requestGateway(
       params.kind === "exec" ? "exec.approval.resolve" : "plugin.approval.resolve",
       {
-        id: params.id,
-        decision: params.decision,
+        id,
+        decision,
+        ...(reviewedOperation ? { reviewedOperation } : {}),
       },
     );
   }
@@ -529,11 +609,23 @@ export class OpenClawChannelBridge {
       case "plugin.approval.requested": {
         const raw = (event.payload ?? {}) as Record<string, unknown>;
         const kind = event.event === "exec.approval.requested" ? "exec" : "plugin";
-        this.trackApproval(kind, raw);
+        const request = isRecord(raw.request) ? raw.request : undefined;
+        const plan = isRecord(request?.systemRunPlan) ? request.systemRunPlan : undefined;
+        const loginOperation = request?.loginOperation ?? plan?.loginOperation;
+        const payload =
+          kind === "exec" && loginOperation
+            ? {
+                id: raw.id,
+                createdAtMs: raw.createdAtMs,
+                expiresAtMs: raw.expiresAtMs,
+                request: { loginOperation, sessionKey: request?.sessionKey, runId: request?.runId },
+              }
+            : raw;
+        this.trackApproval(kind, payload);
         this.enqueue({
           cursor: ++this.cursor,
           type: kind === "exec" ? "exec_approval_requested" : "plugin_approval_requested",
-          raw,
+          raw: payload,
         });
         return;
       }

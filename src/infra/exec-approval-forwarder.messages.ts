@@ -21,6 +21,7 @@ import { normalizeMessageChannel } from "../utils/message-channel.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
 import { formatExecApprovalExpiresIn } from "./exec-approval-reply.js";
 import { sanitizeExecApprovalWarningText } from "./exec-approval-text-sanitize.js";
+import { resolveLoginReview } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,
@@ -81,7 +82,23 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   appendField("ask", "Ask");
   lines.push(`Expires in: ${formatExecApprovalExpiresIn(request.expiresAtMs, nowMs)}`);
   lines.push("Approval: awaiting your decision in this chat.");
-  if (request.request.loginOperation || request.request.systemRunPlan?.loginOperation) {
+  const loginOperation =
+    request.request.loginOperation ?? request.request.systemRunPlan?.loginOperation;
+  if (
+    loginOperation &&
+    !resolveLoginReview({
+      command,
+      loginOperation,
+      warningText,
+      expiresAtMs: request.expiresAtMs,
+      nowMs,
+    })
+  ) {
+    lines.push("Review the full request in OpenClaw to approve.");
+    if (allowedDecisions.includes("deny")) {
+      lines.push(`Reply with: /approve ${request.id} deny`);
+    }
+  } else if (loginOperation) {
     lines.push(
       `After reviewing login startup, reply with /approve --reviewed-login ${request.id} ${decisionText}`,
     );
@@ -96,7 +113,12 @@ function buildForwardedExecApprovalRequest(request: ExecApprovalRequest, nowMs: 
   if (!allowedDecisions.includes("allow-always")) {
     lines.push("Allow Always is unavailable for this command.");
   }
-  return lines.join("\n");
+  return {
+    text: lines.join("\n"),
+    allowedDecisions: loginOperation
+      ? allowedDecisions.filter((decision) => decision === "deny")
+      : allowedDecisions,
+  };
 }
 
 function buildForwardedExecApprovalResolved(resolved: ExecApprovalResolved) {
@@ -129,9 +151,8 @@ export function buildForwardedExecPendingPayload(params: {
       approvalKind: "exec",
       approvalId: params.request.id,
       approvalSlug: params.request.id.slice(0, 8),
-      text: buildForwardedExecApprovalRequest(params.request, params.nowMs),
+      ...buildForwardedExecApprovalRequest(params.request, params.nowMs),
       agentId: params.request.request.agentId ?? null,
-      allowedDecisions: resolveExecApprovalRequestAllowedDecisions(params.request.request),
       sessionKey: params.request.request.sessionKey ?? null,
     })
   );

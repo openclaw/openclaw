@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import {
   resolveMutableFileOperandSnapshot,
@@ -592,7 +593,7 @@ describe("hardenApprovedExecutionPaths", () => {
     "offers login renewal only for direct calls covered by the named executable rule",
     async () => {
       const { tmp } = makeScriptFixture("login-rule-");
-      const allowlist = ["/bin/echo", "/bin/sh"].map((name) => ({
+      const allowlist: ExecAllowlistEntry[] = ["/bin/echo", "/bin/sh"].map((name) => ({
         id: path.basename(name),
         pattern: fs.realpathSync(name),
       }));
@@ -611,13 +612,26 @@ describe("hardenApprovedExecutionPaths", () => {
         );
         requireSuccess(prepared);
         expect(prepared.plan.loginOperation).toBeDefined();
-        return prepared.loginRule?.id;
+        return prepared.loginRule;
       };
-      expect(await prepare("/bin/echo ok")).toBe("echo");
-      allowlist.push(glob);
-      expect.soft(await prepare("/bin/echo two")).toBe("echo");
-      allowlist.reverse();
-      expect.soft(await prepare("/bin/echo two")).toBe("echo");
+      const preview = await prepare("/bin/echo ok");
+      expect(preview?.id).toBe("echo");
+      const echo = allowlist[0];
+      if (!echo || !preview) {
+        throw new Error("missing login preview");
+      }
+      echo.loginStartup = { binding: preview.binding };
+      for (const pattern of [glob.pattern, echo.pattern]) {
+        allowlist.push({ ...glob, pattern });
+        for (let i = 0; i < 2; i++) {
+          allowlist.reverse();
+          expect.soft(await prepare("/bin/echo two")).toMatchObject({ id: "echo", active: true });
+        }
+        allowlist.pop();
+      }
+      echo.loginStartup = { binding: preview.binding, expiresAt: Date.now() - 1 };
+      allowlist.push({ ...glob, pattern: echo.pattern });
+      expect((await prepare("/bin/echo two"))?.active).toBe(false);
       expect.soft(await prepare("/usr/bin/env /bin/echo ok")).toBeUndefined();
       expect.soft(await prepare("/bin/sh ./run.sh")).toBeUndefined();
     },

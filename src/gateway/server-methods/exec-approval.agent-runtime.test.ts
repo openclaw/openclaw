@@ -233,14 +233,17 @@ describe("exec approval signed agent runtime", () => {
         Object.assign(opts.params, {
           host: "gateway",
           command: "/bin/sh -lc 'echo ok'",
+          cwd: "/work",
           loginOperation: "a".repeat(64),
-          warningText: "A separate warning",
+          warningText: method === "approval.resolve" ? "A separate warning" : "w".repeat(300_000),
           timeoutMs: 60_000,
         });
         const { pending } = await requestApproval(fixture, opts);
         const record = await pendingRecord(fixture);
         expect(record.request.warningText).toContain("files the agent can edit");
-        expect(record.request.warningText).toContain("A separate warning");
+        expect(record.request.warningText).toContain(
+          method === "approval.resolve" ? "A separate warning" : "full text suppressed",
+        );
         const handlers =
           method === "approval.resolve"
             ? createApprovalHandlers({
@@ -256,6 +259,32 @@ describe("exec approval signed agent runtime", () => {
         const client = createClient({
           deviceId: "reviewer",
           scopes: ["operator.admin", "operator.approvals"],
+        });
+        const lookup = vi.fn();
+        const get = expectDefined(
+          createExecApprovalHandlers(fixture.manager)["exec.approval.get"],
+          "get handler",
+        );
+        await get({
+          req: { type: "req", method: "exec.approval.get", id: "get" },
+          params: { id: record.id },
+          client,
+          respond: lookup,
+          context: createContext(),
+          isWebchatConnect: () => false,
+        });
+        expect(lookup.mock.calls[0]).toMatchObject({
+          0: true,
+          1: {
+            id: record.id,
+            loginOperation: record.request.loginOperation,
+            commandText: record.request.command,
+            cwd: "/work",
+            warningText: record.request.warningText,
+            expiresAtMs: record.expiresAtMs,
+            sessionKey: record.request.sessionKey,
+            runId: record.request.runId,
+          },
         });
         const decide = async (reviewed: boolean) => {
           const params = {

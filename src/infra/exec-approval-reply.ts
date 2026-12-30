@@ -22,7 +22,7 @@ import {
   listNativeExecApprovalClientLabels,
   supportsNativeExecApprovalClient,
 } from "./exec-approval-surface.js";
-import { LOGIN_APPROVAL_WARNING } from "./exec-approvals-core.js";
+import { resolveLoginReview } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalAllowedDecisions,
   type ExecApprovalDecision,
@@ -110,25 +110,6 @@ type BuildExecApprovalActionDescriptorsParams = {
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
   reviewedOperation?: "dynamic-login";
 };
-
-export function resolveLoginReview(params: {
-  command: string;
-  loginOperation?: string | null;
-  warningText?: string | null;
-  expiresAtMs?: number;
-  nowMs?: number;
-}) {
-  return params.loginOperation &&
-    params.command.trim() &&
-    !params.command.endsWith("…[truncated]") &&
-    !params.command.startsWith("[exec approval command exceeds display size limit;") &&
-    (params.warningText === LOGIN_APPROVAL_WARNING ||
-      params.warningText?.startsWith(LOGIN_APPROVAL_WARNING + "\n")) &&
-    params.expiresAtMs !== undefined &&
-    params.expiresAtMs > (params.nowMs ?? Date.now())
-    ? ("dynamic-login" as const)
-    : undefined;
-}
 
 function buildApprovalActionDescriptors(
   approvalCommandId: string,

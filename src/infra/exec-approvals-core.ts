@@ -205,6 +205,62 @@ export type ExecApprovalRequestPayload = {
   cronOperationBinding?: string | null;
 };
 
+function completeApprovalText(value: string | null | undefined) {
+  return Boolean(
+    value?.trim() &&
+    !value.endsWith("…[truncated]") &&
+    !value.startsWith("[exec approval command exceeds display size limit;"),
+  );
+}
+
+export function resolveLoginReview(params: {
+  command: string;
+  loginOperation?: string | null;
+  warningText?: string | null;
+  expiresAtMs?: number;
+  nowMs?: number;
+}) {
+  return params.loginOperation &&
+    completeApprovalText(params.command) &&
+    (params.warningText === LOGIN_APPROVAL_WARNING ||
+      params.warningText?.startsWith(LOGIN_APPROVAL_WARNING + "\n")) &&
+    params.expiresAtMs !== undefined &&
+    params.expiresAtMs > (params.nowMs ?? Date.now())
+    ? ("dynamic-login" as const)
+    : undefined;
+}
+
+export type ExecApprovalLookup = Pick<
+  ExecApprovalRequestPayload,
+  | "host"
+  | "nodeId"
+  | "agentId"
+  | "sessionKey"
+  | "runId"
+  | "cwd"
+  | "loginOperation"
+  | "warningText"
+  | "commandPreview"
+> & {
+  id?: string;
+  commandText?: string;
+  scope?: string | null;
+  expiresAtMs?: number;
+  allowedDecisions?: unknown;
+};
+
+export function canReviewLogin(details: ExecApprovalLookup, id: string) {
+  return (
+    details.id === id &&
+    completeApprovalText(details.cwd) &&
+    Number.isFinite(details.expiresAtMs) &&
+    (details.host === "gateway" || (details.host === "node" && Boolean(details.nodeId))) &&
+    Array.isArray(details.allowedDecisions) &&
+    details.allowedDecisions.includes("deny") &&
+    Boolean(resolveLoginReview({ ...details, command: details.commandText ?? "" }))
+  );
+}
+
 export type ExecApprovalRequest = {
   approvalKind?: "exec";
   id: string;

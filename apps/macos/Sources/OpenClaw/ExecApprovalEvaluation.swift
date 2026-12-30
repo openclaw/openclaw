@@ -220,8 +220,10 @@ enum ExecLoginApproval {
 
     static func applies(to command: [String]) -> Bool {
         let argv = ExecEnvInvocationUnwrapper.unwrapDispatchWrappersForResolution(command)
-        guard let launcher = argv.first, ExecShellWrapperParser.isShellWrapperExecutable(launcher) else { return false }
-        return ExecInlineCommandParser.hasPosixLoginStartupBeforeInlineCommand(
+        guard let launcher = argv.first,
+              ExecShellMultiplexer.posixShellNames.contains(ExecShellMultiplexer.normalizedExecutable(launcher))
+        else { return false }
+        return ExecInlineCommandParser.hasPosixLoginStartup(
             argv, flags: ExecShellWrapperParser.posixInlineFlags)
     }
 

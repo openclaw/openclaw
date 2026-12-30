@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { APPROVALS_SCOPE, WRITE_SCOPE } from "../gateway/operator-scopes.js";
+import { resolveExecApprovalCommandDisplay } from "../infra/exec-approval-command-display.js";
 import {
   type ExecSecurity,
   maxAsk,
@@ -676,8 +677,14 @@ async function reviewNodeHostCommand(
         return execHostShared.buildExecApprovalPendingToolResult({
           host: "node",
           loginOperation: prepared.plan.loginOperation,
-          command: params.command,
-          cwd: params.workdir,
+          command: login
+            ? resolveExecApprovalCommandDisplay({
+                host: "node",
+                command: prepared.plan.commandText,
+                systemRunPlan: prepared.plan,
+              }).commandText
+            : params.command,
+          cwd: login ? prepared.cwd : params.workdir,
           warningText,
           approvalId,
           approvalSlug,

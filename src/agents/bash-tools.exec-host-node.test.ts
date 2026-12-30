@@ -1280,6 +1280,24 @@ describe("executeNodeHostCommand", () => {
     },
   );
 
+  it("shows the masked Node invocation and resolved directory in a detached login request", async () => {
+    const command = "PGPASSWORD=private /bin/echo ok";
+    const plan = nodePlan(
+      ["/bin/sh", "-lc", command],
+      '/bin/sh -lc "PGPASSWORD=private /bin/echo ok"',
+      command,
+    );
+    usePlan({ ...plan, cwd: "/srv/reports", loginOperation: "a".repeat(64) });
+    setHostPolicy("full", "always");
+    await runNode({ command, workdir: undefined, approvalFollowupMode: "agent" });
+    expect(pendingResultMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: '/bin/sh -lc "PGPASSWORD=*** /bin/echo ok"',
+        cwd: "/srv/reports",
+      }),
+    );
+  });
+
   it("uses the Node's whole login match without a local payload match", async () => {
     const command = "/bin/echo ok";
     const plan = nodePlan(["/bin/sh", "-lc", command], '/bin/sh -lc "/bin/echo ok"', command);

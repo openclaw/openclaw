@@ -1283,8 +1283,12 @@ export function registerExecApprovalsCli(program: Command) {
           const matches = allowlistEntries.filter(
             (entry) => entry.pattern === pattern && !entry.source,
           );
-          const entry = matches[0];
-          if (matches.length !== 1 || !entry?.id) {
+          const selected =
+            opts.revoke && matches.length > 1
+              ? matches.filter((entry) => entry.loginStartup)
+              : matches;
+          const entry = selected[0];
+          if (selected.length !== 1 || !entry?.id) {
             throw new Error("Specify one existing executable rule from approvals get.");
           }
           if (opts.revoke) {

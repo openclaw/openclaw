@@ -21,6 +21,16 @@ struct ExecHostRequestEvaluatorTests {
     @Test func `login approval matches the Node operation including argv and initial context`() {
         let command = ["/bin/sh", "-lc", "/bin/echo ok"]
         #expect(ExecLoginApproval.applies(to: command))
+        let script = "/private/tmp/report.sh"
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "-l", script]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/bash", "--login", "--", script]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/sh", "-el", script]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/zsh", "-o", "login", script]))
+        #expect(ExecLoginApproval.applies(to: ["/bin/zsh", "-ologin", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/zsh", "-o", "interactive", "-l", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", script, "-l"]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "-il", script]))
+        #expect(!ExecLoginApproval.applies(to: ["/bin/bash", "--rcfile", "-l", script]))
         #expect(!ExecLoginApproval.applies(to: ["/bin/sh", "-c", "/bin/echo ok"]))
         func operation(_ argv: [String], node: String = "node-1") -> String? {
             ExecLoginApproval.operation(
@@ -31,6 +41,8 @@ struct ExecHostRequestEvaluatorTests {
                 agentId: "main",
                 nodeId: node)
         }
+        #expect(operation(["/bin/bash", "-l", script]) ==
+            "dca2ce4485eee0803d57cb1b7d5cfa56aab7730613740b67fb19f9077ae29a7e")
         #expect(operation(command) == "b6529905df3e4a968df79a23efc28b29880c87c00c051326889fc0078c4d4d15")
         #expect(operation(["/bin/sh", "-c", "/bin/bash -lc 'echo ok'"]) ==
             "5a940df569b324d926e2dbb8bef19a1eb12473994ded2f3214ea14923aa9aba5")

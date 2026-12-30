@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
+import { LOGIN_APPROVAL_WARNING } from "../infra/exec-approvals-core.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { AcpGatewayAgent } from "./translator.js";
 import { createPromptScenario, expectSingleCall } from "./translator.scenario.test-support.js";
@@ -140,6 +141,99 @@ it.each([
   await h.send(approval(h.runId));
   await h.expectResolution("approval-1", "deny");
 });
+
+it.each([LOGIN_APPROVAL_WARNING, "partial"])(
+  "limits ACP decisions to the disclosed login offer with %s",
+  async (warningText) => {
+    const h = await createHarness({
+      lookup: Promise.resolve({
+        id: "approval-1",
+        sessionKey: SESSION_KEY,
+        host: "gateway",
+        agentId: "main",
+        commandText: '/bin/sh -lc "echo  ok"',
+        warningText,
+        loginOperation: "a".repeat(64),
+        cwd: "/work",
+        expiresAtMs: Date.now() + 60_000,
+        allowedDecisions: ["allow-once", "deny"],
+      }),
+    });
+    await h.send(approval(h.runId));
+    await vi.waitFor(() => expect(h.resolutions()).toHaveLength(1));
+    const request = h.requestPermission.mock.calls[0]?.[0];
+    if (warningText === LOGIN_APPROVAL_WARNING) {
+      expect(request.toolCall.content[0].content.text).toContain(LOGIN_APPROVAL_WARNING);
+      expect(request.toolCall.content[0].content.text).toContain('/bin/sh -lc "echo  ok"');
+      expect(request.toolCall.content[0].content.text).toContain("/work");
+      expect(h.resolutions()[0]?.[1]).toEqual({
+        id: "approval-1",
+        decision: "allow-once",
+        reviewedOperation: "dynamic-login",
+      });
+    } else {
+      expect(request.options).toMatchObject([{ optionId: "deny" }]);
+      expect(request.toolCall.content[0].content.text).toContain("Review the full request");
+      await h.expectResolution("approval-1", "deny");
+    }
+  },
+);
+
+it.each(["current", "expired", "changed", "uncertain"])(
+  "rechecks %s login decisions on reconnect",
+  async (state) => {
+    const details = {
+      id: "approval-1",
+      sessionKey: SESSION_KEY,
+      runId: "",
+      host: "gateway",
+      agentId: "main",
+      commandText: "/bin/sh -lc true",
+      loginOperation: "a".repeat(64),
+      warningText: LOGIN_APPROVAL_WARNING,
+      cwd: "/work",
+      allowedDecisions: ["allow-once", "deny"],
+      expiresAtMs: Date.now() + 60000,
+    };
+    const resolveApproval = vi
+      .fn()
+      .mockRejectedValueOnce(new Error(state === "uncertain" ? "timeout" : "gateway not connected"))
+      .mockResolvedValue({});
+    const h = await createHarness({ lookup: Promise.resolve(details), resolveApproval });
+    details.runId = h.runId;
+    await h.send(approval(h.runId));
+    await vi.waitFor(() => expect(resolveApproval).toHaveBeenCalledTimes(1));
+    if (state === "expired") {
+      details.expiresAtMs = Date.now() - 1;
+    }
+    if (state === "changed") {
+      details.runId = "replacement";
+    }
+    h.agent.handleGatewayReconnect();
+    await vi.waitFor(() =>
+      expect(h.request.mock.calls.some(([method]) => method === "exec.approval.list")).toBe(true),
+    );
+    expect(h.resolutions()).toEqual(
+      Array.from({ length: state === "current" ? 2 : 1 }, () => [
+        "exec.approval.resolve",
+        { id: details.id, decision: "allow-once", reviewedOperation: "dynamic-login" },
+      ]),
+    );
+    expect(h.requestPermission).toHaveBeenCalledTimes(1);
+    if (state !== "current") {
+      expect(h.sessionUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          update: expect.objectContaining({
+            content: {
+              type: "text",
+              text: expect.stringContaining("Could not confirm the login decision"),
+            },
+          }),
+        }),
+      );
+    }
+  },
+);
 
 it("relays raw approval requests once before the later agent approval event", async () => {
   const h = await createHarness();

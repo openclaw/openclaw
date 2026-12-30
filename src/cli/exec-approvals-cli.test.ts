@@ -985,12 +985,17 @@ describe("exec approvals login rule management", () => {
             file: { version: 1, agents: { main: { allowlist: [allowed] } } },
           },
         ]);
-        snapshot.file.agents.main.allowlist = [allowed];
+        const other = { ...entry, id: "narrow", argPattern: "^two$" };
+        const ambiguous = [allowed, { ...other, loginStartup: { binding } }];
+        snapshot.file.agents.main.allowlist = ambiguous;
+        await expect(runApprovalsCommand([...choose, "--revoke"])).rejects.toThrow("__exit__:1");
+        expect(writes).toHaveLength(1);
+        snapshot.file.agents.main.allowlist = [other, allowed];
         await runApprovalsCommand([...choose, "--revoke"]);
         expect(writes[1]).toEqual({
           nodeId: "node-1",
           baseHash: "initial",
-          file: { version: 1, agents: { main: { allowlist: [entry] } } },
+          file: { version: 1, agents: { main: { allowlist: [other, entry] } } },
         });
       });
     } finally {

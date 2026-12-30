@@ -231,7 +231,7 @@ export async function serveOpenClawChannelMcp(opts: OpenClawMcpServeOptions = {}
       inputSchema: z.object({}),
     },
     async () => {
-      const approvals = bridge.listPendingApprovals();
+      const approvals = await bridge.listPendingApprovals();
       return {
         ...summarizeResult("approvals", approvals.length),
         structuredContent: { approvals },
@@ -247,11 +247,17 @@ export async function serveOpenClawChannelMcp(opts: OpenClawMcpServeOptions = {}
         kind: z.enum(["exec", "plugin"]),
         id: z.string().min(1),
         decision: z.enum(["allow-once", "allow-always", "deny"]),
+        reviewedOperation: z
+          .literal("dynamic-login")
+          .optional()
+          .describe(
+            "Only for a login allow after reviewing the full command, warning and scope in permissions_list_open.",
+          ),
       }),
     },
-    async ({ kind, id, decision }) => {
+    async ({ kind, id, decision, reviewedOperation }) => {
       try {
-        const result = await bridge.respondToApproval({ kind, id, decision });
+        const result = await bridge.respondToApproval({ kind, id, decision, reviewedOperation });
         return {
           content: [{ type: "text", text: "approval resolved" }],
           structuredContent: { result },

@@ -298,6 +298,7 @@ function formatSeverity(value: "info" | "warning" | "critical"): string {
 }
 
 function buildManualInstructionSection(params: {
+  reviewed: boolean;
   approvalKind: ChannelApprovalKind;
   approvalId: string;
   allowedDecisions: readonly ExecApprovalReplyDecision[];
@@ -310,7 +311,7 @@ function buildManualInstructionSection(params: {
         : "Allow Always is unavailable because the effective policy requires approval every time.",
     );
   }
-  if (params.allowedDecisions.length > 0) {
+  if (params.allowedDecisions.length > 0 && !params.reviewed) {
     lines.push(`Reply with: /approve ${params.approvalId} ${params.allowedDecisions.join("|")}`);
   }
   return lines;
@@ -326,6 +327,7 @@ function buildApprovalReactionPromptText(params: {
   view: PendingApprovalView;
   nowMs: number;
   reactionHint: string | null;
+  requiresLoginReview?: boolean;
 }): string {
   const { view } = params;
   const scopeSummary = view.scope ? summarizeApprovalScope(view.scope) : undefined;
@@ -415,7 +417,14 @@ function buildApprovalReactionPromptText(params: {
   if (commandInstructions.length > 0) {
     sections.push(commandInstructions.join("\n"));
   }
+  const reviewed = view.actions.some(
+    ({ action }) => action?.type === "approval" && action.reviewedOperation,
+  );
+  if (params.requiresLoginReview && !reviewed) {
+    sections.push("Review the full request in OpenClaw to approve.");
+  }
   const manualInstructions = buildManualInstructionSection({
+    reviewed,
     approvalKind: view.approvalKind,
     approvalId: view.approvalId,
     allowedDecisions,
@@ -436,12 +445,20 @@ export function buildApprovalPendingPromptPayload(params: {
   view: PendingApprovalView;
   nowMs: number;
 }): ApprovalReactionPromptPayload {
-  const allowedDecisions = listDecisionActions(params.view.actions);
+  const { view } = params;
+  const request = normalizeApprovalRequest(params.request);
+  const requiresLoginReview =
+    request.approvalKind === "exec" &&
+    Boolean(request.request.loginOperation ?? request.request.systemRunPlan?.loginOperation);
+  const allowedDecisions = listDecisionActions(
+    requiresLoginReview ? view.actions.filter(({ decision }) => decision === "deny") : view.actions,
+  );
   const reactionBindings = listApprovalReactionBindings({ allowedDecisions });
   const text = buildApprovalReactionPromptText({
-    view: params.view,
+    view,
     nowMs: params.nowMs,
     reactionHint: buildApprovalReactionHint({ allowedDecisions }),
+    requiresLoginReview,
   });
   return {
     ...withoutPresentation(
@@ -531,7 +548,9 @@ export function buildApprovalReactionPendingContent(params: {
         warningText: params.view.warningText ?? undefined,
         ask: params.view.ask ?? null,
         agentId: params.view.agentId ?? null,
-        allowedDecisions: reactionPayload.allowedDecisions,
+        allowedDecisions: listDecisionActions(params.view.actions),
+        loginOperation:
+          request.request.loginOperation ?? request.request.systemRunPlan?.loginOperation,
         command: params.view.commandText,
         cwd: params.view.cwd ?? undefined,
         host: params.view.host === "node" ? "node" : "gateway",

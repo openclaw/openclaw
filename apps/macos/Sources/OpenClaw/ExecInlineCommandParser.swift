@@ -6,9 +6,8 @@ enum ExecShellMultiplexer {
         case validation
     }
 
-    private static let shellNames: Set<String> = [
-        "ash", "bash", "dash", "fish", "ksh", "powershell", "pwsh", "sh", "zsh",
-    ]
+    static let posixShellNames: Set<String> = ["ash", "bash", "dash", "fish", "ksh", "sh", "zsh"]
+    private static let shellNames = posixShellNames.union(["powershell", "pwsh"])
 
     static func normalizedExecutable(_ token: String) -> String {
         let base = ExecCommandToken.basenameLower(token)
@@ -77,6 +76,37 @@ enum ExecInlineCommandParser {
         return index
     }
 
+    static func hasPosixLoginStartup(_ argv: [String], flags: Set<String>) -> Bool {
+        let shell = ExecShellMultiplexer.normalizedExecutable(argv.first ?? "")
+        var login = false
+        var interactive = false
+        var script = false
+        let match = self.findMatch(argv, flags: flags, allowCombinedC: true) { token, index in
+            if token == "--" || token == "-" || (!token.hasPrefix("-") && !token.hasPrefix("+")) {
+                script = true
+                return
+            }
+            var switches = token
+            var named = token
+            if shell == "zsh" || shell == "ksh",
+               !token.hasPrefix("--"), let option = token.firstIndex(of: "o")
+            {
+                switches = String(token[..<option])
+                let value = token[token.index(after: option)...]
+                if shell == "zsh" {
+                    let name = value.isEmpty ? argv.dropFirst(index + 1).first ?? "" : String(value)
+                    named = name.lowercased().filter { $0 != "-" && $0 != "_" }
+                    named = token.hasPrefix("+") && named.hasPrefix("no") ? "--" + named.dropFirst(2)
+                        : token.hasPrefix("-") ? "--" + named : ""
+                }
+                if !value.isEmpty, index + 1 < argv.count { script = true }
+            }
+            login = login || named == "--login" || self.isPosixShortOption(switches, containing: "l")
+            interactive = interactive || named == "--interactive" || self.isPosixShortOption(switches, containing: "i")
+        }
+        return (script || match != nil) && login && !interactive
+    }
+
     static func hasPosixInteractiveStartupBeforeInlineCommand(
         _ argv: [String],
         flags: Set<String>) -> Bool
@@ -101,7 +131,7 @@ enum ExecInlineCommandParser {
         matchesStartupOption: (String) -> Bool) -> Bool
     {
         var sawStartupOption = false
-        let match = self.findMatch(argv, flags: flags, allowCombinedC: true) { token in
+        let match = self.findMatch(argv, flags: flags, allowCombinedC: true) { token, _ in
             if matchesStartupOption(token) {
                 sawStartupOption = true
             }
@@ -134,7 +164,7 @@ enum ExecInlineCommandParser {
         _ argv: [String],
         flags: Set<String>,
         allowCombinedC: Bool,
-        visitOption: (String) -> Void = { _ in }) -> Match?
+        visitOption: (String, Int) -> Void = { _, _ in }) -> Match?
     {
         let longOptionPrefixEnd = allowCombinedC ? self.bashLongOptionPrefixEnd(argv) : 1
         var idx = 1
@@ -146,8 +176,8 @@ enum ExecInlineCommandParser {
                 idx += 1
                 continue
             }
+            visitOption(token, idx)
             if token == "--" { break }
-            visitOption(token)
             let comparableToken = allowCombinedC ? token : token.lowercased()
             if flags.contains(comparableToken) {
                 return Match(valueTokenIndex: idx + 1, inlineCommand: nil)

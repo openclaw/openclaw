@@ -244,6 +244,11 @@ final class NodeAppModel {
             self.kind == ApprovalKind.exec.rawValue && self.warningText?.hasPrefix(ExecLoginReview.warning) == true
         }
 
+        var watchDecisions: [OpenClawWatchExecApprovalDecision] {
+            self.allowedDecisions.compactMap(OpenClawWatchExecApprovalDecision.init(rawValue:))
+                .filter { !self.requiresLoginReview || $0 == .deny }
+        }
+
         var cardDecisions: [ApprovalDecision] {
             let choices: [ApprovalDecision] = self.requiresLoginReview ? [.deny] : [.deny, .allowOnce]
             return choices.filter { self.allowedDecisions.contains($0.rawValue) }
@@ -6887,19 +6892,20 @@ extension NodeAppModel {
     }
 
     private static func makeWatchExecApprovalItem(from prompt: ExecApprovalPrompt) -> OpenClawWatchExecApprovalItem {
-        let decisions = prompt.allowedDecisions.compactMap(OpenClawWatchExecApprovalDecision.init(rawValue:))
+        let warning = Self.trimmedOrNil(prompt.warningText)
+        let instructions = prompt.requiresLoginReview ? String(localized: "Continue on iPhone") : nil
         let preview = Self.trimmedOrNil(prompt.commandPreview) ?? Self.trimmedOrNil(prompt.commandText)
         return OpenClawWatchExecApprovalItem(
             id: prompt.id,
             gatewayStableID: prompt.gatewayStableID,
             commandText: prompt.commandText,
             commandPreview: preview,
-            warningText: Self.trimmedOrNil(prompt.warningText),
+            warningText: instructions.map { [$0, warning].compactMap(\.self).joined(separator: "\n") } ?? warning,
             host: Self.trimmedOrNil(prompt.host),
             nodeId: Self.trimmedOrNil(prompt.nodeId),
             agentId: Self.trimmedOrNil(prompt.agentId),
             expiresAtMs: prompt.expiresAtMs,
-            allowedDecisions: decisions,
+            allowedDecisions: prompt.watchDecisions,
             // Prefer the watch's neutral/default presentation until approval.get
             // carries an explicit risk signal for exec approvals.
             risk: nil)
@@ -7984,7 +7990,7 @@ extension NodeAppModel {
                 return false
             }
         }
-        guard prompt.allowedDecisions.contains(routedEvent.decision.rawValue) else {
+        guard prompt.watchDecisions.contains(routedEvent.decision) else {
             self.markWatchResolutionAttemptResettable(routedEvent)
             let resetResolutionAttemptId = self.resettableWatchResolutionAttemptID(
                 for: prompt,

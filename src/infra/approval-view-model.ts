@@ -15,7 +15,8 @@ import type {
   SystemAgentApprovalViewBase,
 } from "./approval-view-model.types.js";
 import { resolveExecApprovalCommandDisplay } from "./exec-approval-command-display.js";
-import { buildTypedApprovalActionDescriptors, resolveLoginReview } from "./exec-approval-reply.js";
+import { buildTypedApprovalActionDescriptors } from "./exec-approval-reply.js";
+import { resolveLoginReview } from "./exec-approvals-core.js";
 import {
   resolveExecApprovalRequestAllowedDecisions,
   type ExecApprovalRequest,

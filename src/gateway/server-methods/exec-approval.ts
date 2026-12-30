@@ -9,7 +9,11 @@ import {
   validateExecApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveExecCommandHighlighting } from "../../config/exec-command-highlighting.js";
-import { sanitizeApprovalScope, type ApprovalScope } from "../../infra/approval-scope.js";
+import {
+  sanitizeApprovalScope,
+  summarizeApprovalScope,
+  type ApprovalScope,
+} from "../../infra/approval-scope.js";
 import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import {
@@ -109,19 +113,28 @@ export function createExecApprovalHandlers(
         respondPendingApprovalLookupError({ respond, response: resolved.response });
         return;
       }
-      const { commandText, commandPreview } = resolveExecApprovalCommandDisplay(
-        resolved.snapshot.request,
-      );
+      const { request } = resolved.snapshot;
+      const { commandText, commandPreview } = resolveExecApprovalCommandDisplay(request);
       respond(
         true,
         {
           id: resolved.approvalId,
           commandText,
           commandPreview,
-          allowedDecisions: resolveExecApprovalRequestAllowedDecisions(resolved.snapshot.request),
-          host: resolved.snapshot.request.host ?? null,
-          nodeId: resolved.snapshot.request.nodeId ?? null,
-          agentId: resolved.snapshot.request.agentId ?? null,
+          ...(request.loginOperation
+            ? {
+                loginOperation: request.loginOperation,
+                warningText: request.warningText,
+                cwd: request.cwd,
+                sessionKey: request.sessionKey,
+                runId: request.runId,
+                scope: request.scope ? summarizeApprovalScope(request.scope) : null,
+              }
+            : {}),
+          allowedDecisions: resolveExecApprovalRequestAllowedDecisions(request),
+          host: request.host ?? null,
+          nodeId: request.nodeId ?? null,
+          agentId: request.agentId ?? null,
           expiresAtMs: resolved.snapshot.expiresAtMs,
         },
         undefined,
@@ -208,10 +221,15 @@ export function createExecApprovalHandlers(
         const loginOperation =
           host === "gateway" ? p.loginOperation : approvalContext.plan?.loginOperation;
         const warning = normalizeOptionalString(p.warningText);
+        const sanitizedWarning = warning ? sanitizeExecApprovalWarningText(warning) : null;
         const warningText =
-          loginOperation && !warning?.startsWith(LOGIN_APPROVAL_WARNING)
-            ? [LOGIN_APPROVAL_WARNING, warning].filter(Boolean).join("\n")
-            : warning;
+          loginOperation &&
+          sanitizedWarning !== LOGIN_APPROVAL_WARNING &&
+          !sanitizedWarning?.startsWith(LOGIN_APPROVAL_WARNING + "\n")
+            ? sanitizeExecApprovalWarningText(
+                [LOGIN_APPROVAL_WARNING, sanitizedWarning].filter(Boolean).join("\n"),
+              )
+            : sanitizedWarning;
         const runtimeConfig = context.getRuntimeConfig();
         const commandHighlighting = resolveExecCommandHighlighting({
           config: runtimeConfig,
@@ -323,7 +341,7 @@ export function createExecApprovalHandlers(
           host: host ? sanitizeExecApprovalDisplayText(host) : null,
           security: normalizeExecSecurity(p.security) ?? null,
           ask: normalizeExecAsk(p.ask) ?? null,
-          warningText: warningText ? sanitizeExecApprovalWarningText(warningText) : null,
+          warningText,
           scope: standingGrantScope ?? (p.scope ? sanitizeApprovalScope(p.scope) : null),
           commandAnalysis,
           commandSpans,
