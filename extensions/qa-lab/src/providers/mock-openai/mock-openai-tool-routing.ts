@@ -28,6 +28,7 @@ import {
   baseCallId,
   currentRuntimeContextItems,
   extractAllRequestTexts,
+  extractLastMatchingUserTurn,
   extractLastUserText,
   extractAllToolOutputText,
   extractFollowthroughEvidenceText,
@@ -49,7 +50,7 @@ import {
   parseToolOutputJson,
   readToolOutputCallId,
 } from "./mock-openai-input.js";
-import { missingReadError } from "./mock-openai-scenario-task.js";
+import { missingReadError, resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
 import { MockResponseStream } from "./mock-openai-stream.js";
 import {
   buildCustomToolCallEventsWithInput,
@@ -707,6 +708,61 @@ function hasIssuedYieldAcknowledgement(
   return false;
 }
 
+function readDeliveryBeforeLateResult(
+  input: ResponsesInputItem[],
+  latest: ResponsesInputItem,
+  findPlan?: FindMockToolPlan,
+) {
+  const end = input.lastIndexOf(latest);
+  const user = extractLastMatchingUserTurn(input);
+  const start = (user?.index ?? -1) + 1;
+  if (end <= start) {
+    return undefined;
+  }
+  const id = readToolOutputCallId(latest);
+  const tool =
+    findPlan?.(id)?.plannedToolName ??
+    readScenarioCompletedTool(findToolCallByCallId(input, id))?.name;
+  if (tool && tool !== "read") {
+    return undefined;
+  }
+  const answer = user && resolveActiveScenarioTask(input, findPlan).readDelivery;
+  if (user && !answer) {
+    return undefined;
+  }
+  for (let i = end - 1; i >= start; i--) {
+    const receipt = input[i];
+    if (!receipt || !isResponsesToolCallOutput(receipt)) {
+      continue;
+    }
+    const callId = readToolOutputCallId(receipt);
+    const plan = findPlan?.(callId);
+    if (plan?.retired) {
+      continue;
+    }
+    if (!user) {
+      if (plan?.readReply?.delivery) {
+        return receipt;
+      }
+      continue;
+    }
+    const call = findToolCallByCallId(input, callId);
+    if (call && (input.lastIndexOf(call) < start || input.lastIndexOf(call) >= i)) {
+      continue;
+    }
+    const sent = plan?.readReply?.delivery
+      ? { name: plan.plannedToolName, args: plan.plannedToolArgs }
+      : readScenarioCompletedTool(call);
+    if (
+      sent?.name === "message" &&
+      isDeepStrictEqual(sent.args, { action: "send", message: answer })
+    ) {
+      return receipt;
+    }
+  }
+  return undefined;
+}
+
 export function readScenarioToolCompletion(
   toolDeclarationBody: Record<string, unknown>,
   input: ResponsesInputItem[],
@@ -715,7 +771,7 @@ export function readScenarioToolCompletion(
   priorPromptDigest?: string,
   priorWriteId?: string,
 ) {
-  const { output: latest, activeCall } = priorWriteId
+  const turn = priorWriteId
     ? {
         output: input.findLast(
           (item) =>
@@ -725,6 +781,12 @@ export function readScenarioToolCompletion(
         activeCall: undefined,
       }
     : readToolTurn(input, findPlan, priorPromptDigest);
+  const delivery =
+    !priorWriteId && turn.output
+      ? readDeliveryBeforeLateResult(input, turn.output, findPlan)
+      : undefined;
+  const latest = delivery ?? turn.output;
+  const activeCall = delivery ? undefined : turn.activeCall;
   const latestId = readToolOutputCallId(latest);
   const callId = baseCallId(latestId);
   const plan = callId ? findPlan?.(callId) : undefined;

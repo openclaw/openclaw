@@ -3963,6 +3963,15 @@ describe("qa mock openai server", () => {
           wait = findToolCall(await respondOpenAi(server, input, options), "wait");
           expect(callArgs(wait)).toEqual({ runId });
         }
+        for (const session of [
+          options,
+          { ...options, client_metadata: { session_id: `restart-pending-${phase}` } },
+        ]) {
+          const echo = await respondOpenAi(server, [...input, wait], session);
+          expectNoTool(echo);
+          expect(outputText(echo)).toBe("");
+          expect((await readDebug(server)).echoedWaitCallId).toBe(callIdOf(wait, "wait"));
+        }
         input.push(
           wait,
           toolResult(receiptId(wait), "The run was aborted."),
@@ -4895,10 +4904,22 @@ describe("qa mock openai server", () => {
       const prior = findToolCall(await respondOpenAi(server, delayed, options), "message");
       expect(callArgs(prior)).toEqual({ action: "send", message: answer });
       const sent = toolResult(callIdOf(prior, "message"), '{"ok":true}');
-      for (const evidence of [[sent], [prior, sent], [makeUserInput("Another task")]]) {
-        const replay = [earlier, ...retry(answer), ...evidence, late];
-        expectNoTool(await respondOpenAi(server, replay, options));
+      for (const input of [
+        [earlier, ...retry(answer), sent, late],
+        [earlier, ...retry(answer), prior, sent, late],
+        [sent, late],
+      ]) {
+        const settled = await respondOpenAi(server, input, options);
+        expectNoTool(settled);
+        expect(outputText(settled)).toBe("");
       }
+      expectNoTool(
+        await respondOpenAi(
+          server,
+          [earlier, ...retry(answer), makeUserInput("Another task"), late],
+          options,
+        ),
+      );
       const delivered = functionCall(
         "dispatch_action",
         { id: "message", args: { action: "send", message: answer } },
@@ -4909,6 +4930,13 @@ describe("qa mock openai server", () => {
         delivered,
         toolResult("dispatch", output),
       ];
+      for (const ok of [true, false]) {
+        const cold = { ...options, client_metadata: { session_id: `late-read-${ok}` } };
+        const replay = [earlier, ...result(JSON.stringify({ ok })), late];
+        expect(await openAiReply(server, replay, cold)).toBe(
+          ok ? "" : "The previous reply could not be delivered.",
+        );
+      }
       expect(await openAiReply(server, result('{"ok":true}'), options)).toBe("");
       expect(await openAiReply(server, result('{"ok":false}'), options)).toBe(
         "The previous reply could not be delivered.",

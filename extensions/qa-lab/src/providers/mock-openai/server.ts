@@ -113,7 +113,6 @@ import {
   type MockToolPlan,
   type ResponsesInputItem,
   type FindMockToolPlan,
-  matchesMockCall,
   MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   sourceDiscoveryReadPathForProvider,
   subagentHandoffTaskForProvider,
@@ -626,49 +625,15 @@ async function buildResponsesPayload(
     return buildAssistantEvents("");
   }
   if (QA_RESTART_CODE_MODE_WAIT_PROMPT_RE.test(allInputText)) {
-    const currentControlCallId = options.completion.toolOutputCallId;
-    const latestControlCall = input.findLast(
-      (item) =>
-        (item.type === "function_call" || item.type === "custom_tool_call") &&
-        (item.name === "exec" || item.name === "wait"),
-    );
-    const currentControlOutputIsLatest = matchesMockCall(
-      currentControlCallId,
-      latestControlCall?.call_id,
-      latestControlCall?.id,
-    );
-
-    if (currentControlOutputIsLatest) {
-      if (
-        codeModeControlJson?.status === "waiting" &&
-        "cellId" in codeModeControlJson &&
-        typeof codeModeControlJson.cellId === "string"
-      ) {
-        return buildRawToolCallEventsWithArgs("wait", { cell_id: codeModeControlJson.cellId });
-      }
-      if (
-        codeModeControlJson?.status === "waiting" &&
-        "runId" in codeModeControlJson &&
-        typeof codeModeControlJson.runId === "string" &&
-        hasDeclaredTool(toolDeclarationBody, "wait")
-      ) {
-        return buildToolCallEventsWithArgs("wait", { runId: codeModeControlJson.runId });
-      }
-      if (
-        toolJson?.status === "waiting" &&
-        typeof toolJson.runId === "string" &&
-        hasDeclaredTool(toolDeclarationBody, "wait")
-      ) {
-        return buildToolCallEventsWithArgs("wait", { runId: toolJson.runId });
-      }
-    }
     const progress = readRestartCheckpointProgress(input);
     if (progress?.code && hasDeclaredTool(toolDeclarationBody, "exec")) {
       return buildToolCallEventsWithArgs("exec", { code: progress.code });
     }
-    return buildAssistantEvents(
-      progress?.complete ? QA_RESTART_FINAL_TEXT : "RESTART-CODE-MODE-WAIT-FAIL",
-    );
+    if (!pendingWait || progress?.complete) {
+      return buildAssistantEvents(
+        progress?.complete ? QA_RESTART_FINAL_TEXT : "RESTART-CODE-MODE-WAIT-FAIL",
+      );
+    }
   }
   if (pendingWait) {
     return buildRawToolCallEventsWithArgs("wait", pendingWait);
