@@ -371,9 +371,13 @@ class GatewaySwitchFixture(GatewayFixture):
         launcher.parent.mkdir(parents=True)
         (installed / binary.name).symlink_to(binary)
         os.environ["PATH"] = f"{installed}:{os.environ['PATH']}"
-        launcher.write_text(
-            f"[Desktop Entry]\nType=Application\nName=OpenClaw\nExec={binary.name}\nMimeType={mime};\n"
-        )
+
+        def write_launcher(command):
+            launcher.write_text(
+                f"[Desktop Entry]\nType=Application\nName=OpenClaw\nExec={command}\nMimeType={mime};\n"
+            )
+
+        write_launcher(binary.name)
 
         # A failed first write can also leave GIO using a system launcher
         # that advertises the scheme but discards the URL.
@@ -509,30 +513,36 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Restarting the app discarded the saved Gateway dashboard's origin storage")
         record("saved Gateway dashboard keeps its origin storage across restart")
 
-        # Reinstalling can leave the same preferences and a cached package
-        # launcher, even after the packaged executable has disappeared.
+        # The system cache can outlive the package. Exercise first launch
+        # with today's URL-capable entry and recovery with an old saved list.
         saved_cache = cache.read_bytes()
-        generated.unlink()
-        cache.unlink()
         (installed / binary.name).unlink()
-        if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
-            raise RuntimeError("The system cache did not retain the unavailable launcher")
-        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
-            raise RuntimeError("GIO still resolved the unavailable launcher")
-        app = restart()
-        wait("Studio Gateway", "heading")
-        wait("Selected: Studio Gateway")
-        expect_current_handler()
-        if preferences.read_bytes() != ordered:
-            raise RuntimeError("Restoring the missing handler replaced the fallback order")
-        if shutil.which("update-desktop-database") and f"{mime}={generated.name};" not in cache.read_text().splitlines():
-            raise RuntimeError("The restored handler was not indexed")
-        if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
-            raise RuntimeError("xdg-open still points to the unavailable package")
+        for command, saved in ((f"{binary.name} %u", None), (binary.name, ordered)):
+            write_launcher(command)
+            generated.unlink()
+            cache.unlink(missing_ok=True)
+            if saved is None:
+                preferences.unlink()
+            else:
+                preferences.write_bytes(saved)
+            if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+                raise RuntimeError("The system cache did not retain the unavailable launcher")
+            if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+                raise RuntimeError("GIO still resolved the unavailable launcher")
+            app = restart()
+            wait("Studio Gateway", "heading")
+            wait("Selected: Studio Gateway")
+            expect_current_handler()
+            if saved is not None and preferences.read_bytes() != saved:
+                raise RuntimeError("Restoring the missing handler replaced the fallback order")
+            if shutil.which("update-desktop-database") and f"{mime}={generated.name};" not in cache.read_text().splitlines():
+                raise RuntimeError("The restored handler was not indexed")
+            if self.chrome.command("xdg-mime", "query", "default", mime) != generated.name:
+                raise RuntimeError("xdg-open still points to the unavailable package")
         (installed / binary.name).symlink_to(binary)
         if not cache.exists():
             cache.write_bytes(saved_cache)
-        record("restart restores a missing handler with the same fallback order")
+        record("restart recovers from a stale package cache with and without saved defaults")
 
         # The package and portable image share a desktop ID. Starting
         # the native binary must not take over a working portable image.

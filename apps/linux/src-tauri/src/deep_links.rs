@@ -260,6 +260,17 @@ fn has_conflicting_default(
 }
 
 #[cfg(target_os = "linux")]
+fn is_indexed(dir: &Path, mime: &str, handler: &str) -> bool {
+    let index = KeyFile::new();
+    index
+        .load_from_file(dir.join("mimeinfo.cache"), KeyFileFlags::NONE)
+        .is_ok()
+        && index
+            .string_list("MIME Cache", mime)
+            .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == handler))
+}
+
+#[cfg(target_os = "linux")]
 fn saved_registration(
     mime: &str,
     generated: &str,
@@ -271,7 +282,7 @@ fn saved_registration(
     use gtk::gio::{prelude::AppInfoExt, AppInfo};
 
     // Generic xdg-mime can return an offline ID straight from mimeinfo.cache.
-    // Check that ID only for a disputed preference. A working router need
+    // Check that ID only when resolvers disagree. A working router need
     // not advertise the scheme, so a MIME-filtered lookup would miss it.
     let installed_xdg = std::cell::LazyCell::new(|| {
         AppInfo::all()
@@ -283,6 +294,16 @@ fn saved_registration(
         .into_iter()
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
+    // A stale cache alone must not block first registration. Keep an
+    // unknown desktop-specific result unless we can trace it to the cache.
+    // The preference scan below still protects explicit offline choices.
+    if gio.is_empty()
+        && !others.is_empty()
+        && application_directories().any(|dir| is_indexed(&dir, mime, xdg))
+        && !active(xdg)
+    {
+        others.clear();
+    }
     let mut selected = false;
     let mut offline_choice = false;
     let mut assign = others.is_empty() && gio != generated;
@@ -543,14 +564,7 @@ pub(crate) fn register_linux(
         entry.save_to_file(&file)?;
     }
     // A previous run may have saved the command without an indexer installed.
-    let index = KeyFile::new();
-    let cached = !changed
-        && index
-            .load_from_file(applications.join("mimeinfo.cache"), KeyFileFlags::NONE)
-            .is_ok()
-        && index
-            .string_list("MIME Cache", &mime)
-            .is_ok_and(|ids| ids.iter().any(|id| id.as_str() == generated));
+    let cached = !changed && is_indexed(&applications, &mime, &generated);
     let indexed = if cached {
         true
     } else {
