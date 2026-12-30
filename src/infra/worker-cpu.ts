@@ -1,4 +1,5 @@
 import "../../worker-heap-flag.mjs";
+import "./process-clock.js";
 import { channel } from "node:diagnostics_channel";
 import { isMainThread, MessagePort, receiveMessageOnPort, Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";

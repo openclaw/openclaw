@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "./infra/process-clock.js";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { format } from "node:util";

@@ -11,7 +11,16 @@ it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1").each([
     "expires cross-store writes after delayed Bun worker startup without losing settlement",
     "./sqlite-source-fence.bun.test-support.ts",
   ],
-])("%s", (_name, fixture) => {
+  [
+    "orders stock Bun checkpoints across a Linux clock correction",
+    "./process-clock-linux.bun.test-support.ts",
+  ],
+  [
+    "keeps the selected epoch without Linux FFI",
+    "./process-clock-linux.bun.test-support.ts",
+    "without-libc",
+  ],
+])("%s", (_name, fixture, mode?: string) => {
   const home = temp.make("process-clock-bun-");
   const result = spawnSync(
     process.env.BUN_BIN ?? "bun",
@@ -20,6 +29,7 @@ it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1").each([
       "--conditions=openclaw-custom",
       fileURLToPath(new URL(fixture, import.meta.url)),
       home,
+      ...(mode ? [mode] : []),
     ],
     {
       cwd: process.cwd(),
