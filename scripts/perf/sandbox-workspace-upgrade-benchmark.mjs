@@ -19,6 +19,7 @@ import {
   assertSandboxUpgradeFilesResponse,
   assertSandboxUpgradeProjectFiles,
   assertSandboxUpgradeRegistration,
+  assertSandboxUpgradeRetainedFile,
   getSandboxBenchmarkDistribution,
   getSandboxEngineOperation,
   getSandboxPreparedEngineRegressions,
@@ -1035,7 +1036,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     await assertSandboxUpgradeProjectFiles(path.join(path.dirname(source), "project"), files);
     assertPrivateRuntimes(privateRuntimes, stage);
     const target = await fs.stat(source, { bigint: true });
-    assert.equal(target.size, BigInt(largeBytes));
+    assertSandboxUpgradeRetainedFile(sourceIdentity, target, largeBytes);
     const contents = JSON.parse(
       dexec([
         "node",
@@ -1047,8 +1048,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     );
     assert.deepEqual(contents, { begin: "large-begin", end: "large-end" });
     if (arm === "after") {
-      assert.equal(target.dev, sourceIdentity.dev, "Large file crossed filesystems");
-      assert.equal(target.ino, sourceIdentity.ino, "Large file was replaced");
       assert.equal(
         existsSync(path.join(workspacePath, "large.dat")),
         false,
@@ -1067,8 +1066,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       );
       assert.equal(retained.Name, old.Name, "Retained runtime was renamed");
     } else {
-      assert.equal(target.dev, sourceIdentity.dev, "Unpatched baseline moved the ordinary file");
-      assert.equal(target.ino, sourceIdentity.ino, "Unpatched baseline replaced the ordinary file");
       assert(existsSync(source), "Unpatched baseline removed the original shared file");
     }
     const records = servingRecords().slice(verificationStart);
@@ -1136,7 +1133,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       command.startedAtMs >= preparedStartedAtMs && command.startedAtMs < preparedFinishedAtMs,
   );
   const preparedCommands = commandCounts(preparedRecords);
-  if (values["after-only"]) {
+  if (values["after-only"] || interrupt) {
     assert.deepEqual(preparedCommands, {}, "Prepared Files access triggered Docker calls");
   }
   assert.equal(commandCounts(observed).export ?? 0, 0, "Restart exported a whole container");

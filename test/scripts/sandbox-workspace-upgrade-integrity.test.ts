@@ -14,6 +14,7 @@ import {
   assertSandboxUpgradeFilesResponse,
   assertSandboxUpgradeProjectFiles,
   assertSandboxUpgradeRegistration,
+  assertSandboxUpgradeRetainedFile,
   getSandboxBenchmarkDistribution,
   getSandboxBenchmarkEngineFailures,
   getSandboxBenchmarkPreparationOutcome,
@@ -59,6 +60,16 @@ it("flags an isolated prepared engine call in its matched request", () => {
       "prepared",
     ),
   ).toEqual([{ sample: 0, phase: "prepared", request: 0, operation: "ps", before: 0, after: 1 }]);
+  for (const phase of ["prepared", "preparedFiles", "warmFiles"]) {
+    expect(
+      getSandboxPreparedEngineRegressions(
+        [{ requestCounts: { inspect: 2 } }],
+        [{ requestCounts: { inspect: 1 } }],
+        0,
+        phase,
+      ),
+    ).toEqual([{ sample: 0, phase, request: 0, operation: "inspect", before: 2, after: 1 }]);
+  }
 });
 
 it("charges engine launches through preparation settlement to their request", () => {
@@ -109,7 +120,9 @@ it("charges a completed engine call once when its overlap moves between Files re
   }
   expect(early[1]?.counts).toEqual({});
   expect(late[1]?.counts).toEqual({ inspect: 1 });
-  expect(getSandboxPreparedEngineRegressions(early, late, 0, "preparedFiles")).toEqual([]);
+  expect(getSandboxPreparedEngineRegressions(early, late, 0, "preparedFiles")).toEqual([
+    { sample: 0, phase: "preparedFiles", request: 0, operation: "inspect", before: 1, after: 1 },
+  ]);
 });
 
 it("rejects a failed managed preparation after a successful text-only reply", () => {
@@ -484,6 +497,14 @@ it("rejects a timed Files response from the wrong workspace with matching conten
     "Files served a different workspace root",
   );
   expect(() => assertSandboxUpgradeFilesResponse({ root: prepared, file }, prepared)).not.toThrow();
+});
+
+it("rejects a retained file that gains allocated blocks without changing identity or size", () => {
+  const original = { dev: 1n, ino: 2n, size: 1048576n, blocks: 16n };
+  expect(() => assertSandboxUpgradeRetainedFile(original, original, 1048576)).not.toThrow();
+  expect(() =>
+    assertSandboxUpgradeRetainedFile(original, { ...original, blocks: 2048n }, 1048576),
+  ).toThrow(/allocated blocks/u);
 });
 
 it("checks every generated project filename and payload", async () => {

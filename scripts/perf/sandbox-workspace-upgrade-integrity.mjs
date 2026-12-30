@@ -27,7 +27,7 @@ export function getSandboxPreparedEngineRegressions(before, after, sample, phase
   for (const [request, { requestCounts }] of after.entries()) {
     for (const [operation, count] of Object.entries(requestCounts)) {
       const baseline = before[request].requestCounts[operation] ?? 0;
-      if (count > baseline) {
+      if (count > (phase === "warm" ? baseline : 0)) {
         regressions.push({ sample, phase, request, operation, before: baseline, after: count });
       }
     }
@@ -301,6 +301,13 @@ export function getSandboxIdleChatOverlaps(commands, settled, chats) {
 export function assertSandboxUpgradeFilesResponse(response, expectedRoot) {
   assert.equal(response.root, expectedRoot, "Files served a different workspace root");
   assert.equal(response.file.content, "shared-notes");
+}
+
+export function assertSandboxUpgradeRetainedFile(original, current, expectedSize) {
+  assert.equal(current.size, BigInt(expectedSize), "Large file changed size");
+  assert.equal(current.dev, original.dev, "Large file crossed filesystems");
+  assert.equal(current.ino, original.ino, "Large file was replaced");
+  assert.equal(current.blocks, original.blocks, "Large file changed allocated blocks");
 }
 
 export async function assertSandboxUpgradeProjectFiles(directory, count) {
