@@ -90,7 +90,7 @@ openclaw plugins update @acme/demo@1.2.3
 openclaw plugins update @acme/demo          # back to the default release
 ```
 
-For a ClawHub plugin, use `openclaw plugins install clawhub:<package> --force`.
+For a ClawHub plugin, use `openclaw plugins install clawhub:<package> --force --no-enable`.
 
 <a id="existing-plugin-source-choices" />
 

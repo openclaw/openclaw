@@ -271,7 +271,7 @@ follow `update.channel` and the installed core version.
 To return an exact-pinned ClawHub plugin to the default release line:
 
 ```bash
-openclaw plugins install clawhub:<package> --force
+openclaw plugins install clawhub:<package> --force --no-enable
 ```
 
 For npm installs, pass a package spec to switch the tracked version. Without a tag, it returns to the

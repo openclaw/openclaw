@@ -70,8 +70,9 @@ export async function withActiveMemoryProvider<T>(
     if (params.appConfig && agentId) {
       try {
         result = await getActiveMemoryProvider({ cfg: params.appConfig, agentId, context });
-      } catch {
+      } catch (error) {
         context.assertCurrent();
+        result = { provider: null, error: String(error) };
       }
     }
     value = await action(result);
