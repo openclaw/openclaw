@@ -160,10 +160,10 @@ function modelSwitchAnswerCodes(turn: { text: string; phase?: unknown }) {
     return summary.split(" ");
   }
   const codes: string[] = [];
-  for (const [match, label, identifier] of turn.text.matchAll(
-    /\b(?:read code|(?:re)?read (?:returned|produced|yielded)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id)\s*[:=]?\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
+  for (const [match, label, field] of turn.text.matchAll(
+    /\b(?:read code|(?:re)?read (?:returned|produced|yielded)):?\s+[`*]*([a-f0-9]+(?:-[a-f0-9]+)+)\b|(?:\b(id\b\s*[:=]?|[\w.-]+\s*[:=])\s*[`*]*)?\b[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\b/giu,
   )) {
-    if (!identifier) {
+    if (!field) {
       codes.push(label ?? match);
     }
   }
@@ -213,20 +213,22 @@ export function resolveActiveScenarioTask(
   for (const turn of history) {
     const { role, text } = turn;
     if (role === "assistant") {
-      if (!retryUnexecutedCall && !("leadsToolCall" in turn && turn.leadsToolCall)) {
+      const phase = "phase" in turn ? turn.phase : undefined;
+      if (
+        !retryUnexecutedCall &&
+        !("leadsToolCall" in turn && turn.leadsToolCall) &&
+        (phase === undefined || phase === null || phase === "final_answer")
+      ) {
         if (!answerCodes.length) {
           answerCodes = modelSwitchAnswerCodes(turn);
         }
-        const phase = "phase" in turn ? turn.phase : undefined;
         readAnswered ||=
-          (phase === "final_answer" && Boolean(text.trim())) ||
           (answerCodes.length > 0 &&
             (text.includes(QA_MODEL_SWITCH_MISSION) || /^Read code: /mu.test(text))) ||
-          ((phase === undefined || phase === null) &&
-            ((text.startsWith(QA_READ_EVIDENCE_PREFIX) &&
-              text.length > QA_READ_EVIDENCE_PREFIX.length) ||
-              text === QA_SEEDED_READ_REPORT ||
-              text === QA_SOURCE_READ_REPORT));
+          (text.startsWith(QA_READ_EVIDENCE_PREFIX) &&
+            text.length > QA_READ_EVIDENCE_PREFIX.length) ||
+          text === QA_SEEDED_READ_REPORT ||
+          text === QA_SOURCE_READ_REPORT;
       }
       imageHandled ||=
         text.startsWith(QA_IMAGE_GENERATION_SUCCESS) ||

@@ -4328,6 +4328,8 @@ describe("qa mock openai server", () => {
       expectNoTool(await respondOpenAi(server, mixedLabels, options));
       const onlyId = retained(`${firstReport} Run ID: ${newCode}.`, firstReport);
       findToolCall(await respondOpenAi(server, onlyId, options), "read");
+      const fieldOnly = retained(`Read code: ${oldCode}. Session: ${newCode}`, firstReport);
+      findToolCall(await respondOpenAi(server, fieldOnly, options), "read");
       const withRunId = `${primary} Run ID: ${newCode}.`;
       const runOnly = retained(withRunId);
       findToolCall(await respondOpenAi(server, runOnly, options), "read");
@@ -4660,6 +4662,12 @@ describe("qa mock openai server", () => {
     expectNoTool(await respondOpenAi(server, replay));
     const pending = userInputs(prompt, { ...assistant, phase: "commentary" }, resume);
     findToolCall(await respondOpenAi(server, pending), "read");
+    if (mode === "wire") {
+      const final = { ...assistant, phase: "final_answer" };
+      expectNoTool(await respondOpenAi(server, userInputs(prompt, final, resume)));
+      const unfinished = { ...final, content: "I could not read the file before compaction." };
+      findToolCall(await respondOpenAi(server, userInputs(prompt, unfinished, resume)), "read");
+    }
   });
 
   it.each(["read", "exec"] as const)(
