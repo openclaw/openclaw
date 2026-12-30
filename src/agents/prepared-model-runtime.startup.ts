@@ -11,6 +11,7 @@ import type {
 export class PreparedModelRuntimeStartup {
   readonly #foreground = createDeferredCore();
   #stage = "previous generation completion";
+  readonly #published = new WeakMap<PreparedModelRuntimeOwner, number>();
   readonly release = this.#foreground.promise;
 
   constructor(
@@ -21,6 +22,7 @@ export class PreparedModelRuntimeStartup {
       isCurrent: () => boolean;
       timeoutMs: number;
       publish: (owners: PreparedModelRuntimeOwner[]) => void;
+      refreshCatalogs: (owners: PreparedModelRuntimeOwner[]) => void;
       onDegraded: (publish: () => void) => void;
       warn: (message: string) => void;
     },
@@ -31,7 +33,10 @@ export class PreparedModelRuntimeStartup {
       this.#stage = stage;
       this.update();
     },
-    onPublished: () => this.update("publish"),
+    onPublished: (owner: PreparedModelRuntimeOwner) => {
+      this.#published.set(owner, owner.generation);
+      this.update("publish");
+    },
     retainReadyOnFailure: () => !this.host.background || this.host.replacement.degraded === true,
   };
 
@@ -48,6 +53,14 @@ export class PreparedModelRuntimeStartup {
     );
     if (current && event !== "stage" && this.host.replacement.degraded) {
       this.host.publish(ready);
+      if (event === "rejected") {
+        // The normal commit won't schedule discovery. Exclude sibling generations
+        // already replaced by a profile refresh with its own catalog publication.
+        const retained = ready.filter((owner) => this.#published.get(owner) === owner.generation);
+        if (retained.length) {
+          this.host.refreshCatalogs(retained);
+        }
+      }
     }
   }
 

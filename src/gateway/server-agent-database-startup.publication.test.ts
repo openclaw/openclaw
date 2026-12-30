@@ -98,6 +98,7 @@ async function withDeferredAgents(
     config: () => OpenClawConfig;
     advanceConfig: () => void;
     prepared: Promise<void>[];
+    beginShutdown: () => void;
     stop: () => Promise<void>;
   }) => Promise<void>,
   inspection?: { agentId: string; ready: Deferred },
@@ -147,6 +148,7 @@ async function withDeferredAgents(
     );
     const owner = admission.adopt();
     const context = createContext([], () => cfg);
+    let closing = false;
     context.agentDatabaseStartup = admission.observation;
     activateGatewayAgentDatabaseStartup({
       admission,
@@ -157,7 +159,7 @@ async function withDeferredAgents(
       getConfig: () => cfg,
       getPluginRegistry: () => createEmptyPluginRegistry(),
       getPluginMetadataSnapshot: () => undefined,
-      isCurrent: () => !admission.isStopped,
+      isCurrent: () => !closing && !admission.isStopped,
       log: { info: vi.fn(), warn: vi.fn() },
     });
     const prepared = deferred.map(({ agentId }) =>
@@ -176,6 +178,9 @@ async function withDeferredAgents(
           advancePreparedModelRuntimeConfig(cfg);
         },
         prepared,
+        beginShutdown: () => {
+          closing = true;
+        },
         stop: () => withinTest(owner.stop(), signal),
       });
     } finally {
@@ -186,7 +191,7 @@ async function withDeferredAgents(
   });
 }
 
-it.for(["complete", "shutdown"] as const)(
+it.for(["complete", "shutdown", "shutdown prelude"] as const)(
   "keeps deferred admission pending beyond the ordinary model deadline until %s",
   async (outcome, { signal }) => {
     const agentId = "worker";
@@ -206,7 +211,8 @@ it.for(["complete", "shutdown"] as const)(
         options.signal.removeEventListener("abort", onAbort);
       }
     });
-    await withDeferredAgents([agentId], signal, async ({ env, config, prepared, stop }) => {
+    await withDeferredAgents([agentId], signal, async (startup) => {
+      const { env, config, prepared, beginShutdown, stop } = startup;
       try {
         await withinTest(
           Promise.race([
@@ -217,7 +223,13 @@ it.for(["complete", "shutdown"] as const)(
           ]),
           signal,
         );
+        if (outcome === "shutdown prelude") {
+          beginShutdown();
+        }
         await vi.advanceTimersByTimeAsync(120_001);
+        if (outcome === "shutdown prelude") {
+          expect(getPendingPreparedModelRuntimeReplacement()).toBeDefined();
+        }
         expect(readAgentDatabaseAdmissionRefusal(agentId, { env })?.code).toBe(
           "agent-database-inspection-pending",
         );
@@ -504,6 +516,7 @@ async function withInheritedProjection(
             expect(foreground).toBe(true);
             expect(metadataReady).toBe(false);
             await vi.advanceTimersByTimeAsync(1_000);
+            expect(getPendingPreparedModelRuntimeReplacement()).toBeUndefined();
             await withinTest(startup!, signal);
             expect(admission()?.code).toBe("agent-database-inspection-pending");
           },
@@ -538,6 +551,7 @@ async function withInheritedProjection(
 it.for(["first", "second"] as const)(
   "keeps the %s admission private after a sibling timeout",
   async (deferred, { signal }) => {
+    using catalogs = vi.spyOn(refreshScope, "refreshCommittedProviderCatalogs");
     await withInheritedProjection(
       signal,
       { deferred },
@@ -553,6 +567,11 @@ it.for(["first", "second"] as const)(
         }
         await stall();
         if (deferred === "second") {
+          expect(
+            catalogs.mock.calls
+              .flatMap(([owners]) => [...owners].map((owner) => owner.input.agentId))
+              .toSorted(),
+          ).toEqual(["first", "observer"]);
           expect(getPreparedModelRuntimeStartupStatus()).toEqual({
             degraded: false,
             pendingAgents: [],
@@ -708,11 +727,13 @@ it.for([
   "commits",
   "fails",
   "fails with a pre-grace profile",
+  "reloads during pre-grace profile replay",
   "fails with another pending agent",
 ] as const)(
   "settles an independent profile when deferred admission %s",
   async (outcome, { signal }) => {
-    const beforeGrace = outcome === "fails with a pre-grace profile";
+    const reload = outcome === "reloads during pre-grace profile replay";
+    const beforeGrace = reload || outcome === "fails with a pre-grace profile";
     const partial = outcome === "fails with another pending agent";
     const reject = outcome !== "commits";
     const deferred = reject && !partial ? "second" : "first";
@@ -735,6 +756,8 @@ it.for([
         profile,
         waitForProfile,
         releaseProjection,
+        advanceConfig,
+        stall,
         snapshot,
         admission,
       }) => {
@@ -775,6 +798,23 @@ it.for([
             ),
             signal,
           );
+          if (reload) {
+            advanceConfig();
+            try {
+              republished = false;
+              hold.resolve();
+              await Promise.all([writer, independent]);
+              await nextEventLoopTurn();
+              expect(republished).toBe(true);
+              expect(snapshot("observer")?.config.logging?.level).toBe("debug");
+              expect(snapshot("second")).toBeUndefined();
+              expect(admission()?.code).toBe("agent-database-inspection-pending");
+            } finally {
+              await stall();
+            }
+            expect(admission()?.code).toBe("agent-database-inspection-failed");
+            return;
+          }
           const index = refresh.mock.calls.findIndex(
             ([, options]) => options.startup === "background",
           );
@@ -920,6 +960,28 @@ it("discards a late sibling projection during database cleanup after a timeout",
       await expectDispatch(signal, "observer");
       await expectDispatch(signal, "second");
       expect(snapshot("second")).toBeDefined();
+    },
+  );
+});
+
+it("releases adopted waits at grace after a config-only reload", async ({ signal }) => {
+  await withInheritedProjection(
+    signal,
+    { deferred: "first" },
+    async ({ profile, advanceConfig, releaseStartup, snapshot, stall, admission }) => {
+      const adopted = profile("first");
+      void adopted.catch(() => {});
+      advanceConfig();
+      try {
+        await releaseStartup();
+        await adopted;
+        expect(snapshot("first")).toBeUndefined();
+        expect(snapshot("observer")?.config.logging?.level).toBe("debug");
+      } finally {
+        await stall();
+      }
+      expect(admission()?.code).toBe("agent-database-inspection-failed");
+      expect(snapshot("first")).toBeUndefined();
     },
   );
 });

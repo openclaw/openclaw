@@ -533,7 +533,14 @@ export function refreshPreparedModelRuntimeSnapshots(
           replacement,
           background,
           owners: () => owners.values(),
-          isCurrent: () => pendingModelRuntimeReplacement === replacement && isPublicationCurrent(),
+          // A config-only advance can invalidate deferred admission while this
+          // replacement still owns grace and ready siblings. The build and final
+          // commit must continue to check the original config and secrets revision.
+          isCurrent: () =>
+            pendingModelRuntimeReplacement === replacement &&
+            requestEpoch === refreshRequestEpoch &&
+            (options.isStartupCurrent ?? options.isPublicationCurrent)?.() !== false,
+          refreshCatalogs: refreshCommittedProviderCatalogs,
           timeoutMs: modelRuntimeBuildTimeoutMs,
           warn: (message) => log.warn(message),
           publish: (readyOwners) => {

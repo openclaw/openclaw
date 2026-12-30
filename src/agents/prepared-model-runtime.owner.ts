@@ -512,7 +512,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
     progress?: {
       onStage: (stage: string) => void;
-      onPublished: () => void;
+      onPublished: (owner: PreparedModelRuntimeOwner) => void;
       retainReadyOnFailure: () => boolean;
       admission?: { agentIds: ReadonlySet<string>; staged: Array<() => void> };
     };
@@ -580,6 +580,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       progress.admission.staged.push(publish);
     } else {
       publish();
+      progress?.onPublished(candidate.owner);
     }
   };
   await using _ = {
@@ -626,7 +627,6 @@ export async function publishPreparedModelRuntimeOwnerBatch(
                   return;
                 }
                 publishCandidate(candidate);
-                progress.onPublished();
               },
             }
           : undefined,
