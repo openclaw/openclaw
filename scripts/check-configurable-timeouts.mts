@@ -11,7 +11,11 @@ import type { Node as ShellNode } from "web-tree-sitter";
 import { splitPromptArgs } from "../src/utils/shell-argv.ts";
 import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
+import {
+  createNativeTypeScriptParser,
+  type NativeTypeScriptParser,
+  resolveInstalledNativeTypeScriptCompiler,
+} from "./lib/native-typescript.mts";
 import { escapeRegExp } from "./lib/regexp.mjs";
 import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/shrink-ratchet.mts";
 import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
@@ -114,6 +118,11 @@ const processOptions = new Map([
     ["runCommandBuffersWithTimeout", "runUtf8CommandBuffersWithTimeout"],
     commandDeadline,
   ),
+  ...processExports(["extensions/crabbox/src/crabbox-process.js"], ["runCrabboxProcess"], {
+    slots: [1],
+    fields: commandDeadline.fields,
+    signal: "signal",
+  }),
   ...processExports(processRuntime, ["runCommandBuffered"], {
     slots: [1],
     fields: commandDeadline.fields,
@@ -2121,11 +2130,97 @@ function entryFilter(
   }
 }
 
+function numericImports(root: string, parser: NativeTypeScriptParser, ref?: string) {
+  const cache = new Map<string, Map<string, string>>();
+  function readSource(file: string) {
+    const paths = new Set([file, file.replace(/([.][cm]?)js$/u, "$1ts")]);
+    if (ref !== undefined) {
+      const args = ref ? ["ls-tree", "-z", ref] : ["ls-files", "--stage", "-z"];
+      const entries = execFileSync("git", ["--literal-pathspecs", ...args, "--", ...paths], {
+        cwd: root,
+        encoding: "utf8",
+      })
+        .split("\0")
+        .filter(Boolean);
+      const entry = entries[0];
+      if (entries.length !== 1 || !entry || !/^100(?:644|755) /u.test(entry)) {
+        return undefined;
+      }
+      const name = entry.slice(entry.indexOf("\t") + 1);
+      return paths.has(name)
+        ? { name, text: loadRatchetSources(root, [name], ref).get(name) }
+        : undefined;
+    }
+    let dir = root;
+    for (const part of posix.dirname(file).split("/")) {
+      dir = join(dir, part);
+      if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+        return undefined;
+      }
+    }
+    const matches = [...paths].filter((path) =>
+      lstatSync(join(root, path), { throwIfNoEntry: false }),
+    );
+    const name = matches[0];
+    if (matches.length === 1 && name && lstatSync(join(root, name)).isFile()) {
+      return { name, text: readFileSync(join(root, name), "utf8") };
+    }
+    return undefined;
+  }
+  return (file: string, member: string) => {
+    if (
+      !/^[\w-]+(?:\/[\w-][\w.-]*)*[.][cm]?[jt]s$/u.test(file) ||
+      file.split("/").includes("node_modules") ||
+      !isConfigurableTimeoutSource(file)
+    ) {
+      return undefined;
+    }
+    const cached = cache.get(file);
+    if (cached) {
+      return cached.get(member);
+    }
+    const values = new Map<string, string>();
+    cache.set(file, values);
+    const target = readSource(file);
+    if (!target?.text) {
+      return undefined;
+    }
+    const source = parser.parseSourceFile(target.name, target.text);
+    if (parser.getSyntacticDiagnostics().length) {
+      return undefined;
+    }
+    for (const statement of source.statements) {
+      if (
+        !ts.isVariableStatement(statement) ||
+        !(statement.declarationList.flags & ts.NodeFlags.Const) ||
+        !statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ||
+        statement.modifiers.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
+      ) {
+        continue;
+      }
+      for (const decl of statement.declarationList.declarations) {
+        const value = decl.initializer && unwrapExpression(decl.initializer);
+        if (
+          ts.isIdentifier(decl.name) &&
+          value &&
+          ts.isNumericLiteral(value) &&
+          Number.isFinite(Number(value.text)) &&
+          Number(value.text) > 0
+        ) {
+          values.set(decl.name.text, value.text);
+        }
+      }
+    }
+    return values.get(member);
+  };
+}
+
 function fixedTimeouts(
   source: ts.SourceFile,
   checker: Checker,
   file: string,
   standardTypes: () => Checker,
+  importedNumber: ReturnType<typeof numericImports>,
   playwright?: PlaywrightTypes,
 ) {
   const imports = new Map<ts.Node, { module: string; method?: string }>();
@@ -5094,7 +5189,15 @@ function fixedTimeouts(
       return;
     }
     for (const [amount, independent] of reachableChoices(value)) {
-      const fixed = fixedValue(amount);
+      let fixed = fixedValue(amount);
+      if (!fixed && independent && !advisory && uses && [...uses.values()].some(Boolean)) {
+        const node = unwrapExpression(amount);
+        const binding = ts.isIdentifier(node) && reference(node).binding;
+        const origin = binding && ts.isImportSpecifier(binding) && imports.get(binding);
+        if (origin && origin.method && /^\.\.?\//u.test(origin.module)) {
+          fixed = importedNumber(moduleId(origin.module), origin.method);
+        }
+      }
       if (!fixed) {
         continue;
       }
@@ -5268,7 +5371,14 @@ export async function findNewFixedTimeouts(
   let playwrightDeclarations: string | undefined;
   let processTypes: (readonly [string, string])[] | undefined;
   let bash: Awaited<ReturnType<typeof shellScanner>> | undefined;
-  async function scan(file: string, source: string): Promise<TimeoutHit[]> {
+  using parser = createNativeTypeScriptParser({ cwd: root });
+  const beforeNumber = numericImports(root, parser, base);
+  const afterNumber = numericImports(root, parser, options.staged ? "" : undefined);
+  async function scan(
+    file: string,
+    source: string,
+    importedNumber: ReturnType<typeof numericImports>,
+  ): Promise<TimeoutHit[]> {
     const js = jsSource.test(file);
     if (
       !deadlineKeyword.test(source) &&
@@ -5370,6 +5480,7 @@ export async function findNewFixedTimeouts(
       checker,
       file,
       standardTypes,
+      importedNumber,
       usePlaywright
         ? {
             checker: standardTypes(),
@@ -5383,12 +5494,12 @@ export async function findNewFixedTimeouts(
     if (!after && !lstatSync(path).isFile()) {
       continue;
     }
-    const hits = await scan(file, after?.get(file) ?? readFileSync(path, "utf8"));
+    const hits = await scan(file, after?.get(file) ?? readFileSync(path, "utf8"), afterNumber);
     if (!hits.length) {
       continue;
     }
     const prior = previous && before.get(previous);
-    const existing = previous && prior ? await scan(previous, prior) : [];
+    const existing = previous && prior ? await scan(previous, prior, beforeNumber) : [];
     const allowances = new Map<string, number>();
     function identities(hit: TimeoutHit) {
       const owners = hit.consumers ?? [{ api: undefined, advisory: Boolean(hit.advisory) }];
