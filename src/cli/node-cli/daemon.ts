@@ -189,23 +189,22 @@ function formatNodeStateSelectors(
   env: Record<string, string | undefined>,
   stateDir: string,
   configPath: string | undefined,
-  defaultConfigPath = resolveConfigPath(
-    resolveStartupEnv({
-      ...(env.HOME ? { HOME: env.HOME } : {}),
-      ...(env.OPENCLAW_HOME ? { OPENCLAW_HOME: env.OPENCLAW_HOME } : {}),
-      ...(process.env.OPENCLAW_CONFIG_PATH
-        ? { OPENCLAW_CONFIG_PATH: process.env.OPENCLAW_CONFIG_PATH }
-        : {}),
-      OPENCLAW_STATE_DIR: stateDir,
-    }),
-    stateDir,
-  ),
+  defaultConfigPath = process.env.OPENCLAW_CONFIG_PATH?.trim()
+    ? undefined
+    : resolveConfigPath(
+        resolveStartupEnv({
+          ...(env.HOME ? { HOME: env.HOME } : {}),
+          ...(env.OPENCLAW_HOME ? { OPENCLAW_HOME: env.OPENCLAW_HOME } : {}),
+          OPENCLAW_STATE_DIR: stateDir,
+        }),
+        stateDir,
+      ),
 ): string[] {
   return [
     ...(env.OPENCLAW_HOME ? [`OPENCLAW_HOME=${quoteCliArg(env.OPENCLAW_HOME)}`] : []),
     ...(env.OPENCLAW_STATE_DIR ? [`OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)}`] : []),
     ...(configPath &&
-    (process.env.OPENCLAW_CONFIG_PATH?.trim() ||
+    (!defaultConfigPath ||
       normalizePathForComparison(configPath) !== normalizePathForComparison(defaultConfigPath))
       ? [`OPENCLAW_CONFIG_PATH=${quoteCliArg(configPath)}`]
       : []),

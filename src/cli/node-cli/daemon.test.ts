@@ -430,6 +430,19 @@ describe("runNodeDaemonInstall", () => {
     expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("./node.json");
   });
 
+  it.each([undefined, "/opt/wrap/openclaw-node"])(
+    "leaves a config path from the state directory's .env out of the update command (wrapper: %s)",
+    async (wrapper) => {
+      useRelativeDotEnvConfig();
+      vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
+      await runNodeDaemonInstall({ force: true });
+      installedPlan();
+      const output = mocks.runtime.log.mock.calls.join("\n");
+      expect(output).toContain("Update this node: ");
+      expect(output).not.toContain("OPENCLAW_CONFIG_PATH");
+    },
+  );
+
   it("restores the PowerShell config path even if the node update fails", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const config = path.resolve("custom", "node.json");
