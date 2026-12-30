@@ -390,11 +390,61 @@ describe("runMessageAction plugin dispatch", () => {
       expect(workspaceReadFile).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+      ["scalar", "MEDIA: ./chart.txt", { media: "./chart.txt" }],
+      ["attachment", "**MEDIA: ./chart.txt**", { attachments: [{ path: "./chart.txt" }] }],
+      ["media list", "__MEDIA: ./chart.txt__", { mediaUrls: ["./chart.txt"] }],
+      ["code span", "`MEDIA: /sandbox/chart.txt`", { media: "/sandbox/chart.txt" }],
+    ] as const)(
+      "removes the exact %s directive before Gateway staging",
+      async (_label, marker, source) => {
+        registerGatewayChat();
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-chart" });
+        await gatewaySend(
+          { message: `Caption\n${marker}`, ...source },
+          { sandboxRoot: "/host-mirror", sandboxContainerWorkdir: "/sandbox" },
+        );
+        expect(gatewayMessageParams()).toMatchObject({
+          message: "Caption",
+          mediaUrls: ["/host-mirror/chart.txt"],
+        });
+      },
+    );
+
     const photo = "https://example.test/a.png";
+    it("does not treat unused scalar aliases or plugin previews as sent attachments", async () => {
+      const plugin = registerGatewayChat();
+      plugin.actions.describeMessageTool = () => ({
+        actions: ["send"],
+        mediaSourceParams: { send: ["channelData.gatewaychat.previewImageUrl"] },
+      });
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-preview" });
+      const message = "**MEDIA: ./preview.png**";
+      await gatewaySend(
+        {
+          message,
+          media: photo,
+          image: "./preview.png",
+          channelData: { gatewaychat: { previewImageUrl: "./preview.png" } },
+          originalMediaUrls: ["./preview.png"],
+        },
+        { sandboxRoot: "/host-mirror" },
+      );
+      expect(gatewayMessageParams()).toMatchObject({ message, mediaUrls: [photo] });
+    });
+
     it.each([
       ["text only", "MEDIA: /workspace/other.png", undefined],
+      ["wrapped text only", "**MEDIA: ./chart.txt**", undefined],
       ["unmatched", "Caption\nMEDIA: /workspace/other.png", photo],
       ["mixed", `MEDIA: ${photo}\nMEDIA: /workspace/other.png`, photo],
+      ["wrapped mixed", `**MEDIA: ${photo}**\n_MEDIA: ./other.png_`, photo],
+      ["empty", `**MEDIA: ${photo}**\nMEDIA:`, photo],
+      ["wrapped malformed", `**MEDIA: ${photo}**\n**MEDIA: file://**`, photo],
+      ["partial wrapper", `**MEDIA: ${photo}*`, photo],
+      ["wrapped trailing prose", `**MEDIA: ${photo} for details**`, photo],
+      ["wrapped unterminated quote", `**MEDIA: "${photo}**`, photo],
+      ["wrapped fenced", `\`\`\`text\n**MEDIA: ${photo}**\n\`\`\``, photo],
       ["rejected", `MEDIA: ${photo}\nMEDIA: ../other.png`, photo],
       ["malformed", `MEDIA: ${photo}\nMEDIA: file://`, photo],
       ["unterminated quote", `MEDIA: "${photo}`, photo],
@@ -427,12 +477,13 @@ describe("runMessageAction plugin dispatch", () => {
     );
 
     it.each([
-      ["caption", ""],
-      ["text", ""],
-      ["caption", "\n[[reply_to_current]]"],
-    ])(
-      "clears redundant %s with suffix %j while preserving the current reply",
-      async (key, suffix) => {
+      ["caption", "", "off", undefined],
+      ["caption", "\n[[reply_to:explicit-42]]", "off", "explicit-42"],
+      ["text", "", "all", "current-42"],
+      ["caption", "\n[[reply_to_current]]", "all", "current-42"],
+    ] as const)(
+      "clears redundant %s with suffix %j and reply mode %s",
+      async (key, suffix, replyToMode, replyTo) => {
         registerGatewayChat();
         mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true, messageId: "gw-caption" });
         await gatewaySend(
@@ -442,16 +493,17 @@ describe("runMessageAction plugin dispatch", () => {
               currentChannelProvider: "gatewaychat",
               currentChannelId: "user-123",
               currentMessageId: "current-42",
-              replyToMode: "all",
+              replyToMode,
             },
           },
         );
-        expect(gatewayMessageParams()).toMatchObject({
+        const params = gatewayMessageParams();
+        expect(params).toMatchObject({
           message: "",
           [key]: "",
           mediaUrls: ["/workspace/a b.png"],
-          replyTo: "current-42",
         });
+        expect(params.replyTo).toBe(replyTo);
       },
     );
 

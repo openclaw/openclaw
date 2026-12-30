@@ -17,7 +17,7 @@ import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
 const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
 
-type MediaDirectiveMode = boolean | "redact-plain" | "redact-all";
+type MediaDirectiveMode = boolean | "redact-plain" | "redact-all" | "exact";
 
 function mediaDirectiveLine(
   line: string,
@@ -839,6 +839,9 @@ export function splitMediaOutput(
 
     const match = region?.block && lineEnd > region.start ? null : MEDIA_TOKEN_RE.exec(directive);
     if (!match) {
+      if (extractMediaDirectives === "exact") {
+        return { text: raw };
+      }
       keepLine(line);
       pushTextSegment(line);
       lineOffset += line.length + lineSeparator.length;
@@ -847,6 +850,17 @@ export function splitMediaOutput(
 
     const payload = expectDefined(match[1], "parse regex capture 1");
     const references = parseMediaReferences(payload);
+    if (extractMediaDirectives === "exact") {
+      const source = directive.slice(directive.indexOf(":") + 1).trim();
+      if (
+        references.rejected ||
+        references.invalidParts.length ||
+        references.media.length !== 1 ||
+        references.media[0] !== (unwrapQuoted(source) ?? source)
+      ) {
+        return { text: raw };
+      }
+    }
     rejectedMediaCount += references.rejected;
     let cleanedLine: string;
     if (references.media.length > 0) {

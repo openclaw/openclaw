@@ -101,6 +101,37 @@ function appendDistinctReplyText(message: string, addition: string): string {
   return message.trim() ? `${message}\n\n${addition}` : addition;
 }
 
+function readSendMediaSources(actionParams: Record<string, unknown>) {
+  const mediaHint =
+    readToolStringParam(actionParams, "media", { trim: false }) ??
+    readToolStringParam(actionParams, "mediaUrl", { trim: false }) ??
+    readToolStringParam(actionParams, "path", { trim: false }) ??
+    readToolStringParam(actionParams, "filePath", { trim: false }) ??
+    readToolStringParam(actionParams, "fileUrl", { trim: false }) ??
+    readToolStringParam(actionParams, "image", { trim: false });
+  return {
+    mediaHint,
+    mediaUrlHints: readStringArrayParam(actionParams, "mediaUrls") ?? [],
+    attachmentSources: collectAttachmentSources(actionParams),
+  };
+}
+
+export function snapshotSendMediaUrls(actionParams: Record<string, unknown>): string[] | undefined {
+  if (
+    !["message", ...MESSAGE_ALIASES, "caption"].some((key) =>
+      /media:/i.test(readToolStringParam(actionParams, key) ?? ""),
+    )
+  ) {
+    return undefined;
+  }
+  const { mediaHint, mediaUrlHints, attachmentSources } = readSendMediaSources(actionParams);
+  return [
+    ...(mediaHint ? [mediaHint] : []),
+    ...mediaUrlHints,
+    ...attachmentSources.map(({ value }) => value),
+  ];
+}
+
 function stripRedundantMediaDirectives(
   text: string,
   sources: readonly string[],
@@ -109,9 +140,10 @@ function stripRedundantMediaDirectives(
 ): string {
   const parsed = splitMediaOutput(text, {
     extractAudioDirectives: false,
+    extractMediaDirectives: "exact",
     preserveTrailingWhitespace: true,
   });
-  if (!parsed.mediaUrls?.length || parsed.rejectedMediaCount) {
+  if (!parsed.mediaUrls?.length) {
     return text;
   }
   const explicit = new Set(sources.map(normalizeMediaReferenceForComparison));
@@ -124,14 +156,7 @@ function stripRedundantMediaDirectives(
       explicit.add(path.posix.join(sandboxContainerWorkdir ?? DEFAULT_SANDBOX_WORKDIR, file));
     }
   }
-  const lines = Array.from(text.matchAll(/^[ \t]*MEDIA:[ \t]*(["'`]?)(.*)\1[ \t]*$/gim), (match) =>
-    match[2]?.trim(),
-  );
-  return lines.length === parsed.mediaUrls.length &&
-    parsed.mediaUrls.every(
-      (url, index) =>
-        url === lines[index] && explicit.has(normalizeMediaReferenceForComparison(url)),
-    )
+  return parsed.mediaUrls.every((url) => explicit.has(normalizeMediaReferenceForComparison(url)))
     ? parsed.text
     : text;
 }
@@ -139,6 +164,7 @@ function stripRedundantMediaDirectives(
 export async function buildMessagePayload(params: {
   actionParams: Record<string, unknown>;
   input: MessageActionInput;
+  originalMediaUrls?: readonly string[];
   resolvedChannelData?: ReplyPayload["channelData"];
   appendedReplyText?: string;
   channel?: ChannelId;
@@ -160,15 +186,7 @@ export async function buildMessagePayload(params: {
       }
     }
   }
-  const mediaHint =
-    readToolStringParam(actionParams, "media", { trim: false }) ??
-    readToolStringParam(actionParams, "mediaUrl", { trim: false }) ??
-    readToolStringParam(actionParams, "path", { trim: false }) ??
-    readToolStringParam(actionParams, "filePath", { trim: false }) ??
-    readToolStringParam(actionParams, "fileUrl", { trim: false }) ??
-    readToolStringParam(actionParams, "image", { trim: false });
-  const mediaUrlHints = readStringArrayParam(actionParams, "mediaUrls") ?? [];
-  const attachmentSources = collectAttachmentSources(actionParams);
+  const { mediaHint, mediaUrlHints, attachmentSources } = readSendMediaSources(actionParams);
   const hasBuffer = Boolean(readToolStringParam(actionParams, "buffer", { trim: false }));
   const hasMediaHint =
     hasBuffer || Boolean(mediaHint) || mediaUrlHints.length > 0 || attachmentSources.length > 0;
@@ -236,7 +254,7 @@ export async function buildMessagePayload(params: {
 
   const originalMediaUrls =
     !hasBuffer && mediaEntries.length && /media:/i.test(parsed.text)
-      ? mediaEntries.map(({ url }) => url)
+      ? (params.originalMediaUrls ?? mediaEntries.map(({ url }) => url))
       : undefined;
   const normalizedMedia = await Promise.all(
     mediaEntries.map(async (entry) => {
@@ -441,6 +459,7 @@ const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 export async function executeMessageSend(
   ctx: ResolvedActionContext,
   appendedReplyText?: string,
+  originalMediaUrls?: readonly string[],
 ): Promise<MessageActionResult> {
   const {
     cfg,
@@ -461,6 +480,7 @@ export async function executeMessageSend(
   let sendPayload = await buildMessagePayload({
     actionParams: params,
     appendedReplyText,
+    originalMediaUrls,
     input,
     channel,
     target: to,
