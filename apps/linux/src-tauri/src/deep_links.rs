@@ -47,6 +47,13 @@ fn desktop_path(command: &str) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+fn matches_record(command: &str, path: &Path, saved: &str) -> bool {
+    // Tauri always quotes the path. A rollback in place can requote Exec
+    // without changing the selected program or its saved release.
+    command == saved || desktop_exec(path).as_deref() == Some(saved)
+}
+
+#[cfg(target_os = "linux")]
 fn generated_target(
     command: &str,
     registered: Option<&str>,
@@ -57,7 +64,7 @@ fn generated_target(
     let path = desktop_path(command)?;
     // An exact record survives a rename, even when the old name was
     // arbitrary. A changed command must qualify as a legacy launcher too.
-    if registered == Some(command) {
+    if registered.is_some_and(|saved| matches_record(command, &path, saved)) {
         return Some(path);
     }
     // Tauri wrote no record and always quoted the program.
@@ -152,7 +159,7 @@ fn can_repair_target(
         let Ok(command) = entry.string("Desktop Entry", "Exec") else {
             return false;
         };
-        if command != original {
+        if !matches_record(&command, previous, &original) {
             // Released Tauri appends Exec after our records. A product-only
             // name carries no date. In both cases apply the normal move and
             // upgrade checks to the original recorded installation below.
@@ -628,7 +635,9 @@ pub(crate) fn register_linux(
             // Tauri moved Exec to the end. Reappend both stale records
             // after it, leaving field order untouched on ordinary moves.
             entry.remove_key("Desktop Entry", REGISTERED_EXEC)?;
-            entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
+            if image_version.is_some() {
+                entry.remove_key("Desktop Entry", IMAGE_VERSION)?;
+            }
         }
         command.as_str() != exec
     } else {
@@ -912,6 +921,41 @@ mod tests {
         assert!(repair(&prior, current));
         entry.set_string("Desktop Entry", IMAGE_VERSION, "2026.12.24");
         assert!(!repair(&prior, current));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tauri_requoting_a_recorded_path_is_not_a_competing_installation() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let binary = OsStr::new("openclaw-desktop");
+        let product = "OpenClaw";
+        let mime = "x-scheme-handler/openclaw";
+        for (name, version) in [
+            ("openclaw-desktop", None),
+            ("OpenClaw-2026.12.23-arm64.AppImage", Some("2026.12.23")),
+            ("custom.AppImage", Some("0.1.0")),
+        ] {
+            let prior = dir.join(name);
+            let moved = if version.is_some() {
+                "New.AppImage"
+            } else {
+                name
+            };
+            let target = dir.join("next").join(moved);
+            let original = desktop_exec(&prior).unwrap();
+            let command = format!("\"{}\" %u", prior.display());
+            let entry = KeyFile::new();
+            entry.set_string("Desktop Entry", REGISTERED_EXEC, &original);
+            if let Some(version) = version {
+                entry.set_string("Desktop Entry", IMAGE_VERSION, version);
+            }
+            entry.set_string("Desktop Entry", "Exec", &command);
+            let parsed = generated_target(&command, Some(&original), binary, product, &target);
+            assert_eq!(parsed.as_deref(), Some(prior.as_path()));
+            assert!(can_repair_target(
+                &entry, &prior, &target, product, mime, version
+            ));
+        }
     }
 
     #[cfg(target_os = "linux")]
