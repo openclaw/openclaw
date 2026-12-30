@@ -17,7 +17,9 @@ import {
 } from "./tts-synthesis-support.js";
 import type { synthesizeSpeech } from "./tts-synthesis.js";
 
-type SpeechSynthesisParams = Parameters<typeof synthesizeSpeech>[0];
+type SpeechSynthesisParams = Parameters<typeof synthesizeSpeech>[0] & {
+  allowBufferedFallback?: boolean;
+};
 
 export async function streamSpeech(
   params: SpeechSynthesisParams,
@@ -236,6 +238,7 @@ export async function streamSpeech(
         timeoutMs: params.timeoutMs,
         target,
         logLabel: "TTS stream",
+        allowBufferedFallback: params.allowBufferedFallback,
         selectOperation: ({ provider, resolvedProvider }) => {
           if (!resolvedProvider.provider.streamSynthesize) {
             return {

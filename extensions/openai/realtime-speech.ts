@@ -1,3 +1,4 @@
+import type { IncomingMessage } from "node:http";
 import { bufferToBlobPart, canonicalizeBase64 } from "openclaw/plugin-sdk/blob-runtime";
 import { resolveFfmpegBin } from "openclaw/plugin-sdk/media-ffmpeg";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
@@ -34,7 +35,7 @@ const formats = {
   pcm: { codec: "pcm_s16le", muxer: "s16le", mime: "audio/pcm" },
 };
 
-function rejectionReason(error: unknown): string {
+function rejectionReason(error: unknown, status?: number): string {
   const detail = asOptionalRecord(error);
   switch (detail?.code ?? detail?.type ?? error) {
     case 401:
@@ -42,10 +43,10 @@ function rejectionReason(error: unknown): string {
     case "authentication_error":
     case "token_expired":
       return "authentication failed. Check the OpenAI Platform API key.";
+    case "credit_balance_exhausted":
     case "insufficient_quota":
     case "billing_hard_limit_reached":
       return "quota exhausted. Check project billing and usage limits.";
-    case 429:
     case "rate_limit_exceeded":
     case "rate_limit_error":
       return "rate limit reached. Retry later.";
@@ -56,7 +57,27 @@ function rejectionReason(error: unknown): string {
     case "permission_denied":
       return "model unavailable. Check the model name and project access.";
     default:
-      return "request rejected";
+      return status === 429
+        ? "request rejected (HTTP 429). Check rate limits and project billing."
+        : "request rejected";
+  }
+}
+
+async function read429Rejection(response: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  try {
+    for await (const chunk of response) {
+      bytes += chunk.length;
+      if (bytes > 16 * 1024) {
+        return rejectionReason(undefined, 429);
+      }
+      chunks.push(chunk);
+    }
+    const body = asOptionalRecord(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    return rejectionReason(body?.error, 429);
+  } catch {
+    return rejectionReason(undefined, 429);
   }
 }
 
@@ -124,9 +145,13 @@ async function readSpeechPcm(req: SpeechRequest, voice: string): Promise<Buffer>
       );
     }
     req.signal.addEventListener("abort", abort, { once: true });
-    socket.on("unexpected-response", (_request, response) =>
-      fail(rejectionReason(response.statusCode)),
-    );
+    socket.on("unexpected-response", (_request, response) => {
+      if (response.statusCode === 429) {
+        void read429Rejection(response).then(fail);
+      } else {
+        fail(rejectionReason(response.statusCode));
+      }
+    });
     socket.on("error", () => fail("connection failed"));
     socket.on("close", () => fail("closed before completion"));
     if (req.signal.aborted) {
@@ -192,8 +217,12 @@ async function readSpeechPcm(req: SpeechRequest, voice: string): Promise<Buffer>
       }
       if (event.type === "response.done") {
         const response = asOptionalRecord(event.response);
+        const details = asOptionalRecord(response?.status_details);
         if (response?.status === "failed") {
-          return fail(rejectionReason(asOptionalRecord(response.status_details)?.error));
+          return fail(rejectionReason(details?.error));
+        }
+        if (response?.status === "incomplete" && details?.reason === "max_output_tokens") {
+          return fail("reached the output limit. Shorten the script and try again.");
         }
         if (response?.status !== "completed" || !bytes || bytes % 2 !== 0) {
           return fail("did not return complete PCM audio");

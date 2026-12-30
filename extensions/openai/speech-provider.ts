@@ -42,6 +42,10 @@ function isCustomOpenAITtsBaseUrl(baseUrl?: string): boolean {
   );
 }
 
+function usesRealtimeSpeech(model: string, baseUrl?: string): boolean {
+  return model === REALTIME_SPEECH_MODEL && !isCustomOpenAITtsBaseUrl(baseUrl);
+}
+
 function claimsOpenAIDirectiveValue(
   value: string,
   examples: readonly string[],
@@ -199,7 +203,7 @@ async function requestOpenAISpeech(
     await import("openclaw/plugin-sdk/media-generation-runtime");
   const { text, timeoutMs } = req;
   const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "audio");
-  if (model === REALTIME_SPEECH_MODEL && !isCustomOpenAITtsBaseUrl(config.baseUrl)) {
+  if (usesRealtimeSpeech(model, config.baseUrl)) {
     if (config.extraBody) {
       throw new Error("OpenAI Realtime speech does not support extraBody");
     }
@@ -393,11 +397,14 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
       };
     },
     prepareSynthesis: ({ isTalk, providerConfig, providerOverrides }) => {
+      const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
+      const model = normalizeOptionalString(providerOverrides?.model) ?? config.model;
+      if (usesRealtimeSpeech(model, config.baseUrl)) {
+        return { preferBuffered: true };
+      }
       if (!isTalk) {
         return undefined;
       }
-      const config = normalizeOpenAIProviderConfig(providerConfig, "resolved");
-      const model = normalizeOptionalString(providerOverrides?.model) ?? config.model;
       const voice = normalizeOptionalString(providerOverrides?.voice) ?? config.voice;
       if (
         !isCustomOpenAITtsBaseUrl(config.baseUrl) &&

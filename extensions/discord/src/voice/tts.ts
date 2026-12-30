@@ -49,7 +49,11 @@ export async function synthesizeVoiceReplyAudio(params: {
   };
   const streamResult = params.buffered
     ? undefined
-    : await runtime.tts.textToSpeechStream({ ...request, disableFallback: true });
+    : await runtime.tts.textToSpeechStream({
+        ...request,
+        disableFallback: true,
+        allowBufferedFallback: true,
+      });
   if (streamResult?.success && streamResult.audioStream) {
     return {
       status: "ok" as const,

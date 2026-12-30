@@ -1,5 +1,7 @@
+import { Readable } from "node:stream";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech-core";
+import { MAX_AUDIO_BYTES } from "openclaw/plugin-sdk/speech-provider";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAISpeechProvider } from "./speech-provider.js";
 
@@ -232,16 +234,52 @@ describe("OpenAI Realtime speech", () => {
   });
 
   it.each([
-    [401, /API key/],
-    [429, /rate limit/],
-  ] as const)("reports a rejected WebSocket upgrade (%s)", async (statusCode, expected) => {
-    Socket.onCreated = (socket) =>
-      setImmediate(() => {
-        socket.emit("unexpected-response", {}, { statusCode });
-        socket.close();
-      });
-    await expect(provider.synthesizeTelephony!(request)).rejects.toThrow(expected);
-    expect(Socket.instances[0]?.closed).toBe(true);
+    [401, "", /API key/],
+    [
+      429,
+      '{"error":{"code":"credit_balance_exhausted","message":"private detail"}}',
+      /quota exhausted.*billing/,
+    ],
+    [
+      429,
+      '{"error":{"type":"rate_limit_error","message":"private detail"}}',
+      /rate limit reached.*Retry later/,
+    ],
+    [429, "private detail", /Check rate limits and project billing/],
+    [
+      429,
+      " ".repeat(16 * 1024) + '{"error":{"code":"rate_limit_exceeded"}}',
+      /Check rate limits and project billing/,
+    ],
+  ] as const)(
+    "reports a rejected WebSocket upgrade (%s, case %#)",
+    async (statusCode, body, expected) => {
+      Socket.onCreated = (socket) =>
+        setImmediate(() => {
+          const bytes = Buffer.from(body);
+          const response = Readable.from([bytes.subarray(0, 8), bytes.subarray(8)]);
+          socket.emit("unexpected-response", {}, Object.assign(response, { statusCode }));
+        });
+      const result = provider.synthesizeTelephony!(request);
+      await expect(result).rejects.toThrow(expected);
+      await expect(result).rejects.not.toThrow(/private detail/);
+      expect(Socket.instances[0]?.closed).toBe(true);
+    },
+  );
+
+  it("discards truncated narration and tells the caller to shorten the script", async () => {
+    respond(delta, {
+      type: "response.done",
+      response: {
+        status: "incomplete",
+        status_details: { reason: "max_output_tokens" },
+        transcript: "private detail",
+      },
+    });
+    await expect(provider.synthesize({ ...request, target: "voice-note" })).rejects.toThrow(
+      /^OpenAI Realtime speech reached the output limit\. Shorten the script and try again\.$/,
+    );
+    expect(runCommandBuffered).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -262,7 +300,20 @@ describe("OpenAI Realtime speech", () => {
     }
   });
 
-  it("enforces the audio budget across deltas", async () => {
+  it("stops accumulating intermediate PCM across deltas before encoding", async () => {
+    const half = { ...delta, delta: Buffer.alloc(MAX_AUDIO_BYTES / 2).toString("base64") };
+    respond(half, half, delta, done);
+    await expect(
+      provider.synthesize({
+        ...request,
+        target: "voice-note",
+        cfg: { agents: { defaults: { mediaMaxMb: 1 } } },
+      }),
+    ).rejects.toThrow(`intermediate PCM exceeds ${MAX_AUDIO_BYTES} bytes`);
+    expect(runCommandBuffered).not.toHaveBeenCalled();
+  });
+
+  it("enforces the final telephony audio budget across deltas", async () => {
     respond(delta, delta, done);
     await expect(
       provider.synthesizeTelephony!({

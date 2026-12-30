@@ -271,6 +271,7 @@ defineDiscordVoiceTests((h) => {
         expect(h.lastTtsStreamArgs()).toMatchObject({
           channel: "discord",
           disableFallback: true,
+          allowBufferedFallback: true,
           text: "Voice reply",
         });
         expect(h.textToSpeechMock).not.toHaveBeenCalled();

@@ -158,6 +158,35 @@ describe("OpenAI speech public runtime contract", () => {
     expect(getTtsProvider(resolveTtsConfig({ tts: {} }), prefsPath)).toBe(expected);
   });
 
+  it("defers hosted Realtime Mini to one buffered attempt when the caller can play files", async () => {
+    const streamSynthesize = vi.fn(async () => {
+      throw new Error("unexpected streaming synthesis");
+    });
+    const registry = createEmptyPluginRegistry();
+    registry.speechProviders = [
+      {
+        pluginId: "openai",
+        provider: { ...buildOpenAISpeechProvider(), streamSynthesize },
+        source: "test",
+      },
+    ];
+    setActivePluginRegistry(registry);
+    const req = {
+      text: "Test number 42",
+      cfg: createOpenAiSpeechCfg("tts-1"),
+      prefsPath,
+      disableFallback: true,
+      overrides: { providerOverrides: { openai: { model: "gpt-realtime-2.1-mini" } } },
+    };
+    const result = await ttsRuntime.textToSpeechStream({ ...req, allowBufferedFallback: true });
+    expect(result.attempts).toMatchObject([
+      { provider: "openai", outcome: "skipped", reasonCode: "unsupported_for_streaming" },
+    ]);
+    expect(streamSynthesize).not.toHaveBeenCalled();
+    await ttsRuntime.textToSpeechStream(req);
+    expect(streamSynthesize).toHaveBeenCalledOnce();
+  });
+
   describe("parseTtsDirectives", () => {
     it("accepts custom voices and models when openaiBaseUrl is a non-default endpoint", () => {
       const policy = resolveModelOverridePolicy({ enabled: true });
