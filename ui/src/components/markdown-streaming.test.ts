@@ -332,7 +332,7 @@ describe("toStreamingMarkdownParts", () => {
     expect(splitStableStreamingMarkdown(source).boundary).toBeGreaterThanOrEqual(list.length);
   });
 
-  it.each(["## Summary", "---", "```ts"])(
+  it.each(["## Summary", "---", "```ts", "> **Summary**", "#", " ## Summary"])(
     "resumes formatting after a single list item over the live budget closes at %j",
     (closer) => {
       const list = `- ${"word ".repeat(10_000)}\n`;
