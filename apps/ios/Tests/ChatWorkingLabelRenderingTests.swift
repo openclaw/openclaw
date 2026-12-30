@@ -42,9 +42,6 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         try await checkSweeps(1, name: "Visible working label")
         XCTAssertTrue(model.hasBlockingRunActivity)
         XCTAssertNotNil(model.runWorkingLabel)
-        try await Task.sleep(for: .milliseconds(700))
-        self.attach(window, name: "Working label")
-
         try await send(
             #"""
             {"runId":"r","sessionKey":"main","state":"delta",
@@ -53,6 +50,8 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         XCTAssertTrue(model.hasBlockingRunActivity)
         XCTAssertNotNil(model.liveUsageRunID)
         XCTAssertNil(model.runWorkingLabel)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(self.sweepCount(in: window), 1, "The label keeps its 0.4 s as it moves below the answer")
         try await checkSweeps(0, name: "Working under the answer does not start a second animation")
         try await Task.sleep(for: .seconds(1))
         self.attach(window, name: "Working below the streaming answer")

@@ -57,6 +57,7 @@ public struct OpenClawChatView: View {
     @State private var widgetPages = ChatInlineWidgetPageRegistry()
     @State private var projectedHistory = ChatTranscriptPresentation.History()
     @State private var listHistory = ChatAssistantListCell.History()
+    @State private var workingLabelLine = ChatWorkingLabelLine()
     @State private var olderHistory = ChatOlderHistoryReader()
     @State private var expandedContextKey: String?
     #endif
@@ -1258,6 +1259,7 @@ extension OpenClawChatView {
         } ?? [] : []
         let pending = items.last(where: \.isPending)
         let name = pending?.addressedSessionKey.flatMap(self.viewModel.addressedChatName(for:))
+        let turn = self.viewModel.workingIndicatorIdentity
         ChatTypingIndicatorBubble(
             showsAssistantAvatar: self.showsAssistantAvatars,
             status: self.viewModel.runWorkingLabel,
@@ -1265,15 +1267,19 @@ extension OpenClawChatView {
                 self.viewModel.streamingAssistantRunID == run,
             toolLabel: pending?.stepTitle(chatName: name),
             openTools: run.flatMap { id in items.isEmpty ? nil : { self.selectedWork = .run(id, items) } },
-            reachesPastRow: self.showsWorkingAtEnd(transcript))
-            .id(self.viewModel.workingIndicatorIdentity)
+            reachesPastRow: self.showsWorkingAtEnd(transcript),
+            line: self.workingLabelLine,
+            turn: turn)
+            .id(turn)
     }
 
     /// Under the person's message Working stands where the reply will start. After that it uses the
     /// empty line that ends every chat, so the words stay put when it goes.
     private func showsWorkingAtEnd(_ transcript: ChatTranscriptPresentation) -> Bool {
         self.showsWorkingIndicator &&
-            (self.hasVisibleStreamingAssistantText || transcript.rows.last?.startsTurn == false)
+            (self.hasVisibleStreamingAssistantText
+                ? self.listHistory.cells.last?.id == .live
+                : transcript.rows.last?.startsTurn == false)
     }
 
     private func endOfListRow(_ transcript: ChatTranscriptPresentation) -> some View {

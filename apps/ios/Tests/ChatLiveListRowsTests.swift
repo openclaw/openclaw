@@ -222,6 +222,16 @@ final class ChatLiveListRowsTests: XCTestCase {
             attachment.name = overlapping ? "overlapping-live-rows" : "unknown-boundary-live-rows"
             attachment.lifetime = .keepAlways
             self.add(attachment)
+            guard overlapping else { continue }
+            model.updateActiveSessionRunIDs(["route"])
+            model.replaceMessages([input, OpenClawChatMessage(
+                role: "user", content: [.init(type: "text", text: "And the hill route?")],
+                timestamp: 400, transcriptRunID: "other")])
+            try await Task.sleep(for: .milliseconds(350))
+            let claw = try XCTUnwrap(collection.visibleCells.first { Self.containsClaw(in: $0) })
+            XCTAssertLessThan(
+                claw.frame.maxY, try XCTUnwrap(collection.visibleCells.map(\.frame.minY).max()),
+                "Working stays with its own reply when a later message is last")
         }
     }
 

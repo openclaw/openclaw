@@ -14,11 +14,13 @@ struct ChatTypingIndicatorBubble: View {
     // Move the existing space below the live list cell inside its control, keeping the ink in place.
     static let inspectionPadding: CGFloat = 10
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hold = ChatWorkingLabelHold()
+    @State private var ownLine = ChatWorkingLabelLine()
     @State private var opacity = 1.0
     var toolLabel: String?
     var openTools: (() -> Void)?
     var reachesPastRow = false
+    var line: ChatWorkingLabelLine?
+    var turn = ""
 
     private struct Change: Equatable {
         let label: String?
@@ -112,6 +114,11 @@ struct ChatTypingIndicatorBubble: View {
         self.toolLabel ?? self.status
     }
 
+    private var hold: ChatWorkingLabelHold {
+        get { (self.line ?? self.ownLine).hold(for: self.turn) }
+        nonmutating set { (self.line ?? self.ownLine).keep(newValue, for: self.turn) }
+    }
+
     private var visibleStatus: String? {
         self.hold.shown ?? (self.isAnswering ? String(localized: "Working") : nil)
     }
@@ -175,6 +182,20 @@ struct ChatWorkingLabelHold: Equatable {
         }
         self.shown = label
         return true
+    }
+}
+
+@MainActor
+@Observable
+final class ChatWorkingLabelLine {
+    private var kept = (turn: "", hold: ChatWorkingLabelHold())
+
+    func hold(for turn: String) -> ChatWorkingLabelHold {
+        self.kept.turn == turn ? self.kept.hold : ChatWorkingLabelHold()
+    }
+
+    func keep(_ hold: ChatWorkingLabelHold, for turn: String) {
+        self.kept = (turn, hold)
     }
 }
 #endif
