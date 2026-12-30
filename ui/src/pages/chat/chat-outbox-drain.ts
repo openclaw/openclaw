@@ -89,6 +89,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   userInitiated?: boolean;
   submitSteer?: boolean;
   explicitSteer?: ChatQueueItem;
+  resumeGoal?: (host: ChatHost, durable: ChatQueueItem) => boolean;
   stoppedRetry?: ChatQueueItem;
   onTurnBlocked?: () => void;
   refreshTarget?: ChatRefreshSendTarget;
@@ -411,6 +412,14 @@ async function drainStoredChatOutbox(
     const readLaneItem = (pane: ChatHost) =>
       readChatOutboxLane(pane, scope)?.queue.find((entry) => entry.id === item.id);
     const pendingOptions = lane.pendingOptions.get(item.id);
+    if (
+      pendingOptions?.resumeGoal &&
+      (!located?.durable || !pendingOptions.resumeGoal(host, located.durable))
+    ) {
+      lane.freshAdmissions.delete(item.id);
+      lane.pendingOptions.delete(item.id);
+      continue;
+    }
     const retry = pendingOptions?.stoppedRetry;
     if (
       (retry &&

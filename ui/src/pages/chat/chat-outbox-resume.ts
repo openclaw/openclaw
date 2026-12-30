@@ -8,7 +8,7 @@ import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
+import { chatSendActiveRun, surfaceChatDeliveryFailure } from "./chat-send-support.ts";
 
 export function isStaleExplicitSteer(
   host: ChatHost,
@@ -44,7 +44,8 @@ export function deferResumedChatQueueItem(
     (options?.submitSteer === true ||
       (options?.explicitSteer !== undefined &&
         sameQueuedDeliveryVersion(item, options.explicitSteer)));
-  const priority = steered || Boolean(item.intent && options?.allowActiveRunSend);
+  const goal = Boolean(item.intent && options?.allowActiveRunSend);
+  const priority = steered || goal;
   const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(host, scope, item, priority);
   if (!predecessor) {
     return false;
@@ -52,21 +53,34 @@ export function deferResumedChatQueueItem(
   if (predecessor === "unverified" || chatOutboxPaneBinding(host) === null) {
     return true;
   }
+  const goalRunId = goal ? chatSendActiveRun(host).activeRunId : undefined;
   const delivery = captureOfflineDelivery(host, scope, item.routingSessionKey);
   const resolve = () => delivery.resolve() ?? (!steered && delivery.isCurrent() ? host : undefined);
   const wake = async () => {
     try {
-      const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } =
+      const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies, canSteerSessionTurn } =
         await retryControlUiImport(() => import("./chat-send-delivery.runtime.ts"));
       const next = resolve();
       if (next) {
+        const resumeGoal = (pane: ChatHost, durable: ChatQueueItem) =>
+          pane === delivery.resolve() &&
+          goalRunId === chatSendActiveRun(pane).activeRunId &&
+          (!item.sessionId || item.sessionId === pane.currentSessionId) &&
+          canSteerSessionTurn(pane) &&
+          !parkedChatQueueRows(pane, scope)?.has(item.id) &&
+          durable.intent !== undefined &&
+          sameQueuedDeliveryVersion(durable, { ...item, sendState: "waiting-idle" });
         await scheduleStoredChatOutboxDrain(
           next,
           scope,
           chatOutboxDrainDependencies,
-          steered ? item.id : undefined,
-          steered
-            ? { explicitSteer: item, routingSessionKey: next.sessionKey, userInitiated: true }
+          priority ? item.id : undefined,
+          priority
+            ? {
+                routingSessionKey: next.sessionKey,
+                userInitiated: true,
+                ...(steered ? { explicitSteer: item } : { allowActiveRunSend: true, resumeGoal }),
+              }
             : undefined,
         );
       }
@@ -79,7 +93,7 @@ export function deferResumedChatQueueItem(
       }
     }
   };
-  if (steered) {
+  if (priority) {
     void predecessor.settled.promise.then(wake);
   } else {
     if (!predecessor.wake) {

@@ -84,6 +84,7 @@ import { buildLocalUserMessage } from "./user-message-content.ts";
 
 export { scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
 export { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
+export { canSteerSessionTurn } from "./chat-send-queue-state.ts";
 
 export async function sendPreparedChatQueueItem(
   host: ChatHost,

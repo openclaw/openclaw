@@ -276,11 +276,13 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       host,
       { ...located.scope, sessionKey: route },
       item.sendRunId,
+      "presentation",
     );
     const connected = captureChatConnectionOwner(host);
     const current = () =>
       connected() &&
       !decision.signal.aborted &&
+      host.isSubmitPanePresented?.() !== false &&
       chatOutboxOwner(host) === owner &&
       host.currentSessionId === item.sessionId &&
       visibleSessionMatches(host, route, located.scope.agentId);

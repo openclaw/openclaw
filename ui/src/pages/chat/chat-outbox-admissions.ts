@@ -55,6 +55,7 @@ export class ChatOutboxAdmissions {
     client: Composer["client"];
     scope: RequestScope;
     runId: string;
+    lifetime?: "presentation";
     controller: AbortController;
   }>();
 
@@ -239,13 +240,14 @@ export class ChatOutboxAdmissions {
     });
   }
 
-  beginRequest(host: Composer, scope: RequestScope, runId: string) {
+  beginRequest(host: Composer, scope: RequestScope, runId: string, lifetime?: "presentation") {
     const request = {
       host,
       client: host.client,
       // Durable buckets fold opaque IDs; cancellation must retain the live destination.
       scope: resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId),
       runId,
+      lifetime,
       controller: new AbortController(),
     };
     this.requests.add(request);
@@ -256,6 +258,14 @@ export class ChatOutboxAdmissions {
         this.onRequestReleased();
       },
     };
+  }
+
+  endPresentation(host: Composer): void {
+    for (const request of this.requests) {
+      if (request.host === host && request.lifetime === "presentation") {
+        request.controller.abort();
+      }
+    }
   }
 
   cancelRequests(

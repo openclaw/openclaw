@@ -29,6 +29,7 @@ import {
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { QUEUED_EDIT_RETENTION_CHANGE_EVENT } from "./chat-page-retained-sessions.ts";
 import { ChatPaneActiveResources } from "./chat-pane-active-resources.ts";
 import { ChatPaneBoard } from "./chat-pane-board.ts";
@@ -578,6 +579,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       this.forgetMobilePresentation();
       this.activeSessionResources.sync(null);
       if (this.state) {
+        chatOutboxPaneBinding(this.state)?.owner.admissions.endPresentation(this.state);
         cancelChatModelRecovery(this.state);
       }
       if (this.context) {

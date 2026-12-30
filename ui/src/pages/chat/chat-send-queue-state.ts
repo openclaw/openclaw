@@ -41,6 +41,7 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
+  chatSendActiveRun,
   chatSendHoldReason,
   storedChatSendHoldReason,
   surfaceChatDeliveryFailure,
@@ -64,8 +65,7 @@ export function chatSendDisplayTarget(
   const finishing =
     host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "finishing";
   if (canJoinRun && !finishing && hasDirectSessionRun(host)) {
-    const ids = host.chatRunId ? undefined : chatProviderReviewRow(host)?.activeRunIds;
-    const activeRunId = host.chatRunId ?? (ids?.length === 1 ? ids[0] : undefined);
+    const { activeRunId, ids } = chatSendActiveRun(host);
     if (activeRunId !== runId && !(runId && ids?.includes(runId))) {
       return { waitingForInjection: true, displayTargetRunId: activeRunId ?? null };
     }

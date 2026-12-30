@@ -22,6 +22,7 @@ import {
   storageTargetForComposer,
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import {
   createGatewayRequestMock,
@@ -55,7 +56,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requireRecord } from "./chat-host.test-support.ts";
 import { resumeStoredChatOutboxes } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { idleChatHistory, row as sessionRow } from "./chat-outbox-recovery.test-support.ts";
 import { createChatPageNavigationContext, showSession } from "./chat-page.test-support.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { isChatQueueShelfItem } from "./chat-progress.ts";
@@ -1016,18 +1017,19 @@ function stopFileFixture(
       ? acknowledge(row.message).then(() => ({ ...response, status: "started" }))
       : response;
   });
+  const history = idleChatHistory();
   const { host, attachments, dataUrls } = admissionFixture(caption, {
     connected: true,
     chatRunId: activeRun ? "active-run" : null,
     chatFollowUpMode: mode,
     requestHandlers: {
-      "chat.history": idleChatHistory(),
+      "chat.history": history,
       "chat.send": send,
       "sessions.abort": { status: "aborted" },
     },
   });
   const wire = () => send.mock.calls.map(([params]) => requireRecord(params, "send"));
-  return { host, attachments, dataUrls, wire, send };
+  return { host, attachments, dataUrls, wire, send, history };
 }
 
 it.each([
@@ -1189,6 +1191,134 @@ it("delivers a Goal during the active reply with an earlier saving PDF", async (
   expect(listStoredChatOutboxes(host)).toEqual([]);
   expect(host.chatMessage).toBe("Keep drafting");
 });
+
+it.for(["active", "idle", "replaced", "row active", "row replaced"] as const)(
+  "rechecks a Goal behind a saving PDF Steer when the reply is %s",
+  async (reply, { signal }) => {
+    const rowOnly = reply === "row active" || reply === "row replaced";
+    const active = reply === "active" || reply === "row active";
+    const { host, attachments, dataUrls, wire, send, history } = stopFileFixture(
+      "First PDF",
+      !rowOnly,
+    );
+    const observe = (runId?: string) => {
+      history.sessionInfo = runId
+        ? sessionRow(host.sessionKey, { hasActiveRun: true, activeRunIds: [runId] })
+        : idleChatHistory(host.sessionKey).sessionInfo;
+      host.sessionsResult = sessionsResult([history.sessionInfo]);
+    };
+    if (rowOnly) {
+      observe("active-run");
+    }
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    const drain = () => resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    host.chatAttachments = [];
+    expect(await handleSendChat(host, "After the reply", { followUpMode: "queue" })).toBe(true);
+    const ordinary = expectDefined(stored()[0], "queued follow-up");
+    handleChatDraftChange(host, "First PDF");
+    host.chatAttachments = [attachments[1]!];
+    const gate = holdPayloadWrite();
+    const dispatched = createDeferred();
+    const ack = createDeferred();
+    send.mockImplementationOnce(async (params) => {
+      dispatched.resolve();
+      await ack.promise;
+      return {
+        runId: requireRecord(params, "Steer").idempotencyKey,
+        status: reply === "idle" ? "ok" : "started",
+        messageSeq: 1,
+      };
+    });
+    const first = handleSendChat(host, undefined, { followUpMode: "steer" });
+    onTestFinished(async () => {
+      gate.release.resolve();
+      ack.resolve();
+      await first;
+    });
+    await enteredBeforeSettling(gate.entered.promise, first);
+    const pdf = expectDefined([...owner.admissions.waitingRows()][0], "saving Steer");
+    host.chatAttachments = [];
+    const text = "Verify the release checklist";
+    handleChatDraftChange(host, text);
+    const intent = {
+      kind: "session-goal-start",
+      version: 1,
+      issuedAtMs: 1_788_000_000_000,
+    } as const;
+    const goal = handleSendChat(
+      host,
+      undefined,
+      { intent, followUpMode: "queue" },
+      new Event("click"),
+    );
+    expect(await withinTest(goal, signal)).toBe(true);
+    const waiting = expectDefined(
+      stored().find((item) => item.intent),
+      "waiting Goal",
+    );
+    expect(waiting).toMatchObject({ text, intent, sendAttempts: 0 });
+    expect(waiting.queueMode).toBeUndefined();
+    handleChatDraftChange(host, "Keep drafting");
+    await drain();
+    expect(wire()).toEqual([]);
+    gate.release.resolve();
+    await withinTest(enteredBeforeSettling(dispatched.promise, first), signal);
+    await vi.dynamicImportSettled();
+    expect(wire().map((request) => request.message)).toEqual(["First PDF"]);
+    if (active) {
+      send.mockImplementation((params) => ({
+        runId: requireRecord(params, "send").idempotencyKey,
+        status: "started",
+        messageSeq: 1,
+      }));
+    }
+    if (rowOnly) {
+      expect(host.chatRunId).toBeNull();
+      observe(active ? "active-run" : "next-reply");
+    } else if (!active) {
+      host.chatRunId = reply === "idle" ? null : "next-reply";
+    }
+    ack.resolve();
+    expect(await withinTest(first, signal)).toBe(true);
+    await vi.dynamicImportSettled();
+    await drain();
+    const steer = {
+      message: "First PDF",
+      queueMode: "steer",
+      idempotencyKey: pdf.sendRunId,
+      attachments: [{ fileName: "brief.pdf", content: dataUrls[1]!.split(",")[1] }],
+    };
+    const objective = { message: text, intent, idempotencyKey: waiting.sendRunId };
+    const followUp = { message: "After the reply", idempotencyKey: ordinary.sendRunId };
+    if (active) {
+      expect(wire()).toMatchObject([steer, objective]);
+      expect(stored()).toEqual([ordinary]);
+      expect(host.chatRunId).toBe(rowOnly ? null : "active-run");
+    } else if (reply !== "idle") {
+      expect(wire()).toMatchObject([steer]);
+      expect(stored()).toEqual([ordinary, waiting]);
+      expect(host.chatRunId).toBe(rowOnly ? null : "next-reply");
+    }
+    if (rowOnly) {
+      observe();
+    }
+    host.chatRunId = null;
+    await drain();
+    expect(wire()).toMatchObject(
+      active ? [steer, objective, followUp] : [steer, followUp, objective],
+    );
+    const sentGoal = expectDefined(
+      wire().find((request) => request.intent),
+      "sent Goal",
+    );
+    expect(sentGoal).not.toHaveProperty("queueMode");
+    expect(sentGoal.attachments).toBeUndefined();
+    expect(stored()).toEqual([]);
+    expect(host.chatMessage).toBe("Keep drafting");
+  },
+);
 
 function submitComposerSteer(
   host: ChatHost,
@@ -5008,11 +5138,11 @@ function prepareFailedTranscript() {
   };
 }
 
-it.for(["replacement", "detached"] as const)(
+it.for(["replacement", "detached", "hidden", "returned"] as const)(
   "honors only the presented pane's Retry during a resumed PDF reply: %s pane clicks",
   async (clickIn, { signal }) => {
     const sizeTranscript = prepareFailedTranscript();
-    const { original, mountPage, visit, send } = mountedAdmissionFixture();
+    const { original, elsewhere, mountPage, visit, send } = mountedAdmissionFixture();
     const page = mountPage(original);
     const first = await visit(page, original);
     const source = first.state;
@@ -5080,16 +5210,36 @@ it.for(["replacement", "detached"] as const)(
     source.handleChatDraftChange("Keep drafting");
     source.composerDraftChanged?.();
     await vi.waitFor(() => expect(first.pane.composerElement?.value).toBe("Keep drafting"));
-    const old = clickIn === "detached" ? await clickRetry(first) : undefined;
-    page.remove();
-    await vi.waitFor(() => expect(owner.resolveOwner()).toBeUndefined());
-    expect(first.pane.isConnected).toBe(false);
-    if (old) {
-      await withinTest(old.completion, signal);
+    const old = clickIn === "replacement" ? undefined : await clickRetry(first);
+    const retained = clickIn === "hidden" || clickIn === "returned";
+    let next: MountedAdmissionPane;
+    if (retained) {
+      const unrelated = chatOutboxOwner(source).admissions.beginRequest(
+        source,
+        { sessionKey: original },
+        "unrelated-send",
+      );
+      onTestFinished(unrelated.release);
+      await visit(page, elsewhere);
+      await vi.waitFor(() => expect(first.pane.presented).toBe(false));
+      expect(first.pane.isConnected).toBe(true);
+      expect(unrelated.signal.aborted).toBe(false);
+      expect(source.sessionKey).toBe(original);
+      expect(source.chatRunId).toBe(runId);
+      next = clickIn === "returned" ? await visit(page, original) : first;
+      expect(next.pane).toBe(first.pane);
+      expect(next.state).toBe(source);
+    } else {
+      page.remove();
+      await vi.waitFor(() => expect(owner.resolveOwner()).toBeUndefined());
+      expect(first.pane.isConnected).toBe(false);
+      if (old) {
+        await withinTest(old.completion, signal);
+      }
+      next = await visit(mountPage(original), original);
+      expect(next.state).not.toBe(source);
     }
-    const next = await visit(mountPage(original), original);
     const { pane, state } = next;
-    expect(state).not.toBe(source);
     expect(state.client).toBe(client);
     await vi.waitFor(() => expect(state.currentSessionId).toBe(sessionId));
     handleChatGatewayEvent(state, {
@@ -5098,7 +5248,12 @@ it.for(["replacement", "detached"] as const)(
       sessionKey: original,
       message: { role: "assistant", content: "Reading the PDF" },
     });
-    await vi.waitFor(() => expect(pane.composerElement?.value).toBe("Keep drafting"));
+    if (clickIn === "hidden") {
+      expect(pane.presented).toBe(false);
+      expect(state.chatMessage).toBe("Keep drafting");
+    } else {
+      await vi.waitFor(() => expect(pane.composerElement?.value).toBe("Keep drafting"));
+    }
     const fresh = clickIn === "replacement" ? await clickRetry(next) : undefined;
     handleChatGatewayEvent(state, {
       state: "final",
@@ -5112,8 +5267,23 @@ it.for(["replacement", "detached"] as const)(
         event: "sessions.changed",
         payload: { sessionKey: original, hasActiveRun: false },
       });
-    await withinTest(Promise.all([idle(), idle(), fresh?.completion]), signal);
-    if (clickIn === "replacement") {
+    await withinTest(Promise.all([idle(), idle(), fresh?.completion, old?.completion]), signal);
+    if (retained) {
+      expect(send).toHaveBeenCalledOnce();
+      expect(listStoredChatOutboxes(state)[0]?.queue).toMatchObject([held]);
+      const returned = await visit(page, original);
+      expect(returned.pane).toBe(first.pane);
+      expect(returned.state).toBe(source);
+      await sizeTranscript(pane);
+      const retry = await vi.waitFor(() =>
+        within(pane).getByRole("button", { name: "Retry queued message" }),
+      );
+      expect(send).toHaveBeenCalledOnce();
+      retry.click();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      await idle();
+    }
+    if (clickIn === "replacement" || retained) {
       expect(send).toHaveBeenCalledTimes(2);
       expect(send.mock.calls[1]?.[1]).toMatchObject({
         sessionKey: original,
