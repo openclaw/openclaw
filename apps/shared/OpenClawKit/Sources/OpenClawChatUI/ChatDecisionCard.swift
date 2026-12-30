@@ -10,6 +10,7 @@ public struct OpenClawDecisionCard<Trailing: View, Content: View, Footer: View>:
     private let trailing: Trailing
     private let content: Content
     private let footer: Footer
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public init(
         _ title: Text,
@@ -23,6 +24,12 @@ public struct OpenClawDecisionCard<Trailing: View, Content: View, Footer: View>:
         self.trailing = trailing()
         self.content = content()
         self.footer = footer()
+    }
+
+    private var footerLayout: AnyLayout {
+        self.dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 16))
+            : AnyLayout(HStackLayout(spacing: 6))
     }
 
     public var body: some View {
@@ -59,7 +66,7 @@ public struct OpenClawDecisionCard<Trailing: View, Content: View, Footer: View>:
                 .padding(.horizontal, 2)
                 .padding(.top, 10)
             }
-            HStack(spacing: 6) { self.footer }
+            self.footerLayout { self.footer }
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.top, 12)
         }
@@ -104,6 +111,7 @@ extension View {
 public struct OpenClawDecisionButtonStyle: ButtonStyle {
     private let isProminent: Bool
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public static var quiet: Self {
         Self(isProminent: false)
@@ -123,7 +131,7 @@ public struct OpenClawDecisionButtonStyle: ButtonStyle {
                 size: OpenClawDecisionCardMetrics.textSize,
                 weight: .medium,
                 relativeTo: .subheadline))
-            .lineLimit(1)
+            .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? nil : 1)
             .padding(.horizontal, self.isProminent ? 14 : 10)
             .frame(minHeight: OpenClawDecisionCardMetrics.buttonHeight)
             .foregroundStyle(Color(uiColor: self.isProminent ? OpenClawIOSBrand.prominentForeground : OpenClawIOSBrand

@@ -29,6 +29,7 @@ struct SystemApprovalReviewButton: View {
 struct ApprovalReviewSheet: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var submitting = false
     @State private var decided = false
     let prompt: NodeAppModel.ExecApprovalPrompt
@@ -228,11 +229,16 @@ struct ApprovalReviewSheet: View {
                 Text(verbatim: error).font(OpenClawType.footnote).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack(spacing: 8) {
+            let layout = self.dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 12))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
                 if decisions.contains(.deny) {
                     self.action(.deny, for: item)
                 }
-                Spacer(minLength: 0)
+                if !self.dynamicTypeSize.isAccessibilitySize {
+                    Spacer(minLength: 0)
+                }
                 if self.isResolving {
                     ProgressView().accessibilityLabel(Text("Sending decision…"))
                 }
@@ -247,9 +253,10 @@ struct ApprovalReviewSheet: View {
     @ViewBuilder
     private func action(_ decision: ApprovalDecision, for item: NodeAppModel.ExecApprovalInboxItem) -> some View {
         let button = Button { self.decide(decision, for: item) } label: {
-            Text(decision.label).font(OpenClawType.body).fontWeight(.medium).lineLimit(1)
+            Text(decision.label).font(OpenClawType.body).fontWeight(.medium)
+                .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? nil : 1)
         }
-        .fixedSize()
+        .fixedSize(horizontal: !self.dynamicTypeSize.isAccessibilitySize, vertical: true)
         .controlSize(.large)
         .buttonBorderShape(.capsule)
         if decision == .allowOnce {

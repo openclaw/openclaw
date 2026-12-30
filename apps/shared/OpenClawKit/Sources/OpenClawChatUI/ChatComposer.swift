@@ -920,6 +920,7 @@ struct OpenClawChatComposer: View {
                     if model.composerMentionPicks != picks { model.sessionPresence.mentionPicks = picks }
                 },
                 provisionalText: self.dictationProvisionalText,
+                placeholder: self.placeholderText,
                 focusRequested: self.isFocused,
                 isEnabled: self.isComposerEnabled,
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
