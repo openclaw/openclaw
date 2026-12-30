@@ -4341,6 +4341,28 @@ describe("qa mock openai server", () => {
         firstReport,
       );
       findToolCall(await respondOpenAi(server, traceOnly, options), "read");
+      const report = firstReport + " (reference " + newCode + ")";
+      const previous = "Read code: " + oldCode;
+      const request =
+        mode === "wire"
+          ? userInputs(first, toolResult("primary", previous), final(report), alternate)
+          : userInputs(
+              project(
+                "[user]\n" +
+                  first +
+                  "\n\n[toolResult]\ntool result: primary (read)\n" +
+                  previous +
+                  "\n\n[assistant]\n" +
+                  report,
+                alternate,
+              ),
+            );
+      const next = findToolCall(await respondOpenAi(server, request, options), "read");
+      const fresh = toolResult(callIdOf(next, "read"), "Read code: cccccccc-3333");
+      const reported = await openAiReply(server, [...request, next, fresh], options);
+      expect(reported).toContain(oldCode);
+      expect(reported).toContain("cccccccc-3333");
+      expect(reported).not.toContain(newCode);
       const withRunId = `${primary} Run ID: ${newCode}.`;
       const runOnly = retained(withRunId);
       findToolCall(await respondOpenAi(server, runOnly, options), "read");

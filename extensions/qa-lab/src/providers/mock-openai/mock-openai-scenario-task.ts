@@ -198,7 +198,11 @@ function priorReadCodes(history: ReturnType<typeof scenarioHistory>) {
       }
     }
   }
-  return firstAnswer.length ? firstAnswer : receipts;
+  if (firstAnswer.length === 0) {
+    return receipts;
+  }
+  const confirmed = firstAnswer.filter((code) => receipts.includes(code));
+  return confirmed.length ? confirmed : firstAnswer;
 }
 
 export function resolveActiveScenarioTask(
