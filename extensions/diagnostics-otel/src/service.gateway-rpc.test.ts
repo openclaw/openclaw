@@ -96,7 +96,7 @@ async function queuedCopy(probe: DiagnosticTraceContext) {
   return copiedParent!;
 }
 
-test("marks a queued local message parent missing only after eviction", async () => {
+test("marks the local parent of queued messages and exec missing only after eviction", async () => {
   await startOtelService({ traces: true });
   const dispatch = (scope: DiagnosticTraceContext) => {
     const message = { channel: "web", trace: scope };
@@ -108,6 +108,7 @@ test("marks a queued local message parent missing only after eviction", async ()
   const copy = await queuedCopy(parent);
   const child = async () => {
     const scope = structuredClone(createChildDiagnosticTraceContext(copy));
+    emitCompletedExec(copy);
     emit({ type: "message.processed", channel: "hook", trace: scope, ...completed });
     await waitForDiagnosticEventsDrained();
     return finishedSpans().findLast(
@@ -127,6 +128,19 @@ test("marks a queued local message parent missing only after eviction", async ()
   const expired = await child();
   expect(expired.parentSpanContext).toBeUndefined();
   expect(expired.attributes["openclaw.parent_missing"]).toBe(true);
+  const execs = finishedSpansNamed("openclaw.exec");
+  expect(execs.map((span) => span.parentSpanContext?.spanId)).toEqual([
+    original.spanContext().spanId,
+    undefined,
+  ]);
+  expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+    undefined,
+    true,
+  ]);
+  expect(execs.map((span) => span.attributes["openclaw.exec.root"])).toEqual([
+    undefined,
+    undefined,
+  ]);
 });
 
 test("exports the HTTP server span and resolves its real ID for live and late children", async () => {
@@ -308,10 +322,10 @@ test("marks only unresolved local parents, not intentional roots", async () => {
   const runs = finishedSpansNamed("openclaw.run");
   const execs = finishedSpansNamed("openclaw.exec");
   expect(execs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
-  expect(execs.map((span) => span.attributes["openclaw.exec.root"])).toEqual([true, true]);
+  expect(execs.map((span) => span.attributes["openclaw.exec.root"])).toEqual([true, undefined]);
   expect(execs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
     undefined,
-    undefined,
+    true,
   ]);
   expect(runs.map((span) => span.parentSpanContext)).toEqual([undefined, undefined]);
   expect(runs.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([undefined, true]);
