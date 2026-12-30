@@ -1,5 +1,6 @@
 import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { isSteeringWait } from "../../packages/agent-core/src/tool-interruption.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
 import { raceWithAbortSignal } from "./agent-tools.abort.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
@@ -11,10 +12,9 @@ import {
   type PendingBridgeState,
   type CodeModeRunOwner,
 } from "./code-mode-state.js";
+import type { ToolSearchToolContext } from "./tool-search-types.js";
 
 export type CodeModeCallBudget = { deadlineMs: number; steeredCommandEndMs?: number };
-
-const STEERED_COMMAND_GRACE_MS = 3_000;
 
 export function usableResumeBudgetMs(
   deadlineMs: number,
@@ -47,6 +47,7 @@ export async function waitForRequiredCodeModePending(
     signal: AbortSignal;
     owner: CodeModeRunOwner;
     budget: CodeModeCallBudget;
+    ctx: Pick<ToolSearchToolContext, "config" | "runtimeConfig">;
     catalogProjection: CodeModeCatalogProjection;
   },
   reserveForSteering: () => boolean,
@@ -63,7 +64,12 @@ export async function waitForRequiredCodeModePending(
       return;
     }
     const commandEndMs = (params.budget.steeredCommandEndMs ??=
-      performance.now() + STEERED_COMMAND_GRACE_MS);
+      performance.now() +
+      resolveTimeoutMs(
+        "code-mode.steered-command",
+        3_000,
+        params.ctx.runtimeConfig ?? params.ctx.config,
+      ));
     const commandGraceMs = input.hasPending() ? 0 : commandEndMs - performance.now();
     const outstanding = pending.filter((entry) => !entry.settled);
     let commandHoldsInput = false;

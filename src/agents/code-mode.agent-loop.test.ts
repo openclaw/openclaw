@@ -447,6 +447,8 @@ describe("Code Mode agent-loop error recovery", () => {
     "queued exec",
     "queued long exec",
     "queued short execs",
+    "queued exec with a longer limit",
+    "queued exec with a shorter limit",
     "queued process poll",
   ])(
     "delivers input during %s and keeps the exact result",
@@ -475,7 +477,19 @@ describe("Code Mode agent-loop error recovery", () => {
         setTimeout(checkRelease, Math.min(20, remaining));
       }
       checkRelease();`);
-      const waitForCommand = waitKind === "queued exec";
+      const longerLimit = waitKind === "queued exec with a longer limit";
+      const shorterLimit = waitKind === "queued exec with a shorter limit";
+      if (longerLimit || shorterLimit) {
+        vi.stubEnv(
+          "OPENCLAW_TIMEOUTS",
+          JSON.stringify({ "code-mode.steered-command": longerLimit ? 60_000 : 50 }),
+        );
+        onTestFinished(() => {
+          vi.unstubAllEnvs();
+        });
+      }
+      const waitForCommand = waitKind === "queued exec" || longerLimit;
+      let steeredAt = 0;
       const polling = waitKind.endsWith("process poll");
       const correction = "Check this result.";
       let session!: AgentSession;
@@ -504,6 +518,9 @@ describe("Code Mode agent-loop error recovery", () => {
           "exec",
           async (context) => {
             observed.push(context);
+            if (shorterLimit) {
+              expect(performance.now() - steeredAt).toBeLessThan(2_500);
+            }
             if (waitForCommand) {
               return undefined;
             }
@@ -530,6 +547,7 @@ describe("Code Mode agent-loop error recovery", () => {
         await vi.waitFor(() => expect(pollCalls).toHaveBeenCalled(), { timeout: 15000 });
       }
       const accepted = createDeferred<boolean>();
+      steeredAt = performance.now();
       const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
         waitForTranscriptCommit: true,
         ...(waitKind.startsWith("queued")
@@ -538,6 +556,9 @@ describe("Code Mode agent-loop error recovery", () => {
       });
       if (waitForCommand) {
         expect(await accepted.promise).toBe(true);
+        if (longerLimit) {
+          await new Promise((resolve) => setTimeout(resolve, 3_500));
+        }
         await writeFile(release, "finish");
       }
       const { agent } = await run;
