@@ -569,7 +569,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       resizePanel: (columnId, size, options) =>
         this.commitSidebarPanelResize(
           this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
-            ? stackSidebarLayout(savedLayout, this.paneWidth)
+            ? stackSidebarLayout(savedLayout, this.paneWidth, undefined, this.paneHeight)
             : savedLayout,
           columnId,
           size,
@@ -702,7 +702,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       callbacks,
       layout:
         this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
-          ? stackSidebarLayout(sidebarLayout, this.paneWidth, preferredWidth)
+          ? stackSidebarLayout(sidebarLayout, this.paneWidth, preferredWidth, this.paneHeight)
           : sidebarLayout,
       preferredWidth,
       sideFocusLocked: !mobileHost && sidebarLayout !== savedLayout,

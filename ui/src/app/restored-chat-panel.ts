@@ -5,7 +5,6 @@ import { buildAgentMainSessionKey } from "../lib/sessions/session-key.ts";
 import { sidebarConversationProjection } from "../pages/chat/sidebar-layout-geometry.ts";
 import { loadSettings } from "./settings.ts";
 
-/** The saved panel of a single chat pane, known before the chat route has mounted. */
 export function restoredPanelReservation(basePath: string): ChatPanelReservation | null {
   const settings = loadSettings();
   const target = sessionRefFromPath(location.pathname, basePath);

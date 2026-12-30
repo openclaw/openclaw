@@ -345,10 +345,13 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     const mountGatewayOwner = this.context.gateway.snapshot.client;
     this.stagedAttachmentGatewayOwner = mountGatewayOwner;
     this.paneResizeObserver = new ResizeObserver((entries) => {
-      const width = entries.at(-1)?.contentRect.width;
-      if (typeof width === "number" && width > 0 && width !== this.paneWidth) {
+      const rect = entries.at(-1)?.contentRect;
+      if (rect && rect.width > 0 && rect.width !== this.paneWidth) {
         this.transcript.syncViewportGeometry();
-        this.paneWidth = width;
+        this.paneWidth = rect.width;
+      }
+      if (rect && rect.height > 0) {
+        this.paneHeight = rect.height;
       }
     });
     this.paneResizeObserver.observe(this.element);

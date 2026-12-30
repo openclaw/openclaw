@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stackSidebarLayout } from "./sidebar-layout-geometry.ts";
+import { sidebarConversationProjection, stackSidebarLayout } from "./sidebar-layout-geometry.ts";
 import type { SidebarLayout } from "./sidebar-layout-types.ts";
 
 function layout(
@@ -42,6 +42,18 @@ describe("narrow pane stacking", () => {
     ["swapped chat at its saved 270 px", layout("workspace", 270), 320, undefined],
   ] as const)("presents a %s", (_name, saved, paneWidth, dock) => {
     expect(stackSidebarLayout(saved, paneWidth).dock).toBe(dock);
+  });
+
+  it("keeps columns when a cell is too short to hold both rows", () => {
+    const saved = layout("conversation", 430);
+    expect(stackSidebarLayout(saved, 570, undefined, 200).dock).toBe(saved.dock);
+    expect(stackSidebarLayout(saved, 570, undefined, 600).dock).toBe("bottom");
+  });
+
+  it("projects the width the conversation really gets while stacked", () => {
+    const conversation = sidebarConversationProjection(layout("conversation", 430), "desktop")!;
+    expect(conversation(411)).toBe(411);
+    expect(conversation(611)).toBe(312);
   });
 
   it("remembers the saved dock without changing the saved width or layout", () => {

@@ -598,6 +598,7 @@ export abstract class ChatPaneStateOwner {
     return this.context.sessions.archiveVisibility(key) === "pending";
   }
   paneWidth = Number.POSITIVE_INFINITY;
+  paneHeight = Number.POSITIVE_INFINITY;
   protected paneResizeObserver: ResizeObserver | null = null;
   protected connectedClient: GatewayBrowserClient | null = null;
   protected boardProviderLease: (BoardProviderLease & { cacheKey: string }) | undefined;
