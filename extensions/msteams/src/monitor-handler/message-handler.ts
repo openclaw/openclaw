@@ -609,7 +609,8 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
           replyStyle === "thread" &&
           facts.threadId &&
           bot?.id &&
-          !bot.isTargeted
+          !bot.isTargeted &&
+          readConfig().channels?.msteams?.implicitMentions?.threadParticipation === true
         ) {
           recordMSTeamsThreadParticipation({
             accountId: route.accountId,

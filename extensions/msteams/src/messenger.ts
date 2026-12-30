@@ -153,6 +153,7 @@ export async function sendMSTeamsMessages(
     mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
     mediaLocalRoots?: readonly string[];
     feedbackLoopEnabled?: boolean;
+    recordThreadParticipation?: boolean;
     serviceUrlBoundary?: MSTeamsSdkCloudOptions;
   } & MSTeamsSendHandoff,
 ): Promise<string[]> {
@@ -377,6 +378,7 @@ export async function sendMSTeamsMessages(
         assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
         onPlatformSendDispatch: params.onPlatformSendDispatch,
         threadActivityId,
+        recordThreadParticipation: params.recordThreadParticipation,
         serviceUrlBoundary: params.serviceUrlBoundary,
       });
   }

@@ -256,6 +256,7 @@ export async function resolveMSTeamsSendContext(params: {
     log,
     conversationType,
     ...replyTarget,
+    recordThreadParticipation: msteamsCfg.implicitMentions?.threadParticipation === true,
     sdkCloudOptions,
     tokenProvider,
     sharePointSiteId: msteamsCfg.sharePointSiteId,

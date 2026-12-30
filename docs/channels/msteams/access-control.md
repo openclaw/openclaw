@@ -131,8 +131,11 @@ tool, later messages in that thread count as mentions. Other threads and new pos
 keep their usual mention rules. Private replies that only one person can see do not
 count, and neither do `replyStyle: "top-level"` replies, which start a new post.
 
-Where `requireMentionInBotThreads` is `true`, this setting has no effect, and every
-message still needs an @mention.
+Where `requireMentionInBotThreads` is `true`, this setting has no effect. Messages
+there follow the channel's other mention rules.
+
+OpenClaw remembers these threads only while the setting is on. A thread the bot
+answered earlier joins after the bot's next reply there.
 
 Participation does not expire: the newest 5,000 threads stay in memory and the
 newest 1,000 survive restarts. The app manifest needs `ChannelMessage.Read.Group`;

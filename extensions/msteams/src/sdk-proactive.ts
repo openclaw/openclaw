@@ -21,6 +21,7 @@ type MSTeamsAccountRef = {
   name?: string;
   role?: string;
   aadObjectId?: string;
+  isTargeted?: boolean;
 };
 
 type MSTeamsSdkReferenceSource = {
@@ -42,6 +43,7 @@ type MSTeamsProactiveOptions = {
   accountId?: string | null;
   quoteActivityId?: string;
   threadActivityId?: string;
+  recordThreadParticipation?: boolean;
   serviceUrlBoundary?: MSTeamsSdkCloudOptions;
 };
 
@@ -216,7 +218,7 @@ export async function sendMSTeamsActivityWithReference(
       ref.conversation.conversationType === "channel"
     ) {
       if (options?.threadActivityId) {
-        if (!isTargeted) {
+        if (options.recordThreadParticipation && !isTargeted) {
           recordMSTeamsThreadParticipation({
             accountId: options.accountId,
             botId: ref.bot.id,

@@ -93,20 +93,29 @@ describe("sendMSTeamsActivityWithReference", () => {
     { name: "a typing activity", threadActivityId: "human-root", type: "typing", joined: false },
     { name: "an unconfirmed send", threadActivityId: "human-root", id: "", joined: false },
     { name: "a targeted message", threadActivityId: "human-root", isTargeted: true, joined: false },
+    {
+      name: "a send without the opt-in",
+      threadActivityId: "human-root",
+      record: false,
+      joined: false,
+    },
   ])("records thread participation for $name: $joined", async (testCase) => {
     clearMSTeamsThreadParticipationCache();
     const conversationId = "19:participation@thread.tacv2";
-    const targetedUser = { id: "user-id", isTargeted: true };
     await sendWithReference(
       createMockApp({ createFn: async () => ({ id: testCase.id ?? "bot-reply" }) }),
       {
         serviceUrl: "https://smba.trafficmanager.net/amer/",
         agent: { id: "support-bot" },
-        ...(testCase.isTargeted ? { user: targetedUser } : {}),
+        ...(testCase.isTargeted ? { user: { id: "user-id", isTargeted: true } } : {}),
         conversation: { id: conversationId, conversationType: "channel" },
       },
       { type: testCase.type ?? "message", text: "hello" },
-      { accountId: "support", threadActivityId: testCase.threadActivityId },
+      {
+        accountId: "support",
+        threadActivityId: testCase.threadActivityId,
+        recordThreadParticipation: testCase.record ?? true,
+      },
     );
     const thread = { botId: "support-bot", conversationId, threadId: "human-root" };
     expect([

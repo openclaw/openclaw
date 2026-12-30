@@ -116,6 +116,7 @@ describe("Teams follow-ups in channel threads the bot replied in", () => {
     await sendMSTeamsMessages({
       accountId: "default",
       replyStyle: "thread",
+      recordThreadParticipation: true,
       app: createMockApp({ createFn: async () => ({ id: `tool-reply-${sequence}` }) }),
       conversationRef: {
         serviceUrl: "https://smba.trafficmanager.net/amer/",
@@ -205,11 +206,34 @@ describe("Teams follow-ups in channel threads the bot replied in", () => {
       { defaults: { implicitMentions: { threadParticipation: shared } } },
     );
     const root = `human-root-${++sequence}`;
-    await botRepliesInThread(handle, root);
+    recordMSTeamsThreadParticipation({
+      accountId: "default",
+      botId: "bot-id",
+      conversationId: channelConversationId,
+      threadId: root,
+    });
 
     await handle({ conversation: conversation(root), entities: [], text: "follow-up" });
 
     expect(dispatch).toHaveBeenCalledTimes(admitted ? 1 : 0);
+  });
+
+  it("joins a thread only through replies sent after the opt-in", async () => {
+    const { cfg, handle } = setup({ implicitMentions: undefined });
+    const root = `human-root-${++sequence}`;
+    await botRepliesInThread(handle, root);
+    setRuntimeConfigSnapshot({
+      channels: {
+        msteams: { ...cfg.channels?.msteams, implicitMentions: { threadParticipation: true } },
+      },
+    });
+
+    await handle({ conversation: conversation(root), entities: [], text: "follow-up" });
+    expect(dispatch).not.toHaveBeenCalled();
+
+    await botRepliesInThread(handle, root);
+    await handle({ conversation: conversation(root), entities: [], text: "follow-up" });
+    expect(dispatch).toHaveBeenCalledTimes(1);
   });
 
   it("does not join the thread through a private targeted reply", async () => {

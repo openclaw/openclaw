@@ -5,6 +5,10 @@ import type { StoredConversationReference } from "./conversation-store.js";
 import { resolveMSTeamsSendContext } from "./send-context.js";
 import { sendMessageMSTeams } from "./send.js";
 import { createMSTeamsTestConfig } from "./setup.test-support.js";
+import {
+  clearMSTeamsThreadParticipationCache,
+  hasMSTeamsThreadParticipationWithPersistence,
+} from "./thread-participation-cache.js";
 
 const sendContextMockState = vi.hoisted(() => {
   const getAccessToken = vi.fn();
@@ -473,6 +477,23 @@ describe("resolveMSTeamsProactiveReplyTarget", () => {
       replyStyle: threadActivityId ? "thread" : "top-level",
       threadActivityId,
     });
+  });
+
+  it.each([
+    { name: "unset", implicitMentions: undefined, joined: false },
+    { name: "enabled", implicitMentions: { threadParticipation: true }, joined: true },
+  ])("records a threaded send with the opt-in $name: $joined", async (testCase) => {
+    clearMSTeamsThreadParticipationCache();
+    storedChannel({ threadId: "root" });
+
+    await sendMessageMSTeams({
+      cfg: createConfig({ replyStyle: "thread", implicitMentions: testCase.implicitMentions }),
+      to: `conversation:${conversationId}`,
+      text: "hello",
+    });
+
+    const thread = { accountId: "default", botId: "agent-1", conversationId, threadId: "root" };
+    expect(await hasMSTeamsThreadParticipationWithPersistence(thread)).toBe(testCase.joined);
   });
 
   it("keeps configured top-level channel routing", async () => {
