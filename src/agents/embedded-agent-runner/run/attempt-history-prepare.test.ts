@@ -1498,7 +1498,9 @@ it.each([
   const answer = createAssistantOutput(anthropicModel);
   answer.content = [{ type: "text", text: "Noted." }];
   fixture.messages.push(
-    row.view ? { ...answer, __openclaw: { contextHandoff: { omitted: 4 } } } : answer,
+    row.view
+      ? Object.assign({ ...answer }, { __openclaw: { contextHandoff: { omitted: 4 } } })
+      : answer,
     ...(row.later
       ? [
           { role: "user" as const, content: "And then?", timestamp: 18 },

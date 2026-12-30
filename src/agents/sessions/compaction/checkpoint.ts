@@ -170,14 +170,14 @@ export type CheckpointRequest = (
 /** What the assistant told the user in this message: its text, or what it sent to this chat. */
 function readAssistantReply(
   message: AssistantHistoryMessage,
-  results: ReadonlyMap<string, ToolResultMessage>,
+  results: readonly ToolResultMessage[],
 ): string {
   const sent = (Array.isArray(message.content) ? message.content : []).flatMap((block) => {
     if (block.type !== "toolCall" || block.name !== "message") {
       return [];
     }
     const { action, message: text } = block.arguments;
-    const result = results.get(block.id);
+    const result = results.find((candidate) => candidate.toolCallId === block.id);
     const delivered =
       result !== undefined &&
       !result.isError &&
@@ -189,6 +189,7 @@ function readAssistantReply(
     return delivered &&
       action === "send" &&
       !hasExplicitMessageRoute(block.arguments) &&
+      block.arguments.threadId === undefined &&
       typeof text === "string"
       ? [text]
       : [];
@@ -207,14 +208,20 @@ export function collectCheckpointMessages(
   const position = new Map(pathEntries.map((entry, index) => [entry.id, index + 1]));
   const messages: CheckpointMessage[] = [];
   const history = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
-  const results = new Map(
-    history.flatMap((message) =>
-      message.role === "toolResult" ? [[message.toolCallId, message] as const] : [],
-    ),
-  );
   let answered = "";
-  for (const message of history) {
+  for (const [index, message] of history.entries()) {
     if (message.role === "assistant") {
+      // Providers may reuse a call id, so a call's result is looked up before the next reply.
+      const results: ToolResultMessage[] = [];
+      for (let at = index + 1; at < history.length; at++) {
+        const later = history[at]!;
+        if (later.role === "assistant") {
+          break;
+        }
+        if (later.role === "toolResult") {
+          results.push(later);
+        }
+      }
       answered = readAssistantReply(message, results) || answered;
     }
     if (message.role !== "user") {

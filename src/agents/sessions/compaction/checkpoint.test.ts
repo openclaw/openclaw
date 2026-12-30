@@ -1800,6 +1800,7 @@ describe("checkpoint inputs", () => {
         { result: sendResult("unsent", '{"sent":false}') },
         { result: sendResult("unsent", '{"ok":true}'), route: { to: "another chat" } },
         { result: sendResult("unsent", '{"ok":true}'), route: { channelId: "another-chat" } },
+        { result: sendResult("unsent", '{"ok":true}'), route: { threadId: "another-thread" } },
       ].flatMap(({ result, route }) => [
         {
           role: "assistant",
@@ -1836,6 +1837,7 @@ describe("checkpoint inputs", () => {
       [21, undefined],
       [24, undefined],
       [27, undefined],
+      [30, undefined],
     ]);
 
     const warm = async () => reply(checkpointText({ Constraints: "- env=staging [m:3]" }));

@@ -298,7 +298,7 @@ You can change the model during a run with `/model`, `session_status(model=...)`
 
 When another model takes over, it gets the whole history. If that is over its [compaction](/concepts/compaction#when-compaction-runs) limit:
 
-- **You switched models:** the previous model summarizes it at your next message, if its cache is warm.
+- **You switched models:** the previous model summarizes it at your next message, if its cache is warm and OpenClaw still knows the account it used. A restart clears that.
 - **Otherwise:** the new model uses a ready summary, else writes its own.
 
 ### Shortened history
