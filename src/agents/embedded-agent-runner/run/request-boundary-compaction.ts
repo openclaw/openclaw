@@ -12,6 +12,7 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
+import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-notice.js";
 import {
@@ -304,12 +305,17 @@ export function createRequestBoundaryCompaction(params: {
     const { agentId, sessionKey } = params.postCompaction ?? {};
     const idleKey =
       agentId && sessionKey ? promptCacheKeepWarmCandidateKey(agentId, sessionKey) : undefined;
-    if (idleKey && params.session.sessionManager.isNearHistoryGuard(historyLimits)) {
+    if (
+      idleKey &&
+      sessionKey &&
+      isPromptCacheKeepWarmSessionKey(sessionKey) &&
+      !isIdleSummaryDisabled(params.postCompaction?.config) &&
+      params.session.sessionManager.isNearHistoryGuard(historyLimits)
+    ) {
       promptCacheKeepWarmState.nearHistoryGuard.add(idleKey);
     } else if (idleKey) {
       promptCacheKeepWarmState.nearHistoryGuard.delete(idleKey);
     }
-    // Dropped history was never summarized ahead, so it needs a new summary.
     const guardDroppedHistory = historyGuard.shouldCompact && historyGuard.historyDropped;
     const finishCompaction = async (
       compacted: { result: PromptCacheIdleCompaction["result"]; tokensAfter: number },
@@ -356,6 +362,7 @@ export function createRequestBoundaryCompaction(params: {
       throw new RequestBoundaryCompactedSignal();
     };
     let startAnnounced = false;
+    const compactionReason = historyGuard.shouldCompact ? "history_guard" : "threshold";
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       source: {
@@ -388,9 +395,9 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
+        reason: compactionReason,
         ...(historyGuard.shouldCompact && !idle
           ? {
-              reason: "history_guard" as const,
               historyGuardLimits:
                 params.session.sessionManager.getHistoryGuardLimits(historyLimits),
             }
@@ -437,6 +444,7 @@ export function createRequestBoundaryCompaction(params: {
           const waitedFrom = Date.now();
           const announced = params.session[agentSessionAnnounceCompaction](
             Boolean(params.hookContext),
+            compactionReason,
           );
           let settled = false;
           running.awaited = true;
@@ -554,7 +562,6 @@ export function createRequestBoundaryCompaction(params: {
             previousRoute.model !== idle.route.model
           : model.provider !== idle.route.provider || model.id !== idle.route.model;
         const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
-        // A summary written ahead keeps recent history by tokens, which can still be too large.
         const guardNeedsNewSummary =
           guardDroppedHistory ||
           (historyGuard.shouldCompact &&
