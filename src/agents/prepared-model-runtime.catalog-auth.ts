@@ -555,7 +555,6 @@ export function createNativeLoginRecheck(
         pluginRegistry: owner.pluginGeneration.pluginRegistry,
       },
       async () => {
-        // The provider caches by config identity. Recovery must reuse the last switch's capture.
         if (accountSwitch) {
           probeConfig = { ...input.config };
         }

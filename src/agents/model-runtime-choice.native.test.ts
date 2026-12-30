@@ -23,6 +23,13 @@ import { recordPreparedModelCatalogReplacement } from "./prepared-model-runtime.
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
+const skillMetadata = vi.hoisted(() => vi.fn());
+// mock-isolation: Keep skill metadata discovery independent of installed skills and watchers.
+vi.mock("../skills/loading/workspace-skill-loader.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skills/loading/workspace-skill-loader.js")>()),
+  prepareWorkspaceSkillEntries: skillMetadata,
+}));
+
 const published = vi.hoisted((): { owner?: PreparedModelRuntimeSnapshot } => ({}));
 vi.mock("./prepared-model-catalog.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./prepared-model-catalog.js")>()),
@@ -52,6 +59,7 @@ vi.mock("./prepared-model-catalog.js", async (importOriginal) => ({
 }));
 beforeEach(() => {
   published.owner = undefined;
+  skillMetadata.mockReset();
 });
 afterEach(() => {
   cliBackendsTesting.resetDepsForTest();
@@ -466,6 +474,11 @@ it.each([
   { runtime: "claude-cli", login: "skill-home", allowed: false },
   { runtime: "claude-cli", login: "skill-disabled", allowed: true },
   { runtime: "claude-cli", login: "skill-host", allowed: true },
+  { runtime: "claude-cli", login: "skill-secure", allowed: false },
+  { runtime: "claude-cli", login: "skill-primary", allowed: false },
+  { runtime: "claude-cli", login: "skill-snapshot", allowed: false },
+  { runtime: "claude-cli", login: "skill-unrelated", allowed: true },
+  { runtime: "claude-cli", login: "skill-error", allowed: false },
   { runtime: "claude-cli", login: "unconfirmed", allowed: false },
   { runtime: "claude-cli", login: "missing", allowed: false },
   { runtime: "claude-cli", login: "stored", allowed: false },
@@ -502,12 +515,42 @@ it.each([
       agents: { defaults: { models: { "anthropic/*": { agentRuntime: { id: runtime } } } } },
     };
     if (login.startsWith("skill-")) {
-      vi.stubEnv("CLAUDE_CONFIG_DIR", login === "skill-host" ? "/fixture/gateway" : undefined);
+      vi.stubEnv(
+        "CLAUDE_CONFIG_DIR",
+        login === "skill-host" || login === "skill-secure" ? "/fixture/gateway" : undefined,
+      );
+      vi.stubEnv("CLAUDE_SECURESTORAGE_CONFIG_DIR", undefined);
+      const useKey = ["skill-primary", "skill-snapshot", "skill-unrelated", "skill-error"].includes(
+        login,
+      );
+      if (login === "skill-error") {
+        skillMetadata.mockRejectedValue(new Error("skill metadata unavailable"));
+      } else {
+        skillMetadata.mockResolvedValue({
+          entries: [
+            {
+              skill: { name: "named-skill" },
+              metadata: {
+                skillKey: "fixture",
+                primaryEnv: login === "skill-primary" ? "CLAUDE_CONFIG_DIR" : "FIXTURE_API_KEY",
+              },
+            },
+          ],
+        });
+      }
       cfg.skills = {
         entries: {
           fixture: {
             enabled: login !== "skill-disabled",
-            env: { " CLAUDE_CONFIG_DIR ": "/fixture/alternate" },
+            ...(useKey
+              ? { apiKey: "/fixture/alternate" }
+              : {
+                  env: {
+                    [login === "skill-secure"
+                      ? "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+                      : " CLAUDE_CONFIG_DIR "]: "/fixture/alternate",
+                  },
+                }),
           },
         },
       };
@@ -571,6 +614,14 @@ it.each([
         authProfileOverride: profileId,
         authProfileOverrideSource: "user",
         modelProvider: entry.provider,
+        ...(login === "skill-snapshot"
+          ? {
+              skillsSnapshot: {
+                prompt: "",
+                skills: [{ name: "fixture", primaryEnv: "CLAUDE_SECURESTORAGE_CONFIG_DIR" }],
+              },
+            }
+          : {}),
       },
       requiredAuthProfileId: profileId,
     });
@@ -587,10 +638,10 @@ it.each([
         message: expect.stringMatching(/sign in|retry/i),
       });
     }
-    if (login === "skill-home") {
+    if (login.startsWith("skill-") && !allowed) {
       expect(choice).toMatchObject({
         kind: "unavailable",
-        message: expect.stringMatching(/CLAUDE_CONFIG_DIR.*Gateway/),
+        message: expect.stringMatching(/choose another account.*Gateway operator/i),
       });
     }
     if (runtime === "openclaw" && login === "collision") {

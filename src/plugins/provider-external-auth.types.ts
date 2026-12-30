@@ -21,6 +21,7 @@ export type ProviderSyntheticAuthResult = {
   nativeAuth?: {
     runtime: string;
     mode: "api-key" | "oauth" | "token";
+    /** Only true confirms a sign-in for explicit selection. Omission still permits ordinary availability reporting. */
     loginConfirmed?: boolean;
     display?: ProviderNativeAuthDisplay;
   };

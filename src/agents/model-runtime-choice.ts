@@ -12,6 +12,8 @@ import {
   resolveModelRuntimeRoute,
 } from "../shared/model-runtime-route.js";
 import { resolveSkillRuntimeConfig } from "../skills/loading/runtime-config.js";
+import { resolveSkillKey } from "../skills/skill-key.js";
+import type { SkillSnapshot } from "../skills/types.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { CLAUDE_CLI_PROFILE_ID } from "./auth-profiles/profile-ids.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
@@ -369,6 +371,80 @@ export async function prepareModelChoice(params: {
   );
 }
 
+async function skillMayChangeClaudeLogin(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  workspaceDir?: string;
+  sessionEntry?: Pick<
+    SessionEntry,
+    "skillsSnapshot" | "skillLibrarySelections" | "worktree" | "spawnedCwd" | "projectId"
+  >;
+}) {
+  const unset = new Set(
+    ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"].filter(
+      (key) => resolveEnvironmentValue(process.env, key) === undefined,
+    ),
+  );
+  if (unset.size === 0) {
+    return false;
+  }
+  const changesHome = (raw?: string) => {
+    const key = raw?.trim() ?? "";
+    return unset.has(process.platform === "win32" ? key.toUpperCase() : key);
+  };
+  const keyedSkills = new Set<string>();
+  for (const [key, skill] of Object.entries(
+    resolveSkillRuntimeConfig(params.cfg)?.skills?.entries ?? {},
+  )) {
+    if (skill.enabled === false) {
+      continue;
+    }
+    if (Object.entries(skill.env ?? {}).some(([name, value]) => value && changesHome(name))) {
+      return true;
+    }
+    if (skill.apiKey) {
+      keyedSkills.add(key);
+    }
+  }
+  if (!keyedSkills.size) {
+    return false;
+  }
+  const snapshot: SkillSnapshot | undefined = params.sessionEntry?.skillsSnapshot;
+  if (
+    snapshot?.skills.some(
+      (skill) => keyedSkills.has(skill.skillKey ?? skill.name) && changesHome(skill.primaryEnv),
+    )
+  ) {
+    return true;
+  }
+  try {
+    const { prepareWorkspaceSkillEntries } =
+      await import("../skills/loading/workspace-skill-loader.js");
+    const { resolveSessionSkillExecutionWorkspace } =
+      await import("../skills/loading/workspace-skill-roots.js");
+    const { resolveAgentWorkspaceDir } = await import("./agent-scope-config.js");
+    const { entries } = await prepareWorkspaceSkillEntries(
+      params.workspaceDir ?? resolveAgentWorkspaceDir(params.cfg, params.agentId),
+      {
+        config: params.cfg,
+        agentId: params.agentId,
+        watch: false,
+        librarySelections:
+          params.sessionEntry?.skillLibrarySelections ?? snapshot?.librarySelections,
+        ...resolveSessionSkillExecutionWorkspace(
+          params.sessionEntry,
+          snapshot?.skillRoots?.executionWorkspaceDir,
+        ),
+      },
+    );
+    return entries.some(
+      (entry) => keyedSkills.has(resolveSkillKey(entry)) && changesHome(entry.metadata?.primaryEnv),
+    );
+  } catch {
+    return true;
+  }
+}
+
 export async function preparePublishedModelRuntimeChoice(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -388,6 +464,11 @@ export async function preparePublishedModelRuntimeChoice(params: {
     | "authProfileOverrideCompactionCount"
     | "providerOverride"
     | "modelProvider"
+    | "skillsSnapshot"
+    | "skillLibrarySelections"
+    | "worktree"
+    | "spawnedCwd"
+    | "projectId"
   >;
 }): Promise<
   | { kind: "unavailable"; message: string; retryable?: true }
@@ -514,7 +595,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!authStore) {
     return { kind: "unavailable", message: unavailable };
   }
-  const nativeProfileRefusal = (runtimeId?: string) => {
+  const nativeProfileRefusal = async (runtimeId?: string) => {
     if (required === CLAUDE_CLI_PROFILE_ID && runtimeId !== native) {
       return {
         kind: "unavailable",
@@ -524,25 +605,11 @@ export async function preparePublishedModelRuntimeChoice(params: {
     if (!native || runtimeId !== native) {
       return undefined;
     }
-    if (
-      required === CLAUDE_CLI_PROFILE_ID &&
-      resolveEnvironmentValue(process.env, "CLAUDE_CONFIG_DIR") === undefined &&
-      Object.values(resolveSkillRuntimeConfig(params.cfg)?.skills?.entries ?? {}).some(
-        (skill) =>
-          skill.enabled !== false &&
-          Object.entries(skill.env ?? {}).some(([key, value]) => {
-            const name = key.trim();
-            return (
-              Boolean(value) &&
-              (process.platform === "win32" ? name.toUpperCase() : name) === "CLAUDE_CONFIG_DIR"
-            );
-          }),
-      )
-    ) {
+    if (required === CLAUDE_CLI_PROFILE_ID && (await skillMayChangeClaudeLogin(params))) {
       return {
         kind: "unavailable",
         message:
-          "A skill may override CLAUDE_CONFIG_DIR. Set it on the Gateway host or remove the skill override before selecting the Claude CLI sign-in.",
+          "A skill may change the Claude CLI sign-in. Choose another account or ask the Gateway operator to align Claude's credential directories.",
       } as const;
     }
     const mode = owner.authModes?.[native];
@@ -665,7 +732,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
         ?.includes(params.preferredRuntimeId)
         ? params.preferredRuntimeId
         : undefined);
-    const refusal = nativeProfileRefusal(materializationRuntime);
+    const refusal = await nativeProfileRefusal(materializationRuntime);
     if (refusal) {
       return refusal;
     }
@@ -796,7 +863,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
   if (!supportsChat(decisions.snapshot, entry)) {
     return { kind: "unavailable", message: MODEL_CHAT_UNSUPPORTED_TEXT };
   }
-  const refusal = nativeProfileRefusal(runtimeId);
+  const refusal = await nativeProfileRefusal(runtimeId);
   if (refusal) {
     return refusal;
   }
