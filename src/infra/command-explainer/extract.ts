@@ -170,6 +170,7 @@ type SpanBase = {
     edge: "start" | "end",
   ) => { index: number; position: SourceSpan["startPosition"] };
   joined?: boolean;
+  originalSource?: string;
 };
 
 const ROOT_SPAN_BASE: SpanBase = {};
@@ -195,6 +196,29 @@ function translateSpan(span: SourceSpan, base: SpanBase): SourceSpan {
 function spanFromNode(node: TreeSitterNode, base: SpanBase = ROOT_SPAN_BASE): SourceSpan {
   const { startIndex, endIndex, startPosition, endPosition } = node;
   return translateSpan({ startIndex, endIndex, startPosition, endPosition }, base);
+}
+
+function originalNodeText(node: TreeSitterNode, base: SpanBase): string {
+  return base.originalSource
+    ? base.originalSource.slice(node.startIndex, node.endIndex)
+    : node.text;
+}
+
+function restoredNodeValue(value: string, node: TreeSitterNode, base: SpanBase): string {
+  if (!base.originalSource || value.length !== node.text.length) {
+    return value;
+  }
+  const original = originalNodeText(node, base);
+  if (original === node.text) {
+    return value;
+  }
+  const chars = [...value];
+  for (let index = 0; index < original.length; index += 1) {
+    if (original[index] !== node.text[index]) {
+      chars[index] = original[index]!;
+    }
+  }
+  return chars.join("");
 }
 
 function advancePosition(
@@ -282,8 +306,8 @@ function appendCommandArgument(
     const previous = fragments.at(-1);
     fragments.push(node);
     adjacent.span = { ...adjacent.span, endIndex: span.endIndex, endPosition: span.endPosition };
-    adjacent.text += node.text;
-    adjacent.value += value.value;
+    adjacent.text += originalNodeText(node, state.spanBase);
+    adjacent.value += restoredNodeValue(value.value, node, state.spanBase);
     parsed.argv[parsed.argv.length - 1] = adjacent.value;
     if (
       (value.kind === "dynamic" || previous?.text === "$" || previous?.text === "$$") &&
@@ -293,9 +317,10 @@ function appendCommandArgument(
     }
     return;
   }
+  const text = originalNodeText(node, state.spanBase);
   const argument: CommandArgument = {
-    text: node.text,
-    value: value.value,
+    text,
+    value: restoredNodeValue(value.value, node, state.spanBase),
     span: spanFromNode(node, state.spanBase),
     node,
   };
@@ -303,7 +328,7 @@ function appendCommandArgument(
   if (value.kind === "dynamic") {
     parsed.dynamicArguments.push(argument);
   }
-  parsed.argv.push(value.value);
+  parsed.argv.push(argument.value);
 }
 
 function argvFromCommand(
@@ -484,11 +509,17 @@ function parseShellSource(
   source: string,
   parse: BashCommandParser,
   base: SpanBase,
+  remainingNodes: number,
 ): { source: string; tree: ReturnType<BashCommandParser>; spanBase: SpanBase } {
   const tree = parse(source);
   let correctedTree: ReturnType<BashCommandParser> | undefined;
   let returnedTree: ReturnType<BashCommandParser> | undefined;
   try {
+    if (tree.rootNode.descendantCount > remainingNodes) {
+      throw new CommandExplanationWorkLimitError(
+        "Shell command syntax is too complex to explain safely",
+      );
+    }
     const points = swallowedPipelineNewlines(tree.rootNode, source);
     if (!points?.length) {
       returnedTree = tree;
@@ -499,6 +530,11 @@ function parseShellSource(
       source,
     );
     correctedTree = parse(corrected);
+    if (correctedTree.rootNode.descendantCount > remainingNodes) {
+      throw new CommandExplanationWorkLimitError(
+        "Shell command syntax is too complex to explain safely",
+      );
+    }
     const remaining = swallowedPipelineNewlines(correctedTree.rootNode, corrected);
     if (correctedTree.rootNode.hasError || remaining === null || remaining.length > 0) {
       returnedTree = tree;
@@ -511,6 +547,7 @@ function parseShellSource(
       tree: correctedTree,
       spanBase: {
         joined: base.joined,
+        originalSource: source,
         mapOffset(offset, edge) {
           if (base.mapOffset) {
             return base.mapOffset(offset, edge);
@@ -1404,7 +1441,7 @@ function visitNode(
         context,
         executable: parsed.argv[0] ?? "",
         argv: parsed.argv,
-        text: node.text,
+        text: originalNodeText(node, state.spanBase),
         span,
         executableSpan: executableNode
           ? spanFromNode(executableNode, state.spanBase)
@@ -1414,7 +1451,10 @@ function visitNode(
         step.pipeInput = true;
       }
       if (nameNode) {
-        step.argvSource = [nameNode.text, ...parsed.arguments.map((argument) => argument.text)];
+        step.argvSource = [
+          originalNodeText(nameNode, state.spanBase),
+          ...parsed.arguments.map((argument) => argument.text),
+        ];
         step.argvSpans = [
           step.executableSpan,
           ...parsed.arguments.map((argument) => argument.span),
@@ -1542,7 +1582,7 @@ function visitNode(
             context === "wrapper-payload" ||
             node.type === "test_command") &&
           commandSpanHasSeparator(
-            node.text,
+            originalNodeText(node, state.spanBase),
             parserOwnedCommandSpanRanges(node),
             node.type === "test_command",
           )
@@ -1560,7 +1600,12 @@ function visitNode(
             source: wrapperSource,
             tree: wrapperTree,
             spanBase: wrapperSpanBase,
-          } = parseShellSource(wrapperPayload.command, state.parse, wrapperPayload.spanBase);
+          } = parseShellSource(
+            wrapperPayload.command,
+            state.parse,
+            wrapperPayload.spanBase,
+            output.remainingNodes,
+          );
           try {
             output.operatorSources.push({
               context: "wrapper-payload",
@@ -2017,7 +2062,7 @@ export async function explainShellCommand(
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
   const parse = await getBashParserForCommandExplanation();
-  const parsed = parseShellSource(source, parse, ROOT_SPAN_BASE);
+  const parsed = parseShellSource(source, parse, ROOT_SPAN_BASE, MAX_COMMAND_EXPLANATION_NODES);
   const tree = parsed.tree;
   try {
     const output: MutableExplanation = {

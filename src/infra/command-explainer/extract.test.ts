@@ -212,6 +212,54 @@ describe("command explainer tree-sitter runtime", () => {
     ]);
   });
 
+  it("preserves original command text across a recovered newline in a substitution", async () => {
+    const source = "echo $(echo one | cat | head\ntrue && echo ok)";
+    const explanation = await explainShellCommand(source);
+    expect(explanation.ok).toBe(true);
+    expect(explanation.topLevelCommands).toHaveLength(1);
+    expect(explanation.topLevelCommands[0]?.text).toBe(source);
+    expect(explanation.topLevelCommands[0]?.argvSource).toEqual([
+      "echo",
+      "$(echo one | cat | head\ntrue && echo ok)",
+    ]);
+    expect(explanation.topLevelCommands[0]?.argv).toEqual([
+      "echo",
+      "$(echo one | cat | head\ntrue && echo ok)",
+    ]);
+    expect(explanation.nestedCommands.map((step) => step.argv)).toEqual([
+      ["echo", "one"],
+      ["cat"],
+      ["head"],
+      ["true"],
+      ["echo", "ok"],
+    ]);
+  });
+
+  it("checks the node budget before scanning for recovery", async () => {
+    await getBashParserForCommandExplanation();
+    let parseCalls = 0;
+    // oxlint-disable-next-line typescript/unbound-method -- The spy invokes the native method with its original receiver below.
+    const parse = Parser.prototype.parse;
+    const parseSpy = vi.spyOn(Parser.prototype, "parse").mockImplementation(function (
+      this: Parser,
+      ...args
+    ) {
+      parseCalls += 1;
+      return parse.apply(this, args);
+    });
+    try {
+      const source =
+        "echo one | cat | head\ntrue && echo ok\n" +
+        "$( ".repeat(11_000) +
+        "echo hi" +
+        " )".repeat(11_000);
+      await expect(explainShellCommand(source)).rejects.toThrow(CommandExplanationWorkLimitError);
+      expect(parseCalls).toBe(1);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
   it.each(["[", "[["])("extracts %s test arguments", async (bracket) => {
     const source = `${bracket} -f package.json ${bracket === "[" ? "]" : "]]"}`;
     const explanation = await explainShellCommand(source);
