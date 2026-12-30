@@ -5,9 +5,14 @@ import {
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { getIdentityAliasIds, getPrimaryIdentityId, identitiesOverlap } from "../identity.js";
 import { cacheInboundMessageEdit } from "../quoted-message.js";
+import { toWhatsappJid } from "../targets-runtime.js";
 import type { WhatsAppIngressLifecycle, WhatsAppReadReceiptTarget } from "./durable-receive.js";
 import { attachWhatsAppIngressLifecycle } from "./ingress-lifecycle.js";
-import { groupText, type AdmittedWebInboundCallbackMessage } from "./types.js";
+import {
+  groupText,
+  type AdmittedWebInboundCallbackMessage,
+  type WhatsAppGroupText,
+} from "./types.js";
 
 export type WhatsAppQueuedInboundMessage = AdmittedWebInboundCallbackMessage & {
   debounceKey?: string;
@@ -39,6 +44,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     {
       count: number;
       senderKey: string;
+      forwarded: boolean;
       replayId?: string;
       members?: Set<string>;
     }
@@ -333,14 +339,18 @@ export function createWhatsAppInboundMessageDebouncer(options: {
                           )
                           .filter(Boolean)
                           .join("\n"),
-                        batchedMessages: orderedEntries.map(({ event, payload }) => {
+                        batchedMessages: orderedEntries.map(({ event, payload, forwarded }) => {
                           const { body, structuredContext } = groupText(payload);
-                          return {
+                          const part: WhatsAppGroupText = {
                             id: event.id,
                             timestamp: event.timestamp,
                             body,
                             structuredContext,
                           };
+                          if (forwarded) {
+                            part.forwarded = true;
+                          }
+                          return part;
                         }),
                       }
                     : last.group,
@@ -361,6 +371,19 @@ export function createWhatsAppInboundMessageDebouncer(options: {
   });
 
   const enqueue = async (input: WhatsAppQueuedInboundMessage) => {
+    if (
+      input.event.id &&
+      input.event.revision === "revoke" &&
+      input.admission.conversation.kind === "direct" &&
+      input.admission.ingress.admission === "dispatch"
+    ) {
+      cacheInboundMessageEdit(
+        input.admission.accountId,
+        toWhatsappJid(input.admission.conversation.id),
+        input.event.id,
+        null,
+      );
+    }
     const history = input.turnAdoptionLifecycle?.groupHistory;
     const ids = history?.restoredIngressIds;
     const key = buildKey(input);
@@ -377,14 +400,22 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     if (
       pending &&
       (pending.replayId !== replayId ||
-        (!replayId && !message.event.revision && pending.senderKey !== senderKey(message)))
+        (!replayId &&
+          !message.event.revision &&
+          (pending.senderKey !== senderKey(message) ||
+            pending.forwarded !== Boolean(message.forwarded))))
     ) {
       await debouncer.flushKey(key);
       pending = pendingKeys.get(key);
     }
     if (message.debounceMs > 0 && debouncer.shouldBuffer(message)) {
       message.debounceKeyTracked = true;
-      const batch = pending ?? { count: 0, senderKey: senderKey(message), replayId };
+      const batch = pending ?? {
+        count: 0,
+        senderKey: senderKey(message),
+        forwarded: Boolean(message.forwarded),
+        replayId,
+      };
       batch.count++;
       if (ids) {
         batch.members ??= new Set(ids);

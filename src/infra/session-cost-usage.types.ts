@@ -75,6 +75,7 @@ export type CostUsageSummary = {
     refreshedAt?: number;
     partial?: { reason: "aggregate-boundary"; message: string };
   };
+  partial?: { reason: "time-budget"; message: string };
 };
 
 export type UsageCacheStatus = NonNullable<CostUsageSummary["cacheStatus"]>;

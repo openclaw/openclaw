@@ -93,6 +93,7 @@ This example lets every agent use every saved machine, except `research`, which 
 {
   tools: { exec: { allowMachines: ["*"] } },
   agents: {
+    ownership: "explicit",
     entries: {
       main: {},
       research: { tools: { exec: { allowMachines: ["Lab"] } } },

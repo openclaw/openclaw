@@ -93,7 +93,8 @@ suite.define(() => {
       });
       if (status === "timeout") {
         await page
-          .getByTitle("Your message wasn’t accepted before the reply ended. Try again.", {
+          .locator(".chat-queue__item", { hasText: "Adjust the ongoing task." })
+          .getByText("Your message wasn’t accepted before the reply ended. Try again.", {
             exact: true,
           })
           .waitFor();

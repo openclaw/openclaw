@@ -122,10 +122,16 @@ test("a new test command or asset list changes the install once and keeps recove
   const notes = row("patches/README.md", "notes");
   const sourceA = rows.at(-1);
   const sourceB = row("src/page.ts", "changed");
+  const triggers = ["binding.gyp", "package.json5", "package.yaml"];
+  const nearMisses = triggers.flatMap((name) => [
+    row(`workspace/not-${name}`, "ignored"),
+    row(`workspace/${name}.bak/file`, "ignored"),
+    row(name.replace(".", "-"), "ignored"),
+  ]);
   const keys = new Set();
   for (const [root, extension] of [base, [command, base[1]], [base[0], list], [command, list]]) {
     const raw = [root, extension, ...base.slice(2)];
-    const current = decide([...raw, notes, sourceA], "tree-a", policy, read);
+    const current = decide([...raw, notes, sourceA, ...nearMisses], "tree-a", policy, read);
     assert.equal(current.scope, "audited-inputs");
     assert.equal(current.key, expectedKey([raw, [true]]));
     assert.deepEqual(decide([...raw, sourceB], "tree-b", policy, read), current);
@@ -153,10 +159,18 @@ test("a new test command or asset list changes the install once and keeps recove
     [command.replace("100644", "100755"), list],
     [command, list, row("PACKAGE.JSON", "duplicate")],
   ];
+  for (const name of triggers) {
+    const mixed = name[0].toUpperCase() + name.slice(1);
+    for (const path of [name, `workspace/${mixed}`, `workspace/${name}/file`]) {
+      invalid.push([command, list, row(path, "trigger")]);
+    }
+  }
   for (const prefix of invalid) {
     const input = [...prefix, ...base.slice(2), notes];
     assert.equal(decide(input, "changed", policy, read).reason, "audit-inputs-changed");
-    assert.deepEqual(projectDependencyInputs(input, policy, read).inputs, input);
+    const projected = projectDependencyInputs(input, policy, read);
+    assert.equal(projected.audited, false);
+    assert.deepEqual(projected.inputs, input);
   }
   const wrongBlob = (oid) => blobs.get(oid === blob(command) ? blob(base[0]) : oid);
   const missing = () => {

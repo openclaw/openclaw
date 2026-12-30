@@ -383,10 +383,9 @@ export async function startAgentOnboardingConversation(
                 ? (templateSetupPrompt ?? TEMPLATE_AGENT_OPENING_MESSAGE)
                 : [
                     `Write the question, role names and descriptions in the user’s selected language (${creationLocale(options)}). Use the wording below for meaning, not as text to repeat verbatim. Continue in that language unless the user indicates otherwise.`,
-                    "A short introduction has already been saved in this agent’s conversation. Ask the user in plain text: What role would you like me to take on?",
-                    "Offer these four single-agent roles: Chief of staff (coordinates work and priorities), Researcher (finds and summarizes evidence), Writer (turns notes and sources into drafts), and Reviewer (checks work against requirements). Invite the user to describe a different role if they prefer. Do not offer a team. Ask only about the role in this opening turn; do not ask for their goal or mention a later follow-up yet. End the message there and wait for their reply.",
-                    "After the user replies, ask one open-ended follow-up that invites a little detail about the specific thing they want to achieve. Tailor it to their answer, but do not provide another list or hard-code the follow-up wording. Then continue normally after they answer.",
-                    "This agent already exists. Do not propose creating an agent or ask the user to approve its creation.",
+                    "Continue with this existing agent. A short introduction has already been saved in its conversation. Ask the user in plain text: What role would you like me to take on?",
+                    "Offer these four single-agent roles: Chief of staff (coordinates work and priorities), Researcher (finds and summarizes evidence), Writer (turns notes and sources into drafts), and Reviewer (checks work against requirements). Invite the user to describe a different role if they prefer. Ask only about the role in this opening turn, then wait for their reply.",
+                    "After the user replies, ask one open-ended follow-up that invites a little detail about the specific thing they want to achieve. Phrase the question in your own words, using their answer. Then continue normally after they answer.",
                   ].join("\n\n"),
             idempotencyKey: runId,
             deliver: false,

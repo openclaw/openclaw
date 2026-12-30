@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
-import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -124,6 +127,7 @@ function owed(
     sourceRunId?: string;
     execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
+    onStartFailed?: () => void;
   } = {},
 ) {
   rows.set(id, id);
@@ -142,6 +146,7 @@ function owed(
     requester: options.requester ?? "owner",
     options: options.request && withExecRequestOwners({}, [options.request]),
     admit: options.admit ?? (async () => ({ target })),
+    onStartFailed: options.onStartFailed,
     sessionId: "long-task",
   });
 }
@@ -282,6 +287,23 @@ test.each([
   await expect(result.settled).resolves.toBe(false);
   expect(turns()).toEqual([]);
   expect(new Set(withheld.map(([, cause]) => cause))).toEqual(new Set([stop.cause]));
+});
+
+test("a result tells its producer when its turn could not start, but not when it only waits", async () => {
+  const onStartFailed = vi.fn();
+  mocks.enqueue.mockImplementationOnce(() =>
+    turn({ status: "cancelled", executionStarted: false, admissionDeferred: true }),
+  );
+  const result = owed("a", { onStartFailed });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(turns()).toEqual(["a"]);
+  expect(onStartFailed).not.toHaveBeenCalled();
+  mocks.enqueue.mockImplementationOnce(notStarted);
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(onStartFailed).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(4_000);
+  await expect(result.settled).resolves.toBe(true);
+  expect(turns()).toEqual(["a", "a", "a"]);
 });
 
 test("a result whose queued turn was cleared without a Stop stays owed", async () => {
@@ -669,6 +691,22 @@ test("a result read while combining fails is withheld and the other still arrive
   await expect(second.settled).resolves.toBe(false);
 });
 
+test("a restart during backoff keeps only the unread result after a failed withdrawal", async () => {
+  const admitted = createDeferredCore<{ target: SessionEventTarget }>();
+  const read = owed("read", { admit: () => admitted.promise });
+  const unread = owed("unread", { sourceRunId: "another" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(read.withdraw()).toBe(true);
+  vi.mocked(owedStore.withhold).mockRejectedValueOnce(new Error("storage unavailable"));
+  admitted.resolve({ target });
+  await vi.advanceTimersByTimeAsync(0);
+  gatewayWork.markGatewayRestartDraining();
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(Promise.all([read.settled, unread.settled])).resolves.toEqual([false, false]);
+  expect(turns()).toEqual([]);
+  expect([...rows.keys()]).toEqual(["unread"]);
+});
+
 test("a restart leaves every result for the next start", async () => {
   const results = ["a", "b", "c"].map((id) => owed(id));
   gatewayWork.markGatewayRestartDraining();
@@ -681,6 +719,46 @@ test("a restart leaves every result for the next start", async () => {
   expect(turns()).toEqual([]);
   expect([...rows.keys()]).toEqual(["a", "b", "c"]);
   expect(withheld).toEqual([]);
+});
+
+test.each([
+  { ending: "a restart", kept: ["a", "b"], ended: [] },
+  { ending: "a Stop", kept: [], ended: ["a", "b"] },
+  { ending: "an admitted Stop after restart", kept: ["other"], ended: ["a", "later"] },
+  { ending: "a refused Stop after restart", kept: ["a", "b", "other", "later"], ended: [] },
+])("$ending while permission is checked keeps $kept", async ({ ending, kept, ended }) => {
+  const request = createExecRequestOwner({ runId: "first", agentId: "main", sessionKey });
+  const admit = async () => {
+    if (ending !== "a Stop") {
+      gatewayWork.markGatewayRestartDraining();
+      request.controller.abort(createAgentRunRestartAbortError());
+    } else {
+      request.controller.abort(createAgentRunDirectAbortError("user-stop"));
+    }
+    return { target };
+  };
+  owed("a", { request, admit });
+  owed("b", { request, admit });
+  const stop = captureExecRequestCancellation({ runId: "first", agentId: "main", sessionKey });
+  const delayed =
+    ending === "an admitted Stop after restart" || ending === "a refused Stop after restart";
+  if (delayed) {
+    owed("other");
+    owed("later", { request, admit });
+  }
+  await vi.advanceTimersByTimeAsync(10_000);
+  if (delayed) {
+    expect(rows.get("a")).toBe("a\nb");
+    expect(rows.has("b")).toBe(false);
+    if (ending === "an admitted Stop after restart") {
+      stop.cancel();
+    }
+    await stop.settle();
+  }
+  expect(Object.fromEntries(withheld)).toEqual(
+    Object.fromEntries(ended.map((id) => [id, "user-stop"])),
+  );
+  expect([...rows.values()].flatMap((text) => text.split("\n"))).toEqual(kept);
 });
 
 test("a new Gateway in the same process does not reuse the old one's retry", async () => {
