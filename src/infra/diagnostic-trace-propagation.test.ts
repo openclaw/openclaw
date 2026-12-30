@@ -18,9 +18,15 @@ import {
 
 afterEach(resetDiagnosticTracePropagationForTest);
 
-it.each(["00", "01"])(
-  "keeps standalone observer logs and children on the operation (%s)",
-  async (traceFlags) => {
+it.each([
+  { traceFlags: "00", purpose: "session-observer", nested: false },
+  { traceFlags: "01", purpose: "session-observer", nested: false },
+  { traceFlags: "00", purpose: "session-observer", nested: true },
+  { traceFlags: "01", purpose: "session-activity-summary", nested: true },
+] as const)(
+  "keeps $purpose logs and children on the operation ($traceFlags, nested=$nested)",
+  async ({ traceFlags, purpose, nested }) => {
+    const caller = nested ? createDiagnosticTraceContext() : undefined;
     const end = vi.fn();
     let operation: DiagnosticTraceContext | undefined;
     registerDiagnosticTracePropagationBridge({
@@ -30,13 +36,16 @@ it.each(["00", "01"])(
         return end;
       },
     });
-    await runWithBackgroundCompletionTrace("session-observer", async () => {
-      expect(getActiveDiagnosticTraceContext()).toEqual({ ...operation, traceFlags });
-      expect(createDiagnosticTraceContextFromActiveScope()).toMatchObject({
-        parentSpanId: operation?.spanId,
-        parentKind: "local",
-        traceFlags,
+    await runWithDiagnosticTraceContext(caller, async () => {
+      await runWithBackgroundCompletionTrace(purpose, async () => {
+        expect(getActiveDiagnosticTraceContext()).toEqual({ ...operation, traceFlags });
+        expect(createDiagnosticTraceContextFromActiveScope()).toMatchObject({
+          parentSpanId: operation?.spanId,
+          parentKind: "local",
+          traceFlags,
+        });
       });
+      expect(getActiveDiagnosticTraceContext()).toEqual(caller);
     });
     expect(getActiveDiagnosticTraceContext()).toBeUndefined();
     expect(end).toHaveBeenCalledExactlyOnceWith(false);

@@ -169,13 +169,12 @@ export function runWithBackgroundCompletionTrace<T>(
     }
   };
   const flags = end && bridge && resolveExportedTraceContext(bridge, trace)?.traceFlags;
-  return end
-    ? runWithDiagnosticSpanParent(
-        trace,
-        isValidDiagnosticTraceFlags(flags) ? flags : (trace.traceFlags ?? "01"),
-        execute,
-      )
-    : runWithDiagnosticTraceContext(trace, execute);
+  return runWithDiagnosticSpanParent(
+    trace,
+    isValidDiagnosticTraceFlags(flags) ? flags : (trace.traceFlags ?? "01"),
+    execute,
+    observer ? "operation" : "caller",
+  );
 }
 
 export function hasDiagnosticTracePropagationConsumer(): boolean {

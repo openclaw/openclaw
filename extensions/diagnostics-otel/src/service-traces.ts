@@ -210,18 +210,6 @@ export function createDiagnosticsTraceRuntime(
     });
   };
   const labelTurnKey = (traceId: string, spanId: string) => `label:${traceId}:${spanId}`;
-  const retainLabelTurn = (
-    context: DiagnosticTraceContext | undefined,
-    span: ReturnType<typeof tracer.startSpan>,
-  ) => {
-    if (!context?.spanId) {
-      return;
-    }
-    const exported = span.spanContext();
-    owners.set(exported, { kind: "turn", trace: context });
-    retainedTrustedSpanContexts.set(labelTurnKey(context.traceId, context.spanId), exported);
-    pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
-  };
   const ownerFor = (traceContext: DiagnosticTraceContext, spanId: string | undefined) => {
     if (!spanId) {
       return undefined;
@@ -430,6 +418,24 @@ export function createDiagnosticsTraceRuntime(
     }
   };
 
+  const completeTurnSpan = (
+    context: DiagnosticTraceContext | undefined,
+    span: ReturnType<typeof tracer.startSpan>,
+    endTimeMs: number,
+  ) => {
+    if (context?.spanId) {
+      if (activeTrustedSpans.get(context.spanId) === span) {
+        completeTrackedLifecycleSpan(context, span, endTimeMs);
+        return;
+      }
+      const exported = span.spanContext();
+      owners.set(exported, { kind: "turn", trace: context });
+      retainedTrustedSpanContexts.set(labelTurnKey(context.traceId, context.spanId), exported);
+      pruneMapToMaxSize(retainedTrustedSpanContexts, MAX_RETAINED_TRUSTED_SPAN_CONTEXTS);
+    }
+    span.end(endTimeMs);
+  };
+
   const startGatewayHttpSpan = (
     request: DiagnosticTraceContext,
     method: string,
@@ -549,7 +555,7 @@ export function createDiagnosticsTraceRuntime(
     trackInternalOrTrustedSpan,
     trackReview: (span: ReturnType<typeof tracer.startSpan>, context: DiagnosticTraceContext) =>
       owners.set(span, { kind: "skill-workshop-review", trace: context }),
-    retainLabelTurn,
+    completeTurnSpan,
     resolveTurnContext,
     takeTrackedTrustedSpan,
     getTrackedInternalOrTrustedSpan,

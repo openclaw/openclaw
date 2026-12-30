@@ -595,7 +595,7 @@ export function createOperationsRecorders(
           ...(message ? { message } : {}),
         });
       }
-      runtime.completeTrackedLifecycleSpan(trackedSpan ? trustedTrace : undefined, span, evt.ts);
+      runtime.completeTurnSpan(trustedTrace, span, evt.ts);
     },
   } satisfies DiagnosticHandlers;
 }

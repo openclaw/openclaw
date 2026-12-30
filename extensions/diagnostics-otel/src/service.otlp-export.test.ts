@@ -1206,6 +1206,19 @@ test("keeps label attempts on the requesting turn even after it ends", async () 
   emit({ type: "message.processed", channel: "web", trace: processed, ...completed });
   await waitForDiagnosticEventsDrained();
   await label(processed);
+  const finishedRun = createDiagnosticTraceContext();
+  const finishedHarness = createDiagnosticTraceContext();
+  emit({ type: "run.completed", ...runBase, ...completed, outcome: "error", trace: finishedRun });
+  emit({
+    type: "harness.run.completed",
+    ...runBase,
+    ...completed,
+    harnessId: "openclaw",
+    trace: finishedHarness,
+  });
+  await waitForDiagnosticEventsDrained();
+  await label(finishedRun);
+  await label(finishedHarness);
   const http = createDiagnosticTraceContext({ httpRequest: true });
   const end = startDiagnosticGatewayHttpSpan(http, "POST", "https");
   emit({ type: "message.processed", channel: "web", trace: http, ...completed });
@@ -1220,18 +1233,27 @@ test("keeps label attempts on the requesting turn even after it ends", async () 
   const roots = spans.filter((span) => !span.parentSpanId);
   expect(roots.map((span) => span.name).toSorted()).toEqual([
     "POST",
+    "openclaw.harness.run",
     "openclaw.message.processed",
+    "openclaw.run",
     "openclaw.run",
   ]);
   const request = roots.find((span) => span.name === "POST");
   expect(
     spans.filter((span) => span.parentSpanId === request?.spanId).map((span) => span.name),
   ).toEqual(["openclaw.message.processed"]);
+  const liveRun = roots.find(
+    (span) => span.name === "openclaw.run" && span.attributes["openclaw.outcome"] === "completed",
+  );
+  expect(liveRun).toBeDefined();
   for (const root of spans.filter(
-    (span) => span.name === "openclaw.run" || span.name === "openclaw.message.processed",
+    (span) =>
+      span.name === "openclaw.run" ||
+      span.name === "openclaw.message.processed" ||
+      span.name === "openclaw.harness.run",
   )) {
     const calls = spans.filter((span) => span.parentSpanId === root.spanId);
-    const attempts = root.name === "openclaw.run" ? 6 : root.parentSpanId ? 4 : 2;
+    const attempts = root === liveRun ? 6 : root.parentSpanId ? 4 : 2;
     expect(calls.map((call) => call.name).toSorted()).toEqual([
       ...Array<string>(attempts).fill("openclaw.model.call"),
       ...Array<string>(attempts).fill("openclaw.model.usage"),

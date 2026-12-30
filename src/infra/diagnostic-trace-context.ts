@@ -236,8 +236,9 @@ export function runWithDiagnosticSpanParent<T>(
   parent: DiagnosticTraceContext,
   traceFlags: string,
   run: () => T,
+  logScope: "caller" | "operation" = "caller",
 ): T {
-  const caller = getActiveDiagnosticTraceContext();
+  const caller = logScope === "caller" ? getActiveDiagnosticTraceContext() : undefined;
   const effective = withSpanOrigin(
     Object.freeze({ ...parent, traceFlags }),
     isLocalDiagnosticSpan(parent),
