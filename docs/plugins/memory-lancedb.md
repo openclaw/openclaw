@@ -92,18 +92,8 @@ have the agent delete them.
 Turn on `ownerOnly` if your bot is in group chats or channels, or if anyone but
 you can message it:
 
-```json5
-{
-  plugins: {
-    entries: {
-      "memory-lancedb": {
-        config: {
-          ownerOnly: true,
-        },
-      },
-    },
-  },
-}
+```bash
+openclaw config set plugins.entries.memory-lancedb.config.ownerOnly true
 ```
 
 With it on, `memory_recall`, `memory_forget`, and automatic recall work only on
