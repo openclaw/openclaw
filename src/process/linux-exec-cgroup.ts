@@ -227,17 +227,23 @@ function enqueueCgroupCleanup(batch: CgroupCleanupBatch): Promise<void> {
         let idle = false;
         const deadline = performance.now() + 250;
         let reclaimed = false;
+        let backoffPending = false;
         while (!cleanupLifetime?.signal.aborted) {
           const current =
             performance.now() < deadline ? await readSessionMemory(directory) : undefined;
           if (cleanupLifetime?.signal.aborted) {
             break;
           }
+          const needsReclaim = current !== undefined && Number(current) > 1024 ** 2;
+          if (backoffPending && needsReclaim && performance.now() < deadline) {
+            backoffPending = false;
+            await sleep(50);
+            continue;
+          }
           idle = await isIdle(directory);
           if (
             !idle ||
-            current === undefined ||
-            Number(current) <= 1024 ** 2 ||
+            !needsReclaim ||
             !isCurrent(directory) ||
             cleanupLifetime?.signal.aborted ||
             performance.now() >= deadline
@@ -260,7 +266,7 @@ function enqueueCgroupCleanup(batch: CgroupCleanupBatch): Promise<void> {
               throw error;
             }
           }
-          await sleep(50);
+          backoffPending = true;
         }
         if (reclaimed) {
           counts.reclaimed++;
