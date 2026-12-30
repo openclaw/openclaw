@@ -1075,10 +1075,21 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     listedAt: now,
     coveredFrom: thirtyDaysAgo - 1,
   });
-  expect(scopedRun.publicationWindow(key, now - 100)).toMatchObject({
-    through: now - 1_000,
-    coveredFrom: thirtyDaysAgo - 1,
-  });
+  const corrected = { through: now - 1_000, coveredFrom: thirtyDaysAgo - 1 };
+  expect(scopedRun.publicationWindow(key, now - 100)).toMatchObject(corrected);
+  scopedRun.observe(
+    "knowledge_finish_conversation",
+    {
+      details: {
+        sessionKey: key,
+        through: corrected.through,
+        state: "published",
+        items: [{ key: "checkpoint" }],
+      },
+    },
+    false,
+  );
+  expect(scopedRun.publicationWindow(key, now - 100)).toEqual({ ...corrected, recoverOnly: true });
 
   const widenedRun = ConversationScribeWork.fromPrompt("agent:main:scribe", prompt, "UTC", now)!;
   widenedRun.observe(

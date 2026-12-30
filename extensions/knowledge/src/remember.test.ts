@@ -260,7 +260,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   expect(next.items?.map((item) => item.key)).toEqual(["checkpoint"]);
   const checkpoint = (await f.record(checkpointId)).record!.body;
   expect(checkpoint).toContain(input.sessionKey);
-  expect(checkpoint).toContain("agent:main:quiet");
+  expect(checkpoint).toContain(`agent:main:quiet\t${new Date(input.through).toISOString()}\t`);
   const chats = Array.from({ length: 18 }, (_, i) => ({
     sessionKey: `agent:main:batch-${i}`,
     createdAt: updatedAt + i,

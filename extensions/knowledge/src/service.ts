@@ -524,7 +524,11 @@ export function createKnowledgeService(
               ...(truncatedCount !== undefined ? { truncatedCount } : {}),
               ...(partialBefore !== undefined ? { partialBefore } : {}),
               ...(coveredFrom !== undefined ? { coveredFrom } : {}),
-              recoverOnly: observed === "covered",
+              recoverOnly:
+                observed === "covered" ||
+                (observedObject !== undefined &&
+                  "recoverOnly" in observedObject &&
+                  observedObject.recoverOnly === true),
             },
             context,
           )),

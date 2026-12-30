@@ -31,6 +31,7 @@ type ConversationWindow = {
 };
 
 type PublicationMetadata = {
+  recoverOnly?: true;
   through?: number;
   listedAt?: number;
   truncatedCount?: number;
@@ -729,11 +730,23 @@ export class ConversationScribeWork {
     partial = false,
   ): number | "covered" | PublicationMetadata | undefined {
     const window = this.windows.get(key);
+    const effectiveCoveredFrom =
+      window?.coveredFrom ??
+      (!this.needsWiderCoverage(window?.cursor) ? window?.cursor?.coveredFrom : undefined);
+    const verified =
+      this.trackingBatch &&
+      window?.complete &&
+      window.oldestThrough !== undefined &&
+      !window.truncatedCount;
     if (
       !partial &&
-      (window?.state === "covered" || window?.state === "published") &&
-      window.through === through
+      window?.state === "published" &&
+      window.through !== undefined &&
+      (verified || window.through === through)
     ) {
+      return { recoverOnly: true, through: window.through, coveredFrom: effectiveCoveredFrom };
+    }
+    if (!partial && window?.state === "covered" && window.through === through) {
       return "covered";
     }
     if (partial) {
@@ -770,16 +783,12 @@ export class ConversationScribeWork {
       window?.state !== "pending" ||
       !window.complete ||
       window.through === undefined ||
-      (window.through !== through &&
-        (!this.trackingBatch || window.oldestThrough === undefined || window.truncatedCount))
+      (window.through !== through && !verified)
     ) {
       throw new Error(
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
     }
-    const effectiveCoveredFrom =
-      window.coveredFrom ??
-      (!this.needsWiderCoverage(window.cursor) ? window.cursor?.coveredFrom : undefined);
     if (window.through !== through || window.truncatedCount || effectiveCoveredFrom !== undefined) {
       return {
         ...(window.through !== through ? { through: window.through } : {}),
